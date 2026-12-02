@@ -1,12 +1,15 @@
 platform = "aarch64-linux"
 state-version = "26.11"
 files-directory = "home"
-secrets-directory = "secrets"
 modules = []
 users = []
 files = []
 class = "nixos"
 emulated-systems = []
+
+[readable.services]
+
+[readable.users]
 
 [[ports]]
 protocol = "udp"
@@ -15,7 +18,4 @@ to = 23566
 
 [process]
 users = []
-files = []
 roles = []
-
-[process.secrets]

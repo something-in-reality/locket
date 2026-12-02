@@ -1,25 +1,31 @@
-//! [`Secret`], a secret sealed under the key at its source.
+//! [`Secret`], a secret sealed under the key at its source, and [`Readable`], the secrets a
+//! host may read.
 
+use std::collections::BTreeMap;
 use std::fmt;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
 
 use identity::{Format as _, Name, Root, Sealed, Seed, UserName};
 use nix::FileSystemObject;
 use protocol::process::SecretName;
 use provision::ACCOUNTS;
+use serde::Serialize;
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
-use crate::tree::{self, ModuleName};
+use crate::tree::{self, Import, ModuleName};
 
-/// The suffix that marks a sealed source, which comes off its path below a home.
+/// The directory of a module's or a user's own secrets, `secrets/<name>.secret`, beside its
+/// `home/`.
+pub const SECRETS: &str = "secrets";
+
+/// The suffix that marks a sealed file.
 pub(crate) const SUFFIX: &str = ".secret";
 
 /// The grammar of a secret's source, as an error names it.
-const GRAMMAR: &str = "a sealed managed file, \
-     `modules/<module>/…/home/…/<file>.secret` or `users/<user>/…/home/…/<file>.secret`, a \
-     module's named secret, `modules/<module>/…/secrets/<name>.secret`, or a provider's token, \
+const GRAMMAR: &str = "a module's own secret, `modules/<module>/secrets/<name>.secret`, a \
+     user's, `users/<user>/secrets/<name>.secret`, or a provider's token, \
      `accounts/<provider>/token.secret`";
 
 /// A provider's sealed token, within the provider's directory.
@@ -28,18 +34,19 @@ pub(crate) const TOKEN: &str = "token.secret";
 /// The stem of an account's own settings file, within the account's directory.
 pub(crate) const DEFAULT: &str = "default";
 
-/// Returns the name a sealed file takes below a home: `name` less `.secret`, if `name` ends in
-/// `.secret` after at least one character.
+/// Returns a sealed file's stem: `name` less `.secret`, if `name` ends in `.secret` after at
+/// least one character.
 pub(crate) fn sealed_stem(name: &str) -> Option<&str> {
     name.strip_suffix(SUFFIX).filter(|stem| !stem.is_empty())
 }
 
-/// A secret: the declaration-relative path of a sealed file, in a `home/` tree below
-/// `modules/<module>` or `users/<user>`, directly in a `secrets/` tree below `modules/<module>`,
-/// or a provider's token, `accounts/<provider>/token.secret`.
+/// A secret: the declaration-relative path of a sealed file, a module's own,
+/// `modules/<module>/secrets/<name>.secret`, a user's, `users/<user>/secrets/<name>.secret`, or a
+/// provider's token, `accounts/<provider>/token.secret`.
 ///
 /// The file holds the secret sealed under the root seed with the path as associated data. A host
-/// reads the first two kinds; `locket deploy` alone opens the third.
+/// opens a module's or a user's once its configuration names it ([`Readable`]); `locket deploy`
+/// alone opens a token.
 ///
 /// # Examples
 ///
@@ -48,10 +55,10 @@ pub(crate) fn sealed_stem(name: &str) -> Option<&str> {
 /// use declaration::Secret;
 ///
 /// let workdir = tempfile::tempdir()?;
-/// let secret: Secret = "users/dyl/home/.netrc.secret".parse()?;
+/// let secret: Secret = "users/dyl/secrets/netrc.secret".parse()?;
 /// secret.write(&Seed::<Root>::generate(), workdir.path(), b"machine example.com")?;
-/// assert!(workdir.path().join("users/dyl/home/.netrc.secret").is_file());
-/// assert!("users/dyl/.netrc.secret".parse::<Secret>().is_err());
+/// assert!(workdir.path().join("users/dyl/secrets/netrc.secret").is_file());
+/// assert!("users/dyl/home/.netrc.secret".parse::<Secret>().is_err());
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -76,6 +83,24 @@ impl Secret {
         }
         fs_err::write(path, sealed.encode())?;
         Ok(())
+    }
+
+    /// Returns the folder that owns the secret, `modules/<module>` or `users/<user>`, and the
+    /// name a host reads it by; `None` for a provider's token, which `locket deploy` alone opens.
+    fn owned(&self) -> Option<(&Path, SecretName)> {
+        let path = Path::new(&self.0);
+        let [top, folder, SECRETS, file] = names(path)?[..] else {
+            return None;
+        };
+        (top != ACCOUNTS).then_some(())?;
+        let name = sealed_stem(file)?.parse().ok()?;
+        Some((Path::new(&self.0[..top.len() + 1 + folder.len()]), name))
+    }
+
+    /// Returns the name a host reads the secret by; `None` for a provider's token.
+    #[must_use]
+    pub fn name(&self) -> Option<SecretName> {
+        self.owned().map(|(_, name)| name)
     }
 
     /// Returns the token of `provider`, `accounts/<provider>/token.secret`.
@@ -177,6 +202,134 @@ fn open(root: &Seed<Root>, source: &str, contents: &[u8]) -> Result<Zeroizing<Ve
     })
 }
 
+/// Returns the secrets of the locket in `directory` that hosts may read: each sealed file of the
+/// tree that is a module's or a user's own [`Secret`].
+///
+/// # Errors
+///
+/// [`Error::Declared`] if a sealed file is no secret's.
+pub(crate) fn secrets(directory: &FileSystemObject) -> Result<Vec<Secret>> {
+    let mut secrets = Vec::new();
+    let mut pending = vec![(PathBuf::new(), directory)];
+    while let Some((path, object)) = pending.pop() {
+        let FileSystemObject::Directory(entries) = object else {
+            if !path.to_string_lossy().ends_with(SUFFIX) {
+                continue;
+            }
+            let secret = Secret::try_from(path.as_path()).map_err(|_| {
+                Error::declared(format!(
+                    "unsupported sealed file `{}`: a secret is {GRAMMAR}",
+                    path.display()
+                ))
+            })?;
+            if secret.owned().is_some() {
+                secrets.push(secret);
+            }
+            continue;
+        };
+        pending.extend(entries.iter().map(|(name, entry)| (path.join(name), entry)));
+    }
+    secrets.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(secrets)
+}
+
+/// The secrets a host may read, by name: those of its services, each module's own of the modules
+/// it lists, and those of each user it lists, the user's own and each module's, the user's own
+/// of a name first.
+///
+/// Which of them the host reads its configuration names; `lib.compose` keeps those alone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Readable<T> {
+    /// The secrets a service may read, by name.
+    pub services: BTreeMap<SecretName, T>,
+    /// The secrets each user may read, by user and name.
+    pub users: BTreeMap<UserName, BTreeMap<SecretName, T>>,
+}
+
+impl<T> Default for Readable<T> {
+    /// Returns no secret.
+    fn default() -> Self {
+        Readable {
+            services: BTreeMap::new(),
+            users: BTreeMap::new(),
+        }
+    }
+}
+
+impl<T> Readable<T> {
+    /// Returns the readable secrets with `f` applied to each, given where the host places it
+    /// below its secrets: a service's `<name>`, a user's `<user>/<name>`.
+    ///
+    /// # Errors
+    ///
+    /// The first error of `f`.
+    pub(crate) fn try_map<U>(
+        self,
+        mut f: impl FnMut(T, String) -> Result<U>,
+    ) -> Result<Readable<U>> {
+        let services = self
+            .services
+            .into_iter()
+            .map(|(name, secret)| Ok((name.clone(), f(secret, name.to_string())?)))
+            .collect::<Result<_>>()?;
+        let users = self
+            .users
+            .into_iter()
+            .map(|(user, secrets)| {
+                let secrets = secrets
+                    .into_iter()
+                    .map(|(name, secret)| Ok((name.clone(), f(secret, format!("{user}/{name}"))?)))
+                    .collect::<Result<_>>()?;
+                Ok((user, secrets))
+            })
+            .collect::<Result<_>>()?;
+        Ok(Readable { services, users })
+    }
+}
+
+/// Returns what host `host`, whose `imports` are the modules and users it lists, may read of
+/// `secrets`, the locket's ([`Readable`]).
+///
+/// # Errors
+///
+/// [`Error::Declared`] if two modules the host lists hold own secrets of one name.
+pub(crate) fn readable<'a>(
+    host: &Name,
+    secrets: &'a [Secret],
+    imports: impl IntoIterator<Item = Import<'a>>,
+) -> Result<Readable<&'a Secret>> {
+    let own = |import: &Import<'_>| {
+        let folder = import.path();
+        secrets.iter().filter_map(move |secret| {
+            let (owner, name) = secret.owned()?;
+            (owner == folder).then_some((name, secret))
+        })
+    };
+    let mut readable = Readable::default();
+    for import in imports {
+        match import {
+            Import::Module(_) => {
+                for (name, secret) in own(&import) {
+                    if let Some(other) = readable.services.insert(name.clone(), secret) {
+                        return Err(Error::declared(format!(
+                            "duplicate secret `{name}` on host `{host}`: `{other}` and `{secret}`"
+                        )));
+                    }
+                }
+            }
+            Import::User(user) => {
+                readable.users.insert(user.clone(), own(&import).collect());
+            }
+        }
+    }
+    for secrets in readable.users.values_mut() {
+        for (name, secret) in &readable.services {
+            secrets.entry(name.clone()).or_insert(*secret);
+        }
+    }
+    Ok(readable)
+}
+
 impl TryFrom<&Path> for Secret {
     type Error = Error;
 
@@ -188,34 +341,19 @@ impl TryFrom<&Path> for Secret {
     fn try_from(source: &Path) -> Result<Self> {
         let refused = || Error::value(GRAMMAR, source.display().to_string());
         let names = names(source).ok_or_else(refused)?;
-        if let [ACCOUNTS, provider, file] = names.as_slice() {
-            return if provider.parse::<Name>().is_ok() && *file == TOKEN {
-                Ok(Secret(names.join("/")))
-            } else {
-                Err(refused())
-            };
-        }
-        let [top, import, below @ .., file] = names.as_slice() else {
-            return Err(refused());
-        };
-        let root = top.parse::<tree::Root>().map_err(|_| refused())?;
-        let named = match root {
-            tree::Root::Modules => ModuleName::try_from((*import).to_owned()).is_ok(),
-            tree::Root::Users => import.parse::<UserName>().is_ok(),
-        };
-        let first = below
-            .iter()
-            .position(|name| *name == tree::HOME || *name == tree::SECRETS);
-        let placed = match first {
-            Some(at) if below[at] == tree::HOME => sealed_stem(file).is_some(),
-            Some(at) => {
-                root == tree::Root::Modules
-                    && at + 1 == below.len()
-                    && sealed_stem(file).is_some_and(|stem| stem.parse::<SecretName>().is_ok())
+        let valid = match names.as_slice() {
+            [ACCOUNTS, provider, file] => provider.parse::<Name>().is_ok() && *file == TOKEN,
+            [top, folder, SECRETS, file] => {
+                let owner = match top.parse::<tree::Root>() {
+                    Ok(tree::Root::Modules) => ModuleName::try_from((*folder).to_owned()).is_ok(),
+                    Ok(tree::Root::Users) => folder.parse::<UserName>().is_ok(),
+                    Err(_) => false,
+                };
+                owner && sealed_stem(file).is_some_and(|stem| stem.parse::<SecretName>().is_ok())
             }
-            None => false,
+            _ => false,
         };
-        if named && placed {
+        if valid {
             Ok(Secret(names.join("/")))
         } else {
             Err(refused())
@@ -269,37 +407,41 @@ mod tests {
         assert!(!refusal.contains("locket seal"), "{refusal}");
     }
 
+    // A secret is a module's or a user's own sealed file in its `secrets/`, which a host reads by
+    // its name, or a provider's token, which deploy alone opens; any other path is refused.
     #[test]
-    fn source_is_a_sealed_file_inside_an_imports_tree() {
-        for source in [
-            "users/dyl/home/.netrc.secret",
-            "modules/default/home/.config/token.secret",
-            "modules/shell/zsh/home/.netrc.secret",
-            "users/_build/home/key.secret",
-            "modules/mail/secrets/relay-key.secret",
-            "modules/shell/zsh/secrets/history-key.secret",
-            "modules/mail/home/secrets/relay-key.secret",
-            "accounts/cloudflare/token.secret",
+    fn source_is_a_folders_own_secret_or_a_providers_token() {
+        for (source, name) in [
+            ("modules/mail/secrets/relay-key.secret", Some("relay-key")),
+            ("users/dyl/secrets/git-token.secret", Some("git-token")),
+            ("users/_build/secrets/key.secret", Some("key")),
+            (
+                "modules/mail/secrets/mail.password_2.secret",
+                Some("mail.password_2"),
+            ),
+            ("accounts/cloudflare/token.secret", None),
         ] {
             let secret: Secret = source.parse().expect(source);
             assert_eq!(secret.to_string(), source);
+            let read = secret.name();
+            assert_eq!(read.as_ref().map(SecretName::as_str), name, "{source}");
         }
         for source in [
-            "users/dyl/home/.netrc",
-            "users/dyl/home/.secret",
-            "users/dyl/.netrc.secret",
-            "chain/dev/home/.netrc.secret",
-            "users/Dyl/home/.netrc.secret",
-            "modules/a_b/home/token.secret",
-            "modules/base/root/token.secret",
-            "hosts/default/home/token.secret",
-            "settings/base/home/token.secret",
-            "programs/shell/home/token.secret",
-            "features/shell/home/token.secret",
-            "/users/dyl/home/.netrc.secret",
-            "users/dyl/home/../home/.netrc.secret",
-            "./users/dyl/home/.netrc.secret",
-            "chain/dev/root/token.secret",
+            "secrets/relay-key.secret",
+            "users/dyl/home/.netrc.secret",
+            "modules/default/home/.config/token.secret",
+            "modules/mail/stalwart/secrets/relay-key.secret",
+            "modules/mail/secrets/keys/relay-key.secret",
+            "modules/mail/secrets/relay-key",
+            "modules/mail/secrets/.secret",
+            "modules/mail/secrets/Relay.secret",
+            "modules/a_b/secrets/relay-key.secret",
+            "users/Dyl/secrets/git-token.secret",
+            "chain/dev/secrets/relay-key.secret",
+            "accounts/resend/secrets/relay-key.secret",
+            "/users/dyl/secrets/git-token.secret",
+            "./users/dyl/secrets/git-token.secret",
+            "users/dyl/../dyl/secrets/git-token.secret",
             "accounts/cloudflare/012.secret",
             "accounts/cloudflare/token.toml",
             "accounts/Cloudflare/token.secret",
@@ -307,11 +449,6 @@ mod tests {
             "accounts/token.secret",
             "providers/cloudflare/token.secret",
             "services/google/token.secret",
-            "users/dyl/secrets/relay-key.secret",
-            "modules/mail/secrets/keys/relay-key.secret",
-            "modules/mail/secrets/home.secret",
-            "modules/mail/secrets/Relay.secret",
-            "modules/mail/secrets/relay-key",
         ] {
             let refusal = source.parse::<Secret>().expect_err(source);
             assert!(
@@ -319,5 +456,132 @@ mod tests {
                 "{source}: {refusal}"
             );
         }
+    }
+
+    // What a host may read of the locket's secrets: a service each own secret of the modules
+    // the host lists; each user it lists its own, and each of those modules', its own first. A
+    // module or a user the host does not list gives it nothing; two listed modules with own
+    // secrets of one name are refused, naming both.
+    #[test]
+    fn a_host_reads_its_modules_and_its_users_own_secrets() {
+        let secrets: Vec<Secret> = [
+            "modules/mail/secrets/relay-key.secret",
+            "modules/mail/secrets/password.secret",
+            "modules/web/secrets/api-key.secret",
+            "modules/other/secrets/unlisted.secret",
+            "users/dyl/secrets/git-token.secret",
+            "users/dyl/secrets/password.secret",
+            "users/sam/secrets/git-token.secret",
+            "users/ann/secrets/unlisted.secret",
+        ]
+        .map(|source| source.parse().expect(source))
+        .into();
+        let module = |name: &str| ModuleName::try_from(name.to_owned()).expect("a module");
+        let user = |name: &str| name.parse::<UserName>().expect("a user");
+        let (mail, web, dyl, sam) = (module("mail"), module("web"), user("dyl"), user("sam"));
+        let host: Name = "mail".parse().expect("a name");
+        let imports = [
+            Import::Module(&mail),
+            Import::Module(&web),
+            Import::User(&dyl),
+            Import::User(&sam),
+        ];
+        let readable = readable(&host, &secrets, imports).expect("the secrets");
+        let sources = |secrets: &BTreeMap<SecretName, &Secret>| {
+            secrets
+                .iter()
+                .map(|(name, secret)| (name.to_string(), secret.to_string()))
+                .collect::<Vec<_>>()
+        };
+        let pairs = |pairs: &[(&str, &str)]| {
+            pairs
+                .iter()
+                .map(|(name, source)| ((*name).to_owned(), (*source).to_owned()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            sources(&readable.services),
+            pairs(&[
+                ("api-key", "modules/web/secrets/api-key.secret"),
+                ("password", "modules/mail/secrets/password.secret"),
+                ("relay-key", "modules/mail/secrets/relay-key.secret"),
+            ])
+        );
+        assert_eq!(
+            sources(&readable.users[&dyl]),
+            pairs(&[
+                ("api-key", "modules/web/secrets/api-key.secret"),
+                ("git-token", "users/dyl/secrets/git-token.secret"),
+                ("password", "users/dyl/secrets/password.secret"),
+                ("relay-key", "modules/mail/secrets/relay-key.secret"),
+            ])
+        );
+        assert_eq!(
+            sources(&readable.users[&sam]),
+            pairs(&[
+                ("api-key", "modules/web/secrets/api-key.secret"),
+                ("git-token", "users/sam/secrets/git-token.secret"),
+                ("password", "modules/mail/secrets/password.secret"),
+                ("relay-key", "modules/mail/secrets/relay-key.secret"),
+            ])
+        );
+        assert_eq!(readable.users.len(), 2);
+
+        let other = module("other");
+        let mut twice = secrets.clone();
+        twice.push(
+            "modules/other/secrets/relay-key.secret"
+                .parse()
+                .expect("a secret"),
+        );
+        let imports = [Import::Module(&mail), Import::Module(&other)];
+        let refusal = super::readable(&host, &twice, imports).expect_err("one name twice");
+        assert_eq!(
+            refusal.to_string(),
+            "duplicate secret `relay-key` on host `mail`: \
+             `modules/mail/secrets/relay-key.secret` and `modules/other/secrets/relay-key.secret`"
+        );
+    }
+
+    // The secrets hosts may read are the tree's sealed files that are a folder's own; a
+    // provider's token is none of them, a file not sealed is passed over, and a sealed file
+    // that is no secret is refused.
+    #[test]
+    fn secrets_are_the_trees_sealed_files_a_folder_owns() {
+        let regular = || FileSystemObject::Regular {
+            executable: false,
+            contents: Vec::new(),
+        };
+        let directory = |entries: Vec<(&str, FileSystemObject)>| {
+            FileSystemObject::Directory(
+                entries
+                    .into_iter()
+                    .map(|(name, entry)| (name.into(), entry))
+                    .collect(),
+            )
+        };
+        let tree = |stray: Option<&'static str>| {
+            let mut own = vec![("git-token.secret", regular()), ("notes.md", regular())];
+            own.extend(stray.map(|stray| (stray, regular())));
+            let dyl = directory(vec![("secrets", directory(own))]);
+            let token = directory(vec![("token.secret", regular())]);
+            directory(vec![
+                ("users", directory(vec![("dyl", dyl)])),
+                ("accounts", directory(vec![("cloudflare", token)])),
+            ])
+        };
+        let found: Vec<_> = secrets(&tree(None))
+            .expect("the secrets")
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(found, ["users/dyl/secrets/git-token.secret"]);
+        let refusal = secrets(&tree(Some("Git.secret"))).expect_err("a stray sealed file");
+        assert!(
+            refusal
+                .to_string()
+                .contains("unsupported sealed file `users/dyl/secrets/Git.secret`"),
+            "{refusal}"
+        );
     }
 }

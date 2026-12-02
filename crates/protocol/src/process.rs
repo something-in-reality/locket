@@ -25,7 +25,7 @@ use crate::topology::Role;
 /// use protocol::Role;
 /// use protocol::process::Process;
 ///
-/// let process: Process = "users = [\"dyl\"]\nfiles = []\nsecrets = {}\nroles = [\"log\"]".parse()?;
+/// let process: Process = "users = [\"dyl\"]\nroles = [\"log\"]".parse()?;
 /// assert!(process.roles.contains(&Role::Log));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
@@ -34,16 +34,40 @@ use crate::topology::Role;
 pub struct Process {
     /// The users the host carries, which ssh runs as.
     pub users: Vec<UserName>,
-    /// The managed files that hold a secret, each opened for its owner below its home.
-    pub files: Vec<File>,
-    /// The named secrets, each opened at its name for the units that read it.
-    pub secrets: BTreeMap<SecretName, RekeyedSecret>,
+    /// The secrets the host reads, which `lib.compose` adds to what `build` renders.
+    #[serde(default, skip_serializing_if = "Secrets::is_empty")]
+    pub secrets: Secrets,
     /// The roles the host holds.
     pub roles: BTreeSet<Role>,
     /// On the host holding [`Role::Log`] alone, the log's seed sealed to it
     /// ([`identity::Seed::seal_log`]), whose key binds the endpoint the log is served on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<Sealed>,
+}
+
+/// The secrets a host reads, each placed below one directory: a service's at `<name>`, read by
+/// root, which hands it to the service; a user's at `<user>/<name>`, read by that user alone.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Secrets {
+    /// The sealed secrets the host's services read, each rekeyed for the host, by name.
+    #[serde(default)]
+    pub services: BTreeMap<SecretName, RekeyedSecret>,
+    /// The names of the secrets the host's services read that the host derives from its seed
+    /// ([`identity::Seed::derived_secret`]).
+    #[serde(default)]
+    pub derived: BTreeSet<SecretName>,
+    /// The sealed secrets each user reads, each rekeyed for the host, by name.
+    #[serde(default)]
+    pub users: BTreeMap<UserName, BTreeMap<SecretName, RekeyedSecret>>,
+}
+
+impl Secrets {
+    /// Returns whether the host reads no secret.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.services.is_empty() && self.derived.is_empty() && self.users.is_empty()
+    }
 }
 
 impl FromStr for Process {
@@ -55,18 +79,18 @@ impl FromStr for Process {
     }
 }
 
-/// A file a host manages in its owner's home.
+/// A file a host manages in its owner's home, linked to the store copy of its source.
 ///
-/// The system's account data resolves the home and the group. `Display` writes `~<owner>/<path>`.
+/// The system's account data resolves the home. `Display` writes `~<owner>/<path>`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct File {
     /// The user that owns the file.
     pub owner: UserName,
     /// The path below the owner's home.
     pub path: RelativePath,
-    /// What the file holds.
-    #[serde(flatten)]
-    pub content: Content,
+    /// The file of the declaration it links to the store copy of, by its declaration-relative
+    /// path.
+    pub source: String,
 }
 
 impl fmt::Display for File {
@@ -141,9 +165,9 @@ impl fmt::Display for RelativePath {
     }
 }
 
-/// A named secret's name, a module's `secrets/<name>.secret`: lowercase letters, digits, dots,
-/// dashes and underscores, beginning with a letter or a digit, and other than `home`, the
-/// directory beside the named secrets that holds each user's.
+/// A secret's name, the stem of its file `<folder>/secrets/<name>.secret`, or the name a host
+/// derives a secret by: lowercase letters, digits, dots, dashes and underscores, beginning with
+/// a letter or a digit.
 ///
 /// # Examples
 ///
@@ -153,7 +177,7 @@ impl fmt::Display for RelativePath {
 /// let name: SecretName = "relay-key".parse()?;
 /// assert_eq!(name.as_str(), "relay-key");
 /// assert!("../relay-key".parse::<SecretName>().is_err());
-/// assert!("home".parse::<SecretName>().is_err());
+/// assert!(".relay-key".parse::<SecretName>().is_err());
 /// # Ok::<(), protocol::Error>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -161,10 +185,6 @@ impl fmt::Display for RelativePath {
 pub struct SecretName(String);
 
 impl SecretName {
-    /// The directory beside the named secrets that holds each user's secrets, which no name
-    /// takes.
-    pub const HOME: &'static str = "home";
-
     /// Returns the name.
     #[must_use]
     pub fn as_str(&self) -> &str {
@@ -175,7 +195,7 @@ impl SecretName {
 impl TryFrom<String> for SecretName {
     type Error = Error;
 
-    /// Parses a named secret's name.
+    /// Parses a secret's name.
     ///
     /// # Errors
     ///
@@ -188,12 +208,12 @@ impl TryFrom<String> for SecretName {
         let rest = text
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b));
-        if first && rest && text != SecretName::HOME {
+        if first && rest {
             Ok(SecretName(text))
         } else {
             Err(Error::Value {
                 expected: "a secret's name: lowercase letters, digits, dots, dashes and \
-                           underscores, from a letter or a digit, other than `home`",
+                           underscores, from a letter or a digit",
                 found: text,
             })
         }
@@ -203,7 +223,7 @@ impl TryFrom<String> for SecretName {
 impl FromStr for SecretName {
     type Err = Error;
 
-    /// Parses a named secret's name, as [`SecretName::try_from`] does.
+    /// Parses a secret's name, as [`SecretName::try_from`] does.
     fn from_str(text: &str) -> Result<Self, Error> {
         SecretName::try_from(text.to_owned())
     }
@@ -221,17 +241,6 @@ impl fmt::Display for SecretName {
     }
 }
 
-/// What a managed file holds.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Content {
-    /// A file of the declaration, by its declaration-relative path, linked to its
-    /// store copy.
-    Source(String),
-    /// A secret rekeyed for the host, which the host's process opens.
-    Secret(RekeyedSecret),
-}
-
 /// A secret rekeyed for one host: sealed under the host's seed, with the associated data that
 /// opens it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -239,8 +248,8 @@ pub enum Content {
 pub struct RekeyedSecret {
     /// The sealed bytes.
     pub sealed: Sealed,
-    /// The associated data: the source, then where the host places it: for a managed file the
-    /// path below the home as the tree states it, `~/<path>`; for a named secret its name.
+    /// The associated data: the source, then where the host places it below its secrets: a
+    /// service's `<name>`, a user's `<user>/<name>`.
     pub associated_data: [String; 2],
 }
 
@@ -290,24 +299,25 @@ mod tests {
     fn process_reads_its_rendering_and_refuses_an_unknown_field() {
         let cluster = Seed::<identity::Root>::generate().child(&"dev".parse().expect("a name"));
         let seed = cluster.child(&"dev-3".parse().expect("a name"));
-        let associated_data = ["token.secret".to_owned(), "~/.config/token".to_owned()];
         let process = Process {
             users: vec!["dyl".parse::<UserName>().expect("a user name")],
-            files: vec![File {
-                owner: "dyl".parse().expect("a user name"),
-                path: path(".config/token"),
-                content: Content::Secret(RekeyedSecret {
-                    sealed: seed.seal(&associated_data.each_ref().map(String::as_bytes), b"token"),
-                    associated_data,
-                }),
-            }],
-            secrets: BTreeMap::from([(
-                "relay-key".parse().expect("a secret's name"),
-                RekeyedSecret {
-                    sealed: seed.seal(&[b"relay-key.secret", b"relay-key"], b"key"),
-                    associated_data: ["relay-key.secret".to_owned(), "relay-key".to_owned()],
-                },
-            )]),
+            secrets: Secrets {
+                services: BTreeMap::from([(
+                    "relay-key".parse().expect("a secret's name"),
+                    RekeyedSecret {
+                        sealed: seed.seal(
+                            &[b"modules/mail/secrets/relay-key.secret", b"relay-key"],
+                            b"key",
+                        ),
+                        associated_data: [
+                            "modules/mail/secrets/relay-key.secret".to_owned(),
+                            "relay-key".to_owned(),
+                        ],
+                    },
+                )]),
+                derived: BTreeSet::from(["admin-password".parse().expect("a secret's name")]),
+                users: BTreeMap::new(),
+            },
             roles: BTreeSet::from([Role::Log, Role::Object, Role::Builder]),
             log: Some(cluster.seal_log(&"dev-3".parse().expect("a name"))),
         };
@@ -324,8 +334,8 @@ mod tests {
         );
         for (from, to) in [
             ("users = ", "modules = []\nusers = "),
-            ("\".config/token\"", "\".config/../token\""),
-            ("[secrets.relay-key]", "[secrets.home]"),
+            ("[secrets.services.relay-key]", "[secrets.services.Relay]"),
+            ("derived = [", "derive = ["),
         ] {
             let edited = rendered.replacen(from, to, 1);
             assert_ne!(edited, rendered, "{from}");

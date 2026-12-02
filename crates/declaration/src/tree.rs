@@ -14,7 +14,6 @@ use std::path::{Path, PathBuf};
 use identity::UserName;
 use ignore::WalkBuilder;
 use nix::FileSystemObject;
-use protocol::process::SecretName;
 use serde::Deserialize;
 use strum::{Display, EnumString, IntoStaticStr};
 
@@ -70,32 +69,6 @@ impl TryFrom<String> for ModuleName {
 /// A module's store copy leaves it out; `lib.compose` reads it from the host's configuration.
 pub const HOME: &str = "home";
 
-/// The directory of a module's named secrets, `secrets/<name>.secret`, at any depth of the
-/// module, which units of the host read.
-///
-/// A module's store copy leaves it out; `lib.compose` reads it from the host's configuration.
-pub const SECRETS: &str = "secrets";
-
-/// One of the trees an import holds beside its modules.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Tree {
-    /// `home/`: files placed in each carrying user's home.
-    Home,
-    /// `secrets/`: a module's named secrets.
-    Secrets,
-}
-
-/// Returns the tree a path component names, if any.
-fn tree(component: &OsStr) -> Option<Tree> {
-    if component == HOME {
-        Some(Tree::Home)
-    } else if component == SECRETS {
-        Some(Tree::Secrets)
-    } else {
-        None
-    }
-}
-
 /// One directory a host imports: a module or a user, named, which must exist.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Import<'a> {
@@ -149,9 +122,7 @@ impl Imports {
                 continue;
             }
             let walked = match within(declaration, &path) {
-                Some(FileSystemObject::Directory(entries)) => {
-                    contents(entries.iter(), &path, import)?
-                }
+                Some(FileSystemObject::Directory(entries)) => contents(entries.iter(), &path)?,
                 _ => {
                     return Err(Error::declared(format!("directory `{import}` not found")));
                 }
@@ -175,25 +146,13 @@ impl Index<Import<'_>> for Imports {
     }
 }
 
-/// What one import holds, walked: the modules nix imports, the files it manages, and its named
-/// secrets.
+/// What one import holds, walked: the modules nix imports and the files it manages.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Contents {
     /// The `.nix` files, declaration-relative. A leaf is its directory.
     pub(crate) modules: Vec<String>,
     /// The files it manages, in walk order.
     pub(crate) files: Vec<ManagedFile>,
-    /// Its named secrets, in walk order.
-    pub(crate) secrets: Vec<NamedSecret>,
-}
-
-/// One named secret: its source in the declaration, `…/secrets/<name>.secret`, and its name.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct NamedSecret {
-    /// The file's declaration-relative path.
-    pub(crate) source: String,
-    /// Its name, the file's name less `.secret`.
-    pub(crate) name: SecretName,
 }
 
 /// One managed file: its source in the declaration, and its path below the home of
@@ -202,26 +161,15 @@ pub(crate) struct NamedSecret {
 pub(crate) struct ManagedFile {
     /// The file's declaration-relative path.
     pub(crate) source: String,
-    /// Its path below a home, a sealed file's suffix off.
+    /// Its path below a home.
     pub(crate) path: String,
-    /// Whether the source is sealed, a `.secret`.
-    pub(crate) sealed: bool,
 }
 
-impl ManagedFile {
-    /// Returns the path as the tree states it, `~/<path>`, the associated data a secret is rekeyed
-    /// with.
-    pub(crate) fn home(&self) -> String {
-        format!("~/{}", self.path)
-    }
-}
-
-/// Walks `entries`, those of `import` at `dir`: its modules, as [`nested`] reads a directory, its
-/// managed files, and its named secrets.
+/// Walks `entries`, those of an import at `dir`: its modules, as [`nested`] reads a directory,
+/// and its managed files.
 fn contents<'a>(
     entries: impl Iterator<Item = (&'a OsString, &'a FileSystemObject)>,
     dir: &Path,
-    import: Import<'_>,
 ) -> Result<Contents> {
     let mut files = Vec::new();
     for (name, entry) in entries {
@@ -229,8 +177,7 @@ fn contents<'a>(
     }
     Ok(Contents {
         modules: nested(dir, &files),
-        files: managed_files(dir, &files),
-        secrets: named_secrets(dir, &files, import)?,
+        files: managed_files(dir, &files)?,
     })
 }
 
@@ -290,7 +237,7 @@ fn children<'a>(dir: &Path, files: &'a [File]) -> (Vec<&'a File>, Vec<(PathBuf, 
     let (mut nix_files, mut subdirs) = (Vec::new(), Vec::new());
     for below in files.chunk_by(|a, b| child_of(dir, a) == child_of(dir, b)) {
         let name = child_of(dir, &below[0]);
-        if tree(name).is_some() {
+        if name == HOME {
             continue;
         }
         if below[0].path.parent() == Some(dir) {
@@ -319,75 +266,46 @@ fn named(path: &Path) -> Cow<'_, str> {
     path.file_name().unwrap_or_default().to_string_lossy()
 }
 
-/// Returns every file the import manages, in walk order: a `home/` tree's, a sealed file's
-/// suffix off its path.
-fn managed_files(dir: &Path, files: &[File]) -> Vec<ManagedFile> {
+/// Returns every file the import manages, in walk order: each file of a `home/` tree, at its
+/// path below the tree.
+///
+/// # Errors
+///
+/// [`Error::Declared`] if a `home/` tree holds a sealed file: a secret is the folder's own
+/// `secrets/<name>.secret`, which a user reads by name.
+fn managed_files(dir: &Path, files: &[File]) -> Result<Vec<ManagedFile>> {
     files
         .iter()
-        .filter_map(|file| match below_tree(dir, &file.path) {
-            Some((Tree::Home, below)) => Some((&file.path, below)),
-            _ => None,
-        })
+        .filter_map(|file| Some((&file.path, below_home(dir, &file.path)?)))
         .map(|(path, below)| {
-            let sealed = secret::sealed_stem(&named(path)).is_some();
-            let in_home = if sealed {
-                below.strip_suffix(secret::SUFFIX).unwrap_or(&below)
-            } else {
-                &below
-            };
-            ManagedFile {
-                source: relative(path),
-                path: in_home.to_owned(),
-                sealed,
+            let source = relative(path);
+            if secret::sealed_stem(&named(path)).is_some() {
+                let placed = below.strip_suffix(secret::SUFFIX).unwrap_or(&below);
+                let folder = relative(dir);
+                return Err(Error::declared(format!(
+                    "unsupported `{source}`: a `{HOME}/` tree holds plain files alone; seal the \
+                     secret as `{folder}/{secrets}/<name>.secret` and set \
+                     `locket.secrets.<name>.path = \"{placed}\"`",
+                    secrets = secret::SECRETS,
+                )));
             }
+            Ok(ManagedFile {
+                source,
+                path: below,
+            })
         })
         .collect()
 }
 
-/// Returns every named secret of `import` at `dir`, in walk order: each file directly in a
-/// `secrets/` tree, a sealed file of a secret's name.
-///
-/// # Errors
-///
-/// [`Error::Declared`] if a user's directory holds a `secrets/` tree, or such a tree holds other
-/// than `<name>.secret` files.
-fn named_secrets(dir: &Path, files: &[File], import: Import<'_>) -> Result<Vec<NamedSecret>> {
-    let mut secrets = Vec::new();
-    for file in files {
-        let Some((Tree::Secrets, below)) = below_tree(dir, &file.path) else {
-            continue;
-        };
-        let source = relative(&file.path);
-        if let Import::User(user) = import {
-            return Err(Error::declared(format!(
-                "unsupported `{source}`: named secrets are a module's, and user `{user}`'s \
-                 directory holds none"
-            )));
-        }
-        let name = secret::sealed_stem(&below)
-            .filter(|_| !below.contains('/'))
-            .and_then(|stem| stem.parse::<SecretName>().ok())
-            .ok_or_else(|| {
-                Error::declared(format!(
-                    "unsupported `{source}`: a `{SECRETS}/` directory holds `<name>.secret` \
-                     files alone, each name lowercase letters, digits, dots, dashes and \
-                     underscores"
-                ))
-            })?;
-        secrets.push(NamedSecret { source, name });
-    }
-    Ok(secrets)
-}
-
-/// Returns the tree `path` sits in below `dir`, the first one a component names, and the path
-/// within it, skipping the components before the tree, which group.
-fn below_tree(dir: &Path, path: &Path) -> Option<(Tree, String)> {
+/// Returns the path of `path` below the first `home/` tree below `dir`, if it sits in one,
+/// skipping the components before the tree, which group.
+fn below_home(dir: &Path, path: &Path) -> Option<String> {
     let below = path.strip_prefix(dir).ok()?;
     let mut components = below.components();
-    let tree = components
+    components
         .by_ref()
-        .find_map(|component| tree(component.as_os_str()))?;
-    Some((tree, components.as_path().to_string_lossy().into_owned()))
+        .find(|component| component.as_os_str() == HOME)?;
+    Some(components.as_path().to_string_lossy().into_owned())
 }
 
 /// Appends every regular file of `object`, at `path`, to `files`, sorted per directory.
@@ -587,7 +505,7 @@ mod tests {
             ]
         );
         assert_eq!(contents.files.len(), 1);
-        assert_eq!(contents.files[0].home(), "~/.zshrc");
+        assert_eq!(contents.files[0].path, ".zshrc");
     }
 
     // An import's top follows the rule of every directory below it: whose only `.nix` file is
@@ -603,11 +521,7 @@ mod tests {
             "a = 1\n",
         );
         write(declaration.path(), "users/dyl/default.nix", "{ }\n");
-        write(
-            declaration.path(),
-            "users/dyl/home/.config/token.secret",
-            "x",
-        );
+        write(declaration.path(), "users/dyl/home/.config/token", "x");
         let firefox = module("firefox");
         let dyl: UserName = "dyl".parse().expect("a user name");
         let imports = [Import::Module(&firefox), Import::User(&dyl)];
@@ -618,8 +532,8 @@ mod tests {
         );
         let user = &walked[Import::User(&dyl)];
         assert_eq!(user.modules, ["users/dyl"]);
-        assert_eq!(user.files[0].source, "users/dyl/home/.config/token.secret");
-        assert_eq!(user.files[0].home(), "~/.config/token");
+        assert_eq!(user.files[0].source, "users/dyl/home/.config/token");
+        assert_eq!(user.files[0].path, ".config/token");
     }
 
     // A module and a user must exist, and each names its directory when absent.
@@ -648,8 +562,8 @@ mod tests {
         }
     }
 
-    // A file lands at its position in its `home/` tree, wherever the tree sits, and a sealed
-    // file's name loses its suffix; a file named `.secret` alone lands as it is.
+    // A file lands at its position in its `home/` tree, wherever the tree sits; a file named
+    // `.secret` alone is plain, and a sealed file is refused, naming where a secret goes.
     #[test]
     fn path_is_the_home_trees_position() {
         let infrastructure = tempfile::tempdir().expect("a directory");
@@ -661,35 +575,35 @@ mod tests {
         );
         write(
             infrastructure.path(),
-            "modules/base/home/.config/token.secret",
-            "sealed\n",
-        );
-        write(
-            infrastructure.path(),
             "modules/base/home/.secret",
             "plain\n",
         );
-        let walked = walked(infrastructure.path(), &[Import::Module(&base)]).expect("the walk");
-        let managed: Vec<_> = walked[Import::Module(&base)]
+        let walk = walked(infrastructure.path(), &[Import::Module(&base)]).expect("the walk");
+        let managed: Vec<_> = walk[Import::Module(&base)]
             .files
             .iter()
-            .map(|file| (file.source.as_str(), file.home(), file.sealed))
+            .map(|file| (file.source.as_str(), file.path.as_str()))
             .collect();
         assert_eq!(
             managed,
             [
-                (
-                    "modules/base/git/home/.gitconfig",
-                    "~/.gitconfig".into(),
-                    false
-                ),
-                (
-                    "modules/base/home/.config/token.secret",
-                    "~/.config/token".into(),
-                    true
-                ),
-                ("modules/base/home/.secret", "~/.secret".into(), false),
+                ("modules/base/git/home/.gitconfig", ".gitconfig"),
+                ("modules/base/home/.secret", ".secret"),
             ]
+        );
+        write(
+            infrastructure.path(),
+            "modules/base/home/.config/token.secret",
+            "sealed\n",
+        );
+        let refusal = walked(infrastructure.path(), &[Import::Module(&base)]).expect_err("sealed");
+        assert!(
+            refusal.to_string().contains(
+                "unsupported `modules/base/home/.config/token.secret`: a `home/` tree holds plain \
+                 files alone; seal the secret as `modules/base/secrets/<name>.secret` and set \
+                 `locket.secrets.<name>.path = \".config/token\"`"
+            ),
+            "{refusal}"
         );
     }
 

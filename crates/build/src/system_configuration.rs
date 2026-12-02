@@ -39,6 +39,10 @@ struct Host {
     files: Vec<File>,
     #[serde(default)]
     guests: Vec<Guest>,
+    /// Each secret the host's services read, by the source it is read from: `sealed file` or
+    /// `derived`.
+    #[serde(default)]
+    secrets: BTreeMap<String, String>,
 }
 
 /// A managed file: its owner, its path below the owner's home, and its source, when it links
@@ -81,7 +85,8 @@ impl SystemConfiguration {
     /// removed under one path and added under another with the same source in the store being
     /// moved, `module modules/zsh → modules/shell/zsh`; each user added or removed; the managed
     /// files added, changed and removed; modules and files each by name up to [`LISTED`] of one
-    /// change and counted past it; each guest added or removed, each guest's memory and disk,
+    /// change and counted past it; each secret of the host's services added with its source,
+    /// `secret admin-password added (derived)`, removed, or read from another source; each guest added or removed, each guest's memory and disk,
     /// `dev memory 12 → 14 GiB`, and each guest that restarts: one whose host comes to run its
     /// guests under the hypervisor, the input `to` holds and `self` does not.
     #[must_use]
@@ -129,6 +134,16 @@ impl SystemConfiguration {
             Some((change, format!("{name} {change}")))
         });
         changes.extend(counted("file", files));
+        for (secret, sources) in paired(&old.secrets, &new.secrets) {
+            match sources {
+                (None, Some(source)) => changes.push(format!("secret {secret} added ({source})")),
+                (Some(_), None) => changes.push(format!("secret {secret} removed")),
+                (Some(before), Some(after)) if before != after => {
+                    changes.push(format!("secret {secret} {before} → {after}"));
+                }
+                _ => {}
+            }
+        }
         let guests = |host: &Host| -> BTreeMap<String, (u64, u64)> {
             let guests = host.guests.iter();
             guests
@@ -284,6 +299,7 @@ mod tests {
                     { "owner": "dyl", "path": "a", "source": "a" },
                 ],
                 "guests": [{ "name": "dev", "memory": 12 * GIB, "disk": 64 * GIB, "image": "x" }],
+                "secrets": { "relay-key": "sealed file", "api-token": "sealed file" },
                 "class": "darwin",
             },
             "inputs": { "locket": "0.63.0", "nixpkgs": "e713fda", "nix-darwin": "1111111" },
@@ -306,6 +322,7 @@ mod tests {
                     { "owner": "dyl", "path": "e", "source": "e" },
                 ],
                 "guests": [{ "name": "dev", "memory": 14 * GIB, "disk": 200 * GIB, "image": "x" }],
+                "secrets": { "relay-key": "derived", "admin-password": "derived" },
             },
             "inputs": { "locket": "0.64.0", "nixpkgs": "e713fda", "nix-darwin": "2222222" },
             "sources": {
@@ -326,6 +343,9 @@ mod tests {
                 "user guest added",
                 "4 files added",
                 "file ~dyl/.zshrc changed",
+                "secret admin-password added (derived)",
+                "secret api-token removed",
+                "secret relay-key sealed file → derived",
                 "dev memory 12 → 14 GiB",
                 "dev disk 64 → 200 GiB",
             ]

@@ -66,9 +66,9 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
   (modules, users and a `state-version` per class of host), and the hosts, each with `system`,
   `description`, `modules`, `users`, `state-version` and `ports`. A host's `system` is its
   platform, or the table of the Mac (`hypervisor`) or Google Cloud project it runs in. Each
-  `.nix` file is `{ inputs?; nixos?; darwin?; }`; `home/` holds files placed in each user's home,
-  and a module's `secrets/<name>.secret` a named secret, which units read; each `.secret` file is
-  sealed under the key, and a host holds each name once. `declaration` is the one reader; `build`
+  `.nix` file is `{ inputs?; nixos?; darwin?; }`. A module folder and a user folder are the same
+  kind: `default.nix`, `home/` (plain files placed in homes) and `secrets/<name>.secret` (the
+  folder's own secrets, each sealed under the key). `declaration` is the one reader; `build`
   evaluates each host through the generated flake, whose lock sits beside the locket's file,
   `locket.lock` or `chain/<name>.lock`.
 - **The tool deploys itself.** The generated flake's input `locket` is the running binary's own
@@ -79,8 +79,9 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
   follows the binary. No input pins locket and no schema number is compared: one commit writes
   the flake and composes it. Upgrading is installing a new `locket` and deploying.
 - **Identity.** `Seed<Root>` (the key) → `Seed<Cluster>` (a locket's, by its name) →
-  `Seed<Host>`, BLAKE3 derivations by name under fixed context strings that keep the word
-  `belmont`: changing one changes every id and unseals nothing. A seed's id is the public half of
+  `Seed<Host>`, BLAKE3 derivations by name under fixed context strings: those with values keep
+  the word `belmont`, since changing one changes every id and unseals nothing; a new one says
+  `locket`. A seed's id is the public half of
   its endpoint key. `Seed<Cluster>` also derives `Seed<Log>`, apart from any host, sealed to the
   host that holds `log`; its id names the log. A NixOS host's credential (`/boot/locket`) holds
   its seed, the locket's names and id, the log's id and the relay; a Mac derives its own from the
@@ -155,12 +156,19 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
   stage changes and at coarse steps within one, best-effort through one task per process
   (`daemon`'s `tasks::progress`), so an append never delays or fails a deployment; `status` shows
   the furthest toward the newest `Declaration` until the host's `Status` names its system.
-- **Secrets.** On NixOS the oneshot `locket-secrets.service` alone opens the host's secrets, on
-  a ramfs behind the link `/run/locket`: a named secret at `/run/locket/<name>`, root's; a home
-  file at `/run/locket/home/<user>/<path>`, linked into the home. `locket.secrets.<unit>` lists
-  the named secrets a unit reads, which orders the unit after the opener, loads each as a
-  credential, and restarts the unit when the sealed bytes of one of them change. A Mac's process
-  opens its secrets at its start: launchd orders nothing.
+- **Secrets.** A host reads only the secrets its configuration names, and only its listed
+  modules' and users' own. `systemd.services.<unit>.secrets = { <name> = "sealed" | "derived"; }`:
+  a sealed name is the own `secrets/<name>.secret` of exactly one listed module, a derived one is
+  `Seed<Host>::derived_secret(name)` (a BLAKE3 label, 64 hex digits) and has no file; one kind per
+  name per host. `locket.secrets.<name> = true | { path; }` gives each user the host lists their
+  own `users/<user>/secrets/<name>.secret`, else a listed module's, and nothing without either.
+  `declaration` rekeys every candidate for each host (`Readable`, with associated data
+  `[source, placement]`); `lib.compose` keeps the named ones in `locket.process.secrets`, so no
+  other reaches the closure. On NixOS the oneshot `locket-secrets.service` alone opens them, on a
+  ramfs behind `/run/locket`: a service's at `/run/locket/<name>`, root's, loaded as a credential
+  and restarting the unit when a sealed one changes; a user's at `/run/locket/<user>/<name>`, the
+  user's alone, linked at `path` in the home. A Mac's process opens its primary user's at its
+  start. `diff` lists each service secret with its source and notes missing and unread files.
 - **The switch.** `locket switch`, a transient systemd unit, records its trial, activates as
   `switch-to-configuration test`, and commits the profile and boot entry once the process has
   folded the log while running the target; otherwise it reactivates the previous system and the
@@ -204,8 +212,13 @@ Stored on purpose: a host's journal cursor and a switch's trial, and the mode of
 - A record: a `log::Payload` with its topic, its writers in `protocol`'s `Writers::of`, its
   decisions on `protocol::fold::Ref`.
 - A provider: a module of `provision` implementing `Provider`, each kind with its `Info`.
-- A secret a NixOS unit reads: `modules/<module>/secrets/<name>.secret`, and
-  `locket.secrets.<unit> = [ "<name>" ]` (`nix/nixos/secrets.nix`), read at `%d/<name>`.
+- A secret a NixOS unit reads: `modules/<module>/secrets/<name>.secret` and
+  `systemd.services.<unit>.secrets.<name> = "sealed"`, or `"derived"` with no file
+  (`nix/nixos/secrets.nix`), read at `%d/<name>`.
+- A kind of value a host derives by name: a context label beside `DERIVED_SECRET` in
+  `identity::seed`, through `Seed<Host>::derived`.
+- A thing a host's configuration requires of the locket: a field of `build::Requirements`, read
+  by `diff`.
 
 ## Working here
 
@@ -228,9 +241,10 @@ Stored on purpose: a host's journal cursor and a switch's trial, and the mode of
   <clone> && nix develop -c cargo check -p daemon -p locket --all-targets'`.
 - Never run a locally built `locket deploy` in `~/code/infrastructure`; measure in a scratch clone.
 - Never read or print a key, token or `*.secret` file.
-- A credential a host, a service or a user on it needs is a `.secret` file in a module's `home/`,
-  or one a unit names in `locket.secrets.<unit>`: sealed in the repository, opened by that host's
-  key, placed at its path, and found there by the tool that needs it. Nothing reads a secret out
+- A credential a host, a service or a user on it needs is a module's or user's own
+  `secrets/<name>.secret` that the host's configuration names (`systemd.services.<unit>.secrets`
+  or `locket.secrets`), or a derived one: sealed in the repository, opened by that host's key,
+  placed at its path, and found there by the tool that needs it. Nothing reads a secret out
   for a caller, and no token is passed by hand or per command.
 - A provider account changes only through its files under `accounts/` and `deploy`; `diff` reads
   its state. No provider CLI, dashboard or one-off API call changes or inspects what the locket

@@ -42,7 +42,7 @@
 //! | `journal-cursor` | the forwarder | the journal: the last entry the log answered for |
 //! | `ssh/` | ssh's server | the host's seed and the users it carries |
 //! | `trial` | the switch and the confirming process | a switch under way |
-//! | the opened secrets, below `/run/locket-secrets` | `locket-secrets.service`, at boot and at each switch that changes a secret | the closure's rekeyed secrets and the host's seed |
+//! | the opened secrets, below `/run/locket` | `locket-secrets.service`, at boot and at each switch that changes a secret | the closure's rekeyed secrets and the host's seed |
 //! | the system profile and boot entries | the switch | the systems confirmed and committed |
 //!
 //! A host that loses its state directory loses only what it alone held: the forwarder sends its
@@ -115,8 +115,7 @@ pub struct Daemon {
     /// The process's configuration, as TOML
     #[arg(long)]
     pub config: PathBuf,
-    /// The link to the directory the host's secrets are opened into, which each secret's
-    /// destination links through
+    /// The link to the directory the secrets the host reads are opened into
     #[cfg(target_os = "macos")]
     #[arg(long)]
     pub secrets: PathBuf,

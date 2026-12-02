@@ -1,15 +1,16 @@
 //! [`Configuration`]: everything nix and a host's process read of one host, of either class,
 //! rendered as TOML. Evaluation passes it on standard input, `lib.compose` reads it with
 //! `builtins.fromTOML` as the value of the option tree `locket`, and the host's module writes its
-//! `process` table into the closure as the process's `--config`.
+//! `process` table, with the secrets the host reads of its `readable` ones, into the closure as
+//! the process's `--config`.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use declaration::{Declaration, Host, Machine, Membership, Port, Protocol, StateVersion};
+use declaration::{Declaration, Host, Machine, Membership, Port, Protocol, Readable, StateVersion};
 use identity::{Name, UserName};
 use nix::Platform;
-use protocol::process::{Content, File, Process};
+use protocol::process::{File, Process, RekeyedSecret, Secrets};
 use serde::Serialize;
 
 use crate::builder;
@@ -27,10 +28,10 @@ pub fn disk(name: &Name) -> PathBuf {
 }
 
 /// What `lib.compose` reads of one host, the option tree `locket`: its name, its platform, its
-/// state version, the names of the directories of managed files and named secrets, `home/` and
-/// `secrets/`, which a module's store copy leaves out, its modules, its users, the files it links
-/// to their store copies, its class with what that class alone reads, and its locket's
-/// membership. The locket's inputs reach `lib.compose` from the locket's flake.
+/// state version, the name of the directories of managed files, `home/`, which a module's store
+/// copy leaves out, its modules, its users, the files it links to their store copies, the
+/// secrets it may read, its class
+/// with what that class alone reads, and its locket's membership. The locket's inputs reach `lib.compose` from the locket's flake.
 ///
 /// The configuration holds what this host is and nothing of the rest of the locket but its
 /// guests, the hypervisor it runs on, and the locket's name and pinned identity. The base
@@ -47,15 +48,15 @@ pub(crate) struct Configuration {
     state_version: StateVersion,
     /// The name of the directories that hold managed files rather than module source, `home/`.
     files_directory: &'static str,
-    /// The name of the directories that hold a module's named secrets rather than module source,
-    /// `secrets/`.
-    secrets_directory: &'static str,
     /// The infrastructure modules the host's imports hold.
     modules: Vec<String>,
     /// The users the host carries.
     users: Vec<UserName>,
-    /// The managed files that link to their store copies.
+    /// The managed files, each linked to its store copy.
     files: Vec<File>,
+    /// Every secret the host may read, each rekeyed for it; `lib.compose` adds those its
+    /// configuration names to the process's secrets, and no other reaches the closure.
+    readable: Readable<RekeyedSecret>,
     /// The host's class, `class` in TOML, and what the class alone reads.
     #[serde(flatten)]
     class: Class,
@@ -150,29 +151,18 @@ struct Hypervisor {
     shares: Vec<String>,
 }
 
-/// Returns what the process of `host`, a host of `declaration`, reads of it: its users, its
-/// managed files that hold a secret and its named secrets, which the host opens, the roles it
-/// holds, and on the log's host, the log's credential.
+/// Returns what the process of `host`, a host of `declaration`, reads of it but its secrets, which
+/// `lib.compose` adds: its users, the roles it holds, and on the log's host, the log's
+/// credential.
 #[must_use]
 pub fn process(declaration: &Declaration, host: &Host) -> Process {
     let roles = declaration.topology().roles();
     Process {
         users: host.users().to_vec(),
-        files: host
-            .files()
-            .iter()
-            .filter(|file| secret(file))
-            .cloned()
-            .collect(),
-        secrets: host.secrets().clone(),
+        secrets: Secrets::default(),
         roles: roles.held(host.name()).collect(),
         log: (roles.log() == host.name()).then(|| declaration.log().clone()),
     }
-}
-
-/// Returns whether `file` holds a secret.
-fn secret(file: &File) -> bool {
-    matches!(file.content, Content::Secret(_))
 }
 
 /// Returns the users both `guest` and its hypervisor `hypervisor` carry, in the guest's order:
@@ -195,7 +185,6 @@ impl Configuration {
         host: &Host,
         state_version: StateVersion,
     ) -> Self {
-        let files = host.files().iter().filter(|file| !secret(file)).cloned();
         let shares = |guest: &declaration::Guest| guest.shares().map(str::to_owned).collect();
         let process = process(declaration, host);
         let class = match host.class() {
@@ -239,10 +228,10 @@ impl Configuration {
             platform: host.platform(),
             state_version,
             files_directory: declaration::HOME,
-            secrets_directory: declaration::SECRETS,
             modules: host.modules().to_vec(),
             users: host.users().to_vec(),
-            files: files.collect(),
+            files: host.files().to_vec(),
+            readable: host.secrets().clone(),
             class,
             membership: Some(declaration.membership()),
         }
@@ -256,10 +245,10 @@ impl Configuration {
             platform,
             state_version,
             files_directory: declaration::HOME,
-            secrets_directory: declaration::SECRETS,
             modules: Vec::new(),
             users: Vec::new(),
             files: Vec::new(),
+            readable: Readable::default(),
             class: Class::Nixos {
                 emulated_systems: BTreeSet::new(),
                 ports: ports(&[]),

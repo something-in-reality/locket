@@ -1,6 +1,7 @@
 # services.locket on a darwin host: the Mac's locket process, the launchd daemon `locket`, which
 # runs as the host's primary user, `system.primaryUser`, serves ssh, logging in that user alone,
-# opens the host's secrets below services.locket.secrets, and switches the Mac to the system the locket's log names for it;
+# opens that user's secrets below services.locket.secrets, at `<user>/<name>` and read by it
+# alone, and switches the Mac to the system the locket's log names for it;
 # and the sudoers rule that lets that user run, without a password, the commands that switch the
 # Mac's system, which locket.switch-commands states as the process runs them.
 #
@@ -22,9 +23,6 @@ let
   user = config.system.primaryUser;
   sudoers = config.security.sudo.extraConfig;
   toml = pkgs.formats.toml { };
-  others = lib.unique (
-    map (file: file.owner) (lib.filter (file: file.owner != user) cfg.process.files)
-  );
 in
 {
   options.services.locket.secrets = lib.mkOption {
@@ -33,7 +31,7 @@ in
     defaultText = lib.literalExpression ''"''${config.system.primaryUserHome}/Library/Application Support/locket/secrets"'';
     readOnly = true;
     internal = true;
-    description = "The link to the directory the process opens the host's secrets into: each named secret at `<name>`, each managed file at `home/<owner>/<path>`.";
+    description = "The link to the directory the process opens the primary user's secrets into, each at `<user>/<name>`.";
   };
 
   options.services.locket.launcher = lib.mkOption {
@@ -62,18 +60,10 @@ in
       '';
     }
     (lib.mkIf (user != null) {
-      # The process runs as the primary user, and opens that user's secrets alone.
-      assertions = [
-        {
-          assertion = others == [ ];
-          message = "secrets declared for users ${lib.concatStringsSep ", " others} not permitted: the host's process opens those of `system.primaryUser`, `${user}`, alone";
-        }
-      ];
-
       # launchd starts the launcher at boot, once the store is mounted, and again whenever it
       # exits; the process's standard error, with sshd's log, is the user's
-      # `~/Library/Logs/locket.log`. `--config` is locket.process as TOML: the managed files
-      # whose rekeyed secrets the process opens below `--secrets`. An activation that changes the
+      # `~/Library/Logs/locket.log`. `--config` is locket.process as TOML, with the rekeyed
+      # secrets the process opens below `--secrets`. An activation that changes the
       # process's program or configuration reloads the daemon, which launchd stops and starts.
       launchd.daemons.locket = {
         command = lib.escapeShellArgs [

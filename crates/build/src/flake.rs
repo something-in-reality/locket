@@ -9,6 +9,8 @@ use std::path::Path;
 use declaration::{Class, Declaration, Host, StateVersion};
 use identity::Name;
 use nix::{Daemon, Derivation, Expression, FileSystemObject, FlakeRef, Output, System, Tree};
+use protocol::process::{SecretName, Secrets};
+use serde::Deserialize;
 
 use crate::configuration::Configuration;
 use crate::error::{Error, Result};
@@ -44,6 +46,32 @@ const TOPLEVEL: &str = "config.system.build.toplevel";
 
 /// The attribute of a composed system its disk image is.
 const IMAGE: &str = "config.system.build.image";
+
+/// The attribute of a composed system that holds its configuration, `options.locket`.
+const LOCKET: &str = "config.locket";
+
+/// The function [`Requirements`] are evaluated by, of a composed system's `options.locket`.
+const REQUIREMENTS: &str = "locket: { \
+     secrets = { opened = locket.process.secrets; named = builtins.attrNames locket.secrets; }; }";
+
+/// What a host's composed system requires of the locket.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Requirements {
+    /// The secrets the host reads.
+    pub secrets: SecretRequirements,
+}
+
+/// The secrets a host reads, as its composed system holds them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SecretRequirements {
+    /// The secrets the host's process opens: its services' and each reader's.
+    pub opened: Secrets,
+    /// The names `locket.secrets` gives the host's users, of which each reader is given those
+    /// it has a file of.
+    pub named: BTreeSet<SecretName>,
+}
 
 /// A locket's flake ready to evaluate: the [`Declaration`] it borrows, the infrastructure
 /// directory it was read from as a tree in the store, the locket's `flake.nix` and `flake.lock` as
@@ -186,11 +214,25 @@ pub trait Evaluate {
     ///
     /// [`Error::Nix`](crate::Error::Nix) when the evaluation fails.
     fn system(&self, host: &Host) -> impl Future<Output = Result<Derivation<System>>>;
+
+    /// Evaluates what `host` requires of the locket ([`Requirements`]).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Nix`](crate::Error::Nix) when the evaluation fails.
+    fn requirements(&self, host: &Host) -> impl Future<Output = Result<Requirements>>;
 }
 
 impl Evaluate for Flake<'_> {
     async fn system(&self, host: &Host) -> Result<Derivation<System>> {
         self.compose(HOSTS, host, TOPLEVEL).await
+    }
+
+    async fn requirements(&self, host: &Host) -> Result<Requirements> {
+        let path = format!("{HOSTS}.\"{}\".{LOCKET}", host.name());
+        Ok(FlakeRef::from(&self.systems)
+            .apply(&path, REQUIREMENTS)
+            .await?)
     }
 }
 

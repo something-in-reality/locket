@@ -131,10 +131,14 @@ sealed. Writes the secret, sealed, at PATH; deploy opens it on each host that
 reads it. A secret's path is part of its seal, so a moved secret is sealed
 again: --from OLD opens the file at OLD and seals it as PATH.
 
+A user's secret is users/<user>/secrets/<name>.secret, a module's
+modules/<module>/secrets/<name>.secret, an account's token
+accounts/<provider>/token.secret.
+
 Examples:
-  locket seal users/dyl/home/.netrc.secret                      at the prompt
-  locket seal modules/backup/home/key.secret < key.pem          from a file
-  locket seal users/dyl/home/.netrc.secret --from modules/net/home/.netrc.secret";
+  locket seal users/dyl/secrets/netrc.secret                    at the prompt
+  locket seal modules/mail/secrets/resend-key.secret < key.txt  from a file
+  locket seal users/dyl/secrets/netrc.secret --from users/dyl/home/.netrc.secret";
 
 /// The examples of `update`.
 const UPDATE: &str = "\
@@ -615,23 +619,23 @@ mod tests {
 
     #[test]
     fn seal_takes_a_path_and_where_it_moved_from() {
-        let Command::Seal { path, from } = command(&["seal", "users/dyl/home/.netrc.secret"])
+        let Command::Seal { path, from } = command(&["seal", "users/dyl/secrets/netrc.secret"])
         else {
             panic!("expected seal");
         };
-        assert_eq!(path.to_string(), "users/dyl/home/.netrc.secret");
+        assert_eq!(path.to_string(), "users/dyl/secrets/netrc.secret");
         assert_eq!(from, None);
-        assert!(parse(&["seal", "users/dyl/.netrc"]).is_err());
+        assert!(parse(&["seal", "users/dyl/home/.netrc.secret"]).is_err());
         let Command::Seal { from, .. } = command(&[
             "seal",
-            "users/dyl/home/.netrc.secret",
+            "users/dyl/secrets/netrc.secret",
             "--from",
-            "modules/net/home/.netrc.secret",
+            "users/dyl/home/.netrc.secret",
         ]) else {
             panic!("expected seal");
         };
-        assert_eq!(from, Some(PathBuf::from("modules/net/home/.netrc.secret")));
-        assert!(parse(&["seal", "x", "--from", "users/dyl/home/.netrc.secret"]).is_err());
+        assert_eq!(from, Some(PathBuf::from("users/dyl/home/.netrc.secret")));
+        assert!(parse(&["seal", "x", "--from", "users/dyl/secrets/netrc.secret"]).is_err());
     }
 
     #[test]

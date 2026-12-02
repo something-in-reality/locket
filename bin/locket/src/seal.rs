@@ -96,16 +96,18 @@ mod tests {
     fn a_moved_secret_is_sealed_at_its_new_path() {
         let infrastructure = tempfile::tempdir().expect("a directory");
         let root = Seed::<Root>::generate();
-        let old: Secret = "users/dyl/home/.netrc.secret".parse().expect("a secret");
-        let new: Secret = "modules/net/home/.netrc.secret".parse().expect("a secret");
-        old.write(&root, infrastructure.path(), b"machine example.com")
-            .expect("sealed");
-        let from = Path::new("users/dyl/home/.netrc.secret");
+        let source = "users/dyl/home/.netrc.secret";
+        let file = infrastructure.path().join(source);
+        fs_err::create_dir_all(file.parent().expect("a directory")).expect("home/");
+        let sealed = root.seal(&[source.as_bytes()], b"machine example.com");
+        fs_err::write(&file, sealed.encode()).expect("sealed");
+        let new: Secret = "users/dyl/secrets/netrc.secret".parse().expect("a secret");
+        let from = Path::new(source);
         moved(&root, infrastructure.path(), from, &new).expect("moved");
         let opened = new.read(&root, infrastructure.path()).expect("opened");
         assert_eq!(opened.as_slice(), b"machine example.com");
-        assert!(!infrastructure.path().join(from).exists());
-        let own = Path::new("modules/net/home/.netrc.secret");
+        assert!(!file.exists());
+        let own = Path::new("users/dyl/secrets/netrc.secret");
         assert!(moved(&root, infrastructure.path(), own, &new).is_err());
 
         let source = "services/cloudflare/token.secret";

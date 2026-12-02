@@ -273,6 +273,9 @@ impl Seed<Cluster> {
 /// bound to.
 const LOG: &str = "belmont 2026-12-02 log seed";
 
+/// The BLAKE3 `derive_key` context of a secret a host derives by name.
+const DERIVED_SECRET: &str = "locket 2026-12-03 derived secret";
+
 /// The BLAKE3 `derive_key` context of a host's SSH host key.
 const SSH_HOST_KEY: &str = "belmont 2026-11-30 ssh host key";
 
@@ -303,6 +306,36 @@ impl Seed<Host> {
     #[must_use]
     pub fn ssh_user_key(&self) -> SecretKey {
         SecretKey::from_bytes(&derive(SSH_USER_KEY, &[self.bytes.as_slice()]))
+    }
+
+    /// Returns the secret the host derives by `name`: 32 bytes of BLAKE3 `derive_key` under its
+    /// own context of the seed's bytes followed by the name, as lowercase hex.
+    ///
+    /// The host derives it from its own seed, `deploy` from the root seed, so one key, host and
+    /// name give one value, whatever machine the host runs on.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::{Root, Seed};
+    ///
+    /// let root = Seed::<Root>::generate();
+    /// let host = root.child(&"dev".parse()?).child(&"dev-3".parse()?);
+    /// let password = host.derived_secret("admin-password");
+    /// assert_eq!(password.len(), 64);
+    /// assert_eq!(password, root.child(&"dev".parse()?).child(&"dev-3".parse()?).derived_secret("admin-password"));
+    /// assert_ne!(password, host.derived_secret("api-key"));
+    /// # Ok::<(), identity::Error>(())
+    /// ```
+    #[must_use]
+    pub fn derived_secret(&self, name: &str) -> Zeroizing<String> {
+        Zeroizing::new(hex::encode(self.derived(DERIVED_SECRET, name).as_slice()))
+    }
+
+    /// Returns the 32 bytes the host derives by `name` under `context`, one context per kind of
+    /// value it derives by name.
+    fn derived(&self, context: &'static str, name: &str) -> Zeroizing<[u8; 32]> {
+        derive(context, &[self.bytes.as_slice(), name.as_bytes()])
     }
 
     /// Opens the log's seed sealed to this host by [`Seed::seal_log`].
@@ -484,6 +517,18 @@ mod tests {
         assert_eq!(
             host.id().to_string(),
             "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
+        );
+    }
+
+    // Computed with b3sum's `--derive-key`: the host `dev-3` of `dev` under the known root.
+    #[test]
+    fn derived_secret_matches_the_known_answer() {
+        let host = fixture::known_root()
+            .child(&name("dev"))
+            .child(&name("dev-3"));
+        assert_eq!(
+            *host.derived_secret("admin-password"),
+            "a7b9095086b2cfd2c821e3b5a5f1cb8ff228c35dbc5baea72d7d79055221226e"
         );
     }
 

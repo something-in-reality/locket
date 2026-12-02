@@ -41,7 +41,7 @@ locket new         # writes locket.toml, and ~/.config/locket/key if there is no
 | `status [LOCKET]` | Show what each host is and the system it runs | `locket status --watch` |
 | `ssh <HOST> [-- <COMMAND>...]` | Run a command or open a shell on a host; `USER@HOST` logs in as USER, `LOCKET/HOST` names a host of a chain | `locket ssh root@dev -- journalctl -f` |
 | `new [NAME]` | Start a locket, make it a chain (`new chain`), or add a locket to a chain | `locket new` |
-| `seal <PATH>` | Seal a secret into a `.secret` file at PATH; `--from OLD` seals a moved one again | `locket seal users/alice/home/.netrc.secret` |
+| `seal <PATH>` | Seal a secret into a `.secret` file at PATH; `--from OLD` seals a moved one again | `locket seal users/alice/secrets/netrc.secret` |
 | `update [INPUT]...` | Update the locket's pinned inputs; writes the lock file only | `locket update nixpkgs` |
 | `image <HOST>` | Build the disk image a machine of its own boots, written to `HOST.raw` | `locket image server` |
 
@@ -143,10 +143,32 @@ Each `.nix` file is `{ inputs?; nixos?; darwin?; }`. A module, `modules/shell/de
 }
 ```
 
-A `home/` directory beside it holds files placed in each user's home, and a module's
-`secrets/<name>.secret` a named secret a service reads: on NixOS,
-`locket.secrets.<service> = [ "<name>" ]` gives it to the service as a credential. A file ending
-in `.secret` is sealed under the key; `locket seal` writes one.
+A module's folder and a user's folder, `users/<user>/`, are the same kind of folder:
+`default.nix`, a `home/` directory of plain files placed in the home (a module's in each user's,
+a user's in their own), and a `secrets/` directory of that folder's own secrets,
+`secrets/<name>.secret`, each sealed under the key by `locket seal`. A host reads a secret only
+where its configuration names it, and only its listed modules' and users' own:
+
+```nix
+{
+  nixos = {
+    # A service's: a listed module's sealed file, or derived from the host's key and the name.
+    systemd.services.mail.secrets = {
+      resend-key = "sealed";       # /run/locket/resend-key, as the credential %d/resend-key
+      admin-password = "derived";  # 64 hex digits, the same each time the host is created
+    };
+    # Each user's: their own users/<user>/secrets/<name>.secret, else a listed module's.
+    locket.secrets = {
+      git-token = true;                    # /run/locket/<user>/git-token
+      docker.path = ".docker/config.json"; # also linked there in the home
+    };
+  };
+}
+```
+
+A user's secret is readable by that user alone; a service's by root, which hands it to the
+service. `diff` lists each secret a host's services read with its source, and notes a user
+without a file `locket.secrets` names and a secret file no host reads.
 
 Accounts at Cloudflare, GitHub, Resend, Google Workspace and Google Cloud live in
 `accounts/<provider>/<account>/`, one file per resource, beside the provider's sealed token.
@@ -221,7 +243,7 @@ package build.
 
 From 1.0 these keep their form within a major version: the command line above; the locket's
 files (`locket.toml`, `chain/<name>.toml`, a module's `{ inputs?; nixos?; darwin?; }`, `home/`,
-`secrets/`, `.secret`, `accounts/`); the key at `~/.config/locket/key`; every persisted form (a later 1.x
+`secrets/`, `.secret`, `locket.secrets`, `systemd.services.<unit>.secrets`, `accounts/`); the key at `~/.config/locket/key`; every persisted form (a later 1.x
 reads what an earlier one wrote; a new form is a new version of its format); a host's membership
 at `/etc/locket/membership.toml`; the ssh configuration under `~/.ssh/locket/`. The crates' Rust
 interfaces, the Nix modules' internal options, the commands `locket help --all` adds and the

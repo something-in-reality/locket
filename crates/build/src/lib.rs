@@ -65,7 +65,7 @@ mod system_configuration;
 pub use builder::{boots_own_image, builder};
 pub use configuration::{GUESTS, disk, process};
 pub use error::{Error, Result};
-pub use flake::{Evaluate, Flake};
+pub use flake::{Evaluate, Flake, Requirements, SecretRequirements};
 pub use image::{Image, volume};
 pub use inputs::{FLAKE, FLAKE_LOCK, InputName, Moved, Update, update};
 pub use system_configuration::SystemConfiguration;

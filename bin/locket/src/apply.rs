@@ -42,7 +42,7 @@ use std::time::Duration;
 
 use anstream::{eprintln, print, println};
 use anyhow::{Context as _, Result, anyhow, bail};
-use declaration::{Class, MEMBERSHIP, Membership};
+use declaration::{Class, MEMBERSHIP, Membership, Secret};
 use futures_util::future::{join_all, select_ok, try_join_all};
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use identity::{EndpointId, Host, Id, Name, RelayUrl, Root, Seed};
@@ -55,7 +55,7 @@ use protocol::fold::Ref;
 use protocol::{Build, Change, Closure, Declaration, Diagnostic, Folds, Outcome};
 use tokio::sync::oneshot;
 
-use build::{Evaluate, SystemConfiguration};
+use build::{Evaluate, Requirements, SystemConfiguration};
 
 use crate::cluster::{Cluster, warn_skipped};
 use crate::create::{self, Disks};
@@ -353,6 +353,16 @@ async fn sections(
         "{}",
         report::plans(sections.as_ref().map(Option::as_ref), resources, &layout)
     );
+    for line in machines
+        .iter()
+        .flatten()
+        .flat_map(|(plan, _)| plan.secrets())
+    {
+        println!("{line}");
+    }
+    for note in machines.iter().flatten().flat_map(|(plan, _)| plan.notes()) {
+        eprintln!("{note}");
+    }
     if services.as_ref().is_some_and(Services::failed) {
         failed.insert("accounts");
     }
@@ -424,9 +434,58 @@ struct Plan {
     /// cloud hosts the accounts section creates, holds of its credential
     /// ([`Credentials::check`]).
     credentials: BTreeMap<Name, Held>,
+    /// What each host requires of the locket, as its system evaluates.
+    requirements: BTreeMap<Name, Requirements>,
+    /// The secret files of modules and users no host of the locket reads.
+    unread: Vec<Secret>,
 }
 
 impl Plan {
+    /// Returns a note for each name `locket.secrets` gives a host's users that one of them has
+    /// no file of, and for each secret file no host reads.
+    fn notes(&self) -> impl Iterator<Item = String> {
+        let missing = self.requirements.iter().flat_map(|(host, requirements)| {
+            let secrets = &requirements.secrets;
+            secrets.opened.users.iter().flat_map(move |(user, opened)| {
+                secrets
+                    .named
+                    .iter()
+                    .filter(|name| !opened.contains_key(*name))
+                    .map(move |name| {
+                        format!(
+                            "note: user `{user}` of host `{host}` has no secret `{name}`, which \
+                             `locket.secrets` names; seal `users/{user}/secrets/{name}.secret`"
+                        )
+                    })
+            })
+        });
+        let unread = self.unread.iter().map(|secret| {
+            format!(
+                "note: secret `{secret}` is read by no host of locket `{}`",
+                self.cluster
+            )
+        });
+        missing.chain(unread)
+    }
+
+    /// Returns the lines that list each secret each host's services read with its source, by
+    /// host: `secrets of host `mail``, then `  resend-key  sealed file`.
+    fn secrets(&self) -> impl Iterator<Item = String> {
+        self.requirements.iter().flat_map(|(host, requirements)| {
+            let opened = &requirements.secrets.opened;
+            let sealed = opened.services.keys().map(|name| (name, "sealed file"));
+            let derived = opened.derived.iter().map(|name| (name, "derived"));
+            let sources: BTreeMap<_, _> = sealed.chain(derived).collect();
+            let width = sources.keys().map(|name| name.as_str().len()).max();
+            let heading = width.map(|_| format!("secrets of host `{host}`"));
+            heading
+                .into_iter()
+                .chain(sources.into_iter().map(move |(name, source)| {
+                    format!("  {name:<width$}  {source}", width = width.unwrap_or(0))
+                }))
+        })
+    }
+
     /// Returns what the machines section shows of the plan: the locket, the log's host, what the
     /// plan is read against, and each host's line ([`report::planned`]), this Mac's with its host
     /// name and the host's where they differ.
@@ -520,12 +579,16 @@ impl<'a> Context<'a> {
                 .map(|(host, &id)| async move {
                     let _bar = live.bar(table, &layout::Name::from(host.as_str()), "evaluating");
                     let declared = declaration.host(host)?;
-                    let derivation = evaluate.system(declared).await;
+                    let (derivation, requirements) =
+                        tokio::join!(evaluate.system(declared), evaluate.requirements(declared));
                     let derivation =
                         derivation.with_context(|| format!("failed to evaluate host `{host}`"))?;
+                    let requirements = requirements.with_context(|| {
+                        format!("failed to evaluate what host `{host}` requires")
+                    })?;
                     let builder =
                         build::builder(declaration, declared).map(|builder| ids[builder.name()]);
-                    Ok::<_, anyhow::Error>((host, id, builder, derivation))
+                    Ok::<_, anyhow::Error>((host, id, builder, derivation, requirements))
                 })
                 .buffered(ids.len());
             evaluated.try_collect::<Vec<_>>().await
@@ -576,7 +639,16 @@ impl<'a> Context<'a> {
         let mut builds = BTreeMap::new();
         let mut held = Vec::new();
         let mut reused = Vec::new();
-        for (host, id, builder, derivation) in evaluated {
+        let mut read = BTreeSet::new();
+        let mut requirements = BTreeMap::new();
+        for (host, id, builder, derivation, required) in evaluated {
+            let opened = &required.secrets.opened;
+            let users = opened.users.values().flat_map(BTreeMap::values);
+            read.extend(
+                (opened.services.values().chain(users))
+                    .map(|secret| secret.associated_data[0].clone()),
+            );
+            requirements.insert(host.clone(), required);
             let named = newest
                 .and_then(|newest| newest.builds().get(&id))
                 .filter(|named| named.system() == System::from(&derivation));
@@ -627,6 +699,11 @@ impl<'a> Context<'a> {
             guests,
             changes,
             credentials: checked,
+            unread: (declaration.secrets().iter())
+                .filter(|secret| !read.contains(&secret.to_string()))
+                .cloned()
+                .collect(),
+            requirements,
         };
         let context = Context {
             cluster,
@@ -957,8 +1034,11 @@ fn unreached(refusals: &[String]) -> anyhow::Error {
 pub(crate) mod tests {
     use std::path::PathBuf;
 
+    use build::SecretRequirements;
+    use identity::UserName;
     use log::Offset;
     use nix::StorePath;
+    use protocol::process::{RekeyedSecret, SecretName, Secrets};
     use protocol::{Deploy, Deploys, Progresses, Status, Statuses};
     use tokio::sync::watch;
 
@@ -1280,6 +1360,8 @@ pub(crate) mod tests {
             guests: BTreeSet::new(),
             changes: BTreeMap::new(),
             credentials: BTreeMap::new(),
+            requirements: BTreeMap::new(),
+            unread: Vec::new(),
         }
     }
 
@@ -1328,6 +1410,59 @@ pub(crate) mod tests {
             ]
         );
         assert_eq!(shown("a", 1), format!("26.11 ({})", "1".repeat(8)));
+    }
+
+    // Each secret a host's services read is listed with its source, by host. A user without a
+    // file of a name `locket.secrets` gives, and a secret file no host reads, are each a note
+    // naming the file.
+    #[test]
+    fn secrets_list_their_sources_and_note_what_is_missing_or_unread() {
+        let mut plan = plan(&[("a", 1)], Against::Nothing);
+        assert_eq!(plan.notes().count(), 0);
+        assert_eq!(plan.secrets().count(), 0);
+        let secret = |name: &str| name.parse::<SecretName>().expect("a secret's name");
+        let sealed = || RekeyedSecret {
+            sealed: Seed::<Root>::generate()
+                .child(&name("dev"))
+                .child(&name("a"))
+                .seal(&[b"", b""], b""),
+            associated_data: [String::new(), String::new()],
+        };
+        let dyl: UserName = "dyl".parse().expect("a user");
+        let opened = Secrets {
+            services: BTreeMap::from([(secret("resend-key"), sealed())]),
+            derived: BTreeSet::from([secret("admin-password")]),
+            users: BTreeMap::from([(dyl, BTreeMap::from([(secret("git-token"), sealed())]))]),
+        };
+        let named = BTreeSet::from([secret("git-token"), secret("docker")]);
+        plan.requirements = BTreeMap::from([(
+            name("a"),
+            Requirements {
+                secrets: SecretRequirements { opened, named },
+            },
+        )]);
+        plan.unread = vec![
+            "modules/mail/secrets/relay-key.secret"
+                .parse()
+                .expect("a secret"),
+        ];
+        assert_eq!(
+            plan.secrets().collect::<Vec<_>>(),
+            [
+                "secrets of host `a`",
+                "  admin-password  derived",
+                "  resend-key      sealed file",
+            ]
+        );
+        assert_eq!(
+            plan.notes().collect::<Vec<_>>(),
+            [
+                "note: user `dyl` of host `a` has no secret `docker`, which `locket.secrets` \
+                 names; seal `users/dyl/secrets/docker.secret`",
+                "note: secret `modules/mail/secrets/relay-key.secret` is read by no host of \
+                 locket `dev`",
+            ]
+        );
     }
 
     // A host whose two systems' configurations read says what changes, the store hash after;

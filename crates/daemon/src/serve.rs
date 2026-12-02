@@ -142,7 +142,7 @@ pub async fn serve(
     let socket = platform.store().to_owned();
     let tasks = async {
         if let Some(link) = secrets {
-            secrets::open(&process.files, &process.secrets, credential.seed(), link)?;
+            secrets::open(&process.secrets, credential.seed(), link)?;
         }
         let reloads = platform.reloads()?;
         platform.ready()?;

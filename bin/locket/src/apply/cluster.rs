@@ -36,6 +36,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use build::{Requirements, SecretRequirements};
 use daemon::test_utils::{Bound, EVENTS, Platform, Reporter, serve};
 use futures_util::{Stream, stream};
 use identity::{Credential, Names};
@@ -47,7 +48,7 @@ use log::server::{Asked, Mode, Server};
 use log::{Payload, Record};
 use nix::test_utils::Store;
 use protocol::fold::Ref;
-use protocol::process::Process;
+use protocol::process::{Process, SecretName};
 use protocol::{Counts, Relay, Stage};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
@@ -76,16 +77,15 @@ const BACKOFF: Duration = Duration::from_millis(50);
 /// The longest a scenario waits for the locket to reach a state.
 const WAIT: Duration = Duration::from_secs(60);
 
-/// The plaintext of the user's secret, which every host opens.
+/// The plaintext of the secret every host reads.
 const TOKEN: &str = "a token";
 
-/// The user's secret, which every host opens, below the declaration.
-fn token(user: &str) -> String {
-    format!("users/{user}/home/.token.secret")
-}
+/// The secret every host's user reads, the own secret of the module `base` every host lists.
+const TOKEN_SECRET: &str = "modules/base/secrets/token.secret";
 
-/// The secret of the module `reader`, which `b` lists, below the declaration.
-const GREETING: &str = "modules/reader/home/greeting.secret";
+/// The secret the user of a host listing the module `reader`, as `b` does, reads, that module's
+/// own.
+const GREETING: &str = "modules/reader/secrets/greeting.secret";
 
 /// What the evaluation writes a host's system as: the host, its modules, and what its process
 /// reads, which a machine's switch compares.
@@ -97,13 +97,35 @@ struct Composed {
 }
 
 impl Composed {
-    /// Returns what `host` of `declaration` is composed of.
+    /// Returns what `host` of `declaration` is composed of: its process holds the secrets its
+    /// users read, as `lib.compose` keeps those `locket.secrets` names ([`Composed::named`]) of
+    /// the ones each user may read: `token` on every host and `greeting` on a host that lists the
+    /// module `reader`.
     fn of(declaration: &declaration::Declaration, host: &declaration::Host) -> Composed {
-        Composed {
+        let mut composed = Composed {
             host: host.name().to_string(),
             modules: host.modules().to_vec(),
             process: build::process(declaration, host),
-        }
+        };
+        let named = Composed::named();
+        composed.process.secrets.users = host
+            .secrets()
+            .users
+            .iter()
+            .map(|(user, secrets)| {
+                let mut secrets = secrets.clone();
+                secrets.retain(|name, _| named.contains(name));
+                (user.clone(), secrets)
+            })
+            .collect();
+        composed
+    }
+
+    /// Returns the names `locket.secrets` gives every host's users.
+    fn named() -> BTreeSet<SecretName> {
+        ["token", "greeting"]
+            .map(|name| name.parse().expect("a secret's name"))
+            .into()
     }
 
     /// Returns the system at `system` in `store`.
@@ -142,6 +164,15 @@ struct Evaluation<'a> {
 impl Evaluate for Evaluation<'_> {
     async fn system(&self, host: &declaration::Host) -> build::Result<Derivation<System>> {
         Ok(Composed::of(self.declaration, host).derivation(self.store))
+    }
+
+    async fn requirements(&self, host: &declaration::Host) -> build::Result<Requirements> {
+        Ok(Requirements {
+            secrets: SecretRequirements {
+                opened: Composed::of(self.declaration, host).process.secrets,
+                named: Composed::named(),
+            },
+        })
     }
 }
 
@@ -519,10 +550,11 @@ impl Node {
         Machine::running(&self.dir)
     }
 
-    /// Returns the plaintext of the secret opened at `path` below `owner`'s directory, `None`
-    /// while none is.
-    fn opened(&self, owner: &str, path: &str) -> Option<String> {
-        std::fs::read_to_string(self.dir.join("secrets").join("home").join(owner).join(path)).ok()
+    /// Returns the plaintext of this process's user's secret `name` opened, `None` while none
+    /// is.
+    fn opened(&self, name: &str) -> Option<String> {
+        let user = uzers::get_current_username().expect("this process's user");
+        std::fs::read_to_string(self.dir.join("secrets").join(user).join(name)).ok()
     }
 
     /// Returns how many times the process has started.
@@ -745,7 +777,7 @@ impl Fixture {
         let lookup = MemoryLookup::new();
         let store = Store::serve(&dir.path().join("nix.sock"));
         let seed = Seed::read(&root).expect("the root seed");
-        seal(&declaration, &seed, &token(&user), TOKEN);
+        seal(&declaration, &seed, TOKEN_SECRET, TOKEN);
         seal(&declaration, &seed, GREETING, "first");
         let mut modules: BTreeMap<String, Vec<String>> = HOSTS
             .iter()
@@ -991,7 +1023,7 @@ impl Fixture {
     }
 
     /// Waits until every host the newest `Declaration` names runs the system it names, and
-    /// opens the user's secret.
+    /// opens the secret every host reads.
     async fn converged(&self) {
         self.until("the cluster to converge", |folds| {
             let Some(newest) = folds.declaration() else {
@@ -1005,7 +1037,7 @@ impl Fixture {
         })
         .await;
         eventually("each host to open its secret", || {
-            let token = |host: &Node| host.opened(&self.user, ".token");
+            let token = |host: &Node| host.opened("token");
             self.hosts
                 .values()
                 .all(|host| token(host).as_deref() == Some(TOKEN))
@@ -1117,7 +1149,7 @@ fn base(store: &Store) -> System {
 
 /// Seals `plaintext` under `root` as the secret `path` of the declaration in `declared`.
 fn seal(declared: &Path, root: &Seed<Root>, path: &str, plaintext: &str) {
-    let secret: declaration::Secret = path.parse().expect("a secret");
+    let secret: Secret = path.parse().expect("a secret");
     secret
         .write(root, declared, plaintext.as_bytes())
         .expect("the secret sealed");
@@ -1310,9 +1342,7 @@ async fn converge() {
             );
         }
         assert_eq!(
-            fixture.hosts["b"]
-                .opened(&fixture.user, "greeting")
-                .as_deref(),
+            fixture.hosts["b"].opened("greeting").as_deref(),
             Some("first")
         );
         let deploys = fixture.records::<protocol::Deploy>().await;
@@ -1409,10 +1439,7 @@ async fn secret() {
         assert_eq!(applied.planned(Change::Changes), BTreeSet::from(["b"]));
         fixture.converged().await;
         eventually("b to open the new secret", || {
-            fixture.hosts["b"]
-                .opened(&fixture.user, "greeting")
-                .as_deref()
-                == Some("second")
+            fixture.hosts["b"].opened("greeting").as_deref() == Some("second")
         })
         .await;
         assert!(fixture.hosts["b"].starts() > starts);
@@ -1584,9 +1611,7 @@ async fn wiped_state() {
         settle().await;
         assert_eq!(fixture.statuses("b").await, b);
         assert_eq!(
-            fixture.hosts["b"]
-                .opened(&fixture.user, "greeting")
-                .as_deref(),
+            fixture.hosts["b"].opened("greeting").as_deref(),
             Some("first")
         );
         fixture.host("a").wipe().await;

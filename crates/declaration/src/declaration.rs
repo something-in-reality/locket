@@ -6,21 +6,22 @@ use std::path::{Path, PathBuf};
 use identity::{Credential, Id, Name, Names, Root, Sealed, Seed};
 use nix::{FileSystemObject, FlakeRef};
 use protocol::Topology;
-use protocol::process::{File, RekeyedSecret};
+use protocol::process::RekeyedSecret;
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
-use crate::file::{self, Rekey};
-use crate::host::{Class, Declared, Host, Machine};
+use crate::file;
+use crate::host::{Class, Host, Machine};
 use crate::manifest::Manifest;
 use crate::membership::{Membership, Pinned};
-use crate::secret::Secret;
+use crate::secret::{self, Secret};
 use crate::tree::Imports;
 
 /// A locket, resolved onto every host, with the directory it sits in.
 ///
 /// A `Declaration` exists only if the locket's file parses, its tree walks and every host composes.
-/// Each [`Host`] holds what it composes, each secret rekeyed under the host's seed. A darwin host
+/// Each [`Host`] holds what it composes, and every secret of the locket rekeyed under the host's
+/// seed, of which its configuration names those it opens. A darwin host
 /// may hold `log` and `object` but not `builder`. The log's seed is sealed to the host that holds
 /// `log`.
 ///
@@ -46,6 +47,7 @@ pub struct Declaration {
     nix_darwin: Option<FlakeRef>,
     topology: Topology,
     hosts: BTreeMap<Name, Host>,
+    secrets: Vec<Secret>,
     log: Sealed,
     directory: FileSystemObject,
 }
@@ -54,8 +56,8 @@ impl Declaration {
     /// Reads the locket at `path`, `locket.toml` or `chain/<name>.toml`, and its directory, and
     /// resolves every host under `root`.
     ///
-    /// Every id derives from `root` and the declaration. Each secret a host reads is opened under
-    /// `root` and sealed under the host's seed; sealing is deterministic, so an unchanged secret
+    /// Every id derives from `root` and the declaration. Each secret a host may read
+    /// ([`Readable`](crate::Readable)) is opened under `root` and sealed under the host's seed; sealing is deterministic, so an unchanged secret
     /// seals to unchanged bytes.
     ///
     /// # Errors
@@ -73,8 +75,9 @@ impl Declaration {
     /// the walked `imports` under `root`.
     fn new(manifest: Manifest, root: &Seed<Root>, imports: &Imports) -> Result<Self> {
         let cluster = root.child(&manifest.name);
+        let secrets = secret::secrets(&manifest.directory)?;
         let mut plaintexts: BTreeMap<String, Zeroizing<Vec<u8>>> = BTreeMap::new();
-        let hosts = manifest.hosts(imports, |host, source, associated_data| {
+        let hosts = manifest.hosts(imports, &secrets, |host, source, associated_data| {
             if !plaintexts.contains_key(source) {
                 let opened = source.parse::<Secret>()?.open(root, &manifest.directory)?;
                 plaintexts.insert(source.to_owned(), opened);
@@ -102,6 +105,7 @@ impl Declaration {
             file: manifest.file,
             cluster: pinned,
             hosts,
+            secrets,
             directory: manifest.directory,
         })
     }
@@ -182,6 +186,12 @@ impl Declaration {
         })
     }
 
+    /// Returns each secret of the locket a host may read: a module's own and a user's own.
+    #[must_use]
+    pub fn secrets(&self) -> &[Secret] {
+        &self.secrets
+    }
+
     /// Returns the locket's topology: each host's name and id, and the hosts of each role.
     #[must_use]
     pub fn topology(&self) -> &Topology {
@@ -223,19 +233,29 @@ impl Manifest {
         Declaration::new(self, root, &imports)
     }
 
-    /// Resolves every host from the walked `imports`, each secret rekeyed by `rekey`.
+    /// Resolves every host from the walked `imports`, with each of `secrets` it may read
+    /// ([`secret::readable`]) rekeyed for it by `rekey`, given its source and where the host
+    /// places it.
     fn hosts(
         &self,
         imports: &Imports,
+        secrets: &[Secret],
         mut rekey: impl FnMut(&Name, &str, [&str; 2]) -> Result<RekeyedSecret>,
     ) -> Result<BTreeMap<Name, Host>> {
         let document = &self.document;
         let resolved = document.hosts.iter().map(|(name, declared)| {
             let platform = document.platform(name);
-            let mut rekey =
-                |source: &str, associated_data: [&str; 2]| rekey(name, source, associated_data);
-            let (modules, files) = composed(name, declared, imports, &mut rekey)?;
-            let secrets = file::secrets(name, declared, imports, &mut rekey)?;
+            let files = file::files(name, declared, imports)?;
+            let modules = declared
+                .imports()
+                .flat_map(|import| imports[import].modules.iter().cloned())
+                .collect();
+            let secrets = secret::readable(name, secrets, declared.imports())?.try_map(
+                |secret, placement| {
+                    let source = secret.to_string();
+                    rekey(name, &source, [&source, &placement])
+                },
+            )?;
             let host = Host {
                 name: name.clone(),
                 platform,
@@ -251,20 +271,4 @@ impl Manifest {
         });
         resolved.collect()
     }
-}
-
-/// Returns the modules and managed files the imports of host `name`, `declared`, compose from the
-/// walked `imports`, each secret rekeyed by `rekey`.
-fn composed(
-    name: &Name,
-    declared: &Declared,
-    imports: &Imports,
-    rekey: Rekey<'_>,
-) -> Result<(Vec<String>, Vec<File>)> {
-    let files = file::files(name, declared, imports, rekey)?;
-    let modules = declared
-        .imports()
-        .flat_map(|import| imports[import].modules.iter().cloned())
-        .collect();
-    Ok((modules, files))
 }

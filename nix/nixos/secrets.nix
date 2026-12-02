@@ -1,7 +1,7 @@
 # The host's secrets on NixOS: locket-secrets.service, the one unit that opens them below
-# services.locket.secrets, `/run/locket`; and locket.secrets, the named secrets each unit reads,
-# which order the unit after the opener, load into it as credentials, and restart it when one of
-# them changes.
+# services.locket.secrets, `/run/locket`; and systemd.services.<name>.secrets, the secrets a
+# service reads, each sealed or derived, which order the service after the opener, load into it
+# as credentials, and restart it when a sealed one changes.
 {
   config,
   lib,
@@ -18,49 +18,20 @@ let
   # swap, which a tmpfs may write its pages to.
   generations = "${link}.d";
 
-  # The sealed bytes of the named secret `name`, which the unit `unit` reads. Sealing is AES-SIV
-  # under the host's seed, deterministic, so they change exactly when the secret's plaintext or
-  # its source does.
-  sealed =
-    unit: name:
-    (config.locket.process.secrets.${name}
-      or (throw "secret `${name}`, which `${unit}.service` reads, is not among the host's named secrets")
-    ).sealed;
-
-  # The named secrets one unit reads, and whether it reloads rather than restarts when one
-  # changes.
-  reader = types.submodule {
-    options = {
-      names = mkOption {
-        type = types.listOf types.str;
-        description = "The named secrets the unit reads, each a module's `secrets/<name>.secret`.";
-      };
-      reload = mkOption {
-        type = types.bool;
-        default = false;
-        description = "Whether a change to one of the unit's secrets reloads the unit, refreshing its credentials (`RefreshOnReload=credentials`), rather than restarting it: for a unit whose reload reads its credentials again.";
-      };
-    };
-  };
-
-  # What reading `secrets` gives the unit `unit`.
+  # What reading `secrets`, each name's kind, gives a service.
   read =
-    unit: secrets:
-    let
-      names = lib.unique secrets.names;
-      triggers = map (sealed unit) names;
-    in
-    {
-      # Wanted and ordered after: the unit's start waits for the secrets, and the unit restarts
-      # with its triggers alone, not each time locket-secrets.service runs again.
+    secrets:
+    lib.mkIf (secrets != { }) {
+      # Wanted and ordered after: the service's start waits for the secrets, and the service
+      # restarts with its triggers alone, not each time locket-secrets.service runs again.
       wants = [ "locket-secrets.service" ];
       after = [ "locket-secrets.service" ];
-      restartTriggers = lib.mkIf (!secrets.reload) triggers;
-      reloadTriggers = lib.mkIf secrets.reload triggers;
-      serviceConfig = {
-        LoadCredential = map (name: "${name}:${link}/${name}") names;
-        RefreshOnReload = lib.mkIf secrets.reload "credentials";
-      };
+      # Sealing is AES-SIV under the host's seed, deterministic, so a secret's sealed bytes
+      # change exactly when its plaintext does; a derived secret changes with the seed alone.
+      restartTriggers = lib.mapAttrsToList (
+        name: _: config.locket.process.secrets.services.${name}.sealed
+      ) (lib.filterAttrs (_: kind: kind == "sealed") secrets);
+      serviceConfig.LoadCredential = lib.mapAttrsToList (name: _: "${name}:${link}/${name}") secrets;
     };
 
   # The unit that opens the host's secrets.
@@ -80,14 +51,13 @@ let
         (lib.getExe config.services.locket.package)
         "secrets"
         "--config"
-        (toml.generate "locket-secrets.toml" { inherit (config.locket.process) files secrets; })
+        (toml.generate "locket-secrets.toml" { inherit (config.locket.process) secrets; })
         "--secrets"
         link
       ];
       # The seed the secrets are sealed under.
       LoadCredential = "locket:/boot/locket";
-      # The unit writes below /run alone, and gives each owner its files: it chowns them, then
-      # changes the mode of and removes directories its owners hold.
+      # The unit writes below /run alone, and gives each user's secrets to the user.
       ProtectSystem = "strict";
       ReadWritePaths = [ "/run" ];
       ProtectHome = true;
@@ -126,53 +96,54 @@ in
     default = "/run/locket";
     readOnly = true;
     internal = true;
-    description = "The link to the directory locket-secrets.service opens the host's secrets into, on a ramfs: each named secret at `<name>`, root's and read by root alone, and each managed file at `home/<owner>/<path>`.";
+    description = "The link to the directory locket-secrets.service opens the host's secrets into, on a ramfs: a service's at `<name>`, root's and read by root alone; a user's at `<user>/<name>`, the user's and read by the user alone.";
   };
 
-  options.locket = mkOption {
-    type = types.submodule {
-      options.secrets = mkOption {
-        type = types.attrsOf (types.coercedTo (types.listOf types.str) (names: { inherit names; }) reader);
-        default = { };
-        example = lib.literalExpression ''
-          {
-            stalwart = [
-              "environment"
-              "relay-key"
-            ];
-            mailbox = {
-              names = [ "password" ];
-              reload = true;
+  options.systemd.services = mkOption {
+    type = types.attrsOf (
+      types.submodule (
+        { config, ... }:
+        {
+          options.secrets = mkOption {
+            type = types.attrsOf (
+              types.enum [
+                "sealed"
+                "derived"
+              ]
+            );
+            default = { };
+            example = {
+              resend-key = "sealed";
+              admin-password = "derived";
             };
-          }
-        '';
-        description = ''
-          The named secrets each systemd service reads, by the service's name: a list of names,
-          each a module's `secrets/<name>.secret`; or `{ names = [ … ]; reload = true; }` for a
-          service whose reload reads its credentials again. The service starts after
-          `locket-secrets.service` has opened them, takes each through `LoadCredential=` under
-          its name, which systemd copies at the service's start into the service's
-          `$CREDENTIALS_DIRECTORY`, readable by the service's user alone, and restarts, or
-          reloads, when one of them changes and on no other secret's change.
+            description = ''
+              The secrets the service reads, by name, each of a kind: `sealed`, the own secret
+              `modules/<module>/secrets/<name>.secret` of a module the host lists, which one
+              module alone holds, else evaluation fails; or `derived`, 32 bytes the host derives
+              from its seed and the name, as 64 lowercase hex digits, the same for one name across
+              the host's services and across recreating the host, which no listed module may hold
+              a file of. A name has one kind on a host, and is no user's name.
 
-          A service reads a secret at `%d/<name>`. `EnvironmentFile=` is read before the
-          credentials exist, so a service that takes a secret as its environment names
-          `/run/locket/<name>`, which systemd reads as root, and lists the name all the same.
-          The mail module's server:
+              The host opens each at `/run/locket/<name>`, root's. The service starts after
+              `locket-secrets.service` has opened them, takes each through
+              `LoadCredential=<name>:/run/locket/<name>`, which systemd copies at the service's
+              start into its `$CREDENTIALS_DIRECTORY`, readable by the service's user alone, and
+              restarts when a sealed one changes and on no other secret's change.
 
-          ```nix
-          locket.secrets.stalwart = [
-            "environment"
-            "relay-key"
-          ];
-          systemd.services.stalwart.serviceConfig.EnvironmentFile = "/run/locket/environment";
-          ```
-        '';
-      };
-    };
+              The service reads a secret at `%d/<name>`. `EnvironmentFile=` is read before the
+              credentials exist, so a service that takes a secret as its environment names
+              `/run/locket/<name>`, which systemd reads as root, and lists the secret all the
+              same.
+            '';
+          };
+          config = read config.secrets;
+        }
+      )
+    );
   };
 
   config = {
+    # A ramfs, which never swaps: secrets stay in memory, as sops-nix and agenix keep theirs.
     systemd.mounts = [
       {
         description = "locket's secrets in memory";
@@ -183,8 +154,6 @@ in
       }
     ];
 
-    systemd.services = lib.mapAttrs read config.locket.secrets // {
-      locket-secrets = opener;
-    };
+    systemd.services.locket-secrets = opener;
   };
 }

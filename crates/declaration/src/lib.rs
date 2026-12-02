@@ -7,8 +7,8 @@
 //! parses the file, walks the declaration's directory, and seals under the root seed.
 //!
 //! - [`Declaration::open`] derives every id and resolves every [`Host`] of either [`Class`]: its
-//!   modules, the [`protocol::process::File`]s it manages and the named secrets its modules hold,
-//!   each secret rekeyed for it, its users and its machine. A darwin host builds and activates its
+//!   modules, the [`protocol::process::File`]s it manages, the secrets it may read ([`Readable`]),
+//!   each rekeyed for it, its users and its machine. A darwin host builds and activates its
 //!   own system.
 //! - [`Membership::open`] derives a locket's name and [`Pinned`] identity from its file alone;
 //!   [`Membership::read`] reads a machine's from [`MEMBERSHIP`].
@@ -44,5 +44,5 @@ pub use host::{Class, Cloud, Declared, Guest, Host, Machine, StateVersion};
 pub use manifest::{CHAIN, LOCKET, hosts, lock, lockets};
 pub use membership::{MEMBERSHIP, Membership, Pinned};
 pub use provision::google_cloud::{Port, Protocol, Zone};
-pub use secret::{Secret, unseal};
-pub use tree::{HOME, SECRETS, directory};
+pub use secret::{Readable, SECRETS, Secret, unseal};
+pub use tree::{HOME, directory};

@@ -9,22 +9,28 @@ let
 
   # One file or directory of infrastructure, alone in the store, so the system changes only with the files
   # its configuration names; less the `home/` trees below a directory, whose files are managed
-  # files with store copies of their own, and the `secrets/` trees, whose named secrets the
-  # configuration holds rekeyed. The name is constant, since a store name refuses the
+  # files with store copies of their own, and a module's or user's own `secrets/`, which reach the
+  # system rekeyed through its process. The name is constant, since a store name refuses the
   # leading period a managed file's name may carry.
   source =
     path:
+    let
+      root = "${infrastructure}/${path}";
+    in
     builtins.path {
-      path = "${infrastructure}/${path}";
+      path = root;
       name = "source";
       filter =
         below: type:
+        let
+          relative = path + lib.removePrefix root below;
+        in
         !(
           type == "directory"
-          && lib.elem (baseNameOf below) [
-            host.files-directory
-            host.secrets-directory
-          ]
+          && (
+            baseNameOf below == host.files-directory
+            || builtins.match "(modules|users)/[^/]+/secrets" relative != null
+          )
         );
     };
 
@@ -44,22 +50,131 @@ let
     else
       lib.setDefaultModuleLocation path (file.${class} or { });
 
-  # Each of `files` as hjem's, under its owner, one of the host's users, at its path below the
-  # owner's home: linked to its store copy or, for a secret, to the secret the host's process
-  # opens at `home/<owner>/<path>` below the link `secrets`. The link names its source as stated, so a
-  # secret's link follows each swap of `secrets`.
+  # The users that read the secrets locket.secrets names: on NixOS each of the host's users, on a
+  # Mac its primary user, as whom its process opens them.
+  readers = config: if class == "nixos" then config.locket.users else [ config.system.primaryUser ];
+
+  # The secrets the host's services read, by name: on NixOS each name of
+  # systemd.services.<unit>.secrets with its kind, `sealed` or `derived`, and the unit that states
+  # it first. A name read as both kinds, or named like a user whose secrets are at
+  # `/run/locket/<user>`, fails evaluation, naming both.
+  services =
+    config:
+    let
+      stated = lib.optionals (class == "nixos") (
+        lib.concatLists (
+          lib.mapAttrsToList (
+            unit: service: lib.mapAttrsToList (name: kind: { inherit unit name kind; }) service.secrets
+          ) config.systemd.services
+        )
+      );
+      at = secret: "`systemd.services.${secret.unit}.secrets.${secret.name}`";
+    in
+    lib.mapAttrs (
+      name: secrets:
+      let
+        first = lib.head secrets;
+        other = lib.findFirst (secret: secret.kind != first.kind) null secrets;
+      in
+      if other != null then
+        throw "conflicting kinds of secret `${name}`: `${first.kind}` at ${at first} and `${other.kind}` at ${at other}"
+      else if lib.elem name config.locket.users then
+        throw "secret `${name}` at ${at first} is named like user `${name}`, whose secrets are at `/run/locket/${name}`"
+      else
+        first
+    ) (lib.groupBy (secret: secret.name) stated);
+
+  # `host`'s process, holding of the secrets the host may read those it reads alone, so its system
+  # holds no other: each sealed secret of its services, which a listed module's own file must
+  # hold; the names of those it derives, which none may hold; and for each reader the secrets
+  # locket.secrets names that the reader has.
+  process =
+    config:
+    let
+      inherit (host) readable;
+      kinds = lib.groupBy (secret: secret.kind) (lib.attrValues (services config));
+      of = kind: kinds.${kind} or [ ];
+      at = secret: "`systemd.services.${secret.unit}.secrets.${secret.name}`";
+      sealed =
+        secret:
+        readable.services.${secret.name}
+          or (throw "secret `${secret.name}` at ${at secret} not found: no module the host lists holds `secrets/${secret.name}.secret`; seal it with `locket seal modules/<module>/secrets/${secret.name}.secret`");
+      derived =
+        secret:
+        if readable.services ? ${secret.name} then
+          throw "derived secret `${secret.name}` at ${at secret} has the sealed file `${
+            lib.head readable.services.${secret.name}."associated-data"
+          }`; read it as `sealed` or remove the file"
+        else
+          secret.name;
+    in
+    host.process
+    // {
+      secrets = {
+        services = lib.listToAttrs (
+          map (secret: lib.nameValuePair secret.name (sealed secret)) (of "sealed")
+        );
+        derived = map derived (of "derived");
+        users = lib.genAttrs (readers config) (
+          user: lib.intersectAttrs config.locket.secrets (readable.users.${user} or { })
+        );
+      };
+    };
+
+  # Why `path`, a locket.secrets path, is refused, or null.
+  refused =
+    path:
+    if path == "" then
+      "empty path"
+    else if lib.hasPrefix "/" path then
+      "absolute path; a path is relative to the home"
+    else if
+      lib.any (
+        part:
+        lib.elem part [
+          ""
+          "."
+          ".."
+        ]
+      ) (lib.splitString "/" path)
+    then
+      "a path of plain components, without `.`, `..` or empty ones"
+    else
+      null;
+
+  # The host's managed files as hjem's, under its owner, one of the host's users, at its path
+  # below the owner's home: each home file linked to its store copy, and for each reader, each
+  # secret of theirs locket.secrets names with a path linked to `<user>/<name>` below the link
+  # `secrets`. The link names its source as stated, so a secret's link follows each swap of
+  # `secrets`. One user's path has one source, whether or not the user has the secret.
   hjemFiles =
-    files:
     { config, ... }:
     let
-      inherit (config.locket) users;
-      owners = lib.subtractLists users (lib.unique (map (file: file.owner) (files config)));
-      link =
-        file:
-        if file ? source then
-          source file.source
-        else
-          "${config.services.locket.secrets}/home/${file.owner}/${file.path}";
+      inherit (config.locket) users files;
+      opened = config.locket.process.secrets.users;
+      owners = lib.subtractLists users (lib.unique (map (file: file.owner) files));
+      linked = lib.filterAttrs (_: secret: secret.path != null) config.locket.secrets;
+      invalid = lib.filterAttrs (_: secret: refused secret.path != null) linked;
+      claimed =
+        map (file: {
+          inherit (file) owner path;
+          from = "`${file.source}`";
+          source = source file.source;
+        }) files
+        ++ lib.concatLists (
+          lib.mapAttrsToList (
+            name: secret:
+            map (owner: {
+              inherit owner name;
+              inherit (secret) path;
+              from = "`locket.secrets.${name}.path`";
+              source = "${config.services.locket.secrets}/${owner}/${name}";
+            }) (readers config)
+          ) linked
+        );
+      placed = lib.filter (file: !(file ? name) || opened.${file.owner} ? ${file.name}) claimed;
+      claims = lib.groupBy (file: "~${file.owner}/${file.path}") claimed;
+      duplicates = lib.filterAttrs (_: claimed: lib.length claimed > 1) claims;
     in
     {
       # A managed file replaces a file already at its path: the declaration states each home's
@@ -70,10 +185,10 @@ let
           map (
             file:
             lib.nameValuePair file.path {
-              source = link file;
+              inherit (file) source;
               followSymlinks = false;
             }
-          ) (lib.filter (file: file.owner == user) (files config))
+          ) (lib.filter (file: file.owner == user) placed)
         );
       });
       assertions = [
@@ -81,11 +196,22 @@ let
           assertion = owners == [ ];
           message = "files declared for users ${lib.concatStringsSep ", " owners} missing from the host's `users`";
         }
-      ];
+      ]
+      ++ lib.mapAttrsToList (path: claimed: {
+        assertion = false;
+        message = "duplicate source for `${path}`: ${
+          lib.concatMapStringsSep " and " (file: file.from) claimed
+        }";
+      }) duplicates
+      ++ lib.mapAttrsToList (name: secret: {
+        assertion = false;
+        message = "invalid `locket.secrets.${name}.path` `${secret.path}`: ${refused secret.path}";
+      }) invalid;
     };
 
   # The configuration the system was composed from, linked from its toplevel as
-  # `configuration.json`: `host`; each input of the locket's flake by its short revision, locket
+  # `configuration.json`: `host` less what its process reads, with each secret its services read
+  # by the source it is read from, `sealed file` or `derived`; each input of the locket's flake by its short revision, locket
   # by the version of the package the host carries, and the hypervisor, which locket locks, for
   # a guest and for a host that runs one; and the store path of each module and managed file
   # `host` names, by its path in infrastructure.
@@ -93,11 +219,20 @@ let
     { config, ... }:
     let
       revision = _: input: input.shortRev or input.narHash or "";
-      paths = host.modules ++ map (file: file.source) (lib.filter (file: file ? source) host.files);
+      paths = host.modules ++ map (file: file.source) host.files;
       virtual = host ? hypervisor || (host.guests or [ ]) != [ ];
       configuration = builtins.toFile "configuration.json" (
         builtins.toJSON {
-          configuration = host;
+          configuration =
+            removeAttrs host [
+              "process"
+              "readable"
+            ]
+            // {
+              secrets = lib.mapAttrs (_: secret: if secret.kind == "sealed" then "sealed file" else "derived") (
+                services config
+              );
+            };
           inputs =
             lib.mapAttrs revision inputs
             // {
@@ -115,17 +250,25 @@ let
     };
 
   # `host` with the value of each field build omits where it is absent: on the base system no name
-  # and no membership; on NixOS no ports and no hypervisor. options.locket
-  # holds no defaults, so this definition is the one definition of each of its options.
-  defined = {
-    name = null;
-    membership = null;
-  }
-  // lib.optionalAttrs (class == "nixos") {
-    ports = [ ];
-    hypervisor = null;
-  }
-  // host;
+  # and no membership; on NixOS no ports and no hypervisor; and its process holding the secrets
+  # the host reads. options.locket holds no defaults, so this definition is the one definition of
+  # each of its options.
+  defined =
+    { config, ... }:
+    {
+      locket = {
+        name = null;
+        membership = null;
+      }
+      // lib.optionalAttrs (class == "nixos") {
+        ports = [ ];
+        hypervisor = null;
+      }
+      // host
+      // {
+        process = process config;
+      };
+    };
 
   classes = {
     nixos = lib.nixosSystem {
@@ -137,8 +280,8 @@ let
         ./nixos/locket.nix
         self.inputs.hjem.nixosModules.default
         (import ./configuration.nix { inherit self; })
-        { locket = defined; }
-        (hjemFiles (config: config.locket.files ++ config.locket.process.files))
+        defined
+        hjemFiles
         linked
         ./nixos/configuration.nix
       ]
@@ -157,8 +300,8 @@ let
         (import ./darwin/locket.nix { inherit self; })
         self.inputs.hjem.darwinModules.default
         (import ./configuration.nix { inherit self; })
-        { locket = defined; }
-        (hjemFiles (config: config.locket.files ++ config.locket.process.files))
+        defined
+        hjemFiles
         linked
         ./darwin/configuration.nix
       ]

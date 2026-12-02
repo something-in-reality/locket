@@ -2,12 +2,15 @@ name = "dev-5"
 platform = "aarch64-linux"
 state-version = "26.11"
 files-directory = "home"
-secrets-directory = "secrets"
 modules = ["modules/default/time.nix", "modules/nixos/firewall.nix", "modules/nixos/openssh.nix", "modules/nixos/tuning.nix"]
 users = []
 files = []
 class = "nixos"
 emulated-systems = []
+
+[readable.services]
+
+[readable.users]
 
 [[ports]]
 protocol = "udp"
@@ -16,10 +19,7 @@ to = 23566
 
 [process]
 users = []
-files = []
 roles = []
-
-[process.secrets]
 
 [membership]
 name = "dev"

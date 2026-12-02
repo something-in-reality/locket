@@ -49,7 +49,7 @@
         base = base.config.system.build.toplevel;
         # The configuration is read-only: a module that sets any of it, a role, a user, a file,
         # fails to evaluate, and the base system evaluates without one; a module sets the secrets
-        # each unit reads.
+        # the host's users read.
         configuration =
           let
             evaluates =
@@ -59,7 +59,7 @@
               )).success;
           in
           assert evaluates { };
-          assert evaluates { locket.secrets.reader = [ "relay-key" ]; };
+          assert evaluates { locket.secrets = { }; };
           assert !evaluates { locket.process.roles = [ "log" ]; };
           assert !evaluates { locket.users = [ "mallory" ]; };
           assert !evaluates { locket.files = [ ]; };
@@ -94,57 +94,108 @@
           assert !base.config.services.samba.enable;
           assert !(base.options ? hypervisor);
           pkgs.emptyFile;
-        # A host's secrets, on declaration's fixture guest, whose module `dev-3` holds two named
-        # secrets and whose user `dyl` a home file: the daemon's unit names none of them and waits
-        # for no network; locket-secrets.service opens them, on a ramfs, before each user's hjem
-        # activation, which links the home file to its place; a unit that reads a named secret
-        # starts after it, takes it as its credential, and restarts, or reloads, when that secret
-        # changes, and on no other's change. A unit that names a secret the host lacks fails to
-        # evaluate.
+        # A host's secrets, on declaration's fixture guest, whose configuration holds the secrets
+        # it may read rekeyed for it: `relay-key` of its module `dev-3` and `api-token` of its
+        # module `shell`, and its user `dyl`'s own `git-credentials` beside those two. The service
+        # `relay` reads `relay-key` sealed and `admin-password` derived, `api` reads `api-token`
+        # sealed and `admin-password` derived, and the host's users read `git-credentials`,
+        # linked at their git credentials, and `api-token`. The guest's system holds those it
+        # reads alone. The daemon's unit names none of them and waits for no network;
+        # locket-secrets.service opens them, on a ramfs, before each user's hjem activation; a
+        # service that reads one starts after it, takes it as its credential, and restarts when a
+        # sealed one changes, and on no other's change. A sealed name without a file, a derived
+        # name with one, a name of two kinds or of a user, a path that breaks its grammar, and a
+        # path a home file or another secret claims each fail; a user's name without a file
+        # gives the user nothing.
         secrets =
           let
             configuration = lib.importTOML ../crates/build/tests/configuration/dev-3.toml // {
               platform = system;
             };
-            readers.locket.secrets = {
-              relay = [ "relay-key" ];
-              api = {
-                names = [ "api-token" ];
-                reload = true;
+            readers = {
+              systemd.services.relay.secrets = {
+                relay-key = "sealed";
+                admin-password = "derived";
+              };
+              systemd.services.api.secrets = {
+                api-token = "sealed";
+                admin-password = "derived";
+              };
+              locket.secrets = {
+                git-credentials.path = ".config/git/credentials";
+                api-token = true;
               };
             };
             compose =
-              configuration:
+              configuration: modules:
               (self.lib.compose configuration ../crates/declaration/tests/fixture {
                 inherit (inputs) nixpkgs;
               }).extendModules
-                { modules = [ readers ]; };
-            guest = (compose configuration).config;
-            inherit (configuration.process) secrets;
+                { inherit modules; };
+            guest = (compose configuration [ readers ]).config;
+            inherit (configuration.readable) services;
+            opened = guest.locket.process.secrets;
             # The guest with the relay key's sealed bytes replaced by the API token's.
             changed =
               (compose (
                 configuration
                 // {
-                  process = configuration.process // {
-                    secrets = secrets // {
-                      relay-key = secrets.api-token;
+                  readable = configuration.readable // {
+                    services = services // {
+                      relay-key = services.api-token;
                     };
                   };
                 }
-              )).config;
+              ) [ readers ]).config;
             unit = system: name: "${system.systemd.units."${name}.service".unit}";
             same = name: unit guest name == unit changed name;
             locket = guest.systemd.services.locket;
             opener = guest.systemd.services.locket-secrets;
             relay = guest.systemd.services.relay;
-            api = guest.systemd.services.api;
-            missing = (compose configuration).extendModules {
-              modules = [ { locket.secrets.relay = [ "other" ]; } ];
-            };
+            # Whether the guest with `modules` fails to evaluate or to assert.
+            fails =
+              modules:
+              let
+                config = (compose configuration modules).config;
+                checked = builtins.tryEval (
+                  builtins.deepSeq [
+                    config.locket.secrets
+                    config.locket.process.secrets
+                    (map (assertion: assertion.assertion) config.assertions)
+                  ] (lib.all (assertion: assertion.assertion) config.assertions)
+                );
+              in
+              !checked.success || !checked.value;
+            beside =
+              module:
+              fails [
+                readers
+                module
+              ];
           in
           assert
-            toString guest.hjem.users.dyl.files.".config/token".source == "/run/locket/home/dyl/.config/token";
+            lib.attrNames opened.services == [
+              "api-token"
+              "relay-key"
+            ];
+          assert opened.derived == [ "admin-password" ];
+          assert
+            lib.mapAttrs (_: lib.attrNames) opened.users == {
+              dyl = [
+                "api-token"
+                "git-credentials"
+              ];
+            };
+          assert
+            (compose configuration [ ]).config.locket.process.secrets == {
+              services = { };
+              derived = [ ];
+              users.dyl = { };
+            };
+          assert
+            toString guest.hjem.users.dyl.files.".config/git/credentials".source
+            == "/run/locket/dyl/git-credentials";
+          assert !(guest.users.groups ? locket);
           assert guest.systemd.services ? "hjem-activate@";
           assert locket.serviceConfig.Type == "notify";
           assert !locket.stopIfChanged;
@@ -165,23 +216,40 @@
           assert lib.any (
             mount: mount.where == "/run/locket.d" && mount.type == "ramfs"
           ) guest.systemd.mounts;
-          assert lib.all (reader: lib.elem "locket-secrets.service" (reader.after ++ reader.wants)) [
-            relay
-            api
-          ];
-          assert relay.restartTriggers == [ secrets.relay-key.sealed ];
-          assert relay.reloadTriggers == [ ];
-          assert relay.serviceConfig.LoadCredential == [ "relay-key:/run/locket/relay-key" ];
-          assert api.restartTriggers == [ ];
-          assert api.reloadTriggers == [ secrets.api-token.sealed ];
-          assert api.serviceConfig.RefreshOnReload == "credentials";
+          assert lib.elem "locket-secrets.service" (relay.after ++ relay.wants);
+          assert relay.restartTriggers == [ services.relay-key.sealed ];
+          assert
+            relay.serviceConfig.LoadCredential == [
+              "admin-password:/run/locket/admin-password"
+              "relay-key:/run/locket/relay-key"
+            ];
+          assert !lib.elem "locket-secrets.service" guest.systemd.services.sshd.after;
           assert !same "relay";
           assert !same "locket-secrets";
           assert same "api";
           assert same "locket";
-          assert
-            !(builtins.tryEval (builtins.deepSeq missing.config.systemd.services.relay.restartTriggers true))
-            .success;
+          assert !fails [ readers ];
+          assert !beside { locket.secrets.other = true; };
+          assert beside { systemd.services.relay.secrets.other = "sealed"; };
+          assert fails [ { systemd.services.web.secrets.relay-key = "derived"; } ];
+          assert beside { systemd.services.web.secrets.relay-key = "derived"; };
+          assert beside { systemd.services.web.secrets.dyl = "derived"; };
+          assert beside { systemd.services.web.secrets.other = "opened"; };
+          assert beside { locket.secrets.relay-key = false; };
+          assert beside { locket.secrets.relay-key.path = ""; };
+          assert beside { locket.secrets.relay-key.path = "/etc/netrc"; };
+          assert beside { locket.secrets.relay-key.path = ".config/../netrc"; };
+          assert beside { locket.secrets.relay-key.path = ".zshrc"; };
+          assert beside {
+            locket.secrets = {
+              relay-key.path = ".netrc";
+              api-token.path = ".netrc";
+            };
+          };
+          assert fails [
+            { locket.secrets.relay-key.path = ".netrc"; }
+            { locket.secrets.relay-key.path = ".config/netrc"; }
+          ];
           pkgs.emptyFile;
         # A host serving ports, declaration's fixture host `dev-5`: its firewall admits each range
         # of its protocol; a host serving none admits none. On Arm every host, the base system

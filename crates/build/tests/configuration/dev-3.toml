@@ -2,7 +2,6 @@ name = "dev-3"
 platform = "aarch64-linux"
 state-version = "26.11"
 files-directory = "home"
-secrets-directory = "secrets"
 modules = ["modules/default/time.nix", "modules/nixos/firewall.nix", "modules/nixos/openssh.nix", "modules/nixos/tuning.nix", "modules/dev-3/console.nix", "modules/shell/tmux.nix", "modules/shell/zsh", "users/dyl"]
 users = ["dyl"]
 class = "nixos"
@@ -23,6 +22,26 @@ owner = "dyl"
 path = ".config/git/config"
 source = "users/dyl/home/.config/git/config"
 
+[readable.services.api-token]
+sealed = "AB2txKMEL4vCCaUFwAXxsfk0txjqEaeAF5f74W//Mw=="
+associated-data = ["modules/shell/secrets/api-token.secret", "api-token"]
+
+[readable.services.relay-key]
+sealed = "ABwNGZjcucpQK6d/0MHXTTRgcjTbofi0jAcNHo1K"
+associated-data = ["modules/dev-3/secrets/relay-key.secret", "relay-key"]
+
+[readable.users.dyl.api-token]
+sealed = "AB1SKnmr86XKbARduuFATo2A90ZK9/tSITl+TGUyRw=="
+associated-data = ["modules/shell/secrets/api-token.secret", "dyl/api-token"]
+
+[readable.users.dyl.git-credentials]
+sealed = "AC8SIKK/BIPirGq1VrPXdMdZVvcq6Lepe19TosHuzQMSLGvfAtZNUmQNvLl/XLbWMA=="
+associated-data = ["users/dyl/secrets/git-credentials.secret", "dyl/git-credentials"]
+
+[readable.users.dyl.relay-key]
+sealed = "AByAGhbhRHiMV1H5kZmnv6js+JInmds/uBSjFxfW"
+associated-data = ["modules/dev-3/secrets/relay-key.secret", "dyl/relay-key"]
+
 [[ports]]
 protocol = "udp"
 from = 23566
@@ -36,30 +55,6 @@ shares = ["code", ".config/locket"]
 users = ["dyl"]
 roles = ["log", "object", "builder"]
 log = "ADBEqqmrYGSQUITa15fnVGv7qOzf/dZeMJS1XqkpEIs8jjegMV4B9mijxAWODzcf6zA="
-
-[[process.files]]
-owner = "dyl"
-path = ".config/token"
-
-[process.files.secret]
-sealed = "ACFECG1iqpLiCn6RDeWFWjZgTr2COOFw9QckhofH14w4g+s="
-associated-data = ["modules/dev-3/home/.config/token.secret", "~/.config/token"]
-
-[[process.files]]
-owner = "dyl"
-path = ".config/git/credentials"
-
-[process.files.secret]
-sealed = "AC+W0QtpKvLNuHjl7TpgoDcFMr8Xu74V3AqUDQGnRtL9nbjL/Ev+ta+eGozBdgLEjg=="
-associated-data = ["users/dyl/home/.config/git/credentials.secret", "~/.config/git/credentials"]
-
-[process.secrets.api-token]
-sealed = "ACb7ci8ypyJkI1XsP+/SS5fTzahEp6hOyMLdq+GP7t11J35UDU5iKA=="
-associated-data = ["modules/dev-3/secrets/api-token.secret", "api-token"]
-
-[process.secrets.relay-key]
-sealed = "ACUDHVtJeYWbBJnpUANpX2BFVIWuHYTtGsIpqg46aB4qUfvazA4c"
-associated-data = ["modules/dev-3/secrets/relay-key.secret", "relay-key"]
 
 [membership]
 name = "dev"

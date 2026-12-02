@@ -5,6 +5,7 @@ use std::fmt;
 use std::path::Path;
 
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_with::SerializeDisplay;
 
 use crate::command::{nix, run};
@@ -79,6 +80,26 @@ impl FlakeRef {
             store_path(&drv_path)?,
             store_path(&out.path)?,
         ))
+    }
+
+    /// Returns `function`, a nix function, applied to the value at `attribute` of the flake, as
+    /// `nix eval --json --apply` prints it.
+    ///
+    /// Evaluation is pure and refuses import-from-derivation; for a locked reference nix's
+    /// evaluation cache answers a repeated evaluation.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] or [`Error::Exit`] if nix fails, and [`Error::Json`] if the value is not a
+    /// `T`.
+    pub async fn apply<T: DeserializeOwned>(&self, attribute: &str, function: &str) -> Result<T> {
+        let mut command = nix();
+        command
+            .args(["eval", "--json"])
+            .args(["--option", "allow-import-from-derivation", "false"])
+            .arg(format!("{self}#{attribute}"))
+            .args(["--apply", function]);
+        run(&mut command, &[]).await?.json()
     }
 }
 

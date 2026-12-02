@@ -1,16 +1,15 @@
 //! A host as declared, its [`Class`] and [`Machine`], and [`Host`], what it resolves to.
 
-use std::collections::BTreeMap;
-
 use bytesize::ByteSize;
 use identity::{Name, UserName};
 use nix::Platform;
-use protocol::process::{File, RekeyedSecret, SecretName};
+use protocol::process::{File, RekeyedSecret};
 use provision::google_cloud::{Port, Zone};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::error::Error;
+use crate::secret::Readable;
 use crate::tree::{Import, ModuleName};
 
 /// A host's `system.stateVersion`, as its class's module system types it: a NixOS release,
@@ -374,7 +373,7 @@ pub struct Host {
     pub(crate) modules: Vec<String>,
     pub(crate) users: Vec<UserName>,
     pub(crate) files: Vec<File>,
-    pub(crate) secrets: BTreeMap<SecretName, RekeyedSecret>,
+    pub(crate) secrets: Readable<RekeyedSecret>,
     pub(crate) state_version: Option<StateVersion>,
     pub(crate) machine: Machine,
     pub(crate) ports: Vec<Port>,
@@ -419,16 +418,16 @@ impl Host {
         self.state_version.as_ref()
     }
 
-    /// Returns the managed files its imports hold, in import order, each secret rekeyed for the
-    /// host.
+    /// Returns the managed files its imports hold, in import order.
     #[must_use]
     pub fn files(&self) -> &[File] {
         &self.files
     }
 
-    /// Returns the named secrets its modules hold, by name, each rekeyed for the host.
+    /// Returns every secret the host may read, each rekeyed for it; its configuration names
+    /// those it reads.
     #[must_use]
-    pub fn secrets(&self) -> &BTreeMap<SecretName, RekeyedSecret> {
+    pub fn secrets(&self) -> &Readable<RekeyedSecret> {
         &self.secrets
     }
 

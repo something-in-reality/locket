@@ -52,13 +52,7 @@ in
           (lib.getExe config.services.locket.package)
           "daemon"
           "--config"
-          (toml.generate "locket.toml" (
-            config.locket.process
-            // {
-              files = [ ];
-              secrets = { };
-            }
-          ))
+          (toml.generate "locket.toml" (removeAttrs config.locket.process [ "secrets" ]))
         ];
         # A switch reloads the process: its `SIGHUP` starts converge's reconcile over, which
         # observes the host again. The process reads `--config` at its start alone, and the reload

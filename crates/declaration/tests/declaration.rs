@@ -2,7 +2,7 @@
 //! whose secrets are what authoring writes under the known-answer root. `BLESS=1` re-authors
 //! them.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
@@ -11,29 +11,19 @@ use declaration::{Class, Declaration, Error, Machine, Membership, Secret, StateV
 use identity::{Name, Root, Seed, UserName};
 use nix::FileSystemObject;
 use protocol::Role;
-use protocol::process::{Content, RekeyedSecret};
+use protocol::process::{RekeyedSecret, SecretName};
 
 /// The known-answer root: the bytes 0 to 31, as identity's vectors use it.
 const ROOT: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 
 /// The fixture's secrets and their plaintexts.
-const SECRETS: [(&str, &[u8]); 4] = [
+const SECRETS: [(&str, &[u8]); 3] = [
+    ("modules/shell/secrets/api-token.secret", b"an api token\n"),
     (
-        "modules/dev-3/home/.config/token.secret",
-        b"a token of dev-3\n",
-    ),
-    (
-        "users/dyl/home/.config/git/credentials.secret",
+        "users/dyl/secrets/git-credentials.secret",
         b"https://dyl:hunter2@github.com\n",
     ),
-    (
-        "modules/dev-3/secrets/relay-key.secret",
-        b"a relay key of dev-3\n",
-    ),
-    (
-        "modules/dev-3/secrets/api-token.secret",
-        b"an api token of dev-3\n",
-    ),
+    ("modules/dev-3/secrets/relay-key.secret", b"a relay key\n"),
 ];
 
 fn tests() -> PathBuf {
@@ -255,43 +245,38 @@ fn cases() -> Vec<Case> {
             Box::new(|dir| {
                 // Version 1, then a length past the bytes that follow it.
                 fs::write(
-                    dir.join("modules/dev-3/home/.config/token.secret"),
+                    dir.join("modules/dev-3/secrets/relay-key.secret"),
                     b"\x00plaintext",
                 )
                 .expect("the secret");
             }),
             |error| matches!(error, Error::Sealed { .. }),
-            "failed to read sealed file `modules/dev-3/home/.config/token.secret`: failed to \
-             decode sealed bytes",
+            "failed to read sealed file `modules/dev-3/secrets/relay-key.secret`: failed to decode sealed bytes",
         ),
         (
-            "a named secret two modules of one host declare",
+            "a sealed file in a home tree",
             Box::new(|dir| {
-                let shell = dir.join("modules/shell/secrets");
-                fs::create_dir_all(&shell).expect("the directory");
                 fs::copy(
                     dir.join("modules/dev-3/secrets/relay-key.secret"),
-                    shell.join("relay-key.secret"),
-                )
-                .expect("the secret");
-            }),
-            declared,
-            "duplicate secret `relay-key` on host `dev-3`: `modules/dev-3/secrets/relay-key.secret` and \
-             `modules/shell/secrets/relay-key.secret`",
-        ),
-        (
-            "a named secret in a user's directory",
-            Box::new(|dir| {
-                let secrets = dir.join("users/dyl/secrets");
-                fs::create_dir_all(&secrets).expect("the directory");
-                fs::copy(
-                    dir.join("modules/dev-3/secrets/relay-key.secret"),
-                    secrets.join("relay-key.secret"),
+                    dir.join("users/dyl/home/.netrc.secret"),
                 )
                 .expect("the secret");
             }),
             |error| matches!(error, Error::Host { source, .. } if declared(source)),
-            "host `dev-3`: unsupported `users/dyl/secrets/relay-key.secret`",
+            "host `dev-3`: unsupported `users/dyl/home/.netrc.secret`: a `home/` tree holds plain \
+             files alone",
+        ),
+        (
+            "a sealed file that is no secret's",
+            Box::new(|dir| {
+                fs::copy(
+                    dir.join("modules/dev-3/secrets/relay-key.secret"),
+                    dir.join("modules/dev-3/secrets/Relay.secret"),
+                )
+                .expect("the file");
+            }),
+            declared,
+            "unsupported sealed file `modules/dev-3/secrets/Relay.secret`",
         ),
         edited(
             "a role naming an undeclared host",
@@ -363,7 +348,8 @@ fn declaration_refuses_each_broken_relation() {
     }
 }
 
-/// Every rekeyed secret the fixture's hosts read, with the host and the plaintext it seals.
+/// Every secret rekeyed for each of the fixture's hosts, with the host and the plaintext it
+/// seals.
 fn rekeyed(declaration: &Declaration) -> Vec<(Name, RekeyedSecret, Vec<u8>)> {
     let plaintext = |source: &str| {
         SECRETS
@@ -374,11 +360,9 @@ fn rekeyed(declaration: &Declaration) -> Vec<(Name, RekeyedSecret, Vec<u8>)> {
     };
     let mut rekeyed = Vec::new();
     for host in declaration.hosts() {
-        let files = host.files().iter().filter_map(|file| match &file.content {
-            Content::Secret(secret) => Some(secret),
-            Content::Source(_) => None,
-        });
-        for secret in files.chain(host.secrets().values()) {
+        let readable = host.secrets();
+        let users = readable.users.values().flat_map(|secrets| secrets.values());
+        for secret in readable.services.values().chain(users) {
             let plaintext = plaintext(&secret.associated_data[0]);
             rekeyed.push((host.name().clone(), secret.clone(), plaintext));
         }
@@ -393,7 +377,7 @@ fn rekeyed_secret_opens_at_its_host_and_associated_data_alone() {
     let declaration = open(&fixture()).expect("the fixture");
     let cluster = known_root().child(&name("dev"));
     let rekeyed = rekeyed(&declaration);
-    assert_eq!(rekeyed.len(), 6, "{rekeyed:?}");
+    assert_eq!(rekeyed.len(), 10, "{rekeyed:?}");
     for (host, secret, plaintext) in &rekeyed {
         let [source, destination] = &secret.associated_data;
         let associated_data = [source.as_bytes(), destination.as_bytes()];
@@ -402,7 +386,7 @@ fn rekeyed_secret_opens_at_its_host_and_associated_data_alone() {
             .open(&associated_data, &secret.sealed)
             .expect("its own secret opens");
         assert_eq!(*opened, *plaintext, "{host}: {source}");
-        for other in ["dev-3", "local-server"].map(name) {
+        for other in ["dev-3", "local-server", "laptop"].map(name) {
             if &other != host {
                 let refused = cluster.child(&other).open(&associated_data, &secret.sealed);
                 assert!(refused.is_err(), "{source} opened for {other}");
@@ -415,8 +399,8 @@ fn rekeyed_secret_opens_at_its_host_and_associated_data_alone() {
     }
 }
 
-// Each host holds its roles and its users; a plain file is its store copy, and a
-// sealed file is the secret rekeyed for its host.
+// Each host holds its roles, its users, its managed files, each by its source, and the secrets
+// it may read: its modules' own, and its users' own and its modules'.
 #[test]
 fn hosts_resolve_their_roles_users_and_files() {
     let declaration = open(&fixture()).expect("the fixture");
@@ -457,37 +441,94 @@ fn hosts_resolve_their_roles_users_and_files() {
         let users: Vec<_> = host.users().iter().map(UserName::as_str).collect();
         assert_eq!(users, ["dyl"]);
     }
-    let named: Vec<_> = dev.secrets().keys().map(|name| name.as_str()).collect();
-    assert_eq!(named, ["api-token", "relay-key"]);
-    assert!(laptop.secrets().is_empty() && server.secrets().is_empty());
-
-    let content = |host: &declaration::Host, file: &str| {
+    let readable = |host: &declaration::Host| {
+        let secrets = host.secrets();
+        let named = |secrets: &BTreeMap<SecretName, RekeyedSecret>| {
+            secrets
+                .iter()
+                .map(|(name, secret)| format!("{name} {}", secret.associated_data.join(" ")))
+                .collect::<Vec<_>>()
+        };
+        let users = secrets
+            .users
+            .iter()
+            .map(|(user, secrets)| (user.to_string(), named(secrets)))
+            .collect::<Vec<_>>();
+        (named(&secrets.services), users)
+    };
+    let api = "api-token modules/shell/secrets/api-token.secret";
+    let git = "users/dyl/secrets/git-credentials.secret";
+    let relay = "relay-key modules/dev-3/secrets/relay-key.secret";
+    assert_eq!(
+        readable(laptop),
+        (
+            vec![format!("{api} api-token")],
+            vec![
+                (
+                    "dyl".to_owned(),
+                    vec![
+                        format!("{api} dyl/api-token"),
+                        format!("git-credentials {git} dyl/git-credentials"),
+                    ]
+                ),
+                ("sam".to_owned(), vec![format!("{api} sam/api-token")]),
+            ]
+        )
+    );
+    assert_eq!(
+        readable(dev),
+        (
+            vec![format!("{api} api-token"), format!("{relay} relay-key")],
+            vec![(
+                "dyl".to_owned(),
+                vec![
+                    format!("{api} dyl/api-token"),
+                    format!("git-credentials {git} dyl/git-credentials"),
+                    format!("{relay} dyl/relay-key"),
+                ]
+            )]
+        )
+    );
+    assert_eq!(
+        readable(server),
+        (
+            vec![],
+            vec![(
+                "dyl".to_owned(),
+                vec![format!("git-credentials {git} dyl/git-credentials")]
+            )]
+        )
+    );
+    assert_eq!(readable(plain), (vec![], vec![]));
+    let sources: Vec<_> = declaration
+        .secrets()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        sources,
+        [
+            "modules/dev-3/secrets/relay-key.secret",
+            "modules/shell/secrets/api-token.secret",
+            git
+        ]
+    );
+    let source = |host: &declaration::Host, file: &str| {
         host.files()
             .iter()
             .find(|managed| managed.to_string() == file)
-            .map(|file| file.content.clone())
+            .map(|file| file.source.clone())
             .expect("a managed file")
     };
     assert_eq!(
-        content(dev, "~dyl/.config/git/config"),
-        Content::Source("users/dyl/home/.config/git/config".into())
+        source(dev, "~dyl/.config/git/config"),
+        "users/dyl/home/.config/git/config"
     );
+    assert_eq!(source(dev, "~dyl/.zshrc"), "modules/shell/zsh/home/.zshrc");
     assert_eq!(
-        content(dev, "~dyl/.zshrc"),
-        Content::Source("modules/shell/zsh/home/.zshrc".into())
+        source(server, "~dyl/.ssh/config"),
+        "modules/default/ssh/home/.ssh/config"
     );
-    assert_eq!(
-        content(server, "~dyl/.ssh/config"),
-        Content::Source("modules/default/ssh/home/.ssh/config".into())
-    );
-    assert!(matches!(
-        content(dev, "~dyl/.config/token"),
-        Content::Secret(_)
-    ));
-    assert!(matches!(
-        content(dev, "~dyl/.config/git/credentials"),
-        Content::Secret(_)
-    ));
 }
 
 // A darwin host is a host of the topology and holds no credential. It holds what its imports
@@ -537,13 +578,7 @@ fn darwin_host_is_a_host_of_the_topology_without_a_credential() {
     let files: Vec<_> = laptop
         .files()
         .iter()
-        .map(|file| {
-            let source = match &file.content {
-                Content::Source(source) => source.as_str(),
-                Content::Secret(secret) => secret.associated_data[0].as_str(),
-            };
-            (file.to_string(), source)
-        })
+        .map(|file| (file.to_string(), file.source.as_str()))
         .collect();
     assert_eq!(
         files,
@@ -574,10 +609,6 @@ fn darwin_host_is_a_host_of_the_topology_without_a_credential() {
                 "~dyl/.config/git/config".to_owned(),
                 "users/dyl/home/.config/git/config"
             ),
-            (
-                "~dyl/.config/git/credentials".to_owned(),
-                "users/dyl/home/.config/git/credentials.secret"
-            ),
         ]
     );
     let refused = declaration
@@ -586,45 +617,18 @@ fn darwin_host_is_a_host_of_the_topology_without_a_credential() {
     assert_eq!(refused.to_string(), "no credential for Mac `laptop`");
 }
 
-// A darwin host's secrets are rekeyed under its own seed, as a NixOS host's are, each owned by the
-// user that carries it, for the Mac's process to open.
+// Two sources of one destination on a darwin host are refused, as on a NixOS host.
 #[test]
-fn darwin_host_holds_its_secrets_rekeyed() {
-    let declaration = open(&fixture()).expect("the fixture");
-    let laptop = declaration.host(&name("laptop")).expect("the host");
-    let file = laptop
-        .files()
-        .iter()
-        .find(|file| file.to_string() == "~dyl/.config/git/credentials")
-        .expect("the secret");
-    let Content::Secret(secret) = &file.content else {
-        panic!("expected a secret, found {:?}", file.content);
-    };
-    let [source, destination] = &secret.associated_data;
-    let opened = known_root()
-        .child(&name("dev"))
-        .child(&name("laptop"))
-        .open(&[source.as_bytes(), destination.as_bytes()], &secret.sealed)
-        .expect("the laptop's secret opens");
-    assert_eq!(*opened, *b"https://dyl:hunter2@github.com\n");
-}
-
-// A secret and a plain file of one destination on a darwin host are refused, as on a NixOS host.
-#[test]
-fn darwin_host_refuses_two_sources_for_a_secrets_destination() {
+fn darwin_host_refuses_two_sources_for_one_destination() {
     let dir = fixture_copy();
-    fs::copy(
-        dir.path().join("modules/dev-3/home/.config/token.secret"),
-        dir.path().join("modules/laptop/home/.hushlogin.secret"),
-    )
-    .expect("a secret beside the plain file");
+    fs::create_dir_all(dir.path().join("users/sam/home")).expect("the home tree");
+    fs::write(dir.path().join("users/sam/home/.hushlogin"), "").expect("a second source");
     let refused = open(dir.path()).expect_err("two sources");
     assert!(matches!(refused, Error::Declared(_)), "{refused:?}");
     assert_eq!(
         refused.to_string(),
         "duplicate source for `~sam/.hushlogin` on host `laptop`: \
-         `modules/laptop/home/.hushlogin` and \
-         `modules/laptop/home/.hushlogin.secret`"
+         `modules/laptop/home/.hushlogin` and `users/sam/home/.hushlogin`"
     );
 }
 
