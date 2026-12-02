@@ -9,6 +9,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# For tests of other crates: `Folds::of`, folds of fixed values.
+test-utils = []
+
 [dependencies]
 # The stream an address lookup resolves to.
 futures-util.workspace = true

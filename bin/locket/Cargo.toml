@@ -85,6 +85,8 @@ hex.workspace = true
 # `test-utils`: the derivations and systems of the tests, and the stores of the in-process
 # cluster.
 nix = { workspace = true, features = ["test-utils"] }
+# `test-utils`: folds of fixed values.
+protocol = { workspace = true, features = ["test-utils"] }
 # What the in-process cluster's evaluation writes a system as.
 serde.workspace = true
 toml.workspace = true

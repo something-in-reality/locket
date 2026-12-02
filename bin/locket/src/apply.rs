@@ -1040,7 +1040,6 @@ pub(crate) mod tests {
     use nix::StorePath;
     use protocol::process::{RekeyedSecret, SecretName, Secrets};
     use protocol::{Deploy, Deploys, Status, Statuses};
-    use tokio::sync::watch;
 
     use super::*;
 
@@ -1123,18 +1122,10 @@ pub(crate) mod tests {
             for (offset, host) in (5..).zip(reporting) {
                 statuses.insert(status(offset, host, 1, Ok(())));
             }
-            Folds::new(
-                watch::channel(Some(newest.clone())).1,
-                watch::channel(Deploys::default()).1,
-                watch::channel(statuses).1,
-            )
+            Folds::of(Some(newest.clone()), Deploys::default(), statuses)
         };
 
-        let empty = Folds::new(
-            watch::channel(None).1,
-            watch::channel(Deploys::default()).1,
-            watch::channel(Statuses::default()).1,
-        );
+        let empty = Folds::of(None, Deploys::default(), Statuses::default());
         assert!(kept(&empty.borrow(), &moved_to_b).is_ok());
         let unreported = reported(&[A]);
         assert!(kept(&unreported.borrow(), &kept_at_a).is_ok());
@@ -1666,11 +1657,7 @@ pub(crate) mod tests {
         let mut statuses = Statuses::default();
         for running in [status(3, B, 1, Ok(())), status(12, B, 2, Ok(()))] {
             statuses.insert(running);
-            let folds = Folds::new(
-                watch::channel(Some(declared.clone())).1,
-                watch::channel(deploys.clone()).1,
-                watch::channel(statuses.clone()).1,
-            );
+            let folds = Folds::of(Some(declared.clone()), deploys.clone(), statuses.clone());
             let line = report::line(&name("b"), id(B), &folds.borrow(), &layout);
             printed += &(hosts.line(&line) + "\n");
         }

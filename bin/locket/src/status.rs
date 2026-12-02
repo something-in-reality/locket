@@ -347,7 +347,6 @@ mod tests {
         Build, Closure, Declaration, Deploy, Deploys, Progress, Progresses, Roles, Status,
         Statuses, Topology,
     };
-    use tokio::sync::watch;
 
     const DEV_3: &str = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716";
     const DEV_5: &str = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa";
@@ -373,11 +372,7 @@ mod tests {
 
     /// Returns the folds holding `declaration`, `deploys` and `statuses`.
     fn folds(declaration: &Record<Declaration>, deploys: &Deploys, statuses: &Statuses) -> Folds {
-        Folds::new(
-            watch::channel(Some(declaration.clone())).1,
-            watch::channel(deploys.clone()).1,
-            watch::channel(statuses.clone()).1,
-        )
+        Folds::of(Some(declaration.clone()), deploys.clone(), statuses.clone())
     }
 
     fn id(text: &str) -> Id<Host> {

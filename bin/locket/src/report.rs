@@ -555,11 +555,8 @@ mod tests {
 
         /// Returns the folds of the recorded log.
         fn folds(&self) -> Folds {
-            Folds::new(
-                watch::channel(Some(self.declaration.clone())).1,
-                watch::channel(self.deploys.clone()).1,
-                watch::channel(self.statuses.clone()).1,
-            )
+            let declaration = Some(self.declaration.clone());
+            Folds::of(declaration, self.deploys.clone(), self.statuses.clone())
         }
 
         /// Folds `deploys` and `statuses` in, and prints the line of each host whose progress

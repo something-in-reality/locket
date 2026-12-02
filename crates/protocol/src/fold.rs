@@ -255,6 +255,22 @@ impl Folds {
         }
     }
 
+    /// Returns folds that hold `declaration`, `deploys` and `statuses` and never change: a wait on
+    /// them ends at once.
+    #[cfg(any(test, feature = "test-utils"))]
+    #[must_use]
+    pub fn of(
+        declaration: Option<Record<Declaration>>,
+        deploys: Deploys,
+        statuses: Statuses,
+    ) -> Self {
+        Folds::new(
+            watch::channel(declaration).1,
+            watch::channel(deploys).1,
+            watch::channel(statuses).1,
+        )
+    }
+
     /// Folds the `declaration`, `deploy` and `status` topics of `log` ([`Log::fold`]).
     ///
     /// # Errors
@@ -585,13 +601,9 @@ mod tests {
         }
     }
 
-    /// Returns the folds holding `declaration`, `deploys` and `statuses`, and no `Progress`.
+    /// Returns the folds holding `declaration`, `deploys` and `statuses`.
     fn folds(declaration: &Record<Declaration>, deploys: &Deploys, statuses: &Statuses) -> Folds {
-        Folds::new(
-            watch::channel(Some(declaration.clone())).1,
-            watch::channel(deploys.clone()).1,
-            watch::channel(statuses.clone()).1,
-        )
+        Folds::of(Some(declaration.clone()), deploys.clone(), statuses.clone())
     }
 
     // A host whose build no builder is assigned builds and switches to its target itself, from the
@@ -683,10 +695,7 @@ mod tests {
     // progress, and a successful status the log lacks is missing.
     #[test]
     fn folds_without_a_declaration_decide_nothing_is_due() {
-        let (_declared, declarations) = watch::channel(None);
-        let (_deployed, deploys) = watch::channel(Deploys::default());
-        let (_statused, statuses) = watch::channel(Statuses::default());
-        let held = Folds::new(declarations, deploys, statuses);
+        let held = Folds::of(None, Deploys::default(), Statuses::default());
         let folded = held.borrow();
         assert_eq!(folded.next(laptop(), &toplevel(1), false), None);
         assert!(folded.unbuilt(host(1)).is_empty());
