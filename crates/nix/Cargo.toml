@@ -10,8 +10,8 @@ publish.workspace = true
 workspace = true
 
 [features]
-# Fixtures for tests of other crates: `nix::test_utils`.
-test-utils = []
+# Fixtures for tests of other crates: `nix::test_utils`, whose store serves its socket on a task.
+test-utils = ["tokio/rt"]
 
 [dependencies]
 # Strips the ANSI styling nix writes into its log messages.

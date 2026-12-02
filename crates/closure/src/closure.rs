@@ -63,7 +63,7 @@ impl Format for Metadata {
 /// # async fn publish(endpoint: Endpoint, drv_path: StorePath, object: EndpointId) -> closure::Result<Closure> {
 /// let store = Store::memory(&endpoint);
 /// let router = Router::builder(endpoint).accept(object::ALPN, store.clone()).spawn();
-/// let (closure, _held) = closure::add(&store, &drv_path, &mut Daemon::connect().await?).await?;
+/// let (closure, _held) = closure::add(&store, &drv_path, &mut Daemon::connect(Daemon::SOCKET).await?).await?;
 /// // Append the record that names `closure`, then:
 /// store.await_completion(closure::content(closure), object).await?;
 /// # Ok(closure)
@@ -136,7 +136,7 @@ pub fn content(closure: Closure) -> HashAndFormat {
 /// use protocol::Closure;
 ///
 /// # async fn converge(system: System, closure: Closure, store: Option<Store>, endpoint: Endpoint, objects: Vec<EndpointId>) -> closure::Result<()> {
-/// let mut daemon = Daemon::connect().await?;
+/// let mut daemon = Daemon::connect(Daemon::SOCKET).await?;
 /// if daemon.query_path_info(system.store_path()).await?.is_none() {
 ///     closure::install(closure, store.as_ref(), &endpoint, objects, &mut daemon).await?;
 /// }

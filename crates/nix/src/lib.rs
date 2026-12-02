@@ -57,7 +57,7 @@
 //! .evaluate::<Hello>("hello")
 //! .await?;
 //! if deployed.as_ref() != Some(derivation.out_path()) {
-//!     let mut daemon = Daemon::connect().await?;
+//!     let mut daemon = Daemon::connect(Daemon::SOCKET).await?;
 //!     derivation.build(&mut daemon, Path::new("result")).await?;
 //! }
 //! # Ok(())

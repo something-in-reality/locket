@@ -36,13 +36,17 @@ impl Tags {
         Tags { store, host }
     }
 
-    /// Reconciles on `folds` ([`Backoff::run`]).
+    /// Reconciles on `folds`, waiting `backoff` after a failure ([`Backoff::run`]).
     ///
     /// # Errors
     ///
     /// A fold ending.
-    pub(crate) async fn run(mut self, mut folds: Folds) -> Result<Infallible> {
-        Backoff::default().run(&mut self, &mut folds).await
+    pub(crate) async fn run(
+        mut self,
+        mut folds: Folds,
+        mut backoff: Backoff,
+    ) -> Result<Infallible> {
+        backoff.run(&mut self, &mut folds).await
     }
 
     /// Fetches each of `closures` the store lacks from `providers`, each whatever became of the

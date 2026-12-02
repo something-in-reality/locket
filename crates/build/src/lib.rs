@@ -14,8 +14,8 @@
 //! its belmont's `lib.compose` to each configuration, the declaration tree and the flake's
 //! locked inputs, nix answers an evaluation it has made before from its evaluation cache, and a
 //! NixOS host's module writes the configuration's `process` table into the closure for the host's
-//! process. [`Flake::system`] evaluates a host's system, whose toplevel's store path identifies it
-//! before it is built; [`Flake::image`] evaluates a NixOS host's disk image, [`Flake::base_image`]
+//! process. [`Flake`]'s [`Evaluate::system`] evaluates a host's system, whose toplevel's store
+//! path identifies it before it is built, which a test evaluates in its own way; [`Flake::image`] evaluates a NixOS host's disk image, [`Flake::base_image`]
 //! the image of the system that composes no host, and [`Flake::boot_image`] the one a new machine
 //! for a host boots, which [`boots_own_image`] decides. [`Flake::new`] records in `cluster.lock`
 //! the state version of each host new to it, which it evaluates from the locked flake, and every
@@ -63,9 +63,9 @@ mod inputs;
 mod system_configuration;
 
 pub use builder::{boots_own_image, builder};
-pub use configuration::{GUESTS, disk};
+pub use configuration::{GUESTS, disk, process};
 pub use error::{Error, Result};
-pub use flake::Flake;
+pub use flake::{Evaluate, Flake};
 pub use image::Image;
 pub use inputs::{FLAKE, FLAKE_LOCK, InputName, Moved, Update, update};
 pub use system_configuration::SystemConfiguration;

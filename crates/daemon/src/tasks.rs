@@ -9,6 +9,7 @@ pub(crate) mod blobs;
 pub(crate) mod builder;
 pub(crate) mod converge;
 
+use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
@@ -22,13 +23,13 @@ use tracing::info;
 /// The longest the nix daemon takes to accept a connection or answer a query.
 pub(crate) const DAEMON: Duration = Duration::from_mins(1);
 
-/// Connects to the nix daemon that holds the host's store.
+/// Connects to the nix daemon that holds the host's store, at `socket`.
 ///
 /// # Errors
 ///
 /// The connection failing, and outlasting [`DAEMON`].
-pub(crate) async fn daemon() -> Result<Daemon> {
-    let connected = tokio::time::timeout(DAEMON, Daemon::connect())
+pub(crate) async fn daemon(socket: &Path) -> Result<Daemon> {
+    let connected = tokio::time::timeout(DAEMON, Daemon::connect(socket))
         .await
         .with_context(|| format!("timed out connecting to the nix daemon after {DAEMON:?}"))?;
     Ok(connected?)

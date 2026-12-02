@@ -1,6 +1,6 @@
 # The Cargo workspace through crane, on the toolchain rust-toolchain.toml names: the package, and
 # the `workspace` build that checks.nix and dev.nix take their crane library and arguments from.
-{ inputs, self, ... }:
+{ inputs, ... }:
 {
   perSystem =
     {
@@ -30,7 +30,6 @@
           ../crates/nix/tests
           ../crates/build/tests
           ../crates/declaration/tests
-          ../tests/cluster
         ];
       };
       # The OpenSSH belmont runs, `ssh` and `sshd`: built with its configuration directory in the
@@ -47,15 +46,14 @@
         cargoArtifacts = craneLib.buildDepsOnly commonArgs;
       };
 
-      # The workspace member `pname`'s binary, with `env` in its build environment and `passthru`
-      # beside it, and its bash, fish and zsh completions, which the binary prints under
-      # `COMPLETE=<shell>`.
+      # The workspace member `pname`'s binary, with `env` in its build environment, and its bash,
+      # fish and zsh completions, which the binary prints under `COMPLETE=<shell>`.
       binary =
-        pname: env: passthru:
+        pname: env:
         craneLib.buildPackage (
           args
           // {
-            inherit pname version passthru;
+            inherit pname version;
             env = args.env // env // { BELMONT_VERSION = version; };
             cargoExtraArgs = "-p ${pname}";
             doCheck = false;
@@ -75,29 +73,6 @@
             };
           }
         );
-
-      # The package's NixOS tests, in `passthru.tests` as nixpkgs holds a package's: outside the
-      # checks, each built by name.
-      tests = lib.optionalAttrs (hostPlatform.isLinux) (
-        let
-          cluster =
-            emulated:
-            import ./tests/cluster.nix {
-              inherit
-                self
-                inputs
-                pkgs
-                emulated
-                ;
-              belmont = binary "belmont" { } { };
-            };
-        in
-        {
-          cluster = cluster false;
-          # The same test with every guest emulated, for a machine whose KVM is slower than that.
-          cluster-emulated = cluster true;
-        }
-      );
     in
     {
       _module.args.workspace = {
@@ -112,7 +87,7 @@
       packages = {
         default = config.packages.belmont;
         # The `belmont` command.
-        belmont = binary "belmont" { } { inherit tests; };
+        belmont = binary "belmont" { };
       };
     };
 }

@@ -3,7 +3,7 @@
 //! declaration's derivations, which it builds, and a Mac the derivation of its own system, which
 //! it builds.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
@@ -14,7 +14,7 @@ use nix::{Daemon, StorePath, System};
 use object::Store;
 use protocol::{Build, Closure, Declaration};
 
-use crate::tasks::DAEMON;
+use crate::tasks::{self, DAEMON};
 
 /// The longest an installation takes.
 const INSTALL: Duration = Duration::from_hours(2);
@@ -22,17 +22,33 @@ const INSTALL: Duration = Duration::from_hours(2);
 /// The longest one system takes to build.
 const BUILD: Duration = Duration::from_hours(6);
 
-/// What an installation reads from: the host's endpoint, and its blob store when it holds one.
+/// What an installation reads from and writes to: the host's endpoint, its blob store when it
+/// holds one, and the socket of the nix daemon that holds its store.
 #[derive(Debug, Clone)]
 pub(crate) struct Installer {
     endpoint: Endpoint,
     store: Option<Store>,
+    socket: PathBuf,
 }
 
 impl Installer {
-    /// Returns the installer over `endpoint` and the blob store `store`, if the host holds one.
-    pub(crate) fn new(endpoint: Endpoint, store: Option<Store>) -> Self {
-        Installer { endpoint, store }
+    /// Returns the installer over `endpoint` and the blob store `store`, if the host holds one,
+    /// into the store of the nix daemon at `socket`.
+    pub(crate) fn new(endpoint: Endpoint, store: Option<Store>, socket: &Path) -> Self {
+        Installer {
+            endpoint,
+            store,
+            socket: socket.to_owned(),
+        }
+    }
+
+    /// Connects to the nix daemon that holds the host's store ([`tasks::daemon`]).
+    ///
+    /// # Errors
+    ///
+    /// What [`tasks::daemon`] returns.
+    pub(crate) async fn daemon(&self) -> Result<Daemon> {
+        tasks::daemon(&self.socket).await
     }
 
     /// Adds `closure`, whose root is `store_path`, to the store `daemon` holds, when it lacks the
@@ -68,8 +84,8 @@ impl Installer {
     /// Installs the closure of `build`'s derivation from `providers` unless the store holds its
     /// system, and builds the system, rooted at `out_link`. Returns inside `Ok` the failure a
     /// record holds, a builder's `Deploy` or a Mac's `Status`: nix reporting the build failed, the
-    /// build outlasting [`BUILD`], or the derivation's closure failing to install from providers
-    /// that were reached.
+    /// build outlasting [`BUILD`], or the derivation's closure failing to install for good, as a
+    /// blob that fails its verification does ([`closure::Error::is_transient`]).
     ///
     /// # Errors
     ///

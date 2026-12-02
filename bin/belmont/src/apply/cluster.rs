@@ -1,0 +1,1436 @@
+//! The cluster in one process: `apply`'s four steps against hosts that each run
+//! [`daemon::test_utils::serve`], so the parts compose as they do on machines: the log, the blob
+//! stores, the builder, converge and the switch. It runs on Linux and macOS alike.
+//!
+//! Hosts `a` (the log, an object store and the builder), `b` (no role) and `m` (darwin, so it
+//! builds its own system, as a Mac does) are each a [`Node`]: a machine, its directory, a
+//! [`Store`] served on a socket in it, and loopback ports of its own ([`Port`]), found through one
+//! [`MemoryLookup`] with relays disabled. Each process of a machine is
+//! [`daemon::test_utils::serve`] on a [`Machine`], on a thread and a runtime of its own, which end
+//! with it as a process's tasks end with its exit; the machine starts it again when it stops, as
+//! a service manager does. `apply` runs on the test's runtime with a store of its own, evaluating
+//! through [`Evaluation`].
+//!
+//! The fakes are at the boundaries alone. Evaluation writes each host's system as what it was
+//! composed of ([`Composed`]), so a change to the declaration changes the system, and a host
+//! listing the module `unbuildable` fails to build. A [`Store`] speaks nix's worker protocol and
+//! builds a derivation into the file it names, so every closure is installed from another host's
+//! blob store and built where it is built on machines. A machine's switch points its link at the
+//! system, and starts the process again when the system's process configuration differs; a system
+//! listing `broken` fails to switch, its failure inside `Ok`, as a Mac's does. Reconciles back
+//! off from [`BACKOFF`], so a scenario takes a second or so.
+//!
+//! Each machine's events at `warn` and above that a host's process logs ([`EVENTS`]) are kept by
+//! host, and each scenario names those it causes ([`Fixture::quiet`]).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
+use std::hash::{BuildHasher as _, Hasher as _, RandomState};
+use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use daemon::test_utils::{Bound, EVENTS, Platform, Reporter, serve};
+use futures_util::{Stream, stream};
+use identity::{Credential, Names};
+use iroh::address_lookup::EndpointInfo;
+use iroh::address_lookup::memory::MemoryLookup;
+use iroh::endpoint::{Builder, presets};
+use iroh::{Endpoint, RelayMode};
+use log::{Payload, Record};
+use nix::test_utils::Store;
+use protocol::Relay;
+use protocol::fold::Ref;
+use protocol::process::Process;
+use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
+use tokio::task::JoinSet;
+use tracing::field::{Field, Visit};
+use tracing::{Event, Level, Subscriber, warn};
+use tracing_subscriber::layer::{Context as Layered, SubscriberExt as _};
+use tracing_subscriber::{EnvFilter, Layer};
+
+use super::*;
+use crate::cluster::Reach;
+
+/// The cluster's name.
+const CLUSTER: &str = "test";
+
+/// The hosts, each with its platform.
+const HOSTS: [(&str, &str); 3] = [
+    ("a", "x86_64-linux"),
+    ("b", "x86_64-linux"),
+    ("m", "aarch64-darwin"),
+];
+
+/// The first wait after a failed reconcile.
+const BACKOFF: Duration = Duration::from_millis(50);
+
+/// The longest a scenario waits for the cluster to reach a state.
+const WAIT: Duration = Duration::from_secs(60);
+
+/// The plaintext of the user's secret, which every host opens.
+const TOKEN: &str = "a token";
+
+/// The user's secret, which every host opens, below the declaration.
+fn token(user: &str) -> String {
+    format!("users/{user}/home/.token.secret")
+}
+
+/// The secret of the module `reader`, which `b` lists, below the declaration.
+const GREETING: &str = "modules/reader/home/greeting.secret";
+
+/// What the evaluation writes a host's system as: the host, its modules, and what its process
+/// reads, which a machine's switch compares.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Composed {
+    host: String,
+    modules: Vec<String>,
+    process: Process,
+}
+
+impl Composed {
+    /// Returns what `host` of `declaration` is composed of.
+    fn of(declaration: &declaration::Declaration, host: &declaration::Host) -> Composed {
+        Composed {
+            host: host.name().to_string(),
+            modules: host.modules().to_vec(),
+            process: build::process(declaration, host),
+        }
+    }
+
+    /// Returns the system at `system` in `store`.
+    fn read(store: &Store, system: &System) -> Composed {
+        let contents = store
+            .contents(system.store_path())
+            .expect("the system held");
+        toml::from_str(std::str::from_utf8(&contents).expect("text")).expect("a composed system")
+    }
+
+    /// Returns whether the system imports the module `module`.
+    fn lists(&self, module: &str) -> bool {
+        let directory = format!("modules/{module}");
+        self.modules.contains(&directory)
+    }
+
+    /// Returns the derivation of the system in `store`: it builds a file holding `self`, unless
+    /// it lists `unbuildable`.
+    fn derivation(&self, store: &Store) -> Derivation<System> {
+        let built = if self.lists("unbuildable") {
+            Err("the module `unbuildable` fails to build".to_owned())
+        } else {
+            Ok(toml::to_string(self).expect("a composed system serialises"))
+        };
+        store.derivation(&format!("system-{}", self.host), built)
+    }
+}
+
+/// The cluster's evaluation as `apply` runs it: each host's system, instantiated into the
+/// store of the process that evaluates.
+struct Evaluation<'a> {
+    declaration: &'a declaration::Declaration,
+    store: &'a Store,
+}
+
+impl Evaluate for Evaluation<'_> {
+    async fn system(&self, host: &declaration::Host) -> build::Result<Derivation<System>> {
+        Ok(Composed::of(self.declaration, host).derivation(self.store))
+    }
+}
+
+/// What a machine's service manager wants of its process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Run {
+    /// The process serves.
+    Serving,
+    /// The process stops and starts again, as after a switch that changed its configuration.
+    Restart,
+    /// The process stops, and the machine waits.
+    Stopped,
+    /// The process stops, and the machine ends.
+    Gone,
+}
+
+/// A machine's process's platform: the machine's directory and state directory, its store, the
+/// loopback addresses its endpoint and the log's bind, which stay the machine's across its
+/// processes, the lookup that finds them and each endpoint the process bound, and its service
+/// manager.
+struct Machine {
+    dir: PathBuf,
+    state: PathBuf,
+    store: Store,
+    address: Arc<Port>,
+    log: Arc<Port>,
+    lookup: MemoryLookup,
+    bound: Arc<Mutex<Vec<EndpointInfo>>>,
+    control: Arc<watch::Sender<Run>>,
+}
+
+impl Machine {
+    /// Returns the system the machine runs, which its link `current` names.
+    fn running(dir: &Path) -> System {
+        let path = fs_err::read_to_string(dir.join("current")).expect("the running system");
+        nix::test_utils::system(path.trim().parse().expect("a store path"))
+    }
+}
+
+impl Platform for Machine {
+    fn state(&self) -> &Path {
+        &self.state
+    }
+
+    fn ready(&self) -> Result<()> {
+        Ok(())
+    }
+
+    fn diagnostics(&self, _: &mut JoinSet<Result<Infallible>>, _: &Log, _: &Folds) {}
+
+    /// Appends the `Status` of the system the machine runs, as a Mac's does.
+    async fn report(&mut self, reporter: &mut Reporter<'_>) -> Result<System> {
+        let running = Machine::running(&self.dir);
+        reporter
+            .append(&protocol::Status::new(running.clone(), Ok(())))
+            .await?;
+        Ok(running)
+    }
+
+    /// Points the machine's link at `system`, and has the service manager start the process
+    /// again when the system's process differs from the running one's; a system that lists
+    /// `broken` fails to switch.
+    async fn switch(&mut self, system: &System) -> Result<Result<(), String>> {
+        let target = Composed::read(&self.store, system);
+        if target.lists("broken") {
+            return Ok(Err(format!(
+                "switch-to-configuration of `{system}` failed: the module `broken`"
+            )));
+        }
+        let running = Composed::read(&self.store, &Machine::running(&self.dir));
+        fs_err::write(self.dir.join("current"), system.to_string())?;
+        if running.process != target.process {
+            self.control.send_replace(Run::Restart);
+        }
+        Ok(Ok(()))
+    }
+
+    /// Binds the host's endpoint and the log's each on its loopback address of the machine,
+    /// again while another socket holds it for a moment, as a probe of another test's does.
+    async fn bind(
+        &self,
+        bound: Bound,
+        _: Relay,
+        configure: impl Fn(Builder) -> Builder + Send,
+    ) -> Result<Endpoint> {
+        let address = match bound {
+            Bound::Host => self.address.release(),
+            Bound::Log => self.log.release(),
+        };
+        let mut attempts = 0;
+        let endpoint = loop {
+            match configure(loopback(&self.lookup, address)).bind().await {
+                Ok(endpoint) => break endpoint,
+                Err(_) if attempts < 100 => {
+                    attempts += 1;
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        };
+        let found = EndpointInfo::from(endpoint.addr());
+        self.lookup.set_endpoint_info(found.clone());
+        lock(&self.bound).push(found);
+        Ok(endpoint)
+    }
+
+    fn store(&self) -> &Path {
+        self.store.socket()
+    }
+
+    fn backoff(&self) -> Duration {
+        BACKOFF
+    }
+
+    fn stop(&self) -> Result<impl Future<Output = ()> + Send + 'static> {
+        let mut runs = self.control.subscribe();
+        Ok(async move {
+            runs.wait_for(|run| *run != Run::Serving).await.ok();
+        })
+    }
+
+    fn reloads(&self) -> Result<impl Stream<Item = ()> + Send + Unpin + 'static> {
+        Ok(stream::pending())
+    }
+}
+
+/// Returns the builder of an endpoint on `address`, on loopback alone with relays disabled,
+/// finding others through `lookup`.
+fn loopback(lookup: &MemoryLookup, address: SocketAddr) -> Builder {
+    Endpoint::builder(presets::Minimal)
+        .relay_mode(RelayMode::Disabled)
+        .clear_ip_transports()
+        .bind_addr(address)
+        .expect("a loopback address")
+        .address_lookup(lookup.clone())
+}
+
+/// Locks `mutex`, whatever a thread that panicked holding it left.
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A loopback address a machine keeps for one of its endpoints, as a machine keeps its ports:
+/// a socket holds it while no endpoint does, so no other test binds it.
+#[derive(Debug)]
+struct Port {
+    address: SocketAddr,
+    held: Mutex<Option<UdpSocket>>,
+}
+
+impl Port {
+    /// Returns a free loopback address, held, its port drawn below the ports Linux and macOS
+    /// give a socket that names none, so no endpoint bound on any port takes it while its
+    /// endpoint is down.
+    fn new() -> Port {
+        loop {
+            let drawn = RandomState::new().build_hasher().finish() % 12_000;
+            let port = 20_000 + u16::try_from(drawn).expect("below 12000");
+            if let Ok(socket) = UdpSocket::bind((Ipv4Addr::LOCALHOST, port)) {
+                return Port {
+                    address: socket.local_addr().expect("its address"),
+                    held: Mutex::new(Some(socket)),
+                };
+            }
+        }
+    }
+
+    /// Releases the address to the endpoint about to bind it, and returns it.
+    fn release(&self) -> SocketAddr {
+        lock(&self.held).take();
+        self.address
+    }
+
+    /// Holds the address again once its endpoint has closed.
+    async fn hold(&self) {
+        if lock(&self.held).is_some() {
+            return;
+        }
+        let mut socket = None;
+        eventually("the machine's port to be free", || {
+            socket = UdpSocket::bind(self.address).ok();
+            socket.is_some()
+        })
+        .await;
+        *lock(&self.held) = socket;
+    }
+}
+
+/// The events at `warn` and above, each as its target and fields.
+#[derive(Debug, Clone, Default)]
+struct Warnings(Arc<Mutex<Vec<String>>>);
+
+impl Warnings {
+    fn taken(&self) -> Vec<String> {
+        std::mem::take(&mut *lock(&self.0))
+    }
+}
+
+impl<S: Subscriber> Layer<S> for Warnings {
+    fn on_event(&self, event: &Event<'_>, _: Layered<'_, S>) {
+        if *event.metadata().level() > Level::WARN {
+            return;
+        }
+        struct Fields(String);
+        impl Visit for Fields {
+            fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+                self.0.push_str(&format!(" {}={value:?}", field.name()));
+            }
+        }
+        let mut fields = Fields(event.metadata().target().to_owned());
+        event.record(&mut fields);
+        let mut held = lock(&self.0);
+        held.push(fields.0);
+    }
+}
+
+/// Returns the subscriber of a thread: its events at `warn` and above into `warnings`, and to
+/// standard error those `RUST_LOG` names, each under the thread's name.
+fn subscriber(warnings: &Warnings) -> impl Subscriber + Send + Sync {
+    let printed = tracing_subscriber::fmt::layer()
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .with_thread_names(true)
+        .with_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("off")));
+    tracing_subscriber::registry()
+        .with(warnings.clone().with_filter(EnvFilter::new(EVENTS)))
+        .with(printed)
+}
+
+/// A node, one machine: its thread, its directory, its store, its service manager, whether its
+/// process serves, and its warnings.
+struct Node {
+    id: Id<Host>,
+    dir: PathBuf,
+    store: Store,
+    control: Arc<watch::Sender<Run>>,
+    up: watch::Receiver<Up>,
+    warnings: Warnings,
+    thread: Option<JoinHandle<()>>,
+}
+
+/// Whether a machine's process serves, and how many times it has started.
+#[derive(Debug, Clone, Copy, Default)]
+struct Up {
+    serving: bool,
+    starts: u64,
+}
+
+/// What a machine's process runs as.
+struct Identity {
+    root: PathBuf,
+    names: Names,
+}
+
+impl Node {
+    /// Starts the machine of the host `identity` names in `dir`, stopped, on a thread named for
+    /// it; its endpoint binds a loopback address of its own, which `lookup` finds.
+    fn spawn(identity: Identity, id: Id<Host>, dir: &Path, lookup: &MemoryLookup) -> Node {
+        fs_err::create_dir_all(dir.join("state")).expect("the state directory");
+        let (control, _) = watch::channel(Run::Stopped);
+        let control = Arc::new(control);
+        let (serving, up) = watch::channel(Up::default());
+        let (stored, store) = std::sync::mpsc::channel();
+        let warnings = Warnings::default();
+        let name = identity.names.host.to_string();
+        let machine = {
+            let (dir, control, warnings) = (dir.to_owned(), Arc::clone(&control), warnings.clone());
+            let lookup = lookup.clone();
+            move || {
+                let _default = tracing::subscriber::set_default(subscriber(&warnings));
+                let machine = run(identity, dir, lookup, control, serving, stored, warnings);
+                runtime().block_on(machine);
+            }
+        };
+        let thread = std::thread::Builder::new()
+            .name(name)
+            .spawn(machine)
+            .expect("the machine's thread");
+        Node {
+            id,
+            dir: dir.to_owned(),
+            store: store.recv().expect("the machine's store"),
+            control,
+            up,
+            warnings,
+            thread: Some(thread),
+        }
+    }
+
+    /// Starts the process, and returns once it serves.
+    async fn start(&mut self) {
+        self.control.send_replace(Run::Serving);
+        self.up
+            .wait_for(|up| up.serving)
+            .await
+            .expect("the machine");
+    }
+
+    /// Stops the process, and returns once it has stopped.
+    async fn stop(&mut self) {
+        self.control.send_replace(Run::Stopped);
+        self.up
+            .wait_for(|up| !up.serving)
+            .await
+            .expect("the machine");
+    }
+
+    /// Returns the system the machine runs.
+    fn running(&self) -> System {
+        Machine::running(&self.dir)
+    }
+
+    /// Returns the plaintext of the secret opened at `path` below `owner`'s directory, `None`
+    /// while none is.
+    fn opened(&self, owner: &str, path: &str) -> Option<String> {
+        std::fs::read_to_string(self.dir.join("secrets").join(owner).join(path)).ok()
+    }
+
+    /// Returns how many times the process has started.
+    fn starts(&self) -> u64 {
+        self.up.borrow().starts
+    }
+
+    /// Returns the names of the builder's out-links in the state directory.
+    fn links(&self) -> BTreeSet<String> {
+        let systems = self.dir.join("state/builder/systems");
+        let entries = std::fs::read_dir(systems).into_iter().flatten();
+        let names = entries.map(|entry| entry.expect("an entry").file_name());
+        names
+            .map(|name| name.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    /// Stops the process, empties its state directory of all but the log and the blob store,
+    /// and starts it again.
+    async fn wipe(&mut self) {
+        self.stop().await;
+        for entry in fs_err::read_dir(self.dir.join("state")).expect("the state directory") {
+            let path = entry.expect("an entry").path();
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned());
+            if !matches!(name.as_deref(), Some("log" | "blobs")) {
+                fs_err::remove_dir_all(&path)
+                    .or_else(|_| fs_err::remove_file(&path))
+                    .expect("emptied");
+            }
+        }
+        self.start().await;
+    }
+}
+
+impl Drop for Node {
+    fn drop(&mut self) {
+        self.control.send_replace(Run::Gone);
+        if let Some(thread) = self.thread.take() {
+            thread.join().ok();
+        }
+    }
+}
+
+impl Drop for Fixture {
+    /// Has every machine end at once, each process closing its endpoints alongside the others',
+    /// before each [`Node`] is joined.
+    fn drop(&mut self) {
+        for host in self.hosts.values() {
+            host.control.send_replace(Run::Gone);
+        }
+    }
+}
+
+/// Returns a runtime on the current thread.
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime")
+}
+
+/// Runs a machine: serves its store, sends it on `stored`, then runs its process each time
+/// `control` asks, on a thread and a runtime of its own, its warnings into `warnings`, telling
+/// `serving` whether it serves, until `control` says the machine is gone. A process that fails
+/// starts again after [`BACKOFF`], as systemd's `Restart=` does.
+async fn run(
+    identity: Identity,
+    dir: PathBuf,
+    lookup: MemoryLookup,
+    control: Arc<watch::Sender<Run>>,
+    serving: watch::Sender<Up>,
+    stored: std::sync::mpsc::Sender<Store>,
+    warnings: Warnings,
+) {
+    let store = Store::serve(&dir.join("nix.sock"));
+    stored.send(store.clone()).expect("the test");
+    let (address, log) = (Arc::new(Port::new()), Arc::new(Port::new()));
+    let mut runs = control.subscribe();
+    loop {
+        let run = runs
+            .wait_for(|run| matches!(run, Run::Serving | Run::Restart | Run::Gone))
+            .await
+            .map(|run| *run)
+            .unwrap_or(Run::Gone);
+        if run == Run::Gone {
+            return;
+        }
+        control.send_replace(Run::Serving);
+        let config = dir.join("config.toml");
+        let running = Composed::read(&store, &Machine::running(&dir));
+        let process = toml::to_string(&running.process).expect("a process serialises");
+        fs_err::write(&config, process).expect("the process configuration");
+        let root = Seed::read(&identity.root).expect("the root seed");
+        let credential = Credential::new(&root, identity.names.clone(), None);
+        let bound = Arc::new(Mutex::new(Vec::new()));
+        let machine = Machine {
+            dir: dir.clone(),
+            state: dir.join("state"),
+            store: store.clone(),
+            address: Arc::clone(&address),
+            log: Arc::clone(&log),
+            lookup: lookup.clone(),
+            bound: Arc::clone(&bound),
+            control: Arc::clone(&control),
+        };
+        serving.send_modify(|up| {
+            up.serving = true;
+            up.starts += 1;
+        });
+        let (ended, exited) = tokio::sync::oneshot::channel();
+        let secrets = dir.join("secrets");
+        let process = {
+            let warnings = warnings.clone();
+            move || {
+                let _default = tracing::subscriber::set_default(subscriber(&warnings));
+                let runtime = runtime();
+                let served = runtime.block_on(serve(machine, credential, &config, &secrets));
+                // Every task the process spawned ends with its runtime, as with its exit.
+                drop(runtime);
+                ended.send(served).ok();
+            }
+        };
+        std::thread::Builder::new()
+            .name(identity.names.host.to_string())
+            .spawn(process)
+            .expect("the process's thread");
+        let served = exited.await.expect("the process's result");
+        address.hold().await;
+        log.hold().await;
+        // Each endpoint the process bound is found no more, unless another process bound its
+        // key since, as the log's when the log moved.
+        for found in lock(&bound).drain(..) {
+            if lookup.get_endpoint_info(found.endpoint_id).as_ref() == Some(&found) {
+                lookup.remove_endpoint_info(found.endpoint_id);
+            }
+        }
+        serving.send_modify(|up| up.serving = false);
+        if let Err(error) = served {
+            warn!(error = %format_args!("{error:#}"), "the process failed");
+            tokio::time::sleep(BACKOFF).await;
+        }
+    }
+}
+
+/// How an `apply` ended: each host's change as planned, and its exit code.
+#[derive(Debug)]
+struct Applied {
+    changes: BTreeMap<String, Change>,
+    code: ExitCode,
+}
+
+impl Applied {
+    /// Returns the hosts planned as `change`.
+    fn planned(&self, change: Change) -> BTreeSet<&str> {
+        self.changes
+            .iter()
+            .filter(|(_, planned)| **planned == change)
+            .map(|(host, _)| host.as_str())
+            .collect()
+    }
+}
+
+/// A cluster in one process: its directory, which holds the declaration and each machine, the
+/// root seed's file, the lookup every endpoint is found through, the machines, the store `apply`
+/// evaluates into, the modules each host lists beside `[defaults]`'s, the user every host
+/// carries, an admitted client of the cluster that reads the log, and `apply`'s warnings.
+struct Fixture {
+    hosts: BTreeMap<String, Node>,
+    reader: Reach,
+    store: Store,
+    lookup: MemoryLookup,
+    log: String,
+    modules: BTreeMap<String, Vec<String>>,
+    user: String,
+    warnings: Warnings,
+    root: PathBuf,
+    dir: tempfile::TempDir,
+}
+
+impl Fixture {
+    /// Writes the declaration under a root seed of its own, starts the machines, `a` on its own
+    /// system as `belmont build a` writes it and `b` and `m` on a base system, and starts each
+    /// process.
+    async fn new(warnings: &Warnings) -> Fixture {
+        let dir = tempfile::tempdir().expect("a directory");
+        let root = dir.path().join("root.seed");
+        fs_err::write(&root, hex::encode([7; 32])).expect("the root seed");
+        let user = uzers::get_current_username()
+            .expect("this process's user")
+            .to_string_lossy()
+            .into_owned();
+        let declaration = dir.path().join("declaration");
+        for module in ["base", "reader", "extra", "broken", "unbuildable"] {
+            let module = declaration.join("modules").join(module);
+            fs_err::create_dir_all(&module).expect("a module");
+            fs_err::write(
+                module.join("default.nix"),
+                "{ nixos = { }; darwin = { }; }\n",
+            )
+            .expect("a module");
+        }
+        let users = declaration.join("users").join(&user);
+        fs_err::create_dir_all(&users).expect("a user");
+        fs_err::write(
+            users.join("default.nix"),
+            "{ nixos = { }; darwin = { }; }\n",
+        )
+        .expect("a user");
+        let lookup = MemoryLookup::new();
+        let store = Store::serve(&dir.path().join("nix.sock"));
+        let seed = Seed::read(&root).expect("the root seed");
+        seal(&declaration, &seed, &token(&user), TOKEN);
+        seal(&declaration, &seed, GREETING, "first");
+        let mut modules: BTreeMap<String, Vec<String>> = HOSTS
+            .iter()
+            .map(|(host, _)| ((*host).to_owned(), Vec::new()))
+            .collect();
+        modules.insert("b".to_owned(), vec!["reader".to_owned()]);
+        write(&declaration, "a", &modules, &user);
+        let opened = open(&declaration, &seed);
+        let membership = opened.membership();
+        let endpoint = loopback(&lookup, (Ipv4Addr::LOCALHOST, 0).into());
+        let reader = Reach::new(&membership, &seed, [], endpoint)
+            .await
+            .expect("the reader");
+        lookup.set_endpoint_info(reader.endpoint().addr());
+        let mut fixture = Fixture {
+            dir,
+            root,
+            lookup,
+            hosts: BTreeMap::new(),
+            store,
+            log: "a".to_owned(),
+            modules,
+            user,
+            reader,
+            warnings: warnings.clone(),
+        };
+        let declaration = opened;
+        for (name, _) in HOSTS {
+            let names = Names {
+                cluster: CLUSTER.parse().expect("a name"),
+                host: name.parse().expect("a name"),
+            };
+            let id = declaration.topology().hosts()[&names.host];
+            let identity = Identity {
+                root: fixture.root.clone(),
+                names,
+            };
+            let host_dir = fixture.dir.path().join("hosts").join(name);
+            let host = Node::spawn(identity, id, &host_dir, &fixture.lookup);
+            let declared = declaration
+                .host(&name.parse().expect("a name"))
+                .expect("a host");
+            let system = if name == "a" {
+                let derivation = Composed::of(&declaration, declared).derivation(&host.store);
+                let mut daemon = Daemon::connect(host.store.socket())
+                    .await
+                    .expect("a's store");
+                derivation
+                    .build(&mut daemon, &host_dir.join("image"))
+                    .await
+                    .expect("a's own system")
+            } else {
+                let base = Composed {
+                    host: name.to_owned(),
+                    modules: Vec::new(),
+                    process: Process::default(),
+                };
+                let text = toml::to_string(&base).expect("a composed system serialises");
+                nix::test_utils::system(host.store.add("system-base", text.as_bytes(), []))
+            };
+            fs_err::write(host_dir.join("current"), system.to_string()).expect("the link");
+            fixture.hosts.insert(name.to_owned(), host);
+        }
+        for host in fixture.hosts.values_mut() {
+            host.start().await;
+        }
+        fixture
+    }
+
+    /// Returns the root seed.
+    fn root(&self) -> Seed<Root> {
+        Seed::read(&self.root).expect("the root seed")
+    }
+
+    /// Returns the declaration's directory.
+    fn declared(&self) -> PathBuf {
+        self.dir.path().join("declaration")
+    }
+
+    /// Seals `plaintext` as the secret `path` of the declaration.
+    fn seal(&self, path: &str, plaintext: &str) {
+        seal(&self.declared(), &self.root(), path, plaintext);
+    }
+
+    /// Declares `modules` for `host`, beside `[defaults]`'s, and writes the cluster's file.
+    fn declare(&mut self, host: &str, modules: &[&str]) {
+        let modules = modules.iter().map(|module| (*module).to_owned()).collect();
+        self.modules.insert(host.to_owned(), modules);
+        write(&self.declared(), &self.log, &self.modules, &self.user);
+    }
+
+    /// Declares `host` the log's host, and writes the cluster's file.
+    fn move_log(&mut self, host: &str) {
+        host.clone_into(&mut self.log);
+        write(&self.declared(), &self.log, &self.modules, &self.user);
+    }
+
+    /// Opens the declaration.
+    fn declaration(&self) -> declaration::Declaration {
+        open(&self.declared(), &self.root())
+    }
+
+    /// Returns host `name`.
+    fn host(&mut self, name: &str) -> &mut Node {
+        self.hosts.get_mut(name).expect("a host")
+    }
+
+    /// Runs `apply` on the declaration, its four steps in order, its follow ended by
+    /// `interrupt`; returns each host's change and the exit code.
+    async fn apply_until(&self, interrupt: impl Future<Output = std::io::Result<()>>) -> Applied {
+        let declaration = self.declaration();
+        let root = self.root();
+        let endpoint = loopback(&self.lookup, (Ipv4Addr::LOCALHOST, 0).into());
+        let cluster = Cluster::new(declaration, &root, endpoint)
+            .await
+            .expect("the cluster");
+        self.lookup.set_endpoint_info(cluster.endpoint().addr());
+        let applied = cluster.close_after(async {
+            let mut daemon = Daemon::connect(self.store.socket())
+                .await
+                .expect("the store");
+            let credentials = Credentials::held(&cluster.declaration, &root);
+            let evaluation = Evaluation {
+                declaration: &cluster.declaration,
+                store: &self.store,
+            };
+            let layout = Layout::default();
+            let live = Live::new(&layout);
+            let (plan, context) = Context::new(
+                &cluster,
+                &evaluation,
+                None,
+                &credentials,
+                &mut daemon,
+                &layout,
+                &live,
+            )
+            .await
+            .expect("the plan");
+            let newest = plan.against.newest().map(|newest| &newest.payload);
+            let changes = plan
+                .record
+                .plan(newest)
+                .into_iter()
+                .map(|(host, _, change, _)| (host.to_string(), change))
+                .collect();
+            let answers = plan
+                .ask(&layout)
+                .expect("no terminal asked")
+                .expect("no question");
+            let created = answers
+                .create(context, &layout, &live)
+                .await
+                .expect("the machines");
+            let (code, _) = created
+                .publish(&layout, &live, interrupt)
+                .await
+                .expect("the publish");
+            Applied { changes, code }
+        });
+        let applied = applied.await;
+        cluster.endpoint().close().await;
+        applied
+    }
+
+    /// Runs `apply` to its end.
+    async fn apply(&self) -> Applied {
+        self.apply_until(std::future::pending()).await
+    }
+
+    /// Plans the declaration, as `plan` does, and returns each host's change, or the refusal.
+    async fn plan(&self) -> Result<BTreeMap<String, Change>> {
+        let declaration = self.declaration();
+        let root = self.root();
+        let endpoint = loopback(&self.lookup, (Ipv4Addr::LOCALHOST, 0).into());
+        let cluster = Cluster::new(declaration, &root, endpoint)
+            .await
+            .expect("the cluster");
+        let planned = cluster.close_after(async {
+            let mut daemon = Daemon::connect(self.store.socket())
+                .await
+                .expect("the store");
+            let credentials = Credentials::held(&cluster.declaration, &root);
+            let evaluation = Evaluation {
+                declaration: &cluster.declaration,
+                store: &self.store,
+            };
+            let layout = Layout::default();
+            let live = Live::new(&layout);
+            let (plan, _) = Context::new(
+                &cluster,
+                &evaluation,
+                None,
+                &credentials,
+                &mut daemon,
+                &layout,
+                &live,
+            )
+            .await?;
+            let newest = plan.against.newest().map(|newest| &newest.payload);
+            let changes = plan.record.plan(newest).into_iter();
+            Ok(changes
+                .map(|(host, _, change, _)| (host.to_string(), change))
+                .collect())
+        });
+        let planned = planned.await;
+        // `close_after` bounds the close by `DRAIN`; the test waits for it, so the endpoint
+        // drops closed however long a loaded machine takes.
+        cluster.endpoint().close().await;
+        planned
+    }
+
+    /// Returns the records of `T`'s topic.
+    async fn records<T: Payload + Clone + Send + Sync + 'static>(&self) -> Vec<Record<T>> {
+        let (log, _) = self.reader.log();
+        let records = log.fold(Vec::<Record<T>>::push).await.expect("the records");
+        records.borrow().clone()
+    }
+
+    /// Returns the log's folds.
+    async fn folds(&self) -> Folds {
+        let (log, _) = self.reader.log();
+        Folds::fold(&log).await.expect("the folds")
+    }
+
+    /// Waits until the log's folds hold `holds`, which `what` names.
+    async fn until(&self, what: &str, holds: impl FnMut(&Ref<'_>) -> bool) {
+        let mut folds = self.folds().await;
+        tokio::time::timeout(WAIT, folds.wait_for(holds))
+            .await
+            .unwrap_or_else(|_| panic!("timed out waiting for {what}"))
+            .expect("the folds");
+    }
+
+    /// Waits until every host the newest `Declaration` names runs the system it names, and
+    /// opens the user's secret.
+    async fn converged(&self) {
+        self.until("the cluster to converge", |folds| {
+            let Some(newest) = folds.declaration() else {
+                return false;
+            };
+            newest.payload.builds().iter().all(|(host, build)| {
+                folds
+                    .running(*host)
+                    .is_some_and(|running| running.payload.system == build.system())
+            })
+        })
+        .await;
+        eventually("each host to open its secret", || {
+            let token = |host: &Node| host.opened(&self.user, ".token");
+            self.hosts
+                .values()
+                .all(|host| token(host).as_deref() == Some(TOKEN))
+        })
+        .await;
+    }
+
+    /// Returns the system the newest `Declaration` names for `host`.
+    async fn declared_system(&self, host: &str) -> System {
+        let declarations = self.records::<Declaration>().await;
+        let newest = declarations.last().expect("a declaration");
+        newest.payload.builds()[&self.hosts[host].id].system()
+    }
+
+    /// Returns the composition of the system `host` runs.
+    fn running(&self, host: &str) -> Composed {
+        let host = &self.hosts[host];
+        Composed::read(&host.store, &host.running())
+    }
+
+    /// Returns the `Status`es `host` appended.
+    async fn statuses(&self, host: &str) -> Vec<protocol::Status> {
+        let id = self.hosts[host].id;
+        let records = self.records::<protocol::Status>().await;
+        records
+            .into_iter()
+            .filter(|record| record.author == EndpointId::from(id))
+            .map(|record| record.payload)
+            .collect()
+    }
+
+    /// Takes every warning each host and `apply` logged, and requires each to be one of
+    /// `expected`: a host's name and a part of the warning.
+    fn quiet(&self, expected: &[(&str, &str)]) {
+        let mut loud = Vec::new();
+        let logged = self
+            .hosts
+            .iter()
+            .map(|(name, host)| (name.as_str(), host.warnings.taken()))
+            .chain([("apply", self.warnings.taken())]);
+        for (name, warnings) in logged {
+            for warning in warnings {
+                let caused = expected
+                    .iter()
+                    .any(|(host, part)| *host == name && warning.contains(part));
+                if !caused {
+                    loud.push(format!("{name}: {warning}"));
+                }
+            }
+        }
+        assert!(loud.is_empty(), "unexpected warnings:\n{}", loud.join("\n"));
+    }
+}
+
+/// Seals `plaintext` under `root` as the secret `path` of the declaration in `declared`.
+fn seal(declared: &Path, root: &Seed<Root>, path: &str, plaintext: &str) {
+    let secret: declaration::Secret = path.parse().expect("a secret");
+    secret
+        .write(root, declared, plaintext.as_bytes())
+        .expect("the secret sealed");
+}
+
+/// Writes the cluster's file into the declaration in `declared`: `log` holds the log, `a` the
+/// blob store and the builder, and every host carries `user` and lists `modules`' beside
+/// `[defaults]`'s.
+fn write(declared: &Path, log: &str, modules: &BTreeMap<String, Vec<String>>, user: &str) {
+    let mut file = format!(
+        "[cluster]\n\
+         nixpkgs = \"github:NixOS/nixpkgs/nixos-unstable\"\n\
+         nix-darwin = \"github:nix-darwin/nix-darwin\"\n\
+         belmont = \"github:something-in-reality/belmont\"\n\n\
+         [defaults]\nmodules = [\"base\"]\n\n\
+         [roles]\nlog = \"{log}\"\nobject = [\"a\"]\nbuilder = [\"a\"]\n",
+    );
+    for (name, system) in HOSTS {
+        let state_version = if system.ends_with("darwin") {
+            "6"
+        } else {
+            "\"26.11\""
+        };
+        let modules: Vec<String> = modules[name]
+            .iter()
+            .map(|module| format!("\"{module}\""))
+            .collect();
+        file.push_str(&format!(
+            "\n[hosts.{name}]\nsystem = \"{system}\"\nstate-version = {state_version}\n\
+             modules = [{}]\nusers = [\"{user}\"]\n",
+            modules.join(", "),
+        ));
+    }
+    let clusters = declared.join("clusters");
+    fs_err::create_dir_all(&clusters).expect("the clusters");
+    fs_err::write(clusters.join(format!("{CLUSTER}.toml")), file).expect("the cluster");
+}
+
+/// Opens the declaration in `declared` under `root`.
+fn open(declared: &Path, root: &Seed<Root>) -> declaration::Declaration {
+    let path = declared.join("clusters").join(format!("{CLUSTER}.toml"));
+    settings::open(&path, root).expect("the declaration")
+}
+
+/// Runs `scenario` on a fixture, `apply`'s warnings and the test's own kept.
+async fn scenario<F: Future<Output = ()>>(scenario: impl FnOnce(Fixture) -> F) {
+    let warnings = Warnings::default();
+    let _default = tracing::subscriber::set_default(subscriber(&warnings));
+    let fixture = Fixture::new(&warnings).await;
+    scenario(fixture).await;
+}
+
+/// Waits until `holds`, which `what` names, checking it every few milliseconds.
+async fn eventually(what: &str, mut holds: impl FnMut() -> bool) {
+    let waited = async {
+        while !holds() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(WAIT, waited)
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
+}
+
+/// Lets the cluster run for twenty reconciles' first waits, the time in which a decision that
+/// the log should not change would have changed it.
+async fn settle() {
+    tokio::time::sleep(BACKOFF * 20).await;
+}
+
+/// Returns the `Status`es of `statuses` that failed to switch to `system`.
+fn failed(statuses: &[protocol::Status], system: &System) -> usize {
+    statuses
+        .iter()
+        .filter(|status| status.system == *system && status.result.is_err())
+        .count()
+}
+
+// Against an empty log every host plans new, and `apply` appends one `Declaration`, waits for an
+// object host to hold every closure, and exits 0, leaving `m`, a Mac whose process has yet to
+// report. A second plan is unchanged for every host and appends nothing.
+#[tokio::test]
+async fn publish() {
+    scenario(|fixture| async move {
+        let applied = fixture.apply().await;
+        assert_eq!(applied.code, ExitCode::SUCCESS);
+        assert_eq!(
+            applied.planned(Change::New),
+            BTreeSet::from(["a", "b", "m"])
+        );
+        assert_eq!(fixture.records::<Declaration>().await.len(), 1);
+        fixture.converged().await;
+        let planned = fixture.plan().await.expect("the plan");
+        assert!(
+            planned.values().all(|change| *change == Change::Unchanged),
+            "{planned:?}"
+        );
+        assert_eq!(fixture.records::<Declaration>().await.len(), 1);
+        fixture.quiet(&[]);
+    })
+    .await;
+}
+
+// Each host converges: `a` keeps the system it booted and builds `b`'s, which `b` installs from
+// `a`'s blob store and builds nothing; `m` installs its derivation and builds its own. Each
+// host's `Status` names the system it runs, `b` opens the secret of its module, and the log
+// holds a `Status` of each host, a `Deploy` of each host `a` builds, and the one `Declaration`.
+#[tokio::test]
+async fn converge() {
+    scenario(|fixture| async move {
+        fixture.apply().await;
+        fixture.converged().await;
+        let (a, b, m) = (
+            fixture.declared_system("a").await,
+            fixture.declared_system("b").await,
+            fixture.declared_system("m").await,
+        );
+        let built = |host: &str| -> Vec<System> {
+            let built = fixture.hosts[host].store.built().into_iter();
+            built.map(nix::test_utils::system).collect()
+        };
+        assert_eq!(
+            built("a"),
+            [a.clone(), b.clone()],
+            "a's own image, then b's"
+        );
+        assert_eq!(built("b"), []);
+        assert_eq!(built("m"), std::slice::from_ref(&m));
+        assert!(fixture.hosts["b"].store.added().contains(b.store_path()));
+        assert!(!fixture.hosts["m"].store.added().contains(m.store_path()));
+        for (host, system) in [("a", &a), ("b", &b), ("m", &m)] {
+            assert_eq!(fixture.hosts[host].running(), *system, "{host}");
+            assert!(
+                fixture
+                    .statuses(host)
+                    .await
+                    .iter()
+                    .any(|status| status.system == *system)
+            );
+        }
+        assert_eq!(
+            fixture.hosts["b"]
+                .opened(&fixture.user, "greeting")
+                .as_deref(),
+            Some("first")
+        );
+        let deploys = fixture.records::<protocol::Deploy>().await;
+        let deployed: BTreeSet<Id<Host>> =
+            deploys.iter().map(|deploy| deploy.payload.host).collect();
+        assert_eq!(
+            deployed,
+            BTreeSet::from([fixture.hosts["a"].id, fixture.hosts["b"].id])
+        );
+        fixture.quiet(&[]);
+    })
+    .await;
+}
+
+// A module added to `b` plans `b` changed and the other hosts unchanged; `apply` exits 0 once
+// `b` runs the system that lists it, and `a` and `m` append no `Status`.
+#[tokio::test]
+async fn change() {
+    scenario(|mut fixture| async move {
+        fixture.apply().await;
+        fixture.converged().await;
+        let (a, m) = (fixture.statuses("a").await, fixture.statuses("m").await);
+        fixture.declare("b", &["reader", "extra"]);
+        let applied = fixture.apply().await;
+        assert_eq!(applied.code, ExitCode::SUCCESS);
+        assert_eq!(applied.planned(Change::Changes), BTreeSet::from(["b"]));
+        assert_eq!(
+            applied.planned(Change::Unchanged),
+            BTreeSet::from(["a", "m"])
+        );
+        fixture.converged().await;
+        assert!(fixture.running("b").lists("extra"));
+        assert_eq!(fixture.statuses("a").await, a);
+        assert_eq!(fixture.statuses("m").await, m);
+        fixture.quiet(&[]);
+    })
+    .await;
+}
+
+// A secret resealed alone changes `b`'s system, which reads it: `b` switches, its process
+// starts again, and opens the new plaintext.
+#[tokio::test]
+async fn secret() {
+    scenario(|fixture| async move {
+        fixture.apply().await;
+        fixture.converged().await;
+        let starts = fixture.hosts["b"].starts();
+        fixture.seal(GREETING, "second");
+        let applied = fixture.apply().await;
+        assert_eq!(applied.code, ExitCode::SUCCESS);
+        assert_eq!(applied.planned(Change::Changes), BTreeSet::from(["b"]));
+        fixture.converged().await;
+        eventually("b to open the new secret", || {
+            fixture.hosts["b"]
+                .opened(&fixture.user, "greeting")
+                .as_deref()
+                == Some("second")
+        })
+        .await;
+        assert!(fixture.hosts["b"].starts() > starts);
+        fixture.quiet(&[]);
+    })
+    .await;
+}
+
+// A system that fails to build: `a`'s build for `b` appends a failed `Deploy`, and `m`, which
+// builds its own, appends a failed `Status`, once; `apply` exits 1, and `b` and `m` keep the
+// systems they ran. The failure stands until the next `Declaration`: the repaired declaration
+// converges.
+#[tokio::test]
+async fn failed_build() {
+    scenario(|mut fixture| async move {
+        fixture.apply().await;
+        fixture.converged().await;
+        let (b, m) = (fixture.hosts["b"].running(), fixture.hosts["m"].running());
+        fixture.declare("b", &["reader", "unbuildable"]);
+        fixture.declare("m", &["unbuildable"]);
+        let applied = fixture.apply().await;
+        assert_eq!(applied.code, ExitCode::FAILURE);
+        let declarations = fixture.records::<Declaration>().await;
+        let newest = declarations.last().expect("a declaration").offset;
+        let b_id = fixture.hosts["b"].id;
+        // `apply` may end on `m`'s failure before `a` appends `b`'s `Deploy`.
+        fixture
+            .until("a's deploy of b", |folds| {
+                folds
+                    .deploy(b_id)
+                    .is_some_and(|deploy| deploy.payload.declaration == newest)
+            })
+            .await;
+        let deploys = fixture.records::<protocol::Deploy>().await;
+        let failed_deploy = deploys.iter().find(|deploy| {
+            deploy.payload.host == fixture.hosts["b"].id && deploy.payload.declaration == newest
+        });
+        let failed_deploy = failed_deploy.expect("b's deploy");
+        assert!(
+            failed_deploy
+                .payload
+                .result
+                .as_ref()
+                .is_err_and(|error| error.contains("unbuildable")),
+            "{failed_deploy:?}"
+        );
+        settle().await;
+        let unbuildable = fixture.declared_system("m").await;
+        assert_eq!(failed(&fixture.statuses("m").await, &unbuildable), 1);
+        assert_eq!(fixture.hosts["b"].running(), b);
+        assert_eq!(fixture.hosts["m"].running(), m);
+        fixture.declare("b", &["reader"]);
+        fixture.declare("m", &[]);
+        let applied = fixture.apply().await;
+        assert_eq!(applied.code, ExitCode::SUCCESS);
+        fixture.converged().await;
+        fixture.quiet(&[("a", "unbuildable"), ("m", "unbuildable")]);
+    })
+    .await;
+}
+
+// A system that fails to switch: `b` appends one failed `Status` and keeps the system it ran,
+// `apply` exits 1, and the failure is not tried again while its declaration is the newest. The
+// repaired declaration converges.
+#[tokio::test]
+async fn failed_switch() {
+    scenario(|mut fixture| async move {
+        fixture.apply().await;
+        fixture.converged().await;
+        let good = fixture.hosts["b"].running();
+        fixture.declare("b", &["reader", "broken"]);
+        let applied = fixture.apply().await;
+        assert_eq!(applied.code, ExitCode::FAILURE);
+        assert_eq!(applied.planned(Change::Changes), BTreeSet::from(["b"]));
+        settle().await;
+        let broken = fixture.declared_system("b").await;
+        assert_eq!(failed(&fixture.statuses("b").await, &broken), 1);
+        assert_eq!(fixture.hosts["b"].running(), good);
+        fixture.declare("b", &["reader"]);
+        let applied = fixture.apply().await;
+        assert_eq!(applied.code, ExitCode::SUCCESS);
+        fixture.converged().await;
+        assert_eq!(fixture.hosts["b"].running(), good);
+        fixture.quiet(&[("b", "failed to switch")]);
+    })
+    .await;
+}
+
+// `a`, the log's host, stops and starts again over its state directory, and so does `b`: the log
+// holds every record it held, `b` appends no `Status` for the system it ran before, a fold that
+// ran across the outage reads the `Declaration` appended after it, and that `apply` finds every
+// host unchanged.
+#[tokio::test]
+async fn away_and_back() {
+    scenario(|mut fixture| async move {
+        fixture.apply().await;
+        fixture.converged().await;
+        let declarations = fixture.records::<Declaration>().await;
+        let deploys = fixture.records::<protocol::Deploy>().await;
+        let statuses = fixture.records::<protocol::Status>().await;
+        let b = fixture.statuses("b").await;
+        let mut following = fixture.folds().await;
+        for host in ["a", "b"] {
+            let running = fixture.hosts[host].running();
+            fixture.host(host).stop().await;
+            fixture.host(host).start().await;
+            assert_eq!(fixture.hosts[host].running(), running);
+        }
+        settle().await;
+        assert!(
+            fixture
+                .records::<Declaration>()
+                .await
+                .starts_with(&declarations)
+        );
+        assert!(
+            fixture
+                .records::<protocol::Deploy>()
+                .await
+                .starts_with(&deploys)
+        );
+        assert!(
+            fixture
+                .records::<protocol::Status>()
+                .await
+                .starts_with(&statuses)
+        );
+        assert_eq!(fixture.statuses("b").await, b);
+        let applied = fixture.apply().await;
+        assert_eq!(applied.code, ExitCode::SUCCESS);
+        assert!(
+            applied
+                .changes
+                .values()
+                .all(|change| *change == Change::Unchanged)
+        );
+        let held = declarations.last().expect("a declaration").offset;
+        let newer = following.wait_for(|folds| {
+            folds
+                .declaration()
+                .is_some_and(|newest| newest.offset > held)
+        });
+        tokio::time::timeout(WAIT, newer)
+            .await
+            .expect("the fold reads the new declaration")
+            .expect("the fold");
+        fixture.quiet(&[]);
+    })
+    .await;
+}
+
+// Each host's state directory is emptied of all but the log and the blob store while its process
+// is stopped: `b` appends no `Status`, `a`'s out-links stay gone until the next `apply`, whose
+// `Declaration` `a` builds each system for again, linking it, and the log holds every record it
+// held.
+#[tokio::test]
+async fn wiped_state() {
+    scenario(|mut fixture| async move {
+        fixture.apply().await;
+        fixture.converged().await;
+        eventually("a's out-links", || fixture.hosts["a"].links().len() == 2).await;
+        let declarations = fixture.records::<Declaration>().await;
+        let deploys = fixture.records::<protocol::Deploy>().await;
+        let b = fixture.statuses("b").await;
+        fixture.host("b").wipe().await;
+        settle().await;
+        assert_eq!(fixture.statuses("b").await, b);
+        assert_eq!(
+            fixture.hosts["b"]
+                .opened(&fixture.user, "greeting")
+                .as_deref(),
+            Some("first")
+        );
+        fixture.host("a").wipe().await;
+        settle().await;
+        assert_eq!(fixture.hosts["a"].links(), BTreeSet::new());
+        let applied = fixture.apply().await;
+        assert_eq!(applied.code, ExitCode::SUCCESS);
+        assert!(
+            applied
+                .changes
+                .values()
+                .all(|change| *change == Change::Unchanged)
+        );
+        let held = declarations.last().expect("a declaration").offset;
+        fixture
+            .until("a to build each system again", |folds| {
+                folds
+                    .declaration()
+                    .is_some_and(|newest| newest.offset > held)
+                    && folds.unbuilt(fixture.hosts["a"].id).is_empty()
+            })
+            .await;
+        eventually("a's out-links again", || {
+            fixture.hosts["a"].links().len() == 2
+        })
+        .await;
+        assert!(
+            fixture
+                .records::<Declaration>()
+                .await
+                .starts_with(&declarations)
+        );
+        assert!(
+            fixture
+                .records::<protocol::Deploy>()
+                .await
+                .starts_with(&deploys)
+        );
+        assert_eq!(fixture.statuses("b").await, b);
+        fixture.quiet(&[]);
+    })
+    .await;
+}
+
+// An interrupt while `apply` follows the cluster, `b` yet to converge with its process stopped,
+// ends it with 130, and the hosts converge after. A fetch from `apply`'s store under way as it
+// exits fails.
+#[tokio::test]
+async fn interruption() {
+    scenario(|mut fixture| async move {
+        fixture.host("b").stop().await;
+        let applied = fixture.apply_until(std::future::ready(Ok(()))).await;
+        assert_eq!(applied.code, ExitCode::from(130));
+        fixture.host("b").start().await;
+        fixture.converged().await;
+        fixture.quiet(&[("apply", "get request failed")]);
+    })
+    .await;
+}
+
+// A declaration that moves the log from `a`, whose log answers, to `b` is refused before anything
+// is appended or switched: the log holds what it held, and every host runs the system it ran,
+// `a` serving the log.
+#[tokio::test]
+async fn moving_a_log_that_answers() {
+    scenario(|mut fixture| async move {
+        fixture.apply().await;
+        fixture.converged().await;
+        let declarations = fixture.records::<Declaration>().await;
+        let statuses = fixture.records::<protocol::Status>().await;
+        let running: Vec<System> = fixture.hosts.values().map(Node::running).collect();
+        fixture.move_log("b");
+        let refused = fixture.plan().await.expect_err("the move refused");
+        assert_eq!(
+            refused.to_string(),
+            "log is held by host `a`; moving a log that answers is not built"
+        );
+        settle().await;
+        assert_eq!(fixture.records::<Declaration>().await, declarations);
+        assert_eq!(fixture.records::<protocol::Status>().await, statuses);
+        let after: Vec<System> = fixture.hosts.values().map(Node::running).collect();
+        assert_eq!(after, running);
+        assert!(fixture.running("a").process.log.is_some());
+        assert!(fixture.running("b").process.log.is_none());
+        fixture.quiet(&[]);
+    })
+    .await;
+}

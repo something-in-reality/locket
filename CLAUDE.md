@@ -72,8 +72,10 @@ The declaration belmont runs lives in `~/code/infrastructure`, a separate reposi
   `protocol::fold::Ref` and reads time only from records, so a log replays to the same decisions.
   The log's host binds a second endpoint under `Seed<Log>`'s key, serving admission and the log:
   iroh authenticates the key it dials, so the id names the log, not a host, and the process that
-  orders its appends can change without a credential changing. Moving `log` starts the log empty
-  on its new host. Every persisted value is an `identity::Format`: a version, then postcard.
+  orders its appends can change without a credential changing. `plan` and `apply` refuse a
+  declaration naming another log host than the newest `Declaration` of a log that answers; a log
+  that does not answer, or holds no `Declaration`, refuses nothing, and starts empty on the host
+  declared. Every persisted value is an `identity::Format`: a version, then postcard.
 - **Deploy by pull.** `apply` plans, asks every question once, creates absent machines, then
   publishes: it appends the `Declaration` and serves each derivation's closure until an object
   host holds it. A builder installs the derivation closure, builds, appends a `Deploy`. A host
@@ -93,8 +95,8 @@ The declaration belmont runs lives in `~/code/infrastructure`, a separate reposi
   a removal, a replacement and a change that destroys, discloses or grants is asked by name. Each
   kind states its rules once as a `kind::Info`; each provider implements `Provider`.
 
-Not built: carrying the log's records to its new host; replication of the log; trial activation on macOS; tunables. Stored on
-purpose: a host's journal cursor and a switch's trial.
+Not built: moving a log that answers; replication of the log; trial activation on macOS;
+tunables. Stored on purpose: a host's journal cursor and a switch's trial.
 
 ## Invariants
 
@@ -103,8 +105,8 @@ purpose: a host's journal cursor and a switch's trial.
 | Decisions are pure | `crates/protocol/clippy.toml` refuses `now()`; `protocol/tests/replay.rs` |
 | Illegal states do not compile | `crates/*/tests/ui`, held by `trybuild` |
 | A persisted value has one encoding | `protocol/tests/golden.rs` and each format's known-answer test |
-| Failures are records | the log client's and the daemon's tests |
-| Derived, not stored | the builder's out-link test |
+| Failures are records | `apply::cluster::{failed_build, failed_switch}`; the log client's and the daemon's tests |
+| Derived, not stored | `apply::cluster::wiped_state`; the builder's out-link test |
 
 ## Where the next thing goes
 
@@ -121,6 +123,12 @@ purpose: a host's journal cursor and a switch's trial.
   worktree its own build directory; at most two cargo builds at once).
 - Tests are in-process Rust. Design them so the suite runs in seconds; test behaviour that will
   stay, not code likely to be replaced. No VM tests.
+- The cluster is tested in one process, on Linux and macOS and in the build sandbox:
+  `bin/belmont/src/apply/cluster.rs` runs `apply`'s steps against hosts that each run
+  `daemon::test_utils::serve` on a `Platform` of the test's, over a `nix::test_utils::Store` (nix's
+  worker protocol, in memory) and iroh on loopback. The real machines alone show NixOS's switch,
+  trial and boot counting, a Mac's launchd and switch, `belmont ssh` sessions, relays and direct
+  paths across networks, a booted image, and the journal's forwarding.
 - macOS-only code compiles on the Mac, in a Mac-local clone: `belmont ssh laptop -- sh -c 'cd
   <clone> && nix develop -c cargo check -p daemon -p belmont --all-targets'`.
 - Never run a locally built `belmont apply` in `~/code/infrastructure`; measure in a scratch clone.

@@ -9,6 +9,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# For tests of other crates: a host's process, `serve`, on a `Platform` of the test's.
+test-utils = []
+
 [dependencies]
 anyhow.workspace = true
 # The daemon's waits after a failed reconcile.

@@ -11,6 +11,7 @@ use anyhow::{Context as _, Result};
 use declaration::Membership;
 use identity::{EndpointId, Host, Id, Name, Root, Seed};
 use iroh::Endpoint;
+use iroh::endpoint::Builder;
 use log::{Log, Offset, Record, Undecoded};
 use protocol::admission::Client;
 use protocol::{Declaration, Relay};
@@ -39,11 +40,12 @@ impl Reach {
     pub(crate) async fn open(settings: &Settings) -> Result<Reach> {
         let root = settings.root()?;
         let membership = settings.source()?.membership(&root)?;
-        Reach::new(&membership, &root, []).await
+        let endpoint = endpoint(&membership);
+        Reach::new(&membership, &root, [], endpoint).await
     }
 
-    /// Holds `membership`'s identity to the cluster seed `root` derives, and binds an endpoint
-    /// under a fresh key, on the relay it pins or n0's, which presents the signature of the
+    /// Holds `membership`'s identity to the cluster seed `root` derives, and binds `endpoint`,
+    /// the cluster's ([`endpoint`]), under a fresh key, which presents the signature of the
     /// cluster's key to each host before connecting to it, and admits `hosts`.
     ///
     /// # Errors
@@ -54,12 +56,12 @@ impl Reach {
         membership: &Membership,
         root: &Seed<Root>,
         hosts: impl IntoIterator<Item = Id<Host>>,
+        endpoint: Builder,
     ) -> Result<Reach> {
         let pinned = membership.cluster();
         let cluster = root.child(membership.name());
         pinned.verify(&cluster)?;
-        let builder = Endpoint::builder(Relay::from(pinned.relay().cloned()));
-        let client = Client::bind(builder, &cluster, hosts.into_iter().map(EndpointId::from))
+        let client = Client::bind(endpoint, &cluster, hosts.into_iter().map(EndpointId::from))
             .await
             .context("failed to bind the endpoint")?;
         Ok(Reach {
@@ -109,14 +111,15 @@ pub(crate) struct Cluster {
 }
 
 impl Cluster {
-    /// Binds as [`Reach::new`] binds for the declaration's membership, admitting the hosts the
-    /// declaration names.
+    /// Binds `endpoint` as [`Reach::new`] binds it for the declaration's membership, admitting the
+    /// hosts the declaration names.
     pub(crate) async fn new(
         declaration: declaration::Declaration,
         root: &Seed<Root>,
+        endpoint: Builder,
     ) -> Result<Cluster> {
         let hosts = declaration.topology().hosts().values().copied();
-        let reach = Reach::new(&declaration.membership(), root, hosts).await?;
+        let reach = Reach::new(&declaration.membership(), root, hosts, endpoint).await?;
         Ok(Cluster { declaration, reach })
     }
 
@@ -135,6 +138,12 @@ impl Cluster {
         let (log, _) = self.reach.log();
         (log, self.declaration.topology().roles().log().clone())
     }
+}
+
+/// Returns the builder of a process's endpoint in the cluster `membership` pins: on the relay it
+/// pins, or n0's ([`Relay`]).
+pub(crate) fn endpoint(membership: &Membership) -> Builder {
+    Endpoint::builder(Relay::from(membership.cluster().relay().cloned()))
 }
 
 /// The newest record of the `declaration` topic that this belmont skips, with why, while no

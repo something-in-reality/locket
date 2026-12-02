@@ -14,14 +14,14 @@
 use std::convert::Infallible;
 
 use anyhow::Result;
+use futures_util::{Stream, StreamExt as _};
 use identity::{EndpointId, Host, Id};
 use log::{Log, Writer};
 use protocol::{Folds, Source, Status};
-use tokio::signal::unix::Signal;
 use tracing::{info, warn};
 
 use super::backoff::{Backoff, Reconcile};
-use super::{daemon, report};
+use super::report;
 use crate::install::{self, Installer};
 use crate::platform::{Platform, Reporter};
 
@@ -49,21 +49,26 @@ impl<P: Platform> Converge<P> {
         }
     }
 
-    /// Reconciles on `folds` ([`Backoff::run`]), and starts the reconciles again on each of
-    /// `hangups`, which a NixOS host's switch sends once it activated a system, committed it, or
-    /// went back from it: a hangup ends the reconcile or the wait under way, so a trial is
-    /// confirmed while an installation is still running or a failed reconcile backs off.
+    /// Reconciles on `folds`, waiting `backoff` after a failure ([`Backoff::run`]), and starts
+    /// the reconciles again on each of `reloads`, which a NixOS host's switch sends once it
+    /// activated a system, committed it, or went back from it: a reload ends the reconcile or the
+    /// wait under way, so a trial is confirmed while an installation is still running or a failed
+    /// reconcile backs off.
     ///
     /// # Errors
     ///
     /// A fold ending.
-    pub(crate) async fn run(mut self, mut folds: Folds, mut hangups: Signal) -> Result<Infallible> {
-        let mut backoff = Backoff::default();
+    pub(crate) async fn run(
+        mut self,
+        mut folds: Folds,
+        mut reloads: impl Stream<Item = ()> + Unpin,
+        mut backoff: Backoff,
+    ) -> Result<Infallible> {
         loop {
             let reconciles = backoff.run(&mut self, &mut folds);
             tokio::select! {
                 ended = reconciles => return ended,
-                _ = hangups.recv() => {}
+                Some(()) = reloads.next() => {}
             }
             info!("reloaded; reconciling again");
         }
@@ -97,7 +102,7 @@ impl<P: Platform> Reconcile for Converge<P> {
             let Some((system, source)) = folds.borrow().next(self.host, &committed) else {
                 return Ok(());
             };
-            let mut daemon = daemon().await?;
+            let mut daemon = self.installer.daemon().await?;
             // The build's out-link, which roots the system until the switch.
             let link = tempfile::tempdir()?;
             let ready = async {

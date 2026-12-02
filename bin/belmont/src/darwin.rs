@@ -21,24 +21,37 @@ use declaration::{Class, Declaration};
 use identity::Name;
 use nix::{Daemon, Derivation, System};
 
+use crate::create::Disks;
 use crate::live::Bar;
 
-/// This Mac as a darwin host the cluster declares.
+/// This Mac as a darwin host the cluster declares, and the disks it writes its guests.
 pub(crate) struct Mac<'a> {
     declaration: &'a Declaration,
     host: &'a declaration::Host,
+    disks: &'a Disks<'a>,
 }
 
 impl<'a> Mac<'a> {
-    /// Returns this Mac, whose host name is `nodename`, as the darwin host of `declaration` the
-    /// first label of `nodename` names, in any case, or, when it names none, as the one darwin
-    /// host declared. `None` when the declaration holds neither, and on any machine but a Mac.
-    pub(crate) fn find(declaration: &'a Declaration, nodename: &str) -> Option<Mac<'a>> {
+    /// Returns this Mac, whose host name is `nodename`, as the darwin host of the declaration of
+    /// `disks` the first label of `nodename` names, in any case, or, when it names none, as the
+    /// one darwin host declared; it writes its guests' disks with `disks`. `None` when the
+    /// declaration holds neither, and on any machine but a Mac.
+    pub(crate) fn find(disks: &'a Disks<'a>, nodename: &str) -> Option<Mac<'a>> {
         if !cfg!(target_os = "macos") {
             return None;
         }
+        let declaration = disks.declaration();
         let host = host_of(declaration, nodename)?;
-        Some(Mac { declaration, host })
+        Some(Mac {
+            declaration,
+            host,
+            disks,
+        })
+    }
+
+    /// Returns the disks the Mac writes its guests.
+    pub(crate) fn disks(&self) -> &'a Disks<'a> {
+        self.disks
     }
 
     /// Returns the host.

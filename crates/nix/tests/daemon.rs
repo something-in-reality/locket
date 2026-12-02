@@ -268,7 +268,9 @@ async fn derivation_builds_through_the_daemon() {
     .await;
     let dir = tempfile::tempdir().expect("a directory");
     let out_link = dir.path().join("result");
-    let mut daemon = Daemon::connect().await.expect("this machine's daemon");
+    let mut daemon = Daemon::connect(Daemon::SOCKET)
+        .await
+        .expect("this machine's daemon");
     assert!(!derivation.built(&mut daemon).await.expect("the query"));
     let built = derivation
         .build(&mut daemon, &out_link)

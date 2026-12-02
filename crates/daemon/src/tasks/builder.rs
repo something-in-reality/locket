@@ -8,11 +8,12 @@
 //! at an out-link in the state directory, adds the system's closure to the blob store, and appends
 //! a `Deploy` ([`Installer::build`]). A build nix reports failed, or one that outlasts its bound,
 //! appends a `Deploy` holding nix's error, which names the failed derivations and the lines that
-//! carry why, as the build ends. So does a derivation's closure that fails to install from the providers that were reached,
-//! and a built system the blob store fails to take. Any other failure, of the nix daemon, which
-//! includes its refusing an operation and its stopping mid-build, of reaching a provider or of
-//! the log, fails the reconcile, so it runs again after a backoff. A `Deploy` the log fails to take is kept and
-//! appended by the next reconcile, before anything is built: a build runs once for its record.
+//! carry why, as the build ends. So does a derivation's closure that fails to install for good
+//! ([`closure::Error::is_transient`]), and a built system the blob store fails to take. Any other
+//! failure, of the nix daemon, which includes its refusing an operation and its stopping
+//! mid-build, of a closure not there yet, or of the log, fails the reconcile, so it runs again
+//! after a backoff. A `Deploy` the log fails to take is kept and appended by the next reconcile,
+//! before anything is built: a build runs once for its record.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
@@ -30,7 +31,7 @@ use protocol::{Closure, Declaration, Deploy, Folds};
 use tracing::{info, warn};
 
 use super::backoff::{Backoff, Reconcile};
-use super::{daemon, folded};
+use super::folded;
 use crate::install::{self, Installer};
 
 /// The longest a built system's closure takes to enter the blob store.
@@ -77,13 +78,17 @@ impl Builder {
         })
     }
 
-    /// Reconciles on `folds` ([`Backoff::run`]).
+    /// Reconciles on `folds`, waiting `backoff` after a failure ([`Backoff::run`]).
     ///
     /// # Errors
     ///
     /// A fold ending.
-    pub(crate) async fn run(mut self, mut folds: Folds) -> Result<Infallible> {
-        Backoff::default().run(&mut self, &mut folds).await
+    pub(crate) async fn run(
+        mut self,
+        mut folds: Folds,
+        mut backoff: Backoff,
+    ) -> Result<Infallible> {
+        backoff.run(&mut self, &mut folds).await
     }
 
     /// Builds each host [`protocol::fold::Ref::unbuilt`] names for this builder through `daemon`,
@@ -228,7 +233,7 @@ impl Reconcile for Builder {
 
     /// Reconciles through a new connection to the nix daemon ([`Builder::reconcile_through`]).
     async fn reconcile(&mut self, folds: &mut Folds) -> Result<()> {
-        let mut daemon = daemon().await?;
+        let mut daemon = self.installer.daemon().await?;
         self.reconcile_through(folds, &mut daemon).await
     }
 }
@@ -359,7 +364,11 @@ mod tests {
         let builder_endpoint = endpoint(1, &MemoryLookup::new()).await;
         let log = server.client(&builder_endpoint);
         let store = Store::memory(&builder_endpoint);
-        let installer = Installer::new(builder_endpoint, Some(store.clone()));
+        let installer = Installer::new(
+            builder_endpoint,
+            Some(store.clone()),
+            Path::new(Daemon::SOCKET),
+        );
         let task = Builder::new(builder, state.path(), store, &log, installer).expect("a builder");
         let systems = state.path().join("builder/systems");
         let linked = || -> BTreeSet<String> {
@@ -428,7 +437,11 @@ mod tests {
             payload,
         };
         let store = Store::memory(&builder_endpoint);
-        let installer = Installer::new(builder_endpoint, Some(store.clone()));
+        let installer = Installer::new(
+            builder_endpoint,
+            Some(store.clone()),
+            Path::new(Daemon::SOCKET),
+        );
         let mut task =
             Builder::new(builder, state.path(), store, &log, installer).expect("a builder");
         let (_declared, declarations) = watch::channel(Some(declaration.clone()));
@@ -505,7 +518,11 @@ mod tests {
         let builder_endpoint = endpoint(1, &lookup).await;
         let log = server.client(&builder_endpoint);
         let store = Store::memory(&builder_endpoint);
-        let installer = Installer::new(builder_endpoint, Some(store.clone()));
+        let installer = Installer::new(
+            builder_endpoint,
+            Some(store.clone()),
+            Path::new(Daemon::SOCKET),
+        );
         let mut task =
             Builder::new(builder, state.path(), store, &log, installer).expect("a builder");
         let deploys = log.fold(Deploys::insert).await.expect("the fold");
@@ -531,27 +548,22 @@ mod tests {
         assert!(records.borrow().is_empty(), "{:?}", records.borrow());
     }
 
-    // A `belmont` process evaluates four hosts' systems into its own store and serves two
+    // A `belmont` process evaluates three hosts' systems into its own store and serves two
     // derivation closures; the third host's system is in the builder's store already, and its
-    // closure is held nowhere, as is the fourth's, whose system is yet to build. A reconcile
-    // installs and builds the first, appends a `Deploy` holding the closure of the system the
-    // `Declaration` names, appends a `Deploy` holding the error of the second's failing build,
-    // deploys the third without fetching, and appends a `Deploy` holding the error of the
-    // fourth's installation, which the provider it reached does not serve. A second reconcile
-    // appends nothing.
+    // closure is held nowhere. A reconcile installs and builds the first, appends a `Deploy`
+    // holding the closure of the system the `Declaration` names, appends a `Deploy` holding the
+    // error of the second's failing build, and deploys the third without fetching. A second
+    // reconcile appends nothing.
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs this machine's nix daemon to build"]
     async fn reconcile_installs_builds_and_deploys_each_unbuilt_host() {
         let mut process = TestStore::new().await;
         let mut builder_store = TestStore::new().await;
-        let (builder, built, failing, held, unserved) = (id(1), id(2), id(3), id(4), id(5));
+        let (builder, built, failing, held) = (id(1), id(2), id(3), id(4));
         let succeeds = process
             .derivation("belmont-builder-succeeds", "echo built > $out")
             .await;
         let fails = process.derivation("belmont-builder-fails", "exit 1").await;
-        let lacking = process
-            .derivation("belmont-builder-unserved", "echo unserved > $out")
-            .await;
         let in_store = builder_store
             .derivation("belmont-builder-held", "echo held > $out")
             .await;
@@ -582,7 +594,6 @@ mod tests {
                 ("built", built),
                 ("failing", failing),
                 ("held", held),
-                ("unserved", unserved),
             ]
             .into_iter()
             .map(|(text, id)| (name(text), id))
@@ -609,13 +620,6 @@ mod tests {
                         assigned(
                             &in_store,
                             Closure::from(*iroh_blobs::Hash::new(b"held").as_bytes()),
-                        ),
-                    ),
-                    (
-                        unserved,
-                        assigned(
-                            &lacking,
-                            Closure::from(*iroh_blobs::Hash::new(b"unserved").as_bytes()),
                         ),
                     ),
                 ]),
@@ -651,7 +655,11 @@ mod tests {
         let (_declared, declarations) = watch::channel(Some(declaration));
         let log = server.client(&builder_endpoint);
         let store = Store::memory(&builder_endpoint);
-        let installer = Installer::new(builder_endpoint, Some(store.clone()));
+        let installer = Installer::new(
+            builder_endpoint,
+            Some(store.clone()),
+            Path::new(Daemon::SOCKET),
+        );
         let mut task =
             Builder::new(builder, state.path(), store, &log, installer).expect("a builder");
         authorized.store(true, Ordering::SeqCst);
@@ -667,9 +675,9 @@ mod tests {
             .await
             .expect("the reconcile");
         records
-            .wait_for(|records| records.len() == 4)
+            .wait_for(|records| records.len() == 3)
             .await
-            .expect("four deploys");
+            .expect("three deploys");
         let appended: BTreeMap<Id<Host>, Deploy> = records
             .borrow_and_update()
             .iter()
@@ -697,14 +705,6 @@ mod tests {
         );
         let closure = appended[&held].result.as_ref().expect("the held system");
         assert_eq!(task.tags[&held].hash(), closure::content(*closure).hash);
-        assert!(
-            appended[&unserved]
-                .result
-                .as_ref()
-                .is_err_and(|error| error.contains("failed to fetch build")),
-            "{:?}",
-            appended[&unserved]
-        );
 
         // A second reconcile waits for the fold to hold the last `Deploy`, then has nothing to
         // build.
@@ -719,13 +719,13 @@ mod tests {
         };
         writer.append(&sentinel).await.expect("the sentinel");
         records
-            .wait_for(|records| records.len() >= 5)
+            .wait_for(|records| records.len() >= 4)
             .await
             .expect("the sentinel folds");
         let after: Vec<Deploy> = records
             .borrow()
             .iter()
-            .skip(4)
+            .skip(3)
             .map(|record| record.payload.clone())
             .collect();
         assert_eq!(after, [sentinel], "a second reconcile appends nothing");

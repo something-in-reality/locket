@@ -55,7 +55,7 @@ use nix::{Daemon, Derivation, System};
 use object::Store;
 use protocol::{Build, Change, Closure, Declaration, Diagnostic, Folds, Outcome};
 
-use build::SystemConfiguration;
+use build::{Evaluate, SystemConfiguration};
 
 use crate::cluster::{Cluster, warn_skipped};
 use crate::create::{self, Disks};
@@ -69,6 +69,8 @@ use crate::settings::{self, Settings};
 use crate::ssh;
 
 mod answers;
+#[cfg(test)]
+mod cluster;
 mod services;
 
 use answers::Answers;
@@ -176,11 +178,19 @@ pub(crate) async fn run(settings: &Settings, verb: Verb) -> Result<ExitCode> {
         };
         let credentials = Credentials::new(declaration, &root, client);
         let disks = Disks::new(&flake, &root);
+        let nodename = darwin::nodename();
+        let mac = Mac::find(&disks, &nodename);
+        if mac.is_none() && cfg!(target_os = "macos") {
+            eprintln!(
+                "this Mac matches no declared host (host name `{nodename}`); the Mac is left as \
+                 it is"
+            );
+        }
         let (machines, services) = tokio::join!(
             Context::new(
                 &cluster,
                 &flake,
-                &root,
+                mac,
                 &credentials,
                 &mut daemon,
                 &layout,
@@ -212,11 +222,27 @@ async fn open(
     let declaration = settings::open(dir, root)?;
     let installed = Membership::read(MEMBERSHIP)?;
     held(installed.as_ref(), &declaration.membership())?;
-    let daemon = Daemon::connect()
+    let daemon = Daemon::connect(Daemon::SOCKET)
         .await
         .context("failed to connect to the local nix daemon")?;
-    let cluster = Cluster::new(declaration, root).await?;
+    let endpoint = crate::cluster::endpoint(&declaration.membership());
+    let cluster = Cluster::new(declaration, root, endpoint).await?;
     Ok(Some((cluster, daemon)))
+}
+
+/// Refuses `declared`, the topology the declaration gives its hosts, when `newest`, the newest
+/// `Declaration` of a log that answered, names another host of the log: moving a log that answers
+/// is not built, as its host would stop serving it before the new host reads the record that
+/// makes it the log's. A log that did not answer or holds no `Declaration` refuses nothing.
+fn kept(newest: Option<&Declaration>, declared: &protocol::Topology) -> Result<()> {
+    let Some(newest) = newest else {
+        return Ok(());
+    };
+    let held = newest.topology().roles().log();
+    if held != declared.roles().log() {
+        bail!("log is held by host `{held}`; moving a log that answers is not built");
+    }
+    Ok(())
 }
 
 /// Refuses `declared`, the membership the declaration gives its hosts, when `installed`, this
@@ -325,7 +351,9 @@ async fn sections(
         Some((answers, context)) => {
             let published = async {
                 let created = answers.create(context, &layout, live).await?;
-                created.publish(&layout, live).await
+                created
+                    .publish(&layout, live, tokio::signal::ctrl_c())
+                    .await
             };
             reported("machines", published.await, &mut failed)
         }
@@ -394,13 +422,11 @@ impl Plan {
 }
 
 /// What the machines section acts through once its plan is answered: the cluster and its log,
-/// the flake, the root seed, the local nix daemon, the closures held in memory and the derivations
-/// whose closures are not, this Mac as its darwin host, the hosts' credentials, and the log's
-/// folds when the log answered the plan.
+/// the local nix daemon, the closures held in memory and the derivations whose closures are not,
+/// this Mac as its darwin host, the hosts' credentials, and the log's folds when the log answered
+/// the plan.
 struct Context<'a> {
     cluster: &'a Cluster,
-    flake: &'a build::Flake<'a>,
-    root: &'a Seed<Root>,
     credentials: &'a Credentials<'a>,
     daemon: &'a mut Daemon,
     store: Store,
@@ -412,11 +438,11 @@ struct Context<'a> {
 }
 
 impl<'a> Context<'a> {
-    /// Evaluates every host of `cluster` through `flake` and folds the log, then adds the closure of
-    /// each host whose system the log's newest `Declaration` does not name to a store in memory
-    /// through `daemon`, finds this Mac and its guests whose disk is absent, and checks each other
-    /// NixOS host's credential ([`Credentials::check`]); returns the plan decided and what acting
-    /// on it takes.
+    /// Evaluates every host of `cluster` through `evaluate`, the cluster's flake, and folds the
+    /// log, then adds the closure of each host whose system the log's newest `Declaration` does
+    /// not name to a store in memory through `daemon`, finds the guests of `mac`, this Mac, whose
+    /// disk is absent, and checks each other NixOS host's credential ([`Credentials::check`]);
+    /// returns the plan decided and what acting on it takes.
     ///
     /// # Errors
     ///
@@ -424,8 +450,8 @@ impl<'a> Context<'a> {
     /// skipped declarations.
     async fn new(
         cluster: &'a Cluster,
-        flake: &'a build::Flake<'a>,
-        root: &'a Seed<Root>,
+        evaluate: &impl Evaluate,
+        mac: Option<Mac<'a>>,
         credentials: &'a Credentials<'a>,
         daemon: &'a mut Daemon,
         layout: &Layout,
@@ -441,7 +467,6 @@ impl<'a> Context<'a> {
             .collect();
         let table = layout.table(&names);
         let nodename = darwin::nodename();
-        let mac = Mac::find(declaration, &nodename);
         let guests: BTreeSet<Name> = mac
             .iter()
             .flat_map(Mac::guests)
@@ -455,7 +480,7 @@ impl<'a> Context<'a> {
                 .map(|(host, &id)| async move {
                     let _bar = live.bar(table, &layout::Name::from(host.as_str()), "evaluating");
                     let declared = declaration.host(host)?;
-                    let derivation = flake.system(declared).await;
+                    let derivation = evaluate.system(declared).await;
                     let derivation =
                         derivation.with_context(|| format!("failed to evaluate host `{host}`"))?;
                     let builder =
@@ -479,6 +504,7 @@ impl<'a> Context<'a> {
             None => Against::Nothing,
         };
         let newest = against.newest().map(|newest| &newest.payload);
+        kept(newest, declaration.topology())?;
         // A host whose system the newest declaration names keeps that build's closure, which the
         // object hosts hold; the closure of any other is added to the store, in order, through
         // the one daemon.
@@ -509,12 +535,6 @@ impl<'a> Context<'a> {
             builds.insert(id, build);
         }
         let record = Declaration::new(declaration.topology().clone(), builds)?;
-        if mac.is_none() && cfg!(target_os = "macos") {
-            eprintln!(
-                "this Mac matches no declared host (host name `{nodename}`); the Mac is left as \
-                 it is"
-            );
-        }
         let mut changes = BTreeMap::new();
         for (host, id, change, _) in record.plan(newest) {
             let held = newest.and_then(|newest| newest.builds().get(&id));
@@ -545,8 +565,6 @@ impl<'a> Context<'a> {
         };
         let context = Context {
             cluster,
-            flake,
-            root,
             credentials,
             daemon,
             store,
@@ -580,8 +598,6 @@ impl Answers {
         let plan = self.into_plan();
         let Context {
             cluster,
-            flake,
-            root,
             credentials,
             daemon,
             store,
@@ -601,10 +617,9 @@ impl Answers {
                 let table = plan.section().table(layout);
                 create::switch(mac, derivation, daemon, live, table).await?;
             }
-            let disks = Disks::new(flake, root);
             for guest in &plan.guests {
                 let guest = cluster.declaration.host(guest)?;
-                create::guest(&disks, mac, guest, daemon).await?;
+                create::guest(mac, guest, daemon).await?;
             }
         }
         for (host, held) in &plan.credentials {
@@ -654,15 +669,21 @@ struct Created<'a> {
 
 impl Created<'_> {
     /// Appends the plan's `Declaration`, serving its closures until an object host holds them,
-    /// then follows the cluster, printing each host's line laid out for `layout`, and returns the
-    /// section's exit code with the count of how each host ended. A darwin host other than this
+    /// then follows the cluster until `interrupt` ends, if it does first, printing each host's
+    /// line laid out for `layout` ([`report::follow`]), and returns the section's exit code with
+    /// the count of how each host ended. A darwin host other than this
     /// Mac whose process has yet to report is left, its line naming `belmont apply` on it.
     ///
     /// # Errors
     ///
     /// No object host reachable or a closure failing to add, with nothing appended; the append
     /// refused; and, with the declaration standing, no object host taking the closures.
-    async fn publish(self, layout: &Layout, live: &Live) -> Result<(ExitCode, Count)> {
+    async fn publish(
+        self,
+        layout: &Layout,
+        live: &Live,
+        interrupt: impl Future<Output = std::io::Result<()>>,
+    ) -> Result<(ExitCode, Count)> {
         let Created {
             plan,
             cluster,
@@ -748,7 +769,7 @@ impl Created<'_> {
             .with_context(|| format!("failed to read the log of host `{log_host}`"))?;
         let mut report = Report::new(appended, waiting.into_iter());
         let followed = Followed { folds, diagnostics };
-        let outcome = report::follow(&mut report, live, table, layout, followed).await?;
+        let outcome = report::follow(&mut report, live, table, layout, followed, interrupt).await?;
         drop(held);
         router.shutdown().await.ok();
         let code = match outcome {
@@ -863,6 +884,30 @@ pub(crate) mod tests {
         assert_eq!(
             wrote(&lock, &before, &written(&lock)).as_deref(),
             Some("wrote clusters/dev.lock")
+        );
+    }
+
+    // The log's newest `Declaration` naming another log host refuses the declaration; the same
+    // log host, or a log that did not answer, refuses nothing.
+    #[test]
+    fn a_declaration_that_moves_a_log_that_answers_is_refused() {
+        let newest = declaration(&[("a", 1)]);
+        let roles = |log: &str| {
+            protocol::Roles::new(name(log), vec![name("a")], vec![name("a")]).expect("the roles")
+        };
+        let hosts: BTreeMap<Name, Id<Host>> = HOSTS
+            .iter()
+            .map(|(host, text)| (name(host), id(text)))
+            .collect();
+        let topology = |log: &str| protocol::Topology::new(hosts.clone(), roles(log));
+        let kept_at_a = topology("a").expect("a topology");
+        let moved_to_b = topology("b").expect("a topology");
+        assert!(kept(Some(&newest), &kept_at_a).is_ok());
+        assert!(kept(None, &moved_to_b).is_ok());
+        let refused = kept(Some(&newest), &moved_to_b).expect_err("the log moved");
+        assert_eq!(
+            refused.to_string(),
+            "log is held by host `a`; moving a log that answers is not built"
         );
     }
 

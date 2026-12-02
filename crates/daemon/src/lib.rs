@@ -64,6 +64,18 @@ use std::path::PathBuf;
 use anyhow::Result;
 use clap::Subcommand;
 
+/// A host's process on a platform of a test's: [`serve`](test_utils::serve) over a
+/// [`Platform`](test_utils::Platform), which reports through a [`Reporter`](test_utils::Reporter),
+/// and the events it logs unless `RUST_LOG` names others, [`EVENTS`](test_utils::EVENTS).
+///
+/// The `test-utils` feature exports them, for tests of crates that run hosts in one process; a
+/// build of a program leaves the feature off.
+#[cfg(feature = "test-utils")]
+pub mod test_utils {
+    pub use crate::platform::{Bound, Platform, Reporter};
+    pub use crate::serve::{EVENTS, serve};
+}
+
 #[cfg(target_os = "linux")]
 pub use crate::systemd::switch::Switch;
 

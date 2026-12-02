@@ -38,7 +38,7 @@ pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
     if path.exists() {
         bail!("`{}` already exists; move it away", path.display());
     }
-    let mut daemon = Daemon::connect()
+    let mut daemon = Daemon::connect(Daemon::SOCKET)
         .await
         .context("failed to connect to the nix daemon")?;
     let flake = build::Flake::new(&mut daemon, &declaration, &infrastructure)

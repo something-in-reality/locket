@@ -25,8 +25,8 @@
 
       # The base system of this platform, as the checks compose it.
       base = self.lib.compose (
-        lib.importTOML ../tests/cluster/configuration/base.toml // { platform = system; }
-      ) ../tests/cluster/infrastructure { inherit (inputs) nixpkgs; };
+        lib.importTOML ../crates/build/tests/configuration/base.toml // { platform = system; }
+      ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs; };
     in
     {
       checks = {
@@ -47,7 +47,7 @@
         doctest = craneLib.cargoDocTest args;
       }
       // lib.optionalAttrs hostPlatform.isLinux {
-        # The base system of this platform, composed over the test cluster's infrastructure from the
+        # The base system of this platform, composed over declaration's fixture from the
         # configuration build renders of it, with this flake's nixpkgs as the cluster's.
         base = base.config.system.build.toplevel;
         # The configuration is read-only: a module that sets any of it, a role, a user, a file,

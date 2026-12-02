@@ -2,12 +2,16 @@
 //! programs.
 //!
 //! The `test-utils` feature exports them, for tests of crates that hold nix's values; a build of a
-//! program leaves the feature off.
+//! program leaves the feature off. [`Store`] is a store in memory that a [`crate::Daemon`] reaches
+//! as it reaches nix's daemon.
+
+mod store;
 
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+pub use self::store::Store;
 use crate::{Derivation, Output, StorePath, System};
 
 /// Returns a fixture: the derivation of the `.drv` file `drv_path`, whose `out` output is

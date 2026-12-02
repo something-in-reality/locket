@@ -149,6 +149,29 @@ struct Hypervisor {
     shares: Vec<String>,
 }
 
+/// Returns what the process of `host`, a host of `declaration`, reads of it: its users, its
+/// secrets, which it opens, the roles it holds, and on the log's host, the log's credential.
+#[must_use]
+pub fn process(declaration: &Declaration, host: &Host) -> Process {
+    let roles = declaration.topology().roles();
+    Process {
+        users: host.users().to_vec(),
+        files: host
+            .files()
+            .iter()
+            .filter(|file| secret(file))
+            .cloned()
+            .collect(),
+        roles: roles.held(host.name()).collect(),
+        log: (roles.log() == host.name()).then(|| declaration.log().clone()),
+    }
+}
+
+/// Returns whether `file` holds a secret.
+fn secret(file: &File) -> bool {
+    matches!(file.content, Content::Secret(_))
+}
+
 /// Returns the users both `guest` and its hypervisor `hypervisor` carry, in the guest's order:
 /// the users whose folders the guest may mount.
 fn shared(guest: &Host, hypervisor: &Host) -> Vec<UserName> {
@@ -169,19 +192,9 @@ impl Configuration {
         host: &Host,
         state_version: StateVersion,
     ) -> Self {
-        let (secrets, files): (Vec<File>, Vec<File>) = host
-            .files()
-            .iter()
-            .cloned()
-            .partition(|file| matches!(file.content, Content::Secret(_)));
+        let files = host.files().iter().filter(|file| !secret(file)).cloned();
         let shares = |guest: &declaration::Guest| guest.shares().map(str::to_owned).collect();
-        let roles = declaration.topology().roles();
-        let process = Process {
-            users: host.users().to_vec(),
-            files: secrets,
-            roles: roles.held(host.name()).collect(),
-            log: (roles.log() == host.name()).then(|| declaration.log().clone()),
-        };
+        let process = process(declaration, host);
         let class = match host.class() {
             declaration::Class::Nixos => Class::Nixos {
                 emulated_systems: builder::emulated_systems(declaration, host),
@@ -226,7 +239,7 @@ impl Configuration {
             files_directory: declaration::HOME,
             modules: host.modules().to_vec(),
             users: host.users().to_vec(),
-            files,
+            files: files.collect(),
             class,
             membership: Some(declaration.membership()),
         }
@@ -268,8 +281,6 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    use declaration::Secret;
-
     use super::*;
     use crate::flake::tests::{copy, fixture, fixture_declaration, known_root};
 
@@ -279,18 +290,6 @@ mod tests {
             .iter()
             .collect()
     }
-
-    /// The cluster test's directory: its declaration, and the renderings of its
-    /// cluster.
-    fn cluster_test() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/cluster")
-    }
-
-    /// The cluster test's secrets and their plaintexts, as its first checkpoint seals them.
-    const SECRETS: [(&str, &[u8]); 2] = [
-        ("modules/reader/home/greeting.secret", b"first\n"),
-        ("users/tester/home/.token.secret", b"a token for tester"),
-    ];
 
     /// Holds `configuration` to the committed rendering `name` in `dir`; `BLESS=1` rewrites it.
     fn known(dir: &Path, name: &str, configuration: &Configuration) {
@@ -345,41 +344,6 @@ mod tests {
             &renderings(),
             "base",
             &Configuration::base(Platform::Aarch64Linux, release),
-        );
-    }
-
-    // Each host of the cluster test's cluster renders its committed configuration under the
-    // known-answer root, and so does the base system: nix/tests/cluster.nix composes from these
-    // the images `belmont build` stamps in the test, so the test's `belmont` finds them built. The
-    // test's cluster file states a release, which cluster.nix replaces with nixpkgs' and composes
-    // these with in place of the state version they hold.
-    // The committed secrets are what `belmont seal` seals of the test's plaintexts under that
-    // root; `BLESS=1` seals them again.
-    #[test]
-    fn cluster_tests_configuration_is_the_known_answer() {
-        let infrastructure = cluster_test().join("infrastructure");
-        if std::env::var_os("BLESS").is_some() {
-            for (secret, plaintext) in SECRETS {
-                let secret: Secret = secret.parse().expect("a secret's path");
-                secret
-                    .write(&known_root(), &infrastructure, plaintext)
-                    .expect("the sealed secret");
-            }
-        }
-        let dir = tempfile::tempdir().expect("a directory");
-        copy(&infrastructure, dir.path());
-        let declaration = Declaration::open(dir.path().join("clusters/test.toml"), &known_root())
-            .expect("the cluster test's declaration");
-        let renderings = cluster_test().join("configuration");
-        let release = StateVersion::Release("26.11".to_owned());
-        for host in declaration.hosts() {
-            let configuration = Configuration::host(&declaration, host, release.clone());
-            known(&renderings, host.name().as_str(), &configuration);
-        }
-        known(
-            &renderings,
-            "base",
-            &Configuration::base(Platform::X86_64Linux, release),
         );
     }
 

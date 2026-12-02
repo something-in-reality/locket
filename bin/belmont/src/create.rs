@@ -46,6 +46,11 @@ impl<'a> Disks<'a> {
         Disks { flake, root }
     }
 
+    /// Returns the cluster's declaration.
+    pub(crate) fn declaration(&self) -> &'a declaration::Declaration {
+        self.flake.declaration()
+    }
+
     /// Evaluates the image a new machine for the NixOS host `host` boots
     /// ([`build::Flake::boot_image`]), builds it through `daemon`, and writes it with the host's
     /// credential to a new file at `path`. Returns the image's store path.
@@ -95,7 +100,7 @@ impl provision::Images for Disks<'_> {
         Box::pin(async move {
             let disk = async {
                 let host = self.flake.declaration().host(&host.parse()?)?;
-                let mut daemon = Daemon::connect()
+                let mut daemon = Daemon::connect(Daemon::SOCKET)
                     .await
                     .context("failed to connect to the local nix daemon")?;
                 let directory = tempfile::tempdir()?;
@@ -134,20 +139,16 @@ pub(crate) async fn switch(
 
 /// Creates `guest`, a guest of `mac`, this Mac, whose disk is absent: refuses an image the store
 /// lacks when nix on this Mac builds no Linux, creates the guest's directory when it is absent,
-/// and writes the guest's disk ([`build::disk`]) with `disks` through `daemon`. The Mac's system
-/// runs the guest once its disk exists.
+/// and writes the guest's disk ([`build::disk`]) with the Mac's disks through `daemon`. The Mac's
+/// system runs the guest once its disk exists.
 ///
 /// # Errors
 ///
 /// The image failing to evaluate, the store or nix's settings failing to answer, an image the
 /// store lacks where nix on this Mac builds no Linux, the directory failing to create, and the
 /// disk failing to write.
-pub(crate) async fn guest(
-    disks: &Disks<'_>,
-    mac: &Mac<'_>,
-    guest: &Host,
-    daemon: &mut Daemon,
-) -> Result<()> {
+pub(crate) async fn guest(mac: &Mac<'_>, guest: &Host, daemon: &mut Daemon) -> Result<()> {
+    let disks = mac.disks();
     let name = guest.name();
     let image = disks.image(guest).await?;
     let built = image

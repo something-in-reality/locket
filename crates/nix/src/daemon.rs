@@ -22,26 +22,23 @@ use crate::path_info::PathInfo;
 use crate::store_path::StorePath;
 use crate::wire::{self, Op, Request};
 
-/// The daemon's socket.
-const SOCKET: &str = "/nix/var/nix/daemon-socket/socket";
-
 /// The number a client opens with.
-const CLIENT_MAGIC: u64 = 0x6e69_7863;
+pub(crate) const CLIENT_MAGIC: u64 = 0x6e69_7863;
 
 /// The number the daemon answers with.
-const DAEMON_MAGIC: u64 = 0x6478_696f;
+pub(crate) const DAEMON_MAGIC: u64 = 0x6478_696f;
 
 /// The protocol this client speaks, 1.38: the major version above the low byte, the minor in it.
-const PROTOCOL: u64 = 0x126;
+pub(crate) const PROTOCOL: u64 = 0x126;
 
 /// A message the daemon logs.
 const STDERR_NEXT: u64 = 0x6f6c_6d67;
 
 /// The end of an operation's frames: the operation succeeded.
-const STDERR_LAST: u64 = 0x616c_7473;
+pub(crate) const STDERR_LAST: u64 = 0x616c_7473;
 
 /// The end of an operation's frames: the operation failed, and why.
-const STDERR_ERROR: u64 = 0x6378_7470;
+pub(crate) const STDERR_ERROR: u64 = 0x6378_7470;
 
 /// An activity began.
 const STDERR_START_ACTIVITY: u64 = 0x5354_5254;
@@ -62,7 +59,7 @@ const INFO: u8 = 3;
 const ERROR_PREFIX: &str = "error:";
 
 /// The handshake's answer of a daemon that trusts this client.
-const TRUSTED: u64 = 1;
+pub(crate) const TRUSTED: u64 = 1;
 
 /// The content addressing of a tree: its NAR, hashed with SHA-256.
 const RECURSIVE_SHA256: &str = "fixed:r:sha256";
@@ -71,7 +68,7 @@ const RECURSIVE_SHA256: &str = "fixed:r:sha256";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr, IntoStaticStr)]
 #[strum(serialize_all = "kebab-case")]
 #[repr(u64)]
-enum Status {
+pub(crate) enum Status {
     Built = 0,
     Substituted = 1,
     AlreadyValid = 2,
@@ -133,7 +130,7 @@ macro_rules! operation {
 
 /// A connection to nix's daemon, which holds the store, after the worker protocol's handshake.
 ///
-/// [`Daemon::connect`] dials the daemon's socket and [`Daemon::spawn`] starts a daemon over a
+/// [`Daemon::connect`] dials a daemon's socket and [`Daemon::spawn`] starts a daemon over a
 /// store of its own, each through the protocol's handshake. Each operation holds the connection
 /// while it runs. An operation the daemon completes or refuses, whose build fails, or whose NAR
 /// fails to read, leaves the connection ready for the next; any other failure, or dropping the operation, closes it, and
@@ -147,7 +144,7 @@ macro_rules! operation {
 /// use nix::{Daemon, StorePath};
 ///
 /// # async fn copy(path: StorePath, mut to: Daemon) -> nix::Result<()> {
-/// let mut from = Daemon::connect().await?;
+/// let mut from = Daemon::connect(Daemon::SOCKET).await?;
 /// let info = from.query_path_info(&path).await?.expect("a valid path");
 /// let (nar, sink) = tokio::io::simplex(64 * 1024);
 /// let (sent, added) = tokio::join!(from.nar_from_path(&info, sink), to.add_to_store_nar(&info, nar));
@@ -163,15 +160,18 @@ pub struct Daemon {
 }
 
 impl Daemon {
-    /// Connects to the daemon at its socket, `/nix/var/nix/daemon-socket/socket`, and performs the
+    /// The socket of this machine's daemon.
+    pub const SOCKET: &str = "/nix/var/nix/daemon-socket/socket";
+
+    /// Connects to the daemon at `socket`, this machine's at [`Daemon::SOCKET`], and performs the
     /// handshake.
     ///
     /// # Errors
     ///
     /// [`Error::Daemon`] when the socket refuses the connection, and whatever
     /// `Daemon::handshake` refuses.
-    pub async fn connect() -> Result<Daemon> {
-        let stream = UnixStream::connect(SOCKET).await.map_err(Error::Daemon)?;
+    pub async fn connect(socket: impl AsRef<Path>) -> Result<Daemon> {
+        let stream = UnixStream::connect(socket).await.map_err(Error::Daemon)?;
         Daemon::handshake(stream).await
     }
 

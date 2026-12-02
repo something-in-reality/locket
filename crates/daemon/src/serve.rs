@@ -6,7 +6,6 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
 use identity::Credential;
-use iroh::Endpoint;
 use iroh::protocol::Router;
 use log::Log;
 use log::server::Server;
@@ -14,14 +13,14 @@ use object::Store;
 use protocol::admission::{self, Admission};
 use protocol::process::Process;
 use protocol::{Folds, Relay, Role};
-use tokio::signal::unix::{SignalKind, signal};
 use tokio::task::JoinSet;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 
 use crate::install::Installer;
-use crate::platform::Platform;
+use crate::platform::{Bound, Platform};
 use crate::secrets;
+use crate::tasks::backoff::Backoff;
 use crate::tasks::{blobs, builder, converge};
 
 /// The directory of ssh's server in the state directory.
@@ -34,7 +33,12 @@ pub(crate) const SSH: &str = "ssh";
 /// the second of each connection no protocol took, which any endpoint that reaches the host's
 /// port causes, and the third informs of each connection it hands out to a fetch. A protocol's
 /// handler logs what its own connection did wrong.
-const EVENTS: &str = "info,noq_proto=error,iroh::protocol=error,iroh_util::connection_pool=warn";
+#[cfg_attr(
+    not(feature = "test-utils"),
+    expect(unreachable_pub, reason = "exported under `test-utils`")
+)]
+pub const EVENTS: &str =
+    "info,noq_proto=error,iroh::protocol=error,iroh_util::connection_pool=warn";
 
 /// Returns the filter of the events the process logs: `RUST_LOG`, or without it [`EVENTS`].
 pub(crate) fn filter() -> EnvFilter {
@@ -42,11 +46,12 @@ pub(crate) fn filter() -> EnvFilter {
 }
 
 /// Runs the host `credential` names on `platform` until its service manager stops the process
-/// or a task fails or panics, then shuts the router down, which closes the blob store.
+/// ([`Platform::stop`]) or a task fails or panics, then shuts the router down, which closes the
+/// blob store.
 ///
 /// The process reads `config`, what its system states of the host ([`Process`]), binds the
-/// host's endpoint on the relay its credential holds, or n0's, and on the hosts' port
-/// ([`Relay::host`]), with its [`Admission`] as the hook, serves on one router admission, ssh,
+/// host's endpoint on the relay its credential holds, or n0's ([`Platform::bind`]), with its
+/// [`Admission`] as the hook, serves on one router admission, ssh,
 /// whose sshd reads the files it writes below `ssh` in the platform's state directory and logs in
 /// the host's users, and the blob store when its roles name it. On the log's host it opens the
 /// log's seed its configuration carries, binds the log's endpoint under the seed's key on any
@@ -61,7 +66,11 @@ pub(crate) fn filter() -> EnvFilter {
 ///
 /// `config` failing to read, the endpoint failing to bind, a store or ssh's files failing to
 /// open, a secret failing to open, and a task failing.
-pub(crate) async fn serve(
+#[cfg_attr(
+    not(feature = "test-utils"),
+    expect(unreachable_pub, reason = "exported under `test-utils`")
+)]
+pub async fn serve(
     platform: impl Platform,
     credential: Credential,
     config: &Path,
@@ -77,11 +86,12 @@ pub(crate) async fn serve(
     let host = credential.seed().id();
     let admission = Admission::new(credential.cluster());
 
-    let endpoint = Relay::from(credential.relay().cloned())
-        .host(|builder| {
-            builder
-                .secret_key(credential.seed().endpoint_key())
-                .hooks(admission.clone())
+    let relay = Relay::from(credential.relay().cloned());
+    let key = credential.seed().endpoint_key();
+    let hooks = admission.clone();
+    let endpoint = platform
+        .bind(Bound::Host, relay, move |builder| {
+            builder.secret_key(key.clone()).hooks(hooks.clone())
         })
         .await
         .context("failed to bind the host endpoint")?;
@@ -97,10 +107,12 @@ pub(crate) async fn serve(
             let server = Server::open(state.join("log"), move |author, topic| {
                 writes.writes(author, topic)
             })?;
-            let endpoint = Endpoint::builder(Relay::from(credential.relay().cloned()))
-                .secret_key(seed.endpoint_key())
-                .hooks(admission.clone())
-                .bind()
+            let relay = Relay::from(credential.relay().cloned());
+            let (key, hooks) = (seed.endpoint_key(), admission.clone());
+            let endpoint = platform
+                .bind(Bound::Log, relay, move |builder| {
+                    builder.secret_key(key.clone()).hooks(hooks.clone())
+                })
                 .await
                 .context("failed to bind the log's endpoint")?;
             let router = Router::builder(endpoint)
@@ -131,15 +143,17 @@ pub(crate) async fn serve(
 
     let router = router.spawn();
     info!(id = %endpoint.id(), roles = ?process.roles, "serving");
-    let mut terminate = signal(SignalKind::terminate()).context("failed to handle SIGTERM")?;
+    let stop = platform.stop()?;
+    let first = platform.backoff();
+    let socket = platform.store().to_owned();
     let tasks = async {
         secrets::open(&process.files, credential.seed(), secrets)?;
-        let hangups = signal(SignalKind::hangup()).context("failed to handle SIGHUP")?;
+        let reloads = platform.reloads()?;
         platform.ready()?;
 
         let folds = Folds::fold(&log.timeout(None)).await?;
         admission.set_folds(folds.clone());
-        let installer = Installer::new(endpoint.clone(), store.clone());
+        let installer = Installer::new(endpoint.clone(), store.clone(), &socket);
 
         let mut tasks: JoinSet<Result<Infallible>> = JoinSet::new();
         platform.diagnostics(&mut tasks, &log, &folds);
@@ -151,17 +165,17 @@ pub(crate) async fn serve(
             });
         }
         let converge = converge::Converge::new(host, &log, installer.clone(), platform);
-        tasks.spawn(converge.run(folds.clone(), hangups));
+        tasks.spawn(converge.run(folds.clone(), reloads, Backoff::new(first)));
         if let Some(store) = &store {
             let tags = blobs::Tags::new(store.clone(), host);
-            tasks.spawn(tags.run(folds.clone()));
+            tasks.spawn(tags.run(folds.clone(), Backoff::new(first)));
         }
         if let Some(store) = &store
             && process.roles.contains(&Role::Builder)
         {
             let builder =
                 builder::Builder::new(host, &state, store.clone(), &log, installer.clone())?;
-            tasks.spawn(builder.run(folds));
+            tasks.spawn(builder.run(folds, Backoff::new(first)));
         }
         match tasks.join_next().await.context("no task running")? {
             Ok(ended) => ended,
@@ -169,7 +183,7 @@ pub(crate) async fn serve(
         }
     };
     let result = tokio::select! {
-        _ = terminate.recv() => Ok(()),
+        () = stop => Ok(()),
         ended = tasks => ended.map(|never| match never {}),
     };
     if let Some((_, router)) = served {

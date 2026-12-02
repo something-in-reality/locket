@@ -64,6 +64,23 @@ impl<'a> Credentials<'a> {
         }
     }
 
+    /// Returns the credentials of `declaration`'s NixOS hosts under `root`, which each host
+    /// answers it holds: a cluster whose hosts are not reached over ssh.
+    #[cfg(test)]
+    pub(crate) fn held(declaration: &'a Declaration, root: &'a Seed<Root>) -> Self {
+        let remote = |_: &Name, _: &[String]| {
+            let mut command = std::process::Command::new("sh");
+            command.args(["-c", "cat > /dev/null"]);
+            Ok(command)
+        };
+        Credentials {
+            declaration,
+            root,
+            remote: Box::new(remote),
+            path: PATH.to_owned(),
+        }
+    }
+
     /// Asks each NixOS host but those of `skipped` at once whether it holds the credential the
     /// declaration derives for it: `cmp` of the derived credential, on standard input, with the
     /// one at [`PATH`].

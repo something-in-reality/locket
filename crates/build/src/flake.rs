@@ -65,11 +65,11 @@ const IMAGE: &str = "config.system.build.image";
 /// ```no_run
 /// use std::path::Path;
 ///
-/// use build::Flake;
+/// use build::{Evaluate as _, Flake};
 /// use nix::Daemon;
 ///
 /// # async fn evaluate(declaration: declaration::Declaration) -> build::Result<()> {
-/// let mut daemon = Daemon::connect().await?;
+/// let mut daemon = Daemon::connect(Daemon::SOCKET).await?;
 /// let infrastructure = Path::new("infrastructure");
 /// let flake = Flake::new(&mut daemon, &declaration, infrastructure).await?;
 /// for host in declaration.hosts() {
@@ -120,16 +120,6 @@ impl<'a> Flake<'a> {
     #[must_use]
     pub fn declaration(&self) -> &'a Declaration {
         self.declaration
-    }
-
-    /// Evaluates `host`'s system, of the host's class, whose toplevel's store path identifies it
-    /// before it is built.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Nix`](crate::Error::Nix) when the evaluation fails.
-    pub async fn system(&self, host: &Host) -> Result<Derivation<System>> {
-        self.compose(HOSTS, host, TOPLEVEL).await
     }
 
     /// Evaluates `host`'s own image: its system's disk, which boots straight into it.
@@ -184,6 +174,23 @@ impl<'a> Flake<'a> {
         let name = host.name();
         let path = format!("{output}.\"{name}\".{attribute}");
         Ok(FlakeRef::from(&self.systems).evaluate(&path).await?)
+    }
+}
+
+/// Evaluates a host's system: the cluster's flake does, and a test's evaluation in its place.
+pub trait Evaluate {
+    /// Evaluates `host`'s system, of the host's class, whose toplevel's store path identifies it
+    /// before it is built.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Nix`](crate::Error::Nix) when the evaluation fails.
+    fn system(&self, host: &Host) -> impl Future<Output = Result<Derivation<System>>>;
+}
+
+impl Evaluate for Flake<'_> {
+    async fn system(&self, host: &Host) -> Result<Derivation<System>> {
+        self.compose(HOSTS, host, TOPLEVEL).await
     }
 }
 

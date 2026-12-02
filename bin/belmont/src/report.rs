@@ -316,9 +316,9 @@ pub(crate) struct Followed {
 
 /// Follows `followed`, each of `report`'s hosts a bar of `live` in `table` showing its phase and
 /// its step, until every host is running or failed, a newer declaration supersedes the report's,
-/// [`QUIET`] passes with nothing heard, or an interrupt comes; each bar settles into its host's
-/// [`line`], laid out for `layout`. Returns how the report's hosts then stand, or `None` after an
-/// interrupt.
+/// [`QUIET`] passes with nothing heard, or `interrupt` ends, the terminal's interrupt; each bar
+/// settles into its host's [`line`], laid out for `layout`. Returns how the report's hosts then
+/// stand, or `None` after an interrupt.
 ///
 /// # Errors
 ///
@@ -329,6 +329,7 @@ pub(crate) async fn follow(
     table: Table,
     layout: &Layout,
     followed: Followed,
+    interrupt: impl Future<Output = std::io::Result<()>>,
 ) -> Result<Option<Outcome>> {
     let Followed {
         mut folds,
@@ -342,7 +343,6 @@ pub(crate) async fn follow(
             (host.clone(), bar)
         })
         .collect();
-    let interrupt = tokio::signal::ctrl_c();
     tokio::pin!(interrupt);
     let mut deadline = Instant::now() + QUIET;
     let mut heard = None;
@@ -739,7 +739,14 @@ mod tests {
         let mut report = recorded.report;
         let layout = Layout::default();
         let live = Live::new(&layout);
-        let followed = follow(&mut report, &live, recorded.table, &layout, followed);
+        let followed = follow(
+            &mut report,
+            &live,
+            recorded.table,
+            &layout,
+            followed,
+            std::future::pending(),
+        );
         let outcome = tokio::time::timeout(QUIET * 4, followed).await;
         logging.abort();
         assert_eq!(

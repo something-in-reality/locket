@@ -4,20 +4,35 @@
 
 use std::convert::Infallible;
 use std::path::Path;
+use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
+use futures_util::{Stream, stream};
 use identity::{Host, Id};
+use iroh::Endpoint;
+use iroh::endpoint::Builder;
 use log::{Log, Writer};
-use nix::System;
-use protocol::{Folds, Status};
+use nix::{Daemon, System};
+use protocol::{Folds, Relay, Status};
+use tokio::signal::unix::{SignalKind, signal};
 use tokio::task::JoinSet;
 
 use crate::tasks::report;
 
+/// The first wait after a failed reconcile, which doubles up to an hour.
+const BACKOFF: Duration = Duration::from_secs(15);
+
 /// What a host's process does differently on each platform: where its state directory is, how
 /// it tells its service manager it serves, which diagnostics it forwards, what it reports of the
-/// machine, and how it switches the machine to a system.
-pub(crate) trait Platform: Send + 'static {
+/// machine, and how it switches the machine to a system. What the process runs on is alike on
+/// every platform unless one states otherwise: the endpoint it binds, the nix daemon that holds
+/// the store, the signals its service manager stops and reloads it with, and the first wait after
+/// a failed reconcile.
+#[cfg_attr(
+    not(feature = "test-utils"),
+    expect(unreachable_pub, reason = "exported under `test-utils`")
+)]
+pub trait Platform: Send + 'static {
     /// Returns the process's state directory.
     fn state(&self) -> &Path;
 
@@ -56,11 +71,84 @@ pub(crate) trait Platform: Send + 'static {
         &mut self,
         system: &System,
     ) -> impl Future<Output = Result<Result<(), String>>> + Send;
+
+    /// Binds `bound`, one of the process's endpoints, on `relay`, its builder completed by
+    /// `configure`, once for each attempt: the host's on the hosts' port ([`Relay::host`]), the
+    /// log's on any.
+    ///
+    /// # Errors
+    ///
+    /// The endpoint failing to bind.
+    fn bind(
+        &self,
+        bound: Bound,
+        relay: Relay,
+        configure: impl Fn(Builder) -> Builder + Send,
+    ) -> impl Future<Output = Result<Endpoint>> + Send {
+        async move {
+            Ok(match bound {
+                Bound::Host => relay.host(configure).await?,
+                Bound::Log => configure(Endpoint::builder(relay)).bind().await?,
+            })
+        }
+    }
+
+    /// Returns the socket of the nix daemon that holds the machine's store, [`Daemon::SOCKET`].
+    fn store(&self) -> &Path {
+        Path::new(Daemon::SOCKET)
+    }
+
+    /// Returns the first wait after a failed reconcile, 15 s, which doubles up to an hour.
+    fn backoff(&self) -> Duration {
+        BACKOFF
+    }
+
+    /// Returns what ends once the service manager stops the process: its `SIGTERM`.
+    ///
+    /// # Errors
+    ///
+    /// The signal failing to be listened for.
+    fn stop(&self) -> Result<impl Future<Output = ()> + Send + 'static> {
+        let mut terminate = signal(SignalKind::terminate()).context("failed to handle SIGTERM")?;
+        Ok(async move {
+            terminate.recv().await;
+        })
+    }
+
+    /// Returns each reload the process takes: its `SIGHUP`, which a NixOS host's switch sends.
+    ///
+    /// # Errors
+    ///
+    /// The signal failing to be listened for.
+    fn reloads(&self) -> Result<impl Stream<Item = ()> + Send + Unpin + 'static> {
+        let hangups = signal(SignalKind::hangup()).context("failed to handle SIGHUP")?;
+        let reloads = stream::unfold(hangups, |mut hangups| async move {
+            hangups.recv().await.map(|()| ((), hangups))
+        });
+        Ok(Box::pin(reloads))
+    }
+}
+
+/// An endpoint a host's process binds ([`Platform::bind`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(feature = "test-utils"),
+    expect(unreachable_pub, reason = "exported under `test-utils`")
+)]
+pub enum Bound {
+    /// The host's own, under its seed's key.
+    Host,
+    /// The log's, under the log's seed's key, on the log's host.
+    Log,
 }
 
 /// What a platform appends a host's `Status` with, and the log it reads.
 #[derive(Debug)]
-pub(crate) struct Reporter<'a> {
+#[cfg_attr(
+    not(feature = "test-utils"),
+    expect(unreachable_pub, reason = "exported under `test-utils`")
+)]
+pub struct Reporter<'a> {
     /// The host.
     pub(crate) host: Id<Host>,
     /// The host's writer of `Status`.
@@ -82,7 +170,11 @@ impl Reporter<'_> {
     /// # Errors
     ///
     /// What [`report`] returns.
-    pub(crate) async fn append(&mut self, status: &Status) -> Result<()> {
+    #[cfg_attr(
+        not(feature = "test-utils"),
+        expect(unreachable_pub, reason = "exported under `test-utils`")
+    )]
+    pub async fn append(&mut self, status: &Status) -> Result<()> {
         report(self.host, self.writer, self.folds, status).await
     }
 }
