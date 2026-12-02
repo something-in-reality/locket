@@ -1105,6 +1105,7 @@ dependencies = [
  "backon",
  "clap",
  "closure",
+ "ed25519-dalek",
  "fs-err",
  "futures-util",
  "identity",
@@ -2494,6 +2495,7 @@ dependencies = [
  "base64 0.23.1",
  "blake3",
  "cmac",
+ "ed25519-dalek",
  "fs-err",
  "getrandom 0.4.3",
  "hex",
@@ -4548,6 +4550,7 @@ name = "provision"
 version = "0.0.0"
 dependencies = [
  "backon",
+ "base64 0.23.1",
  "flate2",
  "futures-util",
  "google-cloud-auth",

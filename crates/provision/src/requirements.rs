@@ -20,7 +20,7 @@ use serde_json::Value as Json;
 use crate::ACCOUNTS;
 use crate::cloudflare::{self, COMMENT, COMMENT_LENGTH, Directory};
 use crate::declaration::{Declaration, File, Owner};
-use crate::dns::{Domain, Record, Type};
+use crate::dns::{self, Content, Domain, Record, Type};
 use crate::error::{Error, Result};
 use crate::google_cloud::{self, Port};
 use crate::http::Failure;
@@ -74,12 +74,16 @@ struct Claim<'a> {
     source: Source<'a>,
 }
 
-/// The Resend API keys of the locket's hosts, opened: each host's by the name of the secret its
-/// `locket.resend` names, and the key of each domain a host's previous system sent from.
+/// The keys the locket's hosts name that their derived resources hold: the Resend API keys,
+/// opened, each host's by the name of the secret its `locket.resend` names, and the key of each
+/// domain a host's previous system sent from; and the public key of each signing key a host's
+/// `dkim` record names.
 #[derive(Debug, Clone, Default)]
 pub struct Keys {
-    /// Each key a host names, by the host and the secret's name.
+    /// Each Resend key a host names, by the host and the secret's name.
     pub named: BTreeMap<(Name, SecretName), resend::Key>,
+    /// Each Ed25519 public key a host's DKIM record names, by the host and the key's name.
+    pub dkim: BTreeMap<(Name, SecretName), [u8; 32]>,
     /// Each domain a host's previous system sent from, with the key it was managed with.
     pub previous: BTreeMap<Domain, resend::Key>,
 }
@@ -310,12 +314,19 @@ impl Declaration {
                 let zone = zone(base).ok_or_else(|| outside(host, "record", base))?;
                 for record in records {
                     let name = base.join(record.name.as_ref());
-                    let declared = cloudflare::Record::derived(
-                        record.r#type,
-                        &name,
-                        record.content.clone(),
-                        record.priority,
-                    );
+                    let content = match &record.content {
+                        Content::Text(text) => text.clone(),
+                        Content::Dkim(key) => {
+                            let public = keys.dkim.get(&(host.clone(), key.clone()));
+                            dns::dkim(public.ok_or_else(|| {
+                                Error::declared(format!(
+                                    "DKIM key `{key}` of host `{host}` not derived"
+                                ))
+                            })?)
+                        }
+                    };
+                    let declared =
+                        cloudflare::Record::derived(record.r#type, &name, content, record.priority);
                     declared.validate(zone).map_err(|reason| {
                         Error::declared(format!("record of host `{host}`: {reason}"))
                     })?;
@@ -603,7 +614,8 @@ mod tests {
     }
 
     // A host's records join the zone that contains them, its name relative to the name listed,
-    // each marked as the host's; a name is an address record of its cloud host's address once
+    // each marked as the host's, a DKIM record holding the public key of the signing key it names;
+    // a name is an address record of its cloud host's address once
     // Compute holds it: pending on the address before, failed while its project is unread.
     #[test]
     fn a_hosts_records_and_names_derive_marked_records() {
@@ -614,11 +626,16 @@ mod tests {
                 "dns": { "example.com": [
                     { "type": "MX", "content": "Mail.Example.com.", "priority": 10 },
                     { "type": "TXT", "name": "_dmarc", "content": "v=DMARC1; p=quarantine" },
+                    { "type": "TXT", "name": "mail._domainkey", "dkim": "dkim" },
                 ] },
             })),
         )]);
+        let keys = Keys {
+            dkim: BTreeMap::from([((name("mail"), "dkim".parse().expect("a name")), [0; 32])]),
+            ..Keys::default()
+        };
         let declaration = declared()
-            .with_requirements(&dev(), &required, &Keys::default())
+            .with_requirements(&dev(), &required, &keys)
             .expect("the requirements");
         let mark = format!("locket {} mail", dev().id);
         let records: Vec<String> = declaration
@@ -638,6 +655,11 @@ mod tests {
                 format!(
                     "cloudflare/example.com/dns_record/TXT/_dmarc.example.com \
                      v=DMARC1; p=quarantine {{\"comment\":\"{mark}\"}}"
+                ),
+                format!(
+                    "cloudflare/example.com/dns_record/TXT/mail._domainkey.example.com \
+                     v=DKIM1; k=ed25519; p=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= \
+                     {{\"comment\":\"{mark}\"}}"
                 ),
             ]
         );
@@ -866,6 +888,7 @@ mod tests {
                 "old.example.com".parse().expect("a domain"),
                 key("re_old"),
             )]),
+            ..Keys::default()
         };
         let required = BTreeMap::from([(
             name("mail"),

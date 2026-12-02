@@ -5,6 +5,7 @@ use std::io::Write as _;
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
+use ed25519_dalek::SigningKey;
 use fs_err::os::unix::fs::OpenOptionsExt as _;
 use iroh_base::{EndpointId, SecretKey, Signature};
 use zeroize::Zeroizing;
@@ -276,6 +277,9 @@ const LOG: &str = "belmont 2026-12-02 log seed";
 /// The BLAKE3 `derive_key` context of a secret a host derives by name.
 const DERIVED_SECRET: &str = "locket 2026-12-03 derived secret";
 
+/// The BLAKE3 `derive_key` context of an Ed25519 signing key a host derives by name.
+const ED25519_KEY: &str = "locket 2026-12-03 ed25519 key";
+
 /// The BLAKE3 `derive_key` context of a host's SSH host key.
 const SSH_HOST_KEY: &str = "belmont 2026-11-30 ssh host key";
 
@@ -330,6 +334,16 @@ impl Seed<Host> {
     #[must_use]
     pub fn derived_secret(&self, name: &str) -> Zeroizing<String> {
         Zeroizing::new(hex::encode(self.derived(DERIVED_SECRET, name).as_slice()))
+    }
+
+    /// Returns the Ed25519 signing key the host derives by `name`: its 32-byte secret key is
+    /// BLAKE3 `derive_key` under its own context of the seed's bytes followed by the name.
+    ///
+    /// The host derives it from its own seed, `deploy`, which publishes its public key, from the
+    /// root seed.
+    #[must_use]
+    pub fn ed25519_key(&self, name: &str) -> SigningKey {
+        SigningKey::from_bytes(&self.derived(ED25519_KEY, name))
     }
 
     /// Returns the 32 bytes the host derives by `name` under `context`, one context per kind of
@@ -530,6 +544,25 @@ mod tests {
             *host.derived_secret("admin-password"),
             "a7b9095086b2cfd2c821e3b5a5f1cb8ff228c35dbc5baea72d7d79055221226e"
         );
+    }
+
+    // Computed with Python's `blake3` and `cryptography`: the key `dkim` of the host `dev-3` of
+    // `dev` under the known root, and its public key.
+    #[test]
+    fn ed25519_key_matches_the_known_answer() {
+        let host = fixture::known_root()
+            .child(&name("dev"))
+            .child(&name("dev-3"));
+        let key = host.ed25519_key("dkim");
+        assert_eq!(
+            hex::encode(key.to_bytes()),
+            "d568b002295943ba689b7f02bd60d98b3203639ca6a8b99a3ce8a9da9264987f"
+        );
+        assert_eq!(
+            hex::encode(key.verifying_key().to_bytes()),
+            "557507896c0bf8eff3f2ab3eb048bc6dc44eaf24c51c3d8baab055e187d70a77"
+        );
+        assert_ne!(key.to_bytes(), host.ed25519_key("other").to_bytes());
     }
 
     #[test]

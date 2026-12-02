@@ -55,8 +55,8 @@ let
   readers = config: if class == "nixos" then config.locket.users else [ config.system.primaryUser ];
 
   # The secrets the host's services read, by name: on NixOS each name of
-  # systemd.services.<unit>.secrets with its kind, `sealed` or `derived`, and the unit that states
-  # it first. A name read as both kinds, or named like a user whose secrets are at
+  # systemd.services.<unit>.secrets with its kind, `sealed`, `derived` or `ed25519`, and the unit
+  # that states it first. A name read as two kinds, or named like a user whose secrets are at
   # `/run/locket/<user>`, fails evaluation, naming both.
   services =
     config:
@@ -86,8 +86,8 @@ let
 
   # `host`'s process, holding of the secrets the host may read those it reads alone, so its system
   # holds no other: each sealed secret of its services, which a listed module's own file must
-  # hold; the names of those it derives, which none may hold; and for each reader the secrets
-  # locket.secrets names that the reader has.
+  # hold; the names of those it derives and of the signing keys it derives, which none may hold;
+  # and for each reader the secrets locket.secrets names that the reader has.
   process =
     config:
     let
@@ -115,6 +115,7 @@ let
           map (secret: lib.nameValuePair secret.name (sealed secret)) (of "sealed")
         );
         derived = map derived (of "derived");
+        ed25519 = map derived (of "ed25519");
         users = lib.genAttrs (readers config) (
           user: lib.intersectAttrs config.locket.secrets (readable.users.${user} or { })
         );
@@ -129,6 +130,22 @@ let
     config:
     let
       inherit (config.networking) firewall;
+      # A record of `base` as stated: of `content`, or of a TXT record's `dkim`, a signing key a
+      # service of the host reads, else evaluation fails.
+      signed =
+        base: record:
+        let
+          at = "record `${record.type}` of `locket.dns.\"${base}\"`";
+          kind = (services config).${record.dkim}.kind or null;
+        in
+        if (record.content == null) == (record.dkim == null) then
+          throw "${at} states one of `content` and `dkim`"
+        else if record.dkim != null && record.type != "TXT" then
+          throw "${at} states `dkim`, a TXT record's content"
+        else if record.dkim != null && kind != "ed25519" then
+          throw "DKIM key `${record.dkim}` of ${at} is no signing key a service reads: read it as `systemd.services.<unit>.secrets.${record.dkim} = \"ed25519\"`"
+        else
+          record;
       ports =
         protocol: ports: ranges:
         map (port: "${toString port}/${protocol}") ports
@@ -142,7 +159,8 @@ let
     }
     // lib.optionalAttrs (class == "nixos") {
       accounts = {
-        inherit (config.locket) names dns resend;
+        inherit (config.locket) names resend;
+        dns = lib.mapAttrs (base: map (signed base)) config.locket.dns;
         ports =
           ports "tcp" firewall.allowedTCPPorts firewall.allowedTCPPortRanges
           ++ ports "udp" firewall.allowedUDPPorts firewall.allowedUDPPortRanges;
@@ -239,12 +257,12 @@ let
 
   # The configuration the system was composed from, linked from its toplevel as
   # `configuration.json`: `host` less what its process reads, with each secret its services read
-  # by the source it is read from, `sealed file` or `derived`, and on NixOS each Resend domain it
-  # sends from with its key rekeyed for the host, by which a later `deploy` removes a domain no
-  # host states; each input of the locket's flake by its short revision, locket by the version
-  # of the package the host carries, and the hypervisor, which locket locks, for
-  # a guest and for a host that runs one; and the store path of each module and managed file
-  # `host` names, by its path in infrastructure.
+  # by the source it is read from, `sealed file`, `derived` or `derived ed25519 key`, and on NixOS
+  # each Resend domain it sends from with its key rekeyed for the host, by which a later `deploy`
+  # removes a domain no host states; each input of the locket's flake by its short revision,
+  # locket by the version of the package the host carries, and the hypervisor, which locket
+  # locks, for a guest and for a host that runs one; and the store path of each module and
+  # managed file `host` names, by its path in infrastructure.
   linked =
     { config, ... }:
     let
@@ -259,9 +277,15 @@ let
               "readable"
             ]
             // {
-              secrets = lib.mapAttrs (_: secret: if secret.kind == "sealed" then "sealed file" else "derived") (
-                services config
-              );
+              secrets = lib.mapAttrs (
+                _: secret:
+                {
+                  sealed = "sealed file";
+                  derived = "derived";
+                  ed25519 = "derived ed25519 key";
+                }
+                .${secret.kind}
+              ) (services config);
             }
             // lib.optionalAttrs (class == "nixos") {
               resend = lib.mapAttrs (_: sender: {

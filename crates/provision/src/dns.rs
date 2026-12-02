@@ -5,6 +5,9 @@ use std::borrow::Cow;
 use std::fmt;
 use std::str::FromStr;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use protocol::process::SecretName;
 use serde::Deserialize;
 
 pub use crate::cloudflare::Type;
@@ -81,16 +84,62 @@ impl fmt::Display for Domain {
 /// A record a host requires a zone to hold: its type, its name relative to the name it is listed
 /// under (that name itself when absent), its content, and an MX record's priority.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "Stated")]
 pub struct Record {
     /// The type.
     pub r#type: Type,
     /// The name, relative to the name the record is listed under.
     pub name: Option<Domain>,
     /// The content.
-    pub content: String,
+    pub content: Content,
     /// A mail exchanger's priority.
     pub priority: Option<u16>,
+}
+
+/// A record's content: as stated, or a TXT record's DKIM key (RFC 8463) of the Ed25519 signing
+/// key the host derives by the name ([`identity::Seed::ed25519_key`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Content {
+    /// The content as stated.
+    Text(String),
+    /// The DKIM key of the signing key of the name.
+    Dkim(SecretName),
+}
+
+/// Returns the content of a DKIM key record of the Ed25519 public key `public` (RFC 8463).
+pub(crate) fn dkim(public: &[u8; 32]) -> String {
+    format!("v=DKIM1; k=ed25519; p={}", STANDARD.encode(public))
+}
+
+/// A record as `locket.dns` states it, with `content` or `dkim`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Stated {
+    r#type: Type,
+    name: Option<Domain>,
+    content: Option<String>,
+    dkim: Option<SecretName>,
+    priority: Option<u16>,
+}
+
+impl TryFrom<Stated> for Record {
+    type Error = String;
+
+    /// Reads a record of `content` or, of a TXT record, `dkim`.
+    fn try_from(stated: Stated) -> Result<Record, String> {
+        let content = match (stated.content, stated.dkim) {
+            (Some(text), None) => Content::Text(text),
+            (None, Some(name)) if stated.r#type == Type::Txt => Content::Dkim(name),
+            (None, Some(_)) => return Err(String::from("`dkim` states a TXT record's content")),
+            _ => return Err(String::from("a record states one of `content` and `dkim`")),
+        };
+        Ok(Record {
+            r#type: stated.r#type,
+            name: stated.name,
+            content,
+            priority: stated.priority,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -111,5 +160,29 @@ mod tests {
         assert_eq!(mail.as_str(), "mail.example.com");
         assert!(mail.within("example.com") && zone.within("example.com"));
         assert!(!mail.within("ail.example.com") && !zone.within("mail.example.com"));
+    }
+
+    // A record states its content or, a TXT record, the signing key whose DKIM key it holds; the
+    // key's record is RFC 8463's, of the raw public key in base64.
+    #[test]
+    fn a_record_states_its_content_or_its_dkim_key() {
+        let read = |value: serde_json::Value| serde_json::from_value::<Record>(value);
+        let stated = read(
+            serde_json::json!({ "type": "TXT", "name": "mail._domainkey",
+            "content": null, "dkim": "dkim", "priority": null }),
+        );
+        let name = "dkim".parse().expect("a secret's name");
+        assert_eq!(stated.expect("a DKIM record").content, Content::Dkim(name));
+        for refused in [
+            serde_json::json!({ "type": "MX", "dkim": "dkim" }),
+            serde_json::json!({ "type": "TXT", "content": "a", "dkim": "dkim" }),
+            serde_json::json!({ "type": "TXT" }),
+        ] {
+            assert!(read(refused.clone()).is_err(), "{refused}");
+        }
+        assert_eq!(
+            dkim(&[0; 32]),
+            "v=DKIM1; k=ed25519; p=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        );
     }
 }

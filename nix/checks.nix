@@ -197,6 +197,7 @@
             (compose configuration [ ]).config.locket.process.secrets == {
               services = { };
               derived = [ ];
+              ed25519 = [ ];
               users.dyl = { };
             };
           assert
@@ -282,7 +283,10 @@
           assert lib.elem serial base.config.boot.kernelParams == hostPlatform.isAarch64;
           pkgs.emptyFile;
         # What a NixOS host requires of the accounts, its modules' options and the ports its
-        # firewall admits, as locket.requirements holds it for build::Requirements.
+        # firewall admits, as locket.requirements holds it for build::Requirements. A DKIM record
+        # names a signing key a service reads, which the host derives; a record that names
+        # another secret, states `dkim` of another type, or states both `content` and `dkim`
+        # fails.
         requirements =
           let
             required =
@@ -299,7 +303,13 @@
                           content = "mail.example.com";
                           priority = 10;
                         }
+                        {
+                          type = "TXT";
+                          name = "mail._domainkey";
+                          dkim = "dkim";
+                        }
                       ];
+                      systemd.services.mail.secrets.dkim = "ed25519";
                       locket.resend."example.com" = {
                         region = "ap-northeast-1";
                         key = "resend-key";
@@ -316,12 +326,40 @@
                 };
             accounts = required.config.locket.requirements.accounts;
             record = lib.head accounts.dns."example.com";
+            fails =
+              dns:
+              let
+                extended = required.extendModules { modules = [ { locket.dns."example.com" = dns; } ]; };
+              in
+              !(builtins.tryEval (builtins.deepSeq extended.config.locket.requirements.accounts.dns true))
+              .success;
           in
           assert accounts.names == [ "mail.example.com" ];
           assert lib.elem "25/tcp" accounts.ports;
           assert lib.elem "60000-61000/udp" accounts.ports;
           assert record.name == null && record.priority == 10;
           assert accounts.resend."example.com".key == "resend-key";
+          assert (lib.last accounts.dns."example.com").dkim == "dkim";
+          assert required.config.locket.process.secrets.ed25519 == [ "dkim" ];
+          assert fails [
+            {
+              type = "TXT";
+              dkim = "other";
+            }
+          ];
+          assert fails [
+            {
+              type = "MX";
+              dkim = "dkim";
+            }
+          ];
+          assert fails [
+            {
+              type = "TXT";
+              content = "a";
+              dkim = "dkim";
+            }
+          ];
           assert required.config.locket.requirements.secrets.named == [ ];
           pkgs.emptyFile;
         # A NixOS host's system installs its membership, which this check builds, at

@@ -1,6 +1,6 @@
 # The host's secrets on NixOS: locket-secrets.service, the one unit that opens them below
 # services.locket.secrets, `/run/locket`; and systemd.services.<name>.secrets, the secrets a
-# service reads, each sealed or derived, which order the service after the opener, load into it
+# service reads, each sealed, derived or an Ed25519 signing key, which order the service after the opener, load into it
 # as credentials, and restart it when a sealed one changes.
 {
   config,
@@ -109,12 +109,14 @@ in
               types.enum [
                 "sealed"
                 "derived"
+                "ed25519"
               ]
             );
             default = { };
             example = {
               resend-key = "sealed";
               admin-password = "derived";
+              dkim = "ed25519";
             };
             description = ''
               The secrets the service reads, by name, each of a kind: `sealed`, the own secret
@@ -122,7 +124,10 @@ in
               module alone holds, else evaluation fails; or `derived`, 32 bytes the host derives
               from its seed and the name, as 64 lowercase hex digits, the same for one name across
               the host's services and across recreating the host, which no listed module may hold
-              a file of. A name has one kind on a host, and is no user's name.
+              a file of; or `ed25519`, an Ed25519 signing key the host derives from its seed and
+              the name in the same way, as an unencrypted PKCS#8 v1 PEM private key (RFC 8410),
+              whose public key `locket.dns` publishes as a DKIM record (`dkim = "<name>"`). A name
+              has one kind on a host, and is no user's name.
 
               The host opens each at `/run/locket/<name>`, root's. The service starts after
               `locket-secrets.service` has opened them, takes each through

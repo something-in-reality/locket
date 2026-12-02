@@ -7,7 +7,7 @@ use identity::{Name, Root, Seed};
 use nix::FileSystemObject;
 use nix::Platform;
 use protocol::process::RekeyedSecret;
-use provision::dns::Domain;
+use provision::dns::{Content, Domain};
 use provision::google_cloud::{self, Architecture};
 use provision::resend::Key;
 use provision::{ACCOUNTS, Keys, Provider, Requirements};
@@ -161,9 +161,10 @@ pub fn accounts<'a>(
     Ok(declaration.open(|provider| token(&directory, root, provider), images))
 }
 
-/// Returns the Resend keys of `locket`'s hosts, opened with each host's seed under `root`: each
-/// key a host's `requirements` name, the sealed secret of one module it lists; and each domain a
-/// host's `previous` system sent from whose key opens.
+/// Returns the keys of `locket`'s hosts with each host's seed under `root`: each Resend key a
+/// host's `requirements` name, the sealed secret of one module it lists, opened; each domain a
+/// host's `previous` system sent from whose key opens; and the public key of each signing key a
+/// host's DKIM record names.
 ///
 /// # Errors
 ///
@@ -201,6 +202,16 @@ fn keys(
                 ))
             })?;
             keys.named.insert((host.clone(), name.clone()), key);
+        }
+    }
+    for (host, required) in requirements {
+        let records = required.dns.values().flatten();
+        for record in records {
+            if let Content::Dkim(name) = &record.content {
+                let public = seed(host).ed25519_key(name.as_str()).verifying_key();
+                keys.dkim
+                    .insert((host.clone(), name.clone()), public.to_bytes());
+            }
         }
     }
     for (host, domains) in previous {

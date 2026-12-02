@@ -215,9 +215,13 @@ them. A mail module:
     locket.dns."example.com" = [
       { type = "MX"; content = "mail.example.com"; priority = 10; }
       { type = "TXT"; name = "_dmarc"; content = "v=DMARC1; p=quarantine"; }
+      { type = "TXT"; name = "mail._domainkey"; dkim = "dkim"; }  # the key's public half
     ];
     locket.resend."example.com" = { region = "eu-west-1"; key = "resend-key"; };
-    systemd.services.mail.secrets.resend-key = "sealed";
+    systemd.services.mail.secrets = {
+      resend-key = "sealed";
+      dkim = "ed25519";  # /run/locket/dkim, a PKCS#8 PEM key the host derives
+    };
   };
 }
 ```

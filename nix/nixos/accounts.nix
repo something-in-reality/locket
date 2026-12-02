@@ -26,8 +26,15 @@ let
         description = "The record's name, relative to the name it is listed under; null for that name itself.";
       };
       content = mkOption {
-        type = types.str;
-        description = "The record's content: an address, a host name, or a TXT record's text.";
+        type = types.nullOr types.str;
+        default = null;
+        description = "The record's content: an address, a host name, or a TXT record's text; null for a DKIM record, which states `dkim`.";
+      };
+      dkim = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        example = "dkim";
+        description = "Of a TXT record, in place of `content`: the name of an Ed25519 signing key a service of the host reads (`systemd.services.<unit>.secrets.<name> = \"ed25519\"`), whose public key the record holds as `v=DKIM1; k=ed25519; p=<base64>` (RFC 8463). The service signs with the key at `%d/<name>`.";
       };
       priority = mkOption {
         type = types.nullOr (types.ints.between 0 65535);
@@ -73,6 +80,11 @@ in
                 type = "TXT";
                 name = "_dmarc";
                 content = "v=DMARC1; p=quarantine";
+              }
+              {
+                type = "TXT";
+                name = "mail._domainkey";
+                dkim = "dkim";
               }
             ];
           };

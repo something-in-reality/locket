@@ -19,6 +19,8 @@ anyhow.workspace = true
 backon.workspace = true
 # `locket daemon` and `locket switch`, which the binary's command line flattens.
 clap.workspace = true
+# Each signing key the host derives, written as PKCS#8 PEM.
+ed25519-dalek.workspace = true
 # The closures a builder adds and a host installs.
 closure.workspace = true
 fs-err.workspace = true

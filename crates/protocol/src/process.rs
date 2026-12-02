@@ -57,6 +57,10 @@ pub struct Secrets {
     /// ([`identity::Seed::derived_secret`]).
     #[serde(default)]
     pub derived: BTreeSet<SecretName>,
+    /// The names of the Ed25519 signing keys the host's services read, each derived from its seed
+    /// ([`identity::Seed::ed25519_key`]).
+    #[serde(default)]
+    pub ed25519: BTreeSet<SecretName>,
     /// The sealed secrets each user reads, each rekeyed for the host, by name.
     #[serde(default)]
     pub users: BTreeMap<UserName, BTreeMap<SecretName, RekeyedSecret>>,
@@ -66,7 +70,10 @@ impl Secrets {
     /// Returns whether the host reads no secret.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.services.is_empty() && self.derived.is_empty() && self.users.is_empty()
+        self.services.is_empty()
+            && self.derived.is_empty()
+            && self.ed25519.is_empty()
+            && self.users.is_empty()
     }
 }
 
@@ -316,6 +323,7 @@ mod tests {
                     },
                 )]),
                 derived: BTreeSet::from(["admin-password".parse().expect("a secret's name")]),
+                ed25519: BTreeSet::from(["dkim".parse().expect("a secret's name")]),
                 users: BTreeMap::new(),
             },
             roles: BTreeSet::from([Role::Log, Role::Object, Role::Builder]),

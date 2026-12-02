@@ -11,6 +11,8 @@ workspace = true
 
 [dependencies]
 # An account's name, as DNS labels.
+# A DKIM record's public key.
+base64.workspace = true
 identity.workspace = true
 # The name of the sealed secret a host's Resend domain is managed with.
 protocol.workspace = true

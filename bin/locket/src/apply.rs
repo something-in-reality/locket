@@ -491,7 +491,11 @@ impl Plan {
             let opened = &requirements.secrets.opened;
             let sealed = opened.services.keys().map(|name| (name, "sealed file"));
             let derived = opened.derived.iter().map(|name| (name, "derived"));
-            let sources: BTreeMap<_, _> = sealed.chain(derived).collect();
+            let ed25519 = opened
+                .ed25519
+                .iter()
+                .map(|name| (name, "derived ed25519 key"));
+            let sources: BTreeMap<_, _> = sealed.chain(derived).chain(ed25519).collect();
             let width = sources.keys().map(|name| name.as_str().len()).max();
             let heading = width.map(|_| format!("secrets of host `{host}`"));
             heading
@@ -1467,6 +1471,7 @@ pub(crate) mod tests {
         let opened = Secrets {
             services: BTreeMap::from([(secret("resend-key"), sealed())]),
             derived: BTreeSet::from([secret("admin-password")]),
+            ed25519: BTreeSet::from([secret("dkim")]),
             users: BTreeMap::from([(dyl, BTreeMap::from([(secret("git-token"), sealed())]))]),
         };
         let named = BTreeSet::from([secret("git-token"), secret("docker")]);
@@ -1487,6 +1492,7 @@ pub(crate) mod tests {
             [
                 "secrets of host `a`",
                 "  admin-password  derived",
+                "  dkim            derived ed25519 key",
                 "  resend-key      sealed file",
             ]
         );

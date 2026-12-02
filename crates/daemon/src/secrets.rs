@@ -3,8 +3,9 @@
 //! On NixOS `locket-secrets.service` opens them (`Secrets`) into a directory on a ramfs below
 //! `/run`; on a Mac the process opens them at its start, in its state directory.
 //!
-//! Below the directory, a service's secret sits at its name, sealed or derived from the seed,
-//! owned by root and read by root alone, whose service manager hands it to the services that read
+//! Below the directory, a service's secret sits at its name, sealed or derived from the seed, a
+//! signing key as an unencrypted PKCS#8 v1 PEM private key (RFC 8410), owned by root and read by
+//! root alone, whose service manager hands it to the services that read
 //! it. A user's sits at `<user>/<name>`, in a directory of the user's own, owned by the user and
 //! read by the user alone.
 
@@ -16,6 +17,8 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use anyhow::{Context as _, Result};
+use ed25519_dalek::pkcs8::spki::der::pem::LineEnding;
+use ed25519_dalek::pkcs8::{EncodePrivateKey as _, KeypairBytes};
 use identity::{Host, Seed, UserName};
 use protocol::process::Secrets as Read;
 #[cfg(target_os = "linux")]
@@ -110,6 +113,16 @@ pub(crate) fn open(secrets: &Read, seed: &Seed<Host>, link: &Path) -> Result<()>
         let derived = seed.derived_secret(name.as_str());
         write(&directory.join(name.as_str()), derived.as_bytes(), None)?;
     }
+    for name in &secrets.ed25519 {
+        let key = KeypairBytes {
+            secret_key: seed.ed25519_key(name.as_str()).to_bytes(),
+            public_key: None,
+        };
+        let pem = key
+            .to_pkcs8_pem(LineEnding::LF)
+            .with_context(|| format!("failed to encode signing key `{name}`"))?;
+        write(&directory.join(name.as_str()), pem.as_bytes(), None)?;
+    }
     for (user, secrets) in &secrets.users {
         let owner = owner(user)?;
         let own = directory.join(user.as_str());
@@ -168,6 +181,8 @@ mod tests {
     use identity::Root;
     use protocol::process::{RekeyedSecret, SecretName};
 
+    use ed25519_dalek::pkcs8::DecodePrivateKey;
+
     use super::*;
 
     /// The seed of a host `laptop`.
@@ -204,13 +219,14 @@ mod tests {
             .expect("a user's name")
     }
 
-    /// The secrets a host reads: a service's sealed `relay-key` and derived `admin-password`, and
-    /// this process's user's `git-token`.
+    /// The secrets a host reads: a service's sealed `relay-key`, derived `admin-password` and
+    /// signing key `dkim`, and this process's user's `git-token`.
     fn read(seed: &Seed<Host>) -> Read {
         let user = user();
         Read {
             services: BTreeMap::from([secret(seed, "relay-key", "relay-key", b"first")]),
             derived: BTreeSet::from(["admin-password".parse().expect("a secret's name")]),
+            ed25519: BTreeSet::from(["dkim".parse().expect("a secret's name")]),
             users: BTreeMap::from([(
                 user.clone(),
                 BTreeMap::from([secret(
@@ -249,6 +265,15 @@ mod tests {
             derived.as_bytes()
         );
         assert_eq!(mode(&password), MODE);
+        let dkim = fs_err::read_to_string(link.join("dkim")).expect("a signing key");
+        let opened: ed25519_dalek::SigningKey =
+            DecodePrivateKey::from_pkcs8_pem(&dkim).expect("a PKCS#8 key");
+        assert_eq!(opened.to_bytes(), seed.ed25519_key("dkim").to_bytes());
+        // Version 0 and no public key: 48 bytes, `MC4CAQAw` in base64.
+        assert!(
+            dkim.starts_with("-----BEGIN PRIVATE KEY-----\nMC4CAQAw"),
+            "{dkim}"
+        );
         let own = link.join(user().as_str());
         let token = own.join("git-token");
         assert_eq!(fs_err::read(&token).expect("a secret"), b"second");

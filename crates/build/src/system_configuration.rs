@@ -41,8 +41,8 @@ struct Host {
     files: Vec<File>,
     #[serde(default)]
     guests: Vec<Guest>,
-    /// Each secret the host's services read, by the source it is read from: `sealed file` or
-    /// `derived`.
+    /// Each secret the host's services read, by the source it is read from: `sealed file`,
+    /// `derived` or `derived ed25519 key`.
     #[serde(default)]
     secrets: BTreeMap<String, String>,
     /// Each Resend domain the host sends from, with the key it is managed with.

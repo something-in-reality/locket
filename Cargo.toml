@@ -91,6 +91,8 @@ fscommon = "0.1"
 # A file's copy-on-write clone, `clonefile` on APFS and `FICLONE` on Linux, or else its copy.
 reflink-copy = "0.1.33"
 blake3 = "1"
+# A signing key a host derives by name, written as PKCS#8 PEM (RFC 8410).
+ed25519-dalek = { version = "3.0.0", default-features = false, features = ["pem", "zeroize"] }
 # The SHA-256 a NAR's hash is, which nix records of every store path.
 sha2 = "0.11"
 # nix's own base32, alphabet and bit order both: the digest of a store path and

@@ -157,10 +157,12 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
   (`daemon`'s `tasks::progress`), so an append never delays or fails a deployment; `status` shows
   the furthest toward the newest `Declaration` until the host's `Status` names its system.
 - **Secrets.** A host reads only the secrets its configuration names, and only its listed
-  modules' and users' own. `systemd.services.<unit>.secrets = { <name> = "sealed" | "derived"; }`:
-  a sealed name is the own `secrets/<name>.secret` of exactly one listed module, a derived one is
-  `Seed<Host>::derived_secret(name)` (a BLAKE3 label, 64 hex digits) and has no file; one kind per
-  name per host. `locket.secrets.<name> = true | { path; }` gives each user the host lists their
+  modules' and users' own. `systemd.services.<unit>.secrets = { <name> = "sealed" | "derived" |
+  "ed25519"; }`: a sealed name is the own `secrets/<name>.secret` of exactly one listed module, a
+  derived one is `Seed<Host>::derived_secret(name)` (a BLAKE3 label, 64 hex digits) and an
+  `ed25519` one `Seed<Host>::ed25519_key(name)`, written as PKCS#8 v1 PEM (RFC 8410), whose public
+  key a `locket.dns` record with `dkim = "<name>"` publishes (RFC 8463); neither has a file; one
+  kind per name per host. `locket.secrets.<name> = true | { path; }` gives each user the host lists their
   own `users/<user>/secrets/<name>.secret`, else a listed module's, and nothing without either.
   `declaration` rekeys every candidate for each host (`Readable`, with associated data
   `[source, placement]`); `lib.compose` keeps the named ones in `locket.process.secrets`, so no
@@ -227,7 +229,7 @@ Stored on purpose: a host's journal cursor and a switch's trial, and the mode of
   decisions on `protocol::fold::Ref`.
 - A provider: a module of `provision` implementing `Provider`, each kind with its `Info`.
 - A secret a NixOS unit reads: `modules/<module>/secrets/<name>.secret` and
-  `systemd.services.<unit>.secrets.<name> = "sealed"`, or `"derived"` with no file
+  `systemd.services.<unit>.secrets.<name> = "sealed"`, or `"derived"` or `"ed25519"` with no file
   (`nix/nixos/secrets.nix`), read at `%d/<name>`.
 - A kind of value a host derives by name: a context label beside `DERIVED_SECRET` in
   `identity::seed`, through `Seed<Host>::derived`.
