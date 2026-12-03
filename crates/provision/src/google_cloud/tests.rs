@@ -20,7 +20,7 @@ use crate::resource::{Provider as ResourceProvider, Resource};
 use crate::{Declared, Source, Subject};
 
 /// The digest of the image every host boots in the tests.
-const DIGEST: &str = "0c1n8wqpamqvbxd2fbm1nh0yzynvl2fb";
+pub(super) const DIGEST: &str = "0c1n8wqpamqvbxd2fbm1nh0yzynvl2fb";
 
 /// The digest of an image of the same architecture the project kept before.
 const OLDER: &str = "1b2n8wqpamqvbxd2fbm1nh0yzynvl2fc";
@@ -32,16 +32,16 @@ const OTHER: &str = "9x2n8wqpamqvbxd2fbm1nh0yzynvl2fd";
 /// `unavailable` says why not, or which fails to evaluate with `failed`; its disk and the
 /// credential's volume, each written to a new temporary file on each call; and the count of the
 /// disks it gave.
-struct Disks {
+pub(super) struct Disks {
     digest: &'static str,
     unavailable: Option<&'static str>,
     failed: Option<Failure>,
-    given: std::cell::Cell<u32>,
+    pub(super) given: std::cell::Cell<u32>,
 }
 
 impl Disks {
     /// The source of an image of `digest` this machine gives.
-    fn of(digest: &'static str) -> Disks {
+    pub(super) fn of(digest: &'static str) -> Disks {
         Disks {
             digest,
             unavailable: None,
@@ -82,7 +82,7 @@ impl Images for Disks {
 }
 
 /// The client of `dev`'s objects in the project against `server`, with no credentials.
-fn client<'a>(server: &MockServer, images: Option<&'a dyn Images>) -> Client<'a> {
+pub(super) fn client<'a>(server: &MockServer, images: Option<&'a dyn Images>) -> Client<'a> {
     client_of(server, dev(), images)
 }
 
@@ -104,7 +104,7 @@ fn client_of<'a>(
 
 /// The host `forge`: aarch64 in `us-central1-a`, a C4A machine with a 100 GiB disk, serving
 /// HTTPS and the daemon's port.
-fn forge() -> Host {
+pub(super) fn forge() -> Host {
     Host {
         name: String::from("forge"),
         project: String::from(PROJECT),
@@ -122,14 +122,14 @@ fn forge() -> Host {
 }
 
 /// An error answer of Compute or Cloud Storage, of `status` with `message`.
-fn error(status: u16, message: &str) -> ResponseTemplate {
+pub(super) fn error(status: u16, message: &str) -> ResponseTemplate {
     ResponseTemplate::new(status).set_body_json(json!({
         "error": { "code": status, "message": message, "errors": [{ "message": message }] },
     }))
 }
 
 /// The instance `dev-forge` as Compute answers it, in `status`, of `machine_type`.
-fn held_instance(status: &str, machine_type: &str) -> Json {
+pub(super) fn held_instance(status: &str, machine_type: &str) -> Json {
     json!({
         "kind": "compute#instance", "id": "7", "name": "dev-forge", "description": mark(&dev()),
         "zone": format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}/zones/us-central1-a"),
@@ -348,14 +348,14 @@ async fn a_project_is_read_only_with_the_lockets_hosts() {
 }
 
 /// The address `name` in `us-central1` of the locket of `mark`, or of none.
-fn held_address(name: &str, mark: Option<&str>) -> Json {
+pub(super) fn held_address(name: &str, mark: Option<&str>) -> Json {
     json!({ "name": name, "description": mark, "address": "203.0.113.7",
             "addressType": "EXTERNAL", "networkTier": "PREMIUM",
             "region": format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}/regions/us-central1") })
 }
 
 /// The firewall rule `name` of the locket of `mark`, or of none.
-fn held_firewall(name: &str, mark: Option<&str>) -> Json {
+pub(super) fn held_firewall(name: &str, mark: Option<&str>) -> Json {
     json!({ "name": name, "description": mark, "direction": "INGRESS",
             "allowed": [
                 { "IPProtocol": "udp", "ports": ["23566", "443"] },
@@ -366,7 +366,7 @@ fn held_firewall(name: &str, mark: Option<&str>) -> Json {
 
 /// The instance `name` of the locket of `mark`, or of none, as [`held_instance`] answers
 /// `dev-forge`.
-fn held_named(name: &str, mark: Option<&str>) -> Json {
+pub(super) fn held_named(name: &str, mark: Option<&str>) -> Json {
     let mut instance = held_instance("RUNNING", "c4a-standard-4");
     instance["name"] = json!(name);
     instance["description"] = json!(mark);
@@ -701,7 +701,7 @@ async fn a_project_plans_against_what_it_holds() {
 
 /// Mounts the machine type `c4a-standard-4` of `architecture`, and the address
 /// `dev-forge`.
-async fn serve_machine(server: &MockServer, architecture: &str) {
+pub(super) async fn serve_machine(server: &MockServer, architecture: &str) {
     Mock::given(method("GET"))
         .and(path(compute(
             "zones/us-central1-a/machineTypes/c4a-standard-4",
@@ -735,7 +735,11 @@ fn instance_fields() -> Fields<Json> {
 /// Mounts what the project answers to each read of its images and of its buckets during a
 /// creation: each of `images` answered as many times as it states, in order, and likewise each
 /// of `buckets`; the last of each answers every read after.
-async fn serve_held(server: &MockServer, images: &[(Json, u64)], buckets: &[(Json, u64)]) {
+pub(super) async fn serve_held(
+    server: &MockServer,
+    images: &[(Json, u64)],
+    buckets: &[(Json, u64)],
+) {
     for (index, (held, times)) in images.iter().enumerate() {
         let mock = Mock::given(method("GET"))
             .and(path(compute("global/images")))
@@ -762,26 +766,26 @@ async fn serve_held(server: &MockServer, images: &[(Json, u64)], buckets: &[(Jso
 }
 
 /// The image `name` `dev` keeps, of `architecture`, ready.
-fn held_image(name: &str, architecture: &str) -> Json {
+pub(super) fn held_image(name: &str, architecture: &str) -> Json {
     json!({ "name": name, "description": mark(&dev()), "architecture": architecture,
             "status": "READY" })
 }
 
 /// The image of the volume of `dev`'s host `host`, `dev-<host>`, labelled with its host, ready.
-fn held_volume(host: &str) -> Json {
+pub(super) fn held_volume(host: &str) -> Json {
     json!({ "name": format!("dev-{host}"), "description": mark(&dev()),
             "labels": { "locket-host": host }, "status": "READY" })
 }
 
 /// The bucket the creation of `forge` stages in, labelled `dev`'s and `forge`'s.
-fn held_bucket() -> Json {
+pub(super) fn held_bucket() -> Json {
     json!([{ "name": "acme-infra-dev-forge",
              "labels": { "locket-cluster": dev().id, "locket-host": "forge" } }])
 }
 
 /// Mounts the deletion of what the creation of `forge` staged: its volume's image `dev-forge`,
 /// expected `images` times, and its upload and bucket, expected `buckets` times.
-async fn serve_unstage(server: &MockServer, images: u64, buckets: u64) {
+pub(super) async fn serve_unstage(server: &MockServer, images: u64, buckets: u64) {
     Mock::given(method("DELETE"))
         .and(path(compute("global/images/dev-forge")))
         .respond_with(done())
@@ -803,7 +807,7 @@ async fn serve_unstage(server: &MockServer, images: u64, buckets: u64) {
 
 /// Mounts the creation of a bucket `acme-infra-dev-forge`, labelled `dev`'s and `forge`'s, and
 /// an upload to it, each expected `times`.
-async fn serve_upload(server: &MockServer, times: u64) {
+pub(super) async fn serve_upload(server: &MockServer, times: u64) {
     Mock::given(method("POST"))
         .and(path("/storage/v1/b"))
         .and(query_param("project", PROJECT))
@@ -837,7 +841,7 @@ async fn serve_upload(server: &MockServer, times: u64) {
 
 /// Mounts the import of the volume `dev-forge`, the creation of the instance from the image of
 /// [`DIGEST`] and the volume, each marked `dev`'s, and the instance's read.
-async fn serve_instance(server: &MockServer) {
+pub(super) async fn serve_instance(server: &MockServer) {
     let ours = mark(&dev());
     Mock::given(method("POST"))
         .and(path(compute("global/images")))

@@ -43,9 +43,8 @@ pub(super) fn network(network: Network) -> Listed {
 }
 
 impl<'a> Client<'a> {
-    /// Returns the locket's network, when the project holds it, and each other network with,
-    /// for an undeclared custom-mode one, its subnets.
-    pub(super) async fn networks(&self) -> Call<Found> {
+    /// Returns each network of the project.
+    pub(super) async fn project_networks(&self) -> Call<Vec<Network>> {
         let mut pages = self
             .sdk()
             .await?
@@ -53,38 +52,46 @@ impl<'a> Client<'a> {
             .list()
             .set_project(&self.project)
             .by_page();
-        let mut found = Found::default();
+        let mut networks = Vec::new();
         while let Some(page) = pages.next().await {
-            for held in called(page)?.items {
-                if self.locket.owns(held.description.as_deref()) {
-                    found.listed.push(network(held));
-                    continue;
-                }
-                let object = Object::new(
-                    Collection::Network,
-                    None,
-                    held.name.as_deref(),
-                    held.description.as_deref(),
-                    &HashMap::new(),
-                );
-                if object.mark.is_none() && held.auto_create_subnetworks == Some(false) {
-                    for subnet in &held.subnetworks {
-                        let region = subnet
-                            .split("/regions/")
-                            .nth(1)
-                            .and_then(|rest| rest.split('/').next());
-                        let subnet = Object::new(
-                            Collection::Subnetwork,
-                            region,
-                            Some(last(subnet)),
-                            None,
-                            &HashMap::new(),
-                        );
-                        self.sort(subnet, &mut found);
-                    }
-                }
-                self.sort(object, &mut found);
+            networks.extend(called(page)?.items);
+        }
+        Ok(networks)
+    }
+
+    /// Returns the locket's network, when the project holds it, and each other network with,
+    /// for an undeclared custom-mode one, its subnets.
+    pub(super) async fn networks(&self) -> Call<Found> {
+        let mut found = Found::default();
+        for held in self.project_networks().await? {
+            if self.locket.owns(held.description.as_deref()) {
+                found.listed.push(network(held));
+                continue;
             }
+            let object = Object::new(
+                Collection::Network,
+                None,
+                held.name.as_deref(),
+                held.description.as_deref(),
+                &HashMap::new(),
+            );
+            if object.mark.is_none() && held.auto_create_subnetworks == Some(false) {
+                for subnet in &held.subnetworks {
+                    let region = subnet
+                        .split("/regions/")
+                        .nth(1)
+                        .and_then(|rest| rest.split('/').next());
+                    let subnet = Object::new(
+                        Collection::Subnetwork,
+                        region,
+                        Some(last(subnet)),
+                        None,
+                        &HashMap::new(),
+                    );
+                    self.sort(subnet, &mut found);
+                }
+            }
+            self.sort(object, &mut found);
         }
         Ok(found)
     }
@@ -94,6 +101,11 @@ impl Client<'_> {
     /// Creates the locket's network, in auto mode with Compute's default MTU, and returns it as
     /// held.
     pub(super) async fn create_network(&self) -> Call<Listed> {
+        Ok(network(self.insert_network().await?))
+    }
+
+    /// Creates the locket's network, and returns it as the project holds it.
+    pub(super) async fn insert_network(&self) -> Call<Network> {
         let sdk = self.sdk().await?;
         let (project, name) = (&self.project, &self.locket.name);
         let body = Network::new()
@@ -104,6 +116,6 @@ impl Client<'_> {
         let insert = sdk.networks.insert().set_project(project).set_body(body);
         self.done(insert.poller()).await?;
         let held = sdk.networks.get().set_project(project).set_network(name);
-        Ok(network(called(held.send().await)?))
+        called(held.send().await)
     }
 }
