@@ -701,7 +701,8 @@ async fn run(
             .unwrap_or_else(|_| Err(anyhow!("the process crashed")));
         address.hold().await;
         log.hold().await;
-        released(&dir.join("state/log")).await;
+        released(&dir.join("state/log/lock")).await;
+        released(&dir.join("state/blobs/blobs.db")).await;
         // Each endpoint the process bound is found no more, unless another process bound its
         // key since, as the log's when the log moved.
         for found in lock(&bound).drain(..) {
@@ -1235,15 +1236,16 @@ async fn eventually(what: &str, mut holds: impl FnMut() -> bool) {
         .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
 }
 
-/// Returns once no process holds the lock of the log's store in `store`: the writer thread of a
-/// store that ended holds it until it exits, after the process that owned the store.
-async fn released(store: &Path) {
-    let lock = store.join("lock");
-    eventually("the log's store to be released", || {
+/// Returns once no handle holds the lock of `lock`, a store's file: the log's store and the blob
+/// store close on threads of their own, which hold the lock after the process that dropped the
+/// store has ended.
+async fn released(lock: &Path) {
+    let what = format!("`{}` to be released", lock.display());
+    eventually(&what, || {
         std::fs::File::options()
             .read(true)
             .write(true)
-            .open(&lock)
+            .open(lock)
             .map_or(true, |file| file.try_lock().is_ok())
     })
     .await;

@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use futures_util::StreamExt as _;
 use iroh_blobs::Hash;
@@ -416,16 +416,19 @@ impl Protection {
 }
 
 /// Returns the collector's protection callback over the protection `slot` holds: every blob
-/// [`Protection`] holds, or, with the slot empty or a protection that fails, no pass.
+/// [`Protection`] holds, or, with the slot empty or dropped or a protection that fails, no pass.
 ///
 /// The protection runs after the collector's mark, so a consumer that holds content by a
-/// temporary tag until its record names it is seen in one or the other.
-pub(crate) fn protect(slot: Arc<Mutex<Option<Protection>>>) -> ProtectCb {
+/// temporary tag until its record names it is seen in one or the other. The callback holds the
+/// slot weakly: the collector runs on the store's own runtime, which lives until the store's last
+/// handle drops, and the protection holds a handle.
+pub(crate) fn protect(slot: Weak<Mutex<Option<Protection>>>) -> ProtectCb {
     Arc::new(move |live| {
-        let protection = slot
-            .lock()
-            .expect("no thread panics holding the protection")
-            .clone();
+        let protection = slot.upgrade().and_then(|slot| {
+            slot.lock()
+                .expect("no thread panics holding the protection")
+                .clone()
+        });
         let marked = live.clone();
         let protected = protection.map(|protection| tokio::spawn(protection.protected(marked)));
         Box::pin(async move {
