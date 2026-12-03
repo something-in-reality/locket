@@ -1163,7 +1163,8 @@ pub(super) mod tests {
              + firewall forge             allowed [\"udp:23566\"] · sourceRanges \
              [\"0.0.0.0/0\"] · targetTags [\"home-forge\"]\n  \
              + instance forge             architecture ARM64 · diskSizeGb 100 · \
-             machineType c4a-standard-4 · status RUNNING · zone us-central1-a\n  \
+             machineType c4a-standard-4 · resourcePolicies [] · status RUNNING · zone \
+             us-central1-a\n  \
              - staging old                image home-old\n"
         );
     }
