@@ -48,7 +48,6 @@ mod handler;
 mod runtime;
 mod stdio;
 mod topic;
-mod world;
 
 use std::time::Duration;
 
@@ -56,19 +55,18 @@ pub use error::{Error, Result};
 pub use handler::{Context, Handled, Output};
 pub use protocol::app::Entry;
 pub use runtime::{App, Apps, Body, Caller};
-pub use world::World;
 
 /// The time an app has to send its response's headers.
-pub const RESPONSE: Duration = Duration::from_secs(30);
+pub(crate) const RESPONSE: Duration = Duration::from_secs(30);
 
 /// The longest wait for the next frame of a request's or a response's body.
-pub const IDLE: Duration = Duration::from_secs(60);
+pub(crate) const IDLE: Duration = Duration::from_secs(60);
 
 /// The largest request body an app is handed, in bytes.
-pub const BODY: u64 = 16 * 1024 * 1024;
+pub(crate) const BODY: u64 = 16 * 1024 * 1024;
 
 /// The time an app has to handle a record.
-pub const HANDLE: Duration = Duration::from_mins(10);
+pub(crate) const HANDLE: Duration = Duration::from_mins(10);
 
 /// The largest linear memory of an instance, in bytes, unless [`Apps::with_memory`] sets
 /// another.
@@ -76,7 +74,7 @@ pub const MEMORY: usize = 64 * 1024 * 1024;
 
 /// The requests an instance answers before it is dropped: one, so no request sees another's state
 /// and a request that times out ends only its own instance.
-pub const REQUESTS_PER_INSTANCE: usize = 1;
+pub(crate) const REQUESTS_PER_INSTANCE: usize = 1;
 
 /// The interval at which a running instance yields to the host.
-pub const EPOCH: Duration = Duration::from_millis(10);
+pub(crate) const EPOCH: Duration = Duration::from_millis(10);
