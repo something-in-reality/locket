@@ -1064,9 +1064,18 @@ mod tests {
         router.shutdown().await.expect("the router stops");
     }
 
-    /// Waits until the store in `dir` is released by every task that held it.
+    /// Waits until no store holds the lock of the store in `dir`: a dropped store's writer
+    /// thread holds it until it exits.
     async fn released(dir: &Path) {
-        while Server::open(dir, |_, _| true).is_err() {
+        let lock = dir.join("lock");
+        let held = || {
+            std::fs::File::options()
+                .read(true)
+                .write(true)
+                .open(&lock)
+                .is_ok_and(|file| file.try_lock().is_err())
+        };
+        while held() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
