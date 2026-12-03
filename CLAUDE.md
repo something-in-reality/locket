@@ -148,9 +148,15 @@ The declaration keeps five rules:
   running `deploy` refuses an image the project lacks and it cannot build before it changes the
   project. Every object locket makes in a Google Cloud project is named `<locket>-<host>` (the
   network `<locket>`) and belongs to one locket by a mark carrying the locket's id, its
-  `description` (a staging bucket's labels); a read lists the locket's marked objects alone, so a
-  project holds several lockets and an object without the mark is never changed. A machine of its
-  own can take its credential the same way from a USB stick formatted FAT, labelled `locket`,
+  `description` (a staging bucket's labels); a read lists the locket's marked objects as their
+  kinds and leaves those of its chain's other lockets, so a project holds a chain's lockets.
+  Everything else of the kinds locket manages (network, subnet of a custom-mode network, address,
+  firewall rule, instance, a disk no instance uses, image, bucket) is undeclared and removed:
+  `diff` shows each as `- google-cloud/<project>/undeclared <kind> <location>/<name>` and
+  `deploy` deletes them in reverse step order; an object marked by a locket outside the chain
+  fails the read, named; an object Google made for a service of its own (`goog-*` labels, a
+  managed instance group's `created-by`, `gke-*`/`k8s-*` rules) is a note and left. A machine
+  of its own can take its credential the same way from a USB stick formatted FAT, labelled `locket`,
   holding the credential as `locket`.
 - **The log.** One totally ordered store of records, each under a topic, written one way
   (`Writer::commit` of a `log::Batch`: records of any topics stored whole or not at all, each

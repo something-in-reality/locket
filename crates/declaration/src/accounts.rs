@@ -88,6 +88,7 @@ pub fn accounts<'a>(
     hosts: Hosts<'_>,
     images: Option<&'a dyn provision::Images>,
 ) -> Result<provision::Accounts<'a>> {
+    let infrastructure = infrastructure.as_ref();
     let directory = tree::directory(infrastructure)?;
     let dir = Path::new(ACCOUNTS);
     let refused = |path: &Path| {
@@ -146,9 +147,15 @@ pub fn accounts<'a>(
     let mut declaration = provision::Declared::new(accounts)?;
     match hosts {
         Hosts::Evaluated(declared, requirements, previous) => {
+            let chain = crate::manifest::lockets(infrastructure)?
+                .into_keys()
+                .filter(|name| name != declared.name())
+                .map(|name| root.child(&name).id().to_z32())
+                .collect();
             let owner = google_cloud::Locket {
                 name: declared.name().to_string(),
                 id: declared.id().to_z32(),
+                chain,
             };
             let cloud_hosts = declared
                 .hosts()

@@ -3,12 +3,14 @@
 use google_cloud_compute_v1::model::Network;
 use google_cloud_gax::paginator::Paginator as _;
 use serde_json::Value as Json;
+use std::collections::HashMap;
 
 use crate::http::Call;
 use crate::plan::{Fields, Listed};
 use crate::resource::Kind as ResourceKind;
 
-use super::{Client, Kind, called};
+use super::undeclared::{Collection, Found, Object};
+use super::{Client, Kind, called, last};
 
 /// A network's fields.
 pub(super) const AUTO_SUBNETS: &str = "autoCreateSubnetworks";
@@ -30,8 +32,9 @@ pub(super) fn network(network: Network) -> Listed {
 }
 
 impl<'a> Client<'a> {
-    /// Returns the locket's network, when the project holds it.
-    pub(super) async fn networks(&self) -> Call<Vec<Listed>> {
+    /// Returns the locket's network, when the project holds it, and each other network with,
+    /// for an undeclared custom-mode one, its subnets.
+    pub(super) async fn networks(&self) -> Call<Found> {
         let mut pages = self
             .sdk()
             .await?
@@ -39,16 +42,39 @@ impl<'a> Client<'a> {
             .list()
             .set_project(&self.project)
             .by_page();
-        let mut listed = Vec::new();
+        let mut found = Found::default();
         while let Some(page) = pages.next().await {
-            let page = called(page)?;
-            listed.extend(
-                page.items
-                    .into_iter()
-                    .filter(|held| self.locket.owns(held.description.as_deref()))
-                    .map(network),
-            );
+            for held in called(page)?.items {
+                if self.locket.owns(held.description.as_deref()) {
+                    found.listed.push(network(held));
+                    continue;
+                }
+                let object = Object::new(
+                    Collection::Network,
+                    None,
+                    held.name.as_deref(),
+                    held.description.as_deref(),
+                    &HashMap::new(),
+                );
+                if object.mark.is_none() && held.auto_create_subnetworks == Some(false) {
+                    for subnet in &held.subnetworks {
+                        let region = subnet
+                            .split("/regions/")
+                            .nth(1)
+                            .and_then(|rest| rest.split('/').next());
+                        let subnet = Object::new(
+                            Collection::Subnetwork,
+                            region,
+                            Some(last(subnet)),
+                            None,
+                            &HashMap::new(),
+                        );
+                        self.sort(subnet, &mut found);
+                    }
+                }
+                self.sort(object, &mut found);
+            }
         }
-        Ok(listed)
+        Ok(found)
     }
 }

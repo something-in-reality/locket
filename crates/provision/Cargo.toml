@@ -69,6 +69,7 @@ google-cloud-compute-v1 = { version = "4.2", default-features = false, features 
   "instances",
   "machine-types",
   "networks",
+  "subnetworks",
 ] }
 google-cloud-gax = { version = "1.15", default-features = false }
 google-cloud-lro = { version = "1.12", default-features = false }

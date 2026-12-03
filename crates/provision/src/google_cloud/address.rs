@@ -8,6 +8,7 @@ use crate::http::Call;
 use crate::plan::{Fields, Listed};
 use crate::resource::Kind as ResourceKind;
 
+use super::undeclared::{Collection, Found, Object};
 use super::{Client, Kind, called, last};
 
 /// An address's fields.
@@ -16,20 +17,37 @@ pub(super) const NETWORK_TIER: &str = "networkTier";
 
 impl<'a> Client<'a> {
     /// Returns each address of the locket's, of every region.
-    pub(super) async fn addresses(&self) -> Call<Vec<Listed>> {
+    pub(super) async fn addresses(&self) -> Call<Found> {
         let sdk = self.sdk().await?;
         let mut pages = sdk
             .addresses
             .aggregated_list()
             .set_project(&self.project)
             .by_page();
-        let mut listed = Vec::new();
+        let mut found = Found::default();
         while let Some(page) = pages.next().await {
             let page = called(page)?;
-            let addresses = page.items.into_values().flat_map(|scoped| scoped.addresses);
-            listed.extend(addresses.filter_map(|held| self.address(held)));
+            let scoped = page.items.into_iter();
+            let held = scoped.flat_map(|(scope, list)| {
+                list.addresses
+                    .into_iter()
+                    .map(move |held| (scope.clone(), held))
+            });
+            for (scope, held) in held {
+                let object = Object::new(
+                    Collection::Address,
+                    Some(held.region.as_deref().unwrap_or(&scope)),
+                    held.name.as_deref(),
+                    held.description.as_deref(),
+                    &held.labels,
+                );
+                match self.address(held.clone()) {
+                    Some(listed) => found.listed.push(listed),
+                    None => self.sort(object, &mut found),
+                }
+            }
         }
-        Ok(listed)
+        Ok(found)
     }
 }
 

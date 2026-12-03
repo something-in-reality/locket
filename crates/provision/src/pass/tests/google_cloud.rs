@@ -71,7 +71,6 @@ async fn serve(server: &MockServer, whole: bool, reads: u64) {
             json!({ "items": [
                 { "name": "dev", "description": ours, "autoCreateSubnetworks": true, "mtu": 1500 },
                 { "name": "ops", "description": theirs, "autoCreateSubnetworks": true, "mtu": 1500 },
-                { "name": "locket", "autoCreateSubnetworks": true, "mtu": 1500 },
             ] }),
         ),
         (
@@ -84,10 +83,10 @@ async fn serve(server: &MockServer, whole: bool, reads: u64) {
             json!({ "items": { "zones/us-central1-a": { "instances": [
                 instance("dev-forge", Some(&ours)),
                 instance("ops-forge", Some(&theirs)),
-                instance("locket-build", None),
             ] } } }),
         ),
         ("global/images", json!({ "items": [kept(&ops())] })),
+        ("aggregated/disks", json!({ "items": {} })),
     ] {
         Mock::given(method("GET"))
             .and(path(compute(list)))
@@ -261,4 +260,130 @@ async fn a_removed_lockets_objects_are_deleted_and_no_others() {
         ]
     );
     assert_eq!(lines.len(), 4, "{lines:?}");
+}
+
+// A project's objects of no locket are removed in the order Compute takes them: the image and
+// the bucket, emptied of each object's version first; the instance and the disk no instance
+// uses; the firewall rule; the address; the subnet of the custom-mode network; the network.
+#[tokio::test(flavor = "multi_thread")]
+async fn undeclared_objects_are_deleted_in_dependency_order() {
+    let server = MockServer::start().await;
+    let answer = |body: Json| ResponseTemplate::new(200).set_body_json(body);
+    let subnet = format!(
+        "https://www.googleapis.com/compute/v1/projects/{PROJECT}/regions/us-central1/subnetworks/old-a"
+    );
+    for (list, body) in [
+        (
+            "global/networks",
+            json!({ "items": [
+                { "name": "old", "autoCreateSubnetworks": false, "subnetworks": [subnet] },
+            ] }),
+        ),
+        (
+            "aggregated/addresses",
+            json!({ "items": { "regions/us-central1": { "addresses": [{ "name": "old-mail" }] } } }),
+        ),
+        (
+            "global/firewalls",
+            json!({ "items": [{ "name": "old-ssh" }] }),
+        ),
+        (
+            "aggregated/instances",
+            json!({ "items": { "zones/us-central1-a": { "instances": [{ "name": "old-mail" }] } } }),
+        ),
+        (
+            "aggregated/disks",
+            json!({ "items": { "zones/us-central1-a": { "disks": [{ "name": "old-data" }] } } }),
+        ),
+        (
+            "global/images",
+            json!({ "items": [{ "name": "old-image" }] }),
+        ),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(compute(list)))
+            .respond_with(answer(body))
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path("/storage/v1/b"))
+        .respond_with(answer(json!({ "items": [{ "name": "old-bucket" }] })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/storage/v1/b/old-bucket/o"))
+        .respond_with(answer(
+            json!({ "items": [{ "name": "a/b", "generation": "7" }] }),
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+    for deleted in [
+        "/storage/v1/b/old-bucket/o/a%2Fb",
+        "/storage/v1/b/old-bucket",
+    ] {
+        Mock::given(method("DELETE"))
+            .and(path(deleted))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    for deleted in [
+        "global/images/old-image",
+        "zones/us-central1-a/instances/old-mail",
+        "zones/us-central1-a/disks/old-data",
+        "global/firewalls/old-ssh",
+        "regions/us-central1/addresses/old-mail",
+        "regions/us-central1/subnetworks/old-a",
+        "global/networks/old",
+    ] {
+        Mock::given(method("DELETE"))
+            .and(path(compute(deleted)))
+            .respond_with(done())
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    let declaration = declared(Vec::new());
+    let accounts = accounts(&declaration, &server);
+    let plan = accounts.plan().await;
+    assert_eq!(
+        words(&plan),
+        [
+            "google-cloud/acme-infra/undeclared image old-image removed",
+            "google-cloud/acme-infra/undeclared bucket old-bucket removed",
+            "google-cloud/acme-infra/undeclared instance us-central1-a/old-mail removed",
+            "google-cloud/acme-infra/undeclared disk us-central1-a/old-data removed",
+            "google-cloud/acme-infra/undeclared firewall old-ssh removed",
+            "google-cloud/acme-infra/undeclared address us-central1/old-mail removed",
+            "google-cloud/acme-infra/undeclared subnetwork us-central1/old-a removed",
+            "google-cloud/acme-infra/undeclared network old removed",
+        ]
+    );
+    let (passed, _) = pass(&accounts, &plan).await;
+    passed.expect("the pass");
+    let deleted: Vec<String> = server
+        .received_requests()
+        .await
+        .expect("requests")
+        .iter()
+        .filter(|request| request.method.as_str() == "DELETE")
+        .map(|request| request.url.path().to_owned())
+        .collect();
+    assert_eq!(
+        deleted,
+        [
+            compute("global/images/old-image"),
+            String::from("/storage/v1/b/old-bucket/o/a%2Fb"),
+            String::from("/storage/v1/b/old-bucket"),
+            compute("zones/us-central1-a/instances/old-mail"),
+            compute("zones/us-central1-a/disks/old-data"),
+            compute("global/firewalls/old-ssh"),
+            compute("regions/us-central1/addresses/old-mail"),
+            compute("regions/us-central1/subnetworks/old-a"),
+            compute("global/networks/old"),
+        ]
+    );
 }

@@ -16,6 +16,7 @@ use crate::plan::{Fields, Listed};
 use crate::resource::Kind as ResourceKind;
 
 use super::firewall::Port;
+use super::undeclared::{Collection, Found, Object};
 use super::{Client, Kind, VOLUME, Zone, called, last, region};
 
 /// An instance's fields.
@@ -116,20 +117,41 @@ pub(super) fn disk_type(machine_type: &str) -> (&'static str, u64) {
 
 impl<'a> Client<'a> {
     /// Returns each instance of the locket's, of every zone.
-    pub(super) async fn instances(&self) -> Call<Vec<Listed>> {
+    pub(super) async fn instances(&self) -> Call<Found> {
         let sdk = self.sdk().await?;
         let mut pages = sdk
             .instances
             .aggregated_list()
             .set_project(&self.project)
             .by_page();
-        let mut listed = Vec::new();
+        let mut found = Found::default();
         while let Some(page) = pages.next().await {
             let page = called(page)?;
-            let instances = page.items.into_values().flat_map(|scoped| scoped.instances);
-            listed.extend(instances.filter_map(|held| self.instance_listed(held)));
+            let scoped = page.items.into_iter();
+            let held = scoped.flat_map(|(scope, list)| {
+                list.instances
+                    .into_iter()
+                    .map(move |held| (scope.clone(), held))
+            });
+            for (scope, held) in held {
+                let grouped = held.metadata.as_ref().is_some_and(|metadata| {
+                    (metadata.items.iter()).any(|item| item.key.as_deref() == Some("created-by"))
+                });
+                let object = Object::new(
+                    Collection::Instance,
+                    Some(held.zone.as_deref().unwrap_or(&scope)),
+                    held.name.as_deref(),
+                    held.description.as_deref(),
+                    &held.labels,
+                )
+                .google(grouped);
+                match self.instance_listed(held.clone()) {
+                    Some(listed) => found.listed.push(listed),
+                    None => self.sort(object, &mut found),
+                }
+            }
         }
-        Ok(listed)
+        Ok(found)
     }
 
     /// Returns the instance `name` in `zone` as held.

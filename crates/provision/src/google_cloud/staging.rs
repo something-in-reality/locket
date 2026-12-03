@@ -18,13 +18,13 @@ use google_cloud_compute_v1::model::{self, GuestOsFeature, Image};
 use google_cloud_gax::paginator::Paginator as _;
 use reqwest::header::{CONTENT_RANGE, CONTENT_TYPE, LOCATION, RANGE};
 use reqwest::{Method, RequestBuilder, StatusCode};
-use serde::Deserialize;
 use serde_json::{Value as Json, json};
 use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
 
+use super::undeclared::Bucket;
 use super::{BootImage, Client, HOST_LABEL, Images, Kind, LOCKET_LABEL, called};
 use crate::google;
-use crate::http::{self, Answer, Api, Call, Failed, Failure, Pace};
+use crate::http::{self, Api, Call, Failed, Failure, Pace};
 use crate::plan::{Fields, Listed};
 use crate::resource::Kind as ResourceKind;
 
@@ -50,16 +50,6 @@ impl Api for Storage {
     }
 }
 
-/// A bucket, by its name, with its labels.
-#[derive(Debug, Deserialize)]
-struct Bucket {
-    name: String,
-    #[serde(default)]
-    labels: BTreeMap<String, String>,
-}
-
-impl Answer for Bucket {}
-
 /// Returns the host whose creation staged `image`, one of the locket's: the label
 /// [`HOST_LABEL`] a volume's image carries; `None` for an image the locket keeps for new
 /// instances, which carries none.
@@ -69,7 +59,7 @@ fn staging(image: &Image) -> Option<&str> {
 
 impl Client<'_> {
     /// Returns `request` with the service account's token.
-    async fn authorized(&self, request: RequestBuilder) -> Call<RequestBuilder> {
+    pub(super) async fn authorized(&self, request: RequestBuilder) -> Call<RequestBuilder> {
         let headers = self
             .credentials
             .headers(::http::Extensions::new())
@@ -82,7 +72,7 @@ impl Client<'_> {
     }
 
     /// Returns Cloud Storage's answer to `request` as JSON.
-    async fn storage(&self, request: RequestBuilder) -> Call<Json> {
+    pub(super) async fn storage(&self, request: RequestBuilder) -> Call<Json> {
         let request = self.authorized(request).await?;
         http::call::<Storage, Json>(request)
             .await
@@ -90,12 +80,21 @@ impl Client<'_> {
     }
 
     /// Returns `path` of Cloud Storage's JSON API.
-    fn url(&self, path: &str) -> String {
+    pub(super) fn url(&self, path: &str) -> String {
         format!("{}{path}", self.storage)
     }
 
     /// Returns each image of the locket's the project holds.
     pub(super) async fn images(&self) -> Call<Vec<Image>> {
+        let images = self.project_images().await?;
+        Ok(images
+            .into_iter()
+            .filter(|image| self.locket.owns(image.description.as_deref()))
+            .collect())
+    }
+
+    /// Returns each image the project holds.
+    pub(super) async fn project_images(&self) -> Call<Vec<Image>> {
         let mut pages = self
             .sdk()
             .await?
@@ -105,10 +104,18 @@ impl Client<'_> {
             .by_page();
         let mut images = Vec::new();
         while let Some(page) = pages.next().await {
-            let page = called(page)?.items.into_iter();
-            images.extend(page.filter(|image| self.locket.owns(image.description.as_deref())));
+            images.extend(called(page)?.items);
         }
         Ok(images)
+    }
+
+    /// Returns each bucket the project holds.
+    pub(super) async fn project_buckets(&self) -> Call<Vec<Bucket>> {
+        let query = [("project", self.project.clone())];
+        let request = self.http.get(self.url("storage/v1/b")).query(&query);
+        let request = self.authorized(request).await?;
+        let (buckets, _): (Vec<Bucket>, _) = google::list::<Storage, _>(request).await?;
+        Ok(buckets)
     }
 
     /// Returns each staging bucket of the locket's the project holds, by the host it stages.
@@ -120,26 +127,38 @@ impl Client<'_> {
         let request = self.http.get(self.url("storage/v1/b")).query(&query);
         let request = self.authorized(request).await?;
         let (buckets, _): (Vec<Bucket>, _) = google::list::<Storage, _>(request).await?;
-        Ok(buckets
+        Ok(self.staging_buckets(buckets))
+    }
+
+    /// Returns each staging bucket of the locket's among `buckets`, by the host it stages.
+    pub(super) fn staging_buckets(
+        &self,
+        buckets: impl IntoIterator<Item = Bucket>,
+    ) -> BTreeMap<String, String> {
+        buckets
             .into_iter()
             .filter(|bucket| self.locket.labels(&bucket.labels))
             .filter_map(|bucket| Some((bucket.labels.get(HOST_LABEL)?.clone(), bucket.name)))
-            .collect())
+            .collect()
     }
 
     /// Lists what the locket's interrupted creations staged, among `images`, the locket's
     /// images: each image of a volume, and each staging bucket, one entry per host.
-    pub(super) async fn staged(&self, images: &[Image]) -> Call<Vec<Listed>> {
+    pub(super) fn staged(
+        &self,
+        images: &[Image],
+        buckets: BTreeMap<String, String>,
+    ) -> Vec<Listed> {
         let mut staged: BTreeMap<String, (Option<String>, Option<String>)> = BTreeMap::new();
         for image in images {
             if let Some(host) = staging(image) {
                 staged.entry(host.to_owned()).or_default().0 = image.name.clone();
             }
         }
-        for (host, bucket) in self.buckets().await? {
+        for (host, bucket) in buckets {
             staged.entry(host).or_default().1 = Some(bucket);
         }
-        Ok(staged
+        staged
             .into_iter()
             .map(|(host, (image, bucket))| Listed {
                 kind: ResourceKind::GoogleCloud(Kind::Staging { host: host.clone() }),
@@ -149,7 +168,7 @@ impl Client<'_> {
                     (String::from("bucket"), Json::from(bucket)),
                 ]),
             })
-            .collect())
+            .collect()
     }
 
     /// Returns the link of the image the instance of `host` boots, of `architecture`, whose disk

@@ -1,6 +1,8 @@
 //! What the crate's tests state alike: fields written as JSON, the answers of Cloudflare's and
 //! GitHub's APIs, and a Google Cloud project with its hosts and Compute's paths.
 
+use std::collections::BTreeSet;
+
 use serde_json::{Value as Json, json};
 use wiremock::ResponseTemplate;
 
@@ -11,19 +13,23 @@ use crate::{Declared, Source};
 /// The Google Cloud project of the tests.
 pub(crate) const PROJECT: &str = "acme-infra";
 
-/// The locket of the tests' cloud hosts, `dev`.
+/// The locket of the tests' cloud hosts, `dev`, of a chain with `ops`.
 pub(crate) fn dev() -> Locket {
     Locket {
         name: String::from("dev"),
         id: String::from("8ejkmcpqxot1uwisza345h769ybndrfg8ejkmcpqxot1uwisza34"),
+        chain: BTreeSet::from([ops().id]),
     }
 }
 
-/// Another locket in the tests' project, `ops`.
+/// Another locket of `dev`'s chain in the tests' project, `ops`.
 pub(crate) fn ops() -> Locket {
     Locket {
         name: String::from("ops"),
         id: String::from("ybndrfg8ejkmcpqxot1uwisza345h769ybndrfg8ejkmcpqxot1u"),
+        chain: BTreeSet::from([String::from(
+            "8ejkmcpqxot1uwisza345h769ybndrfg8ejkmcpqxot1uwisza34",
+        )]),
     }
 }
 

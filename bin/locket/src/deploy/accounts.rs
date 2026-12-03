@@ -660,6 +660,7 @@ pub(super) mod tests {
         let locket = google_cloud::Locket {
             name: String::from("dev"),
             id: String::from("8ejkmcpqxot1uwisza345h769ybndrfg8ejkmcpqxot1uwisza34"),
+            chain: BTreeSet::new(),
         };
         let mail = google_cloud::Host {
             name: String::from("mail"),
@@ -1090,6 +1091,7 @@ pub(super) mod tests {
         let home = google_cloud::Locket {
             name: String::from("home"),
             id: String::from("8ejkmcpqxot1uwisza345h769ybndrfg8ejkmcpqxot1uwisza34"),
+            chain: BTreeSet::new(),
         };
         let project = Source {
             provider: "google-cloud",

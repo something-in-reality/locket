@@ -10,9 +10,12 @@
 //! Every object locket makes in a project belongs to one locket ([`Locket`]): its
 //! `description` is `locket <id>`, the locket's id in iroh's z-base-32 form, and a staging
 //! bucket, which has no description, carries the id as its label `locket-cluster` and its host as
-//! `locket-host`. A read lists only this locket's objects, decided by that mark and never by a
-//! name, so an object of another locket, or of none, is not listed, changed or deleted, and one
-//! project holds any number of lockets. Each is named after the locket: the network
+//! `locket-host`. A read lists this locket's objects as their kinds, decided by that mark and
+//! never by a name, and leaves those of the other lockets of its chain, so one project holds a
+//! chain's lockets. Everything else in the project of the kinds locket manages is declared by
+//! nothing and removed: an object of no mark is listed as [`Kind::Undeclared`], and one of a
+//! locket outside the chain fails the read, named ([`undeclared`] states the rules and what Google
+//! made for itself, which is left). Each is named after the locket: the network
 //! `<locket>`, with a subnet in each region, MTU 1500; and per host `<locket>-<host>`: an
 //! external premium address in the host's region, a firewall rule that admits from anywhere the
 //! host's [`Port`]s, those its system's firewall admits, and the instance, on that network and
@@ -74,6 +77,7 @@ mod firewall;
 mod instance;
 mod network;
 mod staging;
+mod undeclared;
 
 use address::{ADDRESS_TYPE, NETWORK_TIER};
 use firewall::{ALLOWED, SOURCE_RANGES, TARGET_TAGS, allowed, rule};
@@ -81,6 +85,8 @@ pub use firewall::{Port, Protocol};
 use instance::{ARCHITECTURE, DISK, MACHINE_TYPE, RUNNING, STARTING, STATUS, ZONE};
 pub use instance::{Architecture, BootImage, Host, Images};
 use network::{AUTO_SUBNETS, MTU, network};
+pub use undeclared::Collection;
+use undeclared::{Found, Object};
 
 #[cfg(test)]
 mod tests;
@@ -136,6 +142,15 @@ pub enum Kind {
     Staging {
         /// The host it is of.
         host: String,
+    },
+    /// An object of `collection` locket did not create, which nothing declares.
+    Undeclared {
+        /// Its kind.
+        collection: Collection,
+        /// Its region or zone; `None` for a global object.
+        location: Option<String>,
+        /// Its name.
+        name: String,
     },
 }
 
@@ -194,12 +209,35 @@ impl kind::Kind for Kind {
             },
             ..Info::new(Step::Staging)
         };
+        const fn undeclared(step: Step) -> Info {
+            Info {
+                effects: Effects {
+                    remove: "deletes it; locket did not create it, and nothing declares it",
+                    ..Effects::PLAIN
+                },
+                ..Info::new(step)
+            }
+        }
+        const NETWORK_UNDECLARED: Info = undeclared(Step::Network);
+        const SUBNETWORK_UNDECLARED: Info = undeclared(Step::Subnetwork);
+        const ADDRESS_UNDECLARED: Info = undeclared(Step::Address);
+        const FIREWALL_UNDECLARED: Info = undeclared(Step::Firewall);
+        const INSTANCE_UNDECLARED: Info = undeclared(Step::Instance);
+        const STAGING_UNDECLARED: Info = undeclared(Step::Staging);
         match self {
             Kind::Network => &NETWORK,
             Kind::Address { .. } => &ADDRESS,
             Kind::Firewall { .. } => &FIREWALL,
             Kind::Instance { .. } => &INSTANCE,
             Kind::Staging { .. } => &STAGING,
+            Kind::Undeclared { collection, .. } => match collection.step() {
+                Step::Network => &NETWORK_UNDECLARED,
+                Step::Subnetwork => &SUBNETWORK_UNDECLARED,
+                Step::Address => &ADDRESS_UNDECLARED,
+                Step::Firewall => &FIREWALL_UNDECLARED,
+                Step::Instance => &INSTANCE_UNDECLARED,
+                _ => &STAGING_UNDECLARED,
+            },
         }
     }
 
@@ -228,7 +266,8 @@ impl kind::Kind for Kind {
 
 impl fmt::Display for Kind {
     /// Writes `network`, `address/<region>/<host>`, `firewall/<host>`, `instance/<host>` or
-    /// `staging/<host>`.
+    /// `staging/<host>`, and an undeclared object as `undeclared <kind> <location>/<name>`, its
+    /// location where it has one.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Kind::Network => write!(f, "network"),
@@ -236,6 +275,14 @@ impl fmt::Display for Kind {
             Kind::Firewall { host } => write!(f, "firewall/{host}"),
             Kind::Instance { host } => write!(f, "instance/{host}"),
             Kind::Staging { host } => write!(f, "staging/{host}"),
+            Kind::Undeclared {
+                collection,
+                location,
+                name,
+            } => match location {
+                Some(location) => write!(f, "undeclared {collection} {location}/{name}"),
+                None => write!(f, "undeclared {collection} {name}"),
+            },
         }
     }
 }
@@ -257,6 +304,8 @@ pub struct Locket {
     pub name: String,
     /// The locket's id, in iroh's z-base-32 form: 52 lower-case letters and digits.
     pub id: String,
+    /// The ids of the other lockets of its chain, whose objects it leaves.
+    pub chain: BTreeSet<String>,
 }
 
 impl Locket {
@@ -529,6 +578,7 @@ struct Sdk {
     instances: client::Instances,
     disks: client::Disks,
     images: client::Images,
+    subnetworks: client::Subnetworks,
     machine_types: client::MachineTypes,
 }
 
@@ -633,6 +683,7 @@ impl<'a> Client<'a> {
                     instances: built!(client::Instances, credentials, endpoint),
                     disks: built!(client::Disks, credentials, endpoint),
                     images: built!(client::Images, credentials, endpoint),
+                    subnetworks: built!(client::Subnetworks, credentials, endpoint),
                     machine_types: built!(client::MachineTypes, credentials, endpoint),
                 })
             })
@@ -677,20 +728,54 @@ impl Provider for Client<'_> {
     /// instance when this machine gives the image, and fails it when the image fails to evaluate
     /// or this machine cannot give it ([`BootImage::unavailable`]), so nothing is made for it.
     async fn read(&self, scope: &[&Kind]) -> Call<Listing> {
-        let (networks, addresses, firewalls, instances, images) = futures_util::try_join!(
+        let (networks, addresses, firewalls, instances, disks, held_images, buckets) = futures_util::try_join!(
             self.networks(),
             self.addresses(),
             self.firewalls(),
             self.instances(),
-            self.images(),
+            self.disks(),
+            self.project_images(),
+            self.project_buckets(),
         )?;
-        let staged = self.staged(&images).await?;
+        let (images, others): (Vec<_>, Vec<_>) = held_images
+            .into_iter()
+            .partition(|image| self.locket.owns(image.description.as_deref()));
+        let mut found = Found::default();
+        for image in &others {
+            let object = Object::new(
+                Collection::Image,
+                None,
+                image.name.as_deref(),
+                image.description.as_deref(),
+                &image.labels,
+            );
+            self.sort(object, &mut found);
+        }
+        let staging = self.staging_buckets(buckets.iter().cloned());
+        let staged = self.staged(&images, staging);
+        let found = (networks
+            .and(addresses)
+            .and(firewalls)
+            .and(instances)
+            .and(disks))
+        .and(found)
+        .and(self.undeclared_buckets(&buckets));
+        if !found.foreign.is_empty() {
+            let named: Vec<String> = (found.foreign.iter())
+                .map(|(kind, id)| format!("`{kind}` of locket `{id}`"))
+                .collect();
+            return Err(Failure::Refused(format!(
+                "project `{}` holds objects of lockets outside this chain: {}",
+                self.project,
+                named.join(", ")
+            )));
+        }
         let mut failed = Vec::new();
         let mut imports = BTreeSet::new();
         if let Some(source) = self.images {
             let held = |kind: &Kind| {
                 let kind = ResourceKind::GoogleCloud(kind.clone());
-                instances.iter().any(|listed| listed.kind == kind)
+                found.listed.iter().any(|listed| listed.kind == kind)
             };
             let kept = |name: &str| {
                 images
@@ -726,11 +811,12 @@ impl Provider for Client<'_> {
                 }
             }
         }
-        let listed = [networks, addresses, firewalls, instances, staged];
+        let listed = found.listed.into_iter().chain(staged).collect::<Vec<_>>();
         Ok(Listing {
             failed,
             imports,
-            ..Listing::from(listed.into_iter().flatten().collect::<Vec<_>>())
+            notes: found.notes,
+            ..Listing::from(listed)
         })
     }
 
@@ -787,8 +873,8 @@ impl Provider for Client<'_> {
                 self.firewall(name).await
             }
             Kind::Instance { host } => self.create_instance(host, fields).await,
-            Kind::Staging { .. } => {
-                unreachable!("staging is listed and never declared: the plan creates none")
+            Kind::Staging { .. } | Kind::Undeclared { .. } => {
+                unreachable!("`{kind}` is listed and never declared: the plan creates none")
             }
         }
     }
@@ -812,8 +898,8 @@ impl Provider for Client<'_> {
             Kind::Network | Kind::Address { .. } => {
                 unreachable!("every field of `{kind}` only a new one takes (`Info::replaced_by`)")
             }
-            Kind::Staging { .. } => {
-                unreachable!("staging is listed and never declared: the plan updates none")
+            Kind::Staging { .. } | Kind::Undeclared { .. } => {
+                unreachable!("`{kind}` is listed and never declared: the plan updates none")
             }
         }
     }
@@ -856,6 +942,11 @@ impl Provider for Client<'_> {
                 self.done(delete.poller()).await
             }
             Kind::Staging { host } => self.unstage(host).await,
+            Kind::Undeclared {
+                collection,
+                location,
+                name,
+            } => self.remove(*collection, location.as_deref(), name).await,
         }
     }
 }

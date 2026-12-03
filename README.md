@@ -310,7 +310,9 @@ archived = true              # kept and frozen
 
 A Cloudflare zone's file holds its `settings`, its `bot-management` and its `[[records]]`. A Google
 Cloud project is an empty `<project>.toml`; each object locket makes in it is named
-`<locket>-<host>` and marked as the locket's, so one project holds several lockets.
+`<locket>-<host>` and marked as the locket's, so one project holds a chain's lockets. Anything
+else in the project of the kinds locket manages is declared by nothing and removed: `diff` lists
+each as `- google-cloud/<project>/undeclared <kind> <name>` before `deploy` asks.
 
 A host's NixOS modules also state what the host needs of the accounts, and `deploy` derives it.
 Listing the module on a host adds these; removing it removes them:

@@ -44,6 +44,9 @@ pub(crate) enum Step {
     /// Google Cloud's network of a locket in a project.
     #[strum(to_string = "google-cloud network")]
     Network,
+    /// Google Cloud's subnets of a custom-mode network locket did not create.
+    #[strum(to_string = "google-cloud subnetwork")]
+    Subnetwork,
     /// Google Cloud's addresses.
     #[strum(to_string = "google-cloud address")]
     Address,

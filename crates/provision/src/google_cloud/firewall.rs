@@ -2,6 +2,7 @@
 //! is written, and how a held one is read.
 
 use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::fmt;
 use std::ops::RangeInclusive;
 use std::str::FromStr;
@@ -16,6 +17,7 @@ use crate::http::{Call, Failure};
 use crate::plan::{Fields, Listed};
 use crate::resource::Kind as ResourceKind;
 
+use super::undeclared::{Collection, Found, Object};
 use super::{Client, Kind, called};
 
 /// A firewall rule's fields.
@@ -186,7 +188,7 @@ pub(super) fn rule(fields: &Fields<Json>) -> Call<Firewall> {
 
 impl<'a> Client<'a> {
     /// Returns each firewall rule of the locket's.
-    pub(super) async fn firewalls(&self) -> Call<Vec<Listed>> {
+    pub(super) async fn firewalls(&self) -> Call<Found> {
         let mut pages = self
             .sdk()
             .await?
@@ -194,12 +196,26 @@ impl<'a> Client<'a> {
             .list()
             .set_project(&self.project)
             .by_page();
-        let mut listed = Vec::new();
+        let mut found = Found::default();
         while let Some(page) = pages.next().await {
-            let page = called(page)?.items.into_iter();
-            listed.extend(page.filter_map(|held| self.firewall_listed(held)));
+            for held in called(page)?.items {
+                let name = held.name.as_deref().unwrap_or_default();
+                let kubernetes = name.starts_with("gke-") || name.starts_with("k8s-");
+                let object = Object::new(
+                    Collection::Firewall,
+                    None,
+                    held.name.as_deref(),
+                    held.description.as_deref(),
+                    &HashMap::new(),
+                )
+                .google(kubernetes);
+                match self.firewall_listed(held.clone()) {
+                    Some(listed) => found.listed.push(listed),
+                    None => self.sort(object, &mut found),
+                }
+            }
         }
-        Ok(listed)
+        Ok(found)
     }
 }
 

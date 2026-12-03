@@ -423,6 +423,7 @@ async fn serve_lists(server: &MockServer) {
                 held_firewall("ops-forge", theirs),
                 held_firewall("locket-forge", None),
                 { "name": "default-allow-ssh", "allowed": [{ "IPProtocol": "tcp", "ports": ["22"] }] },
+                { "name": "gke-web-all", "allowed": [{ "IPProtocol": "tcp" }] },
             ],
         })))
         .expect(1)
@@ -438,6 +439,8 @@ async fn serve_lists(server: &MockServer) {
                     held_named("dev-ops-forge", theirs),
                     held_named("locket-build", None),
                     { "name": "owners-vm", "status": "RUNNING" },
+                    { "name": "pool-a1b2", "status": "RUNNING",
+                      "metadata": { "items": [{ "key": "created-by", "value": "pool" }] } },
                 ] },
             },
         })))
@@ -455,7 +458,21 @@ async fn serve_lists(server: &MockServer) {
                   "status": "READY" },
                 { "name": "locket-old" },
                 { "name": "debian-custom" },
+                { "name": "dataproc-image", "labels": { "goog-dataproc-version": "2" } },
             ],
+        })))
+        .expect(1)
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(compute("aggregated/disks")))
+        .respond_with(answer(json!({
+            "items": {
+                "zones/us-central1-a": { "disks": [
+                    { "name": "dev-forge", "users": ["zones/us-central1-a/instances/dev-forge"] },
+                    { "name": "old-data" },
+                ] },
+            },
         })))
         .expect(1)
         .mount(server)
@@ -478,16 +495,16 @@ async fn serve_lists(server: &MockServer) {
         .await;
 }
 
-/// Returns the lines of what `locket`'s read of the project lists: each listed object's kind,
-/// id and fields.
-async fn listed_by(locket: Locket) -> Vec<String> {
+/// Returns the lines of what `locket`'s read of the project lists, each listed object's kind,
+/// id and fields, and its notes.
+async fn listed_by(locket: Locket) -> (Vec<String>, Vec<String>) {
     let server = MockServer::start().await;
     serve_lists(&server).await;
     let listing = client_of(&server, locket, None)
         .read(&[])
         .await
         .expect("a read");
-    listing
+    let listed = listing
         .listed
         .iter()
         .map(|listed| {
@@ -498,18 +515,39 @@ async fn listed_by(locket: Locket) -> Vec<String> {
                 Json::from_iter(listed.fields.clone())
             )
         })
-        .collect()
+        .collect();
+    let notes = listing.notes.into_iter().map(|note| note.text).collect();
+    (listed, notes)
 }
 
-// Two lockets in one project each read their own objects alone, by the mark each carries and
-// not by its name: `dev` lists its network and its host's address, firewall rule and instance,
-// each as the plan compares it, and what its interrupted creations staged, an image and a bucket
-// of one host as one; its kept image is not staging. Neither lists the other's objects, an
-// object `dev-…` of the other's, or an object of none.
+// Two lockets of one chain in one project each read their own objects by the mark each
+// carries, not by its name, and leave the other's: `dev` lists its network and its host's
+// address, firewall rule and instance, each as the plan compares it, and what its interrupted
+// creations staged, an image and a bucket of one host as one; its kept image is not staging.
+// Every object of no mark, a disk no instance uses among them, is undeclared, as both lockets
+// read it; an object Google made for a service of its own is a note.
 #[tokio::test(flavor = "multi_thread")]
 async fn each_locket_reads_its_own_objects() {
+    let undeclared = [
+        "undeclared network default default {}",
+        "undeclared network locket locket {}",
+        "undeclared address us-central1/locket-forge locket-forge {}",
+        "undeclared address us-central1/website website {}",
+        "undeclared firewall locket-forge locket-forge {}",
+        "undeclared firewall default-allow-ssh default-allow-ssh {}",
+        "undeclared instance us-central1-a/locket-build locket-build {}",
+        "undeclared instance us-central1-a/owners-vm owners-vm {}",
+        "undeclared disk us-central1-a/old-data old-data {}",
+        "undeclared image locket-old locket-old {}",
+        "undeclared image debian-custom debian-custom {}",
+        "undeclared bucket acme-infra-locket-mail acme-infra-locket-mail {}",
+    ];
+    let (listed, notes) = listed_by(dev()).await;
+    let (own, rest): (Vec<String>, Vec<String>) = listed
+        .into_iter()
+        .partition(|line| !line.starts_with("undeclared "));
     assert_eq!(
-        listed_by(dev()).await,
+        own,
         [
             "network dev {\"autoCreateSubnetworks\":true,\"mtu\":1500}",
             "address/us-central1/forge us-central1/dev-forge \
@@ -524,8 +562,23 @@ async fn each_locket_reads_its_own_objects() {
             "staging/old old {\"bucket\":\"acme-infra-dev-old\",\"image\":\"dev-old\"}",
         ]
     );
-    let theirs: Vec<String> = listed_by(ops())
-        .await
+    assert_eq!(rest, undeclared);
+    assert_eq!(
+        notes,
+        [
+            "project `acme-infra` holds `undeclared firewall gke-web-all`, which Google made and \
+             locket leaves",
+            "project `acme-infra` holds `undeclared image dataproc-image`, which Google made and \
+             locket leaves",
+            "project `acme-infra` holds `undeclared instance us-central1-a/pool-a1b2`, which \
+             Google made and locket leaves",
+        ]
+    );
+    let (listed, _) = listed_by(ops()).await;
+    let (theirs, rest): (Vec<String>, Vec<String>) = listed
+        .into_iter()
+        .partition(|line| !line.starts_with("undeclared "));
+    let theirs: Vec<String> = theirs
         .into_iter()
         .map(|line| line.split(' ').take(2).collect::<Vec<_>>().join(" "))
         .collect();
@@ -539,6 +592,34 @@ async fn each_locket_reads_its_own_objects() {
             "staging/forge forge",
         ]
     );
+    assert_eq!(rest, undeclared);
+}
+
+// An object marked by a locket outside the chain fails the read, named with that locket's id,
+// so nothing in the project is changed.
+#[tokio::test(flavor = "multi_thread")]
+async fn another_lockets_object_fails_the_read() {
+    let server = MockServer::start().await;
+    serve_lists(&server).await;
+    let stranger = Locket {
+        chain: BTreeSet::new(),
+        ..dev()
+    };
+    let refused = client_of(&server, stranger, None)
+        .read(&[])
+        .await
+        .expect_err("a foreign object");
+    let Failure::Refused(message) = refused else {
+        panic!("not refused: {refused:?}");
+    };
+    assert!(
+        message.starts_with("project `acme-infra` holds objects of lockets outside this chain:"),
+        "{message}"
+    );
+    assert!(
+        message.contains(&format!("`network ops` of locket `{}`", ops().id)),
+        "{message}"
+    );
 }
 
 /// Returns the kind of `listed`, a Google Cloud resource, as its path writes it.
@@ -550,7 +631,8 @@ fn kind_of(listed: &Listed) -> String {
 }
 
 // The project's plan against what it holds: what the declaration names is unchanged, and the
-// staging is removed.
+// staging and every undeclared object are removed, each on its own line, in the order they are
+// deleted: images and buckets, instances and disks, firewall rules, addresses, then networks.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_project_plans_against_what_it_holds() {
     let server = MockServer::start().await;
@@ -576,6 +658,18 @@ async fn a_project_plans_against_what_it_holds() {
             "google-cloud/acme-infra/instance/forge unchanged",
             "google-cloud/acme-infra/staging/gone removed",
             "google-cloud/acme-infra/staging/old removed",
+            "google-cloud/acme-infra/undeclared image debian-custom removed",
+            "google-cloud/acme-infra/undeclared image locket-old removed",
+            "google-cloud/acme-infra/undeclared bucket acme-infra-locket-mail removed",
+            "google-cloud/acme-infra/undeclared instance us-central1-a/locket-build removed",
+            "google-cloud/acme-infra/undeclared instance us-central1-a/owners-vm removed",
+            "google-cloud/acme-infra/undeclared disk us-central1-a/old-data removed",
+            "google-cloud/acme-infra/undeclared firewall default-allow-ssh removed",
+            "google-cloud/acme-infra/undeclared firewall locket-forge removed",
+            "google-cloud/acme-infra/undeclared address us-central1/locket-forge removed",
+            "google-cloud/acme-infra/undeclared address us-central1/website removed",
+            "google-cloud/acme-infra/undeclared network default removed",
+            "google-cloud/acme-infra/undeclared network locket removed",
         ]
     );
 }
