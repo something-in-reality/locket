@@ -119,7 +119,7 @@ mod tests {
                 .expect_err("the folds end");
             assert_eq!(
                 waited.to_string(),
-                "the declaration fold ended",
+                "declaration fold ended",
                 "{unchanged:?}"
             );
             assert!(!path.exists());
