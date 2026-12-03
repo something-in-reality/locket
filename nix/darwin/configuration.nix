@@ -55,6 +55,10 @@ in
                   default = false;
                   description = "Whether the guest has the Mac's speakers and microphone; the hypervisor asks macOS for the microphone when it starts.";
                 };
+                displays = mkOption {
+                  type = types.ints.u32;
+                  description = "The guest's displays, each a window covering one of the Mac's screens; 0, headless. The hypervisor powers a guest with a display off at stop instead of saving it, so it boots at each start.";
+                };
               };
             }
           );

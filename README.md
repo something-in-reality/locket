@@ -101,7 +101,11 @@ infrastructure/
   `users` after the defaults, and, if the defaults state none for its class, the `state-version`
   of the release it was first installed with. Its `system` is its platform, or the table of the
   Mac it runs on as a guest (`hypervisor`, `memory`, `disk`, optional `shares`,
-  `nested-virtualization` and `sound`) or of the Google Cloud project it runs in.
+  `nested-virtualization`, `sound` and `displays`) or of the Google Cloud project it runs in.
+  `displays` is the number of windows the Mac shows the guest's desktop in, each covering one of
+  its screens, 0 (headless) unless stated; it changes when the guest next starts. The Mac powers
+  a guest with a display off at stop instead of saving it, so it boots at each start, and `diff`
+  says so where a guest gains one.
 
 Here a Mac and a NixOS guest on it:
 

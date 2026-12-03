@@ -7,10 +7,10 @@
 # list a module of its own: `laptop` and `dev-3`. A host also lists modules: `apps`, holding a
 # module that states a flake input, and `shell`, holding a `.nix` file and a leaf subtree with a
 # home file. Each user has a home tree; `dyl` is laptop's primary user, which runs dev-3 and whose
-# folders dev-3 shares. `modules/dev-3`, `modules/shell` and `users/dyl` each hold an own secret in `secrets/`, which tests/declaration.rs
-# holds to be what authoring writes under the known-answer root (BLESS=1 re-authors them); each
-# host's `state-version` is the release its class's module system stated when the host first
-# appeared.
+# folders dev-3 shares; dev-3 has one display. `modules/dev-3`, `modules/shell` and `users/dyl`
+# each hold an own secret in `secrets/`, which tests/declaration.rs holds to be what authoring
+# writes under the known-answer root (BLESS=1 re-authors them); each host's `state-version` is the
+# release its class's module system stated when the host first appeared.
 [locket]
 nixpkgs    = "github:NixOS/nixpkgs/nixos-unstable"
 nix-darwin = "github:nix-darwin/nix-darwin"
@@ -30,7 +30,7 @@ modules       = ["darwin", "laptop", "apps", "shell"]
 users         = ["sam", "dyl"]
 
 [hosts.dev-3]
-system        = { hypervisor = "laptop", memory = "12GiB", disk = "64GiB", shares = ["code", ".config/locket"] }
+system        = { hypervisor = "laptop", memory = "12GiB", disk = "64GiB", shares = ["code", ".config/locket"], displays = 1 }
 state-version = "26.11"
 modules       = ["nixos", "dev-3", "shell"]
 users         = ["dyl"]

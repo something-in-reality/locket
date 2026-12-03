@@ -96,7 +96,13 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
   a Mac by `deploy` on it; a machine of its own from the image `locket image` writes; a guest by
   `deploy` on its Mac, run by the hypervisor (an input of locket's flake); a cloud host by
   `deploy`'s accounts section, in the project its `system` or `[defaults] project` names. A cloud
-  host holding `builder` needs about 8 GB of memory, to build locket.
+  host holding `builder` needs about 8 GB of memory, to build locket. A Mac's system writes each
+  guest's file for the hypervisor (`nix/darwin/guests.nix`, its keys in the hypervisor's
+  CLAUDE.md "Interface") from the guest's `system` table: `memory`, `disk`, `shares`,
+  `nested-virtualization`, `sound`, and `displays`, the windows of its desktop, a `u32` as the
+  hypervisor reads it. The hypervisor powers a guest with a display off at stop instead of saving
+  it; `diff` names a change of a guest's memory, disk or displays, and that power-off where a
+  guest gains a display.
 - **Images.** A new NixOS host boots the base image of its platform and state version, which
   composes no host and is the same for every host of them, whenever the locket can then deliver
   its system: when the log answers it, because another host holds the log, and a builder other

@@ -97,8 +97,8 @@ enum Class {
 
 /// A guest as its hypervisor's configuration holds it: its name, its memory and the size of its
 /// disk, in bytes, the path of the disk it boots from, the users both hosts carry, the folders,
-/// each a path relative to home, it shares, and whether it runs with nested virtualization and
-/// whether it has sound, each omitted when it does not.
+/// each a path relative to home, it shares, whether it runs with nested virtualization and
+/// whether it has sound, each omitted when it does not, and its displays, 0 when headless.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 struct Guest {
@@ -112,6 +112,7 @@ struct Guest {
     nested_virtualization: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     sound: bool,
+    displays: u32,
 }
 
 /// A guest's hypervisor as the guest's configuration holds it: the users both hosts carry, and
@@ -183,6 +184,7 @@ impl Configuration {
                             shares: shares(declared),
                             nested_virtualization: declared.nested_virtualization(),
                             sound: declared.sound(),
+                            displays: declared.displays(),
                         })
                     })
                     .collect(),
@@ -304,21 +306,22 @@ mod tests {
     }
 
     // A guest with nested virtualization and sound renders both among its hypervisor's guests;
-    // one without renders neither key, as the fixture's renderings hold.
+    // one without renders neither key, as the fixture's renderings hold. A guest renders its
+    // displays as stated.
     #[test]
-    fn a_guest_with_nested_virtualization_and_sound_renders_them_on_its_hypervisor() {
+    fn a_guest_with_nested_virtualization_sound_and_displays_renders_them_on_its_hypervisor() {
         let declaration = tempfile::tempdir().expect("a directory");
         copy(&fixture(), declaration.path());
         let file = declaration.path().join("chain/dev.toml");
         let manifest = fs::read_to_string(&file).expect("the locket's file");
-        let shares = "shares = [\"code\", \".config/locket\"] }";
+        let displays = "displays = 1 }";
         assert!(
-            manifest.contains(shares),
-            "the locket's file states `{shares}`"
+            manifest.contains(displays),
+            "the locket's file states `{displays}`"
         );
         let nested = manifest.replacen(
-            shares,
-            "shares = [\"code\", \".config/locket\"], nested-virtualization = true, sound = true }",
+            displays,
+            "displays = 2, nested-virtualization = true, sound = true }",
             1,
         );
         fs::write(&file, nested).expect("the file");
@@ -335,5 +338,6 @@ mod tests {
                 "{key}"
             );
         }
+        assert_eq!(rendered["guests"][0]["displays"], toml::Value::Integer(2));
     }
 }

@@ -68,12 +68,15 @@ struct File {
     source: Option<String>,
 }
 
-/// A guest of a darwin host: its name, and its memory and disk in bytes.
+/// A guest of a darwin host: its name, its memory and disk in bytes, and its displays, none in a
+/// system composed before a guest had them.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 struct Guest {
     name: String,
     memory: u64,
     disk: u64,
+    #[serde(default)]
+    displays: u32,
 }
 
 impl SystemConfiguration {
@@ -123,9 +126,12 @@ impl SystemConfiguration {
     /// moved, `module modules/zsh → modules/shell/zsh`; each user added or removed; the managed
     /// files added, changed and removed; modules and files each by name up to [`LISTED`] of one
     /// change and counted past it; each secret of the host's services added with its source,
-    /// `secret admin-password added (derived)`, removed, or read from another source; each guest added or removed, each guest's memory and disk,
-    /// `dev memory 12 → 14 GiB`, and each guest that restarts: one whose host comes to run its
-    /// guests under the hypervisor, the input `to` holds and `self` does not.
+    /// `secret admin-password added (derived)`, removed, or read from another source; each guest
+    /// added or removed, each guest's memory and disk, `dev memory 12 → 14 GiB`, its displays,
+    /// which the hypervisor changes at the guest's restart, `dev displays 0 → 1 at restart`, with
+    /// [`unsaved`]'s note for a guest added or changed that gains a display; and each guest that
+    /// restarts: one whose host comes to run its guests under the hypervisor, the input `to`
+    /// holds and `self` does not.
     #[must_use]
     pub fn changes(&self, to: &SystemConfiguration) -> Vec<String> {
         let (old, new) = (&self.configuration, &to.configuration);
@@ -181,33 +187,57 @@ impl SystemConfiguration {
                 _ => {}
             }
         }
-        let guests = |host: &Host| -> BTreeMap<String, (u64, u64)> {
+        let guests = |host: &Host| -> BTreeMap<String, Guest> {
             let guests = host.guests.iter();
             guests
-                .map(|guest| (guest.name.clone(), (guest.memory, guest.disk)))
+                .map(|guest| (guest.name.clone(), guest.clone()))
                 .collect()
         };
         let guests = (guests(old), guests(new));
         let moved = !self.inputs.contains_key(HYPERVISOR) && to.inputs.contains_key(HYPERVISOR);
-        for (guest, sizes) in paired(&guests.0, &guests.1) {
-            match sizes {
-                (Some((memory, disk)), Some((to_memory, to_disk))) => {
-                    let sizes = [("memory", memory, to_memory), ("disk", disk, to_disk)];
+        for (guest, held) in paired(&guests.0, &guests.1) {
+            match held {
+                (Some(from), Some(to)) => {
+                    let sizes = [
+                        ("memory", from.memory, to.memory),
+                        ("disk", from.disk, to.disk),
+                    ];
                     changes.extend(sizes.into_iter().filter(|(_, from, to)| from != to).map(
                         |(setting, from, to)| {
-                            format!("{guest} {setting} {} → {} GiB", gib(*from), gib(*to))
+                            format!("{guest} {setting} {} → {} GiB", gib(from), gib(to))
                         },
                     ));
+                    if from.displays != to.displays {
+                        let unsaved = unsaved(from.displays, to.displays);
+                        let (from, to) = (from.displays, to.displays);
+                        changes.push(format!(
+                            "{guest} displays {from} → {to} at restart{unsaved}"
+                        ));
+                    }
                     if moved {
                         changes.push(format!("restarts guest {guest} under the hypervisor"));
                     }
                 }
-                (None, Some(_)) => changes.push(format!("guest {guest} added")),
+                (None, Some(to)) => {
+                    let unsaved = unsaved(0, to.displays);
+                    changes.push(format!("guest {guest} added{unsaved}"));
+                }
                 (Some(_), None) => changes.push(format!("guest {guest} removed")),
                 (None, None) => {}
             }
         }
         changes
+    }
+}
+
+/// Returns the note for a guest whose displays go from `from` to `to`: one that gains a display
+/// is powered off at stop instead of saved, as the hypervisor saves no machine with a display;
+/// any other has none.
+fn unsaved(from: u32, to: u32) -> &'static str {
+    if from == 0 && to > 0 {
+        "; a stop powers off instead of saving"
+    } else {
+        ""
     }
 }
 
@@ -440,6 +470,41 @@ mod tests {
         assert_eq!(
             system("modules/shell").changes(&system("modules/tools")),
             ["40 modules moved"]
+        );
+    }
+
+    // A guest's displays change at its restart; a guest that gains a display, changed or added,
+    // is powered off at stop instead of saved, and one that loses them or keeps one is not. A
+    // system composed before guests had displays reads as headless.
+    #[test]
+    fn displays_change_at_restart_and_a_display_powers_off_at_stop() {
+        let system = |guests: serde_json::Value| {
+            configuration(json!({
+                "configuration": { "guests": guests },
+                "inputs": {},
+                "sources": {},
+            }))
+        };
+        let guest = |name: &str, displays: u32| json!({ "name": name, "memory": 12 * GIB, "disk": 64 * GIB, "displays": displays });
+        let earlier = system(json!([{ "name": "dev", "memory": 12 * GIB, "disk": 64 * GIB }]));
+        let headless = system(json!([guest("dev", 0)]));
+        let one = system(json!([guest("dev", 1)]));
+        let two = system(json!([guest("dev", 2), guest("work", 1)]));
+        assert!(earlier.changes(&headless).is_empty());
+        assert_eq!(
+            headless.changes(&one),
+            ["dev displays 0 → 1 at restart; a stop powers off instead of saving"]
+        );
+        assert_eq!(
+            one.changes(&two),
+            [
+                "dev displays 1 → 2 at restart",
+                "guest work added; a stop powers off instead of saving",
+            ]
+        );
+        assert_eq!(
+            two.changes(&headless),
+            ["dev displays 2 → 0 at restart", "guest work removed"]
         );
     }
 

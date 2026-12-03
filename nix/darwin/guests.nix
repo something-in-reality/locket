@@ -2,11 +2,12 @@
 # machine of the hypervisor, one process per guest, run in the login session of the host's primary
 # user, `system.primaryUser`, by the launchd agent `hypervisor-<name>`.
 #
-# locket states a guest's name, directory, disk size, memory, shares, whether its home is mounted
-# and whether it runs with nested virtualization, in `<name>.toml` beside the guest's directory;
-# the hypervisor derives the rest and reads the file again when it changes. Activation installs
-# the app in the primary user's `~/Applications`, signed with that user's identity, so macOS's
-# permissions name one program across releases; the agent runs that copy, never the store's.
+# locket states a guest's name, directory, disk size, memory, shares, whether its home is mounted,
+# whether it runs with nested virtualization, its sound and its displays, in `<name>.toml` beside
+# the guest's directory; the hypervisor derives the rest and reads the file again when it changes,
+# applying a change of the displays at the guest's next start. Activation installs the app in the
+# primary user's `~/Applications`, signed with that user's identity, so macOS's permissions name
+# one program across releases; the agent runs that copy, never the store's.
 { self }:
 {
   config,
@@ -54,6 +55,9 @@ let
         output = guest.sound;
         input = guest.sound;
       };
+      # Each a window on the Mac; with one, the hypervisor powers the guest off at a stop and boots
+      # it at a start.
+      inherit (guest) displays;
       share = map (share: { inherit (share) path; }) (shares (_: home) [ user ] guest.shares);
     };
 

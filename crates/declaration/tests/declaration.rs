@@ -419,8 +419,13 @@ fn hosts_resolve_their_roles_users_and_files() {
         panic!("a guest");
     };
     assert_eq!(
-        (guest.hypervisor(), guest.memory(), guest.disk()),
-        (&name("laptop"), 12 << 30, 64 << 30)
+        (
+            guest.hypervisor(),
+            guest.memory(),
+            guest.disk(),
+            guest.displays()
+        ),
+        (&name("laptop"), 12 << 30, 64 << 30, 1)
     );
     assert_eq!(
         guest.shares().collect::<Vec<_>>(),
