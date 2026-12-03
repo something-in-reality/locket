@@ -188,7 +188,7 @@ fn declaration_holds_no_path_of_the_reader() {
 }
 
 const MANIFEST: &str = "chain/dev.toml";
-const OBJECT: &str = r#"object  = ["dev-3", "local-server"]"#;
+const STORE: &str = r#"store   = ["dev-3", "local-server"]"#;
 const BUILDER: &str = r#"builder = ["dev-3", "local-server"]"#;
 
 /// Rewrites one file of a copy.
@@ -318,10 +318,10 @@ fn cases() -> Vec<Case> {
         edited(
             "a role naming an undeclared host",
             MANIFEST,
-            OBJECT,
-            "object  = [\"dev-3\", \"dev-4\"]",
+            STORE,
+            "store   = [\"dev-3\", \"dev-4\"]",
             declared,
-            "unknown host `dev-4` in role `object`",
+            "unknown host `dev-4` in role `store`",
         ),
         edited(
             "a guest on a NixOS host",
@@ -364,12 +364,12 @@ fn cases() -> Vec<Case> {
             "role `builder` not permitted on Mac `laptop`",
         ),
         edited(
-            "two hosts for the log",
+            "a log apart from the store",
             MANIFEST,
-            "log     = [\"dev-3\"]",
-            "log     = [\"dev-3\", \"local-server\"]",
+            STORE,
+            "log     = [\"dev-3\"]\nobject  = [\"dev-3\", \"local-server\"]",
             toml,
-            "the log is held by one host; replicas are not built",
+            "unsupported role: `store = [\"<host>\", ...]` names the hosts of the object store",
         ),
     ]
 }

@@ -190,8 +190,7 @@ mod tests {
             nixpkgs = "github:NixOS/nixpkgs/nixos-unstable"
             nix-darwin = "github:nix-darwin/nix-darwin"
             [roles]
-            log = ["laptop"]
-            object = ["laptop"]
+            store = ["laptop"]
             builder = ["a"]
             [hosts.a]
             system = "x86_64-linux"

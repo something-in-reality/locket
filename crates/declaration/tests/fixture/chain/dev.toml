@@ -1,6 +1,6 @@
-# The crate's fixture locket: a darwin workstation, `laptop`, and its NixOS guest `dev-3`, which
-# holds the log, an object store and a builder of its own platform, beside a host of another
-# architecture holding an object store and a builder and a host holding no role.
+# The crate's fixture locket: a darwin workstation, `laptop`, and its NixOS guest `dev-3`, the
+# first store host, which holds the log, and a builder of its own platform, beside a host of
+# another architecture holding the store and a builder and a host holding no role.
 #
 # Each module is a folder of parts, each a `.nix` file or a directory with its `default.nix`.
 # Every host lists `default` first, whose parts state each class they configure, one with a home
@@ -19,8 +19,7 @@ nix-darwin = "github:nix-darwin/nix-darwin"
 state-version = { nixos = "26.11", darwin = 6 }
 
 [roles]
-log     = ["dev-3"]
-object  = ["dev-3", "local-server"]
+store   = ["dev-3", "local-server"]
 builder = ["dev-3", "local-server"]
 
 [hosts.laptop]

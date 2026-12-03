@@ -1176,15 +1176,18 @@ fn seal(declared: &Path, root: &Seed<Root>, path: &str, plaintext: &str) {
         .expect("the secret sealed");
 }
 
-/// Writes the locket's file into the declaration in `declared`: `log` holds the log, `a` the
-/// blob store and the builder, and every host carries `user` and lists `base` and `modules`'.
+/// Writes the locket's file into the declaration in `declared`: `a` and `b` hold the store,
+/// `log` named first so it holds the log, `a` builds, and every host carries `user` and lists
+/// `base` and `modules`'.
 fn write(declared: &Path, log: &str, modules: &BTreeMap<String, Vec<String>>, user: &str) {
+    let other = if log == "a" { "b" } else { "a" };
+    let store = format!("\"{log}\", \"{other}\"");
     let mut file = format!(
         "[locket]\n\
          nixpkgs = \"github:NixOS/nixpkgs/nixos-unstable\"\n\
          nix-darwin = \"github:nix-darwin/nix-darwin\"\n\
          state-version = {{ nixos = \"26.11\", darwin = 6 }}\n\n\
-         [roles]\nlog = [\"{log}\"]\nobject = [\"a\"]\nbuilder = [\"a\"]\n",
+         [roles]\nstore = [{store}]\nbuilder = [\"a\"]\n",
     );
     for (name, system) in HOSTS {
         let modules: Vec<String> = std::iter::once("base")
@@ -1745,7 +1748,8 @@ async fn moved_to_b(fixture: &Fixture, before: &Held) {
 // A declaration that names `b` for the log moves it there in one `deploy`: `b` follows `a`'s log
 // into its own store, `a` keeps its system until it has handed the log over, and `b` leads it
 // from the end marker; every record is on `b` at its offset, every host reports on `b`'s log, and
-// a second `deploy` publishes through it.
+// a second `deploy` publishes through it. `a` starts again once it has handed the log over, so
+// `b`'s blob store may fail to fetch what `a` built, and `b` streams it from `a` instead.
 #[tokio::test]
 async fn moving_the_log() {
     scenario(|mut fixture| async move {
@@ -1765,7 +1769,7 @@ async fn moving_the_log() {
         assert_eq!(deployed.code, ExitCode::SUCCESS);
         fixture.converged().await;
         assert!(fixture.running("b").lists("extra"));
-        fixture.quiet(&[]);
+        fixture.quiet(&[("b", "installing from the blob store")]);
     })
     .await;
 }

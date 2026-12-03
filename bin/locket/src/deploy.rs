@@ -280,8 +280,8 @@ fn kept(folds: &Ref<'_>, declared: &protocol::Topology) -> Result<()> {
     for (host, id) in hosts {
         if id.and_then(|id| folds.statuses().get(*id)).is_none() {
             bail!(
-                "host `{host}` has not reported to the log; deploy with the log left on `{held}` \
-                 first, so `{host}` joins, then move the log to it in the next deploy"
+                "host `{host}` has not reported to the log; deploy with `{held}` first in `store` \
+                 first, so `{host}` joins, then name `{named}` first in the next deploy"
             );
         }
     }
@@ -996,10 +996,10 @@ impl Created<'_> {
         // follow runs, and their records decide the outcome.
         match hold(&store, &object_hosts, &closures).await {
             Ok(object_host) => {
-                tracing::info!(%object_host, closures = closures.len(), "an object host holds the closures");
+                tracing::info!(%object_host, closures = closures.len(), "a store host holds the closures");
             }
             Err(error) => live.print(&format!(
-                "no object host seen holding the systems: {error:#}; hosts fetch them from this \
+                "no store host seen holding the systems: {error:#}; hosts fetch them from this \
                  machine while deploy follows them"
             )),
         }
@@ -1070,7 +1070,7 @@ async fn hold(
                 .map(|closure| store.await_completion(closure::content(*closure), *id));
             try_join_all(held)
                 .await
-                .with_context(|| format!("failed to send the systems to object host `{name}`"))?;
+                .with_context(|| format!("failed to send the systems to store host `{name}`"))?;
             Ok::<_, anyhow::Error>(name.clone())
         })
     });
@@ -1078,7 +1078,7 @@ async fn hold(
         .await
         .map_err(|_| {
             anyhow!(
-                "timed out sending the systems to an object host after {}",
+                "timed out sending the systems to a store host after {}",
                 layout::duration(HOLD)
             )
         })
@@ -1094,12 +1094,12 @@ async fn reachable(
     let topology = declaration.topology();
     let attempts = topology.roles().object().iter().map(|name| async move {
         let id = topology.hosts()[name].into();
-        let host = format!("failed to connect to object host `{name}`");
+        let host = format!("failed to connect to store host `{name}`");
         let connecting = reach.endpoint().connect(id, object::ALPN);
         let connected = match tokio::time::timeout(log::ANSWER, connecting).await {
             Ok(connected) => connected.with_context(|| host.clone()),
             Err(_) => Err(anyhow!(
-                "timed out connecting to object host `{name}` after {}",
+                "timed out connecting to store host `{name}` after {}",
                 layout::duration(log::ANSWER)
             )),
         };
@@ -1123,9 +1123,9 @@ async fn reachable(
 /// none, that `[roles]` names no object host.
 fn unreached(refusals: &[String]) -> anyhow::Error {
     if refusals.is_empty() {
-        anyhow!("no object host to hold the closures: `[roles]` names no `object` host")
+        anyhow!("no store host to hold the closures: `[roles]` names no `store` host")
     } else {
-        anyhow!("no object host reachable: {}", refusals.join("; "))
+        anyhow!("no store host reachable: {}", refusals.join("; "))
     }
 }
 
@@ -1232,8 +1232,8 @@ pub(crate) mod tests {
             kept(&unreported.borrow(), &moved_to_b)
                 .expect_err("the move refused")
                 .to_string(),
-            "host `b` has not reported to the log; deploy with the log left on `a` first, so `b` \
-             joins, then move the log to it in the next deploy"
+            "host `b` has not reported to the log; deploy with `a` first in `store` first, so `b` \
+             joins, then name `b` first in the next deploy"
         );
         let both = reported(&[A, B]);
         assert!(kept(&both.borrow(), &moved_to_b).is_ok());
@@ -1269,14 +1269,14 @@ pub(crate) mod tests {
     fn no_object_host_reachable_names_why() {
         assert_eq!(
             unreached(&[]).to_string(),
-            "no object host to hold the closures: `[roles]` names no `object` host"
+            "no store host to hold the closures: `[roles]` names no `store` host"
         );
         let refusals = [String::from(
-            "timed out connecting to object host `a` after 5s",
+            "timed out connecting to store host `a` after 5s",
         )];
         assert_eq!(
             unreached(&refusals).to_string(),
-            "no object host reachable: timed out connecting to object host `a` after 5s"
+            "no store host reachable: timed out connecting to store host `a` after 5s"
         );
     }
 

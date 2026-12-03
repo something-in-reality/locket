@@ -63,13 +63,15 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
   `chain/<name>.toml`, and nothing derived from the name changes.
 - **The locket's file.** `[locket]` names `nixpkgs`, `nix-darwin`, `relay` and the `state-version`
   of each class of host the locket has (a host states none); the file also holds the roles, each a
-  list of hosts (`log` of one host, `object` a set, `builder` NixOS hosts in order; a Mac may hold
-  `log` and `object`), and the hosts, each stating all it takes: `system`, `description`, every
-  module in `modules` and every user in `users` (none, no accounts); there are no defaults. A host's
-  `system` is its platform, or the table of the Mac (`hypervisor`) or Google Cloud project it runs
-  in. A module, `modules/<module>/`, is a folder of parts and nothing else: each `<part>.nix`, or
-  `<part>/default.nix` beside the part's data, `home/` (plain files placed in homes),
-  `secrets/<name>.secret` (its own secrets, each sealed under the key) and any file its
+  list of hosts: `store`, whose hosts hold the object store and whose first holds the log, and
+  `builder`, NixOS hosts in order (a Mac may be a `store` host). The topology keeps the log's host
+  and the object set, derived from `store`; `store = { log = [...], object = [...] }` is the form a
+  later split takes. The file also holds the hosts, each stating all it takes: `system`,
+  `description`, every module in `modules` and every user in `users` (none, no accounts); there are
+  no defaults. A host's `system` is its platform, or the table of the Mac (`hypervisor`) or Google
+  Cloud project it runs in. A module, `modules/<module>/`, is a folder of parts and nothing else:
+  each `<part>.nix`, or `<part>/default.nix` beside the part's data, `home/` (plain files placed in
+  homes), `secrets/<name>.secret` (its own secrets, each sealed under the key) and any file its
   `default.nix` reads. A user's folder, `users/<user>/`, is one part. Each part is `{ inputs?;
   nixos?; darwin?; }`; `declaration::tree` walks them and refuses any other shape, naming the path.
   `declaration` is the one reader; `build` evaluates each host through the generated flake, whose
@@ -81,18 +83,17 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
   records and the hosts' processes are therefore of the deploying binary's commit, and the lock
   follows the binary. No input pins locket and no schema number is compared: one commit writes
   the flake and composes it. Upgrading is installing a new `locket` and deploying.
-- **Identity.** `Seed<Root>` (the key) → `Seed<Locket>` (a locket's, by its name) →
-  `Seed<Host>`, BLAKE3 derivations by name under fixed context strings: those with values keep
-  the word `belmont`, since changing one changes every id and unseals nothing; a new one says
-  `locket`. A seed's id is the public half of
-  its endpoint key. `Seed<Locket>` also derives `Seed<Log>`, apart from any host, sealed to the
-  host that holds `log`; its id names the log. A NixOS host's credential (`/boot/locket`) holds
-  its seed, the locket's names and id, the log's id and the relay; a Mac derives its own from the
-  key. `deploy` holds each NixOS host's credential to the
-  derived one over `locket ssh root@<host>`: one that differs is rewritten and the host's process
-  restarted (`diff` shows `~ <host>` with `credential`); an unreachable host is listed and checked
-  by the next `deploy`. A host admits the hosts the newest `Declaration` names and any `locket`
-  the locket's key signed.
+- **Identity.** `Seed<Root>` (the key) → `Seed<Locket>` (a locket's, by its name) → `Seed<Host>`,
+  BLAKE3 derivations by name under fixed context strings: those with values keep the word `belmont`,
+  since changing one changes every id and unseals nothing; a new one says `locket`. A seed's id is
+  the public half of its endpoint key. `Seed<Locket>` also derives `Seed<Log>`, apart from any host,
+  sealed to the first `store` host, which holds the log; its id names the log. A NixOS host's
+  credential (`/boot/locket`) holds its seed, the locket's names and id, the log's id and the relay;
+  a Mac derives its own from the key. `deploy` holds each NixOS host's credential to the derived one
+  over `locket ssh root@<host>`: one that differs is rewritten and the host's process restarted
+  (`diff` shows `~ <host>` with `credential`); an unreachable host is listed and checked by the next
+  `deploy`. A host admits the hosts the newest `Declaration` names and any `locket` the locket's key
+  signed.
 - **Hosts.** Every host runs `locket daemon`, one process over its service manager (systemd on
   NixOS, launchd on a Mac), which follows the log, switches the host and reports what it runs. Each
   kind of machine comes to exist one way (`bin/locket/src/create.rs`): a Mac by `deploy` on it; a
@@ -141,9 +142,10 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
   decisions. Every persisted value is an `identity::Format`: a version, then postcard.
 - **Moving the log.** The log's host binds a second endpoint under `Seed<Log>`'s key, serving
   admission and the log. iroh authenticates the key it dials, so the id names the log, not a host,
-  and the process that orders appends can change without a credential changing. The host the
-  newest `Declaration` names serves the log: it follows the log into its own store until the
-  previous holder ends it, then serves it, as Kafka moves a partition's leader.
+  and the process that orders appends can change without a credential changing. Naming another host
+  first in `store` moves the log; the host the newest `Declaration` names serves it: it follows the
+  log into its own store until the previous holder ends it, then serves it, as Kafka moves a
+  partition's leader.
   - A store leads, is a replica, or has ended (`log::server::Mode`, in the store's meta keyspace).
     Converge creates a named host's store as a replica before it switches to the system carrying
     the log's seed.
@@ -162,7 +164,7 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
   - `diff` and `deploy` refuse to move a log that answers unless both hosts have reported a
     `Status`.
 - **Deploy by pull.** `deploy` plans, creates absent machines, then publishes, asking nothing: it
-  appends the `Declaration` and serves each derivation's closure until an object host holds it.
+  appends the `Declaration` and serves each derivation's closure until a store host holds it.
   A builder installs the derivation closure, builds, appends a `Deploy`. A host installs its
   system's closure, switches, appends a `Status`. A Mac has no builder: it builds its own. A
   closure is one iroh-blobs hash sequence, verified by BLAKE3. Each appends a `Progress` as its
@@ -223,12 +225,12 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
 
 Not built: deploying every locket of a chain in one command; a locket key handed to someone who runs
 one locket; recovering a log whose named host is gone for good; moving the log to a host the same
-`deploy` creates; replication of the log beyond one follower during a move, and a `log` of more than
-one host, whose others would be permanent replicas; trial activation on macOS; tunables; compaction
-of the `progress` topic, whose superseded records the log keeps; catching a record two lockets of a
-chain both derive; removing a Resend domain whose host's previous system the machine running
-`deploy` does not hold or whose key no longer opens; a mark on a Resend domain, so two lockets
-sharing one Resend team remove each other's domains.
+`deploy` creates; replication of the log beyond one follower during a move, and the other `store`
+hosts as permanent replicas of the log; trial activation on macOS; tunables; compaction of the
+`progress` topic, whose superseded records the log keeps; catching a record two lockets of a chain
+both derive; removing a Resend domain whose host's previous system the machine running `deploy` does
+not hold or whose key no longer opens; a mark on a Resend domain, so two lockets sharing one Resend
+team remove each other's domains.
 Stored on purpose: a host's journal cursor and a switch's trial, and the mode of a log's store.
 
 ## Invariants

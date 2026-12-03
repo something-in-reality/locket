@@ -17,7 +17,7 @@ use declaration::{Declared, Machine};
 use identity::{EndpointId, Host, Id, Name};
 use jiff::Timestamp;
 use protocol::fold::Ref;
-use protocol::{Counts, Failure, Folds, Phase, Progresses, Stage};
+use protocol::{Counts, Failure, Folds, Phase, Progresses, Role, Stage};
 use tokio::time::sleep;
 
 use crate::darwin;
@@ -197,11 +197,16 @@ fn row(
     let roles = folds
         .declaration()
         .map(|newest| newest.payload.topology().roles());
-    let held: Vec<String> = roles
+    // The roles as a locket's file states them: the log and the object store are `store`.
+    let mut held: Vec<&str> = roles
         .into_iter()
         .flat_map(|roles| roles.held(name))
-        .map(|role| role.to_string())
+        .map(|role| match role {
+            Role::Log | Role::Object => "store",
+            Role::Builder => "builder",
+        })
         .collect();
+    held.dedup();
     Row {
         here,
         mark,
@@ -448,7 +453,7 @@ mod tests {
                 nixpkgs = "github:NixOS/nixpkgs/nixos-unstable"
                 nix-darwin = "github:nix-darwin/nix-darwin"
                 [roles]
-                log = ["server"]
+                store = ["server"]
                 builder = ["server"]
                 [hosts.laptop]
                 system = "aarch64-darwin"
@@ -516,10 +521,10 @@ mod tests {
                 false
             ),
             [
-                "> ✗ dev-3    laptop                        ━━━━ ━━━━ ──── ────  error: activation failed",
-                "  ○ dev-5    GCP                           not created",
-                "  ✓ server   x86_64-linux   log, builder   6m",
-                "  ○ spare    GCP                           no system declared",
+                "> ✗ dev-3    laptop                          ━━━━ ━━━━ ──── ────  error: activation failed",
+                "  ○ dev-5    GCP                             not created",
+                "  ✓ server   x86_64-linux   store, builder   6m",
+                "  ○ spare    GCP                             no system declared",
             ]
         );
     }
@@ -614,7 +619,7 @@ mod tests {
     fn the_lockets_file_adds_where_a_host_runs_and_its_description() {
         let (deploys, statuses) = log();
         let bare = printed((&deploys, &statuses, &Progresses::default()), None, false);
-        assert_eq!(bare[2], "  ✓ server   log, builder   6m");
+        assert_eq!(bare[2], "  ✓ server   store, builder   6m");
         let declared = declared();
         let long = printed(
             (&deploys, &statuses, &Progresses::default()),
@@ -625,7 +630,7 @@ mod tests {
         assert_eq!(
             long[4..6],
             [
-                "  ✓ server   x86_64-linux   log, builder   6m",
+                "  ✓ server   x86_64-linux   store, builder   6m",
                 "    26.11 (4sd8k75h) · builds the others"
             ]
         );
@@ -650,7 +655,7 @@ mod tests {
                 Mark::Running,
                 "laptop",
                 "macOS",
-                "log, object",
+                "store, builder",
                 "2h".into(),
             ),
             row(true, Mark::Running, "dev", "laptop", "builder", "4m".into()),
@@ -677,11 +682,11 @@ mod tests {
             .map(|line| anstream::adapter::strip_str(line).to_string())
             .collect();
         let expected = [
-            "  ✓ laptop   macOS    log, object   2h",
-            "> ✓ dev      laptop   builder       4m",
-            "  ◐ mail     GCP                    ━━━━ ━━━━ ──── ────  switch",
-            "  ✗ web      GCP                    ━━━━ ━━━━ ━━━━ ────  error: no space",
-            "  ○ new      GCP                    not created",
+            "  ✓ laptop   macOS    store, builder   2h",
+            "> ✓ dev      laptop   builder          4m",
+            "  ◐ mail     GCP                       ━━━━ ━━━━ ──── ────  switch",
+            "  ✗ web      GCP                       ━━━━ ━━━━ ━━━━ ────  error: no space",
+            "  ○ new      GCP                       not created",
         ];
         assert_eq!(table, expected);
     }

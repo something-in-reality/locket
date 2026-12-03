@@ -102,7 +102,7 @@ host of the locket, plain `ssh <host>` works too.
 
 ## Log
 
-One host holds the log: one totally ordered store of records, each under a topic. It is written
+The first `store` host holds the log: one totally ordered store of records, each under a topic. It is written
 one way (an append, conditional on the topic's newest record when asked) and read one way (a fold
 from the first record). Appends are at least once, so every fold is idempotent.
 
@@ -117,12 +117,12 @@ from the first record). Appends are at least once, so every fold is idempotent.
 Every decision a host makes is a function of the log's records and reads time only from them, so a
 log replays to the same decisions. `locket log <topic> --follow` prints records one per line.
 
-Moving `log` to another host in `locket.toml` hands the log over: the new host follows it into its
-own store until the previous holder ends it, then serves it at the same id and offsets.
+Naming another host first in `store` hands the log over: the new host follows it into its own store
+until the previous holder ends it, then serves it at the same id and offsets.
 
 ## Object store
 
-The hosts that hold `object` keep blobs: a nix closure is one iroh-blobs hash sequence, verified by
+The `store` hosts keep blobs: a nix closure is one iroh-blobs hash sequence, verified by
 BLAKE3 as it arrives. A blob is pulled, never pushed, and kept while the log names it.
 
 ## Declaration
@@ -165,8 +165,7 @@ nix-darwin    = "github:nix-darwin/nix-darwin"
 state-version = { nixos = "26.11", darwin = 6 }
 
 [roles]
-log     = ["dev"]       # one host
-object  = ["dev"]       # a set
+store   = ["dev"]       # the object store; the first holds the log
 builder = ["dev"]       # NixOS hosts, in order
 
 [hosts.laptop]
@@ -218,7 +217,7 @@ own boots, below `~/.cache/locket/`, and prints its path.
 ## Hosts
 
 Every host runs `locket daemon`, one process under systemd or launchd. `deploy` appends a
-`Declaration` and serves each closure until an object host holds it. From there hosts pull:
+`Declaration` and serves each closure until a store host holds it. From there hosts pull:
 
 1. A builder installs a host's derivations, builds its system, and appends a `Deploy`. A Mac builds
    its own.
@@ -258,7 +257,7 @@ A guest's devices come from its modules, not from `locket.toml`: its NixOS confi
 status or its progress through build, fetch, switch and confirm.
 
 ```
-  ✓ laptop   macOS    log, object   2h
+  ✓ laptop   macOS    store         2h
 > ✓ dev      laptop   builder       4m
   ◐ mail     GCP                    ━━━━ ━━━━ ──── ────  switch
   ✗ web      GCP                    ━━━━ ━━━━ ━━━━ ────  error: activation failed

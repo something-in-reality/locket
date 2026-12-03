@@ -101,7 +101,7 @@ mod tests {
     // its platform is emulated by none.
     #[test]
     fn builder_is_the_first_of_the_hosts_platform() {
-        let declaration = with("log = [\"a\"]\nbuilder = [\"b\", \"c\", \"a\"]");
+        let declaration = with("store = [\"a\"]\nbuilder = [\"b\", \"c\", \"a\"]");
         let host = |text: &str| declaration.host(&name(text)).expect("the host");
         let assigned = |text: &str| builder(&declaration, host(text)).map(Host::name);
         assert_eq!(assigned("a"), Some(&name("a")));
@@ -114,7 +114,7 @@ mod tests {
             );
         }
 
-        let declaration = with("log = [\"a\"]\nbuilder = [\"b\", \"c\"]");
+        let declaration = with("store = [\"a\"]\nbuilder = [\"b\", \"c\"]");
         let host = |text: &str| declaration.host(&name(text)).expect("the host");
         assert_eq!(
             emulated_systems(&declaration, host("b")),
@@ -122,7 +122,7 @@ mod tests {
         );
         assert!(emulated_systems(&declaration, host("c")).is_empty());
 
-        let declaration = with("log = [\"a\"]");
+        let declaration = with("store = [\"a\"]");
         let host = |text: &str| declaration.host(&name(text)).expect("the host");
         assert_eq!(builder(&declaration, host("b")), None);
     }
@@ -167,17 +167,17 @@ mod tests {
     // The log's host boots its own image: no log answers it until it serves one.
     #[test]
     fn the_logs_host_boots_its_own_image() {
-        assert!(own_image("c", "log = [\"c\"]\nbuilder = [\"a\"]"));
-        assert!(own_image("a", "log = [\"a\"]\nbuilder = [\"b\"]"));
+        assert!(own_image("c", "store = [\"c\"]\nbuilder = [\"a\"]"));
+        assert!(own_image("a", "store = [\"a\"]\nbuilder = [\"b\"]"));
     }
 
     // A host no builder builds, or that builds its own system, boots its own image: nothing else
     // builds its system.
     #[test]
     fn a_host_without_another_builder_boots_its_own_image() {
-        assert!(own_image("b", "log = [\"a\"]"));
-        assert!(own_image("b", "log = [\"a\"]\nbuilder = [\"b\", \"a\"]"));
-        assert!(own_image("c", "log = [\"a\"]\nbuilder = [\"c\", \"a\"]"));
+        assert!(own_image("b", "store = [\"a\"]"));
+        assert!(own_image("b", "store = [\"a\"]\nbuilder = [\"b\", \"a\"]"));
+        assert!(own_image("c", "store = [\"a\"]\nbuilder = [\"c\", \"a\"]"));
     }
 
     // A host another builder builds, of its platform or under emulation, boots the base image,
@@ -185,13 +185,13 @@ mod tests {
     // builder another builder builds alike.
     #[test]
     fn a_host_another_builder_builds_boots_the_base_image() {
-        assert!(!own_image("c", "log = [\"b\"]\nbuilder = [\"a\"]"));
-        assert!(!own_image("c", "log = [\"b\"]\nbuilder = [\"b\"]"));
+        assert!(!own_image("c", "store = [\"b\"]\nbuilder = [\"a\"]"));
+        assert!(!own_image("c", "store = [\"b\"]\nbuilder = [\"b\"]"));
         assert!(!own_image(
             "c",
-            "log = [\"b\"]\nobject = [\"c\"]\nbuilder = [\"a\", \"c\"]"
+            "store = [\"b\", \"c\"]\nbuilder = [\"a\", \"c\"]"
         ));
-        assert!(!own_image("b", "log = [\"a\"]\nbuilder = [\"a\"]"));
+        assert!(!own_image("b", "store = [\"a\"]\nbuilder = [\"a\"]"));
     }
 
     // In declaration's fixture the log's host and a builder of its own platform boot their own
