@@ -14,6 +14,7 @@
 //!   `progress`, `position` and the apps' topics (every host). A signed process writes every
 //!   other topic.
 //! - [`admission`]: who reaches a host's endpoint and what they may do there.
+//! - [`journal`]: the query of a host's journal, which its process answers from journald.
 //! - [`Relay`]: the relay preset every endpoint of a locket is built with.
 //! - [`process::Process`]: the configuration a host's process reads from its closure.
 //! - [`Folds`]: the folds of the `declaration`, `deploy` and `status` topics; [`Progresses`], the
@@ -45,6 +46,7 @@ mod deploy;
 mod diagnostic;
 mod error;
 pub mod fold;
+pub mod journal;
 mod plan;
 pub mod process;
 mod progress;

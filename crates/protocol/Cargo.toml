@@ -23,6 +23,8 @@ identity.workspace = true
 iroh-blobs.workspace = true
 # Admission: the endpoint's hooks and the admission protocol's handler.
 iroh.workspace = true
+# The journal's query: a request and its stream of entries over an iroh connection.
+irpc.workspace = true
 # `Record`, `Offset` and `Payload`: the log's vocabulary.
 log.workspace = true
 # `Derivation`, `StorePath` and `System`, which records carry.
