@@ -23,7 +23,6 @@ impl Kind for Disk {
             let zone = location(disk.zone.as_deref(), &scope);
             let name = disk.name.clone().unwrap_or_default();
             Found {
-                id: format!("{zone}/{name}"),
                 location: Some(zone),
                 mark: marked(disk.description.as_deref()),
                 google: google(disk.labels.keys()),

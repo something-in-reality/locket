@@ -33,7 +33,6 @@ impl Kind for Subnetwork {
                 .to_owned();
             let name = last(&link).to_owned();
             Found {
-                id: format!("{region}/{name}"),
                 location: Some(region),
                 mark: None,
                 google: false,

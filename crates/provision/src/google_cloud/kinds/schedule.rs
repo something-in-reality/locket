@@ -151,7 +151,6 @@ impl Kind for SnapshotSchedule {
             }
             Found {
                 own,
-                id: format!("{}/{name}", region(policy, scope)),
                 state: ScheduleState::of(policy, scope),
                 location: Some(region(policy, scope)),
                 mark: marked(policy.description.as_deref()),

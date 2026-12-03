@@ -86,7 +86,6 @@ impl Kind for Firewall {
             let name = rule.name.clone().unwrap_or_default();
             Found {
                 own: c.locket.host(&name).map(str::to_owned),
-                id: name.clone(),
                 state: FirewallState::of(&rule),
                 location: None,
                 mark: marked(rule.description.as_deref()),

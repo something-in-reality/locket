@@ -22,7 +22,6 @@ impl Kind for Bucket {
     async fn list(c: &Client<'_, Self>, _: &[(Key, Known<()>)]) -> Call<Listing<Self>> {
         let buckets = c.read_buckets().await?;
         c.sorted(buckets.into_iter().map(|bucket| Found {
-            id: bucket.name.clone(),
             location: None,
             mark: bucket.labels.get(mark::LABEL).cloned(),
             google: google(bucket.labels.keys()),

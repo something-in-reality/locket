@@ -23,7 +23,6 @@ impl Kind for Image {
         c.sorted(images.into_iter().map(|image| {
             let name = image.name.clone().unwrap_or_default();
             Found {
-                id: name.clone(),
                 location: None,
                 mark: marked(image.description.as_deref()),
                 google: google(image.labels.keys()),

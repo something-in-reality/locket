@@ -84,7 +84,6 @@ impl Kind for Address {
             let name = address.name.clone().unwrap_or_default();
             Found {
                 own: c.locket.host(&name).map(|host| format!("{region}/{host}")),
-                id: format!("{region}/{name}"),
                 state: AddressState::of(&address),
                 location: Some(region),
                 mark: marked(address.description.as_deref()),

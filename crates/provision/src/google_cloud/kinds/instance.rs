@@ -197,7 +197,6 @@ impl Kind for Instance {
             });
             Found {
                 own: c.locket.host(&name).map(str::to_owned),
-                id: format!("{zone}/{name}"),
                 state: InstanceState::of(&instance, disks.iter().copied()),
                 location: Some(zone),
                 mark: marked(instance.description.as_deref()),

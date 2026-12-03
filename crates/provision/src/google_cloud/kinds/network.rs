@@ -78,7 +78,6 @@ impl Kind for Network {
             let name = network.name.clone().unwrap_or_default();
             Found {
                 own: Some(name.clone()),
-                id: name.clone(),
                 state: NetworkState::of(&network),
                 location: None,
                 mark: marked(network.description.as_deref()),

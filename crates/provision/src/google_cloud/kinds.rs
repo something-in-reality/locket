@@ -258,6 +258,7 @@ impl Key {
 }
 
 /// An object of a project as its list gives it, before its mark decides what is done with it.
+/// Its provider's id is `<location>/<name>`, or its name for a global object.
 struct Found<S> {
     /// Its name.
     name: String,
@@ -269,8 +270,6 @@ struct Found<S> {
     google: bool,
     /// The part of its name the locket derives, when it is named as the locket names its own.
     own: Option<String>,
-    /// The provider's id of it.
-    id: String,
     /// Its state.
     state: S,
 }
@@ -299,9 +298,11 @@ impl Client<'_> {
                 mark,
                 google,
                 own,
-                id,
                 state,
             } = object;
+            let id = location
+                .as_ref()
+                .map_or_else(|| name.clone(), |at| format!("{at}/{name}"));
             match mark.as_deref() {
                 Some(marked) if marked == self.locket.id => {
                     if let Some(own) = own {
