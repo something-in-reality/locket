@@ -390,31 +390,9 @@ or both (`app`); a host's process runs it (`daemon`).
 
 ### Gateway
 
-`[roles] gateway` names the locket's public edge. `declaration::Role::Gateway`'s definition
-states what it does, requires, enables and when it is needed, and a refusal prints it.
-
-| Rule | Reason |
-|---|---|
-| Needed by a host running an app with a `domain` or stating `locket.listeners` | |
-| Its host is a cloud host | The one kind whose address locket knows |
-| A second gateway is refused | A name has one address, and TLS-ALPN-01 validates at whichever it reaches |
-| Beside it, `deploy` refuses a name on another host, and a public port on another cloud host but its endpoint's UDP port | The gateway is the one edge |
-| Evaluation refuses a port two services claim unless each opens with TLS under a name of its own; a listener name that is an app's domain; a listener in a locket with no gateway | 80 is the gateway's, 443 its apps' too |
-
-The role lives in the locket's file alone; no record or wire carries it.
-
-- `build::configuration::process` renders the gateway's `process::Gateway` (each host's id by
-  name, each app's domain with the app and its hosts) into its closure.
-- `crates/build/nix/modules/nixos/gateway.nix` adds every host's `locket.listeners`, read through
-  `lib.compose`'s `systems`; opens 80, 443 and each listener's port, which no other module opens;
-  and adds each domain and listener name to `locket.names`, so the cloud firewall rule and the
-  address records derive as any host's.
-- Given `process.gateway`, the daemon serves `gateway::Gateway` on each port.
-
-| Traffic | Routed by | Carried as |
-|---|---|---|
-| HTTPS | The ClientHello's name, TLS per app domain. Each certificate by ACME (TLS-ALPN-01 on 443, Let's Encrypt), cached with the account key below the state directory's `gateway/` and issued again when lost | HTTP/1.1 over one iroh stream to the first host of its app that answers, or in process on the gateway's own host, with `Forwarded: for="<client>"`, which an origin believes from a host of the locket alone (`app::Caller::Client`) |
-| TCP | The listener the ClientHello names where the port's listeners open with TLS, else the port's one listener | To its loopback port on its host, behind a PROXY protocol v2 header naming the client, the gateway's port and, as `PP2_TYPE_AUTHORITY`, the listener; the service trusts the header from 127.0.0.1 |
+`[roles] gateway` names the locket's one public edge, a cloud host that takes HTTPS for apps'
+domains and TCP for listeners and carries both over iroh to their hosts (`gateway`). The role
+lives in the locket's file and the gateway's closure alone (`declaration::Role`).
 
 ## Commands
 

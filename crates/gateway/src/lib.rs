@@ -9,15 +9,38 @@
 //! request to the app at the request's host name, as [`Caller::Client`] with the client's address
 //! when a host of the locket forwarded it, and as [`Caller::Endpoint`] otherwise.
 //!
+//! A request to an app the gateway's own host runs is handed to its origin in process. The
+//! forwarded request carries `Forwarded: for="<client>"`, which an origin believes from a host of
+//! the locket alone.
+//!
 //! The gateway also serves each host's listeners, `locket.listeners`, on the gateway's port each
 //! names: a connection to a port whose listeners open with TLS goes to the listener its
 //! ClientHello names, on port 443 when that name is no app's, and to a port's one listener
 //! otherwise. It reaches the service on its host's loopback address, through [`Listeners`] over
 //! [`TCP_ALPN`] when the host is another, with a PROXY protocol version 2 header first, which
-//! names the client, the gateway's port and, as `PP2_TYPE_AUTHORITY`, the listener's name.
+//! names the client, the gateway's port and, as `PP2_TYPE_AUTHORITY`, the listener's name. The
+//! service trusts the header from 127.0.0.1.
 //!
 //! The gateway holds no state but its certificates, a cache: each domain's certificate and the
 //! ACME account key in one directory, read at start; lost, they are issued again.
+//!
+//! # In a locket
+//!
+//! `[roles] gateway` names the host; `declaration::Role::Gateway`'s definition states what it
+//! does, requires, enables and when it is needed. The role reaches no record or wire:
+//!
+//! 1. `build::configuration::process` renders the gateway's `protocol::process::Gateway`, each
+//!    host's id by name and each app's domain with the app and its hosts, into the gateway's
+//!    closure.
+//! 2. `crates/build/nix/modules/nixos/gateway.nix` adds every host's `locket.listeners`, read
+//!    through `lib.compose`'s `systems`; opens 80, 443 and each listener's port, which no other
+//!    module opens; and adds each domain and listener name to `locket.names`, so the cloud
+//!    firewall rule and the address records derive as any host's.
+//! 3. Given that configuration, the host's process serves a [`Gateway`] on each port.
+//!
+//! Evaluation refuses a port two services claim unless each opens with TLS under a name of its
+//! own, a listener name that is an app's domain, and a listener in a locket with no gateway: 80 is
+//! the gateway's, and 443 its apps' too.
 
 mod error;
 mod gateway;
