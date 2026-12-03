@@ -129,7 +129,7 @@ impl SystemConfiguration {
     /// moved, `module modules/zsh → modules/shell/zsh`; each user added or removed; the managed
     /// files added, changed and removed; modules and files each by name up to [`LISTED`] of one
     /// change and counted past it; each secret of the host's services added with its source,
-    /// `secret admin-password added (derived)`, removed, or read from another source; each guest
+    /// `secret admin-password added`, removed or changed; each guest
     /// added or removed, each guest's memory and disk, `dev memory 12 → 14 GiB`, its displays and
     /// sound, which the hypervisor changes at the guest's restart, `dev displays 0 → 1 at
     /// restart`, `dev sound off → on at restart`, with [`unsaved`]'s note for a guest added or
@@ -183,10 +183,10 @@ impl SystemConfiguration {
         changes.extend(counted("file", files));
         for (secret, sources) in paired(&old.secrets, &new.secrets) {
             match sources {
-                (None, Some(source)) => changes.push(format!("secret {secret} added ({source})")),
+                (None, Some(_)) => changes.push(format!("secret {secret} added")),
                 (Some(_), None) => changes.push(format!("secret {secret} removed")),
                 (Some(before), Some(after)) if before != after => {
-                    changes.push(format!("secret {secret} {before} → {after}"));
+                    changes.push(format!("secret {secret} changed"));
                 }
                 _ => {}
             }
@@ -435,9 +435,9 @@ mod tests {
                 "user guest added",
                 "4 files added",
                 "file ~dyl/.zshrc changed",
-                "secret admin-password added (derived)",
+                "secret admin-password added",
                 "secret api-token removed",
-                "secret relay-key sealed file → derived",
+                "secret relay-key changed",
                 "dev memory 12 → 14 GiB",
                 "dev disk 64 → 200 GiB",
             ]

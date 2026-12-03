@@ -253,8 +253,8 @@ The declaration keeps five rules:
   the oneshot `locket-secrets.service` alone opens them, on a ramfs behind `/run/locket`: a
   service's at `/run/locket/<name>`, root's, loaded as a credential and restarting the unit when a
   sealed one changes; a user's at `/run/locket/<user>/<name>`, the user's alone, linked at `path` in
-  the home. A Mac's process opens its primary user's at its start. `diff` lists each service secret
-  with its source and notes missing and unread files.
+  the home. A Mac's process opens its primary user's at its start. `diff` notes
+  missing and unread files.
 - **The switch.** `locket switch`, a transient systemd unit, records its trial, activates as
   `switch-to-configuration test`, and commits the profile and boot entry once the process has
   folded the log while running the target; otherwise it reactivates the previous system and the

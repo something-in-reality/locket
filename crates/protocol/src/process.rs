@@ -141,21 +141,9 @@ pub enum Secret {
     Ed25519,
 }
 
-impl Secret {
-    /// Returns the secret's kind.
-    #[must_use]
-    pub fn kind(&self) -> SecretKind {
-        match self {
-            Secret::Sealed(_) => SecretKind::Sealed,
-            Secret::Derived => SecretKind::Derived,
-            Secret::Ed25519 => SecretKind::Ed25519,
-        }
-    }
-}
-
 /// The kind of a secret a host's services read, as `systemd.services.<unit>.secrets` states it.
 ///
-/// serde writes it as `sealed`, `derived` or `ed25519`; `Display` as where the host has it from.
+/// serde writes it as `sealed`, `derived` or `ed25519`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SecretKind {
@@ -165,17 +153,6 @@ pub enum SecretKind {
     Derived,
     /// An Ed25519 signing key derived from the host's seed.
     Ed25519,
-}
-
-impl fmt::Display for SecretKind {
-    /// Writes `sealed file`, `derived` or `derived ed25519 key`.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.pad(match self {
-            SecretKind::Sealed => "sealed file",
-            SecretKind::Derived => "derived",
-            SecretKind::Ed25519 => "derived ed25519 key",
-        })
-    }
 }
 
 impl FromStr for Process {

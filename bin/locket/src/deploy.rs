@@ -422,13 +422,6 @@ async fn sections<'a>(
         "{}",
         report::plans(sections.as_ref().map(Option::as_ref), resources, &layout)
     );
-    for line in machines
-        .iter()
-        .flatten()
-        .flat_map(|(plan, _)| plan.secrets())
-    {
-        println!("{line}");
-    }
     for note in machines.iter().flatten().flat_map(|(plan, _)| plan.notes()) {
         eprintln!("{note}");
     }
@@ -620,22 +613,6 @@ impl Plan {
         let unnamed = (self.unnamed_files.iter())
             .map(|path| format!("note: nothing names `{}`", path.display()));
         missing.chain(unread).chain(unnamed)
-    }
-
-    /// Returns the lines that list each secret each host's services read with its source, by
-    /// host: `secrets of host `mail``, then `  resend-key  sealed file`.
-    fn secrets(&self) -> impl Iterator<Item = String> {
-        self.requirements.iter().flat_map(|(host, requirements)| {
-            let sources = &requirements.secrets.opened.services;
-            let width = sources.keys().map(|name| name.as_str().len()).max();
-            let heading = width.map(|_| format!("secrets of host `{host}`"));
-            heading
-                .into_iter()
-                .chain(sources.iter().map(move |(name, secret)| {
-                    let source = secret.kind();
-                    format!("  {name:<width$}  {source}", width = width.unwrap_or(0))
-                }))
-        })
     }
 
     /// Returns what the machines section shows of the plan: the locket, the log's host, what the
@@ -1711,14 +1688,12 @@ pub(crate) mod tests {
         assert_eq!(shown("a", 1), format!("26.11 ({})", "1".repeat(8)));
     }
 
-    // Each secret a host's services read is listed with its source, by host. A user without a
-    // file of a name `locket.secrets` gives, and a secret file no host reads, are each a note
-    // naming the file.
+    // A user without a file of a name `locket.secrets` gives, and a secret file no host reads,
+    // are each a note naming the file.
     #[test]
-    fn secrets_list_their_sources_and_note_what_is_missing_or_unread() {
+    fn secrets_missing_or_unread_are_notes() {
         let mut plan = plan(&[("a", 1)], Against::Nothing);
         assert_eq!(plan.notes().count(), 0);
-        assert_eq!(plan.secrets().count(), 0);
         let secret = |name: &str| name.parse::<SecretName>().expect("a secret's name");
         let sealed = || RekeyedSecret {
             sealed: Seed::<Root>::generate()
@@ -1750,15 +1725,6 @@ pub(crate) mod tests {
                 .expect("a secret"),
         ];
         plan.unnamed_files = vec![PathBuf::from("apps/spare.nix")];
-        assert_eq!(
-            plan.secrets().collect::<Vec<_>>(),
-            [
-                "secrets of host `a`",
-                "  admin-password  derived",
-                "  dkim            derived ed25519 key",
-                "  resend-key      sealed file",
-            ]
-        );
         assert_eq!(
             plan.notes().collect::<Vec<_>>(),
             [
