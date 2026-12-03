@@ -98,6 +98,7 @@ Each crate's documentation describes its component; `cargo doc --no-deps --works
 | `ssh <HOST> [-- <COMMAND>...]` | Open a shell or run a command on a host |
 | `new [NAME]` | Start a locket; `new chain` makes it a chain, `new app <NAME>` starts an app's repository |
 | `seal <PATH>` | Seal a secret into a `.secret` file |
+| `key export`, `key import` | Print the key as 24 words, or restore it from them |
 | `update [INPUT]...` | Move the pinned inputs |
 | `build <OUTPUT>...` | Build flake outputs on a builder; `build image <HOST>` builds a machine's disk image |
 | `logs <HOST> [UNIT]` | Print a NixOS host's journal; `--since`, `--until`, `--follow` |
