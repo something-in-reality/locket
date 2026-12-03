@@ -1748,8 +1748,7 @@ async fn moved_to_b(fixture: &Fixture, before: &Held) {
 // A declaration that names `b` for the log moves it there in one `deploy`: `b` follows `a`'s log
 // into its own store, `a` keeps its system until it has handed the log over, and `b` leads it
 // from the end marker; every record is on `b` at its offset, every host reports on `b`'s log, and
-// a second `deploy` publishes through it. `a` starts again once it has handed the log over, so
-// `b`'s blob store may fail to fetch what `a` built, and `b` streams it from `a` instead.
+// a second `deploy` publishes through it.
 #[tokio::test]
 async fn moving_the_log() {
     scenario(|mut fixture| async move {
@@ -1769,7 +1768,7 @@ async fn moving_the_log() {
         assert_eq!(deployed.code, ExitCode::SUCCESS);
         fixture.converged().await;
         assert!(fixture.running("b").lists("extra"));
-        fixture.quiet(&[("b", "installing from the blob store")]);
+        fixture.quiet(&[]);
     })
     .await;
 }

@@ -229,7 +229,11 @@ impl Store {
     }
 
     /// Downloads what the store lacks of `request`, for `content` or a part of it, from
-    /// `providers` in order, logging each failed provider at `debug`.
+    /// `providers` in order and then in order again, logging each failed provider at `debug`.
+    ///
+    /// A dial fails when iroh-blobs' connection pool's timeout passes, about when QUIC first sends
+    /// its packet again, so a dial begun while a provider's process restarts fails; the second
+    /// round dials the provider's next process.
     async fn download(
         &self,
         content: HashAndFormat,
@@ -238,7 +242,7 @@ impl Store {
     ) -> Result<()> {
         let fetch =
             |source: Box<dyn std::error::Error + Send + Sync>| Error::Fetch { content, source };
-        let download = self.downloader.download(request, providers.to_vec());
+        let download = self.downloader.download(request, [providers, providers].concat());
         let mut items = download
             .stream()
             .await
@@ -418,6 +422,7 @@ impl ProtocolHandler for Store {
 #[cfg(test)]
 mod tests {
     use std::future;
+    use std::net::SocketAddr;
     use std::sync::Arc;
 
     use iroh::address_lookup::memory::MemoryLookup;
@@ -673,19 +678,72 @@ mod tests {
         router.shutdown().await.expect("the router stops");
     }
 
+    // A fetch begun while its provider's process restarts is served by the provider's next
+    // process: the dial outlasts the first packets the restart loses, and the fetch neither fails
+    // nor falls to another provider.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn fetch_is_served_across_a_providers_restart() {
+        let lookup = MemoryLookup::new();
+        let provider = endpoint(1, &lookup).await;
+        let (id, address) = (provider.id(), provider.bound_sockets()[0]);
+        let (router, _held) = provide(provider, b"before").await;
+        let store = Store::memory(&endpoint(2, &lookup).await);
+        store
+            .fetch(Hash::new(b"before"), [id])
+            .await
+            .expect("the provider serves before its restart");
+
+        router.shutdown().await.expect("the router stops");
+        drop(router);
+        let fetched = tokio::spawn({
+            let store = store.clone();
+            async move { store.fetch(Hash::new(b"after"), [id]).await }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let provider = endpoint_on(1, &lookup, address).await;
+        let (router, _held) = provide(provider, b"after").await;
+        fetched
+            .await
+            .expect("the fetch's task")
+            .expect("the provider's next process serves");
+        router.shutdown().await.expect("the router stops");
+    }
+
+    /// Returns the router serving a store on `endpoint` that holds `blob`, and the temporary tag
+    /// that holds it.
+    async fn provide(endpoint: Endpoint, blob: &[u8]) -> (Router, TempTag) {
+        let store = Store::memory(&endpoint);
+        let held = store.add_slice(blob).temp_tag().await.expect("a blob");
+        (Router::builder(endpoint).accept(ALPN, store).spawn(), held)
+    }
+
     /// Binds an endpoint under the key of `seed` on loopback alone, with relays disabled, finding
     /// others through `lookup`, which finds it.
     async fn endpoint(seed: u8, lookup: &MemoryLookup) -> Endpoint {
-        let endpoint = Endpoint::builder(presets::Minimal)
-            .secret_key(SecretKey::from_bytes(&[seed; 32]))
-            .relay_mode(RelayMode::Disabled)
-            .clear_ip_transports()
-            .bind_addr("127.0.0.1:0")
-            .expect("a loopback address")
-            .address_lookup(lookup.clone())
-            .bind()
-            .await
-            .expect("an endpoint");
+        endpoint_on(seed, lookup, "127.0.0.1:0".parse().expect("an address")).await
+    }
+
+    /// Binds an endpoint as [`endpoint`] does, on `address`, again while the endpoint that held
+    /// it releases it.
+    async fn endpoint_on(seed: u8, lookup: &MemoryLookup, address: SocketAddr) -> Endpoint {
+        let mut attempts = 0;
+        let endpoint = loop {
+            let bound = Endpoint::builder(presets::Minimal)
+                .secret_key(SecretKey::from_bytes(&[seed; 32]))
+                .relay_mode(RelayMode::Disabled)
+                .clear_ip_transports()
+                .bind_addr(address)
+                .expect("a loopback address")
+                .address_lookup(lookup.clone())
+                .bind()
+                .await;
+            match bound {
+                Ok(endpoint) => break endpoint,
+                Err(_) if attempts < 100 => attempts += 1,
+                Err(error) => panic!("an endpoint: {error}"),
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
         lookup.add_endpoint_info(endpoint.addr());
         endpoint
     }
