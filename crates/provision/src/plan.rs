@@ -49,6 +49,9 @@ pub struct Listing {
     pub notes: BTreeSet<Note>,
     /// The paths of the members locket does not read.
     pub unseen: BTreeSet<String>,
+    /// Each resource whose creation imports an image the machine running the pass gives
+    /// ([`Images`](crate::Images)).
+    pub imports: BTreeSet<Kind>,
 }
 
 /// What a provider says of an account it read, or of one resource of it, which the plan prints
@@ -73,13 +76,14 @@ impl From<Vec<Listed>> for Listing {
 }
 
 impl Extend<Listing> for Listing {
-    /// Adds each listing's resources, failures, notes and unread paths.
+    /// Adds each listing's resources, failures, notes, unread paths and imports.
     fn extend<I: IntoIterator<Item = Listing>>(&mut self, listings: I) {
         for listing in listings {
             self.listed.extend(listing.listed);
             self.failed.extend(listing.failed);
             self.notes.extend(listing.notes);
             self.unseen.extend(listing.unseen);
+            self.imports.extend(listing.imports);
         }
     }
 }
@@ -341,6 +345,7 @@ pub struct Plan {
     entries: Vec<Entry>,
     unread: Vec<(Subject, Failure)>,
     notes: Vec<(Subject, String)>,
+    imports: BTreeSet<Kind>,
 }
 
 impl Plan {
@@ -499,11 +504,22 @@ impl Plan {
             .chain(uncompared)
             .collect();
         notes.sort_by_cached_key(|(subject, text)| (subject.to_string(), text.clone()));
+        let imports = read
+            .values()
+            .flat_map(|listing| listing.imports.iter().cloned())
+            .collect();
         Plan {
             entries,
             unread,
             notes,
+            imports,
         }
+    }
+
+    /// Returns each resource whose creation imports an image the machine running the pass gives.
+    #[must_use]
+    pub fn imports(&self) -> &BTreeSet<Kind> {
+        &self.imports
     }
 
     /// Returns each resource with its change, in the pass's order.

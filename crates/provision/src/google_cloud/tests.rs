@@ -912,8 +912,9 @@ async fn a_second_instance_takes_the_kept_image() {
 
 // A read fails the instance of a host the project does not hold when this machine cannot give
 // its image and the locket keeps none of it, so the plan refuses it before anything is made;
-// an image the locket keeps, or one this machine gives, fails nothing. Another locket's image
-// of the same digest is not the locket's.
+// an image the locket keeps, or one this machine gives, fails nothing, and the instance whose
+// image this machine gives is the one that imports it. Another locket's image of the same digest
+// is not the locket's.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_read_fails_an_instance_whose_image_cannot_be_given() {
     let new = Kind::Instance {
@@ -924,11 +925,12 @@ async fn a_read_fails_an_instance_whose_image_cannot_be_given() {
     };
     let why = "nix on this machine builds no aarch64-linux; run `deploy` on a machine that builds \
                aarch64-linux, or give this one a builder for it";
-    for (locket, digest, unavailable, fails) in [
-        (dev(), OTHER, Some(why), true),
-        (dev(), DIGEST, Some(why), false),
-        (dev(), OTHER, None, false),
-        (ops(), DIGEST, Some(why), false),
+    for (locket, digest, unavailable, fails, imports) in [
+        (dev(), OTHER, Some(why), true, false),
+        (dev(), DIGEST, Some(why), false, false),
+        (dev(), OTHER, None, false, true),
+        (dev(), DIGEST, None, false, false),
+        (ops(), DIGEST, Some(why), false, false),
     ] {
         let server = MockServer::start().await;
         serve_lists(&server).await;
@@ -961,6 +963,12 @@ async fn a_read_fails_an_instance_whose_image_cannot_be_given() {
             Vec::new()
         };
         assert_eq!(failed, expected, "{name} {digest} {unavailable:?}");
+        let imported = imports.then(|| ResourceKind::GoogleCloud(new.clone()));
+        assert_eq!(
+            listing.imports,
+            imported.into_iter().collect(),
+            "{name} {digest} {unavailable:?}"
+        );
     }
 }
 

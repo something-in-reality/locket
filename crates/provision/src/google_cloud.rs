@@ -47,7 +47,7 @@
 //! system = { zone = "us-central1-a", machine-type = "c4a-standard-4", disk = "100GiB" }
 //! ```
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::File;
 use std::ops::RangeInclusive;
@@ -1267,9 +1267,10 @@ impl Provider for Client<'_> {
     }
 
     /// Lists the locket's network, addresses, firewall rules and instances, and what its
-    /// interrupted creations staged; nothing of another locket's or of none. Fails each instance
-    /// of `scope` the project does not hold whose image fails to evaluate, or this machine cannot
-    /// give ([`BootImage::unavailable`]) and the locket does not keep, so nothing is made for it.
+    /// interrupted creations staged; nothing of another locket's or of none. Of each instance of
+    /// `scope` the project does not hold whose image the locket does not keep, imports the
+    /// instance when this machine gives the image, and fails it when the image fails to evaluate
+    /// or this machine cannot give it ([`BootImage::unavailable`]), so nothing is made for it.
     async fn read(&self, scope: &[&Kind]) -> Call<Listing> {
         let (networks, addresses, firewalls, instances, images) = futures_util::try_join!(
             self.networks(),
@@ -1280,6 +1281,7 @@ impl Provider for Client<'_> {
         )?;
         let staged = self.staged(&images).await?;
         let mut failed = Vec::new();
+        let mut imports = BTreeSet::new();
         if let Some(source) = self.images {
             let held = |kind: &Kind| {
                 let kind = ResourceKind::GoogleCloud(kind.clone());
@@ -1303,19 +1305,26 @@ impl Provider for Client<'_> {
                     }
                 };
                 let name = self.locket.kept(&image.digest);
-                if let Some(why) = image.unavailable.filter(|_| !kept(&name)) {
-                    let refused = format!(
-                        "cannot give the image of host `{host}`: project `{}` keeps no `{name}` \
-                         of locket `{}`, and {why}",
-                        self.project, self.locket.name
-                    );
-                    failed.push((kind, Failure::Refused(refused)));
+                match image.unavailable {
+                    _ if kept(&name) => {}
+                    None => {
+                        imports.insert(kind);
+                    }
+                    Some(why) => {
+                        let refused = format!(
+                            "cannot give the image of host `{host}`: project `{}` keeps no \
+                             `{name}` of locket `{}`, and {why}",
+                            self.project, self.locket.name
+                        );
+                        failed.push((kind, Failure::Refused(refused)));
+                    }
                 }
             }
         }
         let listed = [networks, addresses, firewalls, instances, staged];
         Ok(Listing {
             failed,
+            imports,
             ..Listing::from(listed.into_iter().flatten().collect::<Vec<_>>())
         })
     }

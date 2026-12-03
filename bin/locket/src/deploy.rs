@@ -18,7 +18,7 @@
 //!   there.
 //! - [`Plan::realise`]: what this machine builds of the plan is built before either section
 //!   changes anything ([`create::realise`]): this Mac's system, and the image of each guest it
-//!   creates and of each cloud host the accounts section creates that this machine can give. A
+//!   creates and of each cloud host whose instance imports the image this machine gives. A
 //!   failure stops the run with nothing changed. A system a builder host builds is built after
 //!   the `Declaration` is appended; the plan has evaluated it and refused a builder that runs no
 //!   system with the role, and its build's failure is a record.
@@ -158,11 +158,13 @@ pub(crate) async fn run(
         Ok(Some(opened)) => opened,
         Ok(None) => {
             let accounts = accounts(declaration::Hosts::Absent).await;
-            return Ok(sections(Ok(None), accounts, None, &written, verb, layout, &live).await);
+            let sections = sections(Ok(None), accounts, nothing, &written, verb, layout, &live);
+            return Ok(sections.await.0);
         }
         Err(error) => {
             let accounts = accounts(declaration::Hosts::Unevaluated).await;
-            return Ok(sections(Err(error), accounts, None, &written, verb, layout, &live).await);
+            let sections = sections(Err(error), accounts, nothing, &written, verb, layout, &live);
+            return Ok(sections.await.0);
         }
     };
     let applied = reach.close_after(async {
@@ -179,7 +181,9 @@ pub(crate) async fn run(
             (Ok(flake), Ok(client)) => (flake, client),
             (Err(error), _) | (_, Err(error)) => {
                 let accounts = accounts(declaration::Hosts::Unevaluated).await;
-                return sections(Err(error), accounts, None, &written, verb, layout, &live).await;
+                let sections =
+                    sections(Err(error), accounts, nothing, &written, verb, layout, &live);
+                return sections.await.0;
             }
         };
         let credentials = Credentials::new(declaration, &root, client);
@@ -237,17 +241,19 @@ pub(crate) async fn run(
             ),
             accounts
         );
-        let disks = Some(&disks);
-        sections(
+        let realise = async |plan: &Plan, context: &mut Context<'_>, imports: &BTreeSet<Name>| {
+            plan.realise(context, &disks, imports, &layout, &live).await
+        };
+        let sections = sections(
             machines.map(Some),
             accounts,
-            disks,
+            realise,
             &written,
             verb,
             layout,
             &live,
-        )
-        .await
+        );
+        sections.await.0
     });
     Ok(applied.await)
 }
@@ -371,19 +377,20 @@ fn reported<T>(
 /// section's or why it has none, laid out for `layout`, a blank line between them. Under
 /// [`Verb::Diff`], names the lock when it differs from `written`, the locket's lock with its
 /// bytes before the run. Under [`Verb::Deploy`], builds what this machine builds of the
-/// machines with `disks` ([`Plan::realise`]), stopping with nothing changed when that fails, then
-/// publishes the accounts, then the machines, and prints the [`Summary`]. A failure of one section is reported and the other runs on.
-/// Returns the run's exit code: the machines' when it is a failure, as an interrupt's, and
-/// otherwise a failure when either section failed.
-async fn sections(
-    machines: Result<Option<(Plan, Context<'_>)>>,
+/// machines through `realise` ([`Plan::realise`]), with the cloud hosts whose instance imports
+/// the image this machine gives, stopping with nothing changed when that fails; then publishes
+/// the accounts, then the machines. A failure of one section is reported and the other runs on.
+/// Returns the run's exit code, the machines' when it is a failure, as an interrupt's, and
+/// otherwise a failure when either section failed, with the [`Summary`] it prints.
+async fn sections<'a>(
+    machines: Result<Option<(Plan, Context<'a>)>>,
     accounts: Result<Accounts<'_>>,
-    disks: Option<&Disks<'_>>,
+    realise: impl AsyncFnOnce(&Plan, &mut Context<'a>, &BTreeSet<Name>) -> Result<()>,
     written: &Option<Written>,
     verb: Verb,
     layout: Layout,
     live: &Live,
-) -> ExitCode {
+) -> (ExitCode, Summary) {
     let mut failed = BTreeSet::new();
     let machines = reported("machines", machines, &mut failed);
     let accounts = reported("accounts", accounts, &mut failed);
@@ -415,22 +422,27 @@ async fn sections(
         if let Some(line) = written.as_ref().and_then(Written::wrote) {
             eprintln!("{line}");
         }
-        return if failed.is_empty() {
+        let code = if failed.is_empty() {
             ExitCode::SUCCESS
         } else {
             ExitCode::FAILURE
         };
+        let summary = Summary {
+            failed,
+            ..Summary::default()
+        };
+        return (code, summary);
     }
     println!();
     let mut summary = Summary::default();
     let mut machines = machines;
-    if let (Some((plan, context)), Some(disks)) = (&mut machines, disks) {
-        let cloud = accounts.as_ref().map(Accounts::created).unwrap_or_default();
-        let realised = plan.realise(context, disks, &cloud, &layout, live).await;
+    if let Some((plan, context)) = &mut machines {
+        let imports = accounts.as_ref().map(Accounts::imports).unwrap_or_default();
+        let realised = realise(plan, context, &imports).await;
         if reported("machines", realised, &mut failed).is_none() {
             summary.failed.clone_from(&failed);
             println!("{summary}");
-            return ExitCode::FAILURE;
+            return (ExitCode::FAILURE, summary);
         }
     }
     let mut unmade = Vec::new();
@@ -473,11 +485,17 @@ async fn sections(
     });
     summary.failed.clone_from(&failed);
     println!("{summary}");
-    match code {
+    let code = match code {
         Some(code) if code != ExitCode::SUCCESS => code,
         _ if !failed.is_empty() => ExitCode::FAILURE,
         _ => ExitCode::SUCCESS,
-    }
+    };
+    (code, summary)
+}
+
+/// Builds nothing: the machines section of a run without a locket, or whose plan failed.
+async fn nothing(_: &Plan, _: &mut Context<'_>, _: &BTreeSet<Name>) -> Result<()> {
+    Ok(())
 }
 
 /// What the machines section decided before it changes anything: the `Declaration` it appends
@@ -829,7 +847,8 @@ impl<'a> Context<'a> {
 impl Plan {
     /// Builds through `context` what this machine builds of the plan, before anything changes
     /// ([`create::realise`]): this Mac's system, and the images of the guests it creates and of
-    /// `cloud`, the cloud hosts the accounts section creates, with `disks`.
+    /// `imports`, the cloud hosts whose instance imports the image this machine gives, with
+    /// `disks`.
     ///
     /// # Errors
     ///
@@ -838,7 +857,7 @@ impl Plan {
         &self,
         context: &mut Context<'_>,
         disks: &Disks<'_>,
-        cloud: &BTreeSet<Name>,
+        imports: &BTreeSet<Name>,
         layout: &Layout,
         live: &Live,
     ) -> Result<()> {
@@ -847,7 +866,16 @@ impl Plan {
             (mac.host(), &self.record.builds()[&id].derivation)
         });
         let table = self.section().table(layout);
-        create::realise(disks, mac, &self.guests, cloud, context.daemon, live, table).await
+        create::realise(
+            disks,
+            mac,
+            &self.guests,
+            imports,
+            context.daemon,
+            live,
+            table,
+        )
+        .await
     }
 
     /// Makes every absent machine this run can make exist, through `context`: switches this Mac

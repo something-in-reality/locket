@@ -94,6 +94,17 @@ impl<'a> Accounts<'a> {
         }
     }
 
+    /// Returns the cloud hosts whose instance imports the image this machine gives.
+    pub(super) fn imports(&self) -> BTreeSet<identity::Name> {
+        let imports = self.plan.imports().iter();
+        imports
+            .filter_map(|kind| match kind {
+                provision::Kind::GoogleCloud(kind) => kind.host()?.parse().ok(),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Returns the cloud hosts whose instance's change `changes` holds of.
     fn instances(&self, changes: impl Fn(&Change) -> bool) -> BTreeSet<identity::Name> {
         let entries = self.plan.entries().iter();
@@ -499,6 +510,28 @@ pub(super) mod tests {
         Accounts {
             accounts: declaration.open(|_| Err(io::Error::other("unread")), None),
             plan: provision::Plan::new(&declared, &held),
+        }
+    }
+
+    /// Accounts of one GitHub owner whose plan creates a repository and whose token does not
+    /// open, so a pass of them reads nothing and fails the section.
+    pub(in crate::deploy) fn unopened() -> Accounts<'static> {
+        let declaration = Declared::new([Source {
+            provider: "github",
+            account: "012-dev",
+            text: "[repositories.website]\ndescription = \"012.dev\"",
+        }])
+        .expect("the declaration");
+        let held = Held::from([(
+            Provider::Github,
+            Ok(BTreeMap::from([(
+                String::from("012-dev"),
+                Ok(Listing::default()),
+            )])),
+        )]);
+        Accounts {
+            accounts: declaration.open(|_| Err(io::Error::other("unread")), None),
+            plan: provision::Plan::new(declaration.resources(), &held),
         }
     }
 

@@ -243,10 +243,9 @@ pub(crate) async fn switch(
 /// Builds through `daemon` what this machine builds of a deploy's machines, before anything
 /// changes, each as a bar of `live` in `table`: `mac`, this Mac's host with its system, which it
 /// builds itself; the image of each of `guests`, the Mac's guests it creates, refusing one the
-/// store lacks where nix on this Mac builds no Linux; and the image of each of `cloud`, the cloud
-/// hosts the accounts section creates, that this machine can give ([`Disks::unbuildable`]). The
-/// project keeps the image of any other cloud host, as the accounts' plan holds. Every output
-/// stays a temporary root of `daemon`'s connection, so the store keeps it while `deploy` runs.
+/// store lacks where nix on this Mac builds no Linux; and the image of each of `imports`, the
+/// cloud hosts whose instance imports the image this machine gives. Every output stays a
+/// temporary root of `daemon`'s connection, so the store keeps it while `deploy` runs.
 ///
 /// # Errors
 ///
@@ -256,7 +255,7 @@ pub(crate) async fn realise(
     disks: &Disks<'_>,
     mac: Option<(&Host, &Derivation<System>)>,
     guests: &BTreeSet<Name>,
-    cloud: &BTreeSet<Name>,
+    imports: &BTreeSet<Name>,
     daemon: &mut Daemon,
     live: &Live,
     table: Table,
@@ -270,21 +269,19 @@ pub(crate) async fn realise(
             .await
             .with_context(|| format!("failed to build the system of host `{name}`"))?;
     }
-    for name in guests.iter().chain(cloud) {
-        match disks.unbuildable(name).await? {
-            Some(platform) if guests.contains(name) => {
-                return Err(Help::new(
-                    format!("cannot build the image of host `{name}` for {platform}"),
-                    format!(
-                        "add a builder of {platform} to this Mac's nix, such as nix-darwin's \
-                         `nix.linux-builder`"
-                    ),
-                )
-                .into());
-            }
-            Some(_) => continue,
-            None => {}
+    for name in guests {
+        if let Some(platform) = disks.unbuildable(name).await? {
+            return Err(Help::new(
+                format!("cannot build the image of host `{name}` for {platform}"),
+                format!(
+                    "add a builder of {platform} to this Mac's nix, such as nix-darwin's \
+                     `nix.linux-builder`"
+                ),
+            )
+            .into());
         }
+    }
+    for name in guests.iter().chain(imports) {
         let _bar = live.bar(table, &name.as_str().into(), "building");
         let host = disks.declaration().host(name)?;
         disks.build(host, daemon, link.path()).await?;

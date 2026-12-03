@@ -1933,3 +1933,60 @@ async fn follower_crashes_before_it_acknowledges_the_end() {
     })
     .await;
 }
+
+// A `deploy` whose own build fails changes nothing: the accounts section, whose plan holds
+// changes, does not run, and the log holds no `Declaration`.
+#[tokio::test]
+async fn a_build_here_that_fails_changes_nothing() {
+    scenario(|fixture| async move {
+        let declaration = fixture.declaration();
+        let root = fixture.root();
+        let endpoint = loopback(&fixture.lookup, (Ipv4Addr::LOCALHOST, 0).into());
+        let reach = Reach::declared(&declaration, &root, endpoint)
+            .await
+            .expect("the locket's reach");
+        fixture.lookup.set_endpoint_info(reach.endpoint().addr());
+        let (code, summary) = reach
+            .close_after(async {
+                let mut daemon = Daemon::connect(fixture.store.socket())
+                    .await
+                    .expect("the store");
+                let credentials = Credentials::held(&declaration, &root);
+                let evaluation = Evaluation {
+                    declaration: &declaration,
+                    store: &fixture.store,
+                };
+                let layout = Layout::default();
+                let live = Live::new(&layout);
+                let machines = Context::new(
+                    &declaration,
+                    &reach,
+                    &evaluation,
+                    None,
+                    &credentials,
+                    oneshot::channel().0,
+                    std::future::ready(BTreeSet::new()),
+                    &mut daemon,
+                    &layout,
+                    &live,
+                )
+                .await
+                .map(Some);
+                let accounts = accounts::tests::unopened();
+                assert_eq!(accounts.count().of(Mark::New), 1, "the accounts' plan");
+                let fails = async |_: &Plan, _: &mut Context<'_>, _: &BTreeSet<Name>| {
+                    Err(anyhow!("failed to build the system of host `m`"))
+                };
+                let verb = Verb::Deploy;
+                sections(machines, Ok(accounts), fails, &None, verb, layout, &live).await
+            })
+            .await;
+        reach.endpoint().close().await;
+        assert_eq!(code, ExitCode::FAILURE);
+        assert_eq!(summary.failed, BTreeSet::from(["machines"]));
+        assert_eq!(summary.changes, Count::default());
+        assert!(fixture.records::<Declaration>().await.is_empty());
+        fixture.quiet(&[]);
+    })
+    .await;
+}
