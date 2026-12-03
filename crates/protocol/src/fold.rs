@@ -21,48 +21,16 @@ use crate::status::Status;
 use crate::topology::{Role, Topology};
 
 /// The `deploy` topic folded per host: for the newest declaration any of the host's `Deploy`s
-/// names, the newest `Deploy` of each author, by endpoint id.
-///
-/// A `Deploy` naming an older declaration than the one held, or an offset at or after its own,
-/// which it cannot have been built from, changes nothing.
+/// names, the newest `Deploy` of each author, by endpoint id ([`Reports`]).
 #[derive(Debug, Clone, Default)]
-pub struct Deploys(BTreeMap<Id<Host>, HostDeploys>);
-
-/// One host's `Deploy`s for one declaration, by author.
-#[derive(Debug, Clone)]
-struct HostDeploys {
-    declaration: Offset,
-    authors: BTreeMap<EndpointId, Record<Deploy>>,
-}
+pub struct Deploys(Reports<Deploy>);
 
 impl Deploys {
     /// Folds `record` in, keyed by the host it reports on.
     pub fn insert(&mut self, record: Record<Deploy>) {
-        let host = record.payload.host;
-        let declaration = record.payload.declaration;
-        if declaration >= record.offset {
-            return;
-        }
-        let deploys = self.0.entry(host).or_insert_with(|| HostDeploys {
-            declaration,
-            authors: BTreeMap::new(),
-        });
-        if declaration < deploys.declaration {
-            return;
-        }
-        if declaration > deploys.declaration {
-            deploys.declaration = declaration;
-            deploys.authors.clear();
-        }
-        match deploys.authors.entry(record.author) {
-            Entry::Vacant(vacant) => {
-                vacant.insert(record);
-            }
-            Entry::Occupied(mut held) if held.get().offset < record.offset => {
-                held.insert(record);
-            }
-            Entry::Occupied(_) => {}
-        }
+        let (host, declaration) = (record.payload.host, record.payload.declaration);
+        self.0
+            .insert(host, declaration, record, |record| record.offset);
     }
 
     /// Returns `host`'s newest `Deploy` for `declaration` from the builder it assigns `host`.
@@ -73,10 +41,71 @@ impl Deploys {
         host: Id<Host>,
     ) -> Option<&Record<Deploy>> {
         let builder = declaration.payload.builder(host)?;
-        let deploys = self.0.get(&host)?;
-        (deploys.declaration == declaration.offset)
-            .then(|| deploys.authors.get(&EndpointId::from(builder)))
-            .flatten()
+        let deploys = self.0.of(host, declaration.offset)?;
+        deploys.get(&EndpointId::from(builder))
+    }
+}
+
+/// Records that report on hosts, per host: of those naming the newest declaration any of the
+/// host's records names, the one of each author its fold ranks highest, by endpoint id.
+///
+/// A record naming an older declaration than the one held, or an offset at or after its own,
+/// which it cannot have been made from, changes nothing.
+#[derive(Debug, Clone)]
+struct Reports<T>(BTreeMap<Id<Host>, HostReports<T>>);
+
+/// One host's records for one declaration, by author.
+#[derive(Debug, Clone)]
+struct HostReports<T> {
+    declaration: Offset,
+    authors: BTreeMap<EndpointId, Record<T>>,
+}
+
+impl<T> Default for Reports<T> {
+    fn default() -> Self {
+        Reports(BTreeMap::new())
+    }
+}
+
+impl<T> Reports<T> {
+    /// Folds `record` in, reporting on `host` and naming the declaration at `declaration`: an
+    /// author's record held stands unless `rank` orders `record` above it.
+    fn insert<K: Ord>(
+        &mut self,
+        host: Id<Host>,
+        declaration: Offset,
+        record: Record<T>,
+        rank: impl Fn(&Record<T>) -> K,
+    ) {
+        if declaration >= record.offset {
+            return;
+        }
+        let held = self.0.entry(host).or_insert_with(|| HostReports {
+            declaration,
+            authors: BTreeMap::new(),
+        });
+        if declaration < held.declaration {
+            return;
+        }
+        if declaration > held.declaration {
+            held.declaration = declaration;
+            held.authors.clear();
+        }
+        match held.authors.entry(record.author) {
+            Entry::Vacant(vacant) => {
+                vacant.insert(record);
+            }
+            Entry::Occupied(mut held) if rank(held.get()) < rank(&record) => {
+                held.insert(record);
+            }
+            Entry::Occupied(_) => {}
+        }
+    }
+
+    /// Returns the records reporting on `host` for the declaration at `declaration`, by author.
+    fn of(&self, host: Id<Host>, declaration: Offset) -> Option<&BTreeMap<EndpointId, Record<T>>> {
+        let held = self.0.get(&host)?;
+        (held.declaration == declaration).then_some(&held.authors)
     }
 }
 
@@ -141,52 +170,19 @@ impl Statuses {
 
 /// The `progress` topic folded per host: for the newest declaration any of the host's `Progress`
 /// names, the furthest `Progress` of each author, by endpoint id: the one at the latest stage, and
-/// of those the newest.
+/// of those the newest ([`Reports`]).
 ///
-/// A `Progress` naming an older declaration than the one held, or an offset at or after its own,
-/// changes nothing. An author's furthest stands while a record of an earlier stage arrives after
-/// it, as one appended late or a stage tried again. It is not one of the [`Folds`]: a reader
-/// folds it alone and reads it through [`Ref::progress`].
+/// An author's furthest stands while a record of an earlier stage arrives after it, as one
+/// appended late or a stage tried again. It is not one of the [`Folds`]: a reader folds it alone
+/// and reads it through [`Ref::progress`].
 #[derive(Debug, Clone, Default)]
-pub struct Progresses(BTreeMap<Id<Host>, HostProgress>);
-
-/// One host's `Progress` for one declaration, by author.
-#[derive(Debug, Clone)]
-struct HostProgress {
-    declaration: Offset,
-    authors: BTreeMap<EndpointId, Record<Progress>>,
-}
+pub struct Progresses(Reports<Progress>);
 
 impl Progresses {
     /// Folds `record` in, keyed by the host it reports on.
     pub fn insert(&mut self, record: Record<Progress>) {
-        let declaration = record.payload.declaration;
-        if declaration >= record.offset {
-            return;
-        }
-        let progress = self
-            .0
-            .entry(record.payload.host)
-            .or_insert_with(|| HostProgress {
-                declaration,
-                authors: BTreeMap::new(),
-            });
-        if declaration < progress.declaration {
-            return;
-        }
-        if declaration > progress.declaration {
-            progress.declaration = declaration;
-            progress.authors.clear();
-        }
-        match progress.authors.entry(record.author) {
-            Entry::Vacant(vacant) => {
-                vacant.insert(record);
-            }
-            Entry::Occupied(mut held) if furthest(held.get()) < furthest(&record) => {
-                held.insert(record);
-            }
-            Entry::Occupied(_) => {}
-        }
+        let (host, declaration) = (record.payload.host, record.payload.declaration);
+        self.0.insert(host, declaration, record, furthest);
     }
 
     /// Returns `host`'s furthest `Progress` for `declaration` from the host or the builder it
@@ -198,12 +194,9 @@ impl Progresses {
         host: Id<Host>,
     ) -> Option<&Record<Progress>> {
         let build = declaration.payload.build(host)?;
-        let progress = self.0.get(&host)?;
-        if progress.declaration != declaration.offset {
-            return None;
-        }
+        let progress = self.0.of(host, declaration.offset)?;
         let authors = std::iter::once(host).chain(build.builder);
-        let held = authors.filter_map(|author| progress.authors.get(&EndpointId::from(author)));
+        let held = authors.filter_map(|author| progress.get(&EndpointId::from(author)));
         held.max_by_key(|record| furthest(record))
     }
 }

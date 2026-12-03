@@ -97,7 +97,8 @@ impl Accounts {
         &self.files
     }
 
-    /// Opens `provider`'s token, `accounts/<provider>/token.secret`, under `root`.
+    /// Opens `provider`'s token, `accounts/<provider>/token.secret`, under `root`: its text less
+    /// the whitespace around it, as a file sealed from standard input ends in a newline.
     ///
     /// # Errors
     ///
@@ -108,7 +109,7 @@ impl Accounts {
         let opened = secret.open(root, &self.directory)?;
         let text = std::str::from_utf8(&opened)
             .map_err(|_| Error::declared(format!("invalid token `{secret}`: not UTF-8 text")))?;
-        Ok(SecretString::from(text.to_owned()))
+        Ok(SecretString::from(text.trim().to_owned()))
     }
 }
 

@@ -583,7 +583,7 @@ async fn build(settings: &Settings, outputs: &[String]) -> anyhow::Result<ExitCo
     let mut daemon = daemon().await?;
     let source = settings.source(None)?;
     let declaration = match &source {
-        Source::Files { file, .. } => Some(settings::open(file, &root)?),
+        Source::Files(file) => Some(settings::open(file, &root)?),
         Source::Membership(_) => None,
     };
     let membership = source.membership(&root)?;

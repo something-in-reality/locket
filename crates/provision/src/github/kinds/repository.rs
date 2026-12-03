@@ -84,7 +84,8 @@ impl Kind for Repository {
     /// Creates the repository private, sets `desired`, and reads it until GitHub finds it.
     async fn create(c: &Client<'_, Self>, key: &Login, desired: &Settings) -> Call<Held<Self>> {
         c.create_repository(key.as_str(), &members(desired)).await?;
-        let created = http::found(|| c.repository(key.as_str())).await?;
+        let reading = || c.repository(key.as_str());
+        let created = http::settled(http::Attempt::is_absent, reading).await?;
         Ok(Held {
             key: key.clone(),
             id: created.id.to_string(),

@@ -42,7 +42,6 @@ use crate::error::{Error, Result, Source};
 use crate::handler::{self, Call, Handled, bindings};
 use crate::stdio::Output;
 use crate::topic::{self, Topics};
-use crate::world::World;
 use crate::{EPOCH, HANDLE, MEMORY, REQUESTS_PER_INSTANCE, RESPONSE};
 
 /// A response's body as an app sends it, bounded by [`IDLE`](crate::IDLE).
@@ -180,7 +179,6 @@ impl Apps {
         Ok(App {
             name: name.clone(),
             engine: self.engine.clone(),
-            world: World::of(&component),
             service: service.map(|pre| {
                 ProxyHandler::new(Instances {
                     app: name,
@@ -194,13 +192,12 @@ impl Apps {
     }
 }
 
-/// A loaded app: its world, the instances that answer its requests, and those handed the records
-/// of its inputs.
+/// A loaded app: the instances that answer its requests, and those handed the records of its
+/// inputs.
 #[derive(Clone)]
 pub struct App {
     name: Name,
     engine: Engine,
-    world: World,
     service: Option<ProxyHandler<Instances>>,
     pre: InstancePre<Host>,
     inputs: BTreeMap<String, ComponentExportIndex>,
@@ -209,7 +206,6 @@ impl fmt::Debug for App {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("App")
             .field("name", self.name())
-            .field("world", &self.world)
             .finish_non_exhaustive()
     }
 }
@@ -218,11 +214,6 @@ impl App {
     /// Returns the app's name.
     pub fn name(&self) -> &Name {
         &self.name
-    }
-
-    /// Returns what the app imports and exports.
-    pub fn world(&self) -> &World {
-        &self.world
     }
 
     /// Returns whether the app answers HTTP requests: it exports `wasi:http/handler`.

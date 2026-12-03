@@ -43,8 +43,9 @@ pub(crate) const BACKOFF: ExponentialBuilder = ExponentialBuilder::new()
 ///
 /// The client reconnects on its own, on an exponential backoff: a writer sends its unanswered
 /// batch again, and a fold resumes after the last record it folded. Each wait
-/// for the log is bounded by [`Log::timeout`], [`ANSWER`] by default. Each change of the client's
-/// [`Reachability`] is logged, at `warn` naming the log's host or at `info`.
+/// for the log is bounded by [`Log::timeout`], [`ANSWER`] by default. The log having answered
+/// nothing for [`ANSWER`] is logged once at `warn`, naming its host, and its answering again once
+/// at `info`.
 ///
 /// # Examples
 ///
@@ -84,15 +85,6 @@ pub struct Log {
     from: Offset,
     timeout: Option<Duration>,
     outage: Arc<Outage>,
-}
-
-/// Whether a client's log answers its writers and folds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Reachability {
-    /// The log answers, or has failed to answer for less than [`ANSWER`].
-    Answering,
-    /// The log has answered nothing for [`ANSWER`].
-    Away,
 }
 
 impl Log {
@@ -149,12 +141,6 @@ impl Log {
             reads: replica.reads.clone(),
             ..self.clone()
         }
-    }
-
-    /// Returns the client's [`Reachability`].
-    #[must_use]
-    pub fn reachability(&self) -> watch::Receiver<Reachability> {
-        self.outage.reachability.subscribe()
     }
 
     /// Returns a writer of batches to the log.
@@ -226,8 +212,17 @@ impl Log {
 #[derive(Debug)]
 struct Outage {
     log: EndpointId,
-    unanswered: Mutex<Option<Instant>>,
-    reachability: watch::Sender<Reachability>,
+    unanswered: Mutex<Unanswered>,
+    /// Each change of whether the log is away, in order.
+    #[cfg(test)]
+    changes: Mutex<Vec<bool>>,
+}
+
+/// Since when the log has answered nothing, and whether that has reached [`ANSWER`].
+#[derive(Debug, Default)]
+struct Unanswered {
+    since: Option<Instant>,
+    away: bool,
 }
 
 impl Outage {
@@ -235,53 +230,57 @@ impl Outage {
     fn new(log: EndpointId) -> Self {
         Outage {
             log,
-            unanswered: Mutex::new(None),
-            reachability: watch::Sender::new(Reachability::Answering),
+            unanswered: Mutex::default(),
+            #[cfg(test)]
+            changes: Mutex::default(),
         }
     }
 
-    /// Notes that the log failed to answer, making it [`Reachability::Away`] once it has answered
-    /// nothing for [`ANSWER`].
+    /// Notes that the log failed to answer, which makes it away once it has answered nothing for
+    /// [`ANSWER`].
     ///
     /// Returns the time left until then, which bounds the caller's next wait, so the outage is
     /// noted when it reaches [`ANSWER`].
     fn lost(&self) -> Option<Duration> {
-        let mut unanswered = self
-            .unanswered
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let since = *unanswered.get_or_insert_with(Instant::now);
+        let mut unanswered = self.unanswered();
+        let since = *unanswered.since.get_or_insert_with(Instant::now);
         let remaining = ANSWER.saturating_sub(since.elapsed());
         if remaining.is_zero() {
-            self.set(Reachability::Away);
+            self.set(&mut unanswered, true);
             return None;
         }
         Some(remaining)
     }
 
-    /// Notes that the log answered, which makes it [`Reachability::Answering`].
+    /// Notes that the log answered, which ends its outage.
     fn answered(&self) {
-        let mut unanswered = self
-            .unanswered
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        *unanswered = None;
-        self.set(Reachability::Answering);
+        let mut unanswered = self.unanswered();
+        unanswered.since = None;
+        self.set(&mut unanswered, false);
     }
 
-    /// Sets the client's reachability, logging each change.
-    fn set(&self, reachability: Reachability) {
-        let changed = self
-            .reachability
-            .send_if_modified(|current| std::mem::replace(current, reachability) != reachability);
-        match reachability {
-            _ if !changed => {}
-            Reachability::Away => warn!(
+    /// Returns the outage's state, locked.
+    fn unanswered(&self) -> std::sync::MutexGuard<'_, Unanswered> {
+        self.unanswered
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Sets whether the log is `away`, logging each change.
+    fn set(&self, unanswered: &mut Unanswered, away: bool) {
+        if std::mem::replace(&mut unanswered.away, away) == away {
+            return;
+        }
+        #[cfg(test)]
+        self.changes.lock().expect("the changes").push(away);
+        if away {
+            warn!(
                 "the log at {} has not answered for {ANSWER:?}; folds hold what they read, and \
                  appends fail until it answers",
                 self.log
-            ),
-            Reachability::Answering => info!(log = %self.log, "log answers again"),
+            );
+        } else {
+            info!(log = %self.log, "log answers again");
         }
     }
 }
@@ -427,7 +426,7 @@ impl Writer {
         };
         let committed = within(Instant::now(), self.timeout, committed)
             .await
-            .map_err(|bound| timed_out(topic, bound))?;
+            .map_err(|bound| Error::TimedOut { topic, bound })?;
         match committed {
             Committed::Stored(offsets) => Ok(offsets),
             Committed::Conflict { index, newest } => Err(Error::Conflict {
@@ -556,7 +555,7 @@ impl Subscription {
         let topic = self.topic.clone();
         within(Instant::now(), bound, self.next())
             .await
-            .map_err(|bound| timed_out(topic, bound))?
+            .map_err(|bound| Error::TimedOut { topic, bound })?
     }
 
     /// Notes that the log is away, then waits the backoff's next delay, or until the outage is
@@ -688,11 +687,6 @@ fn decode<T: Format>(topic: &str, record: Record<Vec<u8>>) -> Option<Record<T>> 
     }
 }
 
-/// Returns the error of a wait for the log on `topic` that outlasted `bound`.
-fn timed_out(topic: Cow<'static, str>, bound: Duration) -> Error {
-    Error::TimedOut { topic, bound }
-}
-
 /// Awaits `future` until `bound` has passed since `start`, without end if there is no bound.
 ///
 /// Returns its output, or the bound if that passes first.
@@ -747,24 +741,9 @@ mod tests {
         )
     }
 
-    /// Returns the values `log`'s reachability takes, from its current one, as a task records
-    /// each change.
-    fn recorded(log: &Log) -> Arc<Mutex<Vec<Reachability>>> {
-        let mut reachability = log.reachability();
-        let values = Arc::new(Mutex::new(vec![*reachability.borrow_and_update()]));
-        let recording = Arc::clone(&values);
-        tokio::spawn(async move {
-            while reachability.changed().await.is_ok() {
-                let value = *reachability.borrow_and_update();
-                recording.lock().expect("the values").push(value);
-            }
-        });
-        values
-    }
-
-    /// Returns the values recorded so far.
-    fn values(recorded: &Mutex<Vec<Reachability>>) -> Vec<Reachability> {
-        recorded.lock().expect("the values").clone()
+    /// Returns each change of whether `log` is away, in order.
+    fn changes(log: &Log) -> Vec<bool> {
+        log.outage.changes.lock().expect("the changes").clone()
     }
 
     // A commit to a log that takes the request and answers nothing, as one whose store has
@@ -813,7 +792,6 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn subscription_the_log_opens_and_ends_backs_off() {
         let (log, mut queued) = log();
-        let reachability = recorded(&log);
         let subscriptions = Arc::new(AtomicUsize::new(0));
         let counted = Arc::clone(&subscriptions);
         tokio::spawn(async move {
@@ -833,10 +811,7 @@ mod tests {
             subscriptions < 40,
             "{subscriptions} subscriptions in 10 min"
         );
-        assert_eq!(
-            values(&reachability),
-            [Reachability::Answering, Reachability::Away]
-        );
+        assert_eq!(changes(&log), [true]);
         assert!(folded.borrow().is_empty());
     }
 
@@ -872,7 +847,6 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn client_says_once_per_outage_that_its_log_is_away_and_answers_again() {
         let (log, queued) = log();
-        let reachability = recorded(&log);
         let answering = Arc::new(AtomicBool::new(true));
         answer(
             queued,
@@ -886,26 +860,19 @@ mod tests {
 
         answering.store(false, Ordering::SeqCst);
         tokio::time::sleep(ANSWER + Duration::from_secs(3)).await;
-        let away = [Reachability::Answering, Reachability::Away];
-        assert_eq!(values(&reachability), away);
+        let away = [true];
+        assert_eq!(changes(&log), away);
         let committed = log.writer().commit(Batch::new().put(&Note(1))).await;
         assert!(
             matches!(committed, Err(Error::TimedOut { .. })),
             "{committed:?}"
         );
         tokio::time::sleep(ANSWER * 10).await;
-        assert_eq!(values(&reachability), away);
+        assert_eq!(changes(&log), away);
 
         answering.store(true, Ordering::SeqCst);
         tokio::time::sleep(ANSWER * 2).await;
-        assert_eq!(
-            values(&reachability),
-            [
-                Reachability::Answering,
-                Reachability::Away,
-                Reachability::Answering
-            ]
-        );
+        assert_eq!(changes(&log), [true, false]);
         for fold in folds {
             assert!(fold.borrow().is_empty());
         }
@@ -916,7 +883,6 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn fold_without_a_timeout_outlasts_a_log_that_does_not_answer_and_says_so_once() {
         let (log, queued) = log();
-        let reachability = recorded(&log);
         let answering = Arc::new(AtomicBool::new(false));
         let record = Record {
             offset: Offset::default(),
@@ -934,8 +900,8 @@ mod tests {
         let mut folding = std::pin::pin!(unbounded.fold(Vec::<Record<Note>>::push));
         let waited = tokio::time::timeout(ANSWER * 10, &mut folding).await;
         assert!(waited.is_err(), "the fold waits for the log past its bound");
-        let away = [Reachability::Answering, Reachability::Away];
-        assert_eq!(values(&reachability), away);
+        let away = [true];
+        assert_eq!(changes(&log), away);
 
         answering.store(true, Ordering::SeqCst);
         let folded = tokio::time::timeout(ANSWER * 2, folding)
@@ -944,13 +910,6 @@ mod tests {
             .expect("the fold");
         assert_eq!(folded.borrow().len(), 1);
         tokio::time::sleep(Duration::from_secs(1)).await;
-        assert_eq!(
-            values(&reachability),
-            [
-                Reachability::Answering,
-                Reachability::Away,
-                Reachability::Answering
-            ]
-        );
+        assert_eq!(changes(&log), [true, false]);
     }
 }
