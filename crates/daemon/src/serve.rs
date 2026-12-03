@@ -65,9 +65,10 @@ pub(crate) fn filter() -> EnvFilter {
 /// host's endpoint on the relay its credential holds, or n0's ([`Platform::bind`]), with its
 /// [`Admission`] as the hook, serves on one router admission, ssh,
 /// whose sshd reads the files it writes below `ssh` in the platform's state directory and logs in
-/// the host's users, the origin of the host's apps ([`gateway::Origin`]) and its listeners
+/// the host's users, the origin of the host's apps ([`gateway::Origin`]), each app of its
+/// configuration loaded at its domain ([`apps::load`]), and its listeners
 /// ([`gateway::Listeners`]), each to a host of the locket alone, and the blob store when its
-/// roles name it. Given its configuration's `gateway`, it binds each TCP port the gateway serves
+/// roles or its apps' inputs need it. Given its configuration's `gateway`, it binds each TCP port the gateway serves
 /// and serves [`gateway::Gateway`] there, its certificates cached below `gateway` in the state
 /// directory. On a store host it takes the
 /// log's [`Seat`], opening the log's sealed seed where its configuration carries it: with it, it
@@ -81,12 +82,13 @@ pub(crate) fn filter() -> EnvFilter {
 /// tells its service manager it is ready, then folds the `declaration`, `deploy` and `status`
 /// topics, waiting for the log without bound, hands the folds to its admission, and runs the
 /// platform's diagnostics and converge, on a host with a blob store the task that keeps its tags,
-/// and on a builder the builder and its jobs, each a task of one set.
+/// the runner of each app with inputs, and on a builder the builder and its jobs, each a task of
+/// one set; it records which apps failed to load ([`apps::record`]) beside them.
 ///
 /// # Errors
 ///
 /// `config` failing to read, the endpoint or the gateway's ports failing to bind, a route's
-/// domain or host refused, a store or ssh's files failing to
+/// domain or host refused, the apps' runtime failing to start, a store or ssh's files failing to
 /// open, a secret failing to open, and a task failing.
 #[cfg_attr(
     not(feature = "test-utils"),
@@ -138,7 +140,11 @@ pub async fn serve(
     );
     let (leads, leading) = watch::channel(seat.as_ref().is_some_and(Seat::leads));
 
-    let store = if process.roles.contains(&Role::Object) || process.roles.contains(&Role::Builder) {
+    let holds = [Role::Object, Role::Builder]
+        .iter()
+        .any(|role| process.roles.contains(role));
+    let inputs = process.apps.values().any(|app| !app.inputs.is_empty());
+    let store = if holds || inputs {
         let bucket = process
             .bucket
             .as_ref()
@@ -169,7 +175,18 @@ pub async fn serve(
         let admission = admission.clone();
         move |endpoint: &EndpointId| admission.host(endpoint).is_some()
     };
-    let origin = gateway::Origin::new(BTreeMap::new(), host_of(&admission));
+    let loaded = if process.apps.is_empty() {
+        apps::Loaded::default()
+    } else {
+        let engine = app::Apps::new().context("failed to start the apps' runtime")?;
+        apps::load(&engine, &process.apps)
+    };
+    let apps::Loaded {
+        domains,
+        handed,
+        load,
+    } = loaded;
+    let origin = gateway::Origin::new(domains, host_of(&admission));
     router = router.accept(gateway::ALPN, origin.clone());
     let listeners = gateway::Listeners::new(process.listeners.clone(), host_of(&admission));
     router = router.accept(gateway::TCP_ALPN, listeners);
@@ -228,6 +245,18 @@ pub async fn serve(
         if let Some(store) = &store {
             let tags = blobs::Tags::new(store.clone(), host);
             tasks.spawn(tags.run(folds.clone(), Backoff::new(first)));
+        }
+        let writer = log.clone();
+        tokio::spawn(async move {
+            if let Err(error) = apps::record(&writer, host, &load).await {
+                warn!(error = %format_args!("{error:#}"), "failed to record the apps' load");
+            }
+        });
+        for (app, inputs) in handed {
+            let store = store.clone().context("no blob store for the apps")?;
+            let runner =
+                apps::Runner::new(app, &inputs, &log, store, folds.clone(), host, first).await?;
+            tasks.spawn(runner.run());
         }
         if let Some(store) = &store
             && process.roles.contains(&Role::Object)

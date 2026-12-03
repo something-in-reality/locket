@@ -1,5 +1,9 @@
-//! The apps' records: [`Runner`], an app a host runs, handed each record of its inputs, and
-//! [`Keeper`], beside a store host's blob store, keeping each blob the apps' topics name.
+//! The apps a host runs: [`load`], each app of its process configuration compiled, its domain's
+//! handler and its failures; [`Runner`], an app handed each record of its inputs; and [`Keeper`],
+//! beside a store host's blob store, keeping each blob the apps' topics name.
+//!
+//! An app that fails to load answers its domain `503` with why, and the host records each such
+//! app in its [`Load`] as its process starts, so `status` shows it; the process runs on.
 //!
 //! A runner hands its app its inputs' records in offset order, each in a new instance, a failure
 //! or a retry again after a backoff, then commits the app's outputs and its [`Position`] on the
@@ -18,12 +22,13 @@ use anyhow::{Context as _, Result};
 use app::{App, Context, Entry, Handled, Output, State};
 use backon::{BackoffBuilder as _, ExponentialBackoff, ExponentialBuilder};
 use futures_util::future::{BoxFuture, FutureExt as _, select_ok};
-use identity::{EndpointId, Host, Id};
+use identity::{EndpointId, Host, Id, Name, Report};
 use iroh_blobs::{Hash, HashAndFormat};
 use log::{Batch, Log, Offset, Record, Writer};
 use object::{Prefix, Store};
 use protocol::Folds;
-use protocol::app::{self as records, Changelog, Position, Positions};
+use protocol::app::{self as records, Changelog, Load, Loads, Position, Positions};
+use protocol::process;
 use tokio::sync::watch;
 use tracing::{debug, info, warn};
 
@@ -49,6 +54,79 @@ fn waits(first: Duration) -> ExponentialBackoff {
         .with_max_delay(LONGEST)
         .without_max_times()
         .build()
+}
+
+/// The apps a host runs, loaded: the handler of each one's domain, each one with inputs that
+/// loaded with them, and the [`Load`] that records which failed.
+#[derive(Default)]
+pub(crate) struct Loaded {
+    /// The handler of each app's domain: the app's, or one answering `503` with why it failed.
+    pub(crate) domains: BTreeMap<String, gateway::Handler>,
+    /// Each app with inputs that loaded, with its inputs.
+    pub(crate) handed: Vec<(App, Vec<String>)>,
+    /// Each app that failed to load, with why.
+    pub(crate) load: Load,
+}
+
+/// Loads each app of `apps`, a host's process configuration's, in `engine`.
+///
+/// An app fails to load when its component fails to compile or link, when it states a domain and
+/// exports no `wasi:http/handler`, and when it states inputs and exports no
+/// `locket:app/handler`.
+pub(crate) fn load(engine: &app::Apps, apps: &BTreeMap<Name, process::App>) -> Loaded {
+    let mut loaded = Loaded::default();
+    for (name, declared) in apps {
+        let app = engine
+            .load(name.clone(), &declared.component)
+            .map_err(|error| Report::new(&error).to_string())
+            .and_then(|app| {
+                if declared.domain.is_some() && !app.serves() {
+                    return Err(String::from(
+                        "exports no `wasi:http/handler`, which its domain needs",
+                    ));
+                }
+                if !declared.inputs.is_empty() && !app.handles() {
+                    return Err(String::from(
+                        "exports no `locket:app/handler`, which its inputs need",
+                    ));
+                }
+                Ok(app)
+            });
+        let handler = match app {
+            Ok(app) => {
+                if !declared.inputs.is_empty() {
+                    loaded.handed.push((app.clone(), declared.inputs.clone()));
+                }
+                gateway::app(app)
+            }
+            Err(why) => {
+                warn!(app = %name, error = %why, "app failed to load");
+                let handler = gateway::unloaded(format!("app `{name}` failed to load: {why}"));
+                loaded.load.failed.insert(name.clone(), why);
+                handler
+            }
+        };
+        if let Some(domain) = &declared.domain {
+            loaded.domains.insert(domain.clone(), handler);
+        }
+    }
+    loaded
+}
+
+/// Appends `load`, `host`'s, unless its newest `Load` is the same, or it has none and `load`
+/// names no failure.
+///
+/// # Errors
+///
+/// The fold of `load` failing, and the log refusing or failing to answer the append.
+pub(crate) async fn record(log: &Log, host: Id<Host>, load: &Load) -> Result<()> {
+    let loads = log.fold(Loads::insert).await?;
+    let same = (loads.borrow().of(host)).map_or(load.failed.is_empty(), |newest| newest == load);
+    if same {
+        return Ok(());
+    }
+    log.writer().commit(Batch::new().put(load)).await?;
+    Ok(())
 }
 
 /// The apps' topics, each folded once followed, into one value.
@@ -111,13 +189,6 @@ impl State for Folded {
 type Queue = BTreeMap<String, BTreeMap<Offset, Record<Entry>>>;
 
 /// An app a host runs: handed each record of its inputs, its outputs committed.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "no host's process configuration names its apps yet"
-    )
-)]
 pub(crate) struct Runner {
     app: App,
     host: Id<Host>,
@@ -133,13 +204,6 @@ pub(crate) struct Runner {
     first: Duration,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "no host's process configuration names its apps yet"
-    )
-)]
 impl Runner {
     /// Returns the runner of `app` on `host`, handed the records of `inputs`, each an app's topic,
     /// after its position on each, with `store` holding the blobs it produces; each failed call
@@ -810,5 +874,141 @@ mod tests {
         assert_ne!(copies[0], copies[1]);
         running.abort();
         keeping.abort();
+    }
+
+    /// Sends `GET /` to the gateway at `https` for `domain` over TLS trusting `roots`, and returns
+    /// the status and the body; none while the gateway has no certificate for `domain` yet.
+    async fn get(
+        https: std::net::SocketAddr,
+        roots: &rustls::RootCertStore,
+        domain: &str,
+    ) -> Option<(http::StatusCode, String)> {
+        use http_body_util::BodyExt as _;
+
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let config = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .expect("TLS")
+            .with_root_certificates(roots.clone())
+            .with_no_client_auth();
+        let tls = tokio_rustls::TlsConnector::from(Arc::new(config));
+        let tcp = tokio::net::TcpStream::connect(https)
+            .await
+            .expect("a connection");
+        let name = rustls::pki_types::ServerName::try_from(domain.to_owned()).expect("a name");
+        let tls = tls.connect(name, tcp).await.ok()?;
+        let io = hyper_util::rt::TokioIo::new(tls);
+        let (mut sender, driver) = hyper::client::conn::http1::handshake(io)
+            .await
+            .expect("an HTTP connection");
+        tokio::spawn(driver);
+        let request = http::Request::get("/")
+            .header(http::header::HOST, domain)
+            .body(http_body_util::Empty::<bytes::Bytes>::new())
+            .expect("a request");
+        let response = sender.send_request(request).await.expect("a response");
+        let status = response.status();
+        let body = response.into_body().collect().await.expect("a body");
+        Some((
+            status,
+            String::from_utf8_lossy(&body.to_bytes()).into_owned(),
+        ))
+    }
+
+    // The template's component, named by a host's process configuration with a domain, answers
+    // HTTPS at that domain through the gateway, which forwards to the host's origin over iroh;
+    // an app whose component fails to load answers its domain 503 with why, and is the one its
+    // `Load` names.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_template_answers_its_domain_through_the_gateway() {
+        const SITE: &str = "site.example.org";
+        const BROKEN: &str = "broken.example.org";
+        let lookup = MemoryLookup::new();
+        let bind = |seed: u8| {
+            let lookup = lookup.clone();
+            async move {
+                let endpoint = Endpoint::builder(presets::Minimal)
+                    .secret_key(SecretKey::from_bytes(&[seed; 32]))
+                    .relay_mode(RelayMode::Disabled)
+                    .clear_ip_transports()
+                    .bind_addr("127.0.0.1:0")
+                    .expect("a loopback address")
+                    .address_lookup(lookup.clone())
+                    .bind()
+                    .await
+                    .expect("an endpoint");
+                lookup.add_endpoint_info(endpoint.addr());
+                endpoint
+            }
+        };
+        let (edge, host) = (bind(1).await, bind(2).await);
+        let name = |text: &str| text.parse::<Name>().expect("a name");
+        let app = |component: &str, domain: &str| process::App {
+            component: component.into(),
+            domain: Some(domain.to_owned()),
+            inputs: Vec::new(),
+        };
+        let apps = BTreeMap::from([
+            (name("site"), app(COMPONENT, SITE)),
+            (name("broken"), app("/nonexistent/component.wasm", BROKEN)),
+        ]);
+        let engine = app::Apps::new().expect("the runtime");
+        let loaded = load(&engine, &apps);
+        let failed: Vec<&str> = loaded.load.failed.keys().map(Name::as_str).collect();
+        assert_eq!(failed, ["broken"]);
+        assert!(loaded.handed.is_empty());
+        let edge_id = edge.id();
+        let origin = gateway::Origin::new(loaded.domains, move |id| *id == edge_id);
+        let _router = Router::builder(host.clone())
+            .accept(gateway::ALPN, origin)
+            .spawn();
+
+        let id = |endpoint: &Endpoint| endpoint.id().to_string().parse().expect("a host's id");
+        let route = |app: &str| process::Route {
+            app: app.to_owned(),
+            hosts: vec![name("host")],
+        };
+        let served = process::Gateway {
+            hosts: BTreeMap::from([(name("edge"), id(&edge)), (name("host"), id(&host))]),
+            routes: BTreeMap::from([
+                (SITE.to_owned(), route("site")),
+                (BROKEN.to_owned(), route("broken")),
+            ]),
+            listeners: BTreeMap::new(),
+        };
+        let own = gateway::Origin::new(BTreeMap::new(), |_| false);
+        let (front, roots) = gateway::Gateway::with_test_ca(edge, &served, own).expect("a gateway");
+        let mut bound = BTreeMap::new();
+        for port in front.ports() {
+            let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("a socket");
+            bound.insert(port, socket);
+        }
+        let https = bound[&443].local_addr().expect("an address");
+        let serving = tokio::spawn(front.serve(bound));
+
+        let answered = |domain: &'static str| {
+            let roots = roots.clone();
+            async move {
+                loop {
+                    if let Some(answer) = get(https, &roots, domain).await {
+                        return answer;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }
+        };
+        let (status, body) = tokio::time::timeout(WAIT, answered(SITE))
+            .await
+            .expect("the site answers");
+        assert_eq!(status, http::StatusCode::OK, "{body}");
+        assert!(body.contains("<title>app-template</title>"), "{body}");
+        let (status, body) = tokio::time::timeout(WAIT, answered(BROKEN))
+            .await
+            .expect("the broken app answers");
+        assert_eq!(status, http::StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert!(body.starts_with("app `broken` failed to load: "), "{body}");
+        serving.abort();
     }
 }
