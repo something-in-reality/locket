@@ -1,4 +1,4 @@
-# options.locket on a darwin host, added to configuration.nix's submodule: the nix-darwin state
+# options.locket on a darwin host, added to ../locket.nix's submodule: the nix-darwin state
 # version the host was first installed with, its system.stateVersion, which `state-version` states;
 # the guests it runs, each with the devices its own system states, which guests.nix runs under
 # launchd; and the commands that switch its system, which locket.nix lets its primary user, and so

@@ -24,20 +24,105 @@
         pkgs.cacert
       ];
 
-      # The fixture's hosts as the locket's flake composes them, each on the platform its
-      # configuration states, by name: a darwin host reads its guests' devices of them.
-      fixture = lib.genAttrs [ "dev-3" "dev-5" "laptop" "local-server" ] (
-        name:
-        self.lib.compose (lib.importTOML ../crates/build/tests/configuration/${name}.toml)
-          ../crates/declaration/tests/fixture
-          { inherit (inputs) nixpkgs nix-darwin; }
-          fixture
-      );
+      # The configuration build renders of the fixture's host `name`.
+      rendered = name: lib.importTOML ../crates/build/tests/configuration/${name}.toml;
+
+      # The system of `configuration` over declaration's fixture locket, with this flake's nixpkgs
+      # and nix-darwin as the locket's, as lib.outputs composes it: a darwin host reads its guests'
+      # devices of `fixture`.
+      compose =
+        configuration:
+        self.lib.compose {
+          inherit configuration;
+          infrastructure = ../crates/declaration/tests/fixture;
+          inputs = { inherit (inputs) nixpkgs nix-darwin; };
+          systems = fixture;
+        };
+
+      # The fixture's hosts, each on the platform its configuration states, by name.
+      fixture = lib.genAttrs [ "dev-3" "dev-5" "laptop" "local-server" ] (name: compose (rendered name));
+
+      # The fixture's host `name` on this platform.
+      here = name: compose (rendered name // { platform = system; });
 
       # The base system of this platform, as the checks compose it.
-      base = self.lib.compose (
-        lib.importTOML ../crates/build/tests/configuration/base.toml // { platform = system; }
-      ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs; } { };
+      base = here "base";
+
+      # Secrets read on the fixture's guest: by the service `relay` `relay-key` of its module
+      # `dev-3`'s part `relay`, sealed, and `admin-password`, derived; by `api` `api-token` of its
+      # module `shell`'s part `zsh`, sealed, and `admin-password`; and by its users `api-token` and
+      # their own `git-credentials`, linked at their git credentials.
+      readers = {
+        systemd.services.relay.secrets = {
+          relay-key = "sealed";
+          admin-password = "derived";
+        };
+        systemd.services.api.secrets = {
+          api-token = "sealed";
+          admin-password = "derived";
+        };
+        locket.secrets = {
+          git-credentials.path = ".config/git/credentials";
+          api-token = true;
+        };
+      };
+
+      # What the fixture's guest `dev-3`, with `readers` and a mail service's name, records and
+      # DKIM key, and its Mac `laptop` compose, as the Rust that reads each file parses it: each
+      # host's `requirements.json`, build::Requirements; its `configuration.json`,
+      # build::SystemConfiguration, less its inputs' revisions and its sources' store paths; and
+      # its `process.toml`, protocol::process::Process.
+      composed =
+        let
+          systems = {
+            dev-3 = fixture.dev-3.extendModules {
+              modules = [
+                readers
+                {
+                  systemd.services.mail.secrets.dkim = "ed25519";
+                  locket.names = [ "mail.example.com" ];
+                  locket.dns."example.com" = [
+                    {
+                      type = "MX";
+                      content = "mail.example.com";
+                      priority = 10;
+                    }
+                    {
+                      type = "TXT";
+                      name = "mail._domainkey";
+                      dkim = "dkim";
+                    }
+                  ];
+                }
+              ];
+            };
+            inherit (fixture) laptop;
+          };
+          json = pkgs.formats.json { };
+          toml = pkgs.formats.toml { };
+          files =
+            name:
+            let
+              inherit (systems.${name}) config;
+              # Its store paths, blanked below, are no references of the files.
+              system = builtins.fromJSON (
+                builtins.unsafeDiscardStringContext (builtins.readFile config.system.build.configuration)
+              );
+              blank = lib.mapAttrs (_: _: "");
+            in
+            pkgs.linkFarm name {
+              "requirements.json" = json.generate "requirements.json" config.locket.requirements;
+              "configuration.json" = json.generate "configuration.json" (
+                system
+                // {
+                  inputs = blank system.inputs;
+                  sources = blank system.sources;
+                }
+              );
+              "process.toml" = toml.generate "process.toml" config.locket.process;
+            };
+        in
+        pkgs.linkFarm "composed" (lib.mapAttrs (name: _: files name) systems);
     in
     {
       checks = {
@@ -66,7 +151,9 @@
         base = base.config.system.build.toplevel;
         # The configuration is read-only: a module that sets any of it, a role, a user, a file,
         # fails to evaluate, and the base system evaluates without one; a module sets the secrets
-        # the host's users read.
+        # the host's users read. What the fixture's hosts compose is the committed
+        # crates/build/tests/composed, which `passthru.composed` builds: copying it there rewrites
+        # them.
         configuration =
           let
             evaluates =
@@ -81,7 +168,10 @@
           assert !evaluates { locket.users = [ "mallory" ]; };
           assert !evaluates { locket.files = [ ]; };
           assert !evaluates { locket.membership.name = "other"; };
-          pkgs.emptyFile;
+          pkgs.runCommand "configuration" { passthru = { inherit composed; }; } ''
+            diff --recursive --unified ${../crates/build/tests/composed} ${composed}
+            touch $out
+          '';
         # A guest's shares, on declaration's fixture guest: each mounts at its path below its
         # user's home, and the directory above the nested one is that user's. The guest imports the
         # hypervisor's module: it serves the home of the first user it shares with its hypervisor
@@ -92,10 +182,7 @@
         # guest is refused each, by name.
         shares =
           let
-            guest =
-              (self.lib.compose (
-                lib.importTOML ../crates/build/tests/configuration/dev-3.toml // { platform = system; }
-              ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs; } { }).config;
+            guest = (here "dev-3").config;
             parents = guest.systemd.tmpfiles.settings."10-locket-shares";
             samba = guest.services.samba.settings;
             ssh = guest.systemd.services."hypervisor-ssh@".serviceConfig;
@@ -137,10 +224,8 @@
         # A host's secrets, on declaration's fixture guest, whose configuration holds the secrets
         # it may read rekeyed for it: `relay-key` of its module `dev-3`'s part `relay` and
         # `api-token` of its module `shell`'s part `zsh`, and its user `dyl`'s own
-        # `git-credentials` beside those two. The service `relay` reads `relay-key` sealed and
-        # `admin-password` derived, `api` reads `api-token` sealed and `admin-password` derived,
-        # and the host's users read `git-credentials`, linked at their git credentials, and
-        # `api-token`. The guest's system holds those it reads alone. The daemon's unit names none
+        # `git-credentials` beside those two, which it reads as `readers` states. The guest's
+        # system holds those it reads alone. The daemon's unit names none
         # of them and waits for no network; locket-secrets.service opens them, on a ramfs, before
         # each user's hjem activation; a service that reads one starts after it, takes it as its
         # credential, and restarts when a sealed one changes, and on no other's change. A sealed
@@ -149,35 +234,16 @@
         # user's name without a file gives the user nothing.
         secrets =
           let
-            configuration = lib.importTOML ../crates/build/tests/configuration/dev-3.toml // {
+            configuration = rendered "dev-3" // {
               platform = system;
             };
-            readers = {
-              systemd.services.relay.secrets = {
-                relay-key = "sealed";
-                admin-password = "derived";
-              };
-              systemd.services.api.secrets = {
-                api-token = "sealed";
-                admin-password = "derived";
-              };
-              locket.secrets = {
-                git-credentials.path = ".config/git/credentials";
-                api-token = true;
-              };
-            };
-            compose =
-              configuration: modules:
-              (self.lib.compose configuration ../crates/declaration/tests/fixture {
-                inherit (inputs) nixpkgs;
-              } { }).extendModules
-                { inherit modules; };
-            guest = (compose configuration [ readers ]).config;
+            extended = configuration: modules: (compose configuration).extendModules { inherit modules; };
+            guest = (extended configuration [ readers ]).config;
             inherit (configuration.readable) services;
             opened = guest.locket.process.secrets;
             # The guest with the relay key's sealed bytes replaced by the API token's.
             changed =
-              (compose (
+              (extended (
                 configuration
                 // {
                   readable = configuration.readable // {
@@ -196,7 +262,7 @@
             fails =
               modules:
               let
-                config = (compose configuration modules).config;
+                config = (extended configuration modules).config;
                 checked = builtins.tryEval (
                   builtins.deepSeq [
                     config.locket.secrets
@@ -229,7 +295,7 @@
               ];
             };
           assert
-            (compose configuration [ ]).config.locket.process.secrets == {
+            (extended configuration [ ]).config.locket.process.secrets == {
               services = { };
               users.dyl = { };
             };
@@ -300,10 +366,7 @@
         # `ttyAMA0` as a console, as Compute Engine's is.
         cloud =
           let
-            own =
-              (self.lib.compose (
-                lib.importTOML ../crates/build/tests/configuration/dev-5.toml // { platform = system; }
-              ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs; } { }).config;
+            own = (here "dev-5").config;
             serial = "console=ttyAMA0,115200";
           in
           assert own.networking.firewall.allowedUDPPorts == [ 23566 ];
@@ -320,13 +383,13 @@
         # What a NixOS host requires of the accounts, its modules' options and the ports its
         # firewall admits, as locket.requirements holds it for build::Requirements. A DKIM record
         # names a signing key a service reads, which the host derives; a record that names
-        # another secret, states `dkim` of another type, or states both `content` and `dkim`
-        # fails. A Resend domain's key is a sealed secret the host may read; another fails.
+        # another secret fails. A Resend domain's key is a sealed secret the host may read;
+        # another fails.
         requirements =
           let
             required =
-              (self.lib.compose (
-                lib.importTOML ../crates/build/tests/configuration/dev-5.toml
+              (compose (
+                rendered "dev-5"
                 // {
                   platform = system;
                   readable = {
@@ -340,7 +403,7 @@
                     users = { };
                   };
                 }
-              ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs; } { }).extendModules
+              )).extendModules
                 {
                   modules = [
                     {
@@ -403,29 +466,13 @@
               dkim = "other";
             }
           ];
-          assert fails [
-            {
-              type = "MX";
-              dkim = "dkim";
-            }
-          ];
-          assert fails [
-            {
-              type = "TXT";
-              content = "a";
-              dkim = "dkim";
-            }
-          ];
           assert required.config.locket.requirements.secrets.named == [ ];
           pkgs.emptyFile;
         # A NixOS host's system installs its membership, which this check builds, at
         # /etc/locket/membership.toml; the base system belongs to no locket and installs none.
         membership =
           let
-            host =
-              (self.lib.compose (
-                lib.importTOML ../crates/build/tests/configuration/dev-5.toml // { platform = system; }
-              ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs; } { }).config;
+            host = (here "dev-5").config;
           in
           assert !(base.config.environment.etc ? "locket/membership.toml");
           host.environment.etc."locket/membership.toml".source;
@@ -439,10 +486,7 @@
         # root without a password.
         darwin =
           let
-            host =
-              (self.lib.compose (
-                lib.importTOML ../crates/build/tests/configuration/laptop.toml // { platform = system; }
-              ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs nix-darwin; } fixture).config;
+            host = (here "laptop").config;
             daemon = host.launchd.daemons.locket.serviceConfig;
             command = lib.last daemon.ProgramArguments;
             rule = ''dyl ALL = (root) NOPASSWD: /nix/store/*/sw/bin/nix-env --profile /nix/var/nix/profiles/system --set /nix/store/*, /nix/store/*/activate ""'';

@@ -1,6 +1,5 @@
 platform = "aarch64-linux"
 state-version = "26.11"
-files-directory = "home"
 modules = []
 users = []
 files = []

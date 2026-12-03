@@ -1,7 +1,6 @@
 name = "laptop"
 platform = "aarch64-darwin"
 state-version = 6
-files-directory = "home"
 modules = ["modules/default/ssh", "modules/default/time.nix", "modules/darwin/dock.nix", "modules/laptop/computer", "modules/apps/alt", "modules/shell/tmux.nix", "modules/shell/zsh", "users/sam", "users/dyl"]
 users = ["sam", "dyl"]
 class = "darwin"

@@ -1,7 +1,7 @@
-# options.locket on NixOS, added to configuration.nix's submodule: the NixOS release the host was
-# first installed with, its system.stateVersion, which `state-version` states; the platforms it
-# builds for under binfmt; the UDP port its endpoint binds, which its firewall admits; and the
-# hypervisor it runs on as a guest, whose shares it mounts, with guest.nix. Beside them it declares
+# options.locket on NixOS, added to ../locket.nix's submodule: the NixOS release the host was first
+# installed with, its system.stateVersion, which `state-version` states; the platforms it builds
+# for under binfmt; the UDP port its endpoint binds, which its firewall admits; and the
+# hypervisor it runs on as a guest, whose shares guest.nix mounts. Beside them it declares
 # devices.nix's devices, which modules set: a guest's, which its hypervisor's system reads into the
 # guest's file, and of which a host that is no guest is refused any. Its users are normal users
 # with homes. The options' types read no `pkgs`, which nixpkgs.hostPlatform derives from them.
@@ -9,13 +9,7 @@
 let
   inherit (lib) mkOption types;
   cfg = config.locket;
-  inherit (import ../shares.nix lib) shares;
   devices = import ../devices.nix lib;
-
-  # A guest's shares, each at its path below its user's home, `users.users.<user>.home`.
-  mounts = lib.optionals (cfg.hypervisor != null) (
-    shares (user: config.users.users.${user}.home) cfg.hypervisor.users cfg.hypervisor.shares
-  );
 in
 {
   options.locket = mkOption {
@@ -61,37 +55,6 @@ in
       assertion = cfg.${device} == option.default || cfg.hypervisor != null;
       message = "host `${toString cfg.name}` sets `locket.${device}` to ${builtins.toJSON cfg.${device}}, but it is no guest: only a guest has ${device}";
     }) devices;
-
-    # A guest mounts each share at its path. A share the hypervisor does not offer leaves its
-    # path empty and the boot unaffected.
-    fileSystems = lib.listToAttrs (
-      map (
-        share:
-        lib.nameValuePair share.path {
-          device = share.tag;
-          fsType = "virtiofs";
-          options = [ "nofail" ];
-        }
-      ) mounts
-    );
-
-    # The directories between a user's home and a share belong to the user, as the rest of the
-    # home does: systemd creates a mount point's missing parents as root.
-    systemd.tmpfiles.settings."10-locket-shares" = lib.listToAttrs (
-      lib.concatMap (
-        share:
-        map (
-          directory:
-          lib.nameValuePair directory {
-            d = {
-              inherit (share) user;
-              inherit (config.users.users.${share.user}) group;
-              mode = "0755";
-            };
-          }
-        ) share.parents
-      ) mounts
-    );
 
     # The kernel takes the name from systemd-sysctl, which a switch restarts when its
     # configuration changes, so a host converged from the base system runs under its name.

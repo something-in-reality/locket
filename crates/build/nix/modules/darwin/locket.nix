@@ -1,7 +1,7 @@
 # services.locket on a darwin host: the Mac's locket process, the launchd daemon `locket`, which
 # runs as the host's primary user, `system.primaryUser`, serves ssh, logging in that user alone,
-# opens that user's secrets below services.locket.secrets, at `<user>/<name>` and read by it
-# alone, and switches the Mac to the system the locket's log names for it;
+# opens that user's secrets locket.secrets names, which locket.process holds, below
+# services.locket.secrets, at `<user>/<name>` and read by it alone, and switches the Mac to the system the locket's log names for it;
 # and the sudoers rule that lets that user run, without a password, the commands that switch the
 # Mac's system, which locket.switch-commands states as the process runs them.
 #
@@ -11,7 +11,7 @@
 # nix-darwin's activation needs to update /Applications/Nix Apps outside a graphical session. A
 # permission names its program by path and by the hash of its code, and the launcher's change
 # with neither locket nor the locket's nixpkgs, so the permission is granted once.
-{ self }:
+{ self, configuration }:
 {
   config,
   lib,
@@ -43,6 +43,17 @@ in
 
   config = lib.mkMerge [
     {
+      # The process, `configuration`'s, opening the primary user's secrets of those
+      # locket.secrets names.
+      locket.process = configuration.process // {
+        secrets = {
+          services = { };
+          users = lib.genAttrs (lib.optional (user != null) user) (
+            user: lib.intersectAttrs cfg.secrets (cfg.readable.users.${user} or { })
+          );
+        };
+      };
+
       assertions = [
         {
           assertion = user != null;

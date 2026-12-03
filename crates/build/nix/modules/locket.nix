@@ -1,12 +1,14 @@
 # options.locket: the host's configuration, which build writes and compose reads with
-# builtins.fromTOML, as one submodule option of read-only options: compose's definition is the
-# one definition of each, and every module reads them. This module declares the options both
-# classes hold, among them `process`, what the host's process reads, which each class's
-# locket.nix writes as its `--config`, protocol::process::Process; nixos/configuration.nix and
-# darwin/configuration.nix add each class's own. Beside them it declares `secrets`, which modules
-# set: the secrets the host's users read. Its name is the hostname, its platform nixpkgs.hostPlatform, and its membership
-# /etc/locket/membership.toml, which locket's reach commands read. services.locket.package is the
-# locket the host carries, by default the one that evaluated it. The system's ssh client
+# builtins.fromTOML, as one submodule option of read-only options: one definition of each,
+# compose's or one module's, and every module reads them. This module declares the options both
+# classes hold, among them `process`, what the host's process reads, protocol::process::Process,
+# which nixos/secrets.nix and darwin/locket.nix compose and each class's locket.nix writes as its
+# `--config`; and `requirements`, what the host requires of the locket, as build::Requirements
+# reads it, `secrets` defined here and on NixOS `accounts` by nixos/accounts.nix.
+# nixos/configuration.nix and darwin/configuration.nix add each class's own. Beside them it declares `secrets`, which modules set: the secrets the host's users
+# read. Its name is the hostname, its platform nixpkgs.hostPlatform, and its membership
+# /etc/locket/membership.toml, which locket's reach commands read. services.locket.package is
+# the locket the host carries, by default the one that evaluated it. The system's ssh client
 # configuration includes each user's `~/.ssh/locket/<locket>/config`, which `locket ssh` writes,
 # so plain `ssh <host>` reaches a locket's host as `locket ssh` does.
 { self }:
@@ -19,13 +21,31 @@
 let
   inherit (lib) mkOption types;
   cfg = config.locket;
+  configured = import ./configured.nix;
 
+  # A path below a home: relative, of plain components, without `.`, `..` or empty ones.
+  relative =
+    types.addCheck types.str (
+      path:
+      !lib.hasPrefix "/" path
+      && lib.all (
+        part:
+        !lib.elem part [
+          ""
+          "."
+          ".."
+        ]
+      ) (lib.splitString "/" path)
+    )
+    // {
+      description = "relative path of plain components";
+    };
 in
 {
   options.locket = mkOption {
     type = types.submodule {
       options =
-        lib.mapAttrs (_: import ./configured.nix) {
+        lib.mapAttrs (_: configured) {
           name = mkOption {
             type = types.nullOr types.str;
             description = "The host's name; null on the base system, which composes no host.";
@@ -40,10 +60,6 @@ in
           platform = mkOption {
             type = types.str;
             description = "The platform the system builds for.";
-          };
-          files-directory = mkOption {
-            type = types.str;
-            description = "The name of the directories, at any depth of an import, that hold managed files rather than module source.";
           };
           modules = mkOption {
             type = types.listOf types.str;
@@ -76,15 +92,11 @@ in
           };
           readable = mkOption {
             type = types.attrsOf types.anything;
-            description = "Every secret the host may read, each rekeyed for it, as declaration::Readable writes them: `services`, each own secret of the modules the host lists by name, and `users`, by user, each user's own secrets and those modules', the user's first. compose adds those the host's configuration names to `process`.";
+            description = "Every secret the host may read, each rekeyed for it, as declaration::Readable writes them: `services`, each own secret of the modules the host lists by name, and `users`, by user, each user's own secrets and those modules', the user's first. Each class's secrets module adds those the host's configuration names to `process`.";
           };
           process = mkOption {
             type = types.attrsOf types.anything;
             description = "What the host's process reads: its users, the secrets the host reads, each rekeyed for it, and its roles.";
-          };
-          requirements = mkOption {
-            type = types.attrsOf types.anything;
-            description = "What the host requires of the locket, as build::Requirements reads it: `secrets`, those its process opens and the names locket.secrets gives its users; and on NixOS `accounts`, the names it answers to, the records its zones hold, each port its firewall admits as `<port>[-<port>]/<protocol>`, and the Resend domains it sends from.";
           };
           membership = mkOption {
             type = types.nullOr (types.attrsOf types.anything);
@@ -92,12 +104,22 @@ in
           };
         }
         // {
+          requirements = mkOption {
+            type = types.submodule {
+              options.secrets = configured (mkOption {
+                type = types.attrsOf types.anything;
+                description = "The secrets the host's process opens, and the names locket.secrets gives its users.";
+              });
+            };
+            internal = true;
+            description = "What the host requires of the locket: `secrets`, and on NixOS `accounts`.";
+          };
           secrets = mkOption {
             type = types.attrsOf (
               types.coercedTo (types.enum [ true ]) (_: { }) (
                 types.submodule {
                   options.path = mkOption {
-                    type = types.nullOr types.str;
+                    type = types.nullOr relative;
                     default = null;
                     description = "The path below each reading user's home the secret is also linked at: relative, of plain components, and claimed by no `home/` file or other secret.";
                   };
@@ -136,6 +158,10 @@ in
   };
 
   config = {
+    locket.requirements.secrets = {
+      opened = cfg.process.secrets;
+      named = lib.attrNames cfg.secrets;
+    };
     nixpkgs.hostPlatform = cfg.platform;
     networking.hostName = lib.mkIf (cfg.name != null) cfg.name;
     environment.systemPackages = [ config.services.locket.package ];

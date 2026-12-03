@@ -1,7 +1,10 @@
-# The host's secrets on NixOS: locket-secrets.service, the one unit that opens them below
-# services.locket.secrets, `/run/locket`; and systemd.services.<name>.secrets, the secrets a
-# service reads, each sealed, derived or an Ed25519 signing key, which order the service after the opener, load into it
-# as credentials, and restart it when a sealed one changes.
+# The host's secrets on NixOS: systemd.services.<name>.secrets, the secrets a service reads, each
+# sealed, derived or an Ed25519 signing key, which order the service after the opener, load into
+# it as credentials, and restart it when a sealed one changes; locket.process, `configuration`'s
+# process holding of the secrets the host may read those it reads alone, so its system holds no
+# other; and locket-secrets.service, the one unit that opens them below services.locket.secrets,
+# `/run/locket`.
+{ configuration }:
 {
   config,
   lib,
@@ -17,6 +20,51 @@ let
   # The generations the link names one of, on a ramfs: secrets stay in memory and never reach
   # swap, which a tmpfs may write its pages to.
   generations = "${link}.d";
+
+  # Each name of systemd.services.<unit>.secrets with its kind and the unit that states it first.
+  # A name read as two kinds, or named like a user whose secrets are at `/run/locket/<user>`,
+  # fails evaluation, naming both.
+  services =
+    let
+      stated = lib.concatLists (
+        lib.mapAttrsToList (
+          unit: service: lib.mapAttrsToList (name: kind: { inherit unit name kind; }) service.secrets
+        ) config.systemd.services
+      );
+    in
+    lib.mapAttrs (
+      name: secrets:
+      let
+        first = lib.head secrets;
+        other = lib.findFirst (secret: secret.kind != first.kind) null secrets;
+      in
+      if other != null then
+        throw "conflicting kinds of secret `${name}`: `${first.kind}` at ${at first} and `${other.kind}` at ${at other}"
+      else if lib.elem name config.locket.users then
+        throw "secret `${name}` at ${at first} is named like user `${name}`, whose secrets are at `/run/locket/${name}`"
+      else
+        first
+    ) (lib.groupBy (secret: secret.name) stated);
+  at = secret: "`systemd.services.${secret.unit}.secrets.${secret.name}`";
+
+  # A service's secret as the process reads it: a sealed one as `{ sealed = <secret>; }`, which a
+  # listed module's own file must hold; a derived one or a signing key as its kind, which none
+  # may hold.
+  inherit (config.locket) readable;
+  opened =
+    secret:
+    if secret.kind == "sealed" then
+      {
+        sealed =
+          readable.services.${secret.name}
+            or (throw "secret `${secret.name}` at ${at secret} not found: no module the host lists holds `<part>/secrets/${secret.name}.secret`; seal it with `locket seal modules/<module>/<part>/secrets/${secret.name}.secret`");
+      }
+    else if readable.services ? ${secret.name} then
+      throw "derived secret `${secret.name}` at ${at secret} has the sealed file `${
+        lib.head readable.services.${secret.name}."associated-data"
+      }`; read it as `sealed` or remove the file"
+    else
+      secret.kind;
 
   # What reading `secrets`, each name's kind, gives a service.
   read =
@@ -152,6 +200,16 @@ in
   };
 
   config = {
+    # Each service's secrets, and each of the host's users' of those locket.secrets names.
+    locket.process = configuration.process // {
+      secrets = {
+        services = lib.mapAttrs (_: opened) services;
+        users = lib.genAttrs config.locket.users (
+          user: lib.intersectAttrs config.locket.secrets (readable.users.${user} or { })
+        );
+      };
+    };
+
     # A ramfs, which never swaps: secrets stay in memory, as sops-nix and agenix keep theirs.
     systemd.mounts = [
       {

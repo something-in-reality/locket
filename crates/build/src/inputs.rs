@@ -49,32 +49,10 @@ pub(crate) fn source() -> FlakeRef {
     }
 }
 
-/// The `outputs` of the locket's flake, which hold the system of each file of `hosts/` and of
-/// `bases/` in the flake's tree in the store, beside `infrastructure`, the reference to the
-/// declaration tree. Each file is a configuration as TOML; locket's `lib.compose` composes it
-/// over the declaration tree, the flake's inputs and the systems of its directory, of which a
-/// darwin host reads its guests'. Evaluating an attribute of a tree pinned by its NAR hash is
-/// answered by nix's evaluation cache once nix has evaluated it.
-const OUTPUTS: &str = r#"  outputs =
-    inputs:
-    let
-      locketInputs = builtins.removeAttrs inputs [ "self" ];
-      infrastructure = builtins.fetchTree (builtins.readFile ./infrastructure);
-      systems =
-        directory:
-        let
-          composed = builtins.mapAttrs (
-            name: _:
-            inputs.locket.lib.compose (builtins.fromTOML (builtins.readFile (directory + "/${name}"))) infrastructure locketInputs composed
-          ) (builtins.readDir directory);
-        in
-        composed;
-    in
-    {
-      hosts = systems ./hosts;
-      bases = systems ./bases;
-    };
-"#;
+/// The `outputs` of the locket's flake: locket's `lib.outputs`, which composes the system of each
+/// file of `hosts/` and of `bases/` in the flake's tree over the declaration tree `infrastructure`
+/// references.
+const OUTPUTS: &str = "  outputs = inputs: inputs.locket.lib.outputs inputs;\n";
 
 /// The expression whose attribute `inputs` reads each module's inputs: `inputs` of each module of
 /// `modules`, a TOML list below the declaration `infrastructure`, by the module's

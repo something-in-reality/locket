@@ -1,11 +1,37 @@
 # What a NixOS host requires of the locket's accounts, set by its modules and merged by the module
 # system: the names it answers to, the records its zones hold, and the Resend domains it sends
-# from. compose reads them, with the ports networking.firewall admits, into
-# locket.requirements.accounts, and `deploy` derives the accounts' resources from them. A darwin
-# host has none of these options.
-{ lib, ... }:
+# from. They and the ports networking.firewall admits on every interface, each as
+# `<port>[-<port>]/<protocol>`, are locket.requirements.accounts, from which `deploy` derives the
+# accounts' resources; `provision` validates the records. A darwin host has none of these
+# options.
+{ config, lib, ... }:
 let
   inherit (lib) mkOption types;
+  cfg = config.locket;
+  inherit (config.networking) firewall;
+
+  # A record of `base` as stated, whose `dkim` names a signing key a service of the host reads,
+  # else evaluation fails.
+  signed =
+    base: record:
+    if record.dkim != null && cfg.process.secrets.services.${record.dkim} or null != "ed25519" then
+      throw "DKIM key `${record.dkim}` of record `${record.type}` of `locket.dns.\"${base}\"` is no signing key a service reads: read it as `systemd.services.<unit>.secrets.${record.dkim} = \"ed25519\"`"
+    else
+      record;
+
+  # A domain's sender as stated, its key the own sealed secret of a module the host lists, else
+  # evaluation fails.
+  sender =
+    domain: sender:
+    if cfg.readable.services ? ${sender.key} then
+      sender
+    else
+      throw "Resend key `${sender.key}` of `locket.resend.\"${domain}\"` not found: no module the host lists holds `<part>/secrets/${sender.key}.secret`; seal it with `locket seal modules/<module>/<part>/secrets/${sender.key}.secret`";
+
+  ports =
+    protocol: ports: ranges:
+    map (port: "${toString port}/${protocol}") ports
+    ++ map (range: "${toString range.from}-${toString range.to}/${protocol}") ranges;
 
   # A DNS name: labels joined by dots, without a trailing dot.
   domain = types.strMatching "[^.[:space:]]+(\\.[^.[:space:]]+)*";
@@ -158,7 +184,24 @@ in
             share one Resend team remove each other's domains.
           '';
         };
+        requirements = mkOption {
+          type = types.submodule {
+            options.accounts = import ../configured.nix (mkOption {
+              type = types.attrsOf types.anything;
+              description = "What the host requires of the accounts: the names it answers to, the records its zones hold, each port its firewall admits, and the Resend domains it sends from.";
+            });
+          };
+        };
       };
     };
+  };
+
+  config.locket.requirements.accounts = {
+    inherit (cfg) names;
+    resend = lib.mapAttrs sender cfg.resend;
+    dns = lib.mapAttrs (base: map (signed base)) cfg.dns;
+    ports =
+      ports "tcp" firewall.allowedTCPPorts firewall.allowedTCPPortRanges
+      ++ ports "udp" firewall.allowedUDPPorts firewall.allowedUDPPortRanges;
   };
 }

@@ -45,4 +45,4 @@ pub use manifest::{CHAIN, LOCKET, hosts, lock, lockets};
 pub use membership::{MEMBERSHIP, Membership, Pinned};
 pub use provision::google_cloud::Zone;
 pub use secret::{Readable, SECRETS, Secret, unseal};
-pub use tree::{HOME, directory};
+pub use tree::directory;

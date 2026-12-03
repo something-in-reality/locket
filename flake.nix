@@ -47,16 +47,17 @@
         "x86_64-linux"
         "aarch64-darwin"
       ];
+      # What builds, checks and develops locket.
       imports = [
-        ./nix/workspace.nix
+        ./nix/package.nix
         ./nix/checks.nix
         ./nix/dev.nix
-        ./nix/darwin/launcher.nix
       ];
-      flake.lib.compose = import ./nix/compose.nix { inherit self; };
-      # locket's packages in a host's package set, as this flake builds them for its platform.
-      flake.overlays.default = final: _: {
-        inherit (self.packages.${final.stdenv.hostPlatform.system}) locket;
+      # What a locket's flake calls: `lib.outputs`, the `outputs` of the flake `build` writes,
+      # which composes each host with `lib.compose`.
+      flake.lib = {
+        compose = import ./crates/build/nix/compose.nix { inherit self; };
+        outputs = import ./crates/build/nix/outputs.nix { inherit self; };
       };
     };
 }

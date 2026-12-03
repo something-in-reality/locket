@@ -67,8 +67,8 @@ impl TryFrom<String> for ModuleName {
 
 /// The tree of a part's managed files, `<part>/home/`, landing below each carrying user's home.
 ///
-/// A part's store copy leaves it out; `lib.compose` reads it from the host's configuration.
-pub const HOME: &str = "home";
+/// A part's store copy, `lib.compose`'s, leaves it out.
+pub(crate) const HOME: &str = "home";
 
 /// The `.nix` file a part's directory holds, which `import <dir>` resolves the part through.
 const DEFAULT_NIX: &str = "default.nix";

@@ -46,8 +46,6 @@ pub(crate) struct Configuration {
     platform: Platform,
     /// The system's `system.stateVersion`, as the locket's file states it.
     state_version: StateVersion,
-    /// The name of the directories that hold managed files rather than module source, `home/`.
-    files_directory: &'static str,
     /// The infrastructure modules the host's imports hold.
     modules: Vec<String>,
     /// The users the host carries.
@@ -191,7 +189,6 @@ impl Configuration {
             name: Some(host.name().clone()),
             platform: host.platform(),
             state_version,
-            files_directory: declaration::HOME,
             modules: host.modules().to_vec(),
             users: host.users().to_vec(),
             files: host.files().to_vec(),
@@ -208,7 +205,6 @@ impl Configuration {
             name: None,
             platform,
             state_version,
-            files_directory: declaration::HOME,
             modules: Vec::new(),
             users: Vec::new(),
             files: Vec::new(),

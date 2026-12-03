@@ -1,4 +1,4 @@
-# The workspace's toolchain: rustup reads it, and nix/workspace.nix builds the
+# The workspace's toolchain: rustup reads it, and nix/package.nix builds the
 # nix toolchain from it with rust-overlay's `fromRustupToolchainFile`.
 [toolchain]
 channel = "1.100.0"

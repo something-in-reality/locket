@@ -1,0 +1,88 @@
+{
+  "configuration": {
+    "class": "nixos",
+    "emulated-systems": [],
+    "files": [
+      {
+        "owner": "dyl",
+        "path": ".ssh/config",
+        "source": "modules/default/ssh/home/.ssh/config"
+      },
+      {
+        "owner": "dyl",
+        "path": ".zshrc",
+        "source": "modules/shell/zsh/home/.zshrc"
+      },
+      {
+        "owner": "dyl",
+        "path": ".config/git/config",
+        "source": "users/dyl/home/.config/git/config"
+      }
+    ],
+    "hypervisor": {
+      "shares": [
+        "code",
+        ".config/locket"
+      ],
+      "users": [
+        "dyl"
+      ]
+    },
+    "membership": {
+      "locket": {
+        "id": "208de09e6948c8f7d7bfe39eec074c41ccb4e248aead2e7b68c5a4923bb4d80b",
+        "log": "faeb64af5f1ca46a1dd03b87b0493da8a7b5b29d04f81cc060c0420134ce758b"
+      },
+      "name": "dev"
+    },
+    "modules": [
+      "modules/default/ssh",
+      "modules/default/time.nix",
+      "modules/nixos/firewall.nix",
+      "modules/nixos/openssh.nix",
+      "modules/nixos/tuning.nix",
+      "modules/dev-3/console.nix",
+      "modules/dev-3/desktop.nix",
+      "modules/dev-3/relay",
+      "modules/shell/tmux.nix",
+      "modules/shell/zsh",
+      "users/dyl"
+    ],
+    "name": "dev-3",
+    "platform": "aarch64-linux",
+    "port": 23566,
+    "resend": {},
+    "secrets": {
+      "admin-password": "derived",
+      "api-token": "sealed",
+      "dkim": "ed25519",
+      "relay-key": "sealed"
+    },
+    "state-version": "26.11",
+    "users": [
+      "dyl"
+    ]
+  },
+  "inputs": {
+    "hypervisor": "",
+    "locket": "",
+    "nix-darwin": "",
+    "nixpkgs": ""
+  },
+  "sources": {
+    "modules/default/ssh": "",
+    "modules/default/ssh/home/.ssh/config": "",
+    "modules/default/time.nix": "",
+    "modules/dev-3/console.nix": "",
+    "modules/dev-3/desktop.nix": "",
+    "modules/dev-3/relay": "",
+    "modules/nixos/firewall.nix": "",
+    "modules/nixos/openssh.nix": "",
+    "modules/nixos/tuning.nix": "",
+    "modules/shell/tmux.nix": "",
+    "modules/shell/zsh": "",
+    "modules/shell/zsh/home/.zshrc": "",
+    "users/dyl": "",
+    "users/dyl/home/.config/git/config": ""
+  }
+}

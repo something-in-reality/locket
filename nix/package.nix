@@ -1,5 +1,6 @@
-# The Cargo workspace through crane, on the toolchain rust-toolchain.toml names: the package, and
-# the `workspace` build that checks.nix and dev.nix take their crane library and arguments from.
+# locket's packages: the Cargo workspace through crane, on the toolchain rust-toolchain.toml
+# names, and the `workspace` build that checks.nix and dev.nix take their crane library and
+# arguments from; and on a Mac the launcher launchd runs as the daemon `locket`.
 { inputs, ... }:
 {
   perSystem =
@@ -7,6 +8,7 @@
       config,
       lib,
       pkgs,
+      system,
       ...
     }:
     let
@@ -96,6 +98,17 @@
         # `locket` of every locket's flake the binary derives: a reference in the binary, so its
         # closure holds it.
         locket = binary "locket" { LOCKET_SOURCE = "path:${inputs.self}"; };
+      }
+      // lib.optionalAttrs hostPlatform.isDarwin {
+        # The launcher, built by `launcher-nixpkgs` alone, so neither its store path nor its bytes
+        # change with the locket's nixpkgs or with locket.
+        launcher =
+          inputs.launcher-nixpkgs.legacyPackages.${system}.runCommandCC "locket-launcher"
+            { meta.mainProgram = "locket-launcher"; }
+            ''
+              mkdir -p $out/bin
+              $CC -O2 -Wall -Werror -o $out/bin/locket-launcher ${./launcher.c}
+            '';
       };
     };
 }

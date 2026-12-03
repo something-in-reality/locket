@@ -44,10 +44,11 @@ crates/protocol/     the records, the topology, admission, the relay preset, the
 crates/provision/    accounts/: the accounts, the plan, each provider, cloud hosts
 crates/closure/      a nix closure as a hash sequence: added from nix's store, installed into it
 crates/declaration/  the locket's file, the tree walk, secrets, accounts/
-crates/build/        the locket's flake, evaluation, each host's configuration, images and disks
+crates/build/        the locket's flake, evaluation, each host's configuration, images and disks;
+                     nix/: lib.compose, lib.outputs, options.locket, the NixOS and darwin modules
 crates/daemon/       `locket daemon`: one process over a platform, systemd's or launchd's, and its switch
 bin/locket/          the commands: deploy's pipeline, discovery, how a machine is created, a host's line, the settings
-nix/                 lib.compose, options.locket, the NixOS and darwin modules, the package
+nix/                 locket's package, checks and development shell
 ```
 
 The lockets this locket deploys live in `~/code/infrastructure`, a separate repository.
@@ -98,15 +99,16 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
   `deploy` on its Mac, run by the hypervisor (an input of locket's flake); a cloud host by
   `deploy`'s accounts section, in the project its `system` names, or else the one
   `accounts/google-cloud/` declares. A cloud host holding `builder` needs about 8 GB of memory, to
-  build locket. A Mac's system writes each guest's file for the hypervisor (`nix/darwin/guests.nix`,
-  its keys in the hypervisor's CLAUDE.md "Interface") from the guest's `system` table, `memory`,
-  `disk`, `shares` and `nested-virtualization`, and from the guest's own system its devices,
-  `nix/devices.nix`'s options: `locket.displays`, the windows of its desktop, a `u32` as the
-  hypervisor reads it, and `locket.sound`, which modules set and a host that is not a guest is
-  refused. `lib.compose` takes the locket's systems by name, and a darwin host reads each guest's
-  devices of them; a guest's system reads nothing of its hypervisor's. The hypervisor powers a guest
-  with a display off at stop instead of saving it; `diff` names a change of a guest's memory, disk,
-  displays or sound, and that power-off where a guest gains a display.
+  build locket. A Mac's system writes each guest's file for the hypervisor
+  (`crates/build/nix/modules/darwin/guests.nix`, its keys in the hypervisor's CLAUDE.md "Interface")
+  from the guest's `system` table, `memory`, `disk`, `shares` and `nested-virtualization`, and from
+  the guest's own system its devices, `crates/build/nix/modules/devices.nix`'s options:
+  `locket.displays`, the windows of its desktop, a `u32` as the hypervisor reads it, and
+  `locket.sound`, which modules set and a host that is not a guest is refused. `lib.compose` takes
+  the locket's systems by name, and a darwin host reads each guest's devices of them; a guest's
+  system reads nothing of its hypervisor's. The hypervisor powers a guest with a display off at stop
+  instead of saving it; `diff` names a change of a guest's memory, disk, displays or sound, and that
+  power-off where a guest gains a display.
 - **Images.** A new NixOS host boots the base image of its platform and state version, which
   composes no host and is the same for every host of them, whenever the locket can then deliver
   its system: when the log answers it, because another host holds the log, and a builder other
@@ -166,23 +168,23 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
   stage changes and at coarse steps within one, best-effort through one task per process
   (`daemon`'s `tasks::progress`), so an append never delays or fails a deployment; `status` shows
   the furthest toward the newest `Declaration` until the host's `Status` names its system.
-- **Secrets.** A host reads only the secrets its configuration names, and only its listed
-  modules' and users' own. `systemd.services.<unit>.secrets = { <name> = "sealed" | "derived" |
-  "ed25519"; }`: a sealed name is the own `<part>/secrets/<name>.secret` of exactly one listed
-  module, unique across the module's parts, a derived one is `Seed<Host>::derived_secret(name)`
-  (a BLAKE3 label, 64 hex digits) and an
-  `ed25519` one `Seed<Host>::ed25519_key(name)`, written as PKCS#8 v1 PEM (RFC 8410), whose public
-  key a `locket.dns` record with `dkim = "<name>"` publishes (RFC 8463); neither has a file; one
-  kind per name per host. `locket.secrets.<name> = true | { path; }` gives each user the host lists their
-  own `users/<user>/secrets/<name>.secret`, else a listed module's, and nothing without either.
-  `declaration` rekeys every candidate for each host (`Readable`, with associated data
-  `[source, placement]`); `lib.compose` keeps the named ones in `locket.process.secrets`, so no
-  other reaches the closure, each service secret once by name as `process::Secret`, and the opener
-  refuses one whose placement is not where it writes it. On NixOS the oneshot `locket-secrets.service` alone opens them, on a
-  ramfs behind `/run/locket`: a service's at `/run/locket/<name>`, root's, loaded as a credential
-  and restarting the unit when a sealed one changes; a user's at `/run/locket/<user>/<name>`, the
-  user's alone, linked at `path` in the home. A Mac's process opens its primary user's at its
-  start. `diff` lists each service secret with its source and notes missing and unread files.
+- **Secrets.** A host reads only the secrets its configuration names, and only its listed modules'
+  and users' own. `systemd.services.<unit>.secrets = { <name> = "sealed" | "derived" | "ed25519";
+  }`: a sealed name is the own `<part>/secrets/<name>.secret` of exactly one listed module, unique
+  across the module's parts, a derived one is `Seed<Host>::derived_secret(name)` (a BLAKE3 label, 64
+  hex digits) and an `ed25519` one `Seed<Host>::ed25519_key(name)`, written as PKCS#8 v1 PEM (RFC
+  8410), whose public key a `locket.dns` record with `dkim = "<name>"` publishes (RFC 8463); neither
+  has a file; one kind per name per host. `locket.secrets.<name> = true | { path; }` gives each user
+  the host lists their own `users/<user>/secrets/<name>.secret`, else a listed module's, and nothing
+  without either. `declaration` rekeys every candidate for each host (`Readable`, with associated
+  data `[source, placement]`); the class's secrets module keeps the named ones in
+  `locket.process.secrets`, so no other reaches the closure, each service secret once by name as
+  `process::Secret`, and the opener refuses one whose placement is not where it writes it. On NixOS
+  the oneshot `locket-secrets.service` alone opens them, on a ramfs behind `/run/locket`: a
+  service's at `/run/locket/<name>`, root's, loaded as a credential and restarting the unit when a
+  sealed one changes; a user's at `/run/locket/<user>/<name>`, the user's alone, linked at `path` in
+  the home. A Mac's process opens its primary user's at its start. `diff` lists each service secret
+  with its source and notes missing and unread files.
 - **The switch.** `locket switch`, a transient systemd unit, records its trial, activates as
   `switch-to-configuration test`, and commits the profile and boot entry once the process has
   folded the log while running the target; otherwise it reactivates the previous system and the
@@ -202,17 +204,17 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
   happens. `deploy` reads what each account holds and creates, updates, replaces and removes, asking
   nothing. Each kind states its rules once as a `kind::Info`; each provider implements `Provider`.
 - **Requirements.** A NixOS host's modules state what it needs of the accounts (`locket.names`,
-  `locket.dns`, `locket.resend`, and the ports `networking.firewall` admits), which compose reads
-  into `locket.requirements.accounts`, and `Declared::with_requirements` derives the
-  resources: the cloud host's firewall rule, each record in the zone that contains it, marked by
-  its comment `locket <id> <host>`, and each Resend domain as an account managed with the sealed
-  key its `key` names. A zone's client reads its unmarked records and the locket's own, so other
-  lockets' records stay theirs; a file record that becomes derived is marked by an update. A
-  record that waits on another resource (an address, a Resend domain) is `Change::Pending` on it
-  and the pass makes it in a second round. Nothing is stored: the configuration of the system the
-  log's newest `Declaration` names for each host holds its Resend domains with their keys rekeyed
-  for it, and a domain no host states any longer is removed with that key. No zone or Resend
-  account is read when a host fails to evaluate.
+  `locket.dns`, `locket.resend`, and the ports `networking.firewall` admits), which
+  `crates/build/nix/modules/nixos/accounts.nix` reads into `locket.requirements.accounts`, and
+  `Declared::with_requirements` derives the resources: the cloud host's firewall rule, each record
+  in the zone that contains it, marked by its comment `locket <id> <host>`, and each Resend domain
+  as an account managed with the sealed key its `key` names. A zone's client reads its unmarked
+  records and the locket's own, so other lockets' records stay theirs; a file record that becomes
+  derived is marked by an update. A record that waits on another resource (an address, a Resend
+  domain) is `Change::Pending` on it and the pass makes it in a second round. Nothing is stored: the
+  configuration of the system the log's newest `Declaration` names for each host holds its Resend
+  domains with their keys rekeyed for it, and a domain no host states any longer is removed with
+  that key. No zone or Resend account is read when a host fails to evaluate.
 - **Commands.** `deploy`, `diff`, `status`, `ssh`, `new`, `seal`, `update` and `image`, flat,
   with `-C <DIR>` the one option, take a locket as an argument where one is needed (`ssh` as
   `<locket>/<host>` when a host's name is not unique on the chain). The plumbing a unit or host
@@ -234,6 +236,7 @@ Stored on purpose: a host's journal cursor and a switch's trial, and the mode of
 | Decisions are pure | `crates/protocol/clippy.toml` refuses `now()`; `protocol/tests/replay.rs` |
 | Illegal states do not compile | `crates/*/tests/ui`, held by `trybuild` |
 | A persisted value has one encoding | `protocol/tests/golden.rs` and each format's known-answer test |
+| Nix reads what Rust writes, and Rust what Nix writes | `build/tests/configuration/`, `BLESS=1`; `build/tests/composed/`, the `configuration` check's `composed` |
 | Failures are records | `deploy::locket::{failed_build, failed_switch}`; the log client's and the daemon's tests |
 | Derived, not stored | `deploy::locket::wiped_state`; the builder's out-link test |
 
@@ -241,15 +244,17 @@ Stored on purpose: a host's journal cursor and a switch's trial, and the mode of
 
 - A place a host runs: a variant of `declaration::Machine`, and its row in
   `bin/locket/src/create.rs`.
-- A kind of host: a class in `nix/compose.nix`, and a `Platform` in `daemon`.
+- A kind of host: a class in `crates/build/nix/compose.nix` with its `modules/<class>/`, and a
+  `Platform` in `daemon`.
 - A record: a `log::Payload` with its topic, its writers in `protocol`'s `Writers::of`, its
   decisions on `protocol::fold::Ref`.
 - A provider: a module of `provision` implementing `Provider`, each kind with its `Info`.
 - A secret a NixOS unit reads: `modules/<module>/<part>/secrets/<name>.secret` and
   `systemd.services.<unit>.secrets.<name> = "sealed"`, or `"derived"` or `"ed25519"` with no file
-  (`nix/nixos/secrets.nix`), read at `%d/<name>`.
-- A device a guest's hypervisor gives it: an option of `nix/devices.nix`, its key in
-  `nix/darwin/guests.nix`, and its words in `SystemConfiguration::changes`.
+  (`crates/build/nix/modules/nixos/secrets.nix`), read at `%d/<name>`.
+- A device a guest's hypervisor gives it: an option of `crates/build/nix/modules/devices.nix`, its
+  key in `crates/build/nix/modules/darwin/guests.nix`, and its words in
+  `SystemConfiguration::changes`.
 - A kind of value a host derives by name: a context label beside `DERIVED_SECRET` in
   `identity::seed`, through `Seed<Host>::derived`.
 - A thing a host's configuration requires of the locket: a field of `build::Requirements`, read
@@ -312,7 +317,7 @@ Stored on purpose: a host's journal cursor and a switch's trial, and the mode of
   never replaces the primary one; an answer carrying an error in-band is checked before use.
 - Exit codes: 0 converged, 1 failed, 2 usage, 75 unfinished (transient, or hosts pending), 130
   interrupted. Panics are `expect("<the invariant>")`, never on input.
-- Versions: the release version is one line in `nix/workspace.nix`; the crates are `0.0.0`. A
+- Versions: the release version is one line in `nix/package.nix`; the crates are `0.0.0`. A
   persisted form that changes bumps its `identity::Format` version.
 - Conventional commits; a breaking change carries `!`. No attribution trailers.
 
@@ -320,7 +325,7 @@ Stored on purpose: a host's journal cursor and a switch's trial, and the mode of
 
 1. The rapid gate, then the build gate (above): the package, clippy, every test with the
    compile-fail tests and doctests, and the module evaluations, in the sandbox.
-2. Bump `version` in `nix/workspace.nix`, add the release to `CHANGELOG.md`, commit `chore:
+2. Bump `version` in `nix/package.nix`, add the release to `CHANGELOG.md`, commit `chore:
    release <version>`, tag `v<version>`, push both.
 3. In `~/code/infrastructure`: install the release's `locket`, then `locket diff` and
    `locket deploy`, and commit the lock it wrote.
