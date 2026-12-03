@@ -16,7 +16,7 @@ pub enum Error {
     #[error(transparent)]
     Object(#[from] object::Error),
     /// A provider of a closure was unreachable.
-    #[error("failed to connect to {provider}")]
+    #[error("failed to connect to `{provider}`")]
     Connect {
         /// The provider.
         provider: EndpointId,
@@ -24,7 +24,7 @@ pub enum Error {
         source: ConnectError,
     },
     /// A provider failed to serve a closure's blobs.
-    #[error("failed to fetch build `{closure}` from {provider}")]
+    #[error("failed to fetch build `{closure}` from `{provider}`")]
     Fetch {
         /// The closure.
         closure: Closure,

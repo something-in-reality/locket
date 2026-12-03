@@ -160,7 +160,7 @@ pub async fn install(
         let Err(error) = installed.await else {
             return Ok(());
         };
-        warn!(%closure, error = %Report::new(&error), "installing from the blob store; streaming from the providers");
+        warn!(%closure, error = %Report::new(&error), "failed to install from blob store");
     }
     let mut refusal = None;
     for provider in providers {
