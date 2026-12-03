@@ -71,7 +71,7 @@ fn key(hash: Hash) -> Path {
 
 /// Returns `blobs` as a hash sequence, the bytes of the sequence and of each blob by its hash.
 fn sequence(blobs: &[Vec<u8>]) -> (HashAndFormat, Vec<(Hash, Vec<u8>)>) {
-    let listed: HashSeq = blobs.iter().map(|blob| Hash::new(blob)).collect();
+    let listed: HashSeq = blobs.iter().map(Hash::new).collect();
     let bytes = listed.into_inner().to_vec();
     let root = Hash::new(&bytes);
     let mut all = vec![(root, bytes)];
