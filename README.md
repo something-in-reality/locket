@@ -151,14 +151,17 @@ infrastructure/
 │   ├── default.nix
 │   ├── home/.gitconfig
 │   └── secrets/netrc.secret
+├── apps/
+│   └── website.nix                     # an app: its source and domain
 └── accounts/
     └── github/
         ├── token.secret                # the provider's sealed token
         └── acme.toml                   # an account at a provider
 ```
 
-`locket.toml` states the locket, the roles and the hosts. Every role is a list of hosts. A host
-lists all its modules and users; the locket states the `state-version` of each class of host it has,
+`locket.toml` states the locket, the roles and the hosts, and nothing else; everything else is an
+entry of a folder beside it, one file or folder per thing, which a host or an account names. Every
+role is a list of hosts. A host lists all its modules, users and apps; the locket states the `state-version` of each class of host it has,
 the release its first hosts of the class were installed with, and `deploy` names the one to state
 where it is missing.
 
@@ -182,13 +185,14 @@ users   = ["alice"]
 system  = { hypervisor = "laptop", memory = "8GiB", disk = "64GiB" }
 modules = ["shell"]
 users   = ["alice"]
+apps    = ["website"]
 ```
 
 A host's `system` is its platform, or the table of where it runs: on a Mac as a guest
 (`hypervisor`, `memory`, `disk`, optional `shares` and `nested-virtualization`), or in a Google
 Cloud project (`project`, `zone`, `machine-type`, `disk`), whose `accounts/google-cloud/<project>.toml`
-declares it. `users` are the accounts on the
-host; none means no accounts.
+declares it. `users` are the accounts on the host; none means no accounts. `apps` are the apps
+the host runs; none means no apps.
 
 A module, `modules/<module>/`, is a folder of parts and holds nothing else. A part is `<part>.nix`,
 or `<part>/default.nix` beside its data: `home/`, plain files placed in each user's home;
@@ -204,10 +208,23 @@ nix-darwin modules:
 }
 ```
 
-Any other shape under `modules/`, `users/` or `accounts/` is refused, naming the path.
+An app, `apps/<app>.nix`, states the flake reference of its repository and, optionally, the one
+domain it is served at, which a zone of `accounts/cloudflare/` holds. The source is an input of
+the generated flake, pinned in the lock and moved by `locket update`:
+
+```nix
+# apps/website.nix
+{
+  source = "github:acme/website";
+  domain = "www.example.com";
+}
+```
+
+Any other shape under `modules/`, `users/`, `apps/` or `accounts/` is refused, naming the path. A
+name with no entry is refused, naming the file to write; `diff` notes an entry nothing names.
 
 A chain is several lockets under one key: `locket new chain` moves `locket.toml` to
-`chain/<name>.toml`, and the lockets share `modules/`, `users/` and `accounts/`.
+`chain/<name>.toml`, and the lockets share `modules/`, `users/`, `apps/` and `accounts/`.
 
 ## Build
 
@@ -329,9 +346,10 @@ both.
 
 ## Apps
 
-Not built. The design: an app is a WebAssembly component a host runs under wasmtime, declared in
+Declared, not yet run. An app is a WebAssembly component a host runs under wasmtime, declared in
 `apps/<name>.nix` and listed on a host; one host takes public traffic and forwards it over iroh;
 an app reads and writes the log and the object store through its imports and holds no other state.
+`locket new app <NAME>` writes an app's repository.
 
 ## Limits
 

@@ -57,9 +57,22 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
 
 ## The model
 
+The declaration keeps five rules:
+
+1. A locket's file states machines only: `[locket]`, `[roles]` and `[hosts.*]`, and no other
+   table.
+2. Everything else is a folder beside it, each entry one whole thing: `modules/<module>/`, which a
+   host's `modules` names; `users/<user>/`, which a host's `users` names; `apps/<app>.nix`, which a
+   host's `apps` names; and `accounts/<provider>/<account>.toml`, which a cloud host's `project` or
+   a domain something uses names.
+3. A fact lives with the thing it is about.
+4. Every name is checked both ways: a name with no entry is refused, naming the file to write, and
+   an entry nothing names is a note of `diff` (`declaration::Locket::unnamed`).
+5. Nothing is defaulted or guessed.
+
 - **Layout.** A locket is `locket.toml`, which states its `name`, or a file `chain/<name>.toml`,
-  named by its stem; `chain` is no locket's name. `accounts/`, `modules/` and `users/` sit beside
-  it and are shared by a chain's lockets. `locket` finds the nearest `locket.toml` or `chain/`
+  named by its stem; `chain` is no locket's name. `accounts/`, `apps/`, `modules/` and `users/`
+  sit beside it and are shared by a chain's lockets. `locket` finds the nearest `locket.toml` or `chain/`
   from the current directory or `-C`; a command that runs on a host with no files reads
   `/etc/locket/membership.toml`. `locket new` writes `locket.toml`, `new chain` moves it to
   `chain/<name>.toml`, and nothing derived from the name changes.
@@ -69,13 +82,18 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
   `builder`, NixOS hosts in order (a Mac may be a `store` host). The topology keeps the log's host
   and the object set, derived from `store`; `store = { log = [...], object = [...] }` is the form a
   later split takes. The file also holds the hosts, each stating all it takes: `system`,
-  `description`, every module in `modules` and every user in `users` (none, no accounts); there are
-  no defaults. A host's `system` is its platform, or the table of the Mac (`hypervisor`) or Google
+  `description`, every module in `modules`, every user in `users` (none, no accounts) and every
+  app in `apps` (none, no apps); there are no defaults. A host's `system` is its platform, or the table of the Mac (`hypervisor`) or Google
   Cloud project it runs in. A module, `modules/<module>/`, is a folder of parts and nothing else:
   each `<part>.nix`, or `<part>/default.nix` beside the part's data, `home/` (plain files placed in
   homes), `secrets/<name>.secret` (its own secrets, each sealed under the key) and any file its
   `default.nix` reads. A user's folder, `users/<user>/`, is one part. Each part is `{ inputs?;
   nixos?; darwin?; }`; `declaration::tree` walks them and refuses any other shape, naming the path.
+  An app, `apps/<app>.nix`, is a plain attribute set of strings, `{ source = "<flake reference>";
+  domain = "<domain>"; }` with `domain` optional, which `declaration::app` reads with rnix and
+  refuses in any other shape; a domain no zone of `accounts/cloudflare/` holds is refused. Each app
+  a host lists is the generated flake's input `app-<app>`, pinned in the lock like a module's input
+  and moved only by `locket update`; locket never creates or changes an app's repository.
   `declaration` is the one reader; `build` evaluates each host through the generated flake, whose
   lock sits beside the locket's file, `locket.lock` or `chain/<name>.lock`.
 - **The tool deploys itself.** The generated flake's input `locket` is the running binary's own
@@ -104,9 +122,9 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
   `deploy`'s accounts section, in the project its `system` names, which
   `accounts/google-cloud/<project>.toml` declares. A cloud host holding `builder` needs about 8 GB
   of memory, to build locket, as `declaration::Role::Builder`'s definition states. A Mac's system
-  writes each guest's file for the hypervisor (`crates/build/nix/modules/darwin/guests.nix`, its keys in the hypervisor's CLAUDE.md "Interface")
-  from the guest's `system` table, `memory`, `disk`, `shares` and `nested-virtualization`, and from
-  the guest's own system its devices, `crates/build/nix/modules/devices.nix`'s options:
+  writes each guest's file for the hypervisor (`crates/build/nix/modules/darwin/guests.nix`, its
+  keys in the hypervisor's CLAUDE.md "Interface") from the guest's `system` table, `memory`,
+  `disk`, `shares` and `nested-virtualization`, and from the guest's own system its devices, `crates/build/nix/modules/devices.nix`'s options:
   `locket.displays`, the windows of its desktop, a `u32` as the hypervisor reads it, and
   `locket.sound`, which modules set and a host that is not a guest is refused. `lib.compose` takes
   the locket's systems by name, and a darwin host reads each guest's devices of them; a guest's
