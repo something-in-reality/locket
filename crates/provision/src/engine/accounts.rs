@@ -10,8 +10,8 @@ use super::Error;
 use super::apply::Outcome;
 use super::kind::{Context, Provider};
 use super::observed::{AccountHeld, Effect, Observed};
-use super::plan::{Change, Entry};
-use super::registry::{Ops, Planned};
+use super::plan::{Change, Entry, Plan};
+use super::registry::Ops;
 use crate::http::{Call, Failure};
 use crate::locket::Locket;
 
@@ -33,7 +33,7 @@ pub(super) trait Account {
     ) -> LocalBoxFuture<'a, Result<AccountHeld, Failure>>;
 
     /// Decides the account's changes against `observed`; `accounts` holds this one.
-    fn plan(&self, accounts: &Accounts<'_>, observed: &Observed) -> Result<Planned, Failure>;
+    fn plan(&self, accounts: &Accounts<'_>, observed: &Observed) -> Result<Plan, Failure>;
 
     /// Makes the change of `entry`, which this account planned.
     fn run<'a>(&'a self, entry: &'a Entry) -> LocalBoxFuture<'a, (Vec<Effect>, Outcome)>;
@@ -125,7 +125,7 @@ impl<P: Provider> Account for Bound<'_, P> {
         })
     }
 
-    fn plan(&self, accounts: &Accounts<'_>, observed: &Observed) -> Result<Planned, Failure> {
+    fn plan(&self, accounts: &Accounts<'_>, observed: &Observed) -> Result<Plan, Failure> {
         let held = match observed.account(P::NAME, &self.name) {
             Some(Ok(held)) => held,
             Some(Err(failure)) => return Err(failure.clone()),
@@ -137,13 +137,11 @@ impl<P: Provider> Account for Bound<'_, P> {
             accounts,
             observed,
         };
-        let mut planned = Planned::default();
+        let mut planned = Plan::default();
         let mut backward = Vec::new();
         for ops in &self.kinds {
             let (kind, back) = ops.plan(&cx, held)?;
-            planned.entries.extend(kind.entries);
-            planned.notes.extend(kind.notes);
-            planned.unchanged += kind.unchanged;
+            planned.extend(kind);
             backward.push(back);
         }
         planned.entries.extend(backward.into_iter().rev().flatten());

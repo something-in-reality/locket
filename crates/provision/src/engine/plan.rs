@@ -104,6 +104,16 @@ pub struct Plan {
     pub unchanged: usize,
 }
 
+impl Plan {
+    /// Adds `other`'s entries, failures, notes and unchanged objects to the plan's.
+    pub(super) fn extend(&mut self, other: Plan) {
+        self.entries.extend(other.entries);
+        self.failed.extend(other.failed);
+        self.notes.extend(other.notes);
+        self.unchanged += other.unchanged;
+    }
+}
+
 #[cfg(any(test, feature = "test-utils"))]
 impl Entry {
     /// Returns the entry of `change` of the object at `address`, with `effect` and `fields`, as a
@@ -135,11 +145,7 @@ pub fn plan(accounts: &Accounts<'_>, observed: &Observed) -> Plan {
     let mut plan = Plan::default();
     for account in accounts.iter() {
         match account.plan(accounts, observed) {
-            Ok(planned) => {
-                plan.entries.extend(planned.entries);
-                plan.notes.extend(planned.notes);
-                plan.unchanged += planned.unchanged;
-            }
+            Ok(planned) => plan.extend(planned),
             Err(failure) => plan.failed.push(Failed {
                 provider: account.provider(),
                 account: account.name().to_owned(),

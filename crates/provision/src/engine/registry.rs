@@ -11,7 +11,7 @@ use super::apply::Outcome;
 use super::bounded;
 use super::kind::{Client, Context, Held, Kind, Known, Provider, Undeclared};
 use super::observed::{AccountHeld, Address, Effect, Listed, Stored};
-use super::plan::{Change, Difference, Entry, Note};
+use super::plan::{Change, Difference, Entry, Note, Plan};
 use crate::http::{Call, Failure};
 
 /// A provider's kinds, in dependency order: each registered after the kinds it comes after.
@@ -61,16 +61,6 @@ impl<P: Provider> std::fmt::Debug for Kinds<P> {
     }
 }
 
-/// What a plan decides in one account, or of one kind in it.
-#[derive(Default)]
-pub(super) struct Planned {
-    /// The changes: of one kind, failures, creations, updates, replacements and pending changes.
-    pub(super) entries: Vec<Entry>,
-    pub(super) notes: Vec<Note>,
-    /// How many objects are declared and agree.
-    pub(super) unchanged: usize,
-}
-
 /// One kind, erased: what the plan and the apply call of it.
 pub(super) trait Ops<P: Provider> {
     fn name(&self) -> &'static str;
@@ -86,11 +76,7 @@ pub(super) trait Ops<P: Provider> {
 
     /// Decides the change of each object of the kind, given what the account `held`: the
     /// forward changes, and the deletions and retirements.
-    fn plan(
-        &self,
-        cx: &Context<'_, P>,
-        held: &AccountHeld,
-    ) -> Result<(Planned, Vec<Entry>), Failure>;
+    fn plan(&self, cx: &Context<'_, P>, held: &AccountHeld) -> Result<(Plan, Vec<Entry>), Failure>;
 
     /// Makes the change of `entry`, which this kind planned.
     fn run<'a>(
@@ -148,7 +134,7 @@ impl<K: Kind> Ops<K::Provider> for Op<K> {
         &self,
         cx: &Context<'_, K::Provider>,
         held: &AccountHeld,
-    ) -> Result<(Planned, Vec<Entry>), Failure> {
+    ) -> Result<(Plan, Vec<Entry>), Failure> {
         let desired = K::desired(cx)
             .map_err(|refused| Failure::Refused(identity::Report::new(&refused).to_string()))?;
         let note = |text: String| Note {
@@ -183,7 +169,7 @@ impl<K: Kind> Ops<K::Provider> for Op<K> {
                     }),
                 }
             };
-        let mut planned = Planned::default();
+        let mut planned = Plan::default();
         let stored = match held.stored::<K>() {
             Ok(stored) => stored,
             Err(failure) => {

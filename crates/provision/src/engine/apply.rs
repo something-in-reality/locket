@@ -13,17 +13,10 @@ use crate::http::Failure;
 
 /// Reads what every account holds: the accounts together, each account's kinds in order.
 pub async fn observe(accounts: &Accounts<'_>) -> Observed {
-    let read = join_all(accounts.iter().map(|account| async move {
-        (
-            account.provider(),
-            account.name().to_owned(),
-            account.observe(accounts).await,
-        )
-    }))
-    .await;
+    let read = join_all(accounts.iter().map(|account| account.observe(accounts))).await;
     let mut observed = Observed::default();
-    for (provider, account, held) in read {
-        observed.insert(provider, account, held);
+    for (account, held) in accounts.iter().zip(read) {
+        observed.insert(account.provider(), account.name().to_owned(), held);
     }
     observed
 }
@@ -48,17 +41,12 @@ const STOPPED: &str = "an earlier change it waits on failed";
 
 /// Makes the changes of `shown`, a plan the owner saw, and returns what the accounts then hold.
 ///
-/// The accounts are read and planned again, and only a change that is the one `shown` holds for
-/// its object is made: one the new plan fails is reported failed, any other [`Outcome::Left`] as
-/// changed since the plan, and a change the new plan no longer holds as agreeing since, or
-/// failed with its account's read. The
-/// accounts go on together, each making its changes in order. A change that fails, or that the
-/// plan holds [`Change::Failed`], stops the account's later changes of its kind and of each kind
-/// that comes after it ([`Kind::AFTER`](super::Kind::AFTER)), reported [`Outcome::Left`]; the
-/// account's other changes and the other accounts go on. A change made is checked against
-/// a plan of what its account then holds: a difference left fails it as [`Failure::Kept`]. A
-/// [`Change::Pending`] is made once a later plan no longer shows it waiting. Each change is
-/// reported as it finishes.
+/// The accounts are read and planned again; a change is made only where the new plan holds the
+/// one `shown` holds, and any other is reported. The accounts go on together, each in order. A
+/// failed change stops its account's later changes of its kind and of each kind after it
+/// ([`Kind::AFTER`](super::Kind::AFTER)). A change made is checked against a new plan: a
+/// difference left fails it as [`Failure::Kept`]. A [`Change::Pending`] is made once a later plan
+/// no longer shows it waiting. Each change is reported as it finishes.
 pub async fn apply(
     accounts: &Accounts<'_>,
     shown: &Plan,

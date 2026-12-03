@@ -46,7 +46,6 @@ impl fmt::Display for Address {
 
 /// One kind's objects of an account, erased.
 pub(super) trait Listed: Any + fmt::Debug {
-    fn as_any(&self) -> &dyn Any;
     fn clone_box(&self) -> Box<dyn Listed>;
     /// Holds `held`, a `Held<K>` of the listed kind, in place of the object at its key.
     fn put(&mut self, held: Box<dyn Any>);
@@ -70,10 +69,6 @@ pub(super) struct Stored<K: Kind> {
 }
 
 impl<K: Kind> Listed for Stored<K> {
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-
     fn clone_box(&self) -> Box<dyn Listed> {
         Box::new(self.clone())
     }
@@ -103,14 +98,11 @@ impl AccountHeld {
     ///
     /// Why `K` was not read: its list failed, or that of a kind it comes after.
     pub(super) fn stored<K: Kind>(&self) -> Result<&Stored<K>, Failure> {
-        let listed = (self.kinds.get(K::NAME))
+        let listed: &dyn Any = &**(self.kinds.get(K::NAME))
             .ok_or_else(|| Failure::Unknown(format!("`{}` was not read", K::NAME)))?
             .as_ref()
             .map_err(Clone::clone)?;
-        Ok(listed
-            .as_any()
-            .downcast_ref::<Stored<K>>()
-            .expect("a kind's objects are stored as its own"))
+        Ok((listed.downcast_ref::<Stored<K>>()).expect("a kind's objects are stored as its own"))
     }
 }
 

@@ -11,8 +11,7 @@ use super::registry::Kinds;
 use crate::http::{Call, Failure};
 use crate::locket::Locket;
 
-/// How long one call of a kind has to finish, unless the kind states another: longer than a
-/// request waits out its rate limits ([`http::LIMITED`](crate::http::LIMITED)).
+/// How long one call of a kind has to finish, unless the kind states another.
 pub(crate) const LIMIT: Duration = Duration::from_secs(300);
 
 /// A provider: the company whose API holds the owner's accounts.
@@ -95,9 +94,8 @@ pub trait Kind: Sized + Clone + fmt::Debug + 'static {
     }
 
     /// Lists the objects of the kind the account holds and the locket may act on, with notes of
-    /// what the provider says of the rest, and the objects that fail to read. `declared` is what
-    /// [`Kind::desired`] returns before the kind is read: what a kind whose provider lists too
-    /// widely reads by, and what a field the provider's answer lacks is noted against.
+    /// the rest and the objects that fail to read. `declared` is what [`Kind::desired`] returns
+    /// before the kind is read.
     async fn list(
         c: &Client<'_, Self>,
         declared: &[(Self::Key, Known<Self::State>)],
@@ -206,14 +204,9 @@ impl<'a, P: Provider> Context<'a, P> {
     pub fn locket(&self) -> Result<&'a Locket, Refused> {
         self.accounts
             .locket()
-            .ok_or_else(|| Refused::new(Unevaluated))
+            .ok_or_else(|| Refused::new("the locket's hosts are not evaluated"))
     }
 }
-
-/// The locket's hosts did not evaluate, so what they declare is unknown.
-#[derive(Debug, thiserror::Error)]
-#[error("the locket's hosts are not evaluated")]
-struct Unevaluated;
 
 impl<P: Provider> fmt::Debug for Context<'_, P> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
