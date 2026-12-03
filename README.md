@@ -1,21 +1,13 @@
 # locket
 
-A declarative control plane for macOS and NixOS machines.
-
-A locket is a directory of text files that declares machines (NixOS hosts, a Mac, guests on the
-Mac, cloud hosts) and provider accounts (DNS zones, repositories, cloud projects). `locket diff`
-shows how they differ from the declaration, and `locket deploy` makes them match.
-
-You keep four things: the key (one secret file every other key is derived from), the locket (in
-git), its lock file, and your data. Keys, systems, builds and running state are derived from those
-four, so each can be erased and rebuilt.
-
-```sh
-locket diff        # show what would change
-locket deploy      # make the machines and accounts match the locket
-locket status      # what each host is and runs
-locket ssh dev     # a shell on a host, reached by name
-```
+locket is a declarative control plane for macOS and NixOS machines. A locket is a directory, kept
+in git, that declares a set of hosts (NixOS machines, a Mac, guests on the Mac, cloud instances)
+and the provider accounts they depend on (DNS zones, repositories, cloud projects). Each host's
+system is a NixOS or nix-darwin configuration composed from the locket's modules. Every key is
+derived from one root key, hosts connect to each other by key over iroh, and they coordinate
+through one ordered log and a content-addressed object store. `locket deploy` appends the
+declaration to the log; each host then builds or fetches its system and switches to it, and each
+provider account is reconciled with its file through the provider's API.
 
 ## Features
 
@@ -34,6 +26,27 @@ Each feature is one layer, built on the ones above it in this table, and one or 
 | Workloads | [Apps](#apps) | WebAssembly components run by hosts | not built |
 
 [CLAUDE.md](CLAUDE.md) holds the design, the code map and the invariants.
+
+## Commands
+
+| Command | Purpose |
+|---|---|
+| `deploy [LOCKET]` | Make the machines and accounts match the locket |
+| `diff [LOCKET]` | Show what `deploy` would change; changes nothing |
+| `status [LOCKET]` | Show what each host is and the system it runs; `--watch`, `--long` |
+| `ssh <HOST> [-- <COMMAND>...]` | Run a command or open a shell on a host; `USER@HOST`, `LOCKET/HOST` |
+| `new [NAME]` | Start a locket, make it a chain (`new chain`), or add a locket to a chain |
+| `seal <PATH>` | Seal a secret into a `.secret` file at PATH; `--from OLD` seals a moved one again |
+| `update [INPUT]...` | Update the pinned inputs; writes the lock file only |
+| `image <HOST>` | Build the disk image a machine of its own boots, and print its path |
+
+`-C <DIR>` runs a command as if started in DIR. A command runs on the nearest locket from the
+current directory up. `status`, `ssh` and `log` also run on any host of a locket, with no files.
+`locket help --all` lists the commands hosts and units run.
+
+`diff` marks each line `+` new, `~` change, `-` removal, `=` unchanged. `deploy` does what `diff`
+shows and asks nothing. It exits 0 when every host runs its system, 1 when something failed, 75
+when hosts are still on their way, and 130 when interrupted.
 
 ## Identity
 
@@ -313,27 +326,6 @@ both.
 Not built. The design: an app is a WebAssembly component a host runs under wasmtime, declared in
 `apps/<name>.nix` and listed on a host; one host takes public traffic and forwards it over iroh;
 an app reads and writes the log and the object store through its imports and holds no other state.
-
-## Commands
-
-| Command | Purpose |
-|---|---|
-| `deploy [LOCKET]` | Make the machines and accounts match the locket |
-| `diff [LOCKET]` | Show what `deploy` would change; changes nothing |
-| `status [LOCKET]` | Show what each host is and the system it runs; `--watch`, `--long` |
-| `ssh <HOST> [-- <COMMAND>...]` | Run a command or open a shell on a host; `USER@HOST`, `LOCKET/HOST` |
-| `new [NAME]` | Start a locket, make it a chain (`new chain`), or add a locket to a chain |
-| `seal <PATH>` | Seal a secret into a `.secret` file at PATH; `--from OLD` seals a moved one again |
-| `update [INPUT]...` | Update the pinned inputs; writes the lock file only |
-| `image <HOST>` | Build the disk image a machine of its own boots, and print its path |
-
-`-C <DIR>` runs a command as if started in DIR. A command runs on the nearest locket from the
-current directory up. `status`, `ssh` and `log` also run on any host of a locket, with no files.
-`locket help --all` lists the commands hosts and units run.
-
-`diff` marks each line `+` new, `~` change, `-` removal, `=` unchanged. `deploy` does what `diff`
-shows and asks nothing. It exits 0 when every host runs its system, 1 when something failed, 75
-when hosts are still on their way, and 130 when interrupted.
 
 ## Limits
 
