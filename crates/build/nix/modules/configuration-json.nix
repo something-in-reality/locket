@@ -54,15 +54,14 @@ in
         sources = lib.genAttrs paths (path: "${source path}");
       }
       // lib.optionalAttrs (configuration.class == "nixos") {
-        mounts =
-          lib.mapAttrs' (
-            _: fs:
-            lib.nameValuePair fs.mountPoint {
-              what = toString fs.device;
-              type = fs.fsType;
-              options = lib.concatStringsSep "," fs.options;
-            }
-          ) config.fileSystems;
+        mounts = lib.mapAttrs' (
+          _: fs:
+          lib.nameValuePair fs.mountPoint {
+            what = toString fs.device;
+            type = fs.fsType;
+            options = lib.concatStringsSep "," fs.options;
+          }
+        ) config.fileSystems;
       }
     )
   );

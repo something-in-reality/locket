@@ -118,8 +118,8 @@ pub use cost::Cost;
 use firewall::{ALLOWED, SOURCE_RANGES, TARGET_TAGS, allowed};
 pub use firewall::{Port, Protocol};
 use instance::{
-    ARCHITECTURE, DISK, MACHINE_TYPE, RESOURCE_POLICIES, RUNNING, SERVICE_ACCOUNT,
-    SOURCE_SNAPSHOT, STARTING, STATUS, ZONE,
+    ARCHITECTURE, DISK, MACHINE_TYPE, RESOURCE_POLICIES, RUNNING, SERVICE_ACCOUNT, SOURCE_SNAPSHOT,
+    STARTING, STATUS, ZONE,
 };
 pub use instance::{Architecture, BootImage, Host, Images};
 use network::{AUTO_SUBNETS, MTU};

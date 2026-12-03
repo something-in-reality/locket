@@ -477,7 +477,8 @@ mod tests {
         copy(&fixture(), declaration.path());
         let accounts = declaration.path().join("accounts/google-cloud");
         fs::create_dir_all(&accounts).expect("the provider");
-        fs::write(accounts.join("acme-infra.toml"), "number = 123456789012\n").expect("the project");
+        fs::write(accounts.join("acme-infra.toml"), "number = 123456789012\n")
+            .expect("the project");
         let file = declaration.path().join("chain/dev.toml");
         let manifest = fs::read_to_string(&file).expect("the locket's file");
         let cloud = "system = { project = \"acme-infra\", zone = \"us-central1-a\", \

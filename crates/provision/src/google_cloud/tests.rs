@@ -2050,7 +2050,13 @@ async fn a_service_account_is_set_with_the_instance_stopped() {
         .collect();
     assert_eq!(
         order,
-        ["stop", "setServiceAccount", "start", "dev-forge", "dev-forge"],
+        [
+            "stop",
+            "setServiceAccount",
+            "start",
+            "dev-forge",
+            "dev-forge"
+        ],
         "the instance's read, then its disk's"
     );
 }

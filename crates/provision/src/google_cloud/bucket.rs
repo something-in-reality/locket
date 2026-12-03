@@ -159,6 +159,7 @@ impl Client<'_> {
     pub(super) async fn create_store_bucket(&self, fields: &Fields<Json>) -> Call<Listed> {
         let name = super::bucket(&self.project, &self.locket.name);
         let labels = json!({ mark::LABEL: self.locket.id });
-        self.create_bucket(Kind::Bucket, &name, labels, fields).await
+        self.create_bucket(Kind::Bucket, &name, labels, fields)
+            .await
     }
 }
