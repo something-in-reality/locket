@@ -35,7 +35,7 @@ Each feature is one layer, built on the ones above it in this table, and one or 
 | `diff [LOCKET]` | Show what `deploy` would change; changes nothing |
 | `status [LOCKET]` | Show what each host is and the system it runs; `--watch`, `--long` |
 | `ssh <HOST> [-- <COMMAND>...]` | Run a command or open a shell on a host; `USER@HOST`, `LOCKET/HOST` |
-| `new [NAME]` | Start a locket, make it a chain (`new chain`), or add a locket to a chain |
+| `new [NAME]` | Start a locket, make it a chain (`new chain`), add a locket to a chain, or start an app's repository (`new app <NAME>`) |
 | `seal <PATH>` | Seal a secret into a `.secret` file at PATH; `--from OLD` seals a moved one again |
 | `update [INPUT]...` | Update the pinned inputs; writes the lock file only |
 | `image <HOST>` | Build the disk image a machine of its own boots, and print its path |

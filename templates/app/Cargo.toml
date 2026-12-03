@@ -1,0 +1,20 @@
+[package]
+name = "app-template"
+version = "0.1.0"
+edition = "2024"
+
+# The component: `component.wasm`, built for `wasm32-wasip3`.
+[lib]
+name = "component"
+crate-type = ["cdylib"]
+
+[dependencies]
+http = "1"
+# WASI 0.3's bindings: the `wasi:http/service` world this component exports, and its requests and
+# responses as `http`'s types.
+wasip3 = { version = "0.10", features = ["http-compat"] }
+
+# The runtime a locket host runs the component in, as the tests load it.
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+app = { git = "https://github.com/something-in-reality/locket", features = ["test-utils"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

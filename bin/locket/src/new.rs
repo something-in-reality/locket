@@ -1,11 +1,13 @@
 //! `locket new [NAME]`: a locket started here, `locket.toml`, or one added to the chain here,
 //! `chain/<NAME>.toml`; and `locket new chain`, which makes the single locket here a chain by
 //! moving its file and lock into `chain/`. Starting a locket creates the key when there is none,
-//! and never replaces one.
+//! and never replaces one. `locket new app <NAME>` writes an app's repository at `./<NAME>`, from
+//! `templates/app/`.
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, bail, ensure};
 use declaration::{CHAIN, LOCKET};
 use identity::{Name, Root, Seed};
 
@@ -26,6 +28,31 @@ fn template(name: Option<&Name>) -> String {
          # modules = [\"base\"]\n# users   = [\"alice\"]\n"
     )
 }
+
+/// The path of a file of the app template and its contents.
+macro_rules! template_file {
+    ($path:literal) => {
+        (
+            $path,
+            include_str!(concat!("../../../templates/app/", $path)),
+        )
+    };
+}
+
+/// The files of a new app's repository, by path, with [`PLACEHOLDER`] standing for its name.
+const APP: [(&str, &str); 8] = [
+    template_file!(".cargo/config.toml"),
+    template_file!(".gitignore"),
+    template_file!("Cargo.toml"),
+    template_file!("flake.nix"),
+    template_file!("rust-toolchain.toml"),
+    template_file!("src/index.html"),
+    template_file!("src/lib.rs"),
+    template_file!("tests/serve.rs"),
+];
+
+/// The name of the app `templates/app/` is.
+const PLACEHOLDER: &str = "app-template";
 
 /// What `locket new` changes, decided from where it runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,6 +135,66 @@ fn decide(start: &Path, name: Option<Name>) -> Result<New> {
             Ok(New::Single(start.to_owned(), name))
         }
     }
+}
+
+/// Writes app `name`'s repository at `./<name>` and commits it with its locks: the flake's, and
+/// Cargo's, which `cargo` writes in the flake's development shell.
+pub(crate) fn app(settings: &Settings, name: &Name) -> Result<()> {
+    let dir = write_app(&settings.start(Path::new("."))?, name)?;
+    exec(&dir, "git", &["init", "--quiet"])?;
+    exec(&dir, "git", &["add", "--all"])?;
+    exec(
+        &dir,
+        "nix",
+        &["develop", "--command", "cargo", "generate-lockfile"],
+    )?;
+    exec(&dir, "git", &["add", "--all"])?;
+    let message = format!("feat: start app {name}");
+    exec(&dir, "git", &["commit", "--quiet", "--message", &message])?;
+    eprintln!(
+        "wrote app `{name}` at {}; `nix flake check` there builds and tests it",
+        dir.display()
+    );
+    Ok(())
+}
+
+/// Writes app `name`'s files into the new directory `<start>/<name>` and returns it.
+///
+/// # Errors
+///
+/// `start` in a locket, and a file at `<start>/<name>`.
+fn write_app(start: &Path, name: &Name) -> Result<PathBuf> {
+    if let Some(top) = settings::nearest(start) {
+        bail!(
+            "`{}` is a locket's; an app is a repository of its own",
+            top.display()
+        );
+    }
+    let dir = start.join(name.as_str());
+    fs_err::create_dir(&dir)?;
+    for (path, contents) in APP {
+        write(
+            &dir.join(path),
+            &contents.replace(PLACEHOLDER, name.as_str()),
+        )?;
+    }
+    Ok(dir)
+}
+
+/// Runs `program` with `args` in `dir`, its output on this process's.
+fn exec(dir: &Path, program: &str, args: &[&str]) -> Result<()> {
+    let line = format!("{program} {}", args.join(" "));
+    let status = Command::new(program)
+        .args(args)
+        .current_dir(dir)
+        .status()
+        .with_context(|| format!("failed to run `{line}`"))?;
+    ensure!(
+        status.success(),
+        "`{line}` failed in `{}`: {status}",
+        dir.display()
+    );
+    Ok(())
 }
 
 /// Moves `top`'s `locket.toml` and its lock into `chain/`, named for the locket, and returns the
@@ -236,6 +323,28 @@ mod tests {
         let refused = create(top, Some(name(CHAIN)), &key).expect_err("a chain already");
         assert!(
             refused.to_string().ends_with("is a chain already"),
+            "{refused}"
+        );
+    }
+
+    // `locket new app <NAME>` writes the template under the app's name, outside a locket only,
+    // and never over a file.
+    #[test]
+    fn new_app_writes_the_template_named() {
+        let home = tempfile::tempdir().expect("a directory");
+        let dir = write_app(home.path(), &name("site")).expect("an app");
+        let manifest = fs_err::read_to_string(dir.join("Cargo.toml")).expect("its manifest");
+        assert!(manifest.contains("name = \"site\""), "{manifest}");
+        for (path, _) in APP {
+            let contents = fs_err::read_to_string(dir.join(path)).expect("a file");
+            assert!(!contents.contains(PLACEHOLDER), "{path}");
+        }
+        assert!(write_app(home.path(), &name("site")).is_err());
+
+        fs_err::write(home.path().join(LOCKET), locket(Some("home"), "a")).expect("locket.toml");
+        let refused = write_app(home.path(), &name("other")).expect_err("in a locket");
+        assert!(
+            refused.to_string().contains("repository of its own"),
             "{refused}"
         );
     }

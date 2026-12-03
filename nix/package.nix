@@ -21,8 +21,8 @@
       # with them the dependency build, as they were.
       version = "1.0.0";
 
-      # The workspace's Cargo sources, the fixtures its tests read, and the compiler messages its
-      # compile-fail tests expect.
+      # The workspace's Cargo sources, the fixtures its tests read, the compiler messages its
+      # compile-fail tests expect, and the app template `locket new app` writes.
       src = lib.fileset.toSource {
         root = ../.;
         fileset = lib.fileset.unions [
@@ -31,6 +31,7 @@
           ../crates/nix/tests
           ../crates/build/tests
           ../crates/declaration/tests
+          ../templates
         ];
       };
       # The OpenSSH locket runs, `ssh` and `sshd`: built with its configuration directory in the

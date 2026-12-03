@@ -118,10 +118,15 @@ from it, so back it up.
 In a chain, writes chain/NAME.toml. `locket new chain` makes the locket here a
 chain: it moves locket.toml to chain/<name>.toml, and nothing else changes.
 
+`locket new app NAME`, outside a locket, writes the git repository of app NAME
+at ./NAME: a WebAssembly component serving one page, whose `nix flake check`
+builds it and serves a request through the runtime a host runs it in.
+
 Examples:
   locket new
   locket new chain
-  locket new work";
+  locket new work
+  locket new app site";
 
 /// How `seal` reads the secret.
 const SEAL: &str = "\
@@ -187,6 +192,16 @@ struct Arguments {
     command: Command,
 }
 
+/// What `locket new` starts besides a locket.
+#[derive(Debug, Subcommand)]
+enum NewApp {
+    /// Start an app: the repository of a WebAssembly component, at ./NAME
+    App {
+        /// Name of the app
+        name: Name,
+    },
+}
+
 /// The commands, in the order the help lists them, then the plumbing.
 #[derive(Debug, Subcommand)]
 enum Command {
@@ -224,11 +239,13 @@ enum Command {
         #[arg(last = true)]
         command: Vec<String>,
     },
-    /// Start a locket or a chain
-    #[command(after_help = NEW)]
+    /// Start a locket, a chain or an app
+    #[command(after_help = NEW, args_conflicts_with_subcommands = true)]
     New {
         /// Name of the locket, or `chain`
         name: Option<Name>,
+        #[command(subcommand)]
+        app: Option<NewApp>,
     },
     /// Seal a secret
     #[command(after_help = SEAL)]
@@ -365,7 +382,11 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
             long,
         } => status::run(settings, locket.as_ref(), watch, long).await?,
         Command::Ssh { host, command } => match ssh::run(settings, host, &command)? {},
-        Command::New { name } => new::run(settings, name)?,
+        Command::New {
+            app: Some(NewApp::App { name }),
+            ..
+        } => new::app(settings, &name)?,
+        Command::New { name, app: None } => new::run(settings, name)?,
         Command::Seal { path, from } => seal::run(settings, &path, from.as_deref())?,
         Command::Update { input } => update::run(settings, input).await?,
         Command::Image { host } => image::run(settings, &host).await?,
@@ -577,12 +598,23 @@ mod tests {
     }
 
     #[test]
-    fn new_takes_a_name_or_chain() {
-        assert!(matches!(command(&["new"]), Command::New { name: None }));
+    fn new_takes_a_name_chain_or_app() {
+        assert!(matches!(
+            command(&["new"]),
+            Command::New {
+                name: None,
+                app: None
+            }
+        ));
         assert!(matches!(
             command(&["new", "chain"]),
-            Command::New { name: Some(name) } if name.as_str() == "chain"
+            Command::New { name: Some(name), app: None } if name.as_str() == "chain"
         ));
+        assert!(matches!(
+            command(&["new", "app", "site"]),
+            Command::New { name: None, app: Some(NewApp::App { name }) } if name.as_str() == "site"
+        ));
+        assert!(parse(&["new", "app"]).is_err());
         assert!(parse(&["new", "a", "b"]).is_err());
     }
 
