@@ -260,7 +260,11 @@ runs; the next `deploy` brings them forward.
    reboots a host asks under `-y` too, unless `--reboot` is given.
 2. It builds what the machine running it builds, before anything changes: its Mac's system, and
    the images of the machines it creates.
-3. It creates absent machines.
+3. It creates absent machines. A request naming a service account it has just made is sent
+   again, for up to a minute, while Google's other APIs refuse the account as nonexistent
+   (`provision::http::SETTLING`). A
+   store host whose instance it created, replaced or set is asked again every 2 seconds, for up
+   to `deploy::QUIET`, while it does not answer.
 4. It publishes: appends the `Declaration` and serves each derivation's closure until a store
    host holds it.
 5. A builder installs the derivation closure, builds, and appends a `Deploy`. A Mac has no

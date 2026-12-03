@@ -14,12 +14,12 @@ use google_cloud_compute_v1::model::{
 use google_cloud_gax::paginator::Paginator as _;
 use serde_json::Value as Json;
 
-use crate::http::{Call, Failure};
+use crate::http::{self, Call, Failure};
 use crate::kind::{Effects, Info, Step};
 use crate::plan::{Fields, Listed};
 use crate::resource::Kind as ResourceKind;
 
-use super::bucket::SCOPE;
+use super::bucket::{SCOPE, unseen_account};
 use super::firewall::Port;
 use super::snapshots::{Schedule, SnapshotName, path};
 use super::undeclared::{Collection, Found, Object};
@@ -330,13 +330,23 @@ impl<'a> Client<'a> {
                 .set_shielded_instance_config(
                     ShieldedInstanceConfig::new().set_enable_secure_boot(false),
                 );
-            let insert = sdk
-                .instances
-                .insert()
-                .set_project(&self.project)
-                .set_zone(zone)
-                .set_body(body);
-            self.done(insert.poller()).await
+            let emails: Vec<String> = service_account(fields)
+                .and_then(|account| account.email)
+                .into_iter()
+                .collect();
+            http::settled(
+                |failure| unseen_account(failure, &emails),
+                || {
+                    let insert = sdk
+                        .instances
+                        .insert()
+                        .set_project(&self.project)
+                        .set_zone(zone)
+                        .set_body(body.clone());
+                    self.done(insert.poller())
+                },
+            )
+            .await
         }
         .await;
         let unstaged = self.unstage(host).await;
@@ -427,20 +437,27 @@ impl<'a> Client<'a> {
         }
         if account {
             let account = service_account(fields).into_iter().next();
-            let set = sdk
-                .instances
-                .set_service_account()
-                .set_project(&self.project)
-                .set_zone(zone)
-                .set_instance(name)
-                .set_body(
-                    InstancesSetServiceAccountRequest::new()
-                        .set_or_clear_email(
-                            account.as_ref().and_then(|account| account.email.clone()),
-                        )
-                        .set_scopes(account.map(|account| account.scopes).unwrap_or_default()),
-                );
-            self.done(set.poller()).await?;
+            let emails: Vec<String> = account
+                .iter()
+                .filter_map(|account| account.email.clone())
+                .collect();
+            let body = InstancesSetServiceAccountRequest::new()
+                .set_or_clear_email(account.as_ref().and_then(|account| account.email.clone()))
+                .set_scopes(account.map(|account| account.scopes).unwrap_or_default());
+            http::settled(
+                |failure| unseen_account(failure, &emails),
+                || {
+                    let set = sdk
+                        .instances
+                        .set_service_account()
+                        .set_project(&self.project)
+                        .set_zone(zone)
+                        .set_instance(name)
+                        .set_body(body.clone());
+                    self.done(set.poller())
+                },
+            )
+            .await?;
         }
         if let Some(machine_type) = machine_type {
             let set = sdk

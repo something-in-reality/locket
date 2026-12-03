@@ -36,6 +36,7 @@ use crate::mark;
 use crate::plan::{Fields, Listed, Note};
 use crate::resource::Kind as ResourceKind;
 
+use super::bucket::unseen_account;
 use super::federation::{self, CONDITION, DISABLED, ISSUER_URI, JWKS};
 use super::staging::Storage;
 use super::undeclared::Bucket as Held;
@@ -459,9 +460,19 @@ impl Client<'_> {
             bindings.push(json!({ "role": ROLE, "members": members }));
         }
         policy["bindings"] = Json::from(bindings);
-        self.storage(self.http.put(&url).json(&policy))
-            .await
-            .map(drop)
+        let emails: Vec<String> = members
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|member| member.as_str()?.strip_prefix("serviceAccount:"))
+            .map(str::to_owned)
+            .collect();
+        http::settled(
+            |failure| unseen_account(failure, &emails),
+            || self.storage(self.http.put(&url).json(&policy)),
+        )
+        .await
+        .map(drop)
     }
 }
 

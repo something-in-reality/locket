@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::{Value as Json, json};
 
 use crate::google;
-use crate::http::{self, Answer, Call};
+use crate::http::{self, Answer, Call, Failure};
 use crate::kind::{Info, Step};
 use crate::mark;
 use crate::plan::{Fields, Listed, Note};
@@ -162,4 +162,13 @@ impl Client<'_> {
         self.create_bucket(Kind::Bucket, &name, labels, fields)
             .await
     }
+}
+
+/// Returns whether `failure` says one of the service accounts `emails` does not exist: IAM
+/// answers so for a service account made seconds before, which the other Google APIs do not yet
+/// show. Only an account the same change names counts.
+pub(super) fn unseen_account(failure: &Failure, emails: &[String]) -> bool {
+    matches!(failure, Failure::Refused(message)
+        if message.contains("does not exist")
+            && emails.iter().any(|email| message.contains(email.as_str())))
 }

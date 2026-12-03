@@ -13,6 +13,7 @@ use serde_json::{Value as Json, json};
 use wiremock::matchers::{body_partial_json, header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+use super::bucket::unseen_account;
 use super::*;
 use crate::fixtures::{PROJECT, compute, declared, dev, done, mark, ops};
 use crate::plan::{Change, Held, Plan};
@@ -1925,6 +1926,77 @@ async fn the_bucket_and_its_service_account_are_created() {
     let bucket = client.create(&Kind::Bucket, fields).await.expect("created");
     assert_eq!(bucket.fields[MEMBERS], json!([member]));
     assert_eq!(bucket.fields[SOFT_DELETE], json!(RETENTION));
+}
+
+// A bucket's member that IAM made seconds before is refused once as not existing, which the
+// other Google APIs do not yet show; the write is sent again and accepted, and a refusal that
+// does not name a declared account is answered at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_just_made_is_set_once_the_bucket_api_shows_it() {
+    let server = MockServer::start().await;
+    let member = format!("serviceAccount:{}", store_email());
+    let role = json!({ "role": "roles/storage.objectUser", "members": [member] });
+    Mock::given(method("GET"))
+        .and(path("/storage/v1/b/acme-infra-dev/iam"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "etag": "CAE=", "bindings": [],
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/storage/v1/b/acme-infra-dev/iam"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({ "error": {
+            "code": 400,
+            "message": format!("Service account {} does not exist.", store_email()),
+        } })))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/storage/v1/b/acme-infra-dev/iam"))
+        .and(body_partial_json(json!({ "bindings": [role] })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "bindings": [role] })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    serve_bucket(&server, "7776000").await;
+    let held = Listed {
+        kind: ResourceKind::GoogleCloud(Kind::Bucket),
+        id: String::from("acme-infra-dev"),
+        fields: Fields::new(),
+    };
+    let fields = Fields::from([(String::from(MEMBERS), json!([member]))]);
+    client(&server, None)
+        .update(&Kind::Bucket, &held, &fields)
+        .await
+        .expect("updated once the account shows");
+}
+
+// Only an answer that a service account the change names does not exist is waited out.
+#[test]
+fn only_a_declared_service_account_not_yet_shown_is_waited_for() {
+    let email = store_email();
+    let emails = [email.clone()];
+    let refused = |message: String| Failure::Refused(message);
+    assert!(unseen_account(
+        &refused(format!("400: Service account {email} does not exist.")),
+        &emails
+    ));
+    assert!(!unseen_account(
+        &refused(String::from(
+            "400: Service account other@x.iam.gserviceaccount.com does not exist."
+        )),
+        &emails
+    ));
+    assert!(!unseen_account(
+        &refused(format!("403: {email} is denied")),
+        &emails
+    ));
+    assert!(!unseen_account(
+        &Failure::Absent(format!("Service account {email} does not exist.")),
+        &emails
+    ));
 }
 
 /// Mounts the bucket `acme-infra-dev` as Cloud Storage answers it, with soft delete of

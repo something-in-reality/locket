@@ -181,6 +181,17 @@ pub(crate) async fn found<T, E: Attempt, F: Future<Output = Result<T, E>>>(
     request.retry(SETTLING).when(E::is_absent).await
 }
 
+/// Returns what `request` answers about a change that names an object its provider has not yet
+/// shown to the API the request goes to, sent again as [`SETTLING`] waits while `unseen` says the
+/// failure is that: a new service account is not at once visible to the other Google APIs. The
+/// pass's time limit bounds it, and any other failure is returned at once.
+pub(crate) async fn settled<T, F: Future<Output = Call<T>>>(
+    unseen: impl Fn(&Failure) -> bool,
+    request: impl FnMut() -> F,
+) -> Call<T> {
+    request.retry(SETTLING).when(unseen).await
+}
+
 /// Installs ring as rustls's default crypto provider once: a service account key's signing
 /// takes it.
 pub(crate) fn install_ring() {
@@ -518,7 +529,8 @@ mod tests {
     use serde::Deserialize;
     use serde_json::json;
 
-    use super::{Attempt, Failure, Pace, Unseen, found, parse, retry};
+    use super::{Attempt, Call, Failure, Pace, Unseen, found, parse, retry, settled};
+    use tokio::time::Instant;
 
     /// An attempt's failure of `status`, rate limited when `limited`, asking `after`.
     #[derive(Debug)]
@@ -614,7 +626,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn writes_of_one_token_keep_their_gap() {
         let pace = Pace::new(Duration::from_secs(1));
-        let start = tokio::time::Instant::now();
+        let start = Instant::now();
         for method in [
             Method::GET,
             Method::GET,
@@ -656,6 +668,45 @@ mod tests {
         })
         .await;
         assert!(refused.is_err_and(|refused| refused.status == 403));
+        assert_eq!(calls.get(), 1);
+    }
+
+    // A change naming an object not yet shown is sent again until it is, within the limit; any
+    // other failure is answered at once, and one never shown fails as it was answered.
+    #[tokio::test(start_paused = true)]
+    async fn a_change_naming_an_unshown_object_is_sent_again_within_the_limit() {
+        let unseen = |failure: &Failure| matches!(failure, Failure::Refused(m) if m == "unseen");
+        let calls = Cell::new(0);
+        let shown = settled(unseen, || async {
+            calls.set(calls.get() + 1);
+            if calls.get() < 3 {
+                Err(Failure::Refused(String::from("unseen")))
+            } else {
+                Ok("set")
+            }
+        })
+        .await;
+        assert_eq!(shown, Ok("set"));
+        assert_eq!(calls.get(), 3);
+
+        let calls = Cell::new(0);
+        let started = Instant::now();
+        let never: Call<()> = settled(unseen, || async {
+            calls.set(calls.get() + 1);
+            Err(Failure::Refused(String::from("unseen")))
+        })
+        .await;
+        assert_eq!(never, Err(Failure::Refused(String::from("unseen"))));
+        assert!(calls.get() > 3);
+        assert!(started.elapsed() <= Duration::from_secs(70));
+
+        let calls = Cell::new(0);
+        let other: Call<()> = settled(unseen, || async {
+            calls.set(calls.get() + 1);
+            Err(Failure::Refused(String::from("denied")))
+        })
+        .await;
+        assert_eq!(other, Err(Failure::Refused(String::from("denied"))));
         assert_eq!(calls.get(), 1);
     }
 

@@ -933,7 +933,7 @@ impl Fixture {
                 .await
                 .expect("the machines");
             let (code, _) = created
-                .publish(&layout, &live, interrupt)
+                .publish(&layout, &live, interrupt, &BTreeSet::new())
                 .await
                 .expect("the publish");
             Deployed { changes, code }
@@ -1316,6 +1316,44 @@ async fn created_from_the_base_image() {
         assert!(fixture.hosts["b"].store.built().is_empty());
         let reported = fixture.statuses("b").await;
         assert!(reported.iter().any(|status| status.system == declared));
+        fixture.quiet(&[]);
+    })
+    .await;
+}
+
+// A store host the accounts section restarted is asked again until it answers: with every store
+// host down, `reachable` refuses at once when none was restarted, and returns the hosts once they
+// are up when they were.
+#[tokio::test]
+async fn a_restarted_store_host_is_waited_for() {
+    scenario(|fixture| async move {
+        let declaration = fixture.declaration();
+        let root = fixture.root();
+        let endpoint = loopback(&fixture.lookup, (Ipv4Addr::LOCALHOST, 0).into());
+        let reach = Reach::declared(&declaration, &root, endpoint)
+            .await
+            .expect("the locket's reach");
+        let stores: BTreeSet<Name> = declaration.topology().roles().store().cloned().collect();
+        for host in &stores {
+            fixture.hosts[host.as_str()].stop().await;
+        }
+        let refused = reachable(&declaration, &reach, &BTreeSet::new()).await;
+        assert!(refused.is_err(), "no store host answers");
+        let starting = async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            for host in &stores {
+                fixture.hosts[host.as_str()].start().await;
+            }
+        };
+        let (answered, ()) =
+            tokio::join!(reachable(&declaration, &reach, &stores), starting);
+        let answered: BTreeSet<Name> = answered
+            .expect("the store hosts answer once restarted")
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert!(!answered.is_empty());
+        reach.endpoint().close().await;
         fixture.quiet(&[]);
     })
     .await;

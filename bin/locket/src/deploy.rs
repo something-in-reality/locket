@@ -484,6 +484,10 @@ async fn sections<'a>(
         }
     }
     let mut unmade = Vec::new();
+    let restarted = accounts
+        .as_ref()
+        .map(Accounts::restarted)
+        .unwrap_or_default();
     if let Some(accounts) = accounts {
         let (published, removals) = accounts.publish(&layout, live).await;
         let published = reported("accounts", published, &mut failed);
@@ -510,7 +514,7 @@ async fn sections<'a>(
             let published = async {
                 let created = plan.create(context, &layout, live).await?;
                 created
-                    .publish(&layout, live, tokio::signal::ctrl_c())
+                    .publish(&layout, live, tokio::signal::ctrl_c(), &restarted)
                     .await
             };
             reported("machines", published.await, &mut failed)
@@ -1080,7 +1084,8 @@ struct Created<'a> {
 impl Created<'_> {
     /// Appends the plan's `Declaration`, serving its closures until an object host holds them or
     /// [`HOLD`] passes, then follows the locket until `interrupt` ends, if it does first,
-    /// printing each host's line laid out for `layout` ([`report::follow`]). Returns the section's
+    /// printing each host's line laid out for `layout` ([`report::follow`]). It waits for a store
+    /// host to answer when the accounts section `restarted` one ([`reachable`]). Returns the section's
     /// exit code, of the hosts' records alone, with the count of how each host ended: success
     /// when every host runs its system, failure when one failed, [`UNFINISHED`] when the follow
     /// ended with hosts on their way, and [`INTERRUPTED`]. A darwin host other than this Mac whose
@@ -1095,6 +1100,7 @@ impl Created<'_> {
         layout: &Layout,
         live: &Live,
         interrupt: impl Future<Output = std::io::Result<()>>,
+        restarted: &BTreeSet<Name>,
     ) -> Result<(ExitCode, Count)> {
         let Created {
             plan,
@@ -1112,7 +1118,7 @@ impl Created<'_> {
         let record = &plan.record;
         let newest = plan.against.newest();
         let hosts = record.plan(newest.map(|newest| &newest.payload));
-        let object_hosts = reachable(declaration, reach).await?;
+        let object_hosts = reachable(declaration, reach, restarted).await?;
         let local = plan.mac.as_ref();
         let (unreported, hosts): (Vec<_>, Vec<_>) =
             hosts.into_iter().partition(|(host, id, change, _)| {
@@ -1285,9 +1291,63 @@ async fn hold(
         .and_then(|held| held.map(|(name, _)| name))
 }
 
+/// How often a store host the accounts section restarted is asked again for an answer.
+const RESTARTING: Duration = Duration::from_secs(2);
+
 /// Returns each object host that answers on the object store's protocol within
-/// [`log::ANSWER`], by name.
+/// [`log::ANSWER`], by name. When a store host is among `restarted`, its instance is down or
+/// booting, and none answering is asked again every [`RESTARTING`] for as long as [`QUIET`],
+/// saying so on standard error once.
 async fn reachable(
+    declaration: &declaration::Locket,
+    reach: &Reach,
+    restarted: &BTreeSet<Name>,
+) -> Result<Vec<(Name, EndpointId)>> {
+    let waits = declaration
+        .topology()
+        .roles()
+        .store()
+        .any(|name| restarted.contains(name));
+    if !waits {
+        return answering(declaration, reach).await;
+    }
+    until(
+        QUIET,
+        RESTARTING,
+        || answering(declaration, reach),
+        || eprintln!("waiting for a store host to answer: the accounts section restarted one"),
+    )
+    .await
+}
+
+/// Returns what `attempt` returns once it succeeds, asking again every `every` for as long as
+/// `bound`; calls `waiting` once, at the first failure. A failure at the bound is returned.
+async fn until<T, F: Future<Output = Result<T>>>(
+    bound: Duration,
+    every: Duration,
+    mut attempt: impl FnMut() -> F,
+    waiting: impl FnOnce(),
+) -> Result<T> {
+    let started = tokio::time::Instant::now();
+    let mut waiting = Some(waiting);
+    loop {
+        let error = match attempt().await {
+            Ok(answered) => return Ok(answered),
+            Err(error) => error,
+        };
+        if started.elapsed() + every > bound {
+            return Err(error.context(format!("no answer within {}", layout::duration(bound))));
+        }
+        if let Some(waiting) = waiting.take() {
+            waiting();
+        }
+        tokio::time::sleep(every).await;
+    }
+}
+
+/// Returns each object host that answers on the object store's protocol within
+/// [`log::ANSWER`], by name, asking each once.
+async fn answering(
     declaration: &declaration::Locket,
     reach: &Reach,
 ) -> Result<Vec<(Name, EndpointId)>> {
@@ -1454,6 +1514,54 @@ pub(crate) mod tests {
         assert!(held(Some(&installed), &membership("dev", B, relay)).is_ok());
         let moved = held(Some(&installed), &membership("dev", A, "")).expect_err("the relay moved");
         expect!["relay n0's differs from `https://relay.example.org/`, which this machine's membership pins at `/etc/locket/membership.toml`; moving the relay is not built"].assert_eq(&moved.to_string());
+    }
+
+    // A store host's answer is asked for again every interval until the bound, which fails with
+    // the last refusal; the wait is said once, and an answer at once says nothing.
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_is_waited_for_within_its_bound() {
+        let said = std::cell::Cell::new(0);
+        let calls = std::cell::Cell::new(0);
+        let every = Duration::from_secs(2);
+        let answered = until(
+            Duration::from_mins(1),
+            every,
+            || async {
+                calls.set(calls.get() + 1);
+                if calls.get() < 4 {
+                    Err(anyhow!("refused"))
+                } else {
+                    Ok("answered")
+                }
+            },
+            || said.set(said.get() + 1),
+        )
+        .await;
+        assert_eq!(answered.expect("answered"), "answered");
+        assert_eq!((calls.get(), said.get()), (4, 1));
+
+        let started = tokio::time::Instant::now();
+        let never: Result<()> = until(
+            Duration::from_mins(1),
+            every,
+            || async { Err(anyhow!("refused")) },
+            || {},
+        )
+        .await;
+        expect!["no answer within 1m: refused"]
+            .assert_eq(&format!("{:#}", never.expect_err("none")));
+        assert!(started.elapsed() <= Duration::from_mins(1));
+
+        let said = std::cell::Cell::new(0);
+        until(
+            Duration::from_mins(1),
+            every,
+            || async { Ok(()) },
+            || said.set(1),
+        )
+        .await
+        .expect("at once");
+        assert_eq!(said.get(), 0);
     }
 
     // With no object host reachable, the error names each one's refusal, or, when `[roles]`
