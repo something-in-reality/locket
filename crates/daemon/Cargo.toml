@@ -75,6 +75,8 @@ systemd.workspace = true
 irpc.workspace = true
 # A Compute Engine instance's id, from its metadata server over plain HTTP.
 reqwest = { version = "0.13", default-features = false }
+# The crypto provider reqwest requires of a client.
+rustls.workspace = true
 # The file of the secrets `locket secrets` opens.
 toml.workspace = true
 tracing-journald.workspace = true
