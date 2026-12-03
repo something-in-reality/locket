@@ -97,7 +97,7 @@ fn held(listed: &[Listed]) -> Vec<(String, Json)> {
     listed
         .iter()
         .map(|listed| {
-            let ResourceKind::Github(kind) = &listed.kind else {
+            let ResourceKind::Forge(kind) = &listed.kind else {
                 panic!("a GitHub resource");
             };
             (
@@ -133,7 +133,7 @@ async fn organization(server: &MockServer, organization: Json, admin: Json, memb
 /// Returns an object GitHub holds as `id`, as an update takes it.
 fn at(id: &str) -> Listed {
     Listed {
-        kind: ResourceKind::Github(Kind::Organization),
+        kind: ResourceKind::Forge(Kind::Organization),
         id: id.into(),
         fields: Fields::new(),
     }

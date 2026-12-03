@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use serde_json::Value as Json;
 
+use crate::forge::{self, Forge};
 use crate::plan::{Difference, Fields};
 
 /// A kind of each provider, in the order the pass creates them; it deletes them in the reverse
@@ -26,18 +27,14 @@ pub(crate) enum Step {
     /// Cloudflare's R2 buckets.
     #[strum(to_string = "cloudflare r2_bucket")]
     R2Bucket,
-    /// GitHub's organizations.
-    #[strum(to_string = "github organization")]
-    Organization,
-    /// GitHub's memberships.
-    #[strum(to_string = "github membership")]
-    Membership,
-    /// GitHub's repositories.
-    #[strum(to_string = "github repository")]
-    Repository,
-    /// GitHub's deploy keys.
-    #[strum(to_string = "github deploy_key")]
-    DeployKey,
+    /// A forge's kinds, each in its own step.
+    #[strum(to_string = "{forge} {kind}")]
+    Forge {
+        /// The forge.
+        forge: Forge,
+        /// Its kind's step.
+        kind: forge::Step,
+    },
     /// Resend's domains.
     #[strum(to_string = "resend domain")]
     Domain,

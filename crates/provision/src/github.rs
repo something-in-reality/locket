@@ -49,10 +49,11 @@ use secrecy::SecretString;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value as Json;
 
+use crate::forge::{self, Forge};
 use crate::http::{self, Answer, Attempt as _, CONNECT, Call, Failure, Pace, REQUEST, Unseen};
-use crate::kind::{self, Info};
+use crate::kind::{self, Info, Step};
 use crate::plan::{Fields, Listed, Listing, fields};
-use crate::provider::Provider;
+use crate::provider::{DynProvider, Provider};
 use crate::resource::Kind as ResourceKind;
 
 mod deploy_key;
@@ -89,6 +90,14 @@ const WRITE_GAP: Duration = Duration::from_secs(1);
 /// one GitHub token.
 static PACE: LazyLock<Pace> = LazyLock::new(|| Pace::new(WRITE_GAP));
 
+/// Returns the step of GitHub's kind `kind`.
+const fn step(kind: forge::Step) -> Step {
+    Step::Forge {
+        forge: Forge::Github,
+        kind,
+    }
+}
+
 /// A GitHub resource, with the names its owner tells it from its siblings by.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, strum::IntoStaticStr)]
 #[strum(serialize_all = "snake_case")]
@@ -112,6 +121,14 @@ pub enum Kind {
         /// The key's title.
         title: String,
     },
+}
+
+impl Kind {
+    /// Returns the forge that holds the kind.
+    #[must_use]
+    pub fn forge(&self) -> Forge {
+        Forge::Github
+    }
 }
 
 impl kind::Kind for Kind {
@@ -205,6 +222,11 @@ pub(crate) struct Owner {
 }
 
 impl Owner {
+    /// Returns the client of the owner `account` on GitHub, writing with `token`.
+    pub(crate) fn client(&self, account: &str, token: SecretString) -> Box<dyn DynProvider> {
+        Box::new(Client::new(account, token))
+    }
+
     /// Returns the resources the owner declares, each with its declared fields.
     pub(crate) fn resources(&self) -> Vec<(Kind, Fields<Json>)> {
         let mut resources = Vec::new();
@@ -681,7 +703,7 @@ impl Provider for Client {
 
     fn kind(kind: &ResourceKind) -> Option<&Kind> {
         match kind {
-            ResourceKind::Github(kind) => Some(kind),
+            ResourceKind::Forge(kind) => Some(kind),
             _ => None,
         }
     }

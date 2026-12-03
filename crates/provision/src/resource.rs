@@ -2,11 +2,13 @@
 //! names its [`Provider`].
 
 use std::fmt;
+use std::str::FromStr;
 
 use serde_json::Value as Json;
 
+use crate::forge::{self, Forge};
 use crate::kind::{self, Exists, Info, Kind as _, Removal, Step};
-use crate::{cloudflare, github, google_cloud, resend};
+use crate::{cloudflare, google_cloud, resend};
 
 /// A resource: the account that holds it, and its kind with the name the provider tells it from
 /// its siblings by. The kind names the provider.
@@ -27,8 +29,8 @@ pub enum Kind {
     Cloudflare(cloudflare::Kind),
     /// A Cloudflare resource of R2.
     R2(cloudflare::r2::Kind),
-    /// A GitHub resource.
-    Github(github::Kind),
+    /// A forge's resource.
+    Forge(forge::Kind),
     /// A Resend resource.
     Resend(resend::Kind),
     /// A Google Cloud resource.
@@ -36,20 +38,51 @@ pub enum Kind {
 }
 
 /// A provider: the company whose API holds the owner's accounts, as OpenTofu names it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, strum::Display, strum::EnumString)]
-#[strum(serialize_all = "lowercase")]
+///
+/// `Display` and `FromStr` use the name of its directory under `accounts/`: `cloudflare`, a
+/// forge's (`github`), `resend` and `google-cloud`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Provider {
     /// Cloudflare: a zone's DNS records, settings and bot management, and an account's R2
     /// buckets.
     Cloudflare,
-    /// GitHub: organizations, memberships, repositories and deploy keys.
-    Github,
+    /// A forge: organizations, memberships, repositories and deploy keys.
+    Forge(Forge),
     /// Resend: sending domains.
     Resend,
     /// Google Cloud: a project's instances of the locket's cloud hosts, with their network,
     /// addresses and firewall rules.
-    #[strum(serialize = "google-cloud")]
     GoogleCloud,
+}
+
+impl fmt::Display for Provider {
+    /// Writes the name of the provider's directory under `accounts/`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Provider::Cloudflare => f.write_str("cloudflare"),
+            Provider::Forge(forge) => forge.fmt(f),
+            Provider::Resend => f.write_str("resend"),
+            Provider::GoogleCloud => f.write_str("google-cloud"),
+        }
+    }
+}
+
+impl FromStr for Provider {
+    type Err = strum::ParseError;
+
+    /// Parses the name of a provider's directory under `accounts/`.
+    ///
+    /// # Errors
+    ///
+    /// [`strum::ParseError::VariantNotFound`] if `name` names no provider.
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        match name {
+            "cloudflare" => Ok(Provider::Cloudflare),
+            "resend" => Ok(Provider::Resend),
+            "google-cloud" => Ok(Provider::GoogleCloud),
+            name => name.parse().map(Provider::Forge),
+        }
+    }
 }
 
 impl Kind {
@@ -58,7 +91,7 @@ impl Kind {
     pub fn provider(&self) -> Provider {
         match self {
             Kind::Cloudflare(_) | Kind::R2(_) => Provider::Cloudflare,
-            Kind::Github(_) => Provider::Github,
+            Kind::Forge(kind) => Provider::Forge(kind.forge()),
             Kind::Resend(_) => Provider::Resend,
             Kind::GoogleCloud(_) => Provider::GoogleCloud,
         }
@@ -70,7 +103,7 @@ impl Kind {
         match self {
             Kind::Cloudflare(kind) => kind.into(),
             Kind::R2(kind) => kind.into(),
-            Kind::Github(kind) => kind.into(),
+            Kind::Forge(kind) => kind.into(),
             Kind::Resend(kind) => kind.into(),
             Kind::GoogleCloud(kind) => kind.into(),
         }
@@ -93,7 +126,7 @@ impl Kind {
         match self {
             Kind::Cloudflare(kind) => kind,
             Kind::R2(kind) => kind,
-            Kind::Github(kind) => kind,
+            Kind::Forge(kind) => kind,
             Kind::Resend(kind) => kind,
             Kind::GoogleCloud(kind) => kind,
         }
@@ -110,7 +143,7 @@ impl Kind {
         match (self, listed) {
             (Kind::Cloudflare(kind), Kind::Cloudflare(listed)) => kind.names(listed),
             (Kind::R2(kind), Kind::R2(listed)) => kind.names(listed),
-            (Kind::Github(kind), Kind::Github(listed)) => kind.names(listed),
+            (Kind::Forge(kind), Kind::Forge(listed)) => kind.names(listed),
             (Kind::Resend(kind), Kind::Resend(listed)) => kind.names(listed),
             (Kind::GoogleCloud(kind), Kind::GoogleCloud(listed)) => kind.names(listed),
             _ => false,
@@ -127,9 +160,9 @@ impl Kind {
             Kind::R2(kind) => kind
                 .discriminator()
                 .map(|(kind, field, value)| (Kind::R2(kind), field, value)),
-            Kind::Github(kind) => kind
+            Kind::Forge(kind) => kind
                 .discriminator()
-                .map(|(kind, field, value)| (Kind::Github(kind), field, value)),
+                .map(|(kind, field, value)| (Kind::Forge(kind), field, value)),
             Kind::Resend(kind) => kind
                 .discriminator()
                 .map(|(kind, field, value)| (Kind::Resend(kind), field, value)),

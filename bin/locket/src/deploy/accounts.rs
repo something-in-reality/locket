@@ -411,9 +411,9 @@ pub(super) mod tests {
     use std::collections::BTreeMap;
     use std::io;
 
+    use provision::forge::{self, Forge};
     use provision::{
-        Declared, Failure, Held, Kind, Listed, Listing, Provider, Source, cloudflare, github,
-        google_cloud,
+        Declared, Failure, Held, Kind, Listed, Listing, Provider, Source, cloudflare, google_cloud,
     };
     use serde_json::{Value as Json, json};
 
@@ -525,7 +525,7 @@ pub(super) mod tests {
         }])
         .expect("the declaration");
         let held = Held::from([(
-            Provider::Github,
+            Provider::Forge(Forge::Github),
             Ok(BTreeMap::from([(
                 String::from("012-dev"),
                 Ok(Listing::default()),
@@ -598,7 +598,7 @@ pub(super) mod tests {
         }])
         .expect("the declaration");
         let listed = |name: &str, id: &str, description: &str| Listed {
-            kind: Kind::Github(github::Kind::Repository { name: name.into() }),
+            kind: Kind::Forge(forge::Kind::Repository { name: name.into() }),
             id: id.into(),
             fields: BTreeMap::from([
                 (String::from("description"), json!(description)),
@@ -617,7 +617,7 @@ pub(super) mod tests {
                 ))),
             ),
             (
-                Provider::Github,
+                Provider::Forge(Forge::Github),
                 Ok(BTreeMap::from([(
                     String::from("012-dev"),
                     Ok(owner.into()),
@@ -843,7 +843,7 @@ pub(super) mod tests {
         }])
         .expect("the declaration");
         let website = Listed {
-            kind: Kind::Github(github::Kind::Repository {
+            kind: Kind::Forge(forge::Kind::Repository {
                 name: "website".into(),
             }),
             id: "21".into(),
@@ -858,7 +858,7 @@ pub(super) mod tests {
             ..Listing::default()
         };
         let held = Held::from([(
-            Provider::Github,
+            Provider::Forge(Forge::Github),
             Ok(BTreeMap::from([(String::from("012-dev"), Ok(listing))])),
         )]);
         let accounts = Accounts {
@@ -888,7 +888,7 @@ pub(super) mod tests {
         }])
         .expect("the declaration");
         let site = Listed {
-            kind: Kind::Github(github::Kind::Repository {
+            kind: Kind::Forge(forge::Kind::Repository {
                 name: "site".into(),
             }),
             id: "21".into(),
@@ -907,7 +907,7 @@ pub(super) mod tests {
             plan: provision::Plan::new(
                 declaration.resources(),
                 &Held::from([(
-                    Provider::Github,
+                    Provider::Forge(Forge::Github),
                     Ok(BTreeMap::from([(
                         String::from("012-dev"),
                         Ok(listing(unseen)),
@@ -930,7 +930,7 @@ pub(super) mod tests {
     #[test]
     fn removals_and_replacements_are_shown_with_what_they_do() {
         let repository = |name: &str, id: &str, fields: Json| Listed {
-            kind: Kind::Github(github::Kind::Repository { name: name.into() }),
+            kind: Kind::Forge(forge::Kind::Repository { name: name.into() }),
             id: id.into(),
             fields: self::fields(fields),
         };
@@ -946,7 +946,7 @@ pub(super) mod tests {
                 json!({ "description": "old", "visibility": "private", "archived": false }),
             ),
             Listed {
-                kind: Kind::Github(github::Kind::DeployKey {
+                kind: Kind::Forge(forge::Kind::DeployKey {
                     repository: "notes".into(),
                     title: "read".into(),
                 }),
@@ -963,7 +963,7 @@ pub(super) mod tests {
         }])
         .expect("the declaration");
         let held = Held::from([(
-            Provider::Github,
+            Provider::Forge(Forge::Github),
             Ok(BTreeMap::from([(
                 String::from("012-dev"),
                 Ok(listed.into()),
@@ -998,7 +998,7 @@ pub(super) mod tests {
         }])
         .expect("the declaration");
         let old = |id: &str| Listed {
-            kind: Kind::Github(github::Kind::Repository { name: "old".into() }),
+            kind: Kind::Forge(forge::Kind::Repository { name: "old".into() }),
             id: id.into(),
             fields: BTreeMap::from([(String::from("archived"), json!(false))]),
         };
@@ -1007,7 +1007,7 @@ pub(super) mod tests {
             plan: provision::Plan::new(
                 declaration.resources(),
                 &Held::from([(
-                    Provider::Github,
+                    Provider::Forge(Forge::Github),
                     Ok(BTreeMap::from([(
                         String::from("012-dev"),
                         Ok(listed.into()),

@@ -13,8 +13,9 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::*;
 use crate::fixtures::{answer, ok};
+use crate::forge::{self, Forge};
 use crate::plan::{Listed, Listing, Subject};
-use crate::{Kind, Source};
+use crate::{Kind, Source, github};
 
 mod google_cloud;
 mod memory;
@@ -88,7 +89,7 @@ fn accounts(declaration: &Declared, server: &MockServer) -> Accounts<'static> {
                 };
                 directory.client_at(account, token(), owner, &format!("{uri}/cloudflare/"))
             }
-            File::Github(_) => Box::new(github::Client::at(
+            File::Forge(_) => Box::new(github::Client::at(
                 account,
                 token(),
                 &format!("{uri}/github/"),
@@ -582,7 +583,7 @@ async fn a_user_other_than_the_tokens_fails_the_read() {
     };
     assert_eq!(
         *subject,
-        Subject::Account(Provider::Github, String::from("someone-else"))
+        Subject::Account(Provider::Forge(Forge::Github), String::from("someone-else"))
     );
     assert!(
         failure.message().contains("the token of `someone`"),
@@ -644,7 +645,7 @@ async fn an_undeclared_repository_is_archived_and_never_deleted() {
     let declaration = declaration(&[("github", "012-dev", &[])]);
     let repository = Resource {
         account: String::from("012-dev"),
-        kind: Kind::Github(github::Kind::Repository { name: "old".into() }),
+        kind: Kind::Forge(forge::Kind::Repository { name: "old".into() }),
     };
     let server = MockServer::start().await;
     undeclared_repository(&server, false, 1).await;
@@ -979,13 +980,13 @@ async fn every_account_of_a_provider_opens_with_its_providers_token() {
         },
         None,
     );
-    assert_eq!(asked, [Provider::Github]);
+    assert_eq!(asked, [Provider::Forge(Forge::Github)]);
     let plan = missing.plan().await;
     assert!(plan.entries().is_empty());
     assert_eq!(
         plan.unread(),
         [(
-            Subject::Provider(Provider::Github),
+            Subject::Provider(Provider::Forge(Forge::Github)),
             Failure::Refused(String::from("no github token"))
         )]
     );
@@ -994,7 +995,7 @@ async fn every_account_of_a_provider_opens_with_its_providers_token() {
     for account in ["012-dev", "someone"] {
         let resource = Resource {
             account: String::from(account),
-            kind: Kind::Github(github::Kind::Organization),
+            kind: Kind::Forge(forge::Kind::Organization),
         };
         let client = opened.client(&resource).expect("a client");
         assert!(
@@ -1016,14 +1017,14 @@ fn only_a_kind_created_on_request_is_removed() {
     let accounts = BTreeMap::from([(
         String::from("012-dev"),
         Ok(vec![
-            listed(Kind::Github(github::Kind::Organization)),
-            listed(Kind::Github(github::Kind::Membership {
+            listed(Kind::Forge(forge::Kind::Organization)),
+            listed(Kind::Forge(forge::Kind::Membership {
                 user: "someone".into(),
             })),
         ]
         .into()),
     )]);
-    let held = Held::from([(Provider::Github, Ok(accounts))]);
+    let held = Held::from([(Provider::Forge(Forge::Github), Ok(accounts))]);
     let plan = Plan::new(
         declaration(&[("github", "012-dev", &[])]).resources(),
         &held,

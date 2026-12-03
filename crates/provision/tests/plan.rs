@@ -2,9 +2,10 @@
 
 use std::collections::BTreeMap;
 
+use provision::forge::{self, Forge};
 use provision::{
     Change, Declared, Failure, Held, Keys, Kind, Listed, Listing, Note, Plan, Provider, Resource,
-    Source, Subject, cloudflare, github, google_cloud, resend,
+    Source, Subject, cloudflare, google_cloud, resend,
 };
 use serde_json::{Value as Json, json};
 
@@ -40,13 +41,13 @@ fn lines(plan: &Plan) -> Vec<String> {
 /// Returns what the GitHub owner `012-dev` holds: `listed`.
 fn owner(listed: Vec<Listed>) -> Held {
     let accounts = BTreeMap::from([(String::from("012-dev"), Ok(listed.into()))]);
-    Held::from([(Provider::Github, Ok(accounts))])
+    Held::from([(Provider::Forge(Forge::Github), Ok(accounts))])
 }
 
 /// Returns a GitHub object of `kind` held as `id` with `fields`.
-fn github(kind: github::Kind, id: &str, fields: Json) -> Listed {
+fn github(kind: forge::Kind, id: &str, fields: Json) -> Listed {
     Listed {
-        kind: Kind::Github(kind),
+        kind: Kind::Forge(kind),
         id: id.to_owned(),
         fields: self::fields(fields),
     }
@@ -63,7 +64,7 @@ fn a_visibility_change_is_shown_with_every_field() {
         text: "[repository]\nvisibility = \"private\"\n[repositories.Website]\ndescription = \"012.dev\"",
     }])
     .expect("the declaration");
-    let website = github::Kind::Repository {
+    let website = forge::Kind::Repository {
         name: "website".into(),
     };
     let held = owner(vec![github(
@@ -87,7 +88,7 @@ fn a_visibility_change_is_shown_with_every_field() {
 fn two_objects_of_one_name_are_a_failure() {
     let key = |id: &str| {
         github(
-            github::Kind::DeployKey {
+            forge::Kind::DeployKey {
                 repository: "locket".into(),
                 title: "deploy".into(),
             },
@@ -116,7 +117,7 @@ fn two_objects_of_one_name_are_a_failure() {
         key("41"),
         key("42"),
         github(
-            github::Kind::Repository {
+            forge::Kind::Repository {
                 name: "locket".into(),
             },
             "7",
@@ -200,7 +201,7 @@ fn an_unread_provider_or_account_is_named_once_and_plans_nothing() {
     ]);
     let held = Held::from([
         (Provider::Cloudflare, Err(missing.clone())),
-        (Provider::Github, Ok(github)),
+        (Provider::Forge(Forge::Github), Ok(github)),
     ]);
     let plan = Plan::new(declaration.resources(), &held);
     assert_eq!(
@@ -208,7 +209,7 @@ fn an_unread_provider_or_account_is_named_once_and_plans_nothing() {
         [
             (Subject::Provider(Provider::Cloudflare), missing),
             (
-                Subject::Account(Provider::Github, String::from("012-dev")),
+                Subject::Account(Provider::Forge(Forge::Github), String::from("012-dev")),
                 refused
             ),
         ]
@@ -225,8 +226,8 @@ fn removals_follow_every_creation_in_reverse() {
         text: "[repositories.website]",
     }])
     .expect("the declaration");
-    let listed = |kind: github::Kind, id: &str| Listed {
-        kind: Kind::Github(kind),
+    let listed = |kind: forge::Kind, id: &str| Listed {
+        kind: Kind::Forge(kind),
         id: id.to_owned(),
         fields: BTreeMap::new(),
     };
@@ -234,15 +235,15 @@ fn removals_follow_every_creation_in_reverse() {
         String::from("012-dev"),
         Ok(vec![
             listed(
-                github::Kind::DeployKey {
+                forge::Kind::DeployKey {
                     repository: "old".into(),
                     title: "deploy".into(),
                 },
                 "41",
             ),
-            listed(github::Kind::Repository { name: "old".into() }, "23"),
+            listed(forge::Kind::Repository { name: "old".into() }, "23"),
             listed(
-                github::Kind::Membership {
+                forge::Kind::Membership {
                     user: "someone".into(),
                 },
                 "012-dev/someone",
@@ -252,7 +253,7 @@ fn removals_follow_every_creation_in_reverse() {
     )]);
     let plan = Plan::new(
         declaration.resources(),
-        &Held::from([(Provider::Github, Ok(accounts))]),
+        &Held::from([(Provider::Forge(Forge::Github), Ok(accounts))]),
     );
     let order: Vec<String> = plan
         .entries()
@@ -650,7 +651,7 @@ fn an_archived_repository_compares_archived_alone() {
     .expect("the declaration");
     let repository = |name: &str, archived: bool, description: &str| {
         github(
-            github::Kind::Repository { name: name.into() },
+            forge::Kind::Repository { name: name.into() },
             name,
             json!({ "archived": archived, "has_wiki": true, "description": description }),
         )
@@ -687,7 +688,7 @@ fn a_github_membership_role_is_compared() {
     .expect("the declaration");
     let membership = |user: &str, role: &str| {
         github(
-            github::Kind::Membership { user: user.into() },
+            forge::Kind::Membership { user: user.into() },
             user,
             json!({ "role": role }),
         )

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json, json};
 
 use crate::http::{self, Answer};
-use crate::kind::{Effects, Exists, Info, Removal, Step};
+use crate::kind::{Effects, Exists, Info, Removal};
 use crate::plan::{Fields, Listed};
 use crate::resource::Kind as ResourceKind;
 
@@ -26,7 +26,7 @@ pub(super) const INFO: Info = Info {
         remove: "archive",
         ..Effects::PLAIN
     },
-    ..Info::new(Step::Repository)
+    ..Info::new(super::step(crate::forge::Step::Repository))
 };
 
 /// A repository's visibility: `public`, `private` or `internal`.
@@ -147,7 +147,7 @@ impl RepositoryAnswer {
             (ARCHIVED, self.archived.map(Json::from)),
         ];
         Listed {
-            kind: ResourceKind::Github(Kind::Repository { name: self.name }),
+            kind: ResourceKind::Forge(Kind::Repository { name: self.name }),
             id: self.id.to_string(),
             fields: held
                 .into_iter()

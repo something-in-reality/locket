@@ -35,7 +35,7 @@ use crate::kind::{LIMIT, Phase, Removal, Step};
 use crate::plan::{Change, Entry, Fields, Held, Listed, Plan, differences, shown, text};
 use crate::provider::DynProvider;
 use crate::resource::{Provider, Resource};
-use crate::{cloudflare, github, resend};
+use crate::{cloudflare, resend};
 
 /// Returns what `call`, an account's read or one change, returns within `limit`, or the failure
 /// of a call whose outcome is unknown.
@@ -165,7 +165,7 @@ fn client<'a>(
     let bearer = || SecretString::from(text.trim().to_owned());
     Ok(match file {
         File::Cloudflare(directory) => directory.client(account, bearer(), owner),
-        File::Github(_) => Box::new(github::Client::new(account, bearer())),
+        File::Forge(owner) => owner.client(account, bearer()),
         File::Resend(_) => unreachable!("a Resend domain's client takes its own key"),
         File::GoogleCloud(google_cloud::Project { locket }) => {
             let (locket, _) = locket.clone().ok_or_else(unread)?;

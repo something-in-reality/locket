@@ -9,12 +9,13 @@ use serde_json::{Value as Json, json};
 
 use super::{DMARC, DOMAINS, SEND, declaration, mark, pass, words};
 use crate::declared::Declared;
+use crate::forge::{self, Forge};
 use crate::http::{Call, Failure};
 use crate::pass::{Accounts, Clients};
 use crate::plan::{Fields, Listed, Listing, Subject, shown};
 use crate::provider::{self, DynProvider};
 use crate::resource::{Kind, Provider, Resource};
-use crate::{cloudflare, fixtures, github, resend};
+use crate::{cloudflare, fixtures, resend};
 
 /// An account's client held in memory: what each read lists, in turn, the last for every read
 /// after it; what each change answers, in turn; and each change asked of it.
@@ -545,11 +546,14 @@ async fn a_field_not_sent_that_changes_fails_the_update() {
 async fn a_removal_whose_name_holds_another_object_is_left_alone() {
     let declaration = declaration(&[("github", "012-dev", &[])]);
     let repository = |id: &str| {
-        let kind = Kind::Github(github::Kind::Repository { name: "old".into() });
+        let kind = Kind::Forge(forge::Kind::Repository { name: "old".into() });
         listed(kind, id, json!({ "archived": false, "description": "" }))
     };
     let owner = Memory::new([vec![repository("23")], vec![repository("24")]], []);
-    let accounts = in_memory(&declaration, &[(Provider::Github, "012-dev", &owner)]);
+    let accounts = in_memory(
+        &declaration,
+        &[(Provider::Forge(Forge::Github), "012-dev", &owner)],
+    );
     let plan = accounts.plan().await;
     assert_eq!(words(&plan), ["github/012-dev/repository/old removed"]);
     let (passed, lines) = pass(&accounts, &plan).await;

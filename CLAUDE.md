@@ -296,7 +296,10 @@ The declaration keeps five rules:
   account matches its declaration: removing a declared thing removes it, and `archived = true`
   keeps a repository and freezes it; `diff` is where a removal is seen before it happens.
   `deploy` reads what each account holds and creates, updates, replaces and removes. Each kind
-  states its rules once as a `kind::Info`; each provider implements `Provider`.
+  states its rules once as a `kind::Info`; each provider implements `Provider`. The host of the
+  owner's source is a forge (`provision::forge::Forge`: its owner's file, kinds, steps and
+  client); GitHub is the one forge, and nothing outside `provision::github` names it. An app's
+  `source` and every input are flake references, which name no forge.
 - **Requirements.** A NixOS host's modules state what it needs of the accounts (`locket.names`,
   `locket.dns`, `locket.resend`, and the ports `networking.firewall` admits), which
   `crates/build/nix/modules/nixos/accounts.nix` reads into `locket.requirements.accounts`; the
@@ -400,7 +403,8 @@ Stored on purpose: a host's journal cursor and a switch's trial, and the mode of
 - A record: a `log::Payload` with its topic, its writers in `protocol`'s `Writers::of`, its
   decisions on `protocol::fold::Ref`, or, for a topic folded apart as `job` and `run` are, pure
   functions beside its fold.
-- A provider: a module of `provision` implementing `Provider`, each kind with its `Info`.
+- A provider: a module of `provision` implementing `Provider`, each kind with its `Info`; a
+  forge: a variant of `provision::forge::Forge`, its module's owner file, kinds and client.
 - A secret a NixOS unit reads: `modules/<module>/<part>/secrets/<name>.secret` and
   `systemd.services.<unit>.secrets.<name> = "sealed"`, or `"derived"` or `"ed25519"` with no file
   (`crates/build/nix/modules/nixos/secrets.nix`), read at `%d/<name>`.

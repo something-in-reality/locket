@@ -7,14 +7,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
 use crate::http::Answer;
-use crate::kind::{Info, Step};
+use crate::kind::Info;
 use crate::plan::{Fields, Listed, Listing};
 use crate::resource::Kind as ResourceKind;
 
 use super::{Client, Kind, Reply, UserAnswer};
 
 /// What the plan knows of a membership.
-pub(super) const INFO: Info = Info::new(Step::Membership);
+pub(super) const INFO: Info = Info::new(super::step(crate::forge::Step::Membership));
 
 /// A user's role in an organization.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,7 +51,7 @@ impl Answer for MembershipAnswer {
 /// Returns the membership of `user` in the organization `login`, of `role`, as listed.
 pub(super) fn membership_listed(login: &str, user: &str, role: &str) -> Listed {
     Listed {
-        kind: ResourceKind::Github(Kind::Membership {
+        kind: ResourceKind::Forge(Kind::Membership {
             user: user.to_owned(),
         }),
         id: format!("{login}/{user}"),

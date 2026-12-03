@@ -9,10 +9,11 @@ use serde::de::DeserializeOwned;
 use serde_json::Value as Json;
 
 use crate::error::{Error, Result};
+use crate::forge::{self, Forge};
 use crate::plan::{Fields, Held, Plan, Unresolved};
 use crate::requirements::Derived;
 use crate::resource::{Kind, Provider, Resource};
-use crate::{cloudflare, github, google_cloud, resend};
+use crate::{cloudflare, google_cloud, resend};
 
 /// The directory of the owner's accounts, at the declaration's root.
 pub const ACCOUNTS: &str = "accounts";
@@ -35,8 +36,8 @@ pub(crate) enum File {
     /// `accounts/cloudflare/<zone>.toml`: a zone and its settings; or
     /// `accounts/cloudflare/<account-id>.toml`: the Cloudflare account and its R2 buckets.
     Cloudflare(cloudflare::Directory),
-    /// `accounts/github/<login>.toml`: an owner and its repositories.
-    Github(github::Owner),
+    /// `accounts/<forge>/<login>.toml`: an owner and its repositories.
+    Forge(forge::Owner),
     /// A sending domain a host states, or stated in its previous system.
     Resend(resend::Domain),
     /// A project the locket names, or `accounts/google-cloud/<project>.toml`, whose resources
@@ -94,7 +95,7 @@ impl File {
                 zone.validate(path)?;
                 File::Cloudflare(cloudflare::Directory::Zone(zone))
             }
-            Provider::Github => File::Github(parse(path, source.text)?),
+            Provider::Forge(_) => File::Forge(parse(path, source.text)?),
             Provider::Resend => {
                 return Err(Error::declared(format!(
                     "unsupported file `{path}`: a host states each Resend domain it sends from as \
@@ -109,10 +110,10 @@ impl File {
     fn resources(&self) -> Vec<(Kind, Fields<Json>)> {
         match self {
             File::Cloudflare(file) => file.resources(),
-            File::Github(file) => file
+            File::Forge(file) => file
                 .resources()
                 .into_iter()
-                .map(|(kind, fields)| (Kind::Github(kind), fields))
+                .map(|(kind, fields)| (Kind::Forge(kind), fields))
                 .collect(),
             File::Resend(file) => file
                 .resources()
@@ -244,10 +245,14 @@ impl Declared {
         let mut declaration = Declared::default();
         for source in accounts {
             let provider = source.provider.parse::<Provider>().map_err(|_| {
+                let forges = <Forge as strum::VariantNames>::VARIANTS
+                    .iter()
+                    .map(|forge| format!("`{forge}`, "));
                 Error::declared(format!(
-                    "unknown provider `{}` under `{ACCOUNTS}/`: expected `cloudflare`, `github` or \
+                    "unknown provider `{}` under `{ACCOUNTS}/`: expected `cloudflare`, {}or \
                      `google-cloud`",
-                    source.provider
+                    source.provider,
+                    forges.collect::<String>(),
                 ))
             })?;
             let path = format!("{ACCOUNTS}/{provider}/{}.toml", source.account);

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
 use crate::http::Answer;
-use crate::kind::{Exists, Info, Step};
+use crate::kind::{Exists, Info};
 use crate::plan::{Listed, fields};
 use crate::resource::Kind as ResourceKind;
 
@@ -14,7 +14,7 @@ use super::{Kind, or_default};
 /// What the plan knows of the organization: it exists with its owner.
 pub(super) const INFO: Info = Info {
     exists: Exists::WithParent,
-    ..Info::new(Step::Organization)
+    ..Info::new(super::step(crate::forge::Step::Organization))
 };
 
 /// The organization field GitHub takes of an enterprise plan only.
@@ -91,7 +91,7 @@ impl OrganizationAnswer {
             held.remove(INTERNAL);
         }
         Listed {
-            kind: ResourceKind::Github(Kind::Organization),
+            kind: ResourceKind::Forge(Kind::Organization),
             id,
             fields: held,
         }

@@ -5,12 +5,13 @@
 //! Cloudflare account, organisation, domain or project there. A provider's accounts are the files
 //! `accounts/<provider>/<account>.toml`, at the declaration's root, beside the provider's one
 //! sealed token, `token.secret`. An account's file holds its settings and its resources: a
-//! Cloudflare zone's settings and bot management; a Cloudflare account's R2 buckets; a
-//! GitHub owner's settings, members and shared repository settings, and its repositories with
-//! their deploy keys. A host states each Resend domain it sends from. A Google Cloud project is
-//! named by the locket and declares nothing of its own: the locket's cloud hosts declare its
-//! resources ([`Declared::with_hosts`]), an instance per host with its network, address and
-//! firewall rule, each marked the locket's, so a project holds several lockets.
+//! Cloudflare zone's settings and bot management; a Cloudflare account's R2 buckets; a forge's
+//! owner's settings, members and shared repository settings, and its repositories with their
+//! deploy keys ([`forge`], whose one forge is GitHub). A host states each Resend domain it sends
+//! from. A Google Cloud project is named by the locket and declares nothing of its own: the
+//! locket's cloud hosts declare its resources ([`Declared::with_hosts`]), an instance per host
+//! with its network, address and firewall rule, each marked the locket's, so a project holds
+//! several lockets.
 //!
 //! [`Declared`] holds the accounts and the resources they declare. [`Declared::open`] takes
 //! each provider's token, which `declaration` opens under the root seed, into [`Accounts`], with
@@ -77,7 +78,8 @@
 //! ```
 //! use std::collections::BTreeMap;
 //!
-//! use provision::{Change, Declared, Held, Kind, Listed, Plan, Provider, Source, github};
+//! use provision::forge::{self, Forge};
+//! use provision::{Change, Declared, Held, Kind, Listed, Plan, Provider, Source};
 //!
 //! let declaration = Declared::new([Source {
 //!     provider: "github",
@@ -85,12 +87,12 @@
 //!     text: "[repositories.website]\ndescription = \"012.dev\"",
 //! }])?;
 //! let old = Listed {
-//!     kind: Kind::Github(github::Kind::Repository { name: "old".into() }),
+//!     kind: Kind::Forge(forge::Kind::Repository { name: "old".into() }),
 //!     id: "7".into(),
 //!     fields: BTreeMap::new(),
 //! };
 //! let accounts = BTreeMap::from([(String::from("012-dev"), Ok(vec![old].into()))]);
-//! let held = Held::from([(Provider::Github, Ok(accounts))]);
+//! let held = Held::from([(Provider::Forge(Forge::Github), Ok(accounts))]);
 //! let plan = Plan::new(declaration.resources(), &held);
 //! let lines: Vec<String> = plan
 //!     .entries()
@@ -112,7 +114,8 @@ pub mod dns;
 mod error;
 #[cfg(test)]
 mod fixtures;
-pub mod github;
+pub mod forge;
+mod github;
 mod google;
 pub mod google_cloud;
 mod http;
