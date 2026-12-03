@@ -256,7 +256,8 @@ runs; the next `deploy` brings them forward.
 ### By pull
 
 1. `deploy` plans and prints what `diff` prints. It asks once on the terminal when something
-   changes; `-y` skips the question, and with no terminal and no `-y` it is refused.
+   changes; `-y` skips the question, and with no terminal and no `-y` it is refused. A plan that
+   reboots a host asks under `-y` too, unless `--reboot` is given.
 2. It builds what the machine running it builds, before anything changes: its Mac's system, and
    the images of the machines it creates.
 3. It creates absent machines.
@@ -289,7 +290,9 @@ A NixOS host switches through a transient unit with a trial. The target's proces
 its reconcile's own switch, reached as the next deploy reaches it: the log folded, the nix daemon
 answering, systemd's manager starting a transient unit over the connection it keeps. A process
 that cannot confirms nothing; it records why, and the switch fails with that cause and goes back.
-A Mac runs `darwin-rebuild`'s commands with no trial (`daemon`).
+A Mac runs `darwin-rebuild`'s commands with no trial (`daemon`). A system that drops or changes a
+filesystem of the running one is committed and booted into, and one is refused while `/pool`
+holds an entry no path it keeps holds, naming each (`protocol::persistence`).
 
 ### Build jobs
 

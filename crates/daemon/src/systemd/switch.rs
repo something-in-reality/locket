@@ -27,13 +27,26 @@
 //! that reads it: one try yields one failed `Status`. A way back that fails too is logged, and
 //! reaches the log as the unit's diagnostics. A failure that cannot be recorded, as on a full
 //! disk, joins the switch's error while the way back runs all the same.
+//!
+//! Before it activates, the switch reads both systems' [`Layout`]s. A system that keeps paths is
+//! refused while its persistent root holds an entry no kept path holds, among the entries of each
+//! home, of `var/lib` and of `var` but its [`VOLATILE`] ones, and the failure names every such
+//! entry. A system that drops or changes a mount of the running one ([`Layout::reboots`]) is
+//! committed before it is tried, and the host reboots into it: the unit sets the profile,
+//! installs the boot entry and runs `systemctl reboot`, and the trial, unconfirmed, awaits the
+//! process that boots the system, which confirms it; a boot of the system that fails falls back
+//! to the one before, as boot counting does, and that process appends the failure. The unit is
+//! ordered before `locket.service`, so a shutdown stops the host process before the unit, and no
+//! process observes the trial between the reboot and the boot.
 
+use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use nix::{Profile, StorePath, System};
+use protocol::persistence::{Layout, Persistence, VOLATILE};
 use tokio::process::Command;
 use tokio::sync::OnceCell;
 use tracing::{info, warn};
@@ -47,6 +60,9 @@ const START: Duration = Duration::from_secs(30);
 
 /// The longest setting the profile takes.
 const PROFILE: Duration = Duration::from_mins(2);
+
+/// The file of a system's toplevel that states its layout, among the rest of its configuration.
+const CONFIGURATION: &str = "configuration.json";
 
 /// The longest `switch-to-configuration` takes.
 const ACTIVATE: Duration = Duration::from_mins(10);
@@ -111,6 +127,18 @@ pub(crate) trait Activation {
 
     /// Sets the profile to `system`.
     async fn set_profile(&self, system: &StorePath) -> Result<()>;
+
+    /// Returns the layout of the system at `system`, as its `configuration.json` states it; a
+    /// system without the file states none.
+    fn layout(&self, system: &Path) -> Result<Layout>;
+
+    /// Returns each entry of `persistence`'s root that the switch checks, as the root names it
+    /// below `/`: each home's entries, `var/lib`'s, and `var`'s but `lib` and its [`VOLATILE`]
+    /// ones.
+    fn entries(&self, persistence: &Persistence) -> Result<Vec<PathBuf>>;
+
+    /// Reboots the host, and returns only when the reboot fails to start.
+    async fn reboot(&self) -> Result<Infallible>;
 }
 
 /// A NixOS host's programs: `sync`, `switch-to-configuration`, systemd's manager, and `nix-env`
@@ -149,6 +177,19 @@ impl Activation for Programs {
         Ok(profiled.parse()?)
     }
 
+    fn layout(&self, system: &Path) -> Result<Layout> {
+        layout(system)
+    }
+
+    fn entries(&self, persistence: &Persistence) -> Result<Vec<PathBuf>> {
+        entries(&persistence.root)
+    }
+
+    async fn reboot(&self) -> Result<Infallible> {
+        run(Command::new("systemctl").arg("reboot"), START).await?;
+        std::future::pending().await
+    }
+
     /// Sets the profile ([`Profile::set`]) within [`PROFILE`].
     async fn set_profile(&self, system: &StorePath) -> Result<()> {
         tokio::time::timeout(PROFILE, self.profile.set(system))
@@ -178,13 +219,17 @@ async fn switch(
         .context("failed to record the trial")?;
     info!(%system, running = %running.display(), "trying");
     host.sync().await?;
-    let tried = match try_system(host, state, &trial, confirm).await {
-        Ok(()) => {
-            info!(%system, "confirmed");
-            commit(host, system)
-                .await
-                .context("failed to commit the confirmed system")
-        }
+    let tried = match checked(host, running, &PathBuf::from(system)) {
+        Ok(true) => reboot(host, system).await.map(|never| match never {}),
+        Ok(false) => match try_system(host, state, &trial, confirm).await {
+            Ok(()) => {
+                info!(%system, "confirmed");
+                commit(host, system)
+                    .await
+                    .context("failed to commit the confirmed system")
+            }
+            Err(error) => Err(error),
+        },
         Err(error) => Err(error),
     };
     let Err(mut error) = tried else {
@@ -210,6 +255,102 @@ async fn switch(
         warn!(error = %format_args!("{reload:#}"), "failed to reload host process");
     }
     Err(error)
+}
+
+/// Commits `system` on `host` and reboots into it; when the reboot fails to start, commits the
+/// system the profile named before. Returns only on a failure.
+async fn reboot(host: &impl Activation, system: &StorePath) -> Result<Infallible> {
+    let committed = host.profiled()?;
+    info!(%system, "rebooting");
+    commit(host, system)
+        .await
+        .context("failed to commit the system to reboot into")?;
+    let Err(error) = host.reboot().await;
+    if let Err(back) = commit(host, &committed).await {
+        warn!(%committed, error = %format_args!("{back:#}"), "failed to commit back");
+    }
+    Err(error.context("failed to reboot"))
+}
+
+/// Returns whether `host`, running the system at `running`, reaches the system at `system` only
+/// by a reboot ([`Layout::reboots`]).
+///
+/// # Errors
+///
+/// A layout failing to read, and `system` keeping paths while its persistent root holds an entry
+/// no kept path holds, each such entry named.
+fn checked(host: &impl Activation, running: &Path, system: &Path) -> Result<bool> {
+    let (before, after) = (host.layout(running)?, host.layout(system)?);
+    if let Some(persistence) = &after.persistence {
+        let unkept = persistence.unkept(host.entries(persistence)?);
+        if !unkept.is_empty() {
+            let listed: Vec<String> = (unkept.iter())
+                .map(|path| format!("`{}`", path.display()))
+                .collect();
+            bail!(
+                "`{}` holds paths the system does not keep: {}; keep each in \
+                 `locket.persistence`, or delete it from `{}`",
+                persistence.root.display(),
+                listed.join(", "),
+                persistence.root.display()
+            );
+        }
+    }
+    Ok(before.reboots(&after))
+}
+
+/// Returns the layout of the system at `system`, as its `configuration.json` states it; a system
+/// without the file states none.
+///
+/// # Errors
+///
+/// The file failing to read or to parse.
+pub(crate) fn layout(system: &Path) -> Result<Layout> {
+    let path = system.join(CONFIGURATION);
+    let text = match fs_err::read_to_string(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Layout::default());
+        }
+        read => read?,
+    };
+    serde_json::from_str(&text)
+        .with_context(|| format!("failed to read the layout of `{}`", path.display()))
+}
+
+/// Returns each entry below `root` a persistence check reads, as `root` names it below `/`: each
+/// home's entries, `var/lib`'s, and `var`'s but `lib` and its [`VOLATILE`] ones; a directory that
+/// is absent holds none.
+///
+/// # Errors
+///
+/// A directory failing to read.
+pub(crate) fn entries(root: &Path) -> Result<Vec<PathBuf>> {
+    let listed = |directory: &Path| -> Result<Vec<PathBuf>> {
+        match fs_err::read_dir(directory) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            read => read?
+                .map(|entry| Ok(entry?.path()))
+                .collect::<std::io::Result<_>>()
+                .map_err(Into::into),
+        }
+    };
+    let mut entries = Vec::new();
+    for home in listed(&root.join("home"))? {
+        entries.extend(listed(&home)?);
+    }
+    entries.extend(listed(&root.join("var/lib"))?);
+    let var = listed(&root.join("var"))?.into_iter().filter(|entry| {
+        let name = entry.file_name().unwrap_or_default();
+        name != "lib" && !VOLATILE.iter().any(|volatile| name == *volatile)
+    });
+    entries.extend(var);
+    Ok(entries
+        .into_iter()
+        .map(|entry| {
+            let below = entry.strip_prefix(root).expect("an entry below the root");
+            Path::new("/").join(below)
+        })
+        .collect())
 }
 
 /// Activates `trial`'s system on `host`, reloads the host process, and waits `confirm` for the
@@ -312,8 +453,9 @@ impl Launcher {
     }
 
     /// Starts this program with `args` as the transient unit `unit`, with this unit's `PATH`,
-    /// `LOCALE_ARCHIVE` and `NIXOS_NO_CHECK` and the state directory as its own, and returns once
-    /// its start job is done.
+    /// `LOCALE_ARCHIVE` and `NIXOS_NO_CHECK` and the state directory as its own, ordered before
+    /// `locket.service`, so a shutdown stops it after this unit, and returns once its start job is
+    /// done.
     ///
     /// # Errors
     ///
@@ -330,7 +472,8 @@ impl Launcher {
         let state = format!("STATE_DIRECTORY={}", self.state.display());
         let environment = passed.chain([state]).collect();
         let manager = self.manager().await?;
-        tokio::time::timeout(START, manager.start(unit, command, environment))
+        let before = vec![UNIT.to_owned()];
+        tokio::time::timeout(START, manager.start(unit, command, environment, before))
             .await
             .with_context(|| format!("timed out starting `{unit}` after {START:?}"))?
     }
@@ -427,6 +570,10 @@ mod tests {
         read: Mutex<BTreeMap<String, Option<Trial>>>,
         /// The profile's generations, the newest last.
         generations: Mutex<Vec<StorePath>>,
+        /// Each system's layout, by its name; a system not named states none.
+        layouts: BTreeMap<&'static str, Layout>,
+        /// The entries of the persistent root a check reads.
+        entries: Vec<PathBuf>,
     }
 
     /// Returns the store path of the system `name`.
@@ -456,6 +603,8 @@ mod tests {
                 calls: Mutex::default(),
                 read: Mutex::default(),
                 generations: Mutex::new(vec![store_path("old")]),
+                layouts: BTreeMap::new(),
+                entries: Vec::new(),
             };
             fs_err::create_dir(host.state()).expect("a state directory");
             host
@@ -574,6 +723,129 @@ mod tests {
                 .push(system.clone());
             Ok(())
         }
+
+        fn layout(&self, system: &Path) -> Result<Layout> {
+            let layout = self.layouts.get(name(system).as_str());
+            Ok(layout.cloned().unwrap_or_default())
+        }
+
+        fn entries(&self, _: &Persistence) -> Result<Vec<PathBuf>> {
+            Ok(self.entries.clone())
+        }
+
+        async fn reboot(&self) -> Result<Infallible> {
+            self.calls
+                .lock()
+                .expect("the calls")
+                .push(String::from("reboot"));
+            std::future::pending().await
+        }
+    }
+
+    /// Returns the layout of `mounts`, each a mount point bound from below `/pool`, keeping
+    /// `kept` on `/pool` when it holds any.
+    fn layout(mounts: &[&str], kept: &[&str]) -> Layout {
+        let mounts = mounts.iter().map(|at| {
+            let mount = protocol::persistence::Mount {
+                what: format!("/pool{at}"),
+                kind: String::from("none"),
+                options: String::from("bind"),
+            };
+            ((*at).to_owned(), mount)
+        });
+        let persistence = (!kept.is_empty()).then(|| Persistence {
+            root: PathBuf::from("/pool"),
+            kept: kept.iter().map(PathBuf::from).collect(),
+        });
+        Layout {
+            mounts: mounts.collect(),
+            persistence,
+        }
+    }
+
+    // A system that drops a mount of the running one is committed before it is tried, and the
+    // host reboots into it: the switch sets the profile, installs the boot entry and reboots,
+    // activating nothing in place, and leaves the trial unconfirmed for the process that boots
+    // the system; it does not end before the reboot ends it.
+    #[tokio::test(start_paused = true)]
+    async fn a_dropped_mount_reboots_into_the_committed_system() {
+        let host = Host {
+            layouts: BTreeMap::from([
+                ("old", layout(&["/nix", "/var"], &[])),
+                ("new", layout(&["/nix"], &[])),
+            ]),
+            ..Host::new(Restart::Confirms, &[])
+        };
+        let ended = tokio::time::timeout(Duration::from_mins(10), host.switch("new")).await;
+        assert!(ended.is_err(), "the switch ends at the reboot");
+        assert_eq!(host.profiled(), [store_path("old"), store_path("new")]);
+        assert_eq!(host.calls(), ["new boot", "reboot"]);
+        let new = nix::test_utils::system(store_path("new"));
+        assert_eq!(host.trial(), Some(Trial::new(new)));
+    }
+
+    // A system that keeps paths is refused while its persistent root holds an entry no kept path
+    // holds: nothing of it is activated, and the failure names every such entry.
+    #[tokio::test(start_paused = true)]
+    async fn an_unkept_entry_refuses_the_switch() {
+        let host = Host {
+            layouts: BTreeMap::from([
+                ("old", layout(&["/nix", "/var"], &[])),
+                (
+                    "new",
+                    layout(&["/nix"], &["/var/lib/nixos", "/home/dyl/code"]),
+                ),
+            ]),
+            entries: [
+                "/var/lib/nixos",
+                "/var/lib/stalwart",
+                "/home/dyl/code",
+                "/home/dyl/.cache",
+            ]
+            .map(PathBuf::from)
+            .to_vec(),
+            ..Host::new(Restart::Starts, &[])
+        };
+        let error = host.switch("new").await.expect_err("a refused switch");
+        assert_eq!(host.profiled(), [store_path("old")]);
+        assert_eq!(host.calls(), ["old test", "reload"]);
+        assert_eq!(host.failure("new"), format!("{error:#}"));
+        expect!["`/pool` holds paths the system does not keep: `/home/dyl/.cache`, `/var/lib/stalwart`; keep each in `locket.persistence`, or delete it from `/pool`"].assert_eq(&host.failure("new"));
+    }
+
+    // A check reads each home's entries, `var/lib`'s, and `var`'s but `lib` and the volatile
+    // ones, each as the root names it below `/`; an absent directory holds none.
+    #[test]
+    fn a_check_reads_the_entries_of_homes_and_var() {
+        let root = tempfile::tempdir().expect("a directory");
+        for directory in [
+            "home/dyl/code",
+            "home/dyl/.cache",
+            "var/lib/nixos",
+            "var/log",
+            "var/cache",
+            "var/tmp",
+            "nix/store",
+        ] {
+            fs_err::create_dir_all(root.path().join(directory)).expect("a directory");
+        }
+        fs_err::write(root.path().join("home/dyl/.claude.json"), "").expect("a file");
+        let mut read = entries(root.path()).expect("the entries");
+        read.sort();
+        let expected = [
+            "/home/dyl/.cache",
+            "/home/dyl/.claude.json",
+            "/home/dyl/code",
+            "/var/lib/nixos",
+            "/var/log",
+        ]
+        .map(PathBuf::from);
+        assert_eq!(read, expected);
+        let empty = tempfile::tempdir().expect("a directory");
+        assert_eq!(
+            entries(empty.path()).expect("no entries"),
+            Vec::<PathBuf>::new()
+        );
     }
 
     // A switch records its trial, tries the system, and once the host process records the trial

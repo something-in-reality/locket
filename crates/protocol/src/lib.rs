@@ -19,6 +19,7 @@
 //! - [`journal`]: the query of a host's journal, which its process answers from journald.
 //! - [`Relay`]: the relay preset every endpoint of a locket is built with.
 //! - [`process::Process`]: the configuration a host's process reads from its closure.
+//! - [`persistence::Layout`]: what a NixOS system mounts and keeps, which its switch reads.
 //! - [`Folds`]: the folds of the `declaration`, `deploy` and `status` topics; [`Progresses`], the
 //!   `progress` topic's, apart, since it decides nothing.
 //! - The decisions: methods of [`fold::Ref`] and of a `Declaration`, among them what
@@ -50,6 +51,7 @@ mod error;
 pub mod fold;
 pub mod job;
 pub mod journal;
+pub mod persistence;
 mod plan;
 pub mod process;
 mod progress;

@@ -54,6 +54,8 @@ log = { workspace = true, features = ["server"] }
 iroh = { workspace = true, features = ["test-utils"] }
 # `test-utils`: the derivations and systems of the tests.
 nix = { workspace = true, features = ["test-utils"] }
+# The layouts the tests read, as `configuration.json` states them.
+serde_json.workspace = true
 # The root seed file the admission test loads.
 tempfile.workspace = true
 trybuild.workspace = true
