@@ -404,7 +404,10 @@ impl fmt::Display for Secret {
 
 #[cfg(test)]
 mod tests {
+    use expect_test::expect;
+
     use super::*;
+    use crate::error::render;
 
     // A secret sealed under another key is refused naming the key it was opened under, and the
     // refusal asks for the key it was sealed under, never for sealing it again.
@@ -420,16 +423,9 @@ mod tests {
             .write(&Seed::<Root>::generate(), &infrastructure, b"token")
             .expect("sealed under another seed");
         let tree = tree::directory(&infrastructure).expect("the tree");
-        let refusal = secret
-            .open(&root, &tree)
-            .expect_err("another seed")
-            .to_string();
-        assert!(
-            refusal.contains(&format!("the key at `{}`", seed.display())),
-            "{refusal}"
-        );
-        assert!(refusal.contains("the key it was sealed under"), "{refusal}");
-        assert!(!refusal.contains("locket seal"), "{refusal}");
+        let refusal = render(&secret.open(&root, &tree).expect_err("another seed"))
+            .replace(&seed.display().to_string(), "<seed>");
+        expect!["failed to open secret `accounts/cloudflare/token.secret` with the key at `<seed>`; set `LOCKET_KEY` to the key it was sealed under"].assert_eq(&refusal);
     }
 
     // A secret is a module's part's or a user's own sealed file in its `secrets/`, which a host
@@ -579,11 +575,7 @@ mod tests {
         );
         let imports = [Import::Module(&mail), Import::Module(&other)];
         let refusal = super::readable(&host, &twice, imports).expect_err("one name twice");
-        assert_eq!(
-            refusal.to_string(),
-            "duplicate secret `relay-key` on host `mail`: \
-             `modules/mail/stalwart/secrets/relay-key.secret` and `modules/other/relay/secrets/relay-key.secret`"
-        );
+        expect!["duplicate secret `relay-key` on host `mail`: `modules/mail/stalwart/secrets/relay-key.secret` and `modules/other/relay/secrets/relay-key.secret`"].assert_eq(&render(&refusal));
     }
 
     // The secrets hosts may read are the tree's sealed files that are a folder's own; a
@@ -621,12 +613,7 @@ mod tests {
             .collect();
         assert_eq!(found, ["users/dyl/secrets/git-token.secret"]);
         let refusal = secrets(&tree(Some("Git.secret"))).expect_err("a stray sealed file");
-        assert!(
-            refusal
-                .to_string()
-                .contains("unsupported sealed file `users/dyl/secrets/Git.secret`"),
-            "{refusal}"
-        );
+        let mut rendered = format!("{}\n", render(&refusal));
         let part = || {
             let secrets = directory(vec![("relay-key.secret", regular())]);
             directory(vec![("default.nix", regular()), ("secrets", secrets)])
@@ -634,11 +621,9 @@ mod tests {
         let mail = directory(vec![("smtp", part()), ("stalwart", part())]);
         let clash = directory(vec![("modules", directory(vec![("mail", mail)]))]);
         let refusal = secrets(&clash).expect_err("one name in two parts of one module");
-        assert_eq!(
-            refusal.to_string(),
-            "duplicate secret `relay-key` of `modules/mail`: \
-             `modules/mail/smtp/secrets/relay-key.secret` and \
-             `modules/mail/stalwart/secrets/relay-key.secret`"
-        );
+        rendered.push_str(&render(&refusal));
+        expect![[r#"
+            unsupported sealed file `users/dyl/secrets/Git.secret`: a secret is a module's own secret, held by one of its parts, `modules/<module>/<part>/secrets/<name>.secret`, a user's, `users/<user>/secrets/<name>.secret`, or a provider's token, `accounts/<provider>/token.secret`
+            duplicate secret `relay-key` of `modules/mail`: `modules/mail/smtp/secrets/relay-key.secret` and `modules/mail/stalwart/secrets/relay-key.secret`"#]].assert_eq(&rendered);
     }
 }

@@ -419,7 +419,10 @@ fn kind_of(kind: std::fs::FileType) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use expect_test::expect;
+
     use super::*;
+    use crate::error::render;
 
     fn write(root: &Path, rel: &str, body: &str) {
         let path = root.join(rel);
@@ -488,51 +491,37 @@ mod tests {
     // user's folder without its `default.nix`.
     #[test]
     fn module_or_part_of_another_shape_is_refused() {
-        let module_shape = "a module holds parts alone, each `<part>.nix`, or \
-                            `<part>/default.nix` beside the part's `home/`, `secrets/` and other \
-                            files";
-        let part_shape = "a part's directory, as a user's folder, holds `default.nix` beside its \
-                          `home/`, `secrets/` and other files";
-        for (path, refused) in [
-            (
-                "modules/mail/default.nix",
-                "unsupported `modules/mail/default.nix`",
-            ),
-            (
-                "modules/mail/home/.config/x",
-                "unsupported `modules/mail/home`",
-            ),
-            (
-                "modules/mail/secrets/key.secret",
-                "unsupported `modules/mail/secrets`",
-            ),
-            (
-                "modules/mail/notes.md",
-                "unsupported `modules/mail/notes.md`",
-            ),
+        let mut rendered = String::new();
+        for path in [
+            "modules/mail/default.nix",
+            "modules/mail/home/.config/x",
+            "modules/mail/secrets/key.secret",
+            "modules/mail/notes.md",
         ] {
             let declaration = tempfile::tempdir().expect("a directory");
             write(declaration.path(), "modules/mail/stalwart.nix", "{ }\n");
             write(declaration.path(), path, "x\n");
             let mail = module("mail");
             let refusal = walked(declaration.path(), &[Import::Module(&mail)]).expect_err(path);
-            assert_eq!(refusal.to_string(), format!("{refused}: {module_shape}"));
+            rendered.push_str(&format!("{}\n", render(&refusal)));
         }
         let declaration = tempfile::tempdir().expect("a directory");
         write(declaration.path(), "modules/mail/stalwart/home/.x", "x\n");
         write(declaration.path(), "users/sam/home/.x", "x\n");
         let mail = module("mail");
         let refusal = walked(declaration.path(), &[Import::Module(&mail)]).expect_err("a part");
-        assert_eq!(
-            refusal.to_string(),
-            format!("missing `modules/mail/stalwart/default.nix`: {part_shape}")
-        );
+        rendered.push_str(&format!("{}\n", render(&refusal)));
         let sam: UserName = "sam".parse().expect("a user name");
         let refusal = walked(declaration.path(), &[Import::User(&sam)]).expect_err("a user");
-        assert_eq!(
-            refusal.to_string(),
-            format!("missing `users/sam/default.nix`: {part_shape}")
-        );
+        rendered.push_str(&format!("{}\n", render(&refusal)));
+        expect![[r#"
+            unsupported `modules/mail/default.nix`: a module holds parts alone, each `<part>.nix`, or `<part>/default.nix` beside the part's `home/`, `secrets/` and other files
+            unsupported `modules/mail/home`: a module holds parts alone, each `<part>.nix`, or `<part>/default.nix` beside the part's `home/`, `secrets/` and other files
+            unsupported `modules/mail/secrets`: a module holds parts alone, each `<part>.nix`, or `<part>/default.nix` beside the part's `home/`, `secrets/` and other files
+            unsupported `modules/mail/notes.md`: a module holds parts alone, each `<part>.nix`, or `<part>/default.nix` beside the part's `home/`, `secrets/` and other files
+            missing `modules/mail/stalwart/default.nix`: a part's directory, as a user's folder, holds `default.nix` beside its `home/`, `secrets/` and other files
+            missing `users/sam/default.nix`: a part's directory, as a user's folder, holds `default.nix` beside its `home/`, `secrets/` and other files
+        "#]].assert_eq(&rendered);
     }
 
     // A module and a user must exist, and each names its directory when absent.
@@ -541,14 +530,17 @@ mod tests {
         let infrastructure = tempfile::tempdir().expect("a directory");
         let ghost = module("ghost");
         let refusal = walked(infrastructure.path(), &[Import::Module(&ghost)]).expect_err("absent");
-        assert!(
-            refusal.to_string().contains("unknown module `ghost`"),
-            "{refusal}"
-        );
+        let mut rendered = format!("{}\n", render(&refusal));
         let user: UserName = "sam".parse().expect("a user's name");
         let refusal = walked(infrastructure.path(), &[Import::User(&user)]).expect_err("absent");
-        assert_eq!(refusal.to_string(), "unknown user `sam`");
-        assert_eq!(refusal.help(), Some("create `users/sam/`, one part"));
+        rendered.push_str(&format!("{}\n", render(&refusal)));
+        expect![[r#"
+            unknown module `ghost`
+              help: create `modules/ghost/`, a folder of parts
+            unknown user `sam`
+              help: create `users/sam/`, one part
+        "#]]
+        .assert_eq(&rendered);
     }
 
     // A module's name is one directory of modules/.
@@ -600,12 +592,7 @@ mod tests {
             "sealed\n",
         );
         let refusal = walked(infrastructure.path(), &[Import::Module(&base)]).expect_err("sealed");
-        assert_eq!(
-            refusal.to_string(),
-            "unsupported `modules/base/git/home/.config/token.secret`: a `home/` tree holds plain \
-             files alone; seal the secret as `modules/base/git/secrets/<name>.secret` and set \
-             `locket.secrets.<name>.path = \".config/token\"`"
-        );
+        expect![[r#"unsupported `modules/base/git/home/.config/token.secret`: a `home/` tree holds plain files alone; seal the secret as `modules/base/git/secrets/<name>.secret` and set `locket.secrets.<name>.path = ".config/token"`"#]].assert_eq(&render(&refusal));
     }
 
     #[test]
@@ -620,9 +607,7 @@ mod tests {
         std::os::unix::fs::symlink("/dev/null", &at).expect("a link");
         let dev = module("dev");
         let refusal = walked(infrastructure.path(), &[Import::Module(&dev)]).expect_err("a link");
-        assert_eq!(
-            refusal.to_string(),
-            "unsupported symbolic link `modules/dev/tools/linked`"
-        );
+        expect!["unsupported symbolic link `modules/dev/tools/linked`"]
+            .assert_eq(&render(&refusal));
     }
 }

@@ -123,3 +123,23 @@ impl Error {
         }
     }
 }
+
+/// Returns `error` as the terminal shows it: its chain, then the first help in it on a line of
+/// its own.
+#[cfg(test)]
+pub(crate) fn render(error: &Error) -> String {
+    let chain: Vec<&dyn std::error::Error> =
+        std::iter::successors(Some(error as &dyn std::error::Error), |e| e.source()).collect();
+    let said = chain
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(": ");
+    let help = chain
+        .iter()
+        .find_map(|e| e.downcast_ref::<Error>().and_then(Error::help));
+    match help {
+        Some(help) => format!("{said}\n  help: {help}"),
+        None => said,
+    }
+}

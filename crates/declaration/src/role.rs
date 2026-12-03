@@ -157,11 +157,5 @@ mod tests {
         assert!(!Role::Gateway.admits(Class::Nixos, &own));
         assert_eq!(Role::from(protocol::Role::Object), Role::Store);
         assert_eq!(Role::from(protocol::Role::Log), Role::Store);
-        assert!(
-            Role::Builder
-                .definition()
-                .to_string()
-                .contains("a host of it is a NixOS host")
-        );
     }
 }

@@ -502,9 +502,11 @@ impl Manifest {
 
 #[cfg(test)]
 mod tests {
+    use expect_test::expect;
     use protocol::Role;
 
     use super::*;
+    use crate::error::render;
     use crate::host::Description;
 
     fn parse(text: &str) -> Result<Document> {
@@ -625,24 +627,18 @@ mod tests {
         assert_eq!(held, [Role::Log, Role::Object]);
         let roles = "store = [\"a\"]\nbuilder = [\"a\", \"laptop\"]";
         let refusal = parse(&with_darwin(roles)).expect_err(roles);
-        assert_eq!(
-            refusal.to_string(),
-            "role `builder` not permitted on host `laptop`"
-        );
-        let help = format!("`builder` {}", crate::Role::Builder.definition());
-        assert_eq!(refusal.help(), Some(help.as_str()));
-        let refusal = chain(
-            &parse(&with_darwin("store = [\"a\"]").replacen(
-                "nix-darwin = \"github:nix-darwin/nix-darwin\"\n",
-                "",
-                1,
-            ))
-            .expect_err("no nix-darwin"),
-        );
-        assert!(
-            refusal.contains("missing `nix-darwin` in `[locket]`") && refusal.contains("`laptop`"),
-            "{refusal}"
-        );
+        let mut rendered = format!("{refusal}\n");
+        let refusal = parse(&with_darwin("store = [\"a\"]").replacen(
+            "nix-darwin = \"github:nix-darwin/nix-darwin\"\n",
+            "",
+            1,
+        ))
+        .expect_err("no nix-darwin");
+        rendered.push_str(&render(&refusal));
+        expect![[r#"
+            role `builder` not permitted on host `laptop`
+            missing `nix-darwin` in `[locket]` for Mac `laptop`"#]]
+        .assert_eq(&rendered);
     }
 
     // A guest's `system` is a table of its hypervisor, memory, disk and shares: it runs its darwin
@@ -761,11 +757,8 @@ mod tests {
         assert!(document.hosts[&name("a")].users.is_empty());
 
         let twice = text.replacen("\"shell\"", "\"base\"", 1);
-        let refusal = chain(&parse(&twice).expect_err("a module twice"));
-        assert!(
-            refusal.contains("duplicate `base` in `modules` of host `b`"),
-            "{refusal}"
-        );
+        let refusal = parse(&twice).expect_err("a module twice");
+        expect!["duplicate `base` in `modules` of host `b`"].assert_eq(&render(&refusal));
         for defaults in [
             "modules = [\"base\"]",
             "users = [\"dyl\"]",
@@ -899,14 +892,10 @@ mod tests {
         let refusal = document
             .machine(&name("forge"), &projects(&["other"]))
             .expect_err("an undeclared project");
-        assert_eq!(
-            refusal.to_string(),
-            "unknown project `acme-infra` of host `forge`"
-        );
-        assert_eq!(
-            refusal.help(),
-            Some("declare it as `accounts/google-cloud/acme-infra.toml`")
-        );
+        expect![[r#"
+            unknown project `acme-infra` of host `forge`
+              help: declare it as `accounts/google-cloud/acme-infra.toml`"#]]
+        .assert_eq(&render(&refusal));
     }
 
     // A host's name may begin with a digit, as a table's key and as a role's host.

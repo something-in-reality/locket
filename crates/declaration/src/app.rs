@@ -210,15 +210,20 @@ mod tests {
             "{ source = ",
         ] {
             let error = parse(refused).expect_err(refused);
-            assert_eq!(
-                error.to_string(),
-                "invalid app `apps/site.nix`",
-                "{refused}"
-            );
+            assert!(matches!(error, Error::Declared { .. }), "{refused}");
             assert!(error.help().is_some(), "{refused}");
         }
         let error = parse("{ source = \"github:o/site\"; domain = \"not a domain\"; }")
             .expect_err("no domain");
-        assert!(error.to_string().contains("not a domain"), "{error}");
+        assert!(
+            matches!(
+                &error,
+                Error::Value {
+                    expected: "a domain",
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
     }
 }

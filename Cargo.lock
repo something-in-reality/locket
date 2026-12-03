@@ -658,6 +658,7 @@ name = "build"
 version = "0.0.0"
 dependencies = [
  "declaration",
+ "expect-test",
  "fatfs",
  "fs-err",
  "fscommon",
@@ -1401,6 +1402,7 @@ dependencies = [
  "clap",
  "closure",
  "ed25519-dalek",
+ "expect-test",
  "fs-err",
  "futures-util",
  "gateway",
@@ -1535,6 +1537,7 @@ name = "declaration"
 version = "0.0.0"
 dependencies = [
  "bytesize",
+ "expect-test",
  "fs-err",
  "identity",
  "ignore",
@@ -1683,6 +1686,12 @@ dependencies = [
  "quote",
  "syn 3.0.10",
 ]
+
+[[package]]
+name = "dissimilar"
+version = "1.0.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aeda16ab4059c5fd2a83f2b9c9e9c981327b18aa8e3b313f7e6563799d4f093e"
 
 [[package]]
 name = "dlopen2"
@@ -1861,6 +1870,16 @@ checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "expect-test"
+version = "1.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "63af43ff4431e848fb47472a920f14fa71c24de13255a5692e93d4e90302acb0"
+dependencies = [
+ "dissimilar",
+ "once_cell",
 ]
 
 [[package]]
@@ -3769,6 +3788,7 @@ dependencies = [
  "closure",
  "daemon",
  "declaration",
+ "expect-test",
  "fs-err",
  "futures-util",
  "hex",
@@ -5281,6 +5301,7 @@ dependencies = [
 name = "protocol"
 version = "0.0.0"
 dependencies = [
+ "expect-test",
  "futures-util",
  "hex",
  "identity",
@@ -5308,6 +5329,7 @@ version = "0.0.0"
 dependencies = [
  "backon",
  "base64 0.23.1",
+ "expect-test",
  "flate2",
  "futures-util",
  "google-cloud-auth",

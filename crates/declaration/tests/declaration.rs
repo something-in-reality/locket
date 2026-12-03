@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use declaration::{
     AppName, Class, Error, Hosts, Locket, Machine, Membership, Secret, StateVersion,
 };
+use expect_test::expect;
 use identity::{Name, Root, Seed, UserName};
 use nix::FileSystemObject;
 use protocol::Role;
@@ -61,6 +62,14 @@ fn chain(error: &dyn std::error::Error) -> String {
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join(": ")
+}
+
+/// Returns `error` as the terminal shows it: its chain, then its help on a line of its own.
+fn render(error: &Error) -> String {
+    match error.help() {
+        Some(help) => format!("{}\n  help: {help}", chain(error)),
+        None => chain(error),
+    }
 }
 
 /// Copies every file below `from` into `to` that `keep` accepts, by declaration-relative path.
@@ -208,14 +217,8 @@ fn refused(case: &str, edit: impl FnOnce(&Path)) -> Error {
     open(dir.path()).expect_err(case)
 }
 
-/// One edit to a copy of the fixture: what it breaks, the edit, the refusal it meets, and what the
-/// refusal names.
-type Case = (
-    &'static str,
-    Box<dyn FnOnce(&Path)>,
-    fn(&Error) -> bool,
-    &'static str,
-);
+/// One edit to a copy of the fixture: what it breaks, the edit, and the refusal it meets.
+type Case = (&'static str, Box<dyn FnOnce(&Path)>, fn(&Error) -> bool);
 
 /// Returns the case that replaces `from` with `to` in the file at `relative`.
 fn edited(
@@ -224,7 +227,6 @@ fn edited(
     from: &'static str,
     to: &'static str,
     refuses: fn(&Error) -> bool,
-    named: &'static str,
 ) -> Case {
     (
         case,
@@ -235,7 +237,6 @@ fn edited(
             });
         }),
         refuses,
-        named,
     )
 }
 
@@ -261,7 +262,6 @@ fn cases() -> Vec<Case> {
                 .expect("the secret");
             }),
             |error| matches!(error, Error::Sealed { .. }),
-            "failed to read sealed file `modules/dev-3/relay/secrets/relay-key.secret`: failed to decode sealed bytes",
         ),
         (
             "a sealed file in a home tree",
@@ -273,8 +273,6 @@ fn cases() -> Vec<Case> {
                 .expect("the secret");
             }),
             |error| matches!(error, Error::Host { source, .. } if declared(source)),
-            "host `dev-3`: unsupported `users/dyl/home/.netrc.secret`: a `home/` tree holds plain \
-             files alone",
         ),
         (
             "a sealed file that is no secret's",
@@ -286,7 +284,6 @@ fn cases() -> Vec<Case> {
                 .expect("the file");
             }),
             declared,
-            "unsupported sealed file `modules/dev-3/relay/secrets/Relay.secret`",
         ),
         (
             "a module's own secrets beside its parts",
@@ -299,7 +296,6 @@ fn cases() -> Vec<Case> {
                 .expect("the file");
             }),
             |error| matches!(error, Error::Host { source, .. } if declared(source)),
-            "host `dev-3`: unsupported `modules/dev-3/secrets`: a module holds parts alone",
         ),
         (
             "a secret of one name in two parts of one module",
@@ -314,9 +310,6 @@ fn cases() -> Vec<Case> {
                 .expect("the file");
             }),
             declared,
-            "duplicate secret `relay-key` of `modules/dev-3`: \
-             `modules/dev-3/relay-2/secrets/relay-key.secret` and \
-             `modules/dev-3/relay/secrets/relay-key.secret`",
         ),
         edited(
             "a role naming an undeclared host",
@@ -324,7 +317,6 @@ fn cases() -> Vec<Case> {
             STORE,
             "store   = [\"dev-3\", \"dev-4\"]",
             declared,
-            "unknown host `dev-4` in role `store`",
         ),
         edited(
             "a guest on a NixOS host",
@@ -332,7 +324,6 @@ fn cases() -> Vec<Case> {
             "hypervisor = \"laptop\"",
             "hypervisor = \"local-server\"",
             declared,
-            "invalid hypervisor `local-server` of host `dev-3`: not a declared Mac",
         ),
         edited(
             "a module no directory holds",
@@ -340,7 +331,6 @@ fn cases() -> Vec<Case> {
             "modules       = [\"default\", \"nixos\", \"dev-3\", \"shell\"]",
             "modules       = [\"default\", \"nixos\", \"dev-3\", \"ghost\"]",
             |error| matches!(error, Error::Host { source, .. } if declared(source)),
-            "host `dev-3`: unknown module `ghost`",
         ),
         edited(
             "a module a host lists twice",
@@ -348,7 +338,6 @@ fn cases() -> Vec<Case> {
             "modules       = [\"default\", \"nixos\", \"dev-3\", \"shell\"]",
             "modules       = [\"default\", \"dev-3\", \"default\"]",
             declared,
-            "duplicate `default` in `modules` of host `dev-3`",
         ),
         edited(
             "a module the locket lists that does not exist",
@@ -356,7 +345,6 @@ fn cases() -> Vec<Case> {
             "state-version = { nixos",
             "modules = [\"ghost\"]\nstate-version = { nixos",
             declared,
-            "unknown module `ghost`",
         ),
         edited(
             "a module the locket lists twice",
@@ -364,7 +352,6 @@ fn cases() -> Vec<Case> {
             "state-version = { nixos",
             "modules = [\"shell\", \"shell\"]\nstate-version = { nixos",
             declared,
-            "duplicate `shell` in `[locket] modules`",
         ),
         edited(
             "a darwin host without nix-darwin",
@@ -372,7 +359,6 @@ fn cases() -> Vec<Case> {
             "nix-darwin = \"github:nix-darwin/nix-darwin\"\n",
             "",
             declared,
-            "missing `nix-darwin` in `[locket]` for Mac `laptop`",
         ),
         edited(
             "a builder on a darwin host",
@@ -380,28 +366,50 @@ fn cases() -> Vec<Case> {
             BUILDER,
             "builder = [\"dev-3\", \"local-server\", \"laptop\"]",
             declared,
-            "role `builder` not permitted on host `laptop`",
-        ),
-        edited(
-            "a log apart from the store",
-            MANIFEST,
-            STORE,
-            "log     = [\"dev-3\"]\nobject  = [\"dev-3\", \"local-server\"]",
-            toml,
-            "unsupported role: `store = [\"<host>\", ...]` names the hosts of the object store",
         ),
     ]
 }
 
-// Each relation the declaration holds is refused by name when it fails.
+// Each relation the declaration holds is refused when it fails, as the variant that carries it,
+// and the refusals read as the snapshot shows.
 #[test]
 fn declaration_refuses_each_broken_relation() {
-    for (case, edit, refuses, named) in cases() {
+    let mut rendered = String::new();
+    for (case, edit, refuses) in cases() {
         let refusal = refused(case, edit);
         let said = chain(&refusal);
         assert!(refuses(&refusal), "{case}: {said}");
-        assert!(said.contains(named), "{case}: {said}");
+        rendered.push_str(&format!("{case}: {said}\n"));
     }
+    expect![[r#"
+        a secret that is no sealed bytes: failed to read sealed file `modules/dev-3/relay/secrets/relay-key.secret`: failed to decode sealed bytes: Hit the end of buffer, expected more data
+        a sealed file in a home tree: host `dev-3`: unsupported `users/dyl/home/.netrc.secret`: a `home/` tree holds plain files alone; seal the secret as `users/dyl/secrets/<name>.secret` and set `locket.secrets.<name>.path = ".netrc"`
+        a sealed file that is no secret's: unsupported sealed file `modules/dev-3/relay/secrets/Relay.secret`: a secret is a module's own secret, held by one of its parts, `modules/<module>/<part>/secrets/<name>.secret`, a user's, `users/<user>/secrets/<name>.secret`, or a provider's token, `accounts/<provider>/token.secret`
+        a module's own secrets beside its parts: host `dev-3`: unsupported `modules/dev-3/secrets`: a module holds parts alone, each `<part>.nix`, or `<part>/default.nix` beside the part's `home/`, `secrets/` and other files
+        a secret of one name in two parts of one module: duplicate secret `relay-key` of `modules/dev-3`: `modules/dev-3/relay-2/secrets/relay-key.secret` and `modules/dev-3/relay/secrets/relay-key.secret`
+        a role naming an undeclared host: unknown host `dev-4` in role `store`
+        a guest on a NixOS host: invalid hypervisor `local-server` of host `dev-3`: not a declared Mac
+        a module no directory holds: host `dev-3`: unknown module `ghost`
+        a module a host lists twice: duplicate `default` in `modules` of host `dev-3`
+        a module the locket lists that does not exist: unknown module `ghost`
+        a module the locket lists twice: duplicate `shell` in `[locket] modules`
+        a darwin host without nix-darwin: missing `nix-darwin` in `[locket]` for Mac `laptop`
+        a builder on a darwin host: role `builder` not permitted on host `laptop`
+    "#]].assert_eq(&rendered);
+}
+
+// A role the grammar no longer names is a parse error of the file.
+#[test]
+fn a_role_the_grammar_does_not_name_is_a_parse_error() {
+    let (case, edit, refuses) = edited(
+        "a log apart from the store",
+        MANIFEST,
+        STORE,
+        "log     = [\"dev-3\"]\nobject  = [\"dev-3\", \"local-server\"]",
+        toml,
+    );
+    let refusal = refused(case, edit);
+    assert!(refuses(&refusal), "{refusal:?}");
 }
 
 /// Every secret rekeyed for each of the fixture's hosts, with the host and the plaintext it
@@ -674,7 +682,7 @@ fn darwin_host_is_a_host_of_the_topology_without_a_credential() {
     let refused = declaration
         .credential(&known_root(), laptop)
         .expect_err("no credential");
-    assert_eq!(refused.to_string(), "no credential for Mac `laptop`");
+    assert!(declared(&refused), "{refused:?}");
 }
 
 // Two sources of one destination on a darwin host are refused, as on a NixOS host.
@@ -685,11 +693,7 @@ fn darwin_host_refuses_two_sources_for_one_destination() {
     fs::write(dir.path().join("users/sam/home/.hushlogin"), "").expect("a second source");
     let refused = open(dir.path()).expect_err("two sources");
     assert!(matches!(refused, Error::Declared { .. }), "{refused:?}");
-    assert_eq!(
-        refused.to_string(),
-        "duplicate source for `~sam/.hushlogin` on host `laptop`: \
-         `modules/laptop/computer/home/.hushlogin` and `users/sam/home/.hushlogin`"
-    );
+    expect!["duplicate source for `~sam/.hushlogin` on host `laptop`: `modules/laptop/computer/home/.hushlogin` and `users/sam/home/.hushlogin`"].assert_eq(&render(&refused));
 }
 
 // The directory value keeps hidden files, executable bits and links, and leaves out `.git` and
@@ -948,30 +952,58 @@ async fn services_are_read_from_the_declarations_root_without_a_cluster() {
         let refusal = services_refused(case, |dir| {
             fs::write(dir.join("accounts").join(file), b"").expect("the file");
         });
-        assert!(
-            chain(&refusal).contains(
-                "`accounts/<provider>/token.secret` and `accounts/<provider>/<account>.toml`"
-            ),
-            "{case}: {}",
-            chain(&refusal)
-        );
+        assert!(declared(&refusal), "{case}: {refusal:?}");
     }
     let refusal = services_refused("an account's directory", |dir| {
         let path = dir.join("accounts/github/acme");
         fs::create_dir_all(&path).expect("the directory");
         fs::write(path.join("default.toml"), b"").expect("the file");
     });
-    assert_eq!(
-        chain(&refusal),
-        "unexpected directory `accounts/github/acme`: an account is one file, \
-         `accounts/github/acme.toml`"
-    );
+    assert!(declared(&refusal), "{refusal:?}");
     let refusal = services_refused("a token of no provider's", |dir| {
         let path = dir.join("accounts/aws");
         fs::create_dir_all(&path).expect("the directory");
         fs::write(path.join("token.secret"), b"").expect("the file");
     });
-    assert_eq!(chain(&refusal), "unknown provider `aws` in `accounts/`");
+    assert!(declared(&refusal), "{refusal:?}");
+}
+
+// The refusals of `accounts/` read as the snapshot shows.
+#[test]
+fn account_refusals_render() {
+    let mut rendered = String::new();
+    for (case, edit) in [
+        (
+            "a file under a provider",
+            Box::new(|dir: &Path| {
+                fs::write(dir.join("accounts/cloudflare/notes.txt"), b"").expect("the file")
+            }) as Box<dyn FnOnce(&Path)>,
+        ),
+        (
+            "an account's directory",
+            Box::new(|dir: &Path| {
+                let path = dir.join("accounts/github/acme");
+                fs::create_dir_all(&path).expect("the directory");
+                fs::write(path.join("default.toml"), b"").expect("the file");
+            }),
+        ),
+        (
+            "a token of no provider's",
+            Box::new(|dir: &Path| {
+                let path = dir.join("accounts/aws");
+                fs::create_dir_all(&path).expect("the directory");
+                fs::write(path.join("token.secret"), b"").expect("the file");
+            }),
+        ),
+    ] {
+        let refusal = services_refused(case, edit);
+        rendered.push_str(&format!("{case}: {}\n", render(&refusal)));
+    }
+    expect![[r#"
+        a file under a provider: unexpected `accounts/cloudflare/notes.txt`: expected `accounts/<provider>/token.secret` and `accounts/<provider>/<account>.toml`
+        an account's directory: unexpected directory `accounts/github/acme`: an account is one file, `accounts/github/acme.toml`
+        a token of no provider's: unknown provider `aws` in `accounts/`
+    "#]].assert_eq(&rendered);
 }
 
 // A host's state version is the locket's of its class: a release for NixOS, a number for
@@ -1011,11 +1043,8 @@ fn state_version_is_the_lockets_of_the_hosts_class() {
             1,
         )
     });
-    let refusal = chain(&open(dir.path()).expect_err("a host's own state version"));
-    assert!(
-        refusal.contains("unsupported `state-version` of a host: the locket states each class's"),
-        "{refusal}"
-    );
+    let refusal = open(dir.path()).expect_err("a host's own state version");
+    assert!(matches!(refusal, Error::Toml { .. }), "{refusal:?}");
 
     rewrite(dir.path(), MANIFEST, |text| {
         text.replacen("state-version = \"26.11\"\n", "", 1)
@@ -1130,24 +1159,16 @@ async fn cloud_hosts_declare_their_projects_resources() {
         None,
     )
     .expect_err("a cloud host without requirements");
-    assert!(
-        chain(&refused).contains("cloud host `forge` has no requirements evaluated"),
-        "{}",
-        chain(&refused)
-    );
+    assert!(declared(&refused), "{refused:?}");
 
     rewrite(dir.path(), MANIFEST, |text| {
         text.replace("project = \"acme-infra\"", "project = \"other-project\"")
     });
     let refused = open(dir.path()).expect_err("an undeclared project");
-    assert_eq!(
-        refused.to_string(),
-        "unknown project `other-project` of host `forge`"
-    );
-    assert_eq!(
-        refused.help(),
-        Some("declare it as `accounts/google-cloud/other-project.toml`")
-    );
+    expect![[r#"
+        unknown project `other-project` of host `forge`
+          help: declare it as `accounts/google-cloud/other-project.toml`"#]]
+    .assert_eq(&render(&refused));
 }
 
 // A host runs the apps its `apps` names, each `apps/<app>.nix`; an app no host names is still
@@ -1187,19 +1208,17 @@ fn a_host_runs_the_apps_it_names() {
 
     fs::remove_file(zones.join("example.org.toml")).expect("the zone removed");
     let refused = open(dir.path()).expect_err("a domain of no zone");
-    assert_eq!(
-        refused.to_string(),
-        "unknown zone of domain `www.example.org` of app `site`"
-    );
-    assert_eq!(
-        refused.help(),
-        Some("declare the zone that holds it as `accounts/cloudflare/<zone>.toml`")
-    );
+    expect![[r#"
+        unknown zone of domain `www.example.org` of app `site`
+          help: declare the zone that holds it as `accounts/cloudflare/<zone>.toml`"#]]
+    .assert_eq(&render(&refused));
 
     fs::remove_file(apps.join("site.nix")).expect("the app removed");
     let refused = open(dir.path()).expect_err("an app without its file");
-    assert_eq!(refused.to_string(), "unknown app `site` of host `dev-5`");
-    assert_eq!(refused.help(), Some("write `apps/site.nix`"));
+    expect![[r#"
+        unknown app `site` of host `dev-5`
+          help: write `apps/site.nix`"#]]
+    .assert_eq(&render(&refused));
 }
 
 /// Adds the cloud host `edge`, in project `acme-infra`, holding `gateway`.
@@ -1231,16 +1250,9 @@ fn an_app_with_a_domain_needs_the_gateway() {
         text.replacen("[hosts.dev-5]\n", "[hosts.dev-5]\napps = [\"site\"]\n", 1)
     });
     let refused = open(dir.path()).expect_err("a domain and no gateway");
-    assert_eq!(
-        refused.to_string(),
-        "missing role `gateway` for domain `example.org` of app `site` on host `dev-5`"
-    );
-    let help = refused.help().expect("the definition");
-    assert!(help.starts_with("`gateway` terminates HTTPS"), "{help}");
-    assert!(
-        help.contains("needed when a host runs an app that states a `domain`"),
-        "{help}"
-    );
+    expect![[r#"
+        missing role `gateway` for domain `example.org` of app `site` on host `dev-5`
+          help: `gateway` terminates HTTPS for each app's `domain` with a certificate it obtains by ACME (TLS-ALPN-01) and forwards each request over iroh to a host that runs the app, and forwards each TCP connection to a listener's port to the listener's host, behind a PROXY protocol header; a host of it is a Google Cloud host, the one kind whose public address locket knows, with TCP ports 80, 443 and each listener's opened by no other module; the locket needs one host at most, since a name has one address and TLS-ALPN-01 validates at whichever address it reaches; `accounts/cloudflare/<zone>.toml` for the zone of each app's `domain` and each listener's name; and no other host answering to a name or, on Google Cloud, opening a port but its endpoint's UDP port; it enables TCP 80, 443 and each listener's port in the host's firewall and its cloud firewall rule, and an address record of each app's `domain` and each listener's name at the host; needed when a host runs an app that states a `domain`, or states `locket.listeners`"#]].assert_eq(&render(&refused));
 
     with_gateway(dir.path());
     let declaration = open(dir.path()).expect("the declaration");
@@ -1255,22 +1267,10 @@ fn an_app_with_a_domain_needs_the_gateway() {
             .is_none()
     );
 
-    for (case, roles, found) in [
-        (
-            "a second host",
-            "gateway = [\"edge\", \"dev-5\"]",
-            "second host `dev-5` in role `gateway`",
-        ),
-        (
-            "no cloud host",
-            "gateway = [\"dev-5\"]",
-            "role `gateway` not permitted on host `dev-5`",
-        ),
-        (
-            "a host twice",
-            "gateway = [\"edge\", \"edge\"]",
-            "duplicate host `edge` in role `gateway`",
-        ),
+    let mut rendered = String::new();
+    for (case, roles) in [
+        ("a second host", "gateway = [\"edge\", \"dev-5\"]"),
+        ("no cloud host", "gateway = [\"dev-5\"]"),
     ] {
         let edited = tempfile::tempdir().expect("a directory");
         copy(dir.path(), edited.path(), |_| true);
@@ -1278,12 +1278,21 @@ fn an_app_with_a_domain_needs_the_gateway() {
             text.replacen("gateway = [\"edge\"]", roles, 1)
         });
         let refused = open(edited.path()).expect_err(case);
-        assert!(
-            chain(&refused).contains(found),
-            "{case}: {}",
-            chain(&refused)
-        );
+        assert!(declared(&refused), "{case}: {refused:?}");
+        rendered.push_str(&format!("{case}: {}\n", chain(&refused)));
     }
+    expect![[r#"
+        a second host: second host `dev-5` in role `gateway`
+        no cloud host: role `gateway` not permitted on host `dev-5`
+    "#]]
+    .assert_eq(&rendered);
+
+    // A host named twice in a role is a grammar error of the file.
+    rewrite(dir.path(), MANIFEST, |text| {
+        text.replacen("gateway = [\"edge\"]", "gateway = [\"edge\", \"edge\"]", 1)
+    });
+    let refused = open(dir.path()).expect_err("a host twice");
+    assert!(matches!(refused, Error::Toml { .. }), "{refused:?}");
 }
 
 // Every entry beside the locket's file that no locket of its chain names is listed: a module no

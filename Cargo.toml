@@ -114,6 +114,8 @@ cmac = { version = "0.8", features = ["zeroize"] }
 # The encoding of every persisted locket format.
 postcard = { version = "1", default-features = false }
 proptest = "1"
+# Inline snapshots of the text that is a contract: `UPDATE_EXPECT=1` rewrites them.
+expect-test = "1"
 tempfile = "3"
 iroh-base = { version = "1.4.1", features = ["key"] }
 iroh = "1.4.1"
