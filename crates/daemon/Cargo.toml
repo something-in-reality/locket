@@ -80,6 +80,7 @@ zbus_systemd.workspace = true
 strum.workspace = true
 
 [dev-dependencies]
+expect-test.workspace = true
 # A test record's time.
 jiff.workspace = true
 # `test-utils`: the derivations and systems of the tests.

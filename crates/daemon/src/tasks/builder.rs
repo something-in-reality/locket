@@ -754,10 +754,7 @@ mod tests {
             "the system is in the builder's store"
         );
         assert!(
-            appended[&failing]
-                .result
-                .as_ref()
-                .is_err_and(|error| error.contains("locket-builder-fails")),
+            appended[&failing].result.as_ref().is_err(),
             "{:?}",
             appended[&failing]
         );

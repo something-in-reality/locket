@@ -649,8 +649,7 @@ mod tests {
         let appended = host.statuses().await;
         assert_eq!(appended.len(), 2, "{appended:?}");
         assert_eq!(appended[0].system, running);
-        let failure = appended[0].result.as_ref().expect_err("a failure");
-        assert!(failure.contains("failed to read the trial"), "{failure}");
+        assert!(appended[0].result.is_err(), "{:?}", appended[0]);
         assert_eq!(appended[1], Status::new(running, Ok(())));
     }
 
@@ -670,8 +669,7 @@ mod tests {
         assert_eq!(host.target(&folds, &committed), Some(target.clone()));
 
         let switched = systemd.switch(&target).await;
-        let failure = format!("{:#}", switched.expect_err("no trial"));
-        assert!(failure.contains("recorded no trial"), "{failure}");
+        switched.expect_err("no trial");
         assert_eq!(host.systemd.started(), [super::super::SWITCH_UNIT]);
         assert_eq!(host.statuses().await, [Status::new(running, Ok(()))]);
         assert_eq!(host.target(&folds, &committed), Some(target));

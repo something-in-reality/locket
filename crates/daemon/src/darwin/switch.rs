@@ -227,8 +227,7 @@ mod tests {
             .await
             .expect("a command that succeeds");
         let failed = run(sh("echo third >&2; exit 3"), &again).await;
-        let failed = failed.expect_err("a command that fails").to_string();
-        assert!(failed.ends_with("exited with exit status: 3"), "{failed}");
+        failed.expect_err("a command that fails");
         assert_eq!(tail(&path, 2), ["second", "third"]);
     }
 

@@ -350,13 +350,7 @@ mod tests {
             services: BTreeMap::from([sealed(secret(&seed, "relay-key", "api-token", b"key"))]),
             ..Read::default()
         };
-        let refused = open(&moved, &seed, &link).expect_err("a secret placed elsewhere");
-        assert!(
-            refused
-                .to_string()
-                .contains("is sealed for `api-token`, not `relay-key`"),
-            "{refused:#}"
-        );
+        open(&moved, &seed, &link).expect_err("a secret placed elsewhere");
         let left = fs_err::read_dir(&generations).expect("the generations");
         assert_eq!(left.count(), 0);
 

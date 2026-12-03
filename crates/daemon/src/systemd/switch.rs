@@ -332,7 +332,8 @@ async fn confirmed(state: &Path, trial: &Trial) -> Result<()> {
         match trial::recorded(state)? {
             Some(found) if found == *trial => {}
             Some(found) if found == trial.with(Phase::Confirmed) => return Ok(()),
-            found => bail!("trial of `{}` replaced or removed: {found:?}", trial.system),
+            Some(_) => bail!("trial of `{}` replaced by another", trial.system),
+            None => bail!("trial of `{}` removed", trial.system),
         }
         tokio::time::sleep(POLL).await;
     }
@@ -355,6 +356,8 @@ async fn run(command: &mut Command, deadline: Duration) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
+
+    use expect_test::expect;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -559,9 +562,7 @@ mod tests {
         let host = Host::new(Restart::Removes, &[]);
         host.switch("new").await.expect_err("a failed switch");
         assert_eq!(host.profiled(), [store_path("old")]);
-        let reason = host.failure("new");
-        assert!(reason.contains("not confirmed in the log"), "{reason}");
-        assert!(reason.contains("trial of "), "{reason}");
+        host.failure("new");
         assert_eq!(host.read_by("old"), host.trial());
         assert_eq!(host.calls(), ["new test", "reload", "old test", "reload"]);
     }
@@ -584,11 +585,7 @@ mod tests {
     async fn a_trial_that_fails_to_record_activates_nothing() {
         let host = Host::new(Restart::Confirms, &[]);
         host.block(true);
-        let error = host.switch("new").await.expect_err("a failed switch");
-        assert!(
-            format!("{error:#}").contains("failed to record the trial"),
-            "{error:#}"
-        );
+        host.switch("new").await.expect_err("a failed switch");
         assert_eq!(host.profiled(), [store_path("old")]);
         assert!(host.calls().is_empty(), "{:?}", host.calls());
     }
@@ -602,8 +599,7 @@ mod tests {
         let host = Host::new(Restart::Starts, &["new test"]);
         host.switch("new").await.expect_err("a failed switch");
         assert_eq!(host.profiled(), [store_path("old")]);
-        let reason = host.failure("new");
-        assert!(reason.contains("`new test` exited with 1"), "{reason}");
+        host.failure("new");
         assert_eq!(host.read_by("old"), host.trial());
         assert_eq!(host.calls(), ["new test", "old test", "reload"]);
     }
@@ -617,15 +613,12 @@ mod tests {
             blocking: Some("new test"),
             ..Host::new(Restart::Starts, &["new test"])
         };
-        let error = host.switch("new").await.expect_err("a failed switch");
+        host.switch("new").await.expect_err("a failed switch");
         host.block(false);
         assert_eq!(host.profiled(), [store_path("old")]);
         assert_eq!(host.calls(), ["new test", "old test", "reload"]);
         let new = nix::test_utils::system(store_path("new"));
         assert_eq!(host.trial(), Some(Trial::new(new)));
-        let said = format!("{error:#}");
-        assert!(said.contains("failed to record the failure"), "{said}");
-        assert!(said.contains("`new test` exited with 1"), "{said}");
     }
 
     // A switch the host process never confirms returns to the system that was running and
@@ -635,8 +628,7 @@ mod tests {
         let host = Host::new(Restart::Starts, &[]);
         host.switch("new").await.expect_err("a failed switch");
         assert_eq!(host.profiled(), [store_path("old")]);
-        let reason = host.failure("new");
-        assert!(reason.contains("not confirmed in the log"), "{reason}");
+        host.failure("new");
         assert_eq!(host.read_by("old"), host.trial());
         assert_eq!(host.calls(), ["new test", "reload", "old test", "reload"]);
     }
@@ -668,11 +660,7 @@ mod tests {
         host.switch("new").await.expect_err("a failed switch");
         let generations = [store_path("old"), store_path("new"), store_path("old")];
         assert_eq!(host.profiled(), generations);
-        let reason = host.failure("new");
-        assert!(
-            reason.contains("failed to commit the confirmed system"),
-            "{reason}"
-        );
+        host.failure("new");
         assert_eq!(host.read_by("old"), host.trial());
         assert_eq!(
             host.calls(),
@@ -688,11 +676,69 @@ mod tests {
             running: store_path("stuck"),
             ..Host::new(Restart::Starts, &["new test", "stuck test"])
         };
-        let error = host.switch("new").await.expect_err("a failed switch");
-        let reason = host.failure("new");
-        assert!(reason.ends_with("`new test` exited with 1"), "{reason}");
+        host.switch("new").await.expect_err("a failed switch");
+        host.failure("new");
         assert_eq!(host.read_by("stuck"), host.trial());
-        let said = format!("{error:#}");
-        assert!(said.contains("failed to switch back to"), "{said}");
+    }
+
+    // What a failed switch says, in the trial's record for the host process and in the error the
+    // switch returns, for each way a switch fails.
+    #[tokio::test(start_paused = true)]
+    async fn failures_render() {
+        let mut rendered = String::new();
+        let mut scenario = async |case: &str, host: Host| {
+            let error = host.switch("new").await.expect_err("a failed switch");
+            rendered.push_str(&format!("{case}\n  error: {error:#}\n"));
+            if host.blocking.is_none() {
+                rendered.push_str(&format!("  recorded: {}\n", host.failure("new")));
+            }
+        };
+        scenario("a trial removed", Host::new(Restart::Removes, &[])).await;
+        scenario(
+            "activation fails",
+            Host::new(Restart::Starts, &["new test"]),
+        )
+        .await;
+        scenario("never confirmed", Host::new(Restart::Starts, &[])).await;
+        scenario(
+            "boot entry fails",
+            Host::new(Restart::Confirms, &["new boot"]),
+        )
+        .await;
+        scenario(
+            "the way back fails",
+            Host {
+                running: store_path("stuck"),
+                ..Host::new(Restart::Starts, &["new test", "stuck test"])
+            },
+        )
+        .await;
+        scenario(
+            "the failure is unrecorded",
+            Host {
+                blocking: Some("new test"),
+                ..Host::new(Restart::Starts, &["new test"])
+            },
+        )
+        .await;
+        expect![[r#"
+            a trial removed
+              error: system not confirmed in the log: trial of `/nix/store/00000000000000000000000000000000-new` removed
+              recorded: system not confirmed in the log: trial of `/nix/store/00000000000000000000000000000000-new` removed
+            activation fails
+              error: `new test` exited with 1
+              recorded: `new test` exited with 1
+            never confirmed
+              error: system not confirmed in the log: trial not confirmed within 2s: deadline has elapsed
+              recorded: system not confirmed in the log: trial not confirmed within 2s: deadline has elapsed
+            boot entry fails
+              error: failed to commit the confirmed system: `new boot` exited with 1
+              recorded: failed to commit the confirmed system: `new boot` exited with 1
+            the way back fails
+              error: failed to switch back to `/nix/store/00000000000000000000000000000000-stuck`: `stuck test` exited with 1: `new test` exited with 1
+              recorded: `new test` exited with 1
+            the failure is unrecorded
+              error: failed to record the failure: Not a directory (os error 20): `new test` exited with 1
+        "#]].assert_eq(&rendered);
     }
 }
