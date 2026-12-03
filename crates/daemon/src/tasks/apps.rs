@@ -200,8 +200,29 @@ impl Changelogs {
     }
 }
 
-/// The records of an app's inputs not yet acknowledged when folded, by topic and offset.
-type Queue = BTreeMap<String, BTreeMap<Offset, Record<Entry>>>;
+/// What a runner has folded of each of an app's inputs, by topic.
+type Queue = BTreeMap<String, Pending>;
+
+/// What a runner has folded of one of an app's inputs: its records not yet acknowledged when
+/// folded, by offset, and the offset past its newest record folded.
+#[derive(Debug, Default)]
+struct Pending {
+    records: BTreeMap<Offset, Record<Entry>>,
+    past: Offset,
+}
+
+impl Pending {
+    /// Returns the offset before which every record of `input` is acknowledged once `handled`
+    /// is, as `positions` acknowledge the others: the lowest record here neither `handled` nor
+    /// acknowledged, or, with none, the offset past the newest record folded, since the input
+    /// is folded in order.
+    fn committed(&self, positions: &Positions, input: &str, handled: Offset) -> Offset {
+        let open = self.records.keys().copied();
+        let mut open =
+            open.filter(|offset| *offset != handled && !positions.is_acknowledged(input, *offset));
+        open.next().unwrap_or(self.past)
+    }
+}
 
 /// What became of a worker's commit.
 enum Committed {
@@ -257,12 +278,13 @@ impl Runner {
             let floor = positions.borrow().committed(&input);
             let (queue, name) = (queue.clone(), input.clone());
             let insert = move |(): &mut (), record: Record<Entry>| {
-                if record.offset >= floor {
-                    queue.send_modify(|queue| {
-                        let records = queue.entry(name.clone()).or_default();
-                        records.insert(record.offset, record);
-                    });
-                }
+                queue.send_modify(|queue| {
+                    let pending = queue.entry(name.clone()).or_default();
+                    pending.past = record.offset.next();
+                    if record.offset >= floor {
+                        pending.records.insert(record.offset, record);
+                    }
+                });
             };
             followed.push(log.fold_on(input, insert).await?);
         }
@@ -318,16 +340,20 @@ impl Runner {
         {
             let positions = self.positions.borrow();
             self.queue.send_if_modified(|queue| {
-                let before: usize = queue.values().map(BTreeMap::len).sum();
-                for (input, records) in queue.iter_mut() {
+                let count = |queue: &Queue| -> usize {
+                    queue.values().map(|pending| pending.records.len()).sum()
+                };
+                let before = count(queue);
+                for (input, pending) in queue.iter_mut() {
+                    let records = &mut pending.records;
                     records.retain(|offset, _| !positions.is_acknowledged(input, *offset));
                 }
-                before != queue.values().map(BTreeMap::len).sum::<usize>()
+                before != count(queue)
             });
         }
         let queue = self.queue.borrow();
-        let records = queue.iter().flat_map(|(input, records)| {
-            let records = records.values();
+        let records = queue.iter().flat_map(|(input, pending)| {
+            let records = pending.records.values();
             records.map(move |record| (input, record))
         });
         let free =
@@ -430,11 +456,10 @@ impl Runner {
             let (acknowledged, newest, committed) = {
                 let positions = self.positions.borrow();
                 let queue = self.queue.borrow();
-                let offsets = queue.get(input).into_iter().flat_map(BTreeMap::keys);
-                let open = offsets.filter(|offset| {
-                    **offset != record.offset && !positions.is_acknowledged(input, **offset)
-                });
-                let committed = open.min().copied().unwrap_or(record.offset.next());
+                let pending = queue
+                    .get(input)
+                    .expect("a record handed is of an input folded");
+                let committed = pending.committed(&positions, input, record.offset);
                 let acknowledged = positions.is_acknowledged(input, record.offset);
                 (acknowledged, positions.newest(), committed)
             };
@@ -953,6 +978,52 @@ mod tests {
         running.shutdown().await;
     }
 
+    /// Returns the record of `payload` at `offset`.
+    fn at<T>(offset: u64, payload: T) -> Record<T> {
+        Record {
+            offset: Offset::from(offset),
+            time: jiff::Timestamp::UNIX_EPOCH,
+            author: SecretKey::from_bytes(&[2; 32]).public(),
+            payload,
+        }
+    }
+
+    // An acknowledgement moves the input's committed offset past every record acknowledged: to
+    // the lowest record still open, or, once none is, past the newest record folded, even when
+    // the record it acknowledges is not the newest.
+    #[test]
+    fn the_last_acknowledgement_commits_past_every_record() {
+        let note = |offset: u64| {
+            let payload = Entry {
+                key: offset.to_string().into_bytes(),
+                value: None,
+                blobs: Vec::new(),
+            };
+            (Offset::from(offset), at(offset, payload))
+        };
+        let acknowledged = |offset: u64, handled: u64, committed: u64| {
+            let position = Position {
+                input: String::from(NOTES),
+                handled: Offset::from(handled),
+                committed: Offset::from(committed),
+                topics: BTreeSet::new(),
+            };
+            at(offset, position)
+        };
+        let mut positions = Positions::default();
+        positions.insert(acknowledged(24, 23, 21));
+        let pending = Pending {
+            records: [21, 22, 23].map(note).into(),
+            past: Offset::from(24),
+        };
+        let committed = |handled| pending.committed(&positions, NOTES, Offset::from(handled));
+        assert_eq!(committed(22), Offset::from(21));
+        assert_eq!(committed(21), Offset::from(22));
+        positions.insert(acknowledged(25, 21, 22));
+        let committed = |handled| pending.committed(&positions, NOTES, Offset::from(handled));
+        assert_eq!(committed(22), Offset::from(24));
+    }
+
     // Two hosts' runners of one app, each a pool of workers with its own connection to the log's
     // server, race for every record: each is appended to `shouted` once and acknowledged once,
     // the committed offset passes them all, and both hosts acknowledge some.
@@ -976,10 +1047,13 @@ mod tests {
         let mut positions = locket.positions().await;
         let newest = *offsets.last().expect("a note");
         let what = "every note acknowledged";
-        reached(&mut positions, what, |positions| {
+        let acknowledged = reached(&mut positions, what, |positions| {
             positions.committed(NOTES) > newest
-        })
-        .await;
+        });
+        tokio::select! {
+            _ = acknowledged => {}
+            ended = running.run() => panic!("the runners ended before {what}: {ended:?}"),
+        }
         let what = "every note shouted";
         let records = reached(&mut shouted, what, |records| records.len() >= NOTES_HANDED).await;
         let keys: BTreeSet<&[u8]> = records
