@@ -11,9 +11,11 @@
 //! [`Disks::write`] is the one way from a host to a disk that carries its credential: the image the
 //! host boots, evaluated and built, written with the host's credential. A cloud host's image
 //! carries none and its credential comes as a volume, which the host's system takes at its first
-//! boot. `deploy` then takes the log's folds ([`folds`]), waiting for a log whose host it has just
+//! boot. `deploy` builds what this machine builds of them before anything changes ([`realise`]),
+//! and then takes the log's folds ([`folds`]), waiting for a log whose host it has just
 //! created.
 
+use std::collections::BTreeSet;
 use std::fs::{DirBuilder, File};
 use std::io;
 use std::os::unix::fs::DirBuilderExt as _;
@@ -55,8 +57,8 @@ impl<'a> Disks<'a> {
     }
 
     /// Evaluates the image a new machine for the NixOS host `host` boots
-    /// ([`build::Flake::boot_image`]), builds it through `daemon`, and writes it with the host's
-    /// credential to a new file at `path`. Returns the image's store path.
+    /// ([`build::Flake::boot_image`]), builds it through `daemon` ([`Disks::build`]), and writes
+    /// it with the host's credential to a new file at `path`. Returns the image's store path.
     ///
     /// # Errors
     ///
@@ -68,19 +70,35 @@ impl<'a> Disks<'a> {
         daemon: &mut Daemon,
         path: &Path,
     ) -> Result<StorePath> {
-        let image = self.image(host).await?;
         let credential = self.flake.declaration().credential(self.root, host)?;
         let link = tempfile::tempdir()?;
-        let image = image
-            .build(daemon, &link.path().join("image"), |_| {})
-            .await
-            .with_context(|| format!("failed to build the image of host `{}`", host.name()))?;
+        let image = self.build(host, daemon, link.path()).await?;
         let built = image.store_path().clone();
         let stamped = path.to_owned();
         tokio::task::spawn_blocking(move || image.stamp(&credential, stamped))
             .await?
             .with_context(|| format!("failed to write `{}`", path.display()))?;
         Ok(built)
+    }
+
+    /// Evaluates the image a new machine for the NixOS host `host` boots and builds it through
+    /// `daemon`, rooted by a link in the directory `link`; an image the store holds is not built
+    /// again.
+    ///
+    /// # Errors
+    ///
+    /// The image failing to evaluate or to build.
+    pub(crate) async fn build(
+        &self,
+        host: &Host,
+        daemon: &mut Daemon,
+        link: &Path,
+    ) -> Result<build::Image> {
+        self.image(host)
+            .await?
+            .build(daemon, &link.join("image"), |_| {})
+            .await
+            .with_context(|| format!("failed to build the image of host `{}`", host.name()))
     }
 
     /// Returns `host`'s platform when this machine cannot give the image a new machine for it
@@ -157,14 +175,7 @@ impl provision::Images for Disks<'_> {
                     .await
                     .context("failed to connect to the local nix daemon")?;
                 let link = tempfile::tempdir()?;
-                let image = self
-                    .image(host)
-                    .await?
-                    .build(&mut daemon, &link.path().join("image"), |_| {})
-                    .await
-                    .with_context(|| {
-                        format!("failed to build the image of host `{}`", host.name())
-                    })?;
+                let image = self.build(host, &mut daemon, link.path()).await?;
                 Ok::<_, anyhow::Error>(File::open(image.disk())?)
             };
             disk.await.map_err(|error| failure(&error))
@@ -228,25 +239,64 @@ pub(crate) async fn switch(
     Ok(())
 }
 
-/// Creates `guest`, a guest of `mac`, this Mac, whose disk is absent: refuses an image the store
-/// lacks when nix on this Mac builds no Linux, creates the guest's directory when it is absent,
-/// and writes the guest's disk ([`build::disk`]) with the Mac's disks through `daemon`. The Mac's
-/// system runs the guest once its disk exists.
+/// Builds through `daemon` what this machine builds of a deploy's machines, before anything
+/// changes, each as a bar of `live` in `table`: `mac`, this Mac's host with its system, which it
+/// builds itself; the image of each of `guests`, the Mac's guests it creates, refusing one the
+/// store lacks where nix on this Mac builds no Linux; and the image of each of `cloud`, the cloud
+/// hosts the accounts section creates, that this machine can give ([`Disks::unbuildable`]). The
+/// project keeps the image of any other cloud host, as the accounts' plan holds. Every output
+/// stays a temporary root of `daemon`'s connection, so the store keeps it while `deploy` runs.
 ///
 /// # Errors
 ///
-/// The image failing to evaluate, the store or nix's settings failing to answer, an image the
-/// store lacks where nix on this Mac builds no Linux, the directory failing to create, and the
-/// disk failing to write.
+/// A system or image failing to evaluate or to build, the store or nix's settings failing to
+/// answer, and a guest's image the store lacks where nix on this Mac builds no Linux.
+pub(crate) async fn realise(
+    disks: &Disks<'_>,
+    mac: Option<(&Host, &Derivation<System>)>,
+    guests: &BTreeSet<Name>,
+    cloud: &BTreeSet<Name>,
+    daemon: &mut Daemon,
+    live: &Live,
+    table: Table,
+) -> Result<()> {
+    let link = tempfile::tempdir()?;
+    if let Some((host, system)) = mac {
+        let name = host.name();
+        let _bar = live.bar(table, &name.as_str().into(), "building");
+        system
+            .build(daemon, &link.path().join("system"), |_| {})
+            .await
+            .with_context(|| format!("failed to build the system of host `{name}`"))?;
+    }
+    for name in guests.iter().chain(cloud) {
+        match disks.unbuildable(name).await? {
+            Some(platform) if guests.contains(name) => bail!(
+                "cannot build the image of host `{name}`: nix on this Mac builds no {platform}; \
+                 add a Linux builder to its nix, such as nix-darwin's `nix.linux-builder`"
+            ),
+            Some(_) => continue,
+            None => {}
+        }
+        let _bar = live.bar(table, &name.as_str().into(), "building");
+        let host = disks.declaration().host(name)?;
+        disks.build(host, daemon, link.path()).await?;
+    }
+    Ok(())
+}
+
+/// Creates `guest`, a guest of `mac`, this Mac, whose disk is absent: creates the guest's
+/// directory when it is absent, and writes the guest's disk ([`build::disk`]) with the Mac's
+/// disks through `daemon`, its image built once [`realise`] has. The Mac's system runs the guest
+/// once its disk exists.
+///
+/// # Errors
+///
+/// The image failing to evaluate or to build, the directory failing to create, and the disk
+/// failing to write.
 pub(crate) async fn guest(mac: &Mac<'_>, guest: &Host, daemon: &mut Daemon) -> Result<()> {
     let disks = mac.disks();
     let name = guest.name();
-    if let Some(platform) = disks.unbuildable(name).await? {
-        bail!(
-            "cannot build the image of host `{name}`: nix on this Mac builds no {platform}; add \
-             a Linux builder to its nix, such as nix-darwin's `nix.linux-builder`"
-        );
-    }
     let path = build::disk(name);
     let directory = path.parent().unwrap_or(&path);
     match DirBuilder::new().mode(0o700).create(directory) {

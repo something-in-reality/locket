@@ -16,6 +16,12 @@
 //!   absent. The plan prints one line per host against the newest `Declaration` the log holds
 //!   ([`report::planned`]), the Mac's with its host name where it names another host. `diff` ends
 //!   there.
+//! - [`Plan::realise`]: what this machine builds of the plan is built before either section
+//!   changes anything ([`create::realise`]): this Mac's system, and the image of each guest it
+//!   creates and of each cloud host the accounts section creates that this machine can give. A
+//!   failure stops the run with nothing changed. A system a builder host builds is built after
+//!   the `Declaration` is appended; the plan has evaluated it and refused a builder that runs no
+//!   system with the role, and its build's failure is a record.
 //! - [`Plan::create`] → [`Created`]: every absent machine this run can make exists
 //!   ([`create`]): this Mac switched while the log holds no `Status` of it or its host name names
 //!   another host, its system setting the name, and each absent guest of it written. A `Created`
@@ -152,11 +158,11 @@ pub(crate) async fn run(
         Ok(Some(opened)) => opened,
         Ok(None) => {
             let accounts = accounts(declaration::Hosts::Absent).await;
-            return Ok(sections(Ok(None), accounts, &written, verb, layout, &live).await);
+            return Ok(sections(Ok(None), accounts, None, &written, verb, layout, &live).await);
         }
         Err(error) => {
             let accounts = accounts(declaration::Hosts::Unevaluated).await;
-            return Ok(sections(Err(error), accounts, &written, verb, layout, &live).await);
+            return Ok(sections(Err(error), accounts, None, &written, verb, layout, &live).await);
         }
     };
     let applied = reach.close_after(async {
@@ -173,7 +179,7 @@ pub(crate) async fn run(
             (Ok(flake), Ok(client)) => (flake, client),
             (Err(error), _) | (_, Err(error)) => {
                 let accounts = accounts(declaration::Hosts::Unevaluated).await;
-                return sections(Err(error), accounts, &written, verb, layout, &live).await;
+                return sections(Err(error), accounts, None, &written, verb, layout, &live).await;
             }
         };
         let credentials = Credentials::new(declaration, &root, client);
@@ -231,7 +237,17 @@ pub(crate) async fn run(
             ),
             accounts
         );
-        sections(machines.map(Some), accounts, &written, verb, layout, &live).await
+        let disks = Some(&disks);
+        sections(
+            machines.map(Some),
+            accounts,
+            disks,
+            &written,
+            verb,
+            layout,
+            &live,
+        )
+        .await
     });
     Ok(applied.await)
 }
@@ -354,13 +370,15 @@ fn reported<T>(
 /// Prints the plans of `machines`, `None` when no locket is declared, and `accounts`, each its
 /// section's or why it has none, laid out for `layout`, a blank line between them. Under
 /// [`Verb::Diff`], names the lock when it differs from `written`, the locket's lock with its
-/// bytes before the run. Under [`Verb::Deploy`], publishes the accounts, then the machines, and
-/// prints the [`Summary`]. A failure of one section is reported and the other runs on.
+/// bytes before the run. Under [`Verb::Deploy`], builds what this machine builds of the
+/// machines with `disks` ([`Plan::realise`]), stopping with nothing changed when that fails, then
+/// publishes the accounts, then the machines, and prints the [`Summary`]. A failure of one section is reported and the other runs on.
 /// Returns the run's exit code: the machines' when it is a failure, as an interrupt's, and
 /// otherwise a failure when either section failed.
 async fn sections(
     machines: Result<Option<(Plan, Context<'_>)>>,
     accounts: Result<Accounts<'_>>,
+    disks: Option<&Disks<'_>>,
     written: &Option<Written>,
     verb: Verb,
     layout: Layout,
@@ -405,6 +423,16 @@ async fn sections(
     }
     println!();
     let mut summary = Summary::default();
+    let mut machines = machines;
+    if let (Some((plan, context)), Some(disks)) = (&mut machines, disks) {
+        let cloud = accounts.as_ref().map(Accounts::created).unwrap_or_default();
+        let realised = plan.realise(context, disks, &cloud, &layout, live).await;
+        if reported("machines", realised, &mut failed).is_none() {
+            summary.failed.clone_from(&failed);
+            println!("{summary}");
+            return ExitCode::FAILURE;
+        }
+    }
     let mut unmade = Vec::new();
     if let Some(accounts) = accounts {
         let (published, removals) = accounts.publish(&layout, live).await;
@@ -800,6 +828,29 @@ impl<'a> Context<'a> {
 }
 
 impl Plan {
+    /// Builds through `context` what this machine builds of the plan, before anything changes
+    /// ([`create::realise`]): this Mac's system, and the images of the guests it creates and of
+    /// `cloud`, the cloud hosts the accounts section creates, with `disks`.
+    ///
+    /// # Errors
+    ///
+    /// What [`create::realise`] returns.
+    async fn realise(
+        &self,
+        context: &mut Context<'_>,
+        disks: &Disks<'_>,
+        cloud: &BTreeSet<Name>,
+        layout: &Layout,
+        live: &Live,
+    ) -> Result<()> {
+        let mac = context.mac.as_ref().map(|mac| {
+            let id = self.record.topology().hosts()[mac.host().name()];
+            (mac.host(), &self.record.builds()[&id].derivation)
+        });
+        let table = self.section().table(layout);
+        create::realise(disks, mac, &self.guests, cloud, context.daemon, live, table).await
+    }
+
     /// Makes every absent machine this run can make exist, through `context`: switches this Mac
     /// while the log holds no `Status` of it or its host name names another host
     /// ([`create::switch`]), as a bar of `live` laid out for `layout`, its system setting the

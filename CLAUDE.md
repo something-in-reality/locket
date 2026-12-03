@@ -171,8 +171,10 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
     (`Ref::next`).
   - `diff` and `deploy` refuse to move a log that answers unless both hosts have reported a
     `Status`.
-- **Deploy by pull.** `deploy` plans, creates absent machines, then publishes, asking nothing: it
-  appends the `Declaration` and serves each derivation's closure until a store host holds it.
+- **Deploy by pull.** `deploy` plans, builds what the machine running it builds (its Mac's
+  system, the images of the machines it creates) before anything changes, creates absent
+  machines, then publishes, asking nothing: it appends the `Declaration` and serves each
+  derivation's closure until a store host holds it.
   A builder installs the derivation closure, builds, appends a `Deploy`. A host installs its
   system's closure, switches, appends a `Status`. A Mac has no builder: it builds its own. A
   closure is one iroh-blobs hash sequence, verified by BLAKE3. Each appends a `Progress` as its
