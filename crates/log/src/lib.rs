@@ -10,7 +10,8 @@
 //!
 //! - [`Writer::commit`] stores a [`Batch`] of records of any topics at least once, every record or
 //!   none, at consecutive offsets it returns; each record may be conditional on its topic's newest
-//!   record ([`Batch::put_after`]). The log authorizes each record's topic.
+//!   record ([`Batch::put_after`]), held to the log as it stood before the batch, as etcd's `Txn`
+//!   compares. The log authorizes each record's topic.
 //! - [`Log::fold`] folds a topic's records into a value from its first record and keeps the value
 //!   current. A fold skips and logs a record this build cannot read, so one record ends no reader;
 //!   a fold of [`Undecoded`] payloads holds every record.
