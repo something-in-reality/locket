@@ -131,6 +131,25 @@ fn open(dir: &Path) -> declaration::Result<Locket> {
     Locket::open(dir.join(MANIFEST), &known_root())
 }
 
+/// Makes the fixture's authored files exactly `written`, as other tests copy it: each file is
+/// replaced by a rename from beside the fixture, and a file authoring no longer writes is removed,
+/// so a concurrent copy reads every file whole and finds every listed file.
+fn bless(written: &[(PathBuf, Vec<u8>)]) {
+    for (relative, bytes) in written {
+        let target = fixture().join(relative);
+        fs::create_dir_all(target.parent().expect("a directory")).expect("directories");
+        let mut staged = tempfile::NamedTempFile::new_in(tests()).expect("a staged file");
+        std::io::Write::write_all(&mut staged, bytes).expect("the staged bytes");
+        staged.persist(&target).expect("the authored file");
+    }
+    let kept: BTreeSet<&PathBuf> = written.iter().map(|(relative, _)| relative).collect();
+    for (relative, _) in authored_files(&fixture()) {
+        if !kept.contains(&relative) {
+            fs::remove_file(fixture().join(relative)).expect("a stale authored file");
+        }
+    }
+}
+
 // The committed secrets are what authoring writes from the tree under the known-answer root, byte
 // for byte.
 #[test]
@@ -145,13 +164,10 @@ fn committed_fixture_is_what_authoring_writes() {
             .write(&root, dir.path(), plaintext)
             .expect("a secret");
     }
-    if std::env::var_os("BLESS").is_some() {
-        for (relative, _) in authored_files(&fixture()) {
-            fs::remove_file(fixture().join(relative)).expect("a stale authored file");
-        }
-        copy(dir.path(), &fixture(), authored);
-    }
     let written = authored_files(dir.path());
+    if std::env::var_os("BLESS").is_some() {
+        bless(&written);
+    }
     let committed = authored_files(&fixture());
     let paths = |files: &[(PathBuf, Vec<u8>)]| {
         files
