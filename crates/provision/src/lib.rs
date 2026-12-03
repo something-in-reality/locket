@@ -27,7 +27,9 @@
 //! not read, and a creation that may be a rename of a resource removed. A resource whose own read
 //! fails is failed, and the rest of its account is planned. [`Accounts::pass_with`] plans again,
 //! then makes each account's changes that are still the ones shown, as steps in one order, an
-//! account stopping at its first change that fails.
+//! account stopping at its first change that fails. Each kind states its rules once, and each
+//! provider implements one interface, so a provider is a module of this crate. A removal is seen
+//! in `diff` before `deploy` makes it.
 //!
 //! # DNS records
 //!
@@ -69,7 +71,15 @@
 //! names the host it comes from, or `the locket`. A zone is held to what its locket states: a
 //! record nothing states is removed, and a record another locket of a chain marks is left to it.
 //! A name belongs to one host and a record to one source: two that claim one, or one name's
-//! CNAME, are refused, naming both.
+//! CNAME, are refused, naming both. A stated record the zone holds unmarked is marked by an
+//! update. A record whose value waits on another resource of the pass, a cloud host's address or
+//! a Resend domain's records, is [`Change::Pending`], made once the pass has made that resource.
+//!
+//! A Resend domain is stored nowhere but in the systems that state it: each host's system in the
+//! newest `Declaration` holds its domains with their keys rekeyed for it, and a domain no host
+//! states any longer is removed with the key of the system that stated it. When a host or the
+//! locket's modules fail to evaluate, no zone and no Resend domain is read
+//! ([`Declared::unevaluated`]).
 //!
 //! # Examples
 //!

@@ -186,29 +186,9 @@ A Mac's process opens its primary user's at its start. `diff` notes missing and 
 
 ### Accounts
 
-- One file per account. A directory under `accounts/<provider>/` is refused, naming the file.
-- A Google Cloud project is an empty `<project>.toml`; a cloud host names its own, and one the
-  accounts do not declare is refused.
-- A zone's file holds its settings and bot management. Its records are stated only by what uses
-  each name, and `[[records]]` there is refused.
-- An account matches its declaration: removing a declared thing removes it. `archived = true`
-  keeps a repository and freezes it. `diff` is where a removal is seen before it happens.
-- `deploy` reads what each account holds and creates, updates, replaces and removes. Each kind
-  states its rules once as a `kind::Info`; each provider implements `Provider`.
-- The host of the owner's source is a forge (`provision::forge::Forge`: its owner's file, kinds,
-  steps and client). GitHub is the one forge, and nothing outside `provision::github` names it. An
-  app's `source` and every input are flake references, which name no forge.
-
-Records and Resend domains derive from the options above:
-
-| Rule | Detail |
-|---|---|
-| Ownership | A record's comment marks it: `locket <id> <host>`, or `locket <id>` for the locket's own |
-| What a zone's client reads | Its unmarked records and the locket's own; other lockets' stay theirs |
-| Unstated | A record nothing states is removed; an unmarked one that becomes stated is marked by an update |
-| Ordering | A record that waits on another resource (an address, a Resend domain) is `Change::Pending`, made in a second round |
-| Resend | Nothing is stored: the configuration of each host's system in the newest `Declaration` holds its domains with their keys rekeyed for it. A domain no host states is removed with that key |
-| Failed evaluation | No zone or Resend account is read when a host or the locket's modules fail to evaluate |
+One file per account, `accounts/<provider>/<account>.toml`; a directory there is refused, naming
+the file. An account is held to its declaration, and its records and Resend domains are stated
+only by what uses each name, through the options above: the rules are `provision`'s.
 
 ## Identity
 
@@ -235,15 +215,8 @@ it is the bootstrap; images and guests are `build`'s.
 
 ### Google Cloud objects
 
-| Rule | Detail |
-|---|---|
-| Name | `<locket>-<host>`; the network `<locket>`; an image `<locket>-<digest>` |
-| Mark | The locket's id in the object's `description` (a staging bucket's labels) |
-| Read | Lists the locket's marked objects as their kinds and leaves those of its chain's other lockets, so a project holds a chain's lockets |
-| Undeclared | Everything else of a managed kind (network, subnet of a custom-mode network, address, firewall rule, instance, a disk no instance uses, image, bucket) is removed: `diff` shows `- google-cloud/<project>/undeclared <kind> <location>/<name>`, and `deploy` deletes in reverse step order |
-| Another locket's | An object marked by a locket outside the chain fails the read, named |
-| Google's own | An object Google made for a service of its own (`goog-*` labels, a managed instance group's `created-by`, `gke-*`/`k8s-*` rules) is a note and left |
-| Image | Kept in the project for every instance of it, imported by the first creation that needs it from the machine running `deploy`, which refuses an image the project lacks and it cannot build before it changes the project |
+A project holds a chain's lockets: each object is named after its locket and marked with its id,
+and everything else of a managed kind is removed (`provision`'s `google_cloud`).
 
 ## The log
 

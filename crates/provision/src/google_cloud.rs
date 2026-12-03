@@ -41,13 +41,13 @@
 //! instance not running is started. Compute's own calls go through its SDK, its operations waited
 //! on to their end; the staging bucket through Cloud Storage's JSON API over locket's client.
 //!
+//! An undeclared object shows in `diff` as `- google-cloud/<project>/undeclared <kind>
+//! <location>/<name>`, and `deploy` deletes the undeclared in the reverse of the steps' order.
+//!
 //! ```toml
 //! # locket.toml
-//! [defaults]
-//! project = "acme-infra"
-//!
 //! [hosts.forge]
-//! system = { zone = "us-central1-a", machine-type = "c4a-standard-4", disk = "100GiB" }
+//! system = { project = "acme-infra", zone = "us-central1-a", machine-type = "c4a-standard-4", disk = "100GiB" }
 //! ```
 
 use std::collections::{BTreeMap, BTreeSet};

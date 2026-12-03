@@ -1,7 +1,8 @@
 //! [`Forge`]: the host of the owner's source, as `accounts/<forge>/<owner>.toml` declares it: an
 //! owner's organization settings and members, its repositories and their deploy keys
 //! ([`Kind`]). The crate reaches a forge through this module alone: its owner's file, its kinds
-//! and their [`Step`]s, and its client. GitHub is the one forge.
+//! and their [`Step`]s, and its client. GitHub is the one forge. An app's `source` and every
+//! flake input are flake references, which name no forge.
 
 pub use crate::github::Kind;
 pub(crate) use crate::github::Owner;
