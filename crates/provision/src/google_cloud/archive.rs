@@ -6,8 +6,9 @@
 //! another locket of the chain, is left, so the account `deploy` runs as and the project's own
 //! are never listed. The bucket is marked by its label `locket-cluster`, as a staging bucket is,
 //! without a host's; it is created in the region of the project's first store host, which it
-//! keeps, with uniform bucket-level access, public access prevented, and a lifecycle rule that
-//! aborts a multipart upload left incomplete for a day. Its removal deletes every object in it.
+//! keeps, with uniform bucket-level access, public access prevented, soft delete of
+//! [`RETENTION`], and a lifecycle rule that aborts a multipart upload left incomplete for a day.
+//! Its removal deletes every object in it and the bucket, each restorable for the retention.
 
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
@@ -19,6 +20,7 @@ use crate::mark;
 use crate::plan::{Fields, Listed};
 use crate::resource::Kind as ResourceKind;
 
+use super::staging::Storage;
 use super::undeclared::Bucket;
 use super::{Client, Kind, Locket};
 
@@ -29,16 +31,23 @@ pub(super) const ACCOUNT: Info = Info::new(Step::ServiceAccount);
 pub(super) const ARCHIVE: Info = Info {
     effects: Effects {
         update: None,
-        replace: "replace, deleting its objects",
-        remove: "deleting its objects",
+        replace: "replace, deleting its objects, restorable for 90 days",
+        remove: "deleting its objects, restorable for 90 days",
     },
     ..Info::new(Step::Archive)
 };
 
-/// The archive's fields: its location, which only its creation reads, and the members of
-/// [`ROLE`].
+/// The archive's fields: its location, which only its creation reads, its soft delete's
+/// retention in seconds, and the members of [`ROLE`].
 pub(super) const LOCATION: &str = "location";
+pub(super) const SOFT_DELETE: &str = "softDelete";
 pub(super) const MEMBERS: &str = "members";
+
+/// How long Cloud Storage keeps an object or the bucket deleted from the archive restorable: 90
+/// days, the longest it takes. Nothing deletes from the archive in its use, so the retention
+/// costs only after a mistake, a removed archive among them, and the longest gives the most
+/// time to notice it.
+pub(super) const RETENTION: u64 = 90 * 24 * 60 * 60;
 
 /// The role on the archive its service account holds: reading, writing, listing and deleting
 /// its objects, and nothing of the bucket's own settings.
@@ -180,28 +189,41 @@ impl Client<'_> {
     /// [`ROLE`], when the project holds it.
     pub(super) async fn archive(&self, buckets: &[Bucket]) -> Call<Option<Listed>> {
         let name = super::archive(&self.project, &self.locket.name);
-        let Some(bucket) = buckets
+        let bucket = buckets
             .iter()
-            .find(|bucket| bucket.name == name && self.locket.labels(&bucket.labels))
-        else {
-            return Ok(None);
-        };
-        let members = self.members(&name).await?;
-        Ok(Some(Listed {
+            .find(|bucket| bucket.name == name && self.locket.labels(&bucket.labels));
+        match bucket {
+            Some(bucket) => self.archive_listed(bucket).await.map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// Returns `bucket`, the locket's archive, as the plan holds it: its location, its soft
+    /// delete's retention in seconds, null for none, and the members of its [`ROLE`].
+    async fn archive_listed(&self, bucket: &Bucket) -> Call<Listed> {
+        let retention = bucket.soft_delete.as_ref().and_then(|policy| {
+            let seconds = policy.retention.parse::<u64>().ok();
+            seconds.filter(|seconds| *seconds > 0)
+        });
+        Ok(Listed {
             kind: ResourceKind::GoogleCloud(Kind::Archive),
-            id: name,
+            id: bucket.name.clone(),
             fields: Fields::from([
                 (String::from(LOCATION), Json::from(bucket.location.clone())),
-                (String::from(MEMBERS), Json::from(members)),
+                (String::from(SOFT_DELETE), Json::from(retention)),
+                (
+                    String::from(MEMBERS),
+                    Json::from(self.members(&bucket.name).await?),
+                ),
             ]),
-        }))
+        })
     }
 
     /// Returns the members of [`ROLE`] on the bucket `name`, sorted.
     async fn members(&self, name: &str) -> Call<Vec<String>> {
         let request = self.http.get(self.url(&format!("storage/v1/b/{name}/iam")));
         let request = self.authorized(request).await?;
-        let (policy, _): (Policy, _) = http::call::<super::staging::Storage, _>(request).await?;
+        let (policy, _): (Policy, _) = http::call::<Storage, _>(request).await?;
         let mut members: Vec<String> = policy
             .bindings
             .into_iter()
@@ -212,8 +234,8 @@ impl Client<'_> {
         Ok(members)
     }
 
-    /// Creates the locket's archive in the project at the location `fields` states, marked as
-    /// the locket's, and sets the members of its [`ROLE`].
+    /// Creates the locket's archive in the project at the location `fields` states, with their
+    /// soft delete, marked as the locket's, and sets the members of its [`ROLE`].
     pub(super) async fn create_archive(&self, fields: &Fields<Json>) -> Call<Listed> {
         let name = super::archive(&self.project, &self.locket.name);
         let location = fields
@@ -229,6 +251,7 @@ impl Client<'_> {
                 "uniformBucketLevelAccess": { "enabled": true },
                 "publicAccessPrevention": "enforced",
             },
+            "softDeletePolicy": soft_delete(fields),
             "lifecycle": { "rule": [{
                 "action": { "type": "AbortIncompleteMultipartUpload" },
                 "condition": { "age": 1 },
@@ -242,12 +265,35 @@ impl Client<'_> {
         self.storage(request)
             .await
             .map_err(|failure| failure.context(&format!("failed to create bucket `{name}`")))?;
-        self.update_archive(&name, fields).await
+        self.set_members(&name, fields).await?;
+        self.read_archive(&name).await
     }
 
-    /// Sets the members of [`ROLE`] on the archive `name` to those `fields` states, keeping its
-    /// policy's other bindings.
+    /// Sets the archive `name` to the fields of `fields` that differ: its soft delete, and the
+    /// members of its [`ROLE`].
     pub(super) async fn update_archive(&self, name: &str, fields: &Fields<Json>) -> Call<Listed> {
+        if fields.contains_key(SOFT_DELETE) {
+            let body = json!({ "softDeletePolicy": soft_delete(fields) });
+            let url = self.url(&format!("storage/v1/b/{name}"));
+            self.storage(self.http.patch(url).json(&body)).await?;
+        }
+        if fields.contains_key(MEMBERS) {
+            self.set_members(name, fields).await?;
+        }
+        self.read_archive(name).await
+    }
+
+    /// Returns the archive `name` as the plan holds it.
+    async fn read_archive(&self, name: &str) -> Call<Listed> {
+        let request = self.http.get(self.url(&format!("storage/v1/b/{name}")));
+        let request = self.authorized(request).await?;
+        let (bucket, _): (Bucket, _) = http::call::<Storage, _>(request).await?;
+        self.archive_listed(&bucket).await
+    }
+
+    /// Sets the members of [`ROLE`] on the archive `name` to those `fields` state, keeping its
+    /// policy's other bindings.
+    async fn set_members(&self, name: &str, fields: &Fields<Json>) -> Call<()> {
         let members = fields.get(MEMBERS).cloned().unwrap_or_else(|| json!([]));
         let url = self.url(&format!("storage/v1/b/{name}/iam"));
         let mut policy = self.storage(self.http.get(&url)).await?;
@@ -263,15 +309,15 @@ impl Client<'_> {
             bindings.push(json!({ "role": ROLE, "members": members }));
         }
         policy["bindings"] = Json::from(bindings);
-        self.storage(self.http.put(&url).json(&policy)).await?;
-        let location = fields.get(LOCATION).cloned().unwrap_or(Json::Null);
-        Ok(Listed {
-            kind: ResourceKind::GoogleCloud(Kind::Archive),
-            id: name.to_owned(),
-            fields: Fields::from([
-                (String::from(LOCATION), location),
-                (String::from(MEMBERS), Json::from(self.members(name).await?)),
-            ]),
-        })
+        self.storage(self.http.put(&url).json(&policy))
+            .await
+            .map(drop)
     }
+}
+
+/// Returns the soft delete policy of `fields`, as Cloud Storage takes it: the retention in
+/// seconds, as text, `0` for none.
+fn soft_delete(fields: &Fields<Json>) -> Json {
+    let seconds = fields.get(SOFT_DELETE).and_then(Json::as_u64).unwrap_or(0);
+    json!({ "retentionDurationSeconds": seconds.to_string() })
 }

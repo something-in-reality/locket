@@ -1500,7 +1500,7 @@ fn a_store_host_declares_the_archive_and_its_service_account() {
             "google-cloud/acme-infra/service_account {}".to_owned(),
             format!(
                 "google-cloud/acme-infra/archive {{\"location\":\"US-CENTRAL1\",\
-                 \"members\":[\"serviceAccount:{}\"]}}",
+                 \"members\":[\"serviceAccount:{}\"],\"softDelete\":7776000}}",
                 store_email()
             ),
             format!(
@@ -1590,7 +1590,9 @@ async fn a_read_lists_the_archive_and_its_service_account() {
         &server,
         json!([
             { "name": "acme-infra-dev", "location": "US-CENTRAL1",
-              "labels": { "locket-cluster": dev().id } },
+              "labels": { "locket-cluster": dev().id },
+              "softDeletePolicy": { "retentionDurationSeconds": "604800",
+                                    "effectiveTime": "2026-01-01T00:00:00Z" } },
             { "name": "acme-infra-ops", "location": "US-CENTRAL1",
               "labels": { "locket-cluster": ops().id } },
         ]),
@@ -1636,16 +1638,16 @@ async fn a_read_lists_the_archive_and_its_service_account() {
             format!("service_account {} {{}}", store_email()),
             format!(
                 "archive acme-infra-dev {{\"location\":\"US-CENTRAL1\",\
-                 \"members\":[\"serviceAccount:{}\"]}}",
+                 \"members\":[\"serviceAccount:{}\"],\"softDelete\":604800}}",
                 store_email()
             ),
         ]
     );
 }
 
-// The archive is created in its region, marked the locket's, private and aborting incomplete
-// uploads, and its role is set to its members beside the policy's other bindings; the service
-// account is created marked the locket's.
+// The archive is created in its region, marked the locket's, private, with soft delete of 90
+// days and aborting incomplete uploads, and its role is set to its members beside the policy's
+// other bindings; the service account is created marked the locket's.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_archive_and_its_service_account_are_created() {
     let server = MockServer::start().await;
@@ -1669,6 +1671,7 @@ async fn the_archive_and_its_service_account_are_created() {
                 "uniformBucketLevelAccess": { "enabled": true },
                 "publicAccessPrevention": "enforced",
             },
+            "softDeletePolicy": { "retentionDurationSeconds": "7776000" },
             "lifecycle": { "rule": [{ "action": { "type": "AbortIncompleteMultipartUpload" } }] },
         })))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "name": "acme-infra-dev" })))
@@ -1707,6 +1710,7 @@ async fn the_archive_and_its_service_account_are_created() {
         .expect(1)
         .mount(&server)
         .await;
+    serve_archive(&server, "7776000").await;
     let client = client(&server, None);
     let account = client
         .create(&Kind::ServiceAccount, &Fields::new())
@@ -1724,6 +1728,74 @@ async fn the_archive_and_its_service_account_are_created() {
         .await
         .expect("created");
     assert_eq!(archive.fields[MEMBERS], json!([member]));
+    assert_eq!(archive.fields[SOFT_DELETE], json!(RETENTION));
+}
+
+/// Mounts the archive `acme-infra-dev` as Cloud Storage answers it, with soft delete of
+/// `retention` seconds.
+async fn serve_archive(server: &MockServer, retention: &str) {
+    Mock::given(method("GET"))
+        .and(path("/storage/v1/b/acme-infra-dev"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "kind": "storage#bucket", "name": "acme-infra-dev", "location": "US-CENTRAL1",
+            "labels": { "locket-cluster": dev().id },
+            "softDeletePolicy": { "retentionDurationSeconds": retention },
+        })))
+        .expect(1)
+        .mount(server)
+        .await;
+}
+
+// An archive whose soft delete differs is patched to the declared retention, and its role is
+// left as it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_archives_soft_delete_is_patched_alone() {
+    let server = MockServer::start().await;
+    Mock::given(method("PATCH"))
+        .and(path("/storage/v1/b/acme-infra-dev"))
+        .and(body_partial_json(json!({
+            "softDeletePolicy": { "retentionDurationSeconds": "7776000" },
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "name": "acme-infra-dev" })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    serve_archive(&server, "7776000").await;
+    Mock::given(method("GET"))
+        .and(path("/storage/v1/b/acme-infra-dev/iam"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "bindings": [{ "role": "roles/storage.objectUser",
+                           "members": [format!("serviceAccount:{}", store_email())] }],
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let held = Listed {
+        kind: ResourceKind::GoogleCloud(Kind::Archive),
+        id: String::from("acme-infra-dev"),
+        fields: Fields::new(),
+    };
+    let fields = Fields::from([(String::from(SOFT_DELETE), json!(RETENTION))]);
+    let updated = client(&server, None)
+        .update(&Kind::Archive, &held, &fields)
+        .await
+        .expect("updated");
+    assert_eq!(updated.fields[SOFT_DELETE], json!(RETENTION));
+    let calls: Vec<String> = server
+        .received_requests()
+        .await
+        .expect("requests")
+        .iter()
+        .map(|request| format!("{} {}", request.method, request.url.path()))
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            "PATCH /storage/v1/b/acme-infra-dev",
+            "GET /storage/v1/b/acme-infra-dev",
+            "GET /storage/v1/b/acme-infra-dev/iam",
+        ]
+    );
 }
 
 // A host that becomes a store host has its service account set with its instance stopped, then

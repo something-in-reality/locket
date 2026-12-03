@@ -21,7 +21,7 @@
 //! host's [`Port`]s, those its system's firewall admits, and the instance, on that network and
 //! address, tagged by its name, with no metadata. A project with a store host of the locket
 //! holds its archive ([`archive`]): the bucket `<project>-<locket>` the store hosts keep their
-//! blobs in, and the service account `<locket>-store` they run as, with Cloud Storage's
+//! blobs in, deleted objects restorable for 90 days, and the service account `<locket>-store` they run as, with Cloud Storage's
 //! read-write scope, the bucket's one member; any other instance runs as no service account. A
 //! locket whose names Compute, Cloud Storage or IAM would refuse is refused when its hosts are
 //! given ([`Locket::refused`]).
@@ -87,7 +87,7 @@ mod staging;
 mod undeclared;
 
 use address::{ADDRESS_TYPE, NETWORK_TIER};
-use archive::{LOCATION, MEMBERS};
+use archive::{LOCATION, MEMBERS, RETENTION, SOFT_DELETE};
 use firewall::{ALLOWED, SOURCE_RANGES, TARGET_TAGS, allowed};
 pub use firewall::{Port, Protocol};
 use instance::{
@@ -446,6 +446,7 @@ pub(crate) fn resources(
             Kind::Archive,
             fields(json!({
                 LOCATION: first.zone.region().to_uppercase(),
+                SOFT_DELETE: RETENTION,
                 MEMBERS: [format!("serviceAccount:{email}")],
             })),
         ));
