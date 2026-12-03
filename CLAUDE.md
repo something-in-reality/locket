@@ -228,50 +228,10 @@ on a Mac), which follows the log, switches the host and reports what it runs.
 
 ### How a machine comes to exist
 
-One way each (`bin/locket/src/create.rs`):
-
-| Machine | Created by |
-|---|---|
-| A Mac | `deploy` on it |
-| A machine of its own | The image `locket build image` writes below `~/.cache/locket/` |
-| A guest | `deploy` on its Mac; the hypervisor, an input of locket's flake, runs it |
-| A cloud host | `deploy`'s accounts section, in the project its `system` names |
-
-A cloud host holding `builder` needs about 8 GB of memory, to build locket, as
-`declaration::Role::Builder`'s definition states.
-
-### Images
-
-| Image | Carries | Booted by |
-|---|---|---|
-| Base | No host: the same for every host of its platform and state version | A new NixOS host the locket can then deliver a system to: another host holds the log, and a builder other than the host builds its system |
-| Own | The host's whole system | The bootstrap alone: the host that holds the log, and a host no builder but itself builds (`build::boots_own_image`) |
-
-A host on the base image boots, reaches the log, is admitted once a `Declaration` names it,
-installs its system and switches, as from any system to the next.
-
-An image carries no credential until it is given one:
-
-- `Image::stamp` writes it into the ESP of a guest's or a machine of its own's disk.
-- Otherwise the system takes it at boot, when `/boot/locket` is absent, from the file `locket` of
-  a FAT volume labelled `locket` (`build::volume`), writes it to `/boot/locket` and removes it
-  from the volume. A USB stick serves a machine of its own; a second disk, a cloud host.
-
-### Guests
-
-- A Mac's system writes each guest's file for the hypervisor
-  (`crates/build/nix/modules/darwin/guests.nix`; the keys are in the hypervisor's CLAUDE.md
-  "Interface") from the guest's `system` table (`memory`, `disk`, `shares`,
-  `nested-virtualization`) and from the guest's own system's devices
-  (`crates/build/nix/modules/devices.nix`): `locket.displays`, the windows of its desktop, a `u32`
-  as the hypervisor reads it, and `locket.sound`. A host that is not a guest is refused them.
-- `lib.compose` takes the locket's systems by name. A darwin host reads each guest's devices of
-  them; a guest's system reads nothing of its hypervisor's.
-- The hypervisor powers a guest with a display off at stop instead of saving it. `diff` names a
-  change of a guest's memory, disk, displays or sound, and that power-off where a guest gains a
-  display.
-- A guest's vsock socket runs `locket sshd` (`hypervisor connect` from its Mac): the one way into
-  a guest whose process does not serve, as a guest listens on no TCP port.
+One way for each place a host runs: a Mac by `deploy` on it, a machine of its own from
+`locket build image`, a guest by `deploy` on its Mac, a cloud host by `deploy`'s accounts section
+(`bin/locket/src/create.rs`). A new NixOS host boots the base image and converges from it, unless
+it is the bootstrap; images and guests are `build`'s.
 
 ### Google Cloud objects
 

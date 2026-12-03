@@ -25,7 +25,37 @@
 //! volume that carries a credential to a disk holding none, as a cloud host's second disk.
 //!
 //! `locket deploy` and `locket build image` evaluate through one [`Flake`], so a system's derivation
-//! is the same whichever of them evaluates it.
+//! is the same whichever of them evaluates it. How each kind of machine comes to exist is the
+//! `locket` binary's `create` module.
+//!
+//! # Images
+//!
+//! | Image | Carries | Booted by |
+//! |---|---|---|
+//! | Base ([`Flake::base_image`]) | No host: the same for every host of its platform and state version | A new NixOS host the locket can then deliver a system to: another host holds the log, and a builder other than the host builds its system |
+//! | Own ([`Flake::image`]) | The host's whole system | The bootstrap alone: the host that holds the log, and a host no builder but itself builds ([`boots_own_image`]) |
+//!
+//! A host on the base image boots, reaches the log, is admitted once a `Declaration` names it,
+//! installs its system and switches, as from any system to the next.
+//!
+//! An image carries no credential until it is given one. [`Image::stamp`] writes it into the ESP
+//! of a guest's or a machine of its own's disk. Otherwise the system takes it at boot, when
+//! `/boot/locket` is absent, from the file `locket` of a FAT volume labelled `locket` ([`volume`]),
+//! writes it to `/boot/locket` and removes it from the volume: a USB stick serves a machine of its
+//! own, and a second disk a cloud host.
+//!
+//! # Guests
+//!
+//! A Mac's system writes each guest's file for the hypervisor (`nix/modules/darwin/guests.nix`;
+//! the keys are in the hypervisor's CLAUDE.md "Interface") from the guest's `system` table
+//! (`memory`, `disk`, `shares`, `nested-virtualization`) and from the guest's own system's devices
+//! (`nix/modules/devices.nix`): `locket.displays`, the windows of its desktop, a `u32` as the
+//! hypervisor reads it, and `locket.sound`. A host that is not a guest is refused them.
+//!
+//! `lib.compose` takes the locket's systems by name: a darwin host reads each guest's devices of
+//! them, and a guest's system reads nothing of its hypervisor's. The hypervisor powers a guest with
+//! a display off at stop instead of saving it. [`SystemConfiguration`] names a change of a guest's
+//! memory, disk, displays or sound for `diff`, and that power-off where a guest gains a display.
 //!
 //! # Examples
 //!
