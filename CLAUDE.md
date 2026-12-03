@@ -144,6 +144,7 @@ input `app-<app>`, and a domain a zone holds (`declaration`).
 | `locket.dns` | Records; in a `locket` module, those that use no host's name | Records in the zone that contains each |
 | `locket.buckets.<name>` | A Cloud Storage bucket the host writes to | The bucket, and its provider in the locket's workload identity pool (`provision::google_cloud::federation`) |
 | `networking.firewall` ports | The ports the host admits | A cloud host's firewall rule |
+| `locket.persistence` | Paths a NixOS host keeps across boots of its tmpfs root, and those never copied off it | Binds from `/pool` (impermanence); see "The switch" |
 | `locket.listeners` | TCP services behind the gateway | See "Gateway" |
 | `locket.displays`, `locket.sound` | A guest's devices | Its hypervisor's file for it |
 

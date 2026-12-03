@@ -5,7 +5,9 @@
 # hypervisor, which locket locks, for a guest and for a host that runs one; `source`'s store path
 # of each module and managed file `configuration` names, by its path in infrastructure; and on
 # NixOS each filesystem of its fstab by its mount point, which the host's switch compares to
-# decide whether it reboots. build::SystemConfiguration reads it, and the switch reads its layout
+# decide whether it reboots, and the persistent root with each path the system keeps
+# (persistence.nix), which the switch checks the root against. build::SystemConfiguration reads
+# it, and the switch reads its layout
 # (protocol::persistence::Layout).
 {
   self,
@@ -56,6 +58,9 @@ in
             options = lib.concatStringsSep "," fs.options;
           }
         ) config.fileSystems;
+        persistence = {
+          inherit (config.locket.persistence) root kept;
+        };
       }
     )
   );
