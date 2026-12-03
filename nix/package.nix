@@ -72,8 +72,8 @@
         );
       # The template's component's path, as `app`'s and `daemon`'s tests read it at compile time.
       componentEnv.LOCKET_TEMPLATE_COMPONENT = "${template}/component.wasm";
-      # The OpenSSH locket runs, `ssh` and `sshd`: built with its configuration directory in the
-      # store, where `pkgs.openssh` reads /etc/ssh. The `ssh` crate names it at compile time, so
+      # The OpenSSH sshd locket runs: built with its configuration directory in the store, where
+      # `pkgs.openssh` reads /etc/ssh. The `ssh` crate names it at compile time, so
       # it is in the closure of every build that links it.
       openssh = pkgs.opensshPackages.openssh;
 

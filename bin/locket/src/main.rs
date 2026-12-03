@@ -328,17 +328,6 @@ enum Command {
         #[arg(long)]
         follow: bool,
     },
-    /// Join the standard streams to a host's sshd, as `locket ssh`'s ProxyCommand
-    #[command(hide = true)]
-    Proxy {
-        /// The key
-        #[arg(long, value_name = "PATH")]
-        key: PathBuf,
-        /// The locket
-        locket: Name,
-        /// The host
-        host: Name,
-    },
     /// Print the help of locket or of a command
     #[command(hide = true)]
     Help {
@@ -442,7 +431,6 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
         Command::Update { input } => update::run(settings, input).await?,
         Command::Image { host } => image::run(settings, &host).await?,
         Command::Log { topic, follow } => read::run(settings, topic, follow).await?,
-        Command::Proxy { key, locket, host } => ssh::proxy(settings, &key, &locket, &host).await?,
         Command::Help { all: true, .. } => every_command().print_help()?,
         Command::Help {
             command: Some(name),
@@ -519,7 +507,7 @@ mod tests {
         assert!(help.trim_end().ends_with(PLUMBING), "{help}");
         assert!(help.contains("-C <DIR>"), "{help}");
         let every = every_command().render_help().to_string();
-        for plumbing in ["log", "daemon", "proxy", "help"] {
+        for plumbing in ["log", "daemon", "help"] {
             assert!(
                 every.contains(&format!("  {plumbing} ")),
                 "{plumbing}: {every}"
@@ -745,20 +733,6 @@ mod tests {
         };
         assert_eq!(from, Some(PathBuf::from("users/dyl/home/.netrc.secret")));
         assert!(parse(&["seal", "x", "--from", "users/dyl/secrets/netrc.secret"]).is_err());
-    }
-
-    #[test]
-    fn proxy_takes_the_key_the_locket_and_a_host() {
-        let Command::Proxy { key, locket, host } =
-            command(&["proxy", "--key", "/k", "dev", "dev-3"])
-        else {
-            panic!("expected proxy");
-        };
-        assert_eq!(
-            (key.as_path(), locket.as_str(), host.as_str()),
-            (std::path::Path::new("/k"), "dev", "dev-3")
-        );
-        assert!(parse(&["proxy", "dev", "dev-3"]).is_err());
     }
 
     // On a Mac, `daemon` takes the darwin host's name, the process's configuration and the

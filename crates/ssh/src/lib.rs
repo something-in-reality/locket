@@ -1,15 +1,14 @@
 //! OpenSSH over iroh, the one way into a host.
 //!
 //! A host serves [`ALPN`] with a [`Server`]: each stream is the standard input and output of one
-//! `sshd -i` (inetd mode), so sshd listens on no port. The client is OpenSSH's `ssh` with
-//! `locket proxy` as its `ProxyCommand`, which joins its standard streams to a stream with
-//! [`proxy`]. [`Client`] writes the client's configuration. [`Session`] is an SSH client of its
-//! own over any stream, such as [`open`]'s. [`Keys`] are a host's SSH keys.
+//! `sshd -i` (inetd mode), so sshd listens on no port. The client is a [`Session`], russh's SSH
+//! client over any stream to the host's sshd, such as [`open`]'s over iroh: it holds the host to
+//! the key its seed derives and authenticates with the user key the seed derives, so no client
+//! file exists. [`Keys`] are a host's SSH keys.
 //!
-//! `ssh` and `sshd` are the OpenSSH in locket's closure (`LOCKET_OPENSSH` at build time), built
-//! with its configuration directory in the store, so neither reads `/etc/ssh`.
+//! `sshd` is the OpenSSH in locket's closure (`LOCKET_OPENSSH` at build time), built with its
+//! configuration directory in the store, so it reads nothing under `/etc/ssh`.
 
-mod client;
 mod error;
 mod keys;
 mod server;
@@ -17,7 +16,6 @@ mod session;
 
 use std::path::{Path, PathBuf};
 
-pub use client::{Client, proxy};
 pub use error::{Error, Result};
 pub use keys::Keys;
 pub use server::Server;

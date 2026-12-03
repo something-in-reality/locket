@@ -74,7 +74,6 @@ use crate::live::Live;
 use crate::reach::{Reach, warn_skipped};
 use crate::report::{self, Against, Diagnostics, Followed, Machines, Report, Summary};
 use crate::settings::{self, Settings};
-use crate::ssh;
 
 mod accounts;
 #[cfg(test)]
@@ -182,14 +181,9 @@ pub(crate) async fn run(
             .await
             .context("failed to lock the locket's flake and add it to the store");
         let declaration = &declaration;
-        let nixos = declaration
-            .hosts()
-            .filter(|host| host.class() == Class::Nixos)
-            .map(|host| host.name().clone());
-        let client = ssh::client(&root, key, declaration.name(), nixos, Some(&infrastructure));
-        let flake = match (flake, client) {
-            (Ok(flake), Ok(_)) => flake,
-            (Err(error), _) | (_, Err(error)) => {
+        let flake = match flake {
+            Ok(flake) => flake,
+            Err(error) => {
                 let accounts = accounts(declaration::Hosts::Unevaluated).await;
                 let sections =
                     sections(Err(error), accounts, nothing, &written, verb, layout, &live);

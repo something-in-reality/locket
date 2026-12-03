@@ -18,7 +18,7 @@ iroh.workspace = true
 russh.workspace = true
 # The process's effective user, which decides whom sshd logs in; the terminal a session attaches.
 rustix = { workspace = true, features = ["process", "stdio", "termios"] }
-# A command's words, and the ProxyCommand's, quoted for the remote and the local shell.
+# A command's words quoted for the host's shell.
 shlex.workspace = true
 # The SSH keys in OpenSSH's encoding: a private key file and an `authorized_keys` line.
 ssh-key.workspace = true

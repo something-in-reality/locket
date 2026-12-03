@@ -36,7 +36,7 @@ In dependency order:
 
 ```
 crates/identity/     seeds, ids, names, sealing, the credential, the persisted Format, the version, Report
-crates/ssh/          OpenSSH over a stream: keys a seed derives, sshd per connection, ssh's configuration
+crates/ssh/          SSH over a stream: keys a seed derives, sshd per connection, the client session
 crates/nix/          the nix daemon's protocol, evaluation, flakes, profiles, a Mac's switch
 crates/log/          the log's client (writer and fold) and its server on fjall
 crates/object/       the blob store over iroh-blobs: fetch, per-consumer tags, pull only
@@ -261,11 +261,15 @@ The declaration keeps five rules:
   host appends a failed `Status`. systemd-boot's boot counting covers a system that fails at boot.
   A Mac switches through `darwin-rebuild`'s commands, with no trial, in a process group of its own
   holding the lock of its output.
-- **SSH.** OpenSSH's `ssh` through one `ProxyCommand`; each connection is one `sshd -i` with keys
-  the host's seed derives. From a Mac to its own guest over `hypervisor connect`; otherwise over
-  iroh through `locket proxy`. `locket ssh` runs `ssh -F ~/.ssh/locket/<locket>/config`; every
-  host's system includes `%d/.ssh/locket/*/config` (each user's) in its ssh configuration
-  (`programs.ssh.extraConfig`), so plain `ssh <host>` works there too.
+- **SSH.** `locket ssh` is the one way into a host: russh's client in the binary
+  (`ssh::Session`) speaking to one OpenSSH `sshd -i` per connection, with keys the host's seed
+  derives. The client holds the host to its derived host key and authenticates with the derived
+  user key, so no `known_hosts`, agent, key file or client configuration exists. From a Mac to
+  its own guest over `hypervisor connect`; otherwise over iroh. A terminal session is a PTY with
+  the local terminal raw until it ends, its size followed and SIGINT, SIGTERM, SIGHUP and SIGQUIT
+  sent on; a command's streams are bytes as they are; the remote exit status is locket's, 128
+  plus the number of a signal that ended it. Nothing runs OpenSSH's `ssh`, so nix's `ssh-ng://`
+  store does not reach a host: a build on a host runs there over `locket ssh` (below).
 - **Accounts.** `accounts/<provider>/<account>.toml`, one file per account beside the provider's
   sealed token; a directory there is refused, naming the file. A Google Cloud project is an empty
   `<project>.toml`; a cloud host names its own, and one the accounts do not declare is refused. An
@@ -316,7 +320,7 @@ The declaration keeps five rules:
 - **Commands.** `deploy`, `diff`, `status`, `ssh`, `new`, `seal`, `update` and `image`, flat,
   with `-C <DIR>` the one option, take a locket as an argument where one is needed (`ssh` as
   `<locket>/<host>` when a host's name is not unique on the chain). The plumbing a unit or host
-  runs (`log`, `proxy`, `daemon`, `switch`, `sshd`) is hidden and listed by `locket help --all`.
+  runs (`log`, `daemon`, `switch`, `sshd`) is hidden and listed by `locket help --all`.
 
 Not built: deploying every locket of a chain in one command; a locket key handed to someone who runs
 one locket; recovering a log whose named host is gone for good, as promoting a replica without the
@@ -378,9 +382,19 @@ Stored on purpose: a host's journal cursor and a switch's trial, and the mode of
 
 - Tools load through direnv. While writing, `cargo check -p <crate>` and `cargo test -p <crate>`;
   the workspace's log crate is `-p log@0.0.0`.
-- The rapid gate, before every merge, built on the host `build`: `nix build --eval-store auto
-  --store ssh-ng://build --no-link -L .#checks.aarch64-linux.{treefmt,clippy,tests}`.
-- The build gate, every check on `build`: `nix flake check --eval-store auto --store ssh-ng://build`.
+- A build on the host `build` runs there, the flake's tracked files streamed to it over `locket
+  ssh`. Check `<name>`:
+
+  ```sh
+  git ls-files -z | tar -c --null -T - | locket ssh build -- sh -c 'd=$(mktemp -d) &&
+    trap "rm -rf $d" EXIT && tar -x -C $d && cd $d && nix build --extra-experimental-features
+    "nix-command flakes" --no-link -L path:.#checks.aarch64-linux.<name>'
+  ```
+
+- The rapid gate, before every merge: that build of `treefmt`, `clippy` and `tests`, each
+  `path:.#checks.aarch64-linux.<name>` on one `nix build`.
+- The build gate, every check on `build`: the same with `nix flake check -L path:.` in place of
+  `nix build`.
 - Tests are in-process Rust. Design them so the suite runs in seconds; test behaviour that will
   stay, not code likely to be replaced. No VM tests.
 - A locket is tested in one process, on Linux and macOS and in the build sandbox:

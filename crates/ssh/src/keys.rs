@@ -52,11 +52,6 @@ impl Keys {
         &self.user
     }
 
-    /// Returns the host key's public half for `known_hosts`: `ssh-ed25519 <base64>`.
-    pub(crate) fn host_public(&self) -> Result<String> {
-        Ok(self.host.public_key().to_openssh()?)
-    }
-
     /// Returns the host key in OpenSSH's private key format, unencrypted.
     pub(crate) fn host_private(&self) -> Result<Zeroizing<String>> {
         Ok(self.host.to_openssh(LineEnding::LF)?)
@@ -67,10 +62,6 @@ impl Keys {
         Ok(self.user.public_key().to_openssh()?)
     }
 
-    /// Returns the user key in OpenSSH's private key format, unencrypted.
-    pub(crate) fn user_private(&self) -> Result<Zeroizing<String>> {
-        Ok(self.user.to_openssh(LineEnding::LF)?)
-    }
 }
 
 impl fmt::Debug for Keys {
@@ -101,23 +92,19 @@ mod tests {
             .child(&name.parse().expect("a name"))
     }
 
-    // Each private key reads back in OpenSSH's format, with the public half each line states.
+    // The host key reads back in OpenSSH's format as the key a client accepts, and the
+    // authorized line is the user key's public half.
     #[test]
-    fn private_keys_read_back_with_their_public_halves() {
+    fn keys_read_back_as_each_side_holds_them() {
         let keys = Keys::from(&host("dev-3"));
         let host_key = PrivateKey::from_openssh(&*keys.host_private().expect("a key"))
             .expect("an OpenSSH private key");
+        assert_eq!(host_key.public_key(), keys.host_key());
         assert_eq!(
-            host_key.public_key().to_openssh().expect("a line"),
-            keys.host_public().expect("a line")
-        );
-        let user_key = PrivateKey::from_openssh(&*keys.user_private().expect("a key"))
-            .expect("an OpenSSH private key");
-        assert_eq!(
-            user_key.public_key().to_openssh().expect("a line"),
+            keys.user_key().public_key().to_openssh().expect("a line"),
             keys.user_public().expect("a line")
         );
-        assert_ne!(keys.host_public().ok(), keys.user_public().ok());
+        assert_ne!(keys.host_key(), keys.user_key().public_key());
     }
 
     // One seed derives one set of keys, and the public key's 32 bytes are the derived key's.
@@ -125,11 +112,8 @@ mod tests {
     fn keys_are_a_function_of_the_seed() {
         let seed = host("dev-3");
         let (one, two) = (Keys::from(&seed), Keys::from(&seed));
-        assert_eq!(one.host_public().ok(), two.host_public().ok());
-        assert_eq!(
-            *one.user_private().expect("a key"),
-            *two.user_private().expect("a key")
-        );
+        assert_eq!(one.host_key(), two.host_key());
+        assert_eq!(one.user_key(), two.user_key());
         let ed25519 = one
             .host
             .public_key()

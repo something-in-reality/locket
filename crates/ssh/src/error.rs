@@ -8,8 +8,8 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 /// What `ssh` refuses.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// A file ssh or sshd reads failed to write.
-    #[error("failed to write ssh's files")]
+    /// A file sshd reads failed to write.
+    #[error("failed to write sshd's files")]
     Write(#[from] std::io::Error),
     /// A key failed to encode in OpenSSH's format.
     #[error("failed to encode an SSH key")]
@@ -21,14 +21,6 @@ pub enum Error {
         host: EndpointId,
         /// What the connection refused.
         source: iroh::endpoint::ConnectError,
-    },
-    /// The stream to the host failed after it connected.
-    #[error("failed to relay stream to `{host}`")]
-    Relay {
-        /// The host.
-        host: EndpointId,
-        /// What the stream refused.
-        source: std::io::Error,
     },
     /// The stream to the host failed to open after it connected.
     #[error("failed to open a stream to {host}")]

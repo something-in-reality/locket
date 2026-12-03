@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use declaration::Membership;
-use identity::{EndpointId, Host, Id, Name, Root, Seed};
+use identity::{EndpointId, Host, Id, Root, Seed};
 use iroh::Endpoint;
 use iroh::endpoint::Builder;
 use log::{Log, Offset, Record, Undecoded};
@@ -24,11 +24,10 @@ use crate::settings::{self, Settings, Source};
 /// bounds.
 const DRAIN: Duration = Duration::from_millis(100);
 
-/// The locket as a reaching verb reaches it: the locket's seed, this process's
-/// admission client, which holds its endpoint, and the log's id.
+/// The locket as a reaching verb reaches it: this process's admission client, which holds its
+/// endpoint, and the log's id.
 #[derive(Debug)]
 pub(crate) struct Reach {
-    locket: Seed<identity::Locket>,
     client: Client,
     log: Id<identity::Log>,
 }
@@ -68,7 +67,6 @@ impl Reach {
             .await
             .context("failed to bind the endpoint")?;
         Ok(Reach {
-            locket,
             client,
             log: pinned.log(),
         })
@@ -87,11 +85,6 @@ impl Reach {
     ) -> Result<Reach> {
         let hosts = declaration.topology().hosts().values().copied();
         Reach::new(&declaration.membership(), root, hosts, endpoint).await
-    }
-
-    /// Returns the id of the locket's host `name`, which derives from the locket's seed.
-    pub(crate) fn host(&self, name: &Name) -> Id<Host> {
-        self.locket.child(name).id()
     }
 
     /// Awaits `verb`, then closes this process's endpoint whatever `verb` returned, so each host
@@ -151,7 +144,7 @@ pub(crate) async fn warn_skipped(log: &Log, at: impl Display) -> Result<()> {
 mod tests {
     use std::collections::BTreeMap;
 
-    use identity::Format as _;
+    use identity::{Format as _, Name};
 
     use super::*;
 
