@@ -15,7 +15,7 @@ pub enum Error {
     #[error("failed to encode an SSH key")]
     Key(#[from] ssh_key::Error),
     /// The host was unreachable.
-    #[error("failed to connect to {host}")]
+    #[error("failed to connect to `{host}`")]
     Connect {
         /// The host.
         host: EndpointId,
@@ -23,7 +23,7 @@ pub enum Error {
         source: iroh::endpoint::ConnectError,
     },
     /// The stream to the host failed after it connected.
-    #[error("failed to relay the stream to {host}")]
+    #[error("failed to relay stream to `{host}`")]
     Relay {
         /// The host.
         host: EndpointId,

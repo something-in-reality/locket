@@ -117,7 +117,7 @@ impl ProtocolHandler for Server {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
         let remote = connection.remote_id();
         let Ok((mut send, mut recv)) = connection.accept_bi().await else {
-            debug!(%remote, "a connection closed before it opened a stream");
+            debug!(%remote, "connection closed before a stream");
             return Ok(());
         };
         let mut command = Command::from(self.sshd());
@@ -130,7 +130,7 @@ impl ProtocolHandler for Server {
         let mut stdout = sshd.stdout.take().expect("stdout is piped");
         let upstream = async move {
             if let Err(error) = tokio::io::copy(&mut recv, &mut stdin).await {
-                debug!(%remote, %error, "the stream from the client ended");
+                debug!(%remote, %error, "client stream ended");
             }
         };
         let downstream = async {
