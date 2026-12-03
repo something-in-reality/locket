@@ -1,13 +1,32 @@
-//! OpenSSH over iroh, the one way into a host.
+//! SSH into a host: `locket ssh`, the one way in.
 //!
-//! A host serves [`ALPN`] with a [`Server`]: each stream is the standard input and output of one
-//! `sshd -i` (inetd mode), so sshd listens on no port. The client is a [`Session`], russh's SSH
-//! client over any stream to the host's sshd, such as [`open`]'s over iroh: it holds the host to
-//! the key its seed derives and authenticates with the user key the seed derives, so no client
-//! file exists. [`Keys`] are a host's SSH keys.
+//! `locket ssh [USER@][LOCKET/]HOST [-- COMMAND...]` opens a shell on a host, or runs a command
+//! there, as the local user unless `USER@` names another; `root` is permitted on a NixOS host
+//! alone. The client is a [`Session`], russh's SSH client built into the binary, so nothing runs
+//! OpenSSH's `ssh` and no `~/.ssh` file, agent or client configuration is read or written.
 //!
-//! `sshd` is the OpenSSH in locket's closure (`LOCKET_OPENSSH` at build time), built with its
-//! configuration directory in the store, so it reads nothing under `/etc/ssh`.
+//! # Authentication
+//!
+//! Both keys derive from the host's seed ([`Keys`]). The client holds the host to the host key
+//! its seed derives, and refuses any other before a user authenticates, so no `known_hosts`
+//! exists; it authenticates with the user key the seed derives, which the host's sshd accepts for
+//! each of the host's users.
+//!
+//! # Shells and commands
+//!
+//! With no command on a terminal, the session is a PTY: the local terminal is raw until the
+//! session ends, on every path, its size is followed, and SIGINT, SIGTERM, SIGHUP and SIGQUIT are
+//! sent to the remote process. A command's words reach the host's shell quoted as words, and its
+//! standard input, output and error are carried as bytes, so it pipes binary data. The remote
+//! exit status is `locket ssh`'s, 128 plus the number of a signal that ended the command.
+//!
+//! # Transport
+//!
+//! A host serves [`ALPN`] with a [`Server`]: each iroh stream ([`open`]) is the standard input and
+//! output of one `sshd -i` (inetd mode), so sshd listens on no port. From a Mac, its own guest is
+//! reached through the hypervisor's `connect`, and over iroh when that does not answer. `sshd` is
+//! the OpenSSH in locket's closure (`LOCKET_OPENSSH` at build time), built with its configuration
+//! directory in the store, so it reads nothing under `/etc/ssh`.
 
 mod error;
 mod keys;

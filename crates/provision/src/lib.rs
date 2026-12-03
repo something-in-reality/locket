@@ -5,7 +5,7 @@
 //! Cloudflare account, organisation, domain or project there. A provider's accounts are the files
 //! `accounts/<provider>/<account>.toml`, at the declaration's root, beside the provider's one
 //! sealed token, `token.secret`. An account's file holds its settings and its resources: a
-//! Cloudflare zone's settings, bot management and records; a Cloudflare account's R2 buckets; a
+//! Cloudflare zone's settings and bot management; a Cloudflare account's R2 buckets; a
 //! GitHub owner's settings, members and shared repository settings, and its repositories with
 //! their deploy keys. A host states each Resend domain it sends from. A Google Cloud project is
 //! named by the locket and declares nothing of its own: the locket's cloud hosts declare its
@@ -27,6 +27,48 @@
 //! fails is failed, and the rest of its account is planned. [`Accounts::pass_with`] plans again,
 //! then makes each account's changes that are still the ones shown, as steps in one order, an
 //! account stopping at its first change that fails.
+//!
+//! # DNS records
+//!
+//! A zone's records are stated by what uses each name, never in the zone's file: a NixOS host's
+//! modules state the names it answers to, `locket.names`, each an address record of the host's
+//! public address, and the records it needs, `locket.dns`; a Resend domain a host sends from,
+//! `locket.resend`, derives the records Resend requires; and the ports `networking.firewall`
+//! opens are its cloud host's firewall rule. Listing the module on a host adds these, and
+//! removing it removes them:
+//!
+//! ```nix
+//! # modules/mail/stalwart/default.nix
+//! {
+//!   nixos = {
+//!     networking.firewall.allowedTCPPorts = [ 25 465 ];
+//!     locket.names = [ "mail.example.com" ];
+//!     locket.dns."example.com" = [
+//!       { type = "MX"; content = "mail.example.com"; priority = 10; }
+//!       { type = "TXT"; name = "mail._domainkey"; dkim = "dkim"; }
+//!     ];
+//!     locket.resend."example.com" = { region = "eu-west-1"; key = "resend-key"; };
+//!   };
+//! }
+//! ```
+//!
+//! A record that uses no host's name, such as a placeholder address, is stated in the
+//! `locket.dns` of a module `[locket] modules` lists, in its part's `locket` module:
+//!
+//! ```nix
+//! # modules/zones/placeholder.nix
+//! {
+//!   locket.dns."example.com" = [ { type = "AAAA"; content = "100::"; proxied = true; } ];
+//! }
+//! ```
+//!
+//! A zone's file holds its settings and bot management alone, and one that states `[[records]]`
+//! is refused. Each record is marked as its locket's by its comment, `locket <id> <host>` of a
+//! host's and `locket <id>` of the locket's own ([`Declared::with_requirements`]), and `diff`
+//! names the host it comes from, or `the locket`. A zone is held to what its locket states: a
+//! record nothing states is removed, and a record another locket of a chain marks is left to it.
+//! A name belongs to one host and a record to one source: two that claim one, or one name's
+//! CNAME, are refused, naming both.
 //!
 //! # Examples
 //!
