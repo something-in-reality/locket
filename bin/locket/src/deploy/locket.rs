@@ -1345,8 +1345,7 @@ async fn a_restarted_store_host_is_waited_for() {
                 fixture.hosts[host.as_str()].start().await;
             }
         };
-        let (answered, ()) =
-            tokio::join!(reachable(&declaration, &reach, &stores), starting);
+        let (answered, ()) = tokio::join!(reachable(&declaration, &reach, &stores), starting);
         let answered: BTreeSet<Name> = answered
             .expect("the store hosts answer once restarted")
             .into_iter()
