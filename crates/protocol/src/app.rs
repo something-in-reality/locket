@@ -148,7 +148,11 @@ impl Positions {
 
     /// Returns `app`'s topics.
     pub fn topics_of(&self, app: &Name) -> impl Iterator<Item = &str> {
-        let topics = self.0.get(app).into_iter().flat_map(|held| held.topics.iter());
+        let topics = self
+            .0
+            .get(app)
+            .into_iter()
+            .flat_map(|held| held.topics.iter());
         topics.map(String::as_str)
     }
 

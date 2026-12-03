@@ -29,7 +29,7 @@ use crate::seat::Seat;
 use crate::secrets;
 use crate::tasks::backoff::Backoff;
 use crate::tasks::progress::Appender;
-use crate::tasks::{blobs, builder, converge};
+use crate::tasks::{apps, blobs, builder, converge};
 
 /// The directory of ssh's server in the state directory.
 pub(crate) const SSH: &str = "ssh";
@@ -220,6 +220,12 @@ pub async fn serve(
         if let Some(store) = &store {
             let tags = blobs::Tags::new(store.clone(), host);
             tasks.spawn(tags.run(folds.clone(), Backoff::new(first)));
+        }
+        if let Some(store) = &store
+            && process.roles.contains(&Role::Object)
+        {
+            let keeper = apps::Keeper::new(store.clone(), &log, folds.clone(), first).await?;
+            tasks.spawn(keeper.run());
         }
         if let Some(store) = &store
             && process.roles.contains(&Role::Builder)

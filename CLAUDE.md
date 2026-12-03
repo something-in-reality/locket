@@ -176,8 +176,8 @@ The declaration keeps five rules:
   its counts: derivations built as nix's `Builds` activity reports them, bytes of the closure
   held), an app's `Entry` on its own topic `<app>/<name>` (a key's value, the newest entry of the
   key as a Kafka Streams changelog topic holds it, and the blobs it names) and its `Position` (the
-  newest record its host has handled, committed in the batch of its entries, and the topics they
-  wrote). Every decision is a method of `protocol::fold::Ref` and reads time only from records, so
+  newest record of one input its host has handled, committed in the batch of its entries, and the
+  topics they wrote). Every decision is a method of `protocol::fold::Ref` and reads time only from records, so
   a log replays to the same decisions. Every persisted value is an `identity::Format`: a version,
   then postcard.
 - **Moving the log.** The log's host binds a second endpoint under `Seed<Log>`'s key, serving
@@ -215,8 +215,13 @@ The declaration keeps five rules:
   state (`state.get`, the newest entry of a key of its own topics) and blobs as streams
   (`blobs.read`, `blobs.add`), so a blob of any size passes through bounded memory, the
   instance's memory being a setting of `app::Apps`; it answers done with its outputs, retry or
-  reject. An output names a topic of the app's and only blobs the call named or added. The host
-  commits the outputs and the app's `Position` in one batch. An app's logic is plain functions
+  reject. An output names a topic of the app's and only blobs the call named or added.
+  `daemon`'s `tasks::apps::Runner` hands an app its inputs' records in offset order, a failure or
+  a retry again after a backoff, and commits the outputs and the app's `Position` in one batch; a
+  blob an output names stays tagged `produced/` on the running host, set before the commit, until
+  a store host holds it, and the next record waits for that. Each store host's `Keeper` tags
+  `app/` the blobs of each key's newest entry and fetches them from its author, so a superseded
+  entry's blobs are released. An app's logic is plain functions
   that its own `cargo test` tests on the native target, with the bindings a shim over them; the
   template depends on nothing of locket; the flake builds its component, its tests passing,
   which locket's in-process tests load (`LOCKET_TEMPLATE_COMPONENT`).
@@ -324,7 +329,9 @@ hosts running apps: an origin has no apps and answers 404; `status`'s roles colu
 the topology, which does not hold `gateway`; an app's outbound HTTP through the gateway, the
 host's `wasi:http` outgoing hook dialling the gateway over iroh, built when hosts run apps;
 authority over the apps' topics: any host writes `position` and `<app>/<name>` until the
-`Declaration`'s next version lists each host's apps. A third-party service's own outbound
+`Declaration`'s next version lists each host's apps; running an app on a host, which needs the
+process configuration to name each app's component and inputs; one host per app, which a
+conditional commit on the app's position would hold. A third-party service's own outbound
 connections are not routed by locket: they are its module's concern. The credential's second
 release: this one reads a `Declaration` stating its relay (version 2) and writes version 1; the
 next has `deploy` state the relay (`Declaration::with_relay`), publish a relay change through the

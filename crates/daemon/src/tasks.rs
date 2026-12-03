@@ -5,6 +5,7 @@
 //! appended when the log is missing it ([`report`]), the wait for a record a task appended, and
 //! whether a failure is tried again ([`transient`]).
 
+pub(crate) mod apps;
 pub(crate) mod backoff;
 pub(crate) mod blobs;
 pub(crate) mod builder;
