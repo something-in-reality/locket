@@ -41,14 +41,14 @@ macro_rules! template_file {
 
 /// The files of a new app's repository, by path, with [`PLACEHOLDER`] standing for its name.
 const APP: [(&str, &str); 8] = [
-    template_file!(".cargo/config.toml"),
     template_file!(".gitignore"),
+    template_file!("Cargo.lock"),
     template_file!("Cargo.toml"),
     template_file!("flake.nix"),
     template_file!("rust-toolchain.toml"),
     template_file!("src/index.html"),
     template_file!("src/lib.rs"),
-    template_file!("tests/serve.rs"),
+    template_file!("wit/app.wit"),
 ];
 
 /// The name of the app `templates/app/` is.

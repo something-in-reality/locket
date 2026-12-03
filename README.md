@@ -357,9 +357,10 @@ both.
 ## Apps
 
 Declared, not yet run. An app is a WebAssembly component a host runs under wasmtime, declared in
-`apps/<name>.nix` and listed on a host; one host takes public traffic and forwards it over iroh;
-an app reads and writes the log and the object store through its imports and holds no other state.
-`locket new app <NAME>` writes an app's repository.
+`apps/<name>.nix` and listed on a host; one host takes public traffic and forwards it over iroh.
+An app holds only its logic: it is handed records, reads its state and the locket's blobs, and
+answers with entries its host appends to the app's own topics. `locket new app <NAME>` writes an
+app's repository, its interface `wit/app.wit` among it.
 
 ## Limits
 

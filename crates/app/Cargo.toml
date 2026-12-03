@@ -9,21 +9,29 @@ publish.workspace = true
 [lints]
 workspace = true
 
-[features]
-# `app::test_utils`: a component loaded and requested in one process, as an app's tests use it.
-test-utils = ["tokio/rt"]
-
 [dependencies]
 bytes.workspace = true
+# The stream of a blob's bytes an app adds, as the store takes it.
+futures-util.workspace = true
 http.workspace = true
 http-body.workspace = true
 http-body-util.workspace = true
 identity.workspace = true
 iroh-base.workspace = true
+# A blob: its hash, and the store's reads and adds.
+iroh-blobs.workspace = true
+# The records an app is handed.
+log.workspace = true
+# The host's blob store, which an app reads and adds to.
+object.workspace = true
+# An app's entries, and its topics.
+protocol.workspace = true
 pin-project-lite.workspace = true
 thiserror.workspace = true
 # The bounds of a request, and the epoch ticker's thread.
-tokio = { workspace = true, features = ["time"] }
+tokio = { workspace = true, features = ["io-util", "sync", "time"] }
+# The channel of a blob's bytes an app adds, polled by the stream it writes.
+tokio-util.workspace = true
 # An app's standard output and error, at `info` and `warn` with field `app`.
 tracing.workspace = true
 wasmtime.workspace = true
@@ -31,6 +39,10 @@ wasmtime-wasi.workspace = true
 wasmtime-wasi-http.workspace = true
 
 [dev-dependencies]
+# The endpoint a test's blob store is served on.
+iroh.workspace = true
+# A test record's time.
+jiff.workspace = true
 tempfile.workspace = true
 wat.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }

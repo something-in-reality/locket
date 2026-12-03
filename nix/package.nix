@@ -22,7 +22,8 @@
       version = "1.0.0";
 
       # The workspace's Cargo sources, the fixtures its tests read, the compiler messages its
-      # compile-fail tests expect, and the app template `locket new app` writes.
+      # compile-fail tests expect, and the app template `locket new app` writes, whose WIT apps
+      # are bound by.
       src = lib.fileset.toSource {
         root = ../.;
         fileset = lib.fileset.unions [
@@ -34,6 +35,43 @@
           ../templates
         ];
       };
+
+      # The app template's component, built for `wasm32-wasip3` from its own lock on the toolchain
+      # its `rust-toolchain.toml` names, once its logic's tests pass on this system's own target:
+      # the component `app`'s and `daemon`'s tests load.
+      template =
+        let
+          templateCrane = (inputs.crane.mkLib pkgs).overrideToolchain (
+            pkgs:
+            (inputs.rust-overlay.lib.mkRustBin { } pkgs).fromRustupToolchainFile
+              ../templates/app/rust-toolchain.toml
+          );
+          templateArgs = {
+            src = lib.fileset.toSource {
+              root = ../templates/app;
+              fileset = lib.fileset.unions [
+                (templateCrane.fileset.commonCargoSources ../templates/app)
+                ../templates/app/src/index.html
+                ../templates/app/wit
+              ];
+            };
+            strictDeps = true;
+            CARGO_BUILD_TARGET = "wasm32-wasip3";
+          };
+          native = "--target ${hostPlatform.rust.rustcTarget}";
+        in
+        templateCrane.buildPackage (
+          templateArgs
+          // {
+            cargoArtifacts = templateCrane.buildDepsOnly templateArgs;
+            checkPhaseCargoCommand = "cargoWithProfile test --locked ${native}";
+            installPhaseCommand = ''
+              install -D target/wasm32-wasip3/release/component.wasm $out/component.wasm
+            '';
+          }
+        );
+      # The template's component's path, as `app`'s and `daemon`'s tests read it at compile time.
+      componentEnv.LOCKET_TEMPLATE_COMPONENT = "${template}/component.wasm";
       # The OpenSSH locket runs, `ssh` and `sshd`: built with its configuration directory in the
       # store, where `pkgs.openssh` reads /etc/ssh. The `ssh` crate names it at compile time, so
       # it is in the closure of every build that links it.
@@ -90,6 +128,7 @@
           commonArgs
           args
           openssh
+          componentEnv
           ;
       };
 

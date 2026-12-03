@@ -12,15 +12,16 @@
 
 mod body;
 mod error;
+mod handler;
 mod runtime;
 mod stdio;
-#[cfg(any(test, feature = "test-utils"))]
-pub mod test_utils;
 mod world;
 
 use std::time::Duration;
 
 pub use error::{Error, Result};
+pub use handler::{Context, Handled, Output, State};
+pub use protocol::app::Entry;
 pub use runtime::{App, Apps, Body, Caller};
 pub use world::World;
 
@@ -33,7 +34,11 @@ pub const IDLE: Duration = Duration::from_secs(60);
 /// The largest request body an app is handed, in bytes.
 pub const BODY: u64 = 16 * 1024 * 1024;
 
-/// The largest linear memory of an instance, in bytes.
+/// The time an app has to handle a record.
+pub const HANDLE: Duration = Duration::from_mins(10);
+
+/// The largest linear memory of an instance, in bytes, unless [`Apps::with_memory`] sets
+/// another.
 pub const MEMORY: usize = 64 * 1024 * 1024;
 
 /// The requests an instance answers before it is dropped: one, so no request sees another's state

@@ -21,7 +21,6 @@
       ];
       perSystem =
         {
-          config,
           lib,
           pkgs,
           ...
@@ -35,6 +34,7 @@
             fileset = lib.fileset.unions [
               (craneLib.fileset.commonCargoSources ./.)
               ./src/index.html
+              ./wit
             ];
           };
           common = {
@@ -57,12 +57,11 @@
               '';
             }
           );
-          # The tests, on this system, loading the package's component.
+          # The logic's tests, on this system's own target.
           checks.default = craneLib.cargoTest (
             common
             // {
               cargoArtifacts = craneLib.buildDepsOnly common;
-              COMPONENT = "${config.packages.default}/component.wasm";
             }
           );
           devShells.default = craneLib.devShell { };

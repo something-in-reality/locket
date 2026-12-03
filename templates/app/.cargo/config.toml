@@ -1,4 +1,0 @@
-# The component the tests load: this crate's release build for `wasm32-wasip3`, unless the
-# environment names another, as the flake's check does.
-[env]
-COMPONENT = { value = "target/wasm32-wasip3/release/component.wasm", relative = true }

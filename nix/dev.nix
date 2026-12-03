@@ -32,7 +32,9 @@
           inherit (config.checks) tests;
         };
         packages = [ pkgs.cargo-nextest ];
-        env.LOCKET_OPENSSH = openssh;
+        env = workspace.componentEnv // {
+          LOCKET_OPENSSH = openssh;
+        };
       };
 
       # `nix run .#test`: the local test run on the working tree of the flake the directory is in, in

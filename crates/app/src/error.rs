@@ -1,11 +1,10 @@
 //! What loading and running an app refuses.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use http::StatusCode;
 use identity::Name;
-
-use crate::RESPONSE;
 
 /// An error from a source this crate does not name.
 pub(crate) type Source = Box<dyn std::error::Error + Send + Sync>;
@@ -32,8 +31,9 @@ pub enum Error {
         #[source]
         source: Source,
     },
-    /// The component imports what no host provides, or exports no `wasi:http/handler`.
-    #[error("app `{app}` is no service a host runs")]
+    /// The component imports what no host provides, or exports neither `wasi:http/handler` nor
+    /// `locket:app/handler`.
+    #[error("app `{app}` is no app a host runs")]
     Link {
         /// The app.
         app: Name,
@@ -56,13 +56,25 @@ pub enum Error {
         /// The status the caller answers with.
         status: StatusCode,
     },
-    /// The app sent no response headers within [`RESPONSE`].
-    #[error("app `{app}` sent no response within {RESPONSE:?}")]
+    /// The app exports no `export`, which the call needs.
+    #[error("app `{app}` exports no `{export}`")]
+    Unexported {
+        /// The app.
+        app: Name,
+        /// The export.
+        export: &'static str,
+    },
+    /// The app sent no response headers within [`RESPONSE`](crate::RESPONSE), or handled no record within
+    /// [`HANDLE`](crate::HANDLE): `bound`.
+    #[error("app `{app}` answered nothing within {bound:?}")]
     Expired {
         /// The app.
         app: Name,
+        /// The time it had.
+        bound: Duration,
     },
-    /// The app trapped, or answered with an error code instead of a response.
+    /// The app trapped, answered with an error code instead of a response, or answered a record
+    /// with outputs the host refuses.
     #[error("app `{app}` failed to answer")]
     Failed {
         /// The app.
@@ -89,6 +101,7 @@ impl Error {
             Error::Engine { .. }
             | Error::Compile { .. }
             | Error::Link { .. }
+            | Error::Unexported { .. }
             | Error::Refused { .. }
             | Error::Failed { .. }
             | Error::Body { .. } => false,

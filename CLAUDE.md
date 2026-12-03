@@ -46,13 +46,13 @@ crates/closure/      a nix closure as a hash sequence: added from nix's store, i
 crates/declaration/  the locket's file, the tree walk, secrets, accounts/
 crates/build/        the locket's flake, evaluation, each host's configuration, images and disks;
                      nix/: lib.compose, lib.outputs, options.locket, the NixOS and darwin modules
-crates/app/          the runtime apps run in: wasmtime, WASI 0.3's `wasi:http/service`, one request per instance
+crates/app/          the runtime apps run in: wasmtime, WASI 0.3's `wasi:http/service` and `locket:app`'s handler, one call per instance
 crates/gateway/      the public edge: HTTPS by ACME and TCP to listeners, over iroh to their hosts; the origin
 crates/daemon/       `locket daemon`: one process over a platform, systemd's or launchd's, and its switch
 bin/locket/          the commands: deploy's pipeline, discovery, how a machine is created, a host's line, the settings
 bin/launcher/        `Locket`, launchd's daemon on a Mac: runs the process, forwards SIGTERM; TCC names it
 nix/                 locket's package, checks and development shell
-templates/app/       the repository `locket new app` writes, its name `app-template`
+templates/app/       the repository `locket new app` writes, its name `app-template`, with `wit/app.wit`, `locket:app@0.1.0`
 ```
 
 The lockets this locket deploys live in `~/code/infrastructure`, a separate repository.
@@ -209,6 +209,17 @@ The declaration keeps five rules:
     (`Ref::next`).
   - `diff` and `deploy` refuse to move a log that answers unless both hosts have reported a
     `Status`.
+- **Apps.** An app is a component of the world `locket:app/app` (`templates/app/wit/app.wit`, the
+  one copy, which `app` binds and `new app` writes), exporting `wasi:http/handler`, the handler,
+  or both. The host hands it a record (`app::App::handle_record`), one per instance; it reads its
+  state (`state.get`, the newest entry of a key of its own topics) and blobs as streams
+  (`blobs.read`, `blobs.add`), so a blob of any size passes through bounded memory, the
+  instance's memory being a setting of `app::Apps`; it answers done with its outputs, retry or
+  reject. An output names a topic of the app's and only blobs the call named or added. The host
+  commits the outputs and the app's `Position` in one batch. An app's logic is plain functions
+  that its own `cargo test` tests on the native target, with the bindings a shim over them; the
+  template depends on nothing of locket; the flake builds its component, its tests passing,
+  which locket's in-process tests load (`LOCKET_TEMPLATE_COMPONENT`).
 - **Deploy by pull.** `deploy` plans, prints what `diff` prints, asks once on the terminal when
   something changes (`-y` skips the question; with no terminal and no `-y` it is refused), builds
   what the machine running it builds (its Mac's system, the images of the machines it creates)
@@ -311,14 +322,15 @@ host's previous system the machine running `deploy` does not hold or whose key n
 mark on a Resend domain, so two lockets sharing one Resend team remove each other's domains;
 hosts running apps: an origin has no apps and answers 404; `status`'s roles column, read from
 the topology, which does not hold `gateway`; an app's outbound HTTP through the gateway, the
-host's `wasi:http` outgoing hook dialling the gateway over iroh, built when hosts run apps. A
-third-party service's own outbound connections are not routed by locket: they are its module's
-concern. The credential's second release: this one reads a `Declaration` stating its relay
-(version 2) and writes version 1; the next has `deploy` state the relay
-(`Declaration::with_relay`), publish a relay change through the old relay and have `diff` wait on
-each host's `Status` on the new one, and deletes `bin/locket/src/credentials.rs`, its `Remote`,
-and the `credential` change of `diff`; the release after reads version 2 alone and drops version
-1's `Fields`/`First`.
+host's `wasi:http` outgoing hook dialling the gateway over iroh, built when hosts run apps;
+authority over the apps' topics: any host writes `position` and `<app>/<name>` until the
+`Declaration`'s next version lists each host's apps. A third-party service's own outbound
+connections are not routed by locket: they are its module's concern. The credential's second
+release: this one reads a `Declaration` stating its relay (version 2) and writes version 1; the
+next has `deploy` state the relay (`Declaration::with_relay`), publish a relay change through the
+old relay and have `diff` wait on each host's `Status` on the new one, and deletes
+`bin/locket/src/credentials.rs`, its `Remote`, and the `credential` change of `diff`; the release
+after reads version 2 alone and drops version 1's `Fields`/`First`.
 Stored on purpose: a host's journal cursor and a switch's trial, and the mode of a log's store.
 
 ## Invariants

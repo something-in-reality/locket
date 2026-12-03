@@ -14,8 +14,10 @@ use http_body_util::BodyExt as _;
 use http_body_util::combinators::UnsyncBoxBody;
 use identity::Name;
 use iroh_base::EndpointId;
+use log::Record;
+use protocol::app::Entry;
 use tokio::time::Sleep;
-use wasmtime::component::{Component, Linker, ResourceTable, TaskGroupId};
+use wasmtime::component::{Component, HasSelf, Linker, ResourceTable, TaskGroupId};
 use wasmtime::{
     Config, Engine, InstanceAllocationStrategy, PoolingAllocationConfig, Store, StoreContextMut,
 };
@@ -31,10 +33,11 @@ use wasmtime_wasi_http::{
 };
 
 use crate::body::{Bounded, Side};
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, Source};
+use crate::handler::{self, Call, Handled, bindings};
 use crate::stdio::Output;
 use crate::world::World;
-use crate::{EPOCH, MEMORY, REQUESTS_PER_INSTANCE, RESPONSE};
+use crate::{EPOCH, HANDLE, MEMORY, REQUESTS_PER_INSTANCE, RESPONSE};
 
 /// A response's body as an app sends it, bounded by [`IDLE`](crate::IDLE).
 pub type Body = UnsyncBoxBody<Bytes, Error>;
@@ -63,18 +66,29 @@ impl fmt::Debug for Apps {
 }
 
 impl Apps {
-    /// Creates the engine, its pool of instances, its linker and the thread advancing its epoch.
+    /// Creates the engine, each instance's memory bounded at [`MEMORY`], as
+    /// [`Apps::with_memory`].
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Apps::with_memory`].
+    pub fn new() -> Result<Apps> {
+        Apps::with_memory(MEMORY)
+    }
+
+    /// Creates the engine, its pool of instances, each instance's linear memory bounded at
+    /// `memory` bytes, its linker and the thread advancing its epoch.
     ///
     /// # Errors
     ///
     /// [`Error::Engine`] if wasmtime refuses the configuration or the pool's reservation, or the
     /// thread cannot be spawned.
-    pub fn new() -> Result<Apps> {
+    pub fn with_memory(memory: usize) -> Result<Apps> {
         let refused = |source: wasmtime::Error| Error::Engine {
             source: source.into(),
         };
         let mut pool = PoolingAllocationConfig::default();
-        pool.max_memory_size(MEMORY);
+        pool.max_memory_size(memory);
         let mut config = Config::new();
         config
             .epoch_interruption(true)
@@ -85,6 +99,8 @@ impl Apps {
         wasmtime_wasi::p3::clocks::add_to_linker(&mut linker).map_err(refused)?;
         wasmtime_wasi::p3::random::add_to_linker(&mut linker).map_err(refused)?;
         wasmtime_wasi_http::p3::add_to_linker(&mut linker).map_err(refused)?;
+        bindings::App::add_to_linker::<_, HasSelf<Host>>(&mut linker, |host| host)
+            .map_err(refused)?;
         let weak = engine.weak();
         std::thread::Builder::new()
             .name("app-epoch".into())
@@ -111,37 +127,53 @@ impl Apps {
     /// # Errors
     ///
     /// [`Error::Compile`] if the file is no component, and [`Error::Link`] if it imports what the
-    /// linker lacks or exports no `wasi:http/handler`.
+    /// linker lacks or exports neither `wasi:http/handler` nor `locket:app/handler`.
     pub fn load(&self, name: Name, path: &Path) -> Result<App> {
         let component =
             Component::from_file(&self.engine, path).map_err(|source| Error::Compile {
                 path: path.to_owned(),
                 source: source.into(),
             })?;
+        let link = |source: Source| Error::Link {
+            app: name.clone(),
+            source,
+        };
         let pre = self
             .linker
             .instantiate_pre(&component)
-            .and_then(ServicePre::new)
-            .map_err(|source| Error::Link {
-                app: name.clone(),
-                source: source.into(),
-            })?;
+            .map_err(|source| link(source.into()))?;
+        let service = ServicePre::new(pre.clone()).ok();
+        let records = bindings::AppPre::new(pre).ok();
+        if service.is_none() && records.is_none() {
+            return Err(link(
+                "exports neither `wasi:http/handler` nor `locket:app/handler`".into(),
+            ));
+        }
         Ok(App {
+            name: name.clone(),
+            engine: self.engine.clone(),
             world: World::of(&component),
-            handler: ProxyHandler::new(Instances {
-                app: name,
-                engine: self.engine.clone(),
-                pre,
+            service: service.map(|pre| {
+                ProxyHandler::new(Instances {
+                    app: name,
+                    engine: self.engine.clone(),
+                    pre,
+                })
             }),
+            records,
         })
     }
 }
 
-/// A loaded app: its world, and the instances that answer its requests.
+/// A loaded app: its world, the instances that answer its requests, and those that handle its
+/// records.
 #[derive(Clone)]
 pub struct App {
+    name: Name,
+    engine: Engine,
     world: World,
-    handler: ProxyHandler<Instances>,
+    service: Option<ProxyHandler<Instances>>,
+    records: Option<bindings::AppPre<Host>>,
 }
 
 impl fmt::Debug for App {
@@ -156,7 +188,7 @@ impl fmt::Debug for App {
 impl App {
     /// Returns the app's name.
     pub fn name(&self) -> &Name {
-        &self.handler.state().app
+        &self.name
     }
 
     /// Returns what the app imports and exports.
@@ -172,9 +204,10 @@ impl App {
     ///
     /// # Errors
     ///
-    /// [`Error::Refused`] for a request that names no host, [`Error::Instantiate`] if no
-    /// instance can be created, [`Error::Expired`] if the app sends no headers within
-    /// [`RESPONSE`], and [`Error::Failed`] if it traps or answers with an error code.
+    /// [`Error::Unexported`] if the app exports no `wasi:http/handler`, [`Error::Refused`] for a
+    /// request that names no host, [`Error::Instantiate`] if no instance can be created,
+    /// [`Error::Expired`] if the app sends no headers within [`RESPONSE`], and [`Error::Failed`]
+    /// if it traps or answers with an error code.
     pub async fn handle<B>(
         &self,
         mut request: http::Request<B>,
@@ -184,6 +217,10 @@ impl App {
         B: http_body::Body<Data = Bytes> + Send + 'static,
         B::Error: Into<wasmtime_wasi_http::Error>,
     {
+        let service = self.service.as_ref().ok_or_else(|| Error::Unexported {
+            app: self.name.clone(),
+            export: "wasi:http/handler",
+        })?;
         let headers = request.headers_mut();
         for name in &CLIENT_HEADERS {
             headers.remove(name);
@@ -192,8 +229,7 @@ impl App {
         let head = request.method() == http::Method::HEAD;
         let request = request
             .map(|body| Bounded::new(Side::Request, body.map_err(Into::into)).boxed_unsync());
-        let response = self
-            .handler
+        let response = service
             .handle((), request)
             .await
             .map_err(|error| self.refused(error))?;
@@ -218,7 +254,10 @@ impl App {
                 status: response.status(),
             }
         } else if error.is::<ExpirationError>() {
-            Error::Expired { app }
+            Error::Expired {
+                app,
+                bound: RESPONSE,
+            }
         } else if error.is::<InstantiationError<()>>() {
             Error::Instantiate {
                 app,
@@ -230,6 +269,70 @@ impl App {
                 source: error.into(),
             }
         }
+    }
+}
+
+impl App {
+    /// Hands `record` of `topic` to the app's `locket:app/handler` in a new instance, which
+    /// reaches the app's state and the blobs through `context`, and returns what the app
+    /// answered.
+    ///
+    /// The instance may read the blobs `record` names, those of the entries `state.get` returns
+    /// and those it adds; each output may name only those.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unexported`] if the app exports no `locket:app/handler`, [`Error::Instantiate`]
+    /// if no instance can be created, [`Error::Expired`] if the app answers nothing within
+    /// [`HANDLE`], and [`Error::Failed`] if it traps, the host fails a call of its, or it answers
+    /// with an output the host refuses.
+    pub async fn handle_record(
+        &self,
+        topic: &str,
+        record: &Record<Entry>,
+        context: handler::Context,
+    ) -> Result<Handled> {
+        let app = self.name.clone();
+        let records = self.records.as_ref().ok_or_else(|| Error::Unexported {
+            app: app.clone(),
+            export: "locket:app/handler",
+        })?;
+        let mut host = Host::new(&app);
+        host.call = Some(Call::new(app.clone(), context, &record.payload));
+        let mut store = Store::new(&self.engine, host);
+        store.epoch_deadline_async_yield_and_update(1);
+        let instance = records
+            .instantiate_async(&mut store)
+            .await
+            .map_err(|source| Error::Instantiate {
+                app: app.clone(),
+                source: source.into(),
+            })?;
+        let handed = handler::handed(topic, record);
+        let failed = |source: Source| Error::Failed {
+            app: app.clone(),
+            source,
+        };
+        let call = store.run_concurrent(async move |accessor| {
+            instance
+                .locket_app_handler()
+                .call_handle(accessor, handed)
+                .await
+        });
+        let handled = tokio::time::timeout(HANDLE, call)
+            .await
+            .map_err(|_| Error::Expired {
+                app: app.clone(),
+                bound: HANDLE,
+            })?
+            .and_then(|handled| handled)
+            .map_err(|source| failed(source.into()))?;
+        let call = store
+            .data_mut()
+            .call
+            .take()
+            .expect("the call is the store's until it ends");
+        call.answer(handled).map_err(|answer| failed(answer.into()))
     }
 }
 
@@ -254,12 +357,14 @@ impl Caller {
     }
 }
 
-/// What an instance's store holds: WASI's contexts and the table of its resources.
-struct Host {
+/// What an instance's store holds: WASI's contexts, the table of its resources, and the call of
+/// its handler, if it is handed a record.
+pub(crate) struct Host {
     wasi: WasiCtx,
     http: WasiHttpCtx,
     table: ResourceTable,
     hooks: Hooks,
+    pub(crate) call: Option<Call>,
 }
 
 impl Host {
@@ -273,6 +378,7 @@ impl Host {
             http: WasiHttpCtx::new(),
             table: ResourceTable::new(),
             hooks: Hooks,
+            call: None,
         }
     }
 }

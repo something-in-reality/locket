@@ -131,6 +131,7 @@
         clippy = craneLib.cargoClippy (
           args
           // {
+            env = args.env // workspace.componentEnv;
             cargoClippyExtraArgs = "--all-targets -- --deny warnings";
           }
         );
@@ -139,6 +140,7 @@
         tests = craneLib.cargoNextest (
           args
           // {
+            env = args.env // workspace.componentEnv;
             cargoNextestExtraArgs = "--no-tests=pass --ignore-default-filter";
             postCheck = "cargoWithProfile test --locked --doc";
             nativeBuildInputs = tools;
