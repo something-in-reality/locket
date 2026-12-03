@@ -75,7 +75,7 @@ impl TryFrom<Stated> for Schedule {
 
     fn try_from(Stated { every, keep }: Stated) -> Result<Schedule, Error> {
         let hours = match every.strip_suffix('h').map(str::parse::<u32>) {
-            Some(Ok(hours)) if hours > 0 && hours < DAY && DAY % hours == 0 => hours,
+            Some(Ok(hours)) if hours > 0 && hours < DAY && DAY.is_multiple_of(hours) => hours,
             _ if every == "1d" => DAY,
             _ => {
                 return Err(Error::declared(format!(
