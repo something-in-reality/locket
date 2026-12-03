@@ -345,6 +345,19 @@ fn position_is_the_known_answer() {
     );
 }
 
+// Version 1, then the failed apps: their count, and each app's name and why.
+#[test]
+fn load_is_the_known_answer() {
+    known(&app::Load::default(), "0000");
+    let failed = app::Load {
+        failed: BTreeMap::from([(name("site"), "no component".to_owned())]),
+    };
+    known(
+        &failed,
+        &format!("0001{}{}", string("site"), string("no component")),
+    );
+}
+
 // The previous release's daemon reads what this build appends on its way to the next system: the
 // `Declaration` that names it, the `Deploy` that carries its closure, and the `Status` a log's
 // holder waits for before it hands the log over. Each record this build writes is the bytes the

@@ -1,6 +1,7 @@
 //! An app's records: [`Entry`], a value of the app's state on one of its topics, and
 //! [`Position`], how far the app has handled the log; [`Changelog`] and [`Positions`], their
-//! folds.
+//! folds. [`Load`] is a host's record of the apps it runs that failed to load, and [`Loads`] its
+//! fold.
 //!
 //! An app's state is its own topics, `<app>/<name>`, each read as a Kafka Streams changelog
 //! topic: the newest entry of a key is the key's value. A host hands the app a record, and commits
@@ -9,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use identity::{Format, Name};
+use identity::{EndpointId, Format, Host, Id, Name};
 use iroh_blobs::Hash;
 use log::{Offset, Payload, Record};
 use serde::{Deserialize, Serialize};
@@ -59,6 +60,45 @@ impl Payload for Position {
     const TOPIC: &'static str = "position";
 }
 
+/// A host's record of the apps it runs: each app that failed to load, with why; none when every
+/// app loaded. The host is its author, and appends one as its process starts when it differs from
+/// its newest, so its newest holds of the apps it runs now.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Load {
+    /// Each app that failed to load, with why: its component failed to compile or link, or it
+    /// exports no handler of what its file states.
+    pub failed: BTreeMap<Name, String>,
+}
+
+impl Format for Load {
+    const NAME: &'static str = "an app load";
+}
+
+impl Payload for Load {
+    const TOPIC: &'static str = "load";
+}
+
+/// The `load` topic folded: each host's newest [`Load`], by its author.
+#[derive(Debug, Clone, Default)]
+pub struct Loads(BTreeMap<EndpointId, Record<Load>>);
+
+impl Loads {
+    /// Folds `record` in, unless its author's held record is as new.
+    pub fn insert(&mut self, record: Record<Load>) {
+        let held = self.0.get(&record.author);
+        if held.is_none_or(|held| held.offset < record.offset) {
+            self.0.insert(record.author, record);
+        }
+    }
+
+    /// Returns the newest `Load` of `host`.
+    #[must_use]
+    pub fn of(&self, host: Id<Host>) -> Option<&Load> {
+        let record = self.0.get(&EndpointId::from(host))?;
+        Some(&record.payload)
+    }
+}
+
 /// Returns the topic of `app`'s state named `name`: `<app>/<name>`.
 #[must_use]
 pub fn topic(app: &Name, name: &str) -> String {
@@ -101,7 +141,7 @@ impl Changelog {
 
     /// Returns each blob a key's newest entry names, with that entry's author, the host that
     /// produced it: the blobs the locket keeps for the topic.
-    pub fn blobs(&self) -> impl Iterator<Item = (Hash, identity::EndpointId)> + '_ {
+    pub fn blobs(&self) -> impl Iterator<Item = (Hash, EndpointId)> + '_ {
         let values = self.0.values();
         let live = values.filter(|record| record.payload.value.is_some());
         live.flat_map(|record| {
@@ -211,6 +251,30 @@ mod tests {
         let kept: BTreeSet<Hash> = changelog.blobs().map(|(blob, _)| blob).collect();
         assert_eq!(kept, [Hash::from_bytes([3; 32])].into());
         assert_eq!(changelog.newest(), Some(Offset::from(4)));
+    }
+
+    // A host's newest load is its own: an older record delivered late changes nothing, and
+    // another host's is apart.
+    #[test]
+    fn loads_hold_each_hosts_newest() {
+        let locket =
+            identity::Seed::<identity::Root>::generate().child(&"dev".parse().expect("a name"));
+        let [host, other] =
+            ["dev-3", "dev-5"].map(|name| locket.child(&name.parse().expect("a name")).id());
+        let by = |host: Id<Host>, offset, load: Load| Record {
+            author: EndpointId::from(host),
+            ..at(offset, load)
+        };
+        let failed = Load {
+            failed: BTreeMap::from([("site".parse().expect("a name"), "no component".to_owned())]),
+        };
+        let mut loads = Loads::default();
+        loads.insert(by(host, 3, failed.clone()));
+        loads.insert(by(host, 7, Load::default()));
+        loads.insert(by(host, 3, failed.clone()));
+        loads.insert(by(other, 5, failed.clone()));
+        assert_eq!(loads.of(host), Some(&Load::default()));
+        assert_eq!(loads.of(other), Some(&failed));
     }
 
     // An app's handled offset of each input only moves forward, and its topics are every topic

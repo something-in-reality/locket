@@ -231,6 +231,7 @@ async fn hosts_are_admitted_by_the_declaration_and_processes_by_signature() {
         Diagnostic::TOPIC,
         Progress::TOPIC,
         app::Position::TOPIC,
+        app::Load::TOPIC,
         "site/pages",
     ];
     for topic in signed {
@@ -258,6 +259,7 @@ async fn hosts_are_admitted_by_the_declaration_and_processes_by_signature() {
     assert!(admission.writes(&dev, Status::TOPIC));
     assert!(admission.writes(&dev, Progress::TOPIC));
     assert!(admission.writes(&dev, app::Position::TOPIC));
+    assert!(admission.writes(&dev, app::Load::TOPIC));
     assert!(admission.writes(&dev, "site/pages"));
     assert!(!admission.writes(&dev, Deploy::TOPIC));
     assert!(admission.writes(&host, Deploy::TOPIC));

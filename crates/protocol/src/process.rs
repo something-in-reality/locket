@@ -53,6 +53,26 @@ pub struct Process {
     /// backs its blob store, `gs://<bucket>`, which `object::Bucket::open` opens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bucket: Option<url::Url>,
+    /// The apps the host runs, by name, which `lib.compose` reads of the host's `apps` with each
+    /// app's component.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub apps: BTreeMap<Name, App>,
+}
+
+/// An app a host runs: its component, the domain it answers at, and the topics it is handed the
+/// records of.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct App {
+    /// The app's WebAssembly component, `component.wasm` of the package its flake builds for the
+    /// host's platform, in the host's closure.
+    pub component: PathBuf,
+    /// The domain the app answers HTTP at, through the gateway.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+    /// The topics the app is handed the records of, each another app's `<app>/<name>`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<String>,
 }
 
 /// What the gateway's host serves: each app's `domain`, and each host's listeners.
@@ -439,6 +459,14 @@ mod tests {
             }),
             listeners: Vec::new(),
             bucket: Some("gs://project-dev".parse().expect("a URL")),
+            apps: BTreeMap::from([(
+                "site".parse().expect("a name"),
+                App {
+                    component: PathBuf::from("/nix/store/0000-app-site/component.wasm"),
+                    domain: Some("example.org".to_owned()),
+                    inputs: vec!["feed/items".to_owned()],
+                },
+            )]),
         };
         let rendered = toml::to_string(&process).expect("a table");
         assert!(
