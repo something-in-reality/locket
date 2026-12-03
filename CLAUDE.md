@@ -446,17 +446,8 @@ number is compared. Upgrading is installing a new `locket` and deploying.
 
 ### SSH
 
-`locket ssh` is the one way into a host: russh's client in the binary (`ssh::Session`) speaking
-to one OpenSSH `sshd -i` per connection, from a Mac to its own guest over `hypervisor connect`
-and otherwise over iroh.
-
-- The client holds the host to its derived host key and authenticates with the derived user key,
-  so no `known_hosts`, agent, key file or client configuration exists.
-- A terminal session is a PTY with the local terminal raw until it ends, its size followed, and
-  SIGINT, SIGTERM, SIGHUP and SIGQUIT sent on. A command's streams are bytes as they are.
-- The remote exit status is locket's, 128 plus the number of a signal that ended it.
-- Nothing runs OpenSSH's `ssh`, so nix's `ssh-ng://` store does not reach a host; a build on a
-  builder is a job.
+`locket ssh` is the one way into a host: russh's client in the binary speaking to one OpenSSH
+`sshd -i` per stream, with keys the host's seed derives and no client file (`ssh`).
 
 ### Journal
 

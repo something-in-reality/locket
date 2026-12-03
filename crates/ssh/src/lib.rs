@@ -24,9 +24,14 @@
 //!
 //! A host serves [`ALPN`] with a [`Server`]: each iroh stream ([`open`]) is the standard input and
 //! output of one `sshd -i` (inetd mode), so sshd listens on no port. From a Mac, its own guest is
-//! reached through the hypervisor's `connect`, and over iroh when that does not answer. `sshd` is
-//! the OpenSSH in locket's closure (`LOCKET_OPENSSH` at build time), built with its configuration
-//! directory in the store, so it reads nothing under `/etc/ssh`.
+//! reached through the hypervisor's `connect`, and over iroh when that does not answer: a guest's
+//! vsock socket runs the hidden `locket sshd`, the one way into a guest whose process does not
+//! serve, as a guest listens on no TCP port. `sshd` is the OpenSSH in locket's closure
+//! (`LOCKET_OPENSSH` at build time), built with its configuration directory in the store, so it
+//! reads nothing under `/etc/ssh`.
+//!
+//! Nothing runs OpenSSH's `ssh`, so nix's `ssh-ng://` store does not reach a host: a build on a
+//! builder is a job (`locket build`).
 
 mod error;
 mod keys;
