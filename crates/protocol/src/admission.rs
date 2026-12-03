@@ -10,7 +10,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
-use identity::{EndpointId, Id, Locket, Report, Seed, Signature};
+use identity::{EndpointId, Id, Locket, Name, Report, Seed, Signature};
 use iroh::endpoint::{
     AfterHandshakeOutcome, BeforeConnectOutcome, BindError, Builder, Connection, EndpointHooks,
     Side, VarInt,
@@ -143,6 +143,15 @@ impl Admission {
                 Some(Writers::Hosts) => host.is_some(),
                 None => self.is_signed(author),
             }
+        })
+    }
+
+    /// Returns the name of the host `endpoint` is in the newest `Declaration`, if it is one.
+    #[must_use]
+    pub fn host(&self, endpoint: &EndpointId) -> Option<Name> {
+        self.topology(|topology| {
+            let topology = topology?;
+            topology.name(topology.host(endpoint)?).cloned()
         })
     }
 

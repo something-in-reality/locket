@@ -264,6 +264,8 @@ async fn hosts_are_admitted_by_the_declaration_and_processes_by_signature() {
     for topic in hosts {
         assert!(!admission.writes(&process, topic), "{topic}");
     }
+    assert_eq!(admission.host(&dev), Some("dev".parse().expect("a name")));
+    assert_eq!(admission.host(&process), None);
     assert_eq!(admission.follows(&host), Some(Follower::Successor));
     assert_eq!(admission.follows(&dev), Some(Follower::Replica));
     for endpoint in [process, stranger.id()] {

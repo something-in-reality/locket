@@ -11,7 +11,7 @@ use iroh::endpoint::Connection;
 use iroh::protocol::{AcceptError, ProtocolHandler};
 use tokio::io::AsyncWriteExt as _;
 use tokio::process::Command;
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
 
 use crate::error::Result;
 use crate::keys::Keys;
@@ -126,7 +126,6 @@ impl ProtocolHandler for Server {
             .stdout(Stdio::piped())
             .kill_on_drop(true);
         let mut sshd = command.spawn().map_err(AcceptError::from_err)?;
-        info!(%remote, "ssh");
         let mut stdin = sshd.stdin.take().expect("stdin is piped");
         let mut stdout = sshd.stdout.take().expect("stdout is piped");
         let upstream = async move {

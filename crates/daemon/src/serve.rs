@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result, bail};
 use identity::Credential;
-use iroh::protocol::Router;
+use iroh::endpoint::Connection;
+use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use log::Log;
 use object::Store;
 use protocol::admission::{self, Admission};
@@ -136,7 +137,13 @@ pub async fn serve(
     let keys = ssh::Keys::from(credential.seed());
     let ssh = ssh::Server::new(state.join(SSH), &keys, &process.users)
         .context("failed to write the sshd files")?;
-    router = router.accept(ssh::ALPN, ssh);
+    router = router.accept(
+        ssh::ALPN,
+        Ssh {
+            server: ssh,
+            admission: admission.clone(),
+        },
+    );
 
     let router = router.spawn();
     info!(id = %endpoint.id(), roles = ?process.roles, "serving");
@@ -223,4 +230,24 @@ pub async fn serve(
             }
             (result, stopped) => result.and(stopped),
         })
+}
+
+/// The host's ssh server, logging which endpoint each connection is from: sshd reads its
+/// connection from a pipe, so its own log names no peer.
+#[derive(Debug, Clone)]
+struct Ssh {
+    server: ssh::Server,
+    admission: Admission,
+}
+
+impl ProtocolHandler for Ssh {
+    /// Logs the connection's host, or its endpoint for a signed process, and serves it.
+    async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+        let remote = connection.remote_id();
+        match self.admission.host(&remote) {
+            Some(host) => info!(%host, "ssh"),
+            None => info!(%remote, "ssh from a signed process"),
+        }
+        self.server.accept(connection).await
+    }
 }
