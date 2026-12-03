@@ -165,7 +165,7 @@ mod tests {
         );
         assert_eq!(
             refusal.to_string(),
-            "a pair is version 2, from a newer locket; this locket reads version 1"
+            "unsupported version 2 of a pair: expected 1"
         );
         let refusal = Triple::decode(b"\x00\x03dev\x01").expect_err("version 1");
         assert!(
@@ -181,7 +181,7 @@ mod tests {
         );
         assert_eq!(
             refusal.to_string(),
-            "a pair is version 1, from an older locket; this locket reads version 2"
+            "unsupported version 1 of a pair: expected 2"
         );
     }
 

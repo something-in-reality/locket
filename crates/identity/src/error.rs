@@ -21,7 +21,7 @@ pub enum Error {
     /// The root seed file does not hold a seed.
     ///
     /// The message names the file alone.
-    #[error("expected a key of 64 hex characters at {}", path.display())]
+    #[error("invalid key in `{}`: expected 64 hex characters", path.display())]
     Seed {
         /// The file the seed was read from.
         path: PathBuf,
@@ -30,10 +30,7 @@ pub enum Error {
     #[error("failed to open sealed bytes")]
     Open,
     /// Another version of locket wrote the bytes.
-    #[error(
-        "{format} is version {found}, from {} locket; this locket reads version {expected}",
-        if found > expected { "a newer" } else { "an older" }
-    )]
+    #[error("unsupported version {found} of {format}: expected {expected}")]
     Version {
         /// The format the bytes were read as.
         format: &'static str,
@@ -43,7 +40,7 @@ pub enum Error {
         expected: u32,
     },
     /// The signature does not verify for this key and endpoint id.
-    #[error("invalid signature over the endpoint id")]
+    #[error("invalid signature over endpoint id")]
     Signature,
     /// The bytes are not the canonical encoding of a value: no value encodes to them.
     #[error("failed to decode {format}")]
