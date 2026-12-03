@@ -114,16 +114,18 @@
 //! # Apps
 //!
 //! An app, `apps/<app>.nix`, states the flake reference of its repository and, optionally, the one
-//! domain it is served at, which a zone of `accounts/cloudflare/` holds. The file is read with
-//! rnix, and any other shape is refused. The source is the generated flake's input `app-<app>`,
-//! pinned in the lock and moved by `locket update`; locket never creates or changes an app's
-//! repository:
+//! domain it is served at, which a zone of `accounts/cloudflare/` holds, and the topics of other
+//! apps it is handed the records of, `<app>/<topic>`. The file is read with rnix, and any other
+//! shape is refused. The source is the generated flake's input `app-<app>`, pinned in the lock
+//! and moved by `locket update`; locket never creates or changes an app's repository. An app with
+//! inputs runs on one host:
 //!
 //! ```nix
 //! # apps/website.nix
 //! {
 //!   source = "github:acme/website";
 //!   domain = "www.example.com";
+//!   inputs = [ "shop/orders" ];
 //! }
 //! ```
 //!
@@ -204,7 +206,7 @@ mod tree;
 mod unnamed;
 
 pub use accounts::{Hosts, Previous, accounts, unopened};
-pub use app::{APPS, App, AppName};
+pub use app::{APPS, App, AppName, Input};
 pub use error::{Error, Result};
 pub use host::{Class, Cloud, Declared, Guest, Host, Machine, StateVersion};
 pub use locket::Locket;

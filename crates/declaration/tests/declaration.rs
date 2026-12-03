@@ -1215,6 +1215,66 @@ fn a_host_runs_the_apps_it_names() {
     .assert_eq(&render(&refused));
 }
 
+// An app's inputs are topics of apps `apps/` holds, and an app with inputs runs on one host,
+// which alone hands it the records: an input of no app is refused naming the file to write, and a
+// second host of an app with inputs naming what is not built.
+#[test]
+fn an_app_with_inputs_runs_on_one_host() {
+    let dir = fixture_copy();
+    let apps = dir.path().join("apps");
+    fs::create_dir_all(&apps).expect("apps/");
+    fs::write(apps.join("feed.nix"), "{ source = \"github:o/feed\"; }\n").expect("an app");
+    let counter = "{ source = \"github:o/counter\"; inputs = [ \"feed/items\" ]; }\n";
+    fs::write(apps.join("counter.nix"), counter).expect("an app");
+    rewrite(dir.path(), MANIFEST, |text| {
+        text.replacen(
+            "[hosts.dev-5]\n",
+            "[hosts.dev-5]\napps = [\"counter\", \"feed\"]\n",
+            1,
+        )
+    });
+    let declaration = open(dir.path()).expect("the declaration");
+    let counter_app = &declaration.apps()[&"counter".to_owned().try_into().expect("a name")];
+    let inputs: Vec<String> = counter_app
+        .inputs()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(inputs, ["feed/items"]);
+
+    rewrite(dir.path(), MANIFEST, |text| {
+        text.replacen(
+            "[hosts.local-server]\n",
+            "[hosts.local-server]\napps = [\"counter\"]\n",
+            1,
+        )
+    });
+    let refused = open(dir.path()).expect_err("an app with inputs on two hosts");
+    assert_eq!(
+        refused.to_string(),
+        "second host `local-server` of app `counter` with inputs"
+    );
+    assert!(
+        refused
+            .help()
+            .is_some_and(|help| help.contains("not built")),
+        "{:?}",
+        refused.help()
+    );
+
+    fs::write(
+        apps.join("counter.nix"),
+        counter.replace("feed/items", "mail/sent"),
+    )
+    .expect("an app");
+    let refused = open(dir.path()).expect_err("an input of no app");
+    assert_eq!(
+        refused.to_string(),
+        "unknown app of input `mail/sent` of app `counter`"
+    );
+    assert_eq!(refused.help(), Some("write `apps/mail.nix`"));
+}
+
 /// Adds the cloud host `edge`, in project `acme-infra`, holding `gateway`.
 fn with_gateway(dir: &Path) {
     rewrite(dir, MANIFEST, |text| {
