@@ -203,7 +203,7 @@ mod secret;
 mod tree;
 mod unnamed;
 
-pub use accounts::{Hosts, Previous, accounts, unopened};
+pub use accounts::{Hosts, Previous, accounts, cost, unopened};
 pub use app::{APPS, App, AppName};
 pub use error::{Error, Result};
 pub use host::{Class, Cloud, Declared, Guest, Host, Machine, StateVersion};

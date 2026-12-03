@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 
 use identity::{Name, RelayUrl};
 use nix::{FileSystemObject, FlakeRef, Platform};
-use provision::{ACCOUNTS, Provider};
 use serde::de::{Error as _, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
@@ -299,14 +298,7 @@ impl Document {
         if let Machine::Cloud(cloud) = machine
             && !projects.contains(cloud.project())
         {
-            let project = cloud.project();
-            return Err(Error::declared_with_help(
-                format!("unknown project `{project}` of host `{name}`"),
-                format!(
-                    "declare it as `{ACCOUNTS}/{}/{project}.toml`",
-                    Provider::GoogleCloud
-                ),
-            ));
+            return Err(crate::accounts::unknown_project(cloud.project(), name));
         }
         Ok(machine.clone())
     }

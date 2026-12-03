@@ -188,8 +188,7 @@ fn a_host_names_a_declared_project_and_names_compute_takes() {
         .expect_err("an unknown project");
     assert_eq!(
         refused.to_string(),
-        "unknown project `other-project` of host `forge`: declare it as \
-         `accounts/google-cloud/other-project.toml`"
+        "unknown project `other-project` of host `forge`"
     );
     let named = |locket: &str, host: &str| {
         let locket = Locket {

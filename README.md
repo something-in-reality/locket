@@ -101,6 +101,7 @@ Each crate's documentation describes its component; `cargo doc --no-deps --works
 | `update [INPUT]...` | Move the pinned inputs |
 | `build <OUTPUT>...` | Build flake outputs on a builder; `build image <HOST>` builds a machine's disk image |
 | `logs <HOST> [UNIT]` | Print a NixOS host's journal; `--since`, `--until`, `--follow` |
+| `cost [LOCKET]` | Print what the locket's Google Cloud projects are charged, from the billing account's cost export |
 
 A command runs on the nearest locket from the current directory up; `-C <DIR>` starts it elsewhere.
 `locket help <COMMAND>` describes each, and `locket help --all` adds the commands hosts run.

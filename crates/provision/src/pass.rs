@@ -146,7 +146,7 @@ fn client<'a>(
         Failure::Refused(String::from(unread))
     };
     match (file, owner) {
-        (File::GoogleCloud(google_cloud::Project { locket: None }), _) => return Err(unread()),
+        (File::GoogleCloud(google_cloud::Project { locket: None, .. }), _) => return Err(unread()),
         (File::Cloudflare(cloudflare::Directory::Zone(_)), Owner::Unevaluated) => {
             let unread = "not read: the locket's hosts, whose records it holds, did not evaluate";
             return Err(Failure::Refused(String::from(unread)));
@@ -167,7 +167,7 @@ fn client<'a>(
         File::Cloudflare(directory) => directory.client(account, bearer(), owner),
         File::Forge(owner) => owner.client(account, bearer()),
         File::Resend(_) => unreachable!("a Resend domain's client takes its own key"),
-        File::GoogleCloud(google_cloud::Project { locket }) => {
+        File::GoogleCloud(google_cloud::Project { locket, .. }) => {
             let (locket, _) = locket.clone().ok_or_else(unread)?;
             Box::new(google_cloud::Client::new(account, locket, text, images)?)
         }

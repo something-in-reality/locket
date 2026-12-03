@@ -903,6 +903,67 @@ async fn services_are_read_from_the_declarations_root_without_a_cluster() {
     assert!(declared(&refusal), "{refusal:?}");
 }
 
+// `cost` reads each Google Cloud project a host of the locket runs in and each whose file names
+// its billing export: one that names its export with the provider's token, which a missing
+// token fails, and one that names none not at all. A host in an undeclared project, or no
+// project to read, is refused with what to write.
+#[tokio::test(flavor = "multi_thread")]
+async fn cost_reads_the_lockets_projects_and_those_naming_an_export() {
+    let dir = fixture_copy();
+    let infrastructure = dir.path();
+    let file = infrastructure.join(MANIFEST);
+    let refusal = |file| async move {
+        let refused = declaration::cost(infrastructure, &known_root(), file).await;
+        render(&refused.expect_err("a refusal"))
+    };
+    let mut refusals = vec![refusal(Some(file.as_path())).await];
+    rewrite(infrastructure, MANIFEST, |text| {
+        text + "\n[hosts.web]\nsystem = { project = \"plain\", zone = \"us-central1-a\", \
+                machine-type = \"c4a-standard-4\", disk = \"100GiB\" }\n\
+                modules = [\"default\", \"nixos\"]\n"
+    });
+    refusals.push(refusal(Some(file.as_path())).await);
+    expect![[r#"
+        no Google Cloud project to read
+          help: run a host in one, or name a project's billing export as `billing-export = "<project>.<dataset>"` in `accounts/google-cloud/<project>.toml`
+        unknown project `plain` of host `web`
+          help: declare it as `accounts/google-cloud/plain.toml`"#]]
+    .assert_eq(&refusals.join("\n"));
+    let projects = infrastructure.join("accounts/google-cloud");
+    fs::create_dir_all(&projects).expect("the provider's directory");
+    fs::write(projects.join("plain.toml"), "").expect("a project");
+    fs::write(projects.join("unused.toml"), "").expect("a project");
+    fs::write(
+        projects.join("billed.toml"),
+        "billing-export = \"billed.billing\"\n",
+    )
+    .expect("a project");
+    let costs = declaration::cost(infrastructure, &known_root(), Some(&file))
+        .await
+        .expect("the projects");
+    let read: Vec<(&str, Option<&str>)> = (costs.iter())
+        .map(|(project, cost)| {
+            let why = cost
+                .as_ref()
+                .map(|cost| cost.as_ref().err().map(|why| why.message()));
+            (project.as_str(), why.flatten())
+        })
+        .collect();
+    assert_eq!(
+        read,
+        [
+            (
+                "billed",
+                Some(
+                    "secret `accounts/google-cloud/token.secret` not found; seal it with \
+                     `locket seal accounts/google-cloud/token.secret`"
+                )
+            ),
+            ("plain", None),
+        ]
+    );
+}
+
 // The refusals of `accounts/` read as the snapshot shows.
 #[test]
 fn account_refusals_render() {

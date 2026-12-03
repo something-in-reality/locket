@@ -18,6 +18,7 @@
 //! `locket build` takes no job: the command withdraws a job none takes within a minute and says
 //! so (`job`).
 
+mod cost;
 mod create;
 mod credentials;
 mod darwin;
@@ -249,6 +250,19 @@ Examples:
   locket logs exeter stalwart --since 1h     one unit, the last hour
   locket logs exeter locket --follow         and each new entry";
 
+/// What `cost` reads and prints.
+const COST: &str = "\
+Reads what each Google Cloud project the locket's hosts run in is charged, and
+each project whose file names its billing account's cost export,
+`billing-export = \"<project>.<dataset>\"` in accounts/google-cloud/<project>.toml:
+the current and the previous invoice month, after credits, by service, and each
+month's total across the projects. Reads the locket's file, accounts/ and the
+provider's token only; nothing is stored.
+
+Examples:
+  locket cost
+  locket cost work   one locket of a chain";
+
 /// The topics and examples of `log`.
 const LOG: &str = "\
 Prints one record per line: offset, time, author, payload.
@@ -393,6 +407,12 @@ enum Command {
         #[arg(short, long)]
         follow: bool,
     },
+    /// Print what the cloud projects cost
+    #[command(after_help = COST)]
+    Cost {
+        /// Locket whose projects to read [default: the only one]
+        locket: Option<Name>,
+    },
     /// Print the locket's log
     #[command(hide = true, after_help = LOG)]
     Log {
@@ -519,6 +539,7 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
             until,
             follow,
         } => logs::run(settings, &host, unit, since, until, follow).await?,
+        Command::Cost { locket } => return cost::run(settings, locket.as_ref()).await,
         Command::Log { topic, follow } => read::run(settings, topic, follow).await?,
         Command::Help { all: true, .. } => every_command().print_help()?,
         Command::Help {
@@ -592,7 +613,7 @@ mod tests {
         assert_eq!(
             listed,
             [
-                "deploy", "diff", "status", "ssh", "new", "seal", "update", "build", "logs"
+                "deploy", "diff", "status", "ssh", "new", "seal", "update", "build", "logs", "cost"
             ]
         );
         assert!(help.trim_end().ends_with(PLUMBING), "{help}");
@@ -613,6 +634,7 @@ mod tests {
               update  Update pinned inputs
               build   Build flake outputs or a host's image on a builder
               logs    Print a host's journal
+              cost    Print what the cloud projects cost
 
             Options:
               -C <DIR>       Run in DIR
@@ -637,6 +659,7 @@ mod tests {
               update   Update pinned inputs
               build    Build flake outputs or a host's image on a builder
               logs     Print a host's journal
+              cost     Print what the cloud projects cost
               log      Print the locket's log
               help     Print the help of locket or of a command
               daemon   Run a host's process, as its service manager does

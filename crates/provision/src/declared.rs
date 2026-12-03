@@ -211,8 +211,7 @@ impl Declared {
             let account = (Provider::GoogleCloud, project.clone());
             if !self.accounts.contains_key(&account) {
                 return Err(Error::declared(format!(
-                    "unknown project `{project}` of host `{name}`: declare it as \
-                     `{ACCOUNTS}/google-cloud/{project}.toml`"
+                    "unknown project `{project}` of host `{name}`"
                 )));
             }
             projects.entry(project.clone()).or_default().push(host);

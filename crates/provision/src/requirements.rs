@@ -303,6 +303,7 @@ impl Declared {
             .filter_map(|((_, project), file)| match file {
                 File::GoogleCloud(google_cloud::Project {
                     locket: Some((_, hosts)),
+                    ..
                 }) => Some((project, hosts)),
                 _ => None,
             })

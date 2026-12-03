@@ -99,6 +99,65 @@ pub fn accounts<'a>(
     images: Option<&'a dyn provision::Images>,
 ) -> Result<provision::Accounts<'a>> {
     let infrastructure = infrastructure.as_ref();
+    let (directory, mut declaration) = declared_in(infrastructure)?;
+    match hosts {
+        Hosts::Evaluated {
+            locket: declared,
+            records,
+            requirements,
+            previous,
+        } => {
+            if let Some(gateway) = declared.gateway() {
+                public(declared, gateway, requirements)?;
+            }
+            let chain = crate::manifest::lockets(infrastructure)?
+                .into_keys()
+                .filter(|name| name != declared.name())
+                .map(|name| root.child(&name).id().to_z32())
+                .collect();
+            let owner = google_cloud::Locket {
+                name: declared.name().to_string(),
+                id: declared.id().to_z32(),
+                chain,
+            };
+            let cloud_hosts = declared
+                .hosts()
+                .filter(|host| matches!(host.machine(), Machine::Cloud(_)))
+                .map(|host| {
+                    let required = requirements.get(host.name()).ok_or_else(|| {
+                        Error::declared(format!(
+                            "cloud host `{}` has no requirements evaluated",
+                            host.name()
+                        ))
+                    })?;
+                    let store = declared.bucket(host).is_some();
+                    Ok(cloud(host, required.ports.iter().copied(), store))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            declaration = declaration
+                .with_hosts(&owner, cloud_hosts.into_iter().flatten())?
+                .with_requirements(
+                    &owner,
+                    records,
+                    requirements,
+                    &keys(root, declared, requirements, previous)?,
+                )?;
+        }
+        Hosts::Unevaluated => declaration = declaration.unevaluated(),
+        Hosts::Absent => {}
+    }
+    Ok(declaration.open(|provider| token(&directory, root, provider), images))
+}
+
+/// Reads the accounts `accounts/` declares in the declaration `infrastructure`, less what its
+/// ignore files exclude, with the declaration's tree.
+///
+/// # Errors
+///
+/// - [`Error::Io`] or [`Error::Ignore`] if the declaration cannot be read.
+/// - [`Error::Declared`] if `accounts/` holds what its layout does not name.
+/// - [`Error::Provision`] if an account breaks its provider's grammar.
+fn declared_in(infrastructure: &Path) -> Result<(FileSystemObject, provision::Declared)> {
     let directory = tree::directory(infrastructure)?;
     let dir = Path::new(ACCOUNTS);
     let refused = |path: &Path| {
@@ -154,54 +213,68 @@ pub fn accounts<'a>(
             }
         }
     }
-    let mut declaration = provision::Declared::new(accounts)?;
-    match hosts {
-        Hosts::Evaluated {
-            locket: declared,
-            records,
-            requirements,
-            previous,
-        } => {
-            if let Some(gateway) = declared.gateway() {
-                public(declared, gateway, requirements)?;
+    let declaration = provision::Declared::new(accounts)?;
+    Ok((directory, declaration))
+}
+
+/// Returns the refusal of `host` running in `project`, which `accounts/` does not declare.
+pub(crate) fn unknown_project(project: &str, host: &Name) -> Error {
+    Error::declared_with_help(
+        format!("unknown project `{project}` of host `{host}`"),
+        format!(
+            "declare it as `{ACCOUNTS}/{}/{project}.toml`",
+            Provider::GoogleCloud
+        ),
+    )
+}
+
+/// Returns the cost of each Google Cloud project `accounts/` declares in `infrastructure` that
+/// a host of the locket in `file`, when given, runs in, or whose file names its billing export,
+/// read with the provider's token opened under `root` ([`provision::Declared::cost`]), or why
+/// it was not; `None` for a project whose file names no export.
+///
+/// # Errors
+///
+/// - [`Error::Io`], [`Error::Ignore`], [`Error::Declared`] or [`Error::Provision`] as
+///   [`accounts`] reads `accounts/`, and as [`hosts`](crate::hosts) reads `file`.
+/// - [`Error::Declared`] if a host runs in a project `accounts/` does not declare, or no
+///   project is to be read.
+pub async fn cost(
+    infrastructure: impl AsRef<Path>,
+    root: &Seed<Root>,
+    file: Option<&Path>,
+) -> Result<BTreeMap<String, Option<Result<google_cloud::Cost, provision::Failure>>>> {
+    let (directory, declaration) = declared_in(infrastructure.as_ref())?;
+    let hosts = match file {
+        Some(file) => crate::hosts(file)?,
+        None => BTreeMap::new(),
+    };
+    let declared = projects(&directory);
+    let mut used = BTreeSet::new();
+    for (name, host) in &hosts {
+        if let Machine::Cloud(cloud) = &host.machine {
+            let project = cloud.project();
+            if !declared.contains(project) {
+                return Err(unknown_project(project, name));
             }
-            let chain = crate::manifest::lockets(infrastructure)?
-                .into_keys()
-                .filter(|name| name != declared.name())
-                .map(|name| root.child(&name).id().to_z32())
-                .collect();
-            let owner = google_cloud::Locket {
-                name: declared.name().to_string(),
-                id: declared.id().to_z32(),
-                chain,
-            };
-            let cloud_hosts = declared
-                .hosts()
-                .filter(|host| matches!(host.machine(), Machine::Cloud(_)))
-                .map(|host| {
-                    let required = requirements.get(host.name()).ok_or_else(|| {
-                        Error::declared(format!(
-                            "cloud host `{}` has no requirements evaluated",
-                            host.name()
-                        ))
-                    })?;
-                    let store = declared.bucket(host).is_some();
-                    Ok(cloud(host, required.ports.iter().copied(), store))
-                })
-                .collect::<Result<Vec<_>>>()?;
-            declaration = declaration
-                .with_hosts(&owner, cloud_hosts.into_iter().flatten())?
-                .with_requirements(
-                    &owner,
-                    records,
-                    requirements,
-                    &keys(root, declared, requirements, previous)?,
-                )?;
+            used.insert(project.to_owned());
         }
-        Hosts::Unevaluated => declaration = declaration.unevaluated(),
-        Hosts::Absent => {}
     }
-    Ok(declaration.open(|provider| token(&directory, root, provider), images))
+    let costs = declaration
+        .cost(&used, |provider| token(&directory, root, provider))
+        .await;
+    if costs.is_empty() {
+        return Err(Error::declared_with_help(
+            "no Google Cloud project to read",
+            format!(
+                "run a host in one, or name a project's billing export as \
+                 `billing-export = \"<project>.<dataset>\"` in \
+                 `{ACCOUNTS}/{}/<project>.toml`",
+                Provider::GoogleCloud
+            ),
+        ));
+    }
+    Ok(costs)
 }
 
 /// Refuses, in `locket` with `gateway`, a name a host other than the gateway's answers to, and a
