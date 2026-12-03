@@ -509,6 +509,14 @@ async fn serve_lists(server: &MockServer) {
         .expect(1)
         .mount(server)
         .await;
+    Mock::given(method("GET"))
+        .and(path("/storage/v1/b/acme-infra-ops/iam"))
+        .respond_with(answer(json!({
+            "bindings": [{ "role": "roles/storage.objectUser",
+                           "members": [format!("serviceAccount:ops-store@{PROJECT}.iam.gserviceaccount.com")] }],
+        })))
+        .mount(server)
+        .await;
 }
 
 /// Returns the lines of what `locket`'s read of the project lists, each listed object's kind,
@@ -603,6 +611,8 @@ async fn each_locket_reads_its_own_objects() {
             "address/us-central1/forge us-central1/ops-forge",
             "firewall/forge ops-forge",
             "instance/forge us-central1-a/ops-forge",
+            "service_account ops-store@acme-infra.iam.gserviceaccount.com",
+            "archive acme-infra-ops",
             "staging/forge forge",
         ]
     );
@@ -1512,7 +1522,7 @@ fn a_store_host_declares_the_archive_and_its_service_account() {
         ]
     );
     let long = Locket {
-        name: String::from("a-locket-named-at-length"),
+        name: String::from("a-locket-named-at-lengths"),
         ..dev()
     };
     let project = Source {
@@ -1527,8 +1537,8 @@ fn a_store_host_declares_the_archive_and_its_service_account() {
         .expect_err("a long service account");
     assert_eq!(
         refused.to_string(),
-        "invalid locket `a-locket-named-at-length` of store hosts in Google Cloud: its service \
-         account `a-locket-named-at-length-store` is longer than 30 characters"
+        "invalid locket `a-locket-named-at-lengths` of store hosts in Google Cloud: its service \
+         account `a-locket-named-at-lengths-store` is longer than 30 characters"
     );
 }
 

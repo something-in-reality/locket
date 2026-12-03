@@ -56,7 +56,8 @@ const ROLE: &str = "roles/storage.objectUser";
 /// The scope of an instance's service account's tokens: Cloud Storage, read and write.
 pub(super) const SCOPE: &str = "https://www.googleapis.com/auth/devstorage.read_write";
 
-/// The longest account id of a service account IAM takes.
+/// The longest account id of a service account IAM takes: `accountId` of
+/// `projects.serviceAccounts.create` is 6 to 30 characters, and `<locket>-store` is never under 6.
 const LONGEST_ACCOUNT: usize = 30;
 
 /// IAM's API: an error answer's message is Google's ([`google::message`]).
