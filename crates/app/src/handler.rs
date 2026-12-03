@@ -246,6 +246,9 @@ pub(crate) fn params(
     ])
 }
 
+/// The future of a host function's call, borrowing its accessor and values for `'a`.
+type Called<'a> = Pin<Box<dyn Future<Output = wasmtime::Result<()>> + Send + 'a>>;
+
 /// Returns a host function appending the record its call holds to the app's topic `name`.
 pub(crate) fn appender(
     name: String,
@@ -254,7 +257,7 @@ pub(crate) fn appender(
     wasmtime::component::types::ComponentFunc,
     &'a [Val],
     &'a mut [Val],
-) -> Pin<Box<dyn Future<Output = wasmtime::Result<()>> + Send + 'a>>
+) -> Called<'a>
 + Send
 + Sync
 + 'static {
