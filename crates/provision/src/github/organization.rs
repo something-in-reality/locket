@@ -2,23 +2,20 @@
 //! held setting is read.
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value as Json;
+use serde_json::{Map, Value as Json};
 
 use crate::http::Answer;
 use crate::kind::{Exists, Info};
 use crate::plan::{Listed, fields};
 use crate::resource::Kind as ResourceKind;
 
-use super::{Kind, or_default};
+use super::{Client, Kind, Reply, or_default, read};
 
 /// What the plan knows of the organization: it exists with its owner.
 pub(super) const INFO: Info = Info {
     exists: Exists::WithParent,
     ..Info::new(super::step(crate::forge::Step::Organization))
 };
-
-/// The organization field GitHub takes of an enterprise plan only.
-pub(super) const INTERNAL: &str = "members_can_create_internal_repositories";
 
 /// The fields of an organization locket sets: GitHub's names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,12 +43,9 @@ pub(crate) struct Organization {
     members_can_create_internal_repositories: Option<bool>,
 }
 
-/// An organization as GitHub answers it, in the members locket reads, which it holds as they
-/// serialize: a string or flag GitHub holds as `null` is held as `""` or `false`. `diff` is read
-/// whole, for its name.
-#[derive(Debug, Deserialize, Serialize)]
+/// An organization as GitHub answers it, in the members locket reads.
+#[derive(Debug, Deserialize)]
 pub(super) struct OrganizationAnswer {
-    #[serde(skip_serializing)]
     pub(super) id: u64,
     #[serde(default, deserialize_with = "or_default")]
     name: String,
@@ -73,7 +67,7 @@ pub(super) struct OrganizationAnswer {
     members_can_create_private_repositories: bool,
     #[serde(default, deserialize_with = "or_default")]
     members_can_create_internal_repositories: bool,
-    #[serde(default, skip_serializing)]
+    #[serde(default)]
     plan: Json,
 }
 
@@ -83,17 +77,36 @@ impl OrganizationAnswer {
         self.plan["name"].as_str() == Some("enterprise")
     }
 
-    /// Returns the organization as listed, held as `id`. The internal-repositories flag exists on
-    /// an enterprise plan only, and off it is not held.
-    pub(super) fn listed(&self, id: String) -> Listed {
-        let mut held = fields(self);
-        if !self.is_enterprise() {
-            held.remove(INTERNAL);
+    /// Returns the organization's settings as GitHub holds them: a string or flag held as `null`
+    /// is `""` or `false`. The internal-repositories flag exists on an enterprise plan only, and
+    /// off it is not held.
+    pub(super) fn state(&self) -> Organization {
+        Organization {
+            name: Some(self.name.clone()),
+            billing_email: Some(self.billing_email.clone()),
+            blog: Some(self.blog.clone()),
+            description: Some(self.description.clone()),
+            has_organization_projects: Some(self.has_organization_projects),
+            has_repository_projects: Some(self.has_repository_projects),
+            members_can_create_repositories: Some(self.members_can_create_repositories),
+            members_can_create_public_repositories: Some(
+                self.members_can_create_public_repositories,
+            ),
+            members_can_create_private_repositories: Some(
+                self.members_can_create_private_repositories,
+            ),
+            members_can_create_internal_repositories: self
+                .is_enterprise()
+                .then_some(self.members_can_create_internal_repositories),
         }
+    }
+
+    /// Returns the organization as listed, held as `id`.
+    pub(super) fn listed(&self, id: String) -> Listed {
         Listed {
             kind: ResourceKind::Forge(Kind::Organization),
             id,
-            fields: held,
+            fields: fields(&self.state()),
         }
     }
 }
@@ -132,4 +145,16 @@ impl Answer for OrganizationAnswer {
         "secret_scanning_enabled_for_new_repositories",
         "secret_scanning_push_protection_enabled_for_new_repositories",
     ];
+}
+
+impl Client {
+    /// Sets `settings` of the owner's organization, and returns GitHub's answer.
+    pub(super) async fn set_organization(
+        &self,
+        settings: &Map<String, Json>,
+    ) -> Reply<OrganizationAnswer> {
+        let route = format!("orgs/{}", self.login);
+        let answer = self.patch(&route, &Json::Object(settings.clone())).await?;
+        Ok(read(answer)?.0)
+    }
 }

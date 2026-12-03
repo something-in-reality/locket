@@ -47,7 +47,7 @@ use octocrab::{GitHubError, Octocrab, Page};
 use reqwest::Method;
 use secrecy::SecretString;
 use serde::{Deserialize, Deserializer};
-use serde_json::Value as Json;
+use serde_json::{Map, Value as Json};
 
 use crate::forge::{self, Forge};
 use crate::http::{self, Answer, Attempt as _, CONNECT, Call, Failure, Pace, REQUEST, Unseen};
@@ -57,13 +57,16 @@ use crate::provider::{DynProvider, Provider};
 use crate::resource::Kind as ResourceKind;
 
 mod deploy_key;
+mod kinds;
 mod membership;
 mod organization;
 mod repository;
 
+pub(crate) use deploy_key::DeployKey;
 use deploy_key::key_tokens;
+pub(crate) use kinds::Github;
 pub(crate) use membership::Member;
-use membership::{MembershipAnswer, membership_listed};
+use membership::membership_listed;
 pub(crate) use organization::Organization;
 use organization::OrganizationAnswer;
 use repository::{ARCHIVED, RepositoryAnswer};
@@ -71,6 +74,21 @@ pub(crate) use repository::{Repository, RepositoryTable};
 
 /// GitHub's REST API.
 const API: &str = "https://api.github.com/";
+
+#[cfg(test)]
+thread_local! {
+    /// The API the clients of a test's thread reach instead of GitHub's.
+    static SERVED: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Returns the address of the API the provider's clients reach.
+fn api() -> String {
+    #[cfg(test)]
+    if let Some(served) = SERVED.with_borrow(Clone::clone) {
+        return served;
+    }
+    String::from(API)
+}
 
 /// How long a secondary rate limit that states no wait is waited out: GitHub asks for at least a
 /// minute.
@@ -225,6 +243,20 @@ impl Owner {
     /// Returns the client of the owner `account` on GitHub, writing with `token`.
     pub(crate) fn client(&self, account: &str, token: SecretString) -> Box<dyn DynProvider> {
         Box::new(Client::new(account, token))
+    }
+
+    /// Returns what the owner's file names, which a read of its kinds is limited to.
+    pub(crate) fn scope(&self) -> Scope {
+        Scope {
+            organization: self.organization.is_some(),
+            members: self.members.keys().cloned().collect(),
+            keyed: self
+                .repositories
+                .iter()
+                .filter(|(_, repository)| !repository.deploy_keys.is_empty())
+                .map(|(name, _)| name.clone())
+                .collect(),
+        }
     }
 
     /// Returns the resources the owner declares, each with its declared fields.
@@ -459,13 +491,27 @@ impl From<octocrab::Error> for Rejected {
 /// A request's result.
 type Reply<T> = Result<T, Rejected>;
 
-/// One account's client: octocrab, authenticated as the provider's token, its owner, and the
-/// token's pace.
+/// What an owner's file names of what GitHub lists too widely to read whole: the objects a read
+/// looks for beyond the lists.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Scope {
+    /// Whether the file states the organization's settings.
+    organization: bool,
+    /// The logins it states members of, as it spells them: an invitation not yet accepted is in
+    /// no list of members.
+    members: Vec<String>,
+    /// The repositories it states deploy keys of.
+    keyed: Vec<String>,
+}
+
+/// One account's client: octocrab, authenticated as the provider's token, its owner, the token's
+/// pace, and the [`Scope`] of its reads.
 #[derive(Clone)]
 pub(crate) struct Client {
     crab: Octocrab,
     login: String,
     pace: Pace,
+    scope: Scope,
 }
 
 impl fmt::Debug for Client {
@@ -481,7 +527,7 @@ impl Client {
     pub(crate) fn new(login: &str, token: SecretString) -> Client {
         Client {
             pace: PACE.clone(),
-            ..Client::at(login, token, API)
+            ..Client::at(login, token, &api())
         }
     }
 
@@ -505,7 +551,13 @@ impl Client {
             crab,
             login: login.to_owned(),
             pace: Pace::default(),
+            scope: Scope::default(),
         }
+    }
+
+    /// Returns the client limited to reading what `scope` names.
+    pub(crate) fn scoped(self, scope: Scope) -> Client {
+        Client { scope, ..self }
     }
 
     /// Makes `call`, a request of `method`, as [`http::retry`] says of what GitHub answered,
@@ -577,13 +629,38 @@ impl Client {
         Ok(owner.map(|(owner, _)| owner))
     }
 
+    /// Returns the owner `login` as GitHub holds it, or refuses where it holds none.
+    async fn held_owner(&self, login: &str) -> Reply<UserAnswer> {
+        self.owner(login)
+            .await?
+            .ok_or_else(|| Rejected::refused(format!("owner `{login}` not found")))
+    }
+
     /// Returns whether the owner `login` is an organization.
     async fn is_organization(&self, login: &str) -> Reply<bool> {
-        let owner = self
-            .owner(login)
-            .await?
-            .ok_or_else(|| Rejected::refused(format!("owner `{login}` not found")))?;
-        Ok(owner.is_organization())
+        Ok(self.held_owner(login).await?.is_organization())
+    }
+
+    /// Returns the repositories of `owner`, the client's login: the organization's, or the
+    /// token's user's own.
+    async fn repositories(&self, owner: &UserAnswer) -> Reply<(Vec<RepositoryAnswer>, Unseen)> {
+        let login = self.login.as_str();
+        if owner.is_organization() {
+            return self.list(&format!("orgs/{login}/repos?type=all")).await;
+        }
+        let (token, _): (UserAnswer, _) = self.fetch("user").await?;
+        if token.login != owner.login {
+            return Err(Rejected::refused(format!(
+                "token of `{}` not permitted to list repositories of user `{login}`",
+                token.login
+            )));
+        }
+        self.list("user/repos?affiliation=owner").await
+    }
+
+    /// Returns the refusal of an organization's kind of an owner that is a user.
+    fn not_organization(&self) -> Rejected {
+        Rejected::refused(format!("`{}` is a user, not an organization", self.login))
     }
 
     /// Returns what the account holds: see [`Provider::read`]. The repositories listed are the
@@ -598,42 +675,44 @@ impl Client {
             })
             .collect();
         let mut listing = Listing::default();
-        let owner = self
-            .owner(login)
-            .await?
-            .ok_or_else(|| Rejected::refused(format!("owner `{login}` not found")))?;
-        let (repositories, unseen): (Vec<RepositoryAnswer>, _) = if owner.is_organization() {
+        let owner = self.held_owner(login).await?;
+        if owner.is_organization() {
             let (organization, unseen): (OrganizationAnswer, _) =
                 self.fetch(&format!("orgs/{login}")).await?;
             let id = organization.id.to_string();
             listing.listed.push(organization.listed(id));
             listing.unseen.extend(unseen);
-            listing.extend([self.members(login, scope).await?]);
-            self.list(&format!("orgs/{login}/repos?type=all")).await?
-        } else {
-            let organization = scope
+            let users: Vec<&str> = scope
                 .iter()
-                .any(|kind| matches!(kind, Kind::Organization | Kind::Membership { .. }));
-            if organization {
-                return Err(Rejected::refused(format!(
-                    "`{login}` is a user, not an organization"
-                )));
-            }
-            let (token, _): (UserAnswer, _) = self.fetch("user").await?;
-            if token.login != owner.login {
-                return Err(Rejected::refused(format!(
-                    "token of `{}` not permitted to list repositories of user `{login}`",
-                    token.login
-                )));
-            }
-            self.list("user/repos?affiliation=owner").await?
-        };
+                .filter_map(|kind| match kind {
+                    Kind::Membership { user } => Some(user.as_str()),
+                    _ => None,
+                })
+                .collect();
+            let (members, unseen) = self.members(login, &users).await?;
+            listing.unseen.extend(unseen);
+            listing.listed.extend(
+                members
+                    .into_iter()
+                    .map(|(user, role)| membership_listed(login, &user, role)),
+            );
+        } else if scope
+            .iter()
+            .any(|kind| matches!(kind, Kind::Organization | Kind::Membership { .. }))
+        {
+            return Err(self.not_organization());
+        }
+        let (repositories, unseen) = self.repositories(&owner).await?;
         listing.unseen.extend(unseen);
         for repository in repositories {
             let name = repository.name.clone();
             listing.listed.push(repository.listed());
             if keyed.contains(name.as_str()) {
-                listing.extend([self.keys(&name).await?]);
+                let (keys, unseen) = self.keys(&name).await?;
+                listing.unseen.extend(unseen);
+                listing
+                    .listed
+                    .extend(keys.into_iter().map(|key| key.listed(&name)));
             }
         }
         Ok(listing)
@@ -644,24 +723,22 @@ impl Client {
     /// change's answer reports no unread member; the next read does.
     async fn change(&self, kind: &Kind, id: &str, fields: &Fields<Json>) -> Reply<Listed> {
         let login = &self.login;
+        let settings: Map<String, Json> = fields.clone().into_iter().collect();
         match kind {
             Kind::Organization => {
-                let route = format!("orgs/{login}");
-                let settings = Json::Object(fields.clone().into_iter().collect());
-                let answer = self.patch(&route, &settings).await?;
-                let (organization, _): (OrganizationAnswer, _) = read(answer)?;
+                let organization = self.set_organization(&settings).await?;
                 Ok(organization.listed(id.to_owned()))
             }
             Kind::Membership { user } => {
-                let body = Json::Object(fields.clone().into_iter().collect());
-                let route = format!("orgs/{login}/memberships/{user}");
-                let answer = self.request(&Method::PUT, &route, Some(&body)).await?;
-                let (membership, _): (MembershipAnswer, _) = read(answer)?;
-                Ok(membership_listed(login, user, &membership.role))
+                let member = serde_json::from_value(Json::Object(settings)).map_err(|error| {
+                    Rejected::refused(format!("failed to read the membership: {error}"))
+                })?;
+                let membership = self.set_membership(user, &member).await?;
+                Ok(membership_listed(login, user, membership.role))
             }
             Kind::Repository { name } => {
-                self.edit(name, fields).await?;
-                self.repository(name).await
+                self.edit(name, &settings).await?;
+                Ok(self.repository(name).await?.listed())
             }
             Kind::DeployKey { .. } => {
                 unreachable!(
@@ -673,7 +750,6 @@ impl Client {
 
     /// Deletes `kind`, held as `id`: see [`Provider::delete`].
     async fn remove(&self, kind: &Kind, id: &str) -> Reply<()> {
-        let login = self.login.as_str();
         match kind {
             Kind::Organization => {
                 unreachable!("an organization exists with its owner (`Exists::WithParent`)")
@@ -683,17 +759,8 @@ impl Client {
                     "a repository is archived where it would be deleted (`Removal::Archive`)"
                 )
             }
-            Kind::Membership { user } => {
-                let route = format!("orgs/{login}/memberships/{user}");
-                self.request(&Method::DELETE, &route, None).await.map(drop)
-            }
-            Kind::DeployKey { repository, .. } => {
-                let key: u64 = id
-                    .parse()
-                    .map_err(|_| Rejected::refused(format!("invalid deploy key id `{id}`")))?;
-                let route = format!("repos/{login}/{repository}/keys/{key}");
-                self.request(&Method::DELETE, &route, None).await.map(drop)
-            }
+            Kind::Membership { user } => self.remove_membership(user).await,
+            Kind::DeployKey { repository, .. } => self.remove_key(repository, id).await,
         }
     }
 }
@@ -724,11 +791,19 @@ impl Provider for Client {
             }
             Kind::Membership { .. } => self.change(kind, "", fields).await?,
             Kind::Repository { name } => {
-                self.create_repository(name, fields).await?;
-                http::found(|| self.repository(name)).await?
+                let settings = fields.clone().into_iter().collect();
+                self.create_repository(name, &settings).await?;
+                http::found(|| self.repository(name)).await?.listed()
             }
             Kind::DeployKey { repository, title } => {
-                self.create_key(repository, title, fields).await?
+                let key =
+                    serde_json::from_value(Json::Object(fields.clone().into_iter().collect()))
+                        .map_err(|error| {
+                            Rejected::refused(format!("failed to read the deploy key: {error}"))
+                        })?;
+                self.create_key(repository, title, &key)
+                    .await?
+                    .listed(repository)
             }
         })
     }

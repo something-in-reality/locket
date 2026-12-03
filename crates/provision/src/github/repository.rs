@@ -10,7 +10,7 @@ use serde_json::{Map, Value as Json, json};
 
 use crate::http::{self, Answer};
 use crate::kind::{Effects, Exists, Info, Removal};
-use crate::plan::{Fields, Listed};
+use crate::plan::{Listed, fields};
 use crate::resource::Kind as ResourceKind;
 
 use super::deploy_key::DeployKey;
@@ -52,17 +52,17 @@ pub(crate) enum Visibility {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Repository {
     #[serde(skip_serializing_if = "Option::is_none")]
-    description: Option<String>,
+    pub(super) description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    visibility: Option<Visibility>,
+    pub(super) visibility: Option<Visibility>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    has_issues: Option<bool>,
+    pub(super) has_issues: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    has_projects: Option<bool>,
+    pub(super) has_projects: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    has_wiki: Option<bool>,
+    pub(super) has_wiki: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    archived: Option<bool>,
+    pub(super) archived: Option<bool>,
 }
 
 impl Repository {
@@ -118,7 +118,7 @@ impl TryFrom<RepositoryFile> for RepositoryTable {
 /// repository's own.
 #[derive(Debug, Deserialize)]
 pub(super) struct RepositoryAnswer {
-    id: u64,
+    pub(super) id: u64,
     pub(super) name: String,
     description: Option<String>,
     private: Option<bool>,
@@ -130,29 +130,35 @@ pub(super) struct RepositoryAnswer {
 }
 
 impl RepositoryAnswer {
-    /// Returns the repository as listed: `description` as `""` where GitHub holds none, and
-    /// `visibility` as `private` states it where GitHub names none.
-    pub(super) fn listed(self) -> Listed {
-        let private = self.private;
-        let visibility = self.visibility.or_else(|| {
-            private.map(|private| String::from(if private { "private" } else { "public" }))
+    /// Returns the repository's settings as GitHub holds them: `description` as `""` where
+    /// GitHub holds none, and `visibility` as `private` states it where GitHub names none.
+    pub(super) fn state(&self) -> Repository {
+        let visibility = self.visibility.as_deref().or(match self.private {
+            Some(true) => Some("private"),
+            Some(false) => Some("public"),
+            None => None,
         });
-        let description = Json::from(self.description.unwrap_or_default());
-        let held = [
-            ("description", Some(description)),
-            (VISIBILITY, visibility.map(Json::from)),
-            ("has_issues", self.has_issues.map(Json::from)),
-            ("has_projects", self.has_projects.map(Json::from)),
-            ("has_wiki", self.has_wiki.map(Json::from)),
-            (ARCHIVED, self.archived.map(Json::from)),
-        ];
+        Repository {
+            description: Some(self.description.clone().unwrap_or_default()),
+            visibility: visibility.and_then(|visibility| match visibility {
+                "public" => Some(Visibility::Public),
+                "private" => Some(Visibility::Private),
+                "internal" => Some(Visibility::Internal),
+                _ => None,
+            }),
+            has_issues: self.has_issues,
+            has_projects: self.has_projects,
+            has_wiki: self.has_wiki,
+            archived: self.archived,
+        }
+    }
+
+    /// Returns the repository as listed.
+    pub(super) fn listed(self) -> Listed {
         Listed {
-            kind: ResourceKind::Forge(Kind::Repository { name: self.name }),
+            fields: fields(&self.state()),
             id: self.id.to_string(),
-            fields: held
-                .into_iter()
-                .filter_map(|(field, value)| Some((field.to_owned(), value?)))
-                .collect(),
+            kind: ResourceKind::Forge(Kind::Repository { name: self.name }),
         }
     }
 }
@@ -213,11 +219,11 @@ impl Client {
             .await
     }
 
-    /// Sets `fields` of the owner's repository `name`, in the order GitHub takes them: an
+    /// Sets `settings` of the owner's repository `name`, in the order GitHub takes them: an
     /// unarchive, the repository's own fields, its visibility, and last an archive.
-    pub(super) async fn edit(&self, name: &str, fields: &Fields<Json>) -> Reply<()> {
+    pub(super) async fn edit(&self, name: &str, settings: &Map<String, Json>) -> Reply<()> {
         let route = format!("repos/{}/{name}", self.login);
-        let mut settings: Map<String, Json> = fields.clone().into_iter().collect();
+        let mut settings = settings.clone();
         let archived = settings.remove(ARCHIVED).and_then(|value| value.as_bool());
         let visibility = settings.remove(VISIBILITY);
         if archived == Some(false) {
@@ -236,15 +242,18 @@ impl Client {
     }
 
     /// Returns the owner's repository `name` as GitHub holds it, read again.
-    pub(super) async fn repository(&self, name: &str) -> Reply<Listed> {
-        let (repository, _): (RepositoryAnswer, _) =
-            self.fetch(&format!("repos/{}/{name}", self.login)).await?;
-        Ok(repository.listed())
+    pub(super) async fn repository(&self, name: &str) -> Reply<RepositoryAnswer> {
+        let (repository, _) = self.fetch(&format!("repos/{}/{name}", self.login)).await?;
+        Ok(repository)
     }
 
     /// Creates the owner's repository `name`, private, in the organization or as the token's
-    /// user, then sets `fields` as an edit does.
-    pub(super) async fn create_repository(&self, name: &str, fields: &Fields<Json>) -> Reply<()> {
+    /// user, then sets `settings` as an edit does.
+    pub(super) async fn create_repository(
+        &self,
+        name: &str,
+        settings: &Map<String, Json>,
+    ) -> Reply<()> {
         let login = self.login.as_str();
         let route = if self.is_organization(login).await? {
             format!("orgs/{login}/repos")
@@ -253,6 +262,6 @@ impl Client {
         };
         let body = json!({ "name": name, "private": true });
         self.request(&Method::POST, &route, Some(&body)).await?;
-        self.edit(name, fields).await
+        self.edit(name, settings).await
     }
 }

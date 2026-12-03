@@ -511,7 +511,7 @@ async fn a_deploy_key_is_created_and_deleted() {
         calls(&server).await,
         [(
             String::from("POST repos/o/open/keys"),
-            json!({ "title": "deploy", "key": "ssh-ed25519 AAAA me@host", "read_only": true })
+            json!({ "title": "deploy", "key": "ssh-ed25519 AAAA", "read_only": true })
         )]
     );
     assert_eq!(github.delete(&key("r"), "41").await, Ok(()));
