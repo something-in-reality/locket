@@ -1,11 +1,12 @@
 # The modules of every NixOS host, which compose imports with what they take of the composition:
-# locket's flake `self`, the host's `configuration`, and `source`, the store copy of each of its
-# parts and files. A guest's own modules, guest.nix and the hypervisor's, compose imports for a
+# locket's flake `self`, the host's `configuration`, `source`, the store copy of each of its
+# parts and files, and `systems`, the locket's systems by host name. A guest's own modules, guest.nix and the hypervisor's, compose imports for a
 # guest alone.
 {
   self,
   configuration,
   source,
+  systems,
 }:
 {
   imports = [
@@ -20,7 +21,7 @@
     ./sshd.nix
     (import ./secrets.nix { inherit configuration; })
     ./accounts.nix
-    ./gateway.nix
+    (import ./gateway.nix { inherit configuration systems; })
     ./configuration.nix
   ];
 }

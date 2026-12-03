@@ -15,13 +15,19 @@ pub enum Error {
         #[source]
         source: rustls::pki_types::InvalidDnsNameError,
     },
+    /// A route or a listener names a host the gateway has no id of.
+    #[error("unknown host `{host}`")]
+    Host {
+        /// The host's name.
+        host: identity::Name,
+    },
 }
 
 impl Error {
-    /// Returns whether the same start may succeed later: never, since a domain stays invalid.
+    /// Returns whether the same start may succeed later: never, since its configuration stays.
     pub fn is_transient(&self) -> bool {
         match self {
-            Error::Domain { .. } => false,
+            Error::Domain { .. } | Error::Host { .. } => false,
         }
     }
 }

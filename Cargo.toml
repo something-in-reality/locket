@@ -186,6 +186,9 @@ hyper-util = { version = "0.1.21", features = ["tokio", "server-auto", "http1", 
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 # The gateway's certificates: ACME with TLS-ALPN-01 on port 443, kept in a directory as a cache.
+# The PROXY protocol, version 2, in front of a connection the gateway forwards; Stalwart reads it
+# with the same crate.
+proxy-header = { version = "0.1", features = ["tokio"] }
 tokio-rustls-acme = "0.11"
 # One cached iroh connection per host the gateway forwards to.
 iroh-util = "0.7"

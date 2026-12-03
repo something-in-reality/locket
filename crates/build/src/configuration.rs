@@ -133,33 +133,37 @@ pub fn process(declaration: &Locket, host: &Host) -> Process {
         roles: roles.held(host.name()).collect(),
         log: (roles.log() == host.name()).then(|| declaration.log().clone()),
         gateway: gateway.map(|_| self::gateway(declaration)),
+        listeners: Vec::new(),
     }
 }
 
 /// Returns what the gateway of `declaration` serves: each app's `domain`, with the hosts that run
-/// the app.
+/// the app, and each host's id; `lib.compose` adds each host's listeners.
 fn gateway(declaration: &Locket) -> Gateway {
-    let hosts = declaration.topology().hosts();
     let mut routes = BTreeMap::new();
     for (app, declared) in declaration.apps() {
         let Some(domain) = declared.domain() else {
             continue;
         };
         let runs = |host: &&Host| host.apps().contains(app);
-        let ids: Vec<_> = declaration
+        let hosts: Vec<_> = declaration
             .hosts()
             .filter(runs)
-            .map(|host| hosts[host.name()])
+            .map(|host| host.name().clone())
             .collect();
-        if !ids.is_empty() {
+        if !hosts.is_empty() {
             let route = Route {
                 app: app.as_str().to_owned(),
-                hosts: ids,
+                hosts,
             };
             routes.insert(domain.as_str().to_owned(), route);
         }
     }
-    Gateway { routes }
+    Gateway {
+        hosts: declaration.topology().hosts().clone(),
+        routes,
+        listeners: BTreeMap::new(),
+    }
 }
 
 /// Returns the users both `guest` and its hypervisor `hypervisor` carry, in the guest's order:
@@ -365,19 +369,19 @@ mod tests {
                 .host(&name.parse().expect("a name"))
                 .expect("a host")
         };
-        let id =
-            |name: &str| declaration.topology().hosts()[&name.parse::<Name>().expect("a name")];
+        let name = |name: &str| name.parse::<Name>().expect("a name");
         let gateway = process(&declaration, host("edge"))
             .gateway
             .expect("the gateway's");
         let route = Route {
             app: "site".to_owned(),
-            hosts: vec![id("dev-5"), id("edge")],
+            hosts: vec![name("dev-5"), name("edge")],
         };
         assert_eq!(
             gateway.routes,
             BTreeMap::from([("example.org".to_owned(), route)])
         );
+        assert_eq!(&gateway.hosts, declaration.topology().hosts());
         assert_eq!(process(&declaration, host("dev-5")).gateway, None);
         let rendered = Configuration::host(&declaration, host("edge"), stated(host("edge")));
         let rendered: toml::Table = rendered.to_string().parse().expect("a document");

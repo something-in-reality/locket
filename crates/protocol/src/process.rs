@@ -8,7 +8,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use identity::{Host, Id, Sealed, Seed, UserName};
+use identity::{Host, Id, Name, Sealed, Seed, UserName};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -46,18 +46,27 @@ pub struct Process {
     /// On the host holding the locket file's `gateway` role alone, what it serves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gateway: Option<Gateway>,
+    /// The host's services the gateway reaches over TCP, `locket.listeners`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub listeners: Vec<Listener>,
 }
 
-/// What the gateway's host serves: each app's `domain`, by name.
+/// What the gateway's host serves: each app's `domain`, and each host's listeners.
 ///
 /// The role lives in the locket's file alone and reaches its host through this, the host's
 /// closure, so no record or wire carries it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Gateway {
+    /// Each host of the locket's id, by its name.
+    #[serde(default)]
+    pub hosts: BTreeMap<Name, Id<Host>>,
     /// The app served at each domain.
     #[serde(default)]
     pub routes: BTreeMap<String, Route>,
+    /// Each host's listeners, by the host's name, which `lib.compose` reads of its system.
+    #[serde(default)]
+    pub listeners: BTreeMap<Name, Vec<Listener>>,
 }
 
 /// An app as the gateway reaches it: its name, and the hosts that run it, by name.
@@ -66,8 +75,25 @@ pub struct Gateway {
 pub struct Route {
     /// The app's name, its file `apps/<app>.nix`.
     pub app: String,
-    /// The hosts that run the app, each a host of the locket, in the order of their names.
-    pub hosts: Vec<Id<Host>>,
+    /// The hosts that run the app, in the order of their names.
+    pub hosts: Vec<Name>,
+}
+
+/// A service the gateway reaches over TCP: at `name`, port `port` of the gateway, served at
+/// `local` on the loopback address of its host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Listener {
+    /// The name the service answers to, an address record of the gateway.
+    pub name: String,
+    /// The gateway's port.
+    pub port: u16,
+    /// The port on the host's loopback address.
+    pub local: u16,
+    /// Whether a connection opens with TLS, which the service terminates: the gateway routes
+    /// it by the ClientHello's name, and any other connection by its port alone.
+    #[serde(default)]
+    pub implicit_tls: bool,
 }
 
 /// The secrets a host reads, each placed below one directory: a service's at `<name>`, read by
@@ -412,14 +438,25 @@ mod tests {
             roles: BTreeSet::from([Role::Log, Role::Object, Role::Builder]),
             log: Some(locket.seal_log(&"dev-3".parse().expect("a name"))),
             gateway: Some(Gateway {
+                hosts: BTreeMap::from([("dev-3".parse().expect("a name"), seed.id())]),
                 routes: BTreeMap::from([(
                     "example.org".to_owned(),
                     Route {
                         app: "site".to_owned(),
-                        hosts: vec![seed.id()],
+                        hosts: vec!["dev-3".parse().expect("a name")],
                     },
                 )]),
+                listeners: BTreeMap::from([(
+                    "dev-3".parse().expect("a name"),
+                    vec![Listener {
+                        name: "mail.example.org".to_owned(),
+                        port: 993,
+                        local: 1993,
+                        implicit_tls: true,
+                    }],
+                )]),
             }),
+            listeners: Vec::new(),
         };
         let rendered = toml::to_string(&process).expect("a table");
         assert!(
@@ -427,6 +464,7 @@ mod tests {
             "{rendered}"
         );
         assert!(rendered.contains("dkim = \"ed25519\""), "{rendered}");
+        assert!(rendered.contains("implicit-tls = true"), "{rendered}");
         assert_eq!(rendered.parse::<Process>().expect("the rendering"), process);
         let log = process.log.as_ref().expect("the log's seed");
         assert_eq!(

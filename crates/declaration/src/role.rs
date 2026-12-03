@@ -69,15 +69,20 @@ impl Role {
             Role::Gateway => Definition {
                 does: "terminates HTTPS for each app's `domain` with a certificate it obtains by \
                        ACME (TLS-ALPN-01) and forwards each request over iroh to a host that runs \
-                       the app",
+                       the app, and forwards each TCP connection to a listener's port to the \
+                       listener's host, behind a PROXY protocol header",
                 host: "a Google Cloud host, the one kind whose public address locket knows, \
-                       with TCP ports 80 and 443 opened by no other module",
+                       with TCP ports 80, 443 and each listener's opened by no other module",
                 locket: "one host at most, since a name has one address and TLS-ALPN-01 \
-                         validates at whichever address it reaches; and \
-                         `accounts/cloudflare/<zone>.toml` for the zone of each app's `domain`",
-                enables: "TCP 80 and 443 in the host's firewall and its cloud firewall rule, and \
-                          an address record of each app's `domain` at the host",
-                needed: "when a host runs an app that states a `domain`",
+                         validates at whichever address it reaches; \
+                         `accounts/cloudflare/<zone>.toml` for the zone of each app's `domain` \
+                         and each listener's name; and no other host answering to a name or, \
+                         on Google Cloud, opening a port but its endpoint's UDP port",
+                enables: "TCP 80, 443 and each listener's port in the host's firewall and its \
+                          cloud firewall rule, and an address record of each app's `domain` and \
+                          each listener's name at the host",
+                needed: "when a host runs an app that states a `domain`, or states \
+                         `locket.listeners`",
             },
         }
     }

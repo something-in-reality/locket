@@ -1,7 +1,8 @@
-//! TLS on port 443: a certificate per domain by ACME, chosen by the ClientHello's name.
+//! TLS at the gateway: the name a ClientHello asks for, and on port 443 a certificate per app
+//! domain by ACME, chosen by that name.
 
 use std::collections::BTreeMap;
-use std::io;
+use std::io::{self, Cursor};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,7 +10,9 @@ use futures_util::StreamExt as _;
 use rustls::pki_types::DnsName;
 use rustls::server::Acceptor;
 use rustls::{DEFAULT_VERSIONS, ServerConfig};
+use tokio::io::{AsyncReadExt as _, Chain, Join};
 use tokio::net::TcpStream;
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio_rustls::LazyConfigAcceptor;
 use tokio_rustls::server::TlsStream;
 use tokio_rustls_acme::acme::ACME_TLS_ALPN_NAME;
@@ -19,7 +22,7 @@ use tracing::{info, warn};
 use crate::error::{Error, Result};
 
 /// The longest a client takes to complete its handshake.
-const HANDSHAKE: Duration = Duration::from_secs(10);
+pub(crate) const HANDSHAKE: Duration = Duration::from_secs(10);
 
 /// The ALPN protocols an application connection speaks, in the server's order of preference.
 const PROTOCOLS: [&[u8]; 2] = [b"h2", b"http/1.1"];
@@ -33,9 +36,47 @@ pub(crate) struct Certificates {
 /// A domain with the ACME state that obtains its certificate.
 pub(crate) type Acme = (String, AcmeState<io::Error>);
 
+/// A connection whose first bytes were read for its ClientHello, which it reads again first.
+pub(crate) type Replayed = Join<Chain<Cursor<Vec<u8>>, OwnedReadHalf>, OwnedWriteHalf>;
+
 /// A TLS connection accepted on port 443: an application's, at its domain, or none, a
 /// TLS-ALPN-01 validation the acceptor answered.
-pub(crate) type Accepted = Option<(TlsStream<TcpStream>, String)>;
+pub(crate) type Accepted = Option<(TlsStream<Replayed>, String)>;
+
+/// Reads `tcp`'s ClientHello within [`HANDSHAKE`], returning the name it asks for, if any, and
+/// the connection, which reads what was read again before the rest.
+///
+/// # Errors
+///
+/// An I/O error for a connection that ends, takes too long, or opens with no ClientHello.
+pub(crate) async fn hello(tcp: TcpStream) -> io::Result<(Option<String>, Replayed)> {
+    let (mut reader, writer) = tcp.into_split();
+    let mut read = Vec::new();
+    let mut acceptor = Acceptor::default();
+    let name = tokio::time::timeout(HANDSHAKE, async {
+        loop {
+            let start = read.len();
+            if reader.read_buf(&mut read).await? == 0 {
+                return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+            }
+            let mut unread = &read[start..];
+            while !unread.is_empty() {
+                acceptor.read_tls(&mut unread)?;
+            }
+            match acceptor.accept() {
+                Ok(Some(accepted)) => {
+                    return Ok(accepted.client_hello().server_name().map(str::to_owned));
+                }
+                Ok(None) => {}
+                Err((error, _)) => return Err(io::Error::new(io::ErrorKind::InvalidData, error)),
+            }
+        }
+    })
+    .await
+    .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
+    let replayed = tokio::io::join(Cursor::new(read).chain(reader), writer);
+    Ok((name, replayed))
+}
 
 impl Certificates {
     /// Returns the configuration of each of `domains`, each from the ACME configuration
@@ -77,15 +118,15 @@ impl Certificates {
         self.configs.contains_key(domain)
     }
 
-    /// Completes the handshake of `tcp` within [`HANDSHAKE`] with the configuration of the domain
-    /// its ClientHello names: a validation's connection, ALPN `acme-tls/1` alone, ends once its
-    /// handshake has answered it.
+    /// Completes the handshake of `tcp`, as [`hello`] returns it, within [`HANDSHAKE`] with the
+    /// configuration of the domain its ClientHello names: a validation's connection, ALPN
+    /// `acme-tls/1` alone, ends once its handshake has answered it.
     ///
     /// # Errors
     ///
     /// An I/O error for a handshake that fails or takes too long, and
     /// [`io::ErrorKind::NotFound`] for a ClientHello that names no domain served here.
-    pub(crate) async fn accept(&self, tcp: TcpStream) -> io::Result<Accepted> {
+    pub(crate) async fn accept(&self, tcp: Replayed) -> io::Result<Accepted> {
         let handshake = async {
             let start = LazyConfigAcceptor::new(Acceptor::default(), tcp).await?;
             let named = start.client_hello().server_name().map(str::to_owned);

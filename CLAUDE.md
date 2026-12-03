@@ -47,6 +47,7 @@ crates/declaration/  the locket's file, the tree walk, secrets, accounts/
 crates/build/        the locket's flake, evaluation, each host's configuration, images and disks;
                      nix/: lib.compose, lib.outputs, options.locket, the NixOS and darwin modules
 crates/app/          the runtime apps run in: wasmtime, WASI 0.3's `wasi:http/service`, one request per instance
+crates/gateway/      the public edge: TLS by ACME, HTTPS routed by name over iroh to an app's host, the origin
 crates/daemon/       `locket daemon`: one process over a platform, systemd's or launchd's, and its switch
 bin/locket/          the commands: deploy's pipeline, discovery, how a machine is created, a host's line, the settings
 bin/launcher/        `Locket`, launchd's daemon on a Mac: runs the process, forwards SIGTERM; TCC names it
@@ -80,7 +81,8 @@ The declaration keeps five rules:
 - **The locket's file.** `[locket]` names `nixpkgs`, `nix-darwin`, `relay` and the `state-version`
   of each class of host the locket has (a host states none); the file also holds the roles, each a
   list of hosts: `store`, whose hosts hold the object store and whose first holds the log, and
-  `builder`, NixOS hosts in order (a Mac may be a `store` host). The topology keeps the log's host
+  `builder`, NixOS hosts in order (a Mac may be a `store` host), and `gateway`, the public edge, one
+  Google Cloud host at most. The topology keeps the log's host
   and the object set, derived from `store`; `store = { log = [...], object = [...] }` is the form a
   later split takes. The file also holds the hosts, each stating all it takes: `system`,
   `description`, every module in `modules`, every user in `users` (none, no accounts) and every
@@ -264,6 +266,24 @@ The declaration keeps five rules:
   configuration of the system the log's newest `Declaration` names for each host holds its Resend
   domains with their keys rekeyed for it, and a domain no host states any longer is removed with
   that key. No zone or Resend account is read when a host fails to evaluate.
+- **The gateway.** `[roles] gateway` names the locket's public edge; `declaration::Role::Gateway`'s
+  definition states what it does, requires of its host and of the locket, enables, and when it is
+  needed, and a refusal prints it: a host running an app with a `domain` needs it; its host is a
+  cloud host, the one kind whose address locket knows, with TCP 80 and 443 opened by no other
+  module (an assertion of `crates/build/nix/modules/nixos/gateway.nix`); a second host is refused,
+  since a name has one address and TLS-ALPN-01 validates at whichever it reaches. The role lives
+  in the locket's file alone: `build::configuration::process` renders the gateway's
+  `process::Gateway` (each app's domain, the app and its hosts' ids) into its closure, whose
+  module opens 80 and 443 and adds each domain to `locket.names`, so the cloud firewall rule and
+  the address records derive as any host's. No record or wire carries it; once the relay or
+  outbound traffic need it in the log, it enters the `Topology` over two releases, as
+  "Stability" states. The daemon serves `gateway::Origin` on ALPN `locket/http/0` on every host
+  and, given `process.gateway`, a `gateway::Gateway` on ports 80 and 443: TLS per domain by the
+  ClientHello's name, each certificate by ACME (TLS-ALPN-01 on 443, Let's Encrypt), cached with
+  the account key below the state directory's `gateway/` and issued again when lost; each request
+  goes as HTTP/1.1 over one iroh stream to the first host of its app that answers, or in process
+  on the gateway's own host, with `Forwarded: for="<client>"`, which an origin believes from a
+  host of the locket alone (`app::Caller::Client`), else the caller is the endpoint.
 - **Commands.** `deploy`, `diff`, `status`, `ssh`, `new`, `seal`, `update` and `image`, flat,
   with `-C <DIR>` the one option, take a locket as an argument where one is needed (`ssh` as
   `<locket>/<host>` when a host's name is not unique on the chain). The plumbing a unit or host
@@ -275,12 +295,17 @@ holder's hand-over; reads served by a replica; moving the log to a host the same
 trial activation on macOS; tunables; compaction of the `progress` topic, whose superseded records
 the log keeps; catching a record two lockets of a chain both derive; removing a Resend domain whose
 host's previous system the machine running `deploy` does not hold or whose key no longer opens; a
-mark on a Resend domain, so two lockets sharing one Resend team remove each other's domains. The
-credential's second release: this one reads a `Declaration` stating its relay (version 2) and
-writes version 1; the next has `deploy` state the relay (`Declaration::with_relay`), publish a
-relay change through the old relay and have `diff` wait on each host's `Status` on the new one,
-and deletes `bin/locket/src/credentials.rs`, its `Remote`, and the `credential` change of `diff`;
-the release after reads version 2 alone and drops version 1's `Fields`/`First`.
+mark on a Resend domain, so two lockets sharing one Resend team remove each other's domains;
+hosts running apps: an origin has no apps and answers 404; `status`'s roles column, read from
+the topology, which does not hold `gateway`; an app's outbound HTTP through the gateway, the
+host's `wasi:http` outgoing hook dialling the gateway over iroh, built when hosts run apps. A
+third-party service's own outbound connections are not routed by locket: they are its module's
+concern. The credential's second release: this one reads a `Declaration` stating its relay
+(version 2) and writes version 1; the next has `deploy` state the relay
+(`Declaration::with_relay`), publish a relay change through the old relay and have `diff` wait on
+each host's `Status` on the new one, and deletes `bin/locket/src/credentials.rs`, its `Remote`,
+and the `credential` change of `diff`; the release after reads version 2 alone and drops version
+1's `Fields`/`First`.
 Stored on purpose: a host's journal cursor and a switch's trial, and the mode of a log's store.
 
 ## Invariants
@@ -301,7 +326,8 @@ Stored on purpose: a host's journal cursor and a switch's trial, and the mode of
 - A kind of host: a class in `crates/build/nix/compose.nix` with its `modules/<class>/`, and a
   `Platform` in `daemon`.
 - A role: a variant of `declaration::Role`, its `Definition` (what it does, what it requires of
-  a host and of the locket) and the hosts it admits; a refused host prints that definition.
+  a host and of the locket, what it enables, when it is needed) and the hosts it admits; a refused
+  host prints that definition.
 - A record: a `log::Payload` with its topic, its writers in `protocol`'s `Writers::of`, its
   decisions on `protocol::fold::Ref`.
 - A provider: a module of `provision` implementing `Provider`, each kind with its `Info`.

@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, bail};
-use identity::Credential;
+use identity::{Credential, EndpointId};
 use iroh::endpoint::Connection;
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use log::Log;
@@ -65,10 +65,11 @@ pub(crate) fn filter() -> EnvFilter {
 /// host's endpoint on the relay its credential holds, or n0's ([`Platform::bind`]), with its
 /// [`Admission`] as the hook, serves on one router admission, ssh,
 /// whose sshd reads the files it writes below `ssh` in the platform's state directory and logs in
-/// the host's users, the origin of the host's apps ([`gateway::Origin`]), which takes a client's
-/// address from a host of the locket alone, and the blob store when its roles name it. Given its
-/// configuration's `gateway`, it binds TCP ports 80 and 443 and serves [`gateway::Gateway`] there,
-/// its certificates cached below `gateway` in the state directory. On a store host it takes the
+/// the host's users, the origin of the host's apps ([`gateway::Origin`]) and its listeners
+/// ([`gateway::Listeners`]), each to a host of the locket alone, and the blob store when its
+/// roles name it. Given its configuration's `gateway`, it binds each TCP port the gateway serves
+/// and serves [`gateway::Gateway`] there, its certificates cached below `gateway` in the state
+/// directory. On a store host it takes the
 /// log's [`Seat`], opening the log's sealed seed where its configuration carries it: with it, it
 /// leads the log, binding the log's endpoint under the seed's key on any port, with the same
 /// hook, and serving admission and the log there; follows it into its own store, folding that
@@ -85,7 +86,7 @@ pub(crate) fn filter() -> EnvFilter {
 /// # Errors
 ///
 /// `config` failing to read, the endpoint or the gateway's ports failing to bind, a route's
-/// domain refused, a store or ssh's files failing to
+/// domain or host refused, a store or ssh's files failing to
 /// open, a secret failing to open, and a task failing.
 #[cfg_attr(
     not(feature = "test-utils"),
@@ -156,21 +157,25 @@ pub async fn serve(
         },
     );
 
-    let trusted = admission.clone();
-    let origin = gateway::Origin::new(BTreeMap::new(), move |endpoint| {
-        trusted.host(endpoint).is_some()
-    });
+    let host_of = |admission: &Admission| {
+        let admission = admission.clone();
+        move |endpoint: &EndpointId| admission.host(endpoint).is_some()
+    };
+    let origin = gateway::Origin::new(BTreeMap::new(), host_of(&admission));
     router = router.accept(gateway::ALPN, origin.clone());
+    let listeners = gateway::Listeners::new(process.listeners.clone(), host_of(&admission));
+    router = router.accept(gateway::TCP_ALPN, listeners);
     let gateway = match &process.gateway {
-        Some(routes) => {
-            let bind = |port| async move {
-                let bound = TcpListener::bind((Ipv6Addr::UNSPECIFIED, port)).await;
-                bound.with_context(|| format!("failed to bind TCP port {port}"))
-            };
-            let (http, https) = (bind(80).await?, bind(443).await?);
+        Some(served) => {
             let cache = state.join(GATEWAY);
-            let gateway = gateway::Gateway::new(endpoint.clone(), routes, origin, cache)?;
-            Some((gateway, http, https))
+            let gateway = gateway::Gateway::new(endpoint.clone(), served, origin, cache)?;
+            let mut bound = BTreeMap::new();
+            for port in gateway.ports() {
+                let socket = TcpListener::bind((Ipv6Addr::UNSPECIFIED, port)).await;
+                let socket = socket.with_context(|| format!("failed to bind TCP port {port}"))?;
+                bound.insert(port, socket);
+            }
+            Some((gateway, bound))
         }
         None => None,
     };
@@ -209,8 +214,8 @@ pub async fn serve(
             let folds = folds.clone();
             tasks.spawn(async move { relay::follow(folds, held, &path).await });
         }
-        if let Some((gateway, http, https)) = gateway {
-            tasks.spawn(async move { match gateway.serve(http, https).await {} });
+        if let Some((gateway, bound)) = gateway {
+            tasks.spawn(async move { match gateway.serve(bound).await {} });
         }
         if let Some(store) = &store {
             let tags = blobs::Tags::new(store.clone(), host);

@@ -1273,3 +1273,64 @@ fn entries_nothing_names_are_listed() {
         .map(PathBuf::from)
     );
 }
+
+// In a locket with a gateway, the gateway alone answers to names and opens public ports: a name
+// of another host, and a port of another cloud host but its endpoint's UDP port, are refused,
+// naming the host and the role's definition; a host off the cloud opens what it opens.
+#[test]
+fn the_gateway_is_the_public_edge() {
+    let dir = fixture_copy();
+    with_gateway(dir.path());
+    rewrite(dir.path(), MANIFEST, |text| {
+        text + "\n[hosts.forge]\nsystem = { project = \"acme-infra\", zone = \"us-central1-a\", \
+                machine-type = \"c4a-standard-4\", disk = \"100GiB\" }\n"
+    });
+    let declaration = open(dir.path()).expect("the declaration");
+    let required = |host: &str, ports: &[&str], names: &[&str]| {
+        let requirements = Requirements {
+            ports: ports
+                .iter()
+                .map(|port| port.parse().expect("a port"))
+                .collect(),
+            names: names
+                .iter()
+                .map(|name| name.parse().expect("a name"))
+                .collect(),
+            ..Requirements::default()
+        };
+        (name(host), requirements)
+    };
+    let accounts = |requirements: &[(Name, Requirements)]| {
+        let requirements = requirements.iter().cloned().collect();
+        let evaluated = Hosts::Evaluated(&declaration, &requirements, &BTreeMap::new());
+        declaration::accounts(dir.path(), &known_root(), evaluated, None)
+    };
+    let edge = required("edge", &["25/tcp", "443/tcp"], &[]);
+    accounts(&[
+        edge.clone(),
+        required("forge", &["23566/udp"], &[]),
+        required("dev-5", &["22/tcp"], &[]),
+    ])
+    .expect("the gateway's ports alone");
+    for (other, refusal) in [
+        (
+            required("forge", &["25/tcp", "23566/udp"], &[]),
+            "public port `25/tcp` on host `forge`, not the gateway",
+        ),
+        (
+            required("dev-5", &[], &["mail.example.com"]),
+            "name `mail.example.com` on host `dev-5`, not the gateway `edge`",
+        ),
+    ] {
+        let forge = required("forge", &[], &[]);
+        let refused = accounts(&[edge.clone(), forge, other]).expect_err("a public edge beside");
+        assert_eq!(refused.to_string(), refusal);
+        assert!(
+            refused
+                .help()
+                .is_some_and(|help| help.starts_with("`gateway` terminates")),
+            "{:?}",
+            refused.help()
+        );
+    }
+}

@@ -1,6 +1,7 @@
-//! [`Gateway`]: ports 80 and 443 in, each request forwarded to a host that runs its app.
+//! [`Gateway`]: ports 80 and 443 in, each request forwarded to a host that runs its app, and each
+//! listener's port, each connection forwarded to its service.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::fmt;
 use std::io;
@@ -15,26 +16,32 @@ use http::uri::{PathAndQuery, Uri};
 use http::{Request, Response, StatusCode, Version};
 use hyper::body::Incoming;
 use hyper_util::rt::{TokioExecutor, TokioIo};
-use identity::{EndpointId, Host, Id, Report};
+use identity::{EndpointId, Name, Report};
 use iroh::Endpoint;
 use iroh_util::connection_pool::{self, ConnectionPool};
-use protocol::process;
-use tokio::net::TcpListener;
+use protocol::process::{self, Listener};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
-use tokio_rustls_acme::caches::DirCache;
 use tokio_rustls_acme::AcmeConfig;
+use tokio_rustls_acme::caches::DirCache;
 use tracing::{debug, warn};
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::origin::Origin;
 use crate::tls::{self, Certificates};
-use crate::{ALPN, Body, answer, boxed};
+use crate::{ALPN, Body, TCP_ALPN, answer, boxed, tcp};
 
 /// The pause after a failed accept, as in axum's `serve`: the error is most often a full table of
 /// file descriptors, which a pause lets drain.
 const ACCEPT_ERROR: Duration = Duration::from_secs(1);
 
-/// The longest the gateway takes to reach a host that runs an app.
+/// The port the gateway redirects to HTTPS on.
+const HTTP: u16 = 80;
+
+/// The port the gateway serves HTTPS on, and the listeners that open with TLS and name it.
+const HTTPS: u16 = 443;
+
+/// The longest the gateway takes to reach a host that runs an app or a service.
 const CONNECT: Duration = Duration::from_secs(10);
 
 /// The headers of one connection, which a proxy does not forward (RFC 9110, 7.6.1).
@@ -48,7 +55,7 @@ const HOP_BY_HOP: [HeaderName; 6] = [
 ];
 
 /// The locket's public edge on its host: HTTPS for each app's domain, forwarded over iroh to the
-/// first host of the app that answers.
+/// first host of the app that answers, and TCP for each listener, forwarded to its host.
 pub struct Gateway {
     edge: Edge,
     acme: Vec<tls::Acme>,
@@ -66,10 +73,26 @@ impl fmt::Debug for Gateway {
 #[derive(Debug, Clone)]
 struct Edge {
     endpoint: Endpoint,
-    routes: Arc<BTreeMap<String, process::Route>>,
+    routes: Arc<BTreeMap<String, Route>>,
+    services: Arc<BTreeMap<u16, Vec<Service>>>,
     origin: Origin,
-    pool: ConnectionPool,
+    http: ConnectionPool,
+    tcp: ConnectionPool,
     certificates: Certificates,
+}
+
+/// An app as the gateway reaches it: its name, and the endpoints of the hosts that run it.
+#[derive(Debug)]
+struct Route {
+    app: String,
+    hosts: Vec<EndpointId>,
+}
+
+/// A listener as the gateway reaches it: the endpoint of its host, and the listener.
+#[derive(Debug)]
+struct Service {
+    host: EndpointId,
+    listener: Listener,
 }
 
 impl Gateway {
@@ -79,7 +102,8 @@ impl Gateway {
     ///
     /// # Errors
     ///
-    /// [`Error::Domain`](crate::Error::Domain) for a route's domain that is no DNS name.
+    /// [`Error::Domain`] for a route's domain that is no DNS name, and [`Error::Host`] for a
+    /// host `gateway` holds no id of.
     pub fn new(
         endpoint: Endpoint,
         gateway: &process::Gateway,
@@ -102,37 +126,150 @@ impl Gateway {
         acme: impl Fn(&str) -> AcmeConfig<io::Error>,
     ) -> Result<Gateway> {
         let (certificates, acme) = Certificates::new(gateway.routes.keys(), acme)?;
+        let id = |host: &Name| {
+            let id = gateway
+                .hosts
+                .get(host)
+                .ok_or_else(|| Error::Host { host: host.clone() })?;
+            Ok::<_, Error>(EndpointId::from(*id))
+        };
+        let mut routes = BTreeMap::new();
+        for (domain, route) in &gateway.routes {
+            let hosts = route.hosts.iter().map(id).collect::<Result<_>>()?;
+            let app = route.app.clone();
+            routes.insert(domain.clone(), Route { app, hosts });
+        }
+        let mut services = BTreeMap::<u16, Vec<Service>>::new();
+        for (host, listeners) in &gateway.listeners {
+            for listener in listeners {
+                let service = Service {
+                    host: id(host)?,
+                    listener: listener.clone(),
+                };
+                services.entry(listener.port).or_default().push(service);
+            }
+        }
         let mut options = connection_pool::Options::default();
         options.connect_timeout = CONNECT;
         let edge = Edge {
-            pool: ConnectionPool::new(endpoint.clone(), ALPN, options),
+            http: ConnectionPool::new(endpoint.clone(), ALPN, options.clone()),
+            tcp: ConnectionPool::new(endpoint.clone(), TCP_ALPN, options),
             endpoint,
-            routes: Arc::new(gateway.routes.clone()),
+            routes: Arc::new(routes),
+            services: Arc::new(services),
             origin,
             certificates,
         };
         Ok(Gateway { edge, acme })
     }
 
-    /// Serves `http`, port 80, and `https`, port 443, until dropped: each connection on its own
-    /// task, a failed accept retried after a pause, while each domain's certificate is obtained
-    /// and renewed.
-    pub async fn serve(self, http: TcpListener, https: TcpListener) -> Infallible {
-        let mut certificates = JoinSet::new();
+    /// Returns the ports the gateway serves: 80, 443 and each listener's.
+    pub fn ports(&self) -> BTreeSet<u16> {
+        let ports = self.edge.services.keys().copied();
+        [HTTP, HTTPS].into_iter().chain(ports).collect()
+    }
+
+    /// Serves each of `bound`, the socket bound to each port of [`Gateway::ports`], until
+    /// dropped: each connection on its own task, a failed accept retried after a pause, while
+    /// each domain's certificate is obtained and renewed.
+    pub async fn serve(self, bound: BTreeMap<u16, TcpListener>) -> Infallible {
+        let mut tasks = JoinSet::new();
         for (domain, state) in self.acme {
-            certificates.spawn(tls::obtain(domain, state));
+            tasks.spawn(tls::obtain(domain, state));
         }
-        let (redirects, edge) = (self.edge.clone(), self.edge);
-        tokio::select! {
-            never = accept(http, move |tcp, _| redirects.clone().redirect(tcp)) => never,
-            never = accept(https, move |tcp, client| edge.clone().tls(tcp, client)) => never,
+        for (port, listener) in bound {
+            let edge = self.edge.clone();
+            tasks.spawn(async move {
+                match accept(listener, move |tcp, client| {
+                    edge.clone().connection(port, tcp, client)
+                })
+                .await {}
+            });
         }
+        std::future::pending().await
     }
 }
 
 impl Edge {
+    /// Serves `tcp`, from `client` to `port`: on port 80 a redirect; where the port's listeners
+    /// open with TLS, the listener the ClientHello names, or on port 443 the app; on any other
+    /// the port's one listener.
+    async fn connection(self, port: u16, tcp: TcpStream, client: SocketAddr) {
+        if port == HTTP {
+            return self.redirect(tcp).await;
+        }
+        let gateway = match tcp.local_addr() {
+            Ok(gateway) => SocketAddr::new(gateway.ip().to_canonical(), port),
+            Err(error) => return debug!(%client, error = %Report::new(&error), "connection ended"),
+        };
+        let services = self.services.get(&port).map_or(&[][..], Vec::as_slice);
+        let named = port == HTTPS || services.iter().any(|service| service.listener.implicit_tls);
+        if !named {
+            if let Some(service) = services.first() {
+                self.forward_tcp(tcp, client, gateway, service).await;
+            }
+            return;
+        }
+        let (name, tcp) = match tls::hello(tcp).await {
+            Ok(hello) => hello,
+            Err(error) => {
+                return debug!(%client, port, error = %Report::new(&error), "no ClientHello");
+            }
+        };
+        let service = services
+            .iter()
+            .find(|service| Some(&service.listener.name) == name.as_ref());
+        match service {
+            Some(service) => self.forward_tcp(tcp, client, gateway, service).await,
+            None if port == HTTPS => self.tls(tcp, client).await,
+            None => debug!(%client, port, ?name, "no listener at this name"),
+        }
+    }
+
+    /// Forwards `stream`, from `client` to `gateway`, to `service`, behind its PROXY header: on
+    /// the loopback address when its host is this one, else over a new stream of [`TCP_ALPN`] to
+    /// its host.
+    async fn forward_tcp<S>(
+        &self,
+        stream: S,
+        client: SocketAddr,
+        gateway: SocketAddr,
+        service: &Service,
+    ) where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    {
+        let name = &service.listener.name;
+        let header = &tcp::header(client, gateway, name);
+        if service.host == self.endpoint.id() {
+            match tcp::deliver(&service.listener, header).await {
+                Ok(local) => tcp::splice(stream, local, name).await,
+                Err(error) => {
+                    warn!(%name, error = %Report::new(&error), "failed to reach a service")
+                }
+            }
+            return;
+        }
+        let remote = async {
+            let connection = self.tcp.get_or_connect(service.host).await?;
+            let (mut send, receive) = connection.open_bi().await?;
+            tokio::io::AsyncWriteExt::write_all(&mut send, header).await?;
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>((
+                connection,
+                tokio::io::join(receive, send),
+            ))
+        };
+        match remote.await {
+            // The pool keeps the connection while its reference lives: until the splice ends.
+            Ok((_connection, remote)) => tcp::splice(stream, remote, name).await,
+            Err(error) => {
+                let host = service.host;
+                warn!(%name, %host, error = %Report::new(error.as_ref()), "failed to reach a host");
+            }
+        }
+    }
+
     /// Answers each request of `tcp` with `308` to its `https` URL, for a domain served here.
-    async fn redirect(self, tcp: tokio::net::TcpStream) {
+    async fn redirect(self, tcp: TcpStream) {
         let service = hyper::service::service_fn(move |request: Request<Incoming>| {
             let domain = domain(&request).filter(|domain| self.certificates.serves(domain));
             let response = match domain {
@@ -160,7 +297,7 @@ impl Edge {
     }
 
     /// Completes `tcp`'s handshake and forwards each of its requests, from `client`.
-    async fn tls(self, tcp: tokio::net::TcpStream, client: SocketAddr) {
+    async fn tls(self, tcp: tls::Replayed, client: SocketAddr) {
         let (tls, domain) = match self.certificates.accept(tcp).await {
             Ok(Some(accepted)) => accepted,
             Ok(None) => return,
@@ -201,7 +338,7 @@ impl Edge {
         let request = forwarded(request, domain, client);
         let caller = Caller::Client(client);
         for host in &route.hosts {
-            if EndpointId::from(*host) == self.endpoint.id() {
+            if *host == self.endpoint.id() {
                 return self.origin.handle(request, caller).await;
             }
             match self.sender(*host).await {
@@ -232,12 +369,12 @@ impl Edge {
     /// Returns a sender of one request over a new stream to `host`, on the pool's connection.
     async fn sender(
         &self,
-        host: Id<Host>,
+        host: EndpointId,
     ) -> Result<
         hyper::client::conn::http1::SendRequest<Body>,
         Box<dyn std::error::Error + Send + Sync>,
     > {
-        let connection = self.pool.get_or_connect(host.into()).await?;
+        let connection = self.http.get_or_connect(host).await?;
         let (send, receive) = connection.open_bi().await?;
         let stream = TokioIo::new(tokio::io::join(receive, send));
         let (sender, driver) = hyper::client::conn::http1::handshake(stream).await?;
@@ -255,7 +392,7 @@ impl Edge {
 /// Accepts each connection of `listener`, handing it to `serve` on its own task.
 async fn accept<F, S>(listener: TcpListener, serve: S) -> Infallible
 where
-    S: Fn(tokio::net::TcpStream, SocketAddr) -> F,
+    S: Fn(TcpStream, SocketAddr) -> F,
     F: Future<Output = ()> + Send + 'static,
 {
     loop {

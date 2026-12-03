@@ -1,5 +1,5 @@
-//! A gateway and a host that runs an app, in one process over iroh on loopback, the gateway's
-//! certificates from the ACME crate's test CA.
+//! A gateway and a host that runs an app and services, in one process over iroh on loopback, the
+//! gateway's certificates from the ACME crate's test CA.
 
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -14,21 +14,64 @@ use iroh::address_lookup::memory::MemoryLookup;
 use iroh::endpoint::presets;
 use iroh::protocol::Router;
 use iroh::{Endpoint, RelayMode, SecretKey};
-use protocol::process;
+use protocol::process::{self, Listener};
+use proxy_header::io::ProxiedStream;
+use proxy_header::{ParseConfig, ProxyHeader};
 use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{CertificateDer, ServerName};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsConnector;
 use tokio_rustls_acme::AcmeConfig;
 use tokio_rustls_acme::caches::TestCache;
 
-use crate::{ALPN, Caller, Gateway, Handler, Origin, answer};
+use crate::{ALPN, Caller, Gateway, Handler, Listeners, Origin, TCP_ALPN, answer};
 
 /// The domain the app runs at, on the other host.
 const REMOTE: &str = "example.org";
 
 /// The domain the app runs at, on the gateway's own host.
 const LOCAL: &str = "local.example.org";
+
+/// The name of the services, on the other host.
+const MAIL: &str = "mail.example.org";
+
+/// The name of a service on port 443, on the gateway's own host.
+const JMAP: &str = "jmap.example.org";
+
+/// Binds a TCP socket on loopback.
+async fn bind() -> TcpListener {
+    TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .expect("a socket")
+}
+
+/// Sends `first` to the gateway at `at` and returns the PROXY header `service` reads before it,
+/// with the client's address, once `service` has answered and the client read the answer.
+async fn through(
+    at: SocketAddr,
+    service: &TcpListener,
+    first: &[u8],
+) -> (ProxyHeader<'static>, SocketAddr) {
+    let mut client = TcpStream::connect(at).await.expect("a connection");
+    let from = client.local_addr().expect("an address");
+    client.write_all(first).await.expect("the first bytes");
+    let (tcp, _) = service.accept().await.expect("the forwarded connection");
+    let mut proxied = ProxiedStream::create_from_tokio(tcp, ParseConfig::default())
+        .await
+        .expect("a PROXY header");
+    let mut read = vec![0; first.len()];
+    proxied
+        .read_exact(&mut read)
+        .await
+        .expect("the first bytes");
+    assert_eq!(read, first);
+    proxied.write_all(b"ok").await.expect("an answer");
+    let mut answer = [0; 2];
+    client.read_exact(&mut answer).await.expect("the answer");
+    assert_eq!(&answer, b"ok");
+    (proxied.proxy_header().clone().into_owned(), from)
+}
 
 /// Binds an endpoint under `key` on loopback with relays disabled, which `lookup` finds.
 async fn endpoint(key: u8, lookup: &MemoryLookup) -> Endpoint {
@@ -94,7 +137,8 @@ impl Client {
 // A request to an app's domain reaches the app on the host that runs it, over iroh, or on the
 // gateway's own host in process, as the client at its address; a request naming another domain
 // than its connection's is answered 421; a name with no route gets no TLS; port 80 redirects to
-// HTTPS. An endpoint the origin does not trust is the caller, whatever it names.
+// HTTPS. An endpoint the origin does not trust is the caller, whatever it names. A connection
+// to a listener's port reaches its service.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_reaches_its_app_on_the_host_that_runs_it() {
     let lookup = MemoryLookup::new();
@@ -105,16 +149,40 @@ async fn a_request_reaches_its_app_on_the_host_that_runs_it() {
         BTreeMap::from([(REMOTE.to_owned(), echo("remote"))]),
         move |id| *id == gateway_id,
     );
-    let router = Router::builder(host.clone()).accept(ALPN, origin).spawn();
+    let (smtp, imaps, jmap) = (bind().await, bind().await, bind().await);
+    let listener = |name: &str, port, local: &TcpListener, implicit_tls| Listener {
+        name: name.to_owned(),
+        port,
+        local: local.local_addr().expect("an address").port(),
+        implicit_tls,
+    };
+    let listeners = vec![
+        listener(MAIL, 25, &smtp, false),
+        listener(MAIL, 993, &imaps, true),
+    ];
+    let router = Router::builder(host.clone())
+        .accept(ALPN, origin)
+        .accept(
+            TCP_ALPN,
+            Listeners::new(listeners.clone(), move |id| *id == gateway_id),
+        )
+        .spawn();
 
-    let route = |app: &str, host: &Endpoint| process::Route {
+    let name = |name: &str| name.parse::<identity::Name>().expect("a name");
+    let id = |endpoint: &Endpoint| endpoint.id().to_string().parse().expect("a host's id");
+    let route = |app: &str, host: &str| process::Route {
         app: app.to_owned(),
-        hosts: vec![host.id().to_string().parse().expect("a host's id")],
+        hosts: vec![name(host)],
     };
     let routes = process::Gateway {
+        hosts: BTreeMap::from([(name("edge"), id(&gateway)), (name("host"), id(&host))]),
         routes: BTreeMap::from([
-            (REMOTE.to_owned(), route("remote", &host)),
-            (LOCAL.to_owned(), route("local", &gateway)),
+            (REMOTE.to_owned(), route("remote", "host")),
+            (LOCAL.to_owned(), route("local", "edge")),
+        ]),
+        listeners: BTreeMap::from([
+            (name("host"), listeners),
+            (name("edge"), vec![listener(JMAP, 443, &jmap, true)]),
         ]),
     };
     let local = Origin::new(BTreeMap::from([(LOCAL.to_owned(), echo("local"))]), |_| {
@@ -133,17 +201,16 @@ async fn a_request_reaches_its_app_on_the_host_that_runs_it() {
         AcmeConfig::new([domain]).cache(cache.expect("a cache of each domain"))
     };
     let edge = Gateway::with_acme(gateway.clone(), &routes, local, acme).expect("a gateway");
-    let http = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .await
-        .expect("port 80");
-    let https = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .await
-        .expect("port 443");
-    let (http_address, https_address) = (
-        http.local_addr().expect("an address"),
-        https.local_addr().expect("an address"),
-    );
-    let serving = tokio::spawn(edge.serve(http, https));
+    let mut bound = BTreeMap::new();
+    let mut at = BTreeMap::new();
+    for port in edge.ports() {
+        let socket = bind().await;
+        at.insert(port, socket.local_addr().expect("an address"));
+        bound.insert(port, socket);
+    }
+    assert_eq!(at.keys().copied().collect::<Vec<_>>(), [25, 80, 443, 993]);
+    let (http_address, https_address) = (at[&80], at[&443]);
+    let serving = tokio::spawn(edge.serve(bound));
 
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut config = rustls::ClientConfig::builder_with_provider(provider)
@@ -153,7 +220,7 @@ async fn a_request_reaches_its_app_on_the_host_that_runs_it() {
         .with_no_client_auth();
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     let client = Client {
-        tls: TlsConnector::from(Arc::new(config)),
+        tls: TlsConnector::from(Arc::new(config.clone())),
         https: https_address,
     };
 
@@ -229,6 +296,29 @@ async fn a_request_reaches_its_app_on_the_host_that_runs_it() {
         .to_bytes();
     let caller = Caller::Endpoint(stranger.id());
     assert_eq!(body, format!("remote / {caller:?}").as_bytes());
+
+    // A connection to a listener's port reaches its service behind a PROXY header naming the
+    // client, the gateway's port and the listener: by port alone, or by the ClientHello's name,
+    // on another host or on the gateway's own, port 443 among them.
+    let hello = |name: &str| {
+        let server = ServerName::try_from(name.to_owned()).expect("a name");
+        let mut connection =
+            rustls::ClientConnection::new(Arc::new(config.clone()), server).expect("a client");
+        let mut hello = Vec::new();
+        connection.write_tls(&mut hello).expect("a ClientHello");
+        hello
+    };
+    for (port, service, first, name) in [
+        (25, &smtp, b"EHLO client\r\n".to_vec(), MAIL),
+        (993, &imaps, hello(MAIL), MAIL),
+        (443, &jmap, hello(JMAP), JMAP),
+    ] {
+        let (header, from) = through(at[&port], service, &first).await;
+        let address = header.proxied_address().expect("an address");
+        assert_eq!(address.source, from);
+        assert_eq!(address.destination.port(), port);
+        assert_eq!(header.authority(), Some(name));
+    }
 
     serving.abort();
     router.shutdown().await.expect("the router stops");

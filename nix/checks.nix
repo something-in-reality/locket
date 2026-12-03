@@ -363,12 +363,122 @@
         # A NixOS host's firewall admits its endpoint's UDP port, and what its modules open, here
         # the fixture's openssh its port 22; its cloud firewall rule, derived from it, admits the
         # same. On Arm every host, the base system among them, has the PL011 serial port
-        # `ttyAMA0` as a console, as Compute Engine's is.
+        # `ttyAMA0` as a console, as Compute Engine's is. The gateway's host, `edge`, opens 80,
+        # 443 and each listener's port, answers to each app domain and listener name, and its
+        # process holds every host's listeners, as a listener's host's holds its own; a plain
+        # listener on 443 and a listener's name that is an app's domain are refused on the
+        # gateway, and a listener in a locket with no gateway on its host.
         cloud =
           let
             own = (here "dev-5").config;
             serial = "console=ttyAMA0,115200";
+            # `dev-5` stating `listeners`, beside `edge` when `gateway`, as one locket's systems.
+            ingress =
+              listeners: gateway:
+              let
+                on =
+                  configuration:
+                  self.lib.compose {
+                    inherit configuration;
+                    infrastructure = ../crates/declaration/tests/fixture;
+                    inputs = { inherit (inputs) nixpkgs nix-darwin; };
+                    systems = locket;
+                  };
+                dev-5 = rendered "dev-5" // {
+                  platform = system;
+                };
+                locket = {
+                  dev-5 = (on dev-5).extendModules { modules = [ { locket.listeners = listeners; } ]; };
+                }
+                // lib.optionalAttrs gateway {
+                  edge = on (
+                    dev-5
+                    // {
+                      name = "edge";
+                      process = dev-5.process // {
+                        gateway = {
+                          hosts = { };
+                          routes."example.org" = {
+                            app = "site";
+                            hosts = [ "dev-5" ];
+                          };
+                        };
+                      };
+                    }
+                  );
+                };
+              in
+              locket;
+            # The messages of the gateway's assertions `system` fails.
+            refusals =
+              system:
+              map (assertion: assertion.message) (
+                lib.filter (
+                  assertion:
+                  !assertion.assertion
+                  && lib.any (prefix: lib.hasPrefix prefix assertion.message) [
+                    "port "
+                    "duplicate port "
+                    "listener name "
+                    "missing role "
+                  ]
+                ) system.config.assertions
+              );
+            mail = [
+              {
+                name = "mail.example.org";
+                port = 25;
+                local = 10025;
+              }
+              {
+                name = "mail.example.org";
+                port = 993;
+                local = 10993;
+                implicit-tls = true;
+              }
+            ];
+            served = ingress mail true;
+            edge = served.edge.config;
+            refused = listener: gateway: refusals (ingress (mail ++ [ listener ]) gateway).${if gateway then "edge" else "dev-5"};
           in
+          assert lib.all (port: lib.elem port edge.networking.firewall.allowedTCPPorts) [
+            25
+            80
+            443
+            993
+          ];
+          assert edge.locket.names == [
+            "example.org"
+            "mail.example.org"
+          ];
+          assert map (listener: listener.port) edge.locket.process.gateway.listeners.dev-5 == [
+            25
+            993
+          ];
+          assert map (listener: listener.local) served.dev-5.config.locket.process.listeners == [
+            10025
+            10993
+          ];
+          assert !(edge.locket.process ? listeners);
+          assert refusals served.edge == [ ] && refusals served.dev-5 == [ ];
+          assert
+            refused {
+              name = "web.example.org";
+              port = 443;
+              local = 10443;
+            } true == [
+              "port 443 claimed by the gateway's apps and listener `web.example.org` of host `dev-5`\nhelp: services share a port only when each sets `implicit-tls` and has a name of its own"
+            ];
+          assert
+            refused {
+              name = "example.org";
+              port = 993;
+              local = 11993;
+              implicit-tls = true;
+            } true == [
+              "listener name `example.org` is the domain of app `site`\nhelp: a name is an app's or a listener's, since the gateway routes it by name"
+            ];
+          assert lib.length (refusals (ingress mail false).dev-5) == 2;
           assert own.networking.firewall.allowedUDPPorts == [ 23566 ];
           assert own.networking.firewall.allowedTCPPorts == [ 22 ];
           assert

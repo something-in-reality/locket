@@ -8,7 +8,7 @@ use nix::FileSystemObject;
 use nix::Platform;
 use protocol::process::RekeyedSecret;
 use provision::dns::{Content, Domain};
-use provision::google_cloud::{self, Architecture};
+use provision::google_cloud::{self, Architecture, Port, Protocol};
 use provision::resend::Key;
 use provision::{ACCOUNTS, Keys, Provider, Requirements};
 use secrecy::SecretString;
@@ -147,6 +147,9 @@ pub fn accounts<'a>(
     let mut declaration = provision::Declared::new(accounts)?;
     match hosts {
         Hosts::Evaluated(declared, requirements, previous) => {
+            if let Some(gateway) = declared.gateway() {
+                public(declared, gateway, requirements)?;
+            }
             let chain = crate::manifest::lockets(infrastructure)?
                 .into_keys()
                 .filter(|name| name != declared.name())
@@ -182,6 +185,47 @@ pub fn accounts<'a>(
         Hosts::Absent => {}
     }
     Ok(declaration.open(|provider| token(&directory, root, provider), images))
+}
+
+/// Refuses, in `locket` with `gateway`, a name a host other than the gateway's answers to, and a
+/// port another cloud host's firewall opens but its endpoint's: the gateway is the locket's
+/// public edge.
+///
+/// # Errors
+///
+/// [`Error::Declared`] naming the host and the name or port, with the role's definition.
+fn public(
+    locket: &Locket,
+    gateway: &Host,
+    requirements: &BTreeMap<Name, Requirements>,
+) -> Result<()> {
+    let endpoint = Port::new(Protocol::Udp, protocol::Relay::PORT);
+    let role = crate::Role::Gateway;
+    let refused =
+        |what: String| Error::declared_with_help(what, format!("`{role}` {}", role.definition()));
+    for host in locket.hosts().filter(|host| host.name() != gateway.name()) {
+        let Some(required) = requirements.get(host.name()) else {
+            continue;
+        };
+        let name = host.name();
+        if let Some(domain) = required.names.first() {
+            let gateway = gateway.name();
+            return Err(refused(format!(
+                "name `{domain}` on host `{name}`, not the gateway `{gateway}`"
+            )));
+        }
+        let cloud = matches!(host.machine(), Machine::Cloud(_));
+        if let Some(port) = required
+            .ports
+            .iter()
+            .find(|port| cloud && **port != endpoint)
+        {
+            return Err(refused(format!(
+                "public port `{port}` on host `{name}`, not the gateway"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Returns the keys of `locket`'s hosts with each host's seed under `root`: each Resend key a
@@ -266,10 +310,7 @@ pub fn unopened(root: &Seed<Root>, locket: &Locket, previous: &Previous) -> Vec<
 
 /// Returns `host` as its Google Cloud project's resources derive it, if it is a cloud host; its
 /// firewall admits `ports`, those its system's firewall admits.
-fn cloud(
-    host: &Host,
-    ports: impl IntoIterator<Item = google_cloud::Port>,
-) -> Option<google_cloud::Host> {
+fn cloud(host: &Host, ports: impl IntoIterator<Item = Port>) -> Option<google_cloud::Host> {
     let Machine::Cloud(cloud) = host.machine() else {
         return None;
     };

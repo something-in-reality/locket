@@ -17,10 +17,7 @@ use iroh::endpoint::Connection;
 use iroh::protocol::{AcceptError, ProtocolHandler};
 use tracing::debug;
 
-use crate::{ALPN, Body, Handler, answer, boxed};
-
-/// Whether an endpoint may name the client it forwards: a host of the locket.
-type Trusted = Arc<dyn Fn(&EndpointId) -> bool + Send + Sync>;
+use crate::{ALPN, Body, Handler, Trusted, answer, boxed};
 
 /// A host's apps, each at its domain: the [`ProtocolHandler`] of [`ALPN`], and the gateway's way
 /// to an app on its own host.

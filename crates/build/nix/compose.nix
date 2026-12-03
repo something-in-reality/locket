@@ -2,8 +2,9 @@
 # tree `infrastructure`, the locket's locked flake `inputs`, and the locket's `systems` by host
 # name, through nixpkgs' `lib.nixosSystem` or nix-darwin's `lib.darwinSystem` by the
 # configuration's class. A darwin host reads of its guests' systems the devices each states; a
-# guest's system reads nothing of its hypervisor's, so the systems refer to each other without a
-# cycle. lib.outputs calls it for each host of a locket's flake.
+# guest's system reads nothing of its hypervisor's; the gateway's host reads every host's
+# `locket.listeners`, and every NixOS host whether another holds the gateway; so the systems
+# refer to each other without a cycle. lib.outputs calls it for each host of a locket's flake.
 #
 # What a module reads outside a host's whole system, as `locket.requirements` is read, fails by
 # `throw`; what matters to the toplevel alone fails by an assertion.
@@ -95,7 +96,7 @@ let
     nixos = lib.nixosSystem {
       specialArgs = { inherit inputs; };
       modules = [
-        (import ./modules/nixos composed)
+        (import ./modules/nixos (composed // { inherit systems; }))
         defined
       ]
       # A guest runs what the hypervisor's machine expects of it.
