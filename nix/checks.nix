@@ -151,6 +151,13 @@
             cargoClippyExtraArgs = "--all-targets -- --deny warnings";
           }
         );
+        # The dependency graph deny.toml bans from: no ring.
+        deny = craneLib.cargoDeny (
+          commonArgs
+          // {
+            cargoDenyChecks = "bans";
+          }
+        );
         # Every test of the workspace, the compile-fail tests among them, then its doctests, which
         # reuse the libraries the tests built.
         tests = craneLib.cargoNextest (
