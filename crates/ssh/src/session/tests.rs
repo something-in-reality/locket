@@ -1,7 +1,7 @@
 use identity::{Host, Root, Seed};
+use russh::ChannelId;
 use russh::keys::PrivateKey;
 use russh::server::{self, Auth, ChannelOpenHandle, VerifiedPublicKey};
-use russh::ChannelId;
 
 use super::*;
 
@@ -147,7 +147,10 @@ async fn an_unauthorized_user_key_is_refused() {
     let refused = Session::connect(serve(&seed, &other), &Keys::from(&seed), "dyl")
         .await
         .expect_err("another user key");
-    assert!(matches!(&refused, Error::Refused { user } if user == "dyl"), "{refused:?}");
+    assert!(
+        matches!(&refused, Error::Refused { user } if user == "dyl"),
+        "{refused:?}"
+    );
 }
 
 // A command the host refuses to start is a failure, not an exit.
@@ -158,7 +161,12 @@ async fn a_refused_request_is_an_error() {
         .await
         .expect("a session");
     let refused = session
-        .exec(&[], tokio::io::empty(), tokio::io::sink(), tokio::io::sink())
+        .exec(
+            &[],
+            tokio::io::empty(),
+            tokio::io::sink(),
+            tokio::io::sink(),
+        )
         .await
         .expect_err("a refused shell");
     assert!(matches!(refused, Error::Request), "{refused:?}");
@@ -183,43 +191,43 @@ fn a_disabled_control_character_is_encoded_as_ssh_encodes_it() {
     assert_eq!(control(0x03), 0x03);
 }
 
-    // A read of the threaded input returns what was written while the input stays open, and the
-    // runtime then shuts down at once; the input's end ends the stream.
-    #[test]
-    fn threaded_input_never_holds_the_runtime() {
-        use std::io::Write as _;
-        use tokio::io::AsyncReadExt as _;
+// A read of the threaded input returns what was written while the input stays open, and the
+// runtime then shuts down at once; the input's end ends the stream.
+#[test]
+fn threaded_input_never_holds_the_runtime() {
+    use std::io::Write as _;
+    use tokio::io::AsyncReadExt as _;
 
-        let (input, mut held) = io::pipe().expect("a pipe");
-        held.write_all(b"ssh").expect("a write");
-        let ran = std::thread::spawn(move || {
-            let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-            let read = runtime.block_on(async {
-                let mut stream = threaded(input).expect("a stream");
-                let mut read = [0; 3];
-                stream.read_exact(&mut read).await.map(|_| read)
-            });
-            drop(runtime);
-            read
-        });
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while !ran.is_finished() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "expected the read and the runtime's shutdown within 10 s"
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert_eq!(&ran.join().expect("the thread").expect("a read"), b"ssh");
-
-        let (input, mut held) = io::pipe().expect("a pipe");
-        held.write_all(b"end").expect("a write");
-        drop(held);
+    let (input, mut held) = io::pipe().expect("a pipe");
+    held.write_all(b"ssh").expect("a write");
+    let ran = std::thread::spawn(move || {
         let runtime = tokio::runtime::Runtime::new().expect("a runtime");
         let read = runtime.block_on(async {
-            let mut read = Vec::new();
             let mut stream = threaded(input).expect("a stream");
-            stream.read_to_end(&mut read).await.map(|_| read)
+            let mut read = [0; 3];
+            stream.read_exact(&mut read).await.map(|_| read)
         });
-        assert_eq!(read.expect("the input to its end"), b"end");
+        drop(runtime);
+        read
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !ran.is_finished() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "expected the read and the runtime's shutdown within 10 s"
+        );
+        std::thread::sleep(Duration::from_millis(20));
     }
+    assert_eq!(&ran.join().expect("the thread").expect("a read"), b"ssh");
+
+    let (input, mut held) = io::pipe().expect("a pipe");
+    held.write_all(b"end").expect("a write");
+    drop(held);
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+    let read = runtime.block_on(async {
+        let mut read = Vec::new();
+        let mut stream = threaded(input).expect("a stream");
+        stream.read_to_end(&mut read).await.map(|_| read)
+    });
+    assert_eq!(read.expect("the input to its end"), b"end");
+}

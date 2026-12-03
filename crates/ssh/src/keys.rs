@@ -61,7 +61,6 @@ impl Keys {
     pub(crate) fn user_public(&self) -> Result<String> {
         Ok(self.user.public_key().to_openssh()?)
     }
-
 }
 
 impl fmt::Debug for Keys {

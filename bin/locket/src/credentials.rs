@@ -65,7 +65,8 @@ impl<'a> Credentials<'a> {
                 let exit = session.exec(&argv, &input[..], sink(), sink()).await;
                 // The command has ended: a connection that fails to close carries nothing more.
                 let _ = session.close().await;
-                let exit = exit.with_context(|| format!("failed to run a command on host `{host}`"))?;
+                let exit =
+                    exit.with_context(|| format!("failed to run a command on host `{host}`"))?;
                 Ok(exit.code())
             }
             .boxed()
@@ -209,7 +210,9 @@ mod tests {
         stdin.write_all(input).await?;
         drop(stdin);
         let status = child.wait().await?;
-        Ok(u8::try_from(status.code().context("a signal ended the command")?)?)
+        Ok(u8::try_from(
+            status.code().context("a signal ended the command")?,
+        )?)
     }
 
     /// Opens, under `root`, a declaration in `dir` of two NixOS hosts, `a` and `b`, and a Mac

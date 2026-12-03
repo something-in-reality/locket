@@ -56,7 +56,11 @@ impl FromStr for Target {
 /// Opens an SSH session to the target as its user, or this process's user, and runs `command`
 /// there with this process's standard streams, or the user's login shell when it is empty, as
 /// [`ssh::Session::attach`] runs it. Returns the command's exit code.
-pub(crate) async fn run(settings: &Settings, target: Target, command: &[String]) -> Result<ExitCode> {
+pub(crate) async fn run(
+    settings: &Settings,
+    target: Target,
+    command: &[String],
+) -> Result<ExitCode> {
     let source = match settings::nearest(&settings.start(Path::new("."))?) {
         Some(top) => {
             let (name, file) = settings.locket_of(&top, &target.host)?;
@@ -134,7 +138,9 @@ const HYPERVISOR: &str = "Applications/Hypervisor.app/Contents/MacOS/hypervisor"
 /// Returns a stream to the sshd of this Mac's guest `name` through its hypervisor, where this
 /// machine is a Mac holding the guest's configuration and the guest answers there; otherwise
 /// `None`, and the guest is reached over iroh.
-async fn guest(name: &Name) -> Option<impl AsyncRead + AsyncWrite + Unpin + Send + 'static + use<>> {
+async fn guest(
+    name: &Name,
+) -> Option<impl AsyncRead + AsyncWrite + Unpin + Send + 'static + use<>> {
     if !cfg!(target_os = "macos") {
         return None;
     }
@@ -240,7 +246,11 @@ mod tests {
             .expect("an answering guest");
         let silent = program("silent", "exit 1");
         assert!(hypervisor(&silent, &file).await.is_none());
-        assert!(hypervisor(&dir.path().join("absent"), &file).await.is_none());
+        assert!(
+            hypervisor(&dir.path().join("absent"), &file)
+                .await
+                .is_none()
+        );
 
         stream.write_all(b" and host").await.expect("a write");
         let mut read = [0; 14];
