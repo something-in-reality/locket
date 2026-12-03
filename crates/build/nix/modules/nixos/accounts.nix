@@ -33,47 +33,20 @@ let
     map (port: "${toString port}/${protocol}") ports
     ++ map (range: "${toString range.from}-${toString range.to}/${protocol}") ranges;
 
-  # A DNS name: labels joined by dots, without a trailing dot.
-  domain = types.strMatching "[^.[:space:]]+(\\.[^.[:space:]]+)*";
+  dns = import ../dns.nix lib;
+  inherit (dns) domain;
 
   # A secret's name: lowercase letters, digits, dots, dashes and underscores, from a letter or a
   # digit.
   secret = types.strMatching "[a-z0-9][a-z0-9._-]*";
 
-  record = types.submodule {
-    options = {
-      type = mkOption {
-        type = types.enum [
-          "A"
-          "AAAA"
-          "CNAME"
-          "MX"
-          "TXT"
-        ];
-        description = "The record's type.";
-      };
-      name = mkOption {
-        type = types.nullOr domain;
-        default = null;
-        example = "_dmarc";
-        description = "The record's name, relative to the name it is listed under; null for that name itself.";
-      };
-      content = mkOption {
-        type = types.nullOr types.str;
-        default = null;
-        description = "The record's content: an address, a host name, or a TXT record's text; null for a DKIM record, which states `dkim`.";
-      };
-      dkim = mkOption {
-        type = types.nullOr secret;
-        default = null;
-        example = "dkim";
-        description = "Of a TXT record, in place of `content`: the name of an Ed25519 signing key a service of the host reads (`systemd.services.<unit>.secrets.<name> = \"ed25519\"`), whose public key the record holds as `v=DKIM1; k=ed25519; p=<base64>` (RFC 8463). The service signs with the key at `%d/<name>`. Large receivers may not verify Ed25519 signatures, so a domain normally signs with an RSA key as well, a sealed secret and a `content` record.";
-      };
-      priority = mkOption {
-        type = types.nullOr (types.ints.between 0 65535);
-        default = null;
-        description = "An MX record's priority.";
-      };
+  # A host's record, which may hold the public key of a signing key one of its services reads.
+  record = dns.record {
+    dkim = mkOption {
+      type = types.nullOr secret;
+      default = null;
+      example = "dkim";
+      description = "Of a TXT record, in place of `content`: the name of an Ed25519 signing key a service of the host reads (`systemd.services.<unit>.secrets.<name> = \"ed25519\"`), whose public key the record holds as `v=DKIM1; k=ed25519; p=<base64>` (RFC 8463). The service signs with the key at `%d/<name>`. Large receivers may not verify Ed25519 signatures, so a domain normally signs with an RSA key as well, a sealed secret and a `content` record.";
     };
   };
 in
@@ -92,7 +65,7 @@ in
             contains the name; a name in no declared zone fails `deploy`. Only a cloud host has
             a public address its provider reports: on any other host a name fails `deploy`. A
             name belongs to one host: another host naming it, or an A, AAAA or CNAME record at it
-            from a zone's files or `locket.dns`, fails `deploy`, naming both.
+            from any `locket.dns`, fails `deploy`, naming both.
 
             `locket diff` lists each record with the host it comes from; one whose address
             exists only once `deploy` reserves it is listed pending and made by the same
@@ -127,11 +100,13 @@ in
             `accounts/cloudflare/<zone>.toml` that contains it; a name in no declared zone fails
             `deploy`. Definitions from several modules merge.
 
-            Each record joins the records of its zone's files, marked as the locket's and the
-            host's by its comment, `locket <id> <host>`, which Cloudflare holds to 100
-            characters, so a host whose name is over 40 characters fails `deploy`. A zone is held
-            to its files and to its locket's hosts, and records another locket of a chain marks
-            are left to it. One record from two sources, two hosts, a host and a zone's file, or
+            Each record is marked as the locket's and the host's by its comment, `locket <id>
+            <host>`, which Cloudflare holds to 100 characters, so a host whose name is over 40
+            characters fails `deploy`. A zone holds what its locket's hosts and modules state
+            alone: a record nothing states is removed, and records another locket of a chain
+            marks are left to it. A record that uses no host's name, such as a placeholder
+            address, is stated in the `locket.dns` of a module `[locket] modules` lists. One
+            record, or one name's CNAME, from two sources, two hosts, a host and the locket, or
             one host twice, fails `deploy`, naming both; one locket's `deploy` does not see
             another's records, so a record two lockets of a chain declare is not caught.
             `locket diff` lists each record with the host it comes from, and removing it removes

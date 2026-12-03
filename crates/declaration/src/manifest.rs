@@ -11,7 +11,7 @@ use serde::{Deserialize, Deserializer};
 
 use crate::error::{Error, Result};
 use crate::host::{Class, Declared, Machine, StateVersion};
-use crate::tree::{self, Imports};
+use crate::tree::{self, Import, Imports, ModuleName};
 
 /// The file of a single locket, at the top of its directory.
 pub const LOCKET: &str = "locket.toml";
@@ -250,6 +250,9 @@ pub(crate) struct Locket {
     /// The state version of the hosts of each class.
     #[serde(default)]
     pub(crate) state_version: StateVersions,
+    /// The modules whose parts' `locket` module states what the locket holds beside its hosts.
+    #[serde(default)]
+    pub(crate) modules: Vec<ModuleName>,
 }
 
 impl Document {
@@ -363,6 +366,13 @@ impl Document {
                 format!("the locket has no {class} host"),
             ));
         }
+        let mut seen = BTreeSet::new();
+        if let Some(twice) = self.locket.modules.iter().find(|name| !seen.insert(*name)) {
+            return Err(Error::declared(format!(
+                "duplicate `{}` in `[locket] modules`",
+                twice.as_str()
+            )));
+        }
         for (host, declared) in &self.hosts {
             let modules = declared
                 .modules
@@ -469,9 +479,10 @@ impl Manifest {
         })
     }
 
-    /// Walks every directory the manifest's hosts import, once.
+    /// Walks every directory the manifest's hosts and `[locket] modules` import, once.
     pub(crate) fn walk(&self) -> Result<Imports> {
         let mut imports = Imports::default();
+        imports.walk(&self.directory, self.modules())?;
         for (host, declared) in &self.document.hosts {
             imports
                 .walk(&self.directory, declared.imports())
@@ -481,6 +492,11 @@ impl Manifest {
                 })?;
         }
         Ok(imports)
+    }
+
+    /// Returns the imports of `[locket] modules`.
+    pub(crate) fn modules(&self) -> impl Iterator<Item = Import<'_>> {
+        self.document.locket.modules.iter().map(Import::Module)
     }
 }
 

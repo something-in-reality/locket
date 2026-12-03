@@ -1,5 +1,6 @@
-//! What `lib.compose` writes of declaration's fixture hosts, committed under `tests/composed/`
-//! by the flake's `configuration` check, reads back as the types that read it from a system.
+//! What `lib.compose` writes of declaration's fixture hosts, and `lib.locket` of
+//! `tests/locket/`, committed under `tests/composed/` by the flake's `configuration` check, reads
+//! back as the types that read it from a system and a locket.
 
 use std::path::PathBuf;
 
@@ -40,4 +41,14 @@ fn composed_files_parse() {
     let mac: Requirements =
         serde_json::from_str(&composed("laptop", "requirements.json")).expect("requirements");
     assert_eq!(mac.accounts, provision::Requirements::default());
+}
+
+// The records the locket's own module states read as `deploy` reads them, with their proxying.
+#[test]
+fn the_lockets_records_parse() {
+    let records: provision::dns::Records =
+        serde_json::from_str(&composed("locket", "records.json")).expect("records");
+    let stated: Vec<_> = records.values().flatten().collect();
+    assert_eq!(stated.len(), 1);
+    assert_eq!(stated[0].proxied, Some(true));
 }

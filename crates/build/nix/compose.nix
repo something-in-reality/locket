@@ -30,45 +30,11 @@ let
       ) configuration.guests;
     };
 
-  # One part of infrastructure, a `.nix` file or a directory, or one managed file, alone in the
-  # store, so the system changes only with the files its configuration names; less a part's
-  # `home/` tree, whose files are managed files with store copies of their own, and its
-  # `secrets/`, which reach the system rekeyed through its process. The name is constant, since a
-  # store name refuses the leading period a managed file's name may carry.
-  source =
-    path:
-    let
-      root = "${infrastructure}/${path}";
-    in
-    builtins.path {
-      path = root;
-      name = "source";
-      filter =
-        below: type:
-        !(
-          type == "directory"
-          && lib.elem below [
-            "${root}/home"
-            "${root}/secrets"
-          ]
-        );
-    };
-
-  # The part at `path` of the declaration, one of the configuration's `modules`, which
-  # `declaration` lists: each part of the modules a host takes, and each user's folder, one part.
-  # A part is `{ inputs?; nixos?; darwin?; }`: the module for NixOS hosts, the module for darwin
-  # hosts, and its `inputs`, which locket writes into the locket's flake and each module receives
-  # as `inputs`. The host's class imports its own; any other key is refused by name.
-  module =
-    path:
-    let
-      file = import (source path);
-      others = lib.subtractLists [ "nixos" "darwin" "inputs" ] (lib.attrNames file);
-    in
-    if others != [ ] then
-      throw "unknown attributes in `${path}`: ${lib.concatStringsSep ", " others}\nhelp: use `inputs`, `nixos` or `darwin`"
-    else
-      lib.setDefaultModuleLocation path (file.${class} or { });
+  # Each part's store copy, and its module of the host's class, as parts.nix reads them: each part
+  # of the modules a host takes, and each user's folder, one part.
+  parts = import ./parts.nix { inherit lib infrastructure; };
+  inherit (parts) source;
+  module = parts.module class;
 
   # `host`, less its process, which the secrets' module composes, with the value of each field
   # build omits where it is absent: on the base system no name and no membership; on NixOS no

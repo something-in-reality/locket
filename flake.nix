@@ -54,9 +54,11 @@
         ./nix/dev.nix
       ];
       # What a locket's flake calls: `lib.outputs`, the `outputs` of the flake `build` writes,
-      # which composes each host with `lib.compose`.
+      # which composes each host with `lib.compose` and evaluates the locket's own modules with
+      # `lib.locket`.
       flake.lib = {
         compose = import ./crates/build/nix/compose.nix { inherit self; };
+        locket = import ./crates/build/nix/locket.nix;
         outputs = import ./crates/build/nix/outputs.nix { inherit self; };
       };
     };

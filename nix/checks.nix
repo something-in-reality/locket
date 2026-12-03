@@ -67,11 +67,20 @@
         };
       };
 
+      # What lib.locket evaluates of crates/build/tests/locket, whose module `zones` states a
+      # record of the locket's own, as the locket's `[locket] modules`.
+      locket = self.lib.locket {
+        configuration.modules = [ "modules/zones/placeholder.nix" ];
+        infrastructure = ../crates/build/tests/locket;
+        inputs = { inherit (inputs) nixpkgs; };
+      };
+
       # What the fixture's guest `dev-3`, with `readers` and a mail service's name, records and
-      # DKIM key, and its Mac `laptop` compose, as the Rust that reads each file parses it: each
-      # host's `requirements.json`, build::Requirements; its `configuration.json`,
-      # build::SystemConfiguration, less its inputs' revisions and its sources' store paths; and
-      # its `process.toml`, protocol::process::Process.
+      # DKIM key, and its Mac `laptop` compose, and what `locket` evaluates, as the Rust that
+      # reads each file parses it: each host's `requirements.json`, build::Requirements; its
+      # `configuration.json`, build::SystemConfiguration, less its inputs' revisions and its
+      # sources' store paths; its `process.toml`, protocol::process::Process; and the locket's
+      # `records.json`, provision::dns::Records.
       composed =
         let
           systems = {
@@ -122,7 +131,14 @@
               "process.toml" = toml.generate "process.toml" config.locket.process;
             };
         in
-        pkgs.linkFarm "composed" (lib.mapAttrs (name: _: files name) systems);
+        pkgs.linkFarm "composed" (
+          lib.mapAttrs (name: _: files name) systems
+          // {
+            locket = pkgs.linkFarm "locket" {
+              "records.json" = json.generate "records.json" locket.config.dns;
+            };
+          }
+        );
     in
     {
       checks = {

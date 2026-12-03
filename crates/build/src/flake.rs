@@ -12,9 +12,10 @@ use nix::{
     Daemon, Derivation, Expression, FileSystemObject, FlakeRef, Output, Platform, System, Tree,
 };
 use protocol::process::{SecretName, Secrets};
+use provision::dns::Records;
 use serde::Deserialize;
 
-use crate::configuration::Configuration;
+use crate::configuration::{Configuration, LocketConfiguration};
 use crate::error::{Error, Result};
 use crate::image::Image;
 use crate::inputs::{self, Directory};
@@ -42,6 +43,13 @@ const BASES: &str = "bases";
 
 /// The file of the locket's tree that holds the reference to the declaration tree.
 const INFRASTRUCTURE: &str = "infrastructure";
+
+/// The output of the locket's flake that holds what `lib.locket` evaluates of the locket's own
+/// modules, and the file of the tree it reads the locket's configuration from.
+const LOCKET_OUTPUT: &str = "locket";
+
+/// The function the locket's records are evaluated by, of `lib.locket`'s evaluation.
+const RECORDS: &str = "locket: locket.config.dns";
 
 /// The attribute of a composed system its toplevel is.
 const TOPLEVEL: &str = "config.system.build.toplevel";
@@ -229,6 +237,13 @@ pub trait Evaluate {
     ///
     /// [`Error::Nix`](crate::Error::Nix) when the evaluation fails.
     fn requirements(&self, host: &Host) -> impl Future<Output = Result<Requirements>>;
+
+    /// Evaluates the records the `locket.dns` of the locket's `[locket] modules` states.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Nix`](crate::Error::Nix) when the evaluation fails.
+    fn records(&self) -> impl Future<Output = Result<Records>>;
 }
 
 impl Evaluate for Flake<'_> {
@@ -242,10 +257,17 @@ impl Evaluate for Flake<'_> {
             .apply(&path, REQUIREMENTS)
             .await?)
     }
+
+    async fn records(&self) -> Result<Records> {
+        Ok(FlakeRef::from(&self.systems)
+            .apply(LOCKET_OUTPUT, RECORDS)
+            .await?)
+    }
 }
 
 /// Returns the locket's flake `locked` with what its outputs read, as a tree to add to the store:
-/// the reference to the declaration tree `infrastructure` as `infrastructure`, and for each
+/// the reference to the declaration tree `infrastructure` as `infrastructure`, the locket's
+/// configuration as `locket`, and for each
 /// host of `declaration`, the host's configuration, with its state version from
 /// `state_versions`, as `hosts/<name>`, and the configuration of the base system on each platform
 /// and state version of a host as `bases/<platform>-<state version>`, which [`base`] names.
@@ -273,6 +295,10 @@ fn systems(
     entries.insert(
         OsString::from(INFRASTRUCTURE),
         file(FlakeRef::from(infrastructure).to_string()),
+    );
+    entries.insert(
+        OsString::from(LOCKET_OUTPUT),
+        file(LocketConfiguration::new(declaration).to_string()),
     );
     entries.insert(OsString::from(HOSTS), FileSystemObject::Directory(hosts));
     entries.insert(OsString::from(BASES), FileSystemObject::Directory(bases));

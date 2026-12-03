@@ -50,6 +50,7 @@ pub struct Locket {
     nixpkgs: FlakeRef,
     nix_darwin: Option<FlakeRef>,
     topology: Topology,
+    modules: Vec<String>,
     hosts: BTreeMap<Name, Host>,
     gateway: Option<Name>,
     apps: BTreeMap<AppName, App>,
@@ -111,11 +112,16 @@ impl Locket {
             .collect();
         let declared = &document.locket;
         let pinned = Pinned::derive(&locket, declared.relay.clone());
+        let modules = manifest
+            .modules()
+            .flat_map(|import| imports[import].modules.iter().cloned())
+            .collect();
         Ok(Locket {
             log: locket.seal_log(document.roles.topology.log()),
             nixpkgs: declared.nixpkgs.clone(),
             nix_darwin: declared.nix_darwin.clone(),
             topology: Topology::new(ids, document.roles.topology.clone())?,
+            modules,
             name: manifest.name,
             file: manifest.file,
             locket: pinned,
@@ -163,6 +169,13 @@ impl Locket {
     #[must_use]
     pub fn nix_darwin(&self) -> Option<&FlakeRef> {
         self.nix_darwin.as_ref()
+    }
+
+    /// Returns the parts of the modules `[locket] modules` lists, declaration-relative, whose
+    /// `locket` module states what the locket holds beside its hosts.
+    #[must_use]
+    pub fn modules(&self) -> &[String] {
+        &self.modules
     }
 
     /// Returns the log's seed sealed to the host that holds `log`.

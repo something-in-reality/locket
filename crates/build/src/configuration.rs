@@ -262,6 +262,31 @@ impl std::fmt::Display for Configuration {
     }
 }
 
+/// What `lib.locket` reads of the locket, rendered as TOML: the parts of the modules
+/// `[locket] modules` lists, whose `locket` module states what the locket holds beside its hosts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct LocketConfiguration<'a> {
+    /// The parts, declaration-relative.
+    modules: &'a [String],
+}
+
+impl<'a> LocketConfiguration<'a> {
+    /// Returns the configuration of `declaration`.
+    pub(crate) fn new(declaration: &'a Locket) -> Self {
+        LocketConfiguration {
+            modules: declaration.modules(),
+        }
+    }
+}
+
+impl std::fmt::Display for LocketConfiguration<'_> {
+    /// Writes the configuration as TOML.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let text = toml::to_string(self).map_err(|_| std::fmt::Error)?;
+        f.write_str(&text)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;

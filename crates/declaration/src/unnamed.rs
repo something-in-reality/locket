@@ -19,9 +19,10 @@ use crate::tree::{self, Import, Root};
 
 impl Locket {
     /// Returns each entry beside the locket's file that no locket of its chain names, by its
-    /// path relative to the top of the locket's directory: a module of `modules/` and a user of
-    /// `users/` no host lists, an app of `apps/` no host lists, and a project of
-    /// `accounts/google-cloud/` no cloud host names, its `token.secret` named with any project.
+    /// path relative to the top of the locket's directory: a module of `modules/` no host and no
+    /// `[locket] modules` lists, a user of `users/` and an app of `apps/` no host lists, and a
+    /// project of `accounts/google-cloud/` no cloud host names, its `token.secret` named with any
+    /// project.
     ///
     /// # Errors
     ///
@@ -33,30 +34,36 @@ impl Locket {
             .flat_map(|document| document.hosts.values())
             .collect();
         let named = |path: PathBuf| -> Option<PathBuf> {
-            let listed = hosts.iter().any(|host| {
-                let modules = host
-                    .modules
-                    .iter()
-                    .map(|module| Import::Module(module).path());
-                let users = host.users.iter().map(|user| Import::User(user).path());
-                let apps = host.apps.iter().map(AppName::path);
-                let accounts = match &host.machine {
-                    Machine::Cloud(cloud) => {
-                        let provider =
-                            Path::new(provision::ACCOUNTS).join(Provider::GoogleCloud.to_string());
-                        vec![
-                            provider.join(format!("{}.toml", cloud.project())),
-                            provider.join(TOKEN),
-                        ]
-                    }
-                    Machine::Own(_) | Machine::Guest(_) => Vec::new(),
-                };
-                { modules }
-                    .chain(users)
-                    .chain(apps)
-                    .chain(accounts)
-                    .any(|named| named == path)
-            });
+            let own = documents
+                .iter()
+                .flat_map(|document| &document.locket.modules);
+            let listed = own
+                .map(|module| Import::Module(module).path())
+                .any(|named| named == path)
+                || hosts.iter().any(|host| {
+                    let modules = host
+                        .modules
+                        .iter()
+                        .map(|module| Import::Module(module).path());
+                    let users = host.users.iter().map(|user| Import::User(user).path());
+                    let apps = host.apps.iter().map(AppName::path);
+                    let accounts = match &host.machine {
+                        Machine::Cloud(cloud) => {
+                            let provider = Path::new(provision::ACCOUNTS)
+                                .join(Provider::GoogleCloud.to_string());
+                            vec![
+                                provider.join(format!("{}.toml", cloud.project())),
+                                provider.join(TOKEN),
+                            ]
+                        }
+                        Machine::Own(_) | Machine::Guest(_) => Vec::new(),
+                    };
+                    { modules }
+                        .chain(users)
+                        .chain(apps)
+                        .chain(accounts)
+                        .any(|named| named == path)
+                });
             (!listed).then_some(path)
         };
         let folders = [Root::Modules, Root::Users].into_iter().flat_map(|root| {

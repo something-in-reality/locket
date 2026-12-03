@@ -304,9 +304,9 @@ struct Modules<'a> {
 /// as `chain/<name>.lock` in the declaration `infrastructure` when it changed, and returns both
 /// files by name, the locket's flake.
 ///
-/// The inputs are `[locket]`'s and those the modules the hosts import state, which one
-/// evaluation of nix over the declaration on disk reads. An input no module states any longer
-/// leaves `flake.nix`, and nix drops it from the lock. An input follows a locket input only where
+/// The inputs are `[locket]`'s and those the modules the hosts and `[locket] modules` import
+/// state, which one evaluation of nix over the declaration on disk reads. An input no module
+/// states any longer leaves `flake.nix`, and nix drops it from the lock. An input follows a locket input only where
 /// the lock shows it declares one; when the lock nix writes shows other follows than the flake it
 /// locked, as for an input new to it, the flake is written and locked again with them.
 ///
@@ -322,6 +322,7 @@ async fn lock(declaration: &Locket, infrastructure: &Path, update: &Update) -> R
     let modules: BTreeSet<&str> = declaration
         .hosts()
         .flat_map(declaration::Host::modules)
+        .chain(declaration.modules())
         .map(String::as_str)
         .collect();
     let modules = toml::to_string(&Modules { modules }).map_err(Error::Modules)?;

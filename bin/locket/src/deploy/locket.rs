@@ -176,6 +176,10 @@ impl Evaluate for Evaluation<'_> {
             accounts: provision::Requirements::default(),
         })
     }
+
+    async fn records(&self) -> build::Result<provision::dns::Records> {
+        Ok(provision::dns::Records::new())
+    }
 }
 
 /// What a machine's service manager wants of its process.

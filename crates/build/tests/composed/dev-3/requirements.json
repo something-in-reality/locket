@@ -7,6 +7,8 @@
           "dkim": null,
           "name": null,
           "priority": 10,
+          "proxied": null,
+          "ttl": null,
           "type": "MX"
         },
         {
@@ -14,6 +16,8 @@
           "dkim": "dkim",
           "name": "mail._domainkey",
           "priority": null,
+          "proxied": null,
+          "ttl": null,
           "type": "TXT"
         }
       ]

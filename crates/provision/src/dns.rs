@@ -1,7 +1,8 @@
-//! [`Domain`] and [`Record`]: a DNS name, and a record a host requires a zone to hold, as a host's
-//! `locket.dns` states it.
+//! [`Domain`] and [`Record`]: a DNS name, and a record a zone holds, as a `locket.dns` states it:
+//! a host's, or the locket's own.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
@@ -82,8 +83,12 @@ impl fmt::Display for Domain {
     }
 }
 
-/// A record a host requires a zone to hold: its type, its name relative to the name it is listed
-/// under (that name itself when absent), its content, and an MX record's priority.
+/// The records a `locket.dns` states, by the name each record's name is relative to.
+pub type Records = BTreeMap<Domain, Vec<Record>>;
+
+/// A record a zone holds as what uses its name states it: its type, its name relative to the
+/// name it is listed under (that name itself when absent), its content, an MX record's priority,
+/// and its TTL and proxying where stated.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "Stated")]
 pub struct Record {
@@ -95,6 +100,10 @@ pub struct Record {
     pub content: Content,
     /// A mail exchanger's priority.
     pub priority: Option<u16>,
+    /// The time to live in seconds; 1 is Cloudflare's automatic, which an unstated TTL takes.
+    pub ttl: Option<i64>,
+    /// Whether Cloudflare proxies the name; an unstated one is not proxied.
+    pub proxied: Option<bool>,
 }
 
 /// A record's content: as stated, or a TXT record's DKIM key (RFC 8463) of the Ed25519 signing
@@ -121,6 +130,8 @@ struct Stated {
     content: Option<String>,
     dkim: Option<SecretName>,
     priority: Option<u16>,
+    ttl: Option<i64>,
+    proxied: Option<bool>,
 }
 
 impl TryFrom<Stated> for Record {
@@ -145,6 +156,8 @@ impl TryFrom<Stated> for Record {
             name: stated.name,
             content,
             priority: stated.priority,
+            ttl: stated.ttl,
+            proxied: stated.proxied,
         })
     }
 }
