@@ -441,6 +441,14 @@ locket ssh laptop -- sh -c 'cd <clone> && nix develop -c cargo check -p daemon -
   switch, `locket ssh` sessions, relays and direct paths across networks, a booted image, and the
   journal's forwarding.
 
+### Tests
+
+- An error is asserted by its type or variant, never by its text.
+- Contract text, what a person reads, is an `expect![[...]]` inline snapshot, one rendering test
+  per family of messages.
+- A test lives with the module whose interface it exercises.
+- A message a test finds wrong is fixed; no variant is added for a test.
+
 ### Rules
 
 - Never run a locally built `locket deploy` in `~/code/infrastructure`; measure in a scratch
