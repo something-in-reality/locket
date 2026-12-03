@@ -113,8 +113,8 @@ infrastructure/
 - the hosts. A host has its `system`, an optional one-line `description`, its `modules` and
   `users` after the defaults, and, if the defaults state none for its class, the `state-version`
   of the release it was first installed with. Its `system` is its platform, or the table of the
-  Mac it runs on as a guest (`hypervisor`, `memory`, `disk`, optional `shares`,
-  `nested-virtualization` and `sound`) or of the Google Cloud project it runs in.
+  Mac it runs on as a guest (`hypervisor`, `memory`, `disk`, optional `shares` and
+  `nested-virtualization`) or of the Google Cloud project it runs in.
 
 Here a Mac and a NixOS guest on it:
 
@@ -142,17 +142,19 @@ system = { hypervisor = "laptop", memory = "8GiB", disk = "64GiB" }
 users  = ["alice"]
 ```
 
-A guest's desktop is a module: its NixOS configuration sets `locket.displays`, the number of
-windows the Mac shows the desktop in, each covering one of its screens; 0, headless, by default.
-The Mac reads it from the guest's system, and a change applies when the guest next starts. The
-Mac powers a guest with a display off at stop instead of saving it, so it boots at each start, and
-`diff` says so where a guest gains one. A host that is not a guest is refused a display.
+A guest's devices come from its modules: its NixOS configuration sets `locket.displays`, the
+number of windows the Mac shows the desktop in, each covering one of its screens (0, headless, by
+default), and `locket.sound`, the Mac's speakers and microphone (off by default). The Mac reads
+them from the guest's system, and a change applies when the guest next starts. The Mac powers a
+guest with a display off at stop instead of saving it, so it boots at each start, and `diff` says
+so where a guest gains one. A host that is not a guest is refused either.
 
 ```nix
 # modules/desktop/niri.nix
 {
   nixos = {
     locket.displays = 1;
+    locket.sound = true;
     hardware.graphics.enable = true;
     programs.niri.enable = true;
   };

@@ -101,13 +101,14 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
   `deploy`'s accounts section, in the project its `system` or `[defaults] project` names. A cloud
   host holding `builder` needs about 8 GB of memory, to build locket. A Mac's system writes each
   guest's file for the hypervisor (`nix/darwin/guests.nix`, its keys in the hypervisor's
-  CLAUDE.md "Interface") from the guest's `system` table, `memory`, `disk`, `shares`,
-  `nested-virtualization` and `sound`, and from the guest's own system its displays, the windows
-  of its desktop: `locket.displays`, a `u32` as the hypervisor reads it, which a module sets and
-  a host that is not a guest is refused. `lib.compose` takes the locket's systems by name, and a
-  darwin host reads each guest's of them; a guest's system reads nothing of its hypervisor's. The
-  hypervisor powers a guest with a display off at stop instead of saving it; `diff` names a change
-  of a guest's memory, disk or displays, and that power-off where a guest gains a display.
+  CLAUDE.md "Interface") from the guest's `system` table, `memory`, `disk`, `shares` and
+  `nested-virtualization`, and from the guest's own system its devices, `nix/devices.nix`'s
+  options: `locket.displays`, the windows of its desktop, a `u32` as the hypervisor reads it, and
+  `locket.sound`, which modules set and a host that is not a guest is refused. `lib.compose` takes
+  the locket's systems by name, and a darwin host reads each guest's devices of them; a guest's
+  system reads nothing of its hypervisor's. The hypervisor powers a guest with a display off at
+  stop instead of saving it; `diff` names a change of a guest's memory, disk, displays or sound,
+  and that power-off where a guest gains a display.
 - **Images.** A new NixOS host boots the base image of its platform and state version, which
   composes no host and is the same for every host of them, whenever the locket can then deliver
   its system: when the log answers it, because another host holds the log, and a builder other
@@ -245,6 +246,8 @@ Stored on purpose: a host's journal cursor and a switch's trial, and the mode of
 - A secret a NixOS unit reads: `modules/<module>/<part>/secrets/<name>.secret` and
   `systemd.services.<unit>.secrets.<name> = "sealed"`, or `"derived"` or `"ed25519"` with no file
   (`nix/nixos/secrets.nix`), read at `%d/<name>`.
+- A device a guest's hypervisor gives it: an option of `nix/devices.nix`, its key in
+  `nix/darwin/guests.nix`, and its words in `SystemConfiguration::changes`.
 - A kind of value a host derives by name: a context label beside `DERIVED_SECRET` in
   `identity::seed`, through `Seed<Host>::derived`.
 - A thing a host's configuration requires of the locket: a field of `build::Requirements`, read

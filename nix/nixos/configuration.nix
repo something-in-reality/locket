@@ -2,14 +2,15 @@
 # first installed with, its system.stateVersion, which `state-version` states; the platforms it
 # builds for under binfmt; the UDP port its endpoint binds, which its firewall admits; and the
 # hypervisor it runs on as a guest, whose shares it mounts, with guest.nix. Beside them it declares
-# `displays`, which modules set: a guest's displays, which its hypervisor's system reads into the
-# guest's file. Its users are normal users with homes. The options' types read no `pkgs`, which
-# nixpkgs.hostPlatform derives from them.
+# devices.nix's devices, which modules set: a guest's, which its hypervisor's system reads into the
+# guest's file, and of which a host that is no guest is refused any. Its users are normal users
+# with homes. The options' types read no `pkgs`, which nixpkgs.hostPlatform derives from them.
 { config, lib, ... }:
 let
   inherit (lib) mkOption types;
   cfg = config.locket;
   inherit (import ../shares.nix lib) shares;
+  devices = import ../devices.nix lib;
 
   # A guest's shares, each at its path below its user's home, `users.users.<user>.home`.
   mounts = lib.optionals (cfg.hypervisor != null) (
@@ -51,23 +52,15 @@ in
             description = "The darwin host the host runs on as its guest; null on a machine of its own.";
           };
         }
-        // {
-          displays = mkOption {
-            type = types.ints.u32;
-            default = 0;
-            description = "The guest's displays, each a window covering one of its hypervisor's screens; 0, headless. The hypervisor powers a guest with a display off at stop instead of saving it, so it boots at each start. A host that is not a guest has none.";
-          };
-        };
+        // devices;
     };
   };
 
   config = {
-    assertions = [
-      {
-        assertion = cfg.displays == 0 || cfg.hypervisor != null;
-        message = "host `${toString cfg.name}` sets `locket.displays` to ${toString cfg.displays}, but it is no guest: only a guest has displays";
-      }
-    ];
+    assertions = lib.mapAttrsToList (device: option: {
+      assertion = cfg.${device} == option.default || cfg.hypervisor != null;
+      message = "host `${toString cfg.name}` sets `locket.${device}` to ${builtins.toJSON cfg.${device}}, but it is no guest: only a guest has ${device}";
+    }) devices;
 
     # A guest mounts each share at its path. A share the hypervisor does not offer leaves its
     # path empty and the boot unaffected.

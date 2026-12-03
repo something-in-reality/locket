@@ -97,8 +97,8 @@ enum Class {
 
 /// A guest as its hypervisor's configuration holds it: its name, its memory and the size of its
 /// disk, in bytes, the path of the disk it boots from, the users both hosts carry, the folders,
-/// each a path relative to home, it shares, and whether it runs with nested virtualization and
-/// whether it has sound, each omitted when it does not.
+/// each a path relative to home, it shares, and whether it runs with nested virtualization,
+/// omitted when it does not. `lib.compose` adds its devices from the guest's own system.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 struct Guest {
@@ -110,8 +110,6 @@ struct Guest {
     shares: Vec<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     nested_virtualization: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    sound: bool,
 }
 
 /// A guest's hypervisor as the guest's configuration holds it: the users both hosts carry, and
@@ -182,7 +180,6 @@ impl Configuration {
                             users: shared(guest, host),
                             shares: shares(declared),
                             nested_virtualization: declared.nested_virtualization(),
-                            sound: declared.sound(),
                         })
                     })
                     .collect(),
@@ -303,10 +300,10 @@ mod tests {
         );
     }
 
-    // A guest with nested virtualization and sound renders both among its hypervisor's guests;
-    // one without renders neither key, as the fixture's renderings hold.
+    // A guest with nested virtualization renders it among its hypervisor's guests; one without
+    // renders no key, as the fixture's renderings hold.
     #[test]
-    fn a_guest_with_nested_virtualization_and_sound_renders_them_on_its_hypervisor() {
+    fn a_guest_with_nested_virtualization_renders_it_on_its_hypervisor() {
         let declaration = tempfile::tempdir().expect("a directory");
         copy(&fixture(), declaration.path());
         let file = declaration.path().join("chain/dev.toml");
@@ -318,7 +315,7 @@ mod tests {
         );
         let nested = manifest.replacen(
             shares,
-            "shares = [\"code\", \".config/locket\"], nested-virtualization = true, sound = true }",
+            "shares = [\"code\", \".config/locket\"], nested-virtualization = true }",
             1,
         );
         fs::write(&file, nested).expect("the file");
@@ -328,12 +325,9 @@ mod tests {
             .expect("the host");
         let rendered = Configuration::host(&declaration, laptop, stated(laptop));
         let rendered: toml::Table = rendered.to_string().parse().expect("a document");
-        for key in ["nested-virtualization", "sound"] {
-            assert_eq!(
-                rendered["guests"][0][key],
-                toml::Value::Boolean(true),
-                "{key}"
-            );
-        }
+        assert_eq!(
+            rendered["guests"][0]["nested-virtualization"],
+            toml::Value::Boolean(true)
+        );
     }
 }

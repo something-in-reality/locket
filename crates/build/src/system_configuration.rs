@@ -68,8 +68,9 @@ struct File {
     source: Option<String>,
 }
 
-/// A guest of a darwin host: its name, its memory and disk in bytes, and its displays, none in a
-/// system composed before a guest had them.
+/// A guest of a darwin host: its name, its memory and disk in bytes, and its devices, which its
+/// own system states, its displays and whether it has sound, none in a system composed before a
+/// guest had them.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 struct Guest {
     name: String,
@@ -77,6 +78,8 @@ struct Guest {
     disk: u64,
     #[serde(default)]
     displays: u32,
+    #[serde(default)]
+    sound: bool,
 }
 
 impl SystemConfiguration {
@@ -127,9 +130,10 @@ impl SystemConfiguration {
     /// files added, changed and removed; modules and files each by name up to [`LISTED`] of one
     /// change and counted past it; each secret of the host's services added with its source,
     /// `secret admin-password added (derived)`, removed, or read from another source; each guest
-    /// added or removed, each guest's memory and disk, `dev memory 12 → 14 GiB`, its displays,
-    /// which the hypervisor changes at the guest's restart, `dev displays 0 → 1 at restart`, with
-    /// [`unsaved`]'s note for a guest added or changed that gains a display; and each guest that
+    /// added or removed, each guest's memory and disk, `dev memory 12 → 14 GiB`, its displays and
+    /// sound, which the hypervisor changes at the guest's restart, `dev displays 0 → 1 at
+    /// restart`, `dev sound off → on at restart`, with [`unsaved`]'s note for a guest added or
+    /// changed that gains a display; and each guest that
     /// restarts: one whose host comes to run its guests under the hypervisor, the input `to`
     /// holds and `self` does not.
     #[must_use]
@@ -214,6 +218,10 @@ impl SystemConfiguration {
                             "{guest} displays {from} → {to} at restart{unsaved}"
                         ));
                     }
+                    if from.sound != to.sound {
+                        let (from, to) = (switched(from.sound), switched(to.sound));
+                        changes.push(format!("{guest} sound {from} → {to} at restart"));
+                    }
                     if moved {
                         changes.push(format!("restarts guest {guest} under the hypervisor"));
                     }
@@ -239,6 +247,11 @@ fn unsaved(from: u32, to: u32) -> &'static str {
     } else {
         ""
     }
+}
+
+/// Returns a device's state as a change names it: `on` or `off`.
+fn switched(on: bool) -> &'static str {
+    if on { "on" } else { "off" }
 }
 
 /// Returns each key of `old` or `new` with its value in each, in the keys' order.
@@ -473,11 +486,11 @@ mod tests {
         );
     }
 
-    // A guest's displays change at its restart; a guest that gains a display, changed or added,
-    // is powered off at stop instead of saved, and one that loses them or keeps one is not. A
-    // system composed before guests had displays reads as headless.
+    // A guest's displays and sound change at its restart; a guest that gains a display, changed
+    // or added, is powered off at stop instead of saved, and one that loses them or keeps one is
+    // not. A system composed before guests had devices reads as headless and silent.
     #[test]
-    fn displays_change_at_restart_and_a_display_powers_off_at_stop() {
+    fn devices_change_at_restart_and_a_display_powers_off_at_stop() {
         let system = |guests: serde_json::Value| {
             configuration(json!({
                 "configuration": { "guests": guests },
@@ -505,6 +518,18 @@ mod tests {
         assert_eq!(
             two.changes(&headless),
             ["dev displays 2 → 0 at restart", "guest work removed"]
+        );
+        let sound = |sound: bool| {
+            system(json!([{ "name": "dev", "memory": 12 * GIB, "disk": 64 * GIB, "sound": sound }]))
+        };
+        assert!(earlier.changes(&sound(false)).is_empty());
+        assert_eq!(
+            sound(false).changes(&sound(true)),
+            ["dev sound off → on at restart"]
+        );
+        assert_eq!(
+            sound(true).changes(&earlier),
+            ["dev sound on → off at restart"]
         );
     }
 

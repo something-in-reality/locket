@@ -9,7 +9,7 @@
 # `apps`, holding a part that states a flake input, and `shell`, holding a `.nix` part and a
 # directory part with a home file. Each user's folder is one part with a home tree; `dyl` is
 # laptop's primary user, which runs dev-3 and whose folders dev-3 shares; dev-3's own module gives
-# it one display. A part of `modules/dev-3` and of `modules/shell`, and `users/dyl`,
+# it one display and sound. A part of `modules/dev-3` and of `modules/shell`, and `users/dyl`,
 # each hold an own secret in `secrets/`, which tests/declaration.rs holds to be what authoring
 # writes under the known-answer root (BLESS=1 re-authors them); each host's `state-version` is the
 # release its class's module system stated when the host first appeared.

@@ -25,7 +25,7 @@
       ];
 
       # The fixture's hosts as the locket's flake composes them, each on the platform its
-      # configuration states, by name: a darwin host reads its guests' displays of them.
+      # configuration states, by name: a darwin host reads its guests' devices of them.
       fixture = lib.genAttrs [ "dev-3" "dev-5" "laptop" "local-server" ] (
         name:
         self.lib.compose (lib.importTOML ../crates/build/tests/configuration/${name}.toml)
@@ -86,9 +86,10 @@
         # user's home, and the directory above the nested one is that user's. The guest imports the
         # hypervisor's module: it serves the home of the first user it shares with its hypervisor
         # on loopback, as the share named for the guest, and its vsock socket runs locket's
-        # sshd; the base system imports none of it. The guest's own module gives it one display,
-        # `locket.displays`, which its hypervisor's system reads into the guest's file; the base
-        # system has none, and a host that is not a guest is refused one, by name.
+        # sshd; the base system imports none of it. The guest's own module gives it devices, one
+        # display, `locket.displays`, and sound, `locket.sound`, which its hypervisor's system
+        # reads into the guest's file; the base system has neither, and a host that is not a
+        # guest is refused each, by name.
         shares =
           let
             guest =
@@ -98,10 +99,15 @@
             parents = guest.systemd.tmpfiles.settings."10-locket-shares";
             samba = guest.services.samba.settings;
             ssh = guest.systemd.services."hypervisor-ssh@".serviceConfig;
-            # The assertions that fail on dev-5, a machine of its own, given a display.
+            # The messages of the assertions that fail on dev-5, a machine of its own, given `value`
+            # of `device`.
             refused =
-              lib.filter (assertion: !assertion.assertion)
-                (fixture.dev-5.extendModules { modules = [ { locket.displays = 1; } ]; }).config.assertions;
+              device: value:
+              map (assertion: assertion.message) (
+                lib.filter (assertion: !assertion.assertion)
+                  (fixture.dev-5.extendModules { modules = [ { locket.${device} = value; } ]; }).config.assertions
+              );
+            hypervised = lib.head fixture.laptop.config.locket.guests;
           in
           assert guest.fileSystems."/home/dyl/.config/locket".fsType == "virtiofs";
           assert guest.fileSystems ? "/home/dyl/code";
@@ -116,12 +122,16 @@
           assert ssh.StateDirectory == "locket";
           assert !base.config.services.samba.enable;
           assert !(base.options ? hypervisor);
-          assert guest.locket.displays == 1;
-          assert (lib.head fixture.laptop.config.locket.guests).displays == 1;
-          assert base.config.locket.displays == 0;
+          assert guest.locket.displays == 1 && guest.locket.sound;
+          assert hypervised.displays == 1 && hypervised.sound;
+          assert base.config.locket.displays == 0 && !base.config.locket.sound;
           assert
-            map (assertion: assertion.message) refused == [
+            refused "displays" 1 == [
               "host `dev-5` sets `locket.displays` to 1, but it is no guest: only a guest has displays"
+            ];
+          assert
+            refused "sound" true == [
+              "host `dev-5` sets `locket.sound` to true, but it is no guest: only a guest has sound"
             ];
           pkgs.emptyFile;
         # A host's secrets, on declaration's fixture guest, whose configuration holds the secrets
