@@ -1004,10 +1004,11 @@ impl Plan {
         let differs = checked.iter().filter(|(_, held)| **held == Held::Differs);
         for (host, _) in differs {
             match credentials.write(host).await {
-                Ok(()) => eprintln!("wrote host `{host}`'s credential; its process restarts"),
-                Err(error) => eprintln!(
-                    "host `{host}`'s credential not written: {error:#}; the next deploy writes it"
-                ),
+                Ok(()) => eprintln!("wrote credential of host `{host}`"),
+                Err(error) => {
+                    eprintln!("failed to write credential of host `{host}`: {error:#}");
+                    eprintln!("note: the next deploy retries");
+                }
             }
         }
         let folds = match folds {
@@ -1135,26 +1136,25 @@ impl Created<'_> {
             .map(|offsets| offsets.start)
             .map_err(|error| match error {
                 log::Error::Conflict { .. } => {
-                    anyhow!("superseded by another deploy; run `locket diff` again")
+                    anyhow!(Help::new(
+                        "superseded by another deploy",
+                        "run `locket diff` again"
+                    ))
                 }
                 error if error.is_timeout() => anyhow::Error::from(error).context(format!(
-                    "timed out waiting for log host `{log_host}` to confirm the declaration; check \
-                 with `locket log declaration`"
+                    "timed out waiting for log host `{log_host}` to confirm the declaration"
                 )),
                 error => anyhow::Error::from(error),
             })?;
-        tracing::info!(%appended, "appended the declaration");
+        tracing::info!(%appended, "appended declaration");
 
         // A delivery not seen is no failure: the hosts fetch from this process's store while the
         // follow runs, and their records decide the outcome.
         match hold(&store, &object_hosts, &closures).await {
             Ok(object_host) => {
-                tracing::info!(%object_host, closures = closures.len(), "a store host holds the closures");
+                tracing::info!(%object_host, closures = closures.len(), "store host holds closures");
             }
-            Err(error) => live.print(&format!(
-                "no store host seen holding the systems: {error:#}; hosts fetch them from this \
-                 machine while deploy follows them"
-            )),
+            Err(error) => live.print(&format!("{error:#}")),
         }
 
         let insert = move |diagnostics: &mut Diagnostics, record: Record<Diagnostic>| {
@@ -1249,7 +1249,7 @@ async fn hold(
                 .map(|closure| store.await_completion(closure::content(*closure), *id));
             try_join_all(held)
                 .await
-                .with_context(|| format!("failed to send the systems to store host `{name}`"))?;
+                .with_context(|| format!("failed to send systems to store host `{name}`"))?;
             Ok::<_, anyhow::Error>(name.clone())
         })
     });
@@ -1257,7 +1257,7 @@ async fn hold(
         .await
         .map_err(|_| {
             anyhow!(
-                "timed out sending the systems to a store host after {}",
+                "timed out sending systems to a store host after {}",
                 layout::duration(HOLD)
             )
         })
@@ -1302,7 +1302,7 @@ async fn reachable(
 /// none, that `[roles]` names no object host.
 fn unreached(refusals: &[String]) -> anyhow::Error {
     if refusals.is_empty() {
-        anyhow!("no store host to hold the closures: `[roles]` names no `store` host")
+        anyhow!("missing host of role `store`")
     } else {
         anyhow!("no store host reachable: {}", refusals.join("; "))
     }
@@ -1451,10 +1451,7 @@ pub(crate) mod tests {
     // names none, says so.
     #[test]
     fn no_object_host_reachable_names_why() {
-        assert_eq!(
-            unreached(&[]).to_string(),
-            "no store host to hold the closures: `[roles]` names no `store` host"
-        );
+        assert_eq!(unreached(&[]).to_string(), "missing host of role `store`");
         let refusals = [String::from(
             "timed out connecting to store host `a` after 5s",
         )];
@@ -1826,8 +1823,7 @@ pub(crate) mod tests {
             printed(&first),
             [
                 String::from(
-                    "machines  dev · log host `a` did not answer within 30s, so every host is \
-                     new"
+                    "machines  dev · log host `a` did not answer within 30s · every host is new"
                 ),
                 String::from("  + a       new guest (11111111)"),
                 String::from("  + laptop  new (11111111)"),

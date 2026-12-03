@@ -28,17 +28,23 @@ pub(crate) async fn run(settings: &Settings, host: &HostRef) -> Result<()> {
     let declared = declaration.host(host)?;
     match declared.machine() {
         Machine::Own(platform) if platform.is_darwin() => {
-            bail!("cannot build a disk of Mac `{host}`; run `locket deploy` on it")
+            bail!(crate::Help::new(
+                format!("failed to build disk of Mac `{host}`"),
+                "run `locket deploy` on it"
+            ))
         }
         Machine::Own(_) => {}
-        Machine::Guest(guest) => bail!(
-            "cannot build a disk of guest `{host}`; run `locket deploy` on its hypervisor `{}`",
-            guest.hypervisor()
-        ),
-        Machine::Cloud(_) => bail!(
-            "cannot build a disk of cloud host `{host}`; run `locket deploy`, which creates its \
-             instance"
-        ),
+        Machine::Guest(guest) => bail!(crate::Help::new(
+            format!("failed to build disk of guest `{host}`"),
+            format!(
+                "run `locket deploy` on its hypervisor `{}`",
+                guest.hypervisor()
+            )
+        )),
+        Machine::Cloud(_) => bail!(crate::Help::new(
+            format!("failed to build disk of cloud host `{host}`"),
+            "run `locket deploy`"
+        )),
     }
     let directory = settings::cache()?.join(locket.as_str());
     DirBuilder::new()
@@ -63,11 +69,11 @@ pub(crate) async fn run(settings: &Settings, host: &HostRef) -> Result<()> {
         .write(declared, &mut daemon, &path)
         .await?;
     let kind = if build::boots_own_image(&declaration, declared) {
-        format!("host `{host}`'s own image")
+        format!("image of host `{host}`")
     } else {
-        format!("the base {} image", declared.platform())
+        format!("base {} image", declared.platform())
     };
-    eprintln!("wrote {kind}, {built}, with host `{host}`'s credential");
+    eprintln!("wrote {kind}, {built}");
     println!("{}", path.display());
     Ok(())
 }

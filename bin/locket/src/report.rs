@@ -379,9 +379,10 @@ pub(crate) async fn follow(
             .map(|newest| newest.offset)
             .filter(|newest| *newest > report.declaration);
         if let Some(newer) = superseded {
-            tracing::info!(%newer, "a newer declaration supersedes the report's");
+            tracing::info!(%newer, "newer declaration supersedes report");
             bars.into_values().for_each(Bar::clear);
-            eprintln!("a newer deploy replaced this one; run `locket status` to follow it");
+            eprintln!("a newer deploy replaced this one");
+            crate::advise("run `locket status` to follow it");
             return Ok(Some(outcome));
         }
         let ended = || anyhow!("log connection closed");
@@ -462,7 +463,7 @@ impl Machines<'_> {
     fn heading(&self, layout: &Layout) -> String {
         let against = match self.against {
             Against::Nothing => format!(
-                " · log host `{}` did not answer within {}, so every host is new",
+                " · log host `{}` did not answer within {} · every host is new",
                 self.log,
                 layout::duration(log::ANSWER)
             ),

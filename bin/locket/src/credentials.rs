@@ -142,7 +142,7 @@ impl<'a> Credentials<'a> {
         let argv = ["sh", "-c", &script].map(str::to_owned);
         match self.run(host, &argv).await? {
             0 => Ok(()),
-            code => bail!("writing the credential exited {code}"),
+            code => bail!("failed to write credential: exited {code}"),
         }
     }
 

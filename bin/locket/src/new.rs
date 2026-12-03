@@ -111,10 +111,10 @@ fn decide(start: &Path, name: Option<Name>) -> Result<New> {
             if chain {
                 return Ok(New::Chain(top));
             }
-            bail!(
-                "`{}` holds a single locket; make it a chain first with `locket new {CHAIN}`",
-                top.display()
-            )
+            bail!(crate::Help::new(
+                format!("`{}` holds a single locket", top.display()),
+                format!("make it a chain first with `locket new {CHAIN}`")
+            ))
         }
         Some(top) => match name {
             _ if chain => bail!("`{}` is a chain already", top.display()),
@@ -124,15 +124,18 @@ fn decide(start: &Path, name: Option<Name>) -> Result<New> {
                 top.display()
             ),
         },
-        None if chain => bail!("no locket here to make a chain of; start one with `locket new`"),
+        None if chain => bail!(crate::Help::new(
+            "no locket here to make a chain of",
+            "start one with `locket new`"
+        )),
         None => {
             let name = match name {
                 Some(name) => name,
                 None => {
                     let directory = start.file_name().unwrap_or_default().to_string_lossy();
-                    directory.parse().with_context(|| {
-                        format!("invalid locket name `{directory}`; run `locket new <NAME>`")
-                    })?
+                    directory
+                        .parse()
+                        .with_context(|| format!("invalid locket name `{directory}`"))?
                 }
             };
             Ok(New::Single(start.to_owned(), name))
@@ -154,13 +157,9 @@ pub(crate) fn app(settings: &Settings, name: &Name) -> Result<()> {
     exec(&dir, "git", &["add", "--all"])?;
     let message = format!("feat: start app {name}");
     exec(&dir, "git", &["commit", "--quiet", "--message", &message])?;
-    eprintln!(
-        "wrote app `{name}` at {}; `nix flake check` there builds and tests it",
-        dir.display()
-    );
+    eprintln!("wrote app `{name}` at {}", dir.display());
     crate::advise(&format!(
-        "a host runs it once a locket holds `apps/{name}.nix`, `{{ source = \"<flake \
-         reference>\"; }}`, and the host lists it in `apps`"
+        "write `apps/{name}.nix` as `{{ source = \"<flake reference>\"; }}` and list it in a host's `apps`"
     ));
     Ok(())
 }
@@ -172,10 +171,7 @@ pub(crate) fn app(settings: &Settings, name: &Name) -> Result<()> {
 /// `start` in a locket, and a file at `<start>/<name>`.
 fn write_app(start: &Path, name: &Name) -> Result<PathBuf> {
     if let Some(top) = settings::nearest(start) {
-        bail!(
-            "`{}` is a locket's; an app is a repository of its own",
-            top.display()
-        );
+        bail!("`{}` is a locket's, not an app's repository", top.display());
     }
     let dir = start.join(name.as_str());
     fs_err::create_dir(&dir)?;
@@ -253,10 +249,8 @@ fn key(path: &Path) -> Result<Option<Seed<Root>>> {
     }
     let key = Seed::<Root>::create_new(path)
         .with_context(|| format!("failed to create the key at `{}`", path.display()))?;
-    eprintln!(
-        "created the key at {}; back it up: every locket's keys derive from it",
-        path.display()
-    );
+    eprintln!("created the key at {}", path.display());
+    crate::advise("back it up, every locket's keys derive from it");
     Ok(Some(key))
 }
 

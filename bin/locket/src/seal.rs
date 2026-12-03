@@ -55,7 +55,10 @@ fn plaintext(
 /// it as `secret`, and removes `from`'s file.
 fn moved(root: &Seed<Root>, infrastructure: &Path, from: &Path, secret: &Secret) -> Result<()> {
     if from == Path::new(&secret.to_string()) {
-        bail!("secret `{secret}` is its own `--from`; name the path it moved from");
+        bail!(crate::Help::new(
+            format!("secret `{secret}` is its own `--from`"),
+            "name the path it moved from"
+        ));
     }
     let plaintext = unseal(root, infrastructure, from)
         .with_context(|| format!("failed to open secret `{}`", from.display()))?;

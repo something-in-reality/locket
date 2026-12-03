@@ -111,9 +111,9 @@ const OPTIONS: &str = "locket --help lists the options every command takes.";
 
 /// What `deploy` does and prints.
 const DEPLOY: &str = "\
-Prints what diff shows, asks once, and does it: an account in accounts/ is held
-to its files, so what it holds and they do not name is removed. Follows each
-host until it runs its new system.
+Prints what diff shows, asks once, applies it, and follows each host until it
+runs its new system. An account in accounts/ is held to its files: what it holds
+and they do not name is removed.
 
 Examples:
   locket deploy
@@ -122,7 +122,11 @@ Examples:
   locket -C ~/infrastructure deploy    from another directory
 
 Marks:
-  ✓ done   ✗ failed   · left as it is   … in progress";
+  ✓ done   ✗ failed   · left as it is   … in progress
+
+Exit status:
+  0 every host runs its system    1 failed, or declined    2 no terminal to ask at
+  75 hosts still on their way     130 interrupted";
 
 /// The marks and examples of `diff`.
 const DIFF: &str = "\
@@ -156,8 +160,7 @@ Examples:
 const NEW: &str = "\
 Outside a locket, writes locket.toml here for locket NAME, by default this
 directory's name, and creates the key when there is none: ~/.config/locket/key,
-or the file LOCKET_KEY names. It never replaces a key: every locket's keys derive
-from it, so back it up.
+or the file LOCKET_KEY names. It never replaces a key.
 
 In a chain, writes chain/NAME.toml. `locket new chain` makes the locket here a
 chain: it moves locket.toml to chain/<name>.toml, and nothing else changes.
@@ -177,8 +180,8 @@ const SEAL: &str = "\
 At a terminal, asks for the secret without echoing it and takes it on Enter.
 Otherwise reads standard input to its end, which is how a multi-line secret is
 sealed. Writes the secret, sealed, at PATH; deploy opens it on each host that
-reads it. A secret's path is part of its seal, so a moved secret is sealed
-again: --from OLD opens the file at OLD and seals it as PATH.
+reads it. A secret's path is part of its seal: --from OLD opens the file at OLD
+and seals it as PATH.
 
 A user's secret is users/<user>/secrets/<name>.secret, a module's
 modules/<module>/<part>/secrets/<name>.secret, held by one of its parts, an
@@ -239,7 +242,7 @@ struct Arguments {
 /// What `locket new` starts besides a locket.
 #[derive(Debug, Subcommand)]
 enum NewApp {
-    /// Start an app: the repository of a WebAssembly component, at ./NAME
+    /// Start an app at ./NAME
     App {
         /// Name of the app
         name: Name,
@@ -279,7 +282,7 @@ enum Command {
     /// Connect to a host
     #[command(after_help = SSH)]
     Ssh {
-        /// Host to connect to: [USER@][LOCKET/]HOST; the locket where several declare HOST
+        /// Host to connect to: [USER@][LOCKET/]HOST
         #[arg(value_name = "HOST")]
         host: Target,
         /// Command to run [default: a login shell]
@@ -299,7 +302,7 @@ enum Command {
     Seal {
         /// Path of the secret, ending in .secret
         path: ::declaration::Secret,
-        /// Seal the file sealed at OLD, any path in the locket, as PATH, and remove OLD
+        /// Seal the file at OLD as PATH and remove OLD
         #[arg(long, value_name = "OLD")]
         from: Option<PathBuf>,
     },

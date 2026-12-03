@@ -132,8 +132,12 @@ impl Settings {
     ///
     /// No locket in `chain/`, as well as each error of [`Settings::declared`].
     pub(crate) fn locket(&self, top: &Path, name: Option<&Name>) -> Result<(Name, PathBuf)> {
-        self.declared(top, name)?
-            .ok_or_else(|| anyhow!("no locket in `{CHAIN}/`; add one with `locket new <NAME>`"))
+        self.declared(top, name)?.ok_or_else(|| {
+            anyhow!(crate::Help::new(
+                format!("no locket in `{CHAIN}/`"),
+                "add one with `locket new <NAME>`"
+            ))
+        })
     }
 
     /// Returns the name and file of the locket that declares `host`: the one `host` names, or
@@ -168,11 +172,10 @@ impl Settings {
                     .iter()
                     .map(|(name, _)| format!("`{name}`"))
                     .collect();
-                bail!(
-                    "host `{host}` is in lockets {}; name one as `<LOCKET>/{host}`",
-                    names.join(", "),
-                    host = host.host
-                )
+                bail!(crate::Help::new(
+                    format!("host `{}` is in lockets {}", host.host, names.join(", ")),
+                    format!("name one as `<LOCKET>/{}`", host.host)
+                ))
             }
         }
     }
@@ -272,7 +275,7 @@ const OUTSIDE: &str = "not in a locket: no locket.toml or chain/ here or above";
 
 /// Returns the refusal of a directory no locket holds.
 fn outside() -> anyhow::Error {
-    anyhow!("{OUTSIDE}; run `locket new`")
+    anyhow!(crate::Help::new(OUTSIDE, "run `locket new`"))
 }
 
 /// Returns the key's path: `LOCKET_KEY`, else [`KEY`] below the user's configuration directory.
@@ -282,7 +285,12 @@ pub(crate) fn key() -> Result<PathBuf> {
         std::env::var_os("XDG_CONFIG_HOME"),
         std::env::home_dir(),
     )
-    .ok_or_else(|| anyhow!("key path not found: no home directory; set `{KEY_VARIABLE}`"))
+    .ok_or_else(|| {
+        anyhow!(crate::Help::new(
+            "no home directory for the key",
+            format!("set `{KEY_VARIABLE}`")
+        ))
+    })
 }
 
 /// Returns locket's cache directory: [`CACHE`] below the user's cache directory.
@@ -311,10 +319,12 @@ pub(crate) fn open(file: &Path, root: &Seed<Root>) -> Result<Locket> {
 /// Reads the key at `path`, refusing a missing one with the command that creates it.
 pub(crate) fn read(path: &Path) -> Result<Seed<Root>> {
     Seed::<Root>::read(path).map_err(|error| match error {
-        identity::Error::Io(error) if error.kind() == io::ErrorKind::NotFound => anyhow!(
-            "no key at `{}`; create one with `locket new`",
-            path.display()
-        ),
+        identity::Error::Io(error) if error.kind() == io::ErrorKind::NotFound => {
+            anyhow!(crate::Help::new(
+                format!("no key at `{}`", path.display()),
+                "create one with `locket new`"
+            ))
+        }
         error => anyhow::Error::from(error)
             .context(format!("failed to read the key at `{}`", path.display())),
     })
@@ -327,7 +337,12 @@ pub(crate) fn read(path: &Path) -> Result<Seed<Root>> {
 /// No terminal to choose at, and an answer that is neither a listed number nor a listed name.
 fn choose(several: &[Name]) -> Result<Name> {
     let listed: Vec<String> = several.iter().map(|name| format!("`{name}`")).collect();
-    let refused = || anyhow!("several lockets ({}); name one", listed.join(", "));
+    let refused = || {
+        anyhow!(crate::Help::new(
+            format!("several lockets ({})", listed.join(", ")),
+            "name one"
+        ))
+    };
     if !terminal::is_terminal() {
         return Err(refused());
     }
@@ -419,7 +434,7 @@ pub(crate) mod tests {
         assert_eq!(at(top).top().expect("found"), top);
         assert_eq!(
             at(top).locket(top, None).expect_err("none").to_string(),
-            "no locket in `chain/`; add one with `locket new <NAME>`"
+            "no locket in `chain/`"
         );
         fs_err::write(top.join("chain/home.toml"), locket(None, "a")).expect("a locket");
         fs_err::write(top.join("chain/home.lock"), "{}").expect("its lock");
@@ -429,7 +444,7 @@ pub(crate) mod tests {
         if !terminal::is_terminal() {
             assert_eq!(
                 at(top).locket(top, None).expect_err("two").to_string(),
-                "several lockets (`home`, `work`); name one"
+                "several lockets (`home`, `work`)"
             );
         }
         let found = at(top)
@@ -440,7 +455,7 @@ pub(crate) mod tests {
         let outside = tempfile::tempdir().expect("a directory");
         assert_eq!(
             at(outside.path()).top().expect_err("outside").to_string(),
-            "not in a locket: no locket.toml or chain/ here or above; run `locket new`"
+            "not in a locket: no locket.toml or chain/ here or above"
         );
     }
 
@@ -465,7 +480,7 @@ pub(crate) mod tests {
                 .locket_of(top, &host("b"))
                 .expect_err("two")
                 .to_string(),
-            "host `b` is in lockets `test`, `work`; name one as `<LOCKET>/b`"
+            "host `b` is in lockets `test`, `work`"
         );
         assert_eq!(
             settings.locket_of(top, &host("work/b")).expect("named").0,
@@ -600,10 +615,7 @@ log = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
         let refused = read(&path).expect_err("no key");
         assert_eq!(
             refused.to_string(),
-            format!(
-                "no key at `{}`; create one with `locket new`",
-                path.display()
-            )
+            format!("no key at `{}`", path.display())
         );
         assert!(!path.exists());
     }

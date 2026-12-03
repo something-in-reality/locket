@@ -21,7 +21,7 @@ use std::io;
 use std::os::unix::fs::DirBuilderExt as _;
 use std::path::Path;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use declaration::Host;
 use futures_util::future::LocalBoxFuture;
 use identity::{Name, Root, Seed};
@@ -272,7 +272,7 @@ pub(crate) async fn realise(
     for name in guests {
         if let Some(platform) = disks.unbuildable(name).await? {
             return Err(Help::new(
-                format!("cannot build the image of host `{name}` for {platform}"),
+                format!("failed to build the image of host `{name}` for {platform}"),
                 format!(
                     "add a builder of {platform} to this Mac's nix, such as nix-darwin's \
                      `nix.linux-builder`"
@@ -311,7 +311,10 @@ pub(crate) async fn guest(mac: &Mac<'_>, guest: &Host, daemon: &mut Daemon) -> R
         _ => {}
     }
     let written = disks.write(guest, daemon, &path).await?;
-    eprintln!("wrote {}: host `{name}`'s disk, {written}", path.display());
+    eprintln!(
+        "wrote disk of host `{name}` at {}, {written}",
+        path.display()
+    );
     Ok(())
 }
 
@@ -328,15 +331,19 @@ pub(crate) async fn folds(log: &Log, host: &Name, mac: Option<&Mac<'_>>) -> Resu
     let Ok(folds) = tokio::time::timeout(QUIET, Folds::fold(&unbounded)).await else {
         let console = mac
             .filter(|mac| mac.guests().any(|guest| guest.name() == host))
-            .map(|_| {
-                let console = build::disk(host).with_file_name("console.log");
-                format!("; its console log is `{}`", console.display())
-            })
-            .unwrap_or_default();
-        bail!(
-            "log host `{host}` did not answer within {}{console}",
+            .map(|_| build::disk(host).with_file_name("console.log"));
+        let message = format!(
+            "log host `{host}` did not answer within {}",
             layout::duration(QUIET)
         );
+        return Err(match console {
+            Some(console) => Help::new(
+                message,
+                format!("see its console log `{}`", console.display()),
+            )
+            .into(),
+            None => anyhow::anyhow!(message),
+        });
     };
     let folds = folds.with_context(|| format!("failed to read the log of host `{host}`"))?;
     warn_skipped(log, host).await?;
