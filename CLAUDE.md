@@ -354,30 +354,269 @@ number is compared. Upgrading is installing a new `locket` and deploying.
 
 ### The switch
 
-| Host | Switches by |
-|---|---|
-| NixOS | `locket switch`, a transient systemd unit started through systemd's manager over D-Bus (`daemon`'s `systemd::manager`, `zbus_systemd`'s proxies). It records its trial, activates as `switch-to-configuration test`, and commits the profile and boot entry once the process has folded the log while running the target; otherwise it reactivates the previous system and the host appends a failed `Status`. systemd-boot's boot counting covers a system that fails at boot |
-| Mac | `darwin-rebuild`'s commands, with no trial, in a process group of its own holding the lock of its output |
+A NixOS host switches through a transient unit with a trial, confirmed once its process folds the
+log on the target; a Mac runs `darwin-rebuild`'s commands with no trial (`daemon`).
 
 ### Build jobs
 
-1. `locket build` evaluates its targets (flake outputs, or a host's image) to derivations of one
-   platform and submits a `Job`, serving each `.drv` file's closure as `deploy` serves a host's.
-2. A builder of that platform, `Platform::CURRENT` (no emulation), takes the oldest open job by
-   appending its `Taken` run conditional on the `run` topic's newest, so one builder takes it.
-3. It builds through the same installer as a host's system and appends the `Finished` run: the
-   build log and each output's closure as blobs, kept for its newest 16 jobs.
+`locket build` submits derivations as a `Job` that one builder of their platform takes and runs
+(`protocol::job`, `daemon`); with no such builder, or no answer from the log, the asking machine
+builds them. A host's system is not a job.
 
-- A builder runs one job at a time. A job is refused after a minute untaken only while no job of
-  its platform runs. An interrupt appends `Withdrawn`, which stops the build.
-- The machine asking builds with its own nix when no builder of the platform is among those the
-  locket's file declares and the newest `Declaration` names, or when the log does not answer.
-  Where only a membership names the locket, any builder of that `Declaration` counts.
-- A host's system is not a job. `deploy`'s build is assigned by the `Declaration` to one named
-  builder, rooted per host and released on reassignment, superseded by the next `Declaration`
-  rather than withdrawn, and its result is the `Deploy` the previous release's processes read;
-  making it a job would change `Declaration` and `Deploy` over two releases for no capability
-  gained.
+## Services on a host
+
+| Protocol | ALPN | Served by | To |
+|---|---|---|---|
+| The log and admission | `log::ALPNS` | The log's host, under `Seed<Log>`'s key | Endpoints admission admits |
+| Blobs | `object::ALPN`, iroh-blobs' own | Every host; pull only | |
+| An app's HTTP origin | `locket/http/0` | Every host (`gateway::Origin`) | Hosts of the locket |
+| A TCP listener | `locket/tcp/0` | Every host (`gateway::Listeners`) | Hosts of the locket |
+| The journal | `locket/journal/0` | A NixOS host (`daemon::systemd::journal::Server`) | Endpoints admission admits |
+
+### SSH
+
+`locket ssh` is the one way into a host: russh's client in the binary speaking to one OpenSSH
+`sshd -i` per stream, with keys the host's seed derives and no client file (`ssh`).
+
+### Journal
+
+`locket logs` queries a NixOS host's journal over `locket/journal/0`, and the host forwards its
+entries as `Diagnostic`s; journald alone holds them (`daemon`).
+
+### Apps
+
+```nix
+{ source = "<flake reference>"; domain = "<domain>"; }   # `domain` optional
+```
+
+- `declaration::app` reads the file with rnix and refuses any other shape. A domain no zone of
+  `accounts/cloudflare/` holds is refused.
+- Each app a host lists is the generated flake's input `app-<app>`, pinned in the lock like a
+  module's input and moved only by `locket update`.
+- locket never creates or changes an app's repository.
+
+### Options a module sets
+
+| Option | States | Becomes |
+|---|---|---|
+| `systemd.services.<unit>.secrets.<name>` | A secret the unit reads at `%d/<name>` | See "Secrets" |
+| `locket.secrets.<name>` | A user's secret, `true` or `{ path; }` | See "Secrets" |
+| `locket.names` | Names the host answers to | Address records |
+| `locket.dns` | Records; in a `locket` module, those that use no host's name | Records in the zone that contains each |
+| `locket.resend` | Each Resend domain the host sends from | A Resend domain, managed with the sealed key its `key` names |
+| `networking.firewall` ports | The ports the host admits | A cloud host's firewall rule |
+| `locket.listeners` | TCP services behind the gateway | See "Gateway" |
+| `locket.displays`, `locket.sound` | A guest's devices | Its hypervisor's file for it |
+
+`crates/build/nix/modules/nixos/accounts.nix` reads a host's into `locket.requirements.accounts`;
+`Declared::with_requirements` derives the resources.
+
+### Secrets
+
+A host reads only the secrets its configuration names, and only its listed modules' and users'
+own. One kind per name per host.
+
+| Kind | Value | File |
+|---|---|---|
+| `"sealed"` | The own `<part>/secrets/<name>.secret` of exactly one listed module, unique across the module's parts | Yes |
+| `"derived"` | `Seed<Host>::derived_secret(name)`: a BLAKE3 label, 64 hex digits | None |
+| `"ed25519"` | `Seed<Host>::ed25519_key(name)`, PKCS#8 v1 PEM (RFC 8410). A `locket.dns` record with `dkim = "<name>"` publishes its public key (RFC 8463) | None |
+
+`locket.secrets.<name>` gives each user the host lists their own
+`users/<user>/secrets/<name>.secret`, else a listed module's, and nothing without either.
+
+1. `declaration` rekeys every candidate for each host (`Readable`, with associated data
+   `[source, placement]`).
+2. The class's secrets module keeps the named ones in `locket.process.secrets`, each service
+   secret once by name as `process::Secret`; no other reaches the closure.
+3. The opener refuses a secret whose placement is not where it writes it.
+
+| Secret | Placed at | Readable by |
+|---|---|---|
+| A service's | `/run/locket/<name>` | root; loaded as the unit's credential, and the unit restarts when a sealed one changes |
+| A user's | `/run/locket/<user>/<name>`, linked at `path` in the home | The user alone |
+
+On NixOS the oneshot `locket-secrets.service` alone opens them, on a ramfs behind `/run/locket`.
+A Mac's process opens its primary user's at its start. `diff` notes missing and unread files.
+
+### Accounts
+
+- One file per account. A directory under `accounts/<provider>/` is refused, naming the file.
+- A Google Cloud project is an empty `<project>.toml`; a cloud host names its own, and one the
+  accounts do not declare is refused.
+- A zone's file holds its settings and bot management. Its records are stated only by what uses
+  each name, and `[[records]]` there is refused.
+- An account matches its declaration: removing a declared thing removes it. `archived = true`
+  keeps a repository and freezes it. `diff` is where a removal is seen before it happens.
+- `deploy` reads what each account holds and creates, updates, replaces and removes. Each kind
+  states its rules once as a `kind::Info`; each provider implements `Provider`.
+- The host of the owner's source is a forge (`provision::forge::Forge`: its owner's file, kinds,
+  steps and client). GitHub is the one forge, and nothing outside `provision::github` names it. An
+  app's `source` and every input are flake references, which name no forge.
+
+Records and Resend domains derive from the options above:
+
+| Rule | Detail |
+|---|---|
+| Ownership | A record's comment marks it: `locket <id> <host>`, or `locket <id>` for the locket's own |
+| What a zone's client reads | Its unmarked records and the locket's own; other lockets' stay theirs |
+| Unstated | A record nothing states is removed; an unmarked one that becomes stated is marked by an update |
+| Ordering | A record that waits on another resource (an address, a Resend domain) is `Change::Pending`, made in a second round |
+| Resend | Nothing is stored: the configuration of each host's system in the newest `Declaration` holds its domains with their keys rekeyed for it. A domain no host states is removed with that key |
+| Failed evaluation | No zone or Resend account is read when a host or the locket's modules fail to evaluate |
+
+## Identity
+
+```
+Seed<Root>           the key
+└─ Seed<Locket>      by the locket's name
+   ├─ Seed<Host>     by the host's name
+   └─ Seed<Log>      apart from any host; sealed to the first `store` host; its id names the log
+```
+
+Derivation, the credential each host holds and how `deploy` keeps it current are `identity`'s.
+
+## Hosts
+
+Every host runs `locket daemon`, one process over its service manager (systemd on NixOS, launchd
+on a Mac), which follows the log, switches the host and reports what it runs.
+
+### How a machine comes to exist
+
+One way each (`bin/locket/src/create.rs`):
+
+| Machine | Created by |
+|---|---|
+| A Mac | `deploy` on it |
+| A machine of its own | The image `locket build image` writes below `~/.cache/locket/` |
+| A guest | `deploy` on its Mac; the hypervisor, an input of locket's flake, runs it |
+| A cloud host | `deploy`'s accounts section, in the project its `system` names |
+
+A cloud host holding `builder` needs about 8 GB of memory, to build locket, as
+`declaration::Role::Builder`'s definition states.
+
+### Images
+
+| Image | Carries | Booted by |
+|---|---|---|
+| Base | No host: the same for every host of its platform and state version | A new NixOS host the locket can then deliver a system to: another host holds the log, and a builder other than the host builds its system |
+| Own | The host's whole system | The bootstrap alone: the host that holds the log, and a host no builder but itself builds (`build::boots_own_image`) |
+
+A host on the base image boots, reaches the log, is admitted once a `Declaration` names it,
+installs its system and switches, as from any system to the next.
+
+An image carries no credential until it is given one:
+
+- `Image::stamp` writes it into the ESP of a guest's or a machine of its own's disk.
+- Otherwise the system takes it at boot, when `/boot/locket` is absent, from the file `locket` of
+  a FAT volume labelled `locket` (`build::volume`), writes it to `/boot/locket` and removes it
+  from the volume. A USB stick serves a machine of its own; a second disk, a cloud host.
+
+### Guests
+
+- A Mac's system writes each guest's file for the hypervisor
+  (`crates/build/nix/modules/darwin/guests.nix`; the keys are in the hypervisor's CLAUDE.md
+  "Interface") from the guest's `system` table (`memory`, `disk`, `shares`,
+  `nested-virtualization`) and from the guest's own system's devices
+  (`crates/build/nix/modules/devices.nix`): `locket.displays`, the windows of its desktop, a `u32`
+  as the hypervisor reads it, and `locket.sound`. A host that is not a guest is refused them.
+- `lib.compose` takes the locket's systems by name. A darwin host reads each guest's devices of
+  them; a guest's system reads nothing of its hypervisor's.
+- The hypervisor powers a guest with a display off at stop instead of saving it. `diff` names a
+  change of a guest's memory, disk, displays or sound, and that power-off where a guest gains a
+  display.
+- A guest's vsock socket runs `locket sshd` (`hypervisor connect` from its Mac): the one way into
+  a guest whose process does not serve, as a guest listens on no TCP port.
+
+### Google Cloud objects
+
+| Rule | Detail |
+|---|---|
+| Name | `<locket>-<host>`; the network `<locket>`; an image `<locket>-<digest>` |
+| Mark | The locket's id in the object's `description` (a staging bucket's labels) |
+| Read | Lists the locket's marked objects as their kinds and leaves those of its chain's other lockets, so a project holds a chain's lockets |
+| Undeclared | Everything else of a managed kind (network, subnet of a custom-mode network, address, firewall rule, instance, a disk no instance uses, image, bucket) is removed: `diff` shows `- google-cloud/<project>/undeclared <kind> <location>/<name>`, and `deploy` deletes in reverse step order |
+| Another locket's | An object marked by a locket outside the chain fails the read, named |
+| Google's own | An object Google made for a service of its own (`goog-*` labels, a managed instance group's `created-by`, `gke-*`/`k8s-*` rules) is a note and left |
+| Image | Kept in the project for every instance of it, imported by the first creation that needs it from the machine running `deploy`, which refuses an image the project lacks and it cannot build before it changes the project |
+
+## The log
+
+One totally ordered store of records, each under a topic.
+
+| Operation | One way | Guarantee |
+|---|---|---|
+| Write | `Writer::commit` of a `log::Batch` | Records of any topics stored whole or not at all, each conditional on its topic's newest when asked, held to the log as it stood before the batch, as etcd's `Txn` compares |
+| Read | `Log::fold` | Batches are stored at least once, so every fold is idempotent |
+
+- Every decision is a method of `protocol::fold::Ref` and reads time only from records, so a log
+  replays to the same decisions.
+- Every persisted value is an `identity::Format`: a version, then postcard.
+
+### Records
+
+| Record | Holds |
+|---|---|
+| `Declaration` | The topology, and each host's derivation, closure and builder |
+| `Deploy` | A build's result |
+| `Status` | What a host runs, or failed to switch to |
+| `Diagnostic` | A journal entry |
+| `Progress` | A stage of a host's way to its system (build, fetch, switch, confirm) with its counts: derivations built, as nix's `Builds` activity reports them, and bytes of the closure held |
+| `Entry` | An app's key and value on its own topic `<app>/<name>`, the newest entry of a key as a Kafka Streams changelog topic holds it, and the blobs it names |
+| `Position` | The newest record of one input an app's host has handled, committed in the batch of its entries, and the topics they wrote |
+| `Job` | Derivations `locket build` submits, or its withdrawal |
+| `Run` | A builder's take of a job, then its outcome |
+
+### Moving the log
+
+Naming another host first in `store` moves the log: the log's id is `Seed<Log>`'s, not a host's,
+and the store hands the log over to the named host. The modes and the hand-over are `log`'s; where
+a process holding the seed starts is `daemon`'s `seat`.
+
+## Deploy
+
+### By pull
+
+1. `deploy` plans and prints what `diff` prints. It asks once on the terminal when something
+   changes; `-y` skips the question, and with no terminal and no `-y` it is refused.
+2. It builds what the machine running it builds, before anything changes: its Mac's system, and
+   the images of the machines it creates.
+3. It creates absent machines.
+4. It publishes: appends the `Declaration` and serves each derivation's closure until a store
+   host holds it.
+5. A builder installs the derivation closure, builds, and appends a `Deploy`. A Mac has no
+   builder: it builds its own.
+6. A host installs its system's closure, switches, and appends a `Status`.
+
+- A closure is one iroh-blobs hash sequence, verified by BLAKE3. One path installs it: the blob
+  protocol (`object::ALPN`) from the providers, the closure's producer among them, into a store
+  host's blob store and from there into nix's store. Any other host, and a store host whose blob
+  store holds a closure whole but fails to read a blob (a data file lost under it), installs
+  straight into nix's store.
+- Each appends a `Progress` as its stage changes and at coarse steps within one, best-effort
+  through one task per process (`daemon`'s `tasks::progress`), so an append never delays or fails
+  a deployment. `status` shows the furthest toward the newest `Declaration` until the host's
+  `Status` names its system.
+
+### The tool deploys itself
+
+The generated flake's input `locket` is the running binary's own source: the package is built
+with `LOCKET_SOURCE`, the `path:` reference of this flake's source in the store, which the binary
+references and so keeps in its closure (`build::inputs::source`; a cargo build names its own
+checkout). The configurations, the records and the hosts' processes are therefore of the
+deploying binary's commit, and the lock follows the binary. No input pins locket and no schema
+number is compared. Upgrading is installing a new `locket` and deploying.
+
+### The switch
+
+A NixOS host switches through a transient unit with a trial, confirmed once its process folds the
+log on the target; a Mac runs `darwin-rebuild`'s commands with no trial (`daemon`).
+
+### Build jobs
+
+`locket build` submits derivations as a `Job` that one builder of their platform takes and runs
+(`protocol::job`, `daemon`); with no such builder, or no answer from the log, the asking machine
+builds them. A host's system is not a job.
 
 ## Services on a host
 

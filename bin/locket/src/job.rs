@@ -5,12 +5,12 @@
 //! The command evaluates each target to its derivation, which `nix` writes to this machine's
 //! store, and finds the builders of the derivations' platform: the builders the locket's file
 //! declares on that platform, of those the log's newest `Declaration` names, or, run where only a
-//! membership names the locket, the `Declaration`'s builders. With none it builds through the
-//! local nix daemon, printing each build log line as it arrives, and says so in one line. With
-//! one, it submits the job and serves the closure of each `.drv` file from its own endpoint until
-//! the job ends; a builder takes it and appends the outcome. The command then prints the build
-//! log the builder holds as a blob, and fetches each output's closure from the builder into the
-//! local store. The outputs are not rooted, as `nix build --no-link` leaves them.
+//! membership names the locket, the `Declaration`'s builders. With none, or when the log does not
+//! answer, it builds through the local nix daemon, printing each build log line as it arrives,
+//! and says so in one line. With one, it submits the job and serves the closure of each `.drv`
+//! file from its own endpoint until the job ends; a builder takes it and appends the outcome. The
+//! command then prints the build log the builder holds as a blob, and fetches each output's
+//! closure from the builder into the local store. The outputs are not rooted, as `nix build --no-link` leaves them.
 //!
 //! An interrupt withdraws the job, which a builder running it leaves. A job no builder takes
 //! within [`TAKE`], while no builder of its platform runs another, is withdrawn and refused: a

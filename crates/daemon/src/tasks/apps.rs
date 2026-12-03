@@ -1,8 +1,9 @@
 //! The apps' records: [`Runner`], an app a host runs, handed each record of its inputs, and
 //! [`Keeper`], beside a store host's blob store, keeping each blob the apps' topics name.
 //!
-//! A runner hands a record to its app in a new instance, then commits the app's outputs and its
-//! [`Position`] on the record's input in one batch. A blob an output names is held under
+//! A runner hands its app its inputs' records in offset order, each in a new instance, a failure
+//! or a retry again after a backoff, then commits the app's outputs and its [`Position`] on the
+//! record's input in one batch. A blob an output names is held under
 //! [`PRODUCED`] in the running host's store, tagged before the commit, until a store host holds
 //! it; the runner hands the next record once one does. Every store host tags under [`KEPT`] the
 //! blobs of each key's newest entry ([`Changelog::blobs`]) and fetches them from the entry's

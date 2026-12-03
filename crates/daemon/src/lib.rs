@@ -9,9 +9,11 @@
 //! names for the log follows it into its own store until its leader hands it over (`seat`). On a
 //! Mac it opens the host's secrets; on NixOS `locket-secrets.service` does. It runs its tasks in
 //! one set: converge on every host, the task that keeps the blob store's tags beside a blob
-//! store, the builder and its build jobs on a builder, and on NixOS the journal's forwarder. Each task decides from
-//! the log's folds through `protocol`'s pure decisions. The process runs until its service manager
-//! stops it or a task fails, when it exits and the service manager starts it again.
+//! store, the apps' keeper on a store host, the builder and its build jobs on a builder, the
+//! gateway on the host its configuration makes one, and on NixOS the journal's forwarder and the
+//! credential's relay follower. Each task decides from the log's folds through `protocol`'s pure
+//! decisions. The process runs until its service manager stops it or a task fails, when it exits
+//! and the service manager starts it again.
 //!
 //! [`Command`] is the command line `locket` hands the crate: `locket daemon` ([`Daemon`]); on
 //! Linux the hidden `locket switch`, the transient unit a NixOS host's converge starts to switch
@@ -37,6 +39,18 @@
 //! outcome with the build log and each output's closure as blobs, which it keeps for its newest
 //! 16 finished jobs. A job withdrawn while it runs ends its build. A builder restarted while it
 //! runs a job runs it again; a host of a release before jobs leaves the `job` topic unread.
+//!
+//! # The switch
+//!
+//! | Host | Switches by |
+//! |---|---|
+//! | NixOS | `locket switch`, a transient systemd unit started through systemd's manager over D-Bus (`systemd::switch`, `systemd::manager`). It records its trial, activates as `switch-to-configuration test`, and commits the profile and boot entry once the process has folded the log while running the target; otherwise it reactivates the previous system and the host appends a failed `Status`. systemd-boot's boot counting covers a system that fails at boot |
+//! | Mac | `darwin-rebuild`'s commands, with no trial, in a process group of their own holding the lock of their output ([`darwin`]) |
+//!
+//! # Apps
+//!
+//! `tasks::apps` holds the apps' runner, which hands an app its inputs' records, and the keeper,
+//! which a store host runs to keep the blobs the apps' topics name. No process runs a runner yet.
 //!
 //! # State
 //!
@@ -70,6 +84,11 @@
 //! journald for each query and keeps nothing; it answers the locket's hosts and the owner's
 //! `locket`. A Mac's process has no journal to serve: its events are in its user's
 //! `~/Library/Logs/locket.log`.
+//!
+//! The query is one request of [`protocol::journal`] answered by a stream of `Diagnostic`s, the
+//! record a forwarded entry is, so nothing is stored twice. The forwarder and the query read the
+//! journal one way (`systemd::journal`): matches, a start at the head, after a cursor or at a
+//! time, an end time, and follow, on a thread of their own through libsystemd's sd-journal.
 
 pub mod darwin;
 mod install;

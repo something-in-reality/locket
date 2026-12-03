@@ -10,6 +10,12 @@
 //! builds each derivation, adds the outputs' closures and the build log to its blob store, and
 //! appends the `Finished` run, the outputs' closures or why the build failed. A withdrawn job is
 //! not taken, and a builder running it leaves it.
+//!
+//! A builder takes jobs of its own platform alone, with no emulation, and runs one at a time.
+//!
+//! A host's system is not a job: `deploy`'s build is assigned by the `Declaration` to one named
+//! builder, rooted per host and released on reassignment, superseded by the next `Declaration`
+//! rather than withdrawn, and its result is the `Deploy` the previous release's processes read.
 
 use std::collections::{BTreeMap, BTreeSet};
 
