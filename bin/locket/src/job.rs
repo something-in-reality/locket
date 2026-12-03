@@ -12,7 +12,7 @@
 //! command then prints the build log the builder holds as a blob, and fetches each output's
 //! closure from the builder into the local store. The outputs are not rooted, as `nix build --no-link` leaves them.
 //!
-//! An interrupt withdraws the job, which a builder running it leaves. A job no builder takes
+//! SIGINT, SIGTERM or SIGHUP withdraws the job, which a builder running it leaves. A job no builder takes
 //! within [`TAKE`], while no builder of its platform runs another, is withdrawn and refused: a
 //! builder of a release before `locket build` folds no `job` topic.
 
@@ -32,6 +32,7 @@ use nix::{Building, Daemon, Derivation, Output as _, Platform, StorePath};
 use object::Store;
 use protocol::job::{self, Job, Jobs, Run, Runs, State, Target};
 use protocol::{Declaration, Topology};
+use tokio::signal::unix::{SignalKind, signal};
 
 use crate::Help;
 use crate::create::Disks;
@@ -42,7 +43,7 @@ use crate::settings::{self, HostRef, Settings, Source};
 /// another job.
 const TAKE: Duration = Duration::from_mins(1);
 
-/// The exit code of a build withdrawn on an interrupt.
+/// The exit code of a build a signal ended.
 const INTERRUPTED: u8 = 130;
 
 /// What `locket build` builds.
@@ -59,12 +60,12 @@ pub(crate) enum Wanted {
 enum Realised {
     /// The outputs are in the local store.
     Built,
-    /// An interrupt withdrew the job.
-    Withdrawn,
+    /// A signal ended the command, withdrawing the job if it had yet to finish.
+    Interrupted,
 }
 
 /// Builds `wanted`, prints each output's store path, or the image's written path, and returns
-/// the exit code: 0 built, 130 withdrawn on an interrupt.
+/// the exit code: 0 built, 130 ended by a signal ([`interrupted`]).
 ///
 /// # Errors
 ///
@@ -91,7 +92,7 @@ pub(crate) async fn run(settings: &Settings, wanted: Wanted) -> Result<ExitCode>
                 platform,
                 except: None,
             };
-            if realise(&place, &derivations, &mut daemon).await? == Realised::Withdrawn {
+            if realise(&place, &derivations, &mut daemon).await? == Realised::Interrupted {
                 return Ok(ExitCode::from(INTERRUPTED));
             }
             for derivation in &derivations {
@@ -192,7 +193,7 @@ async fn image(
         except: Some(name),
     };
     let built = [derivation.clone().cast()];
-    if realise(&place, &built, daemon).await? == Realised::Withdrawn {
+    if realise(&place, &built, daemon).await? == Realised::Interrupted {
         return Ok(ExitCode::from(INTERRUPTED));
     }
     let image = build::Image::from_derivation(&derivation)
@@ -335,7 +336,7 @@ enum Waited<T> {
     Came(T),
     /// [`TAKE`] passed with no builder taking the job and none of its platform running another.
     Untaken,
-    /// An interrupt.
+    /// A signal ([`interrupted`]).
     Interrupted,
 }
 
@@ -375,11 +376,11 @@ async fn remotely(
         log.fold::<Run, Runs, _>(Runs::insert),
     );
     let (jobs, mut runs) = folds.context("failed to read the log")?;
+    let interrupted = interrupted()?;
+    tokio::pin!(interrupted);
     let submitted = Job::Submitted { platform, targets };
     let committed = log.writer().commit(Batch::new().put(&submitted)).await;
     let job = committed.context("failed to submit the build")?.start;
-    let interrupted = tokio::signal::ctrl_c();
-    tokio::pin!(interrupted);
 
     let builder = loop {
         let taken = tokio::time::timeout(TAKE, runs.wait_for(|runs| runs.get(job).is_some()));
@@ -404,7 +405,7 @@ async fn remotely(
             }
             Waited::Interrupted => {
                 withdraw(&log, job).await?;
-                return Ok(Realised::Withdrawn);
+                return Ok(Realised::Interrupted);
             }
         }
     };
@@ -423,7 +424,7 @@ async fn remotely(
         }
         _ = &mut interrupted => {
             withdraw(&log, job).await?;
-            return Ok(Realised::Withdrawn);
+            return Ok(Realised::Interrupted);
         }
     };
     let State::Finished {
@@ -433,35 +434,60 @@ async fn remotely(
     else {
         unreachable!("a finished run is `Finished`");
     };
-    if build_log != Hash::EMPTY {
-        store
-            .fetch(HashAndFormat::raw(build_log), [builder])
-            .await
-            .with_context(|| format!("failed to fetch the build log from `{name}`"))?;
-        let bytes = store
-            .get_bytes(build_log)
-            .await
-            .context("failed to read the build log")?;
-        io::stderr()
-            .write_all(&bytes)
-            .context("failed to print the build log")?;
-    }
-    let closures = result
-        .map_err(|error| anyhow!(error))
-        .with_context(|| format!("failed to build on `{name}`"))?;
-    for (derivation, closure) in derivations.iter().zip(closures) {
-        if derivation.built(daemon).await? {
-            continue;
+    let fetched = async {
+        if build_log != Hash::EMPTY {
+            store
+                .fetch(HashAndFormat::raw(build_log), [builder])
+                .await
+                .with_context(|| format!("failed to fetch the build log from `{name}`"))?;
+            let bytes = store
+                .get_bytes(build_log)
+                .await
+                .context("failed to read the build log")?;
+            io::stderr()
+                .write_all(&bytes)
+                .context("failed to print the build log")?;
         }
-        let progress = |_, _| {};
-        closure::install(closure, None, reach.endpoint(), [builder], daemon, progress)
-            .await
-            .with_context(|| {
-                format!("failed to fetch `{}` from `{name}`", derivation.out_path())
-            })?;
+        let closures = result
+            .map_err(|error| anyhow!(error))
+            .with_context(|| format!("failed to build on `{name}`"))?;
+        for (derivation, closure) in derivations.iter().zip(closures) {
+            if derivation.built(daemon).await? {
+                continue;
+            }
+            let progress = |_, _| {};
+            closure::install(closure, None, reach.endpoint(), [builder], daemon, progress)
+                .await
+                .with_context(|| {
+                    format!("failed to fetch `{}` from `{name}`", derivation.out_path())
+                })?;
+        }
+        drop(held);
+        anyhow::Ok(Realised::Built)
+    };
+    tokio::select! {
+        realised = fetched => realised,
+        () = &mut interrupted => Ok(Realised::Interrupted),
     }
-    drop(held);
-    Ok(Realised::Built)
+}
+
+/// Returns what completes at the first SIGINT, SIGTERM or SIGHUP the process takes from this call
+/// on: an interrupt, `kill` or `timeout`, and a closed terminal.
+///
+/// # Errors
+///
+/// A signal failing to be listened for.
+fn interrupted() -> Result<impl Future<Output = ()>> {
+    let mut interrupt = signal(SignalKind::interrupt()).context("failed to handle SIGINT")?;
+    let mut terminate = signal(SignalKind::terminate()).context("failed to handle SIGTERM")?;
+    let mut hangup = signal(SignalKind::hangup()).context("failed to handle SIGHUP")?;
+    Ok(async move {
+        tokio::select! {
+            _ = interrupt.recv() => {}
+            _ = terminate.recv() => {}
+            _ = hangup.recv() => {}
+        }
+    })
 }
 
 /// Withdraws the job at `job`.
