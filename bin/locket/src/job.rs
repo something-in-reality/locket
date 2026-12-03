@@ -121,11 +121,13 @@ async fn evaluate(outputs: &[String]) -> Result<(Platform, Vec<Derivation<StoreP
     if let Some(((_, other), output)) =
         (evaluated.iter().zip(outputs)).find(|((_, of), _)| *of != platform)
     {
-        bail!(
-            "`{output}` builds on {other} and `{}` on {platform}; build one platform's outputs \
-             at a time",
-            outputs[0]
-        );
+        bail!(Help::new(
+            format!(
+                "`{output}` builds on {other} and `{}` on {platform}",
+                outputs[0]
+            ),
+            "build one platform's outputs at a time"
+        ));
     }
     Ok((
         platform,
@@ -154,17 +156,23 @@ async fn image(
     let declared = declaration.host(name)?;
     match declared.machine() {
         Machine::Own(platform) if platform.is_darwin() => {
-            bail!("cannot build a disk of Mac `{name}`; run `locket deploy` on it")
+            bail!(Help::new(
+                format!("failed to build disk of Mac `{name}`"),
+                "run `locket deploy` on it"
+            ))
         }
         Machine::Own(_) => {}
-        Machine::Guest(guest) => bail!(
-            "cannot build a disk of guest `{name}`; run `locket deploy` on its hypervisor `{}`",
-            guest.hypervisor()
-        ),
-        Machine::Cloud(_) => bail!(
-            "cannot build a disk of cloud host `{name}`; run `locket deploy`, which creates its \
-             instance"
-        ),
+        Machine::Guest(guest) => bail!(Help::new(
+            format!("failed to build disk of guest `{name}`"),
+            format!(
+                "run `locket deploy` on its hypervisor `{}`",
+                guest.hypervisor()
+            )
+        )),
+        Machine::Cloud(_) => bail!(Help::new(
+            format!("failed to build disk of cloud host `{name}`"),
+            "run `locket deploy`"
+        )),
     }
     let flake = build::Flake::new(daemon, &declaration, &top)
         .await
@@ -204,9 +212,9 @@ async fn image(
     }
     let built = disks.stamp(declared, image, &path).await?;
     let kind = if build::boots_own_image(&declaration, declared) {
-        format!("host `{name}`'s own image")
+        format!("image of host `{name}`")
     } else {
-        format!("the base {} image", declared.platform())
+        format!("base {} image", declared.platform())
     };
     eprintln!("wrote {kind}, {built}, with host `{name}`'s credential");
     println!("{}", path.display());
