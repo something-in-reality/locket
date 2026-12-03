@@ -6,7 +6,7 @@ members = [
   "bin/locket",
 ]
 # The app template is a crate of its own, built for `wasm32-wasip3`.
-exclude = ["templates"]
+exclude = ["crates/app/template"]
 
 [workspace.package]
 edition = "2024"

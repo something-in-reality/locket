@@ -2,7 +2,7 @@
 //! `chain/<NAME>.toml`; and `locket new chain`, which makes the single locket here a chain by
 //! moving its file and lock into `chain/`. Starting a locket creates the key when there is none,
 //! and never replaces one. `locket new app <NAME>` writes an app's repository at `./<NAME>`, from
-//! `templates/app/`.
+//! `crates/app/template/`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -37,7 +37,7 @@ macro_rules! template_file {
     ($path:literal) => {
         (
             $path,
-            include_str!(concat!("../../../templates/app/", $path)),
+            include_str!(concat!("../../../crates/app/template/", $path)),
         )
     };
 }
@@ -54,7 +54,7 @@ const APP: [(&str, &str); 8] = [
     template_file!("wit/app.wit"),
 ];
 
-/// The name of the app `templates/app/` is.
+/// The name of the app `crates/app/template/` is.
 const PLACEHOLDER: &str = "app-template";
 
 /// What `locket new` changes, decided from where it runs.

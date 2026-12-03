@@ -32,7 +32,7 @@
           ../crates/nix/tests
           ../crates/build/tests
           ../crates/declaration/tests
-          ../templates
+          ../crates/app/template
         ];
       };
 
@@ -44,15 +44,15 @@
           templateCrane = (inputs.crane.mkLib pkgs).overrideToolchain (
             pkgs:
             (inputs.rust-overlay.lib.mkRustBin { } pkgs).fromRustupToolchainFile
-              ../templates/app/rust-toolchain.toml
+              ../crates/app/template/rust-toolchain.toml
           );
           templateArgs = {
             src = lib.fileset.toSource {
-              root = ../templates/app;
+              root = ../crates/app/template;
               fileset = lib.fileset.unions [
-                (templateCrane.fileset.commonCargoSources ../templates/app)
-                ../templates/app/src/index.html
-                ../templates/app/wit
+                (templateCrane.fileset.commonCargoSources ../crates/app/template)
+                ../crates/app/template/src/index.html
+                ../crates/app/template/wit
               ];
             };
             strictDeps = true;

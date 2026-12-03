@@ -47,12 +47,12 @@ crates/declaration/  the locket's file, the tree walk, secrets, accounts/
 crates/build/        the locket's flake, evaluation, each host's configuration, images and disks;
                      nix/: lib.compose, lib.outputs, options.locket, the NixOS and darwin modules
 crates/app/          the runtime apps run in: wasmtime, WASI 0.3's `wasi:http/service` and `locket:app`'s handler, one call per instance
+crates/app/template/ the repository `locket new app` writes, its name `app-template`, with `wit/app.wit`, `locket:app@0.1.0`
 crates/gateway/      the public edge: HTTPS by ACME and TCP to listeners, over iroh to their hosts; the origin
 crates/daemon/       `locket daemon`: one process over a platform, systemd's or launchd's, and its switch
 bin/locket/          the commands: deploy's pipeline, discovery, how a machine is created, a host's line, the settings
 bin/launcher/        `Locket`, launchd's daemon on a Mac: runs the process, forwards SIGTERM; TCC names it
 nix/                 locket's package, checks and development shell
-templates/app/       the repository `locket new app` writes, its name `app-template`, with `wit/app.wit`, `locket:app@0.1.0`
 ```
 
 The lockets this locket deploys live in `~/code/infrastructure`, a separate repository.
@@ -213,7 +213,7 @@ The declaration keeps five rules:
     (`Ref::next`).
   - `diff` and `deploy` refuse to move a log that answers unless both hosts have reported a
     `Status`.
-- **Apps.** An app is a component of the world `locket:app/app` (`templates/app/wit/app.wit`, the
+- **Apps.** An app is a component of the world `locket:app/app` (`crates/app/template/wit/app.wit`, the
   one copy, which `app` binds and `new app` writes), exporting `wasi:http/handler`, the handler,
   or both. The host hands it a record (`app::App::handle_record`), one per instance; it reads its
   state (`state.get`, the newest entry of a key of its own topics) and blobs as streams

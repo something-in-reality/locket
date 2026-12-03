@@ -32,7 +32,7 @@ const CHUNK: usize = 64 * 1024;
 /// The bindings of `wit/app.wit`.
 pub(crate) mod bindings {
     wasmtime::component::bindgen!({
-        path: "../../templates/app/wit",
+        path: "template/wit",
         world: "locket:app/app",
         imports: {
             "locket:app/blobs.read": store | trappable,
