@@ -2,12 +2,6 @@
 //! `accounts/cloudflare/`, and its kinds, [`record`], [`setting`], [`bot_management`] and
 //! [`bucket`].
 //!
-//! A zone's file, `<zone>.toml`, states the zone's settings and bot management; the file named
-//! by the Cloudflare account's 32-digit id states its R2 buckets. A zone's DNS records are not
-//! in its file: they are those the locket's modules and hosts and the Resend accounts require
-//! ([`required`]). The zone's client reads the records the locket marks and those no comment
-//! marks ([`Access::new`]).
-//!
 //! Each kind lists only what the account's file makes the locket's to read: a zone's settings
 //! and bot management when its file states them, the records the zone's client reads, and an
 //! account's buckets in the jurisdictions its file names.
@@ -21,6 +15,7 @@ use serde_json::Value as Json;
 use super::zone::{BotManagement, stated};
 use super::{Client, r2};
 use crate::engine::{Kinds, Provider};
+use crate::http::{Call, Failure};
 
 pub mod bot_management;
 pub mod bucket;
@@ -169,6 +164,12 @@ impl Access {
             Opened::Zone { client, scope } => Some((client, scope)),
             Opened::Account(_) => None,
         }
+    }
+
+    /// Returns the zone's client, refused for the Cloudflare account.
+    fn client(&self) -> Call<&Client> {
+        let refused = || Failure::Refused(String::from("the Cloudflare account holds no zone"));
+        self.zone().map(|(client, _)| client).ok_or_else(refused)
     }
 
     /// Returns the Cloudflare account's client, none for a zone.

@@ -35,6 +35,6 @@ impl Kind for Image {
     }
 
     async fn delete(c: &Client<'_, Self>, held: &Held<Self>) -> Call<()> {
-        c.remove(Collection::Image, None, &held.id).await
+        c.remove(Collection::Image, &held.id).await
     }
 }

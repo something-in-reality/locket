@@ -70,14 +70,12 @@ impl Client<'_> {
         Ok(disks)
     }
 
-    /// Deletes the object of `collection` named `name` at `location`, its region or zone; a
-    /// bucket's objects, each of its versions, go first.
-    pub(super) async fn remove(
-        &self,
-        collection: Collection,
-        location: Option<&str>,
-        name: &str,
-    ) -> Call<()> {
+    /// Deletes the object of `collection` whose id is `id`: `<location>/<name>`, its region or
+    /// zone, or `<name>` of a global object; a bucket's objects, each of its versions, go first.
+    pub(super) async fn remove(&self, collection: Collection, id: &str) -> Call<()> {
+        let (location, name) = id
+            .split_once('/')
+            .map_or((None, id), |(at, name)| (Some(at), name));
         let sdk = self.sdk().await?;
         let project = &self.project;
         let located = || {

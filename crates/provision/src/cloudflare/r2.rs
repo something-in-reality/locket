@@ -15,17 +15,11 @@
 //! storage_class = "Standard"
 //! ```
 //!
-//! A bucket is identified by its name. Its jurisdiction and location are set when it is created,
-//! so a change of either replaces the bucket. Its storage class is patched. A held bucket the
-//! account does not declare is deleted; Cloudflare deletes an empty bucket alone, and its refusal
-//! of another fails the deletion. Objects are never listed, read or written. The account's
-//! buckets are listed in the `default` jurisdiction and in each jurisdiction a declared bucket
-//! names, each request naming its jurisdiction in `cf-r2-jurisdiction`, a list page by page by
-//! its cursor.
+//! Objects are never listed, read or written. Each request names its jurisdiction in
+//! `cf-r2-jurisdiction`; a list goes page by page by its cursor.
 
 use std::collections::BTreeSet;
 use std::fmt;
-use std::str::FromStr;
 
 use reqwest::{Method, RequestBuilder};
 use secrecy::{ExposeSecret as _, SecretString};
@@ -144,32 +138,6 @@ pub(super) fn jurisdictions<'a>(
 /// letters, digits and hyphens, starting and ending with a letter or digit.
 pub(super) fn valid(name: &str) -> bool {
     name.len() >= 3 && name.parse::<identity::Name>().is_ok()
-}
-
-/// A held bucket's id: its jurisdiction and its name, written `<jurisdiction>/<name>`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Id {
-    pub(super) jurisdiction: Jurisdiction,
-    pub(super) name: String,
-}
-
-impl fmt::Display for Id {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}/{}", self.jurisdiction, self.name)
-    }
-}
-
-impl FromStr for Id {
-    type Err = Failure;
-
-    fn from_str(id: &str) -> Call<Id> {
-        let invalid = || Failure::Refused(format!("invalid bucket id `{id}`"));
-        let (jurisdiction, name) = id.split_once('/').ok_or_else(invalid)?;
-        Ok(Id {
-            jurisdiction: jurisdiction.parse().map_err(|_| invalid())?,
-            name: name.to_owned(),
-        })
-    }
 }
 
 /// A page of buckets, as Cloudflare lists them: its buckets and its cursor, beside its success
@@ -323,21 +291,25 @@ impl Client {
         Ok(created.result)
     }
 
-    /// Sets the storage class of the bucket `id` to `class`, and returns it as Cloudflare
-    /// answers it.
-    pub(super) async fn set_class(&self, id: &Id, class: &str) -> Call<R2Bucket> {
+    /// Sets the storage class of the bucket `name` in `jurisdiction` to `class`, and returns it
+    /// as Cloudflare answers it.
+    pub(super) async fn set_class(
+        &self,
+        jurisdiction: Jurisdiction,
+        name: &str,
+        class: &str,
+    ) -> Call<R2Bucket> {
         let request = self
-            .request(Method::PATCH, &format!("/{}", id.name), id.jurisdiction)
+            .request(Method::PATCH, &format!("/{name}"), jurisdiction)
             .header(STORAGE_CLASS_HEADER, class);
         let (updated, _): (Answer<R2Bucket>, _) = http::call::<Api, _>(request).await?;
         Ok(updated.result)
     }
 
-    /// Deletes the bucket `id`. Cloudflare refuses a bucket that holds objects, and the failure
-    /// says so.
-    pub(super) async fn remove(&self, id: &Id) -> Call<()> {
-        let name = &id.name;
-        let request = self.request(Method::DELETE, &format!("/{name}"), id.jurisdiction);
+    /// Deletes the bucket `name` in `jurisdiction`. Cloudflare refuses a bucket that holds
+    /// objects, and the failure says so.
+    pub(super) async fn remove(&self, jurisdiction: Jurisdiction, name: &str) -> Call<()> {
+        let request = self.request(Method::DELETE, &format!("/{name}"), jurisdiction);
         match http::call::<Api, Answer<Json>>(request).await {
             Ok(_) => Ok(()),
             Err(Failure::Refused(message)) if message.contains(NOT_EMPTY) => Err(Failure::Refused(
@@ -350,7 +322,7 @@ impl Client {
 
 #[cfg(test)]
 mod tests {
-    use super::{Id, Jurisdiction, names};
+    use super::names;
 
     #[test]
     fn an_account_file_is_named_by_its_id() {
@@ -358,16 +330,5 @@ mod tests {
         assert!(!names("012.dev"));
         assert!(!names("0123456789ABCDEF0123456789ABCDEF"));
         assert!(!names("0123456789abcdef0123456789abcde"));
-    }
-
-    #[test]
-    fn an_id_is_its_jurisdiction_and_its_name() {
-        let id = Id {
-            jurisdiction: Jurisdiction::FedrampHigh,
-            name: String::from("backups"),
-        };
-        assert_eq!(id.to_string(), "fedramp-high/backups");
-        assert_eq!("fedramp-high/backups".parse::<Id>(), Ok(id));
-        assert!("backups".parse::<Id>().is_err());
     }
 }

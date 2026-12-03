@@ -110,10 +110,6 @@ impl Kind for Address {
     }
 
     async fn delete(c: &Client<'_, Self>, held: &Held<Self>) -> Call<()> {
-        let (region, name) = held
-            .id
-            .split_once('/')
-            .ok_or_else(|| Failure::Refused(format!("address `{}` has no region", held.key)))?;
-        c.remove(Collection::Address, Some(region), name).await
+        c.remove(Collection::Address, &held.id).await
     }
 }

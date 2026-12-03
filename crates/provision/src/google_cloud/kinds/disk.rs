@@ -3,7 +3,7 @@
 use super::{Found, GoogleCloud, Key, google, location, marked};
 use crate::engine::{Client, Held, Kind, Known, Listing};
 use crate::google_cloud::Collection;
-use crate::http::{Call, Failure};
+use crate::http::Call;
 
 /// A disk no instance uses, by its zone.
 #[derive(Debug, Clone, Copy)]
@@ -35,10 +35,6 @@ impl Kind for Disk {
     }
 
     async fn delete(c: &Client<'_, Self>, held: &Held<Self>) -> Call<()> {
-        let (zone, name) = held
-            .id
-            .split_once('/')
-            .ok_or_else(|| Failure::Refused(format!("disk `{}` has no zone", held.key)))?;
-        c.remove(Collection::Disk, Some(zone), name).await
+        c.remove(Collection::Disk, &held.id).await
     }
 }

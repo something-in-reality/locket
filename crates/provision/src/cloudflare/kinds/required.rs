@@ -18,7 +18,6 @@ use declaration::ACCOUNTS;
 use declaration::dns::{Content, Domain, Type};
 use identity::Name;
 
-use super::super::dns::normal;
 use super::super::{COMMENT_LENGTH, Record, r2};
 use super::Cloudflare;
 use super::record::State;
@@ -143,7 +142,7 @@ pub(super) fn required<'a>(cx: &Context<'a, Cloudflare>) -> Result<Vec<Required<
                             zone,
                             source,
                             r#type: r#type.to_string(),
-                            name: normal(name.as_str()),
+                            name: name.to_string(),
                             state: Known::After(at.clone()),
                         });
                     }
@@ -183,7 +182,11 @@ fn stated<'a>(
                         )));
                     }
                 };
-                let stated = Record::stated(record, &name, content);
+                let stated = Record {
+                    ttl: record.ttl,
+                    proxied: record.proxied,
+                    ..Record::derived(record.r#type, name, content, record.priority)
+                };
                 let claim = declared(zone, source, &stated, Some(marked(locket, source)?))?;
                 if let Some(other) = required.iter().find(|other| same(other, &claim)) {
                     return Err(duplicate(other, &claim));
@@ -218,10 +221,9 @@ fn named<'a>(
                     "duplicate name `{name}`: hosts `{other}` and `{host}` name it"
                 )));
             }
-            let normal = normal(name.as_str());
             let address = required.iter().find(|claim| {
                 claim.zone == zone
-                    && claim.name == normal
+                    && claim.name == name.as_str()
                     && ["A", "AAAA", "CNAME"].contains(&claim.r#type.as_str())
             });
             if let Some(claim) = address {
@@ -239,14 +241,14 @@ fn named<'a>(
             match ip {
                 Some(ip) => {
                     let r#type = if ip.is_ipv4() { Type::A } else { Type::Aaaa };
-                    let record = Record::derived(r#type, name, ip.to_string(), None);
+                    let record = Record::derived(r#type, name.clone(), ip.to_string(), None);
                     required.push(declared(zone, source, &record, Some(mark))?);
                 }
                 None => required.push(Required {
                     zone,
                     source,
                     r#type: Type::A.to_string(),
-                    name: normal,
+                    name: name.to_string(),
                     state: Known::After(Address::of::<google_cloud::Address>(&cloud.project, &key)),
                 }),
             }
@@ -267,14 +269,14 @@ fn declared<'a>(
     mark: Option<String>,
 ) -> Result<Required<'a>, Conflict> {
     record
-        .validate(zone)
+        .validate()
         .map_err(|reason| Conflict(format!("record of {source}: {reason}")))?;
     let state = State::stated(record, mark);
     Ok(Required {
         zone,
         source,
         r#type: record.r#type.to_string(),
-        name: normal(&record.name),
+        name: record.name.to_string(),
         state: Known::Now(state),
     })
 }
@@ -358,7 +360,7 @@ fn from_resend(domain: &Domain, listed: &resend::Record) -> Result<Record, Confl
     };
     Ok(Record::derived(
         r#type,
-        &name,
+        name,
         listed.value.clone(),
         listed.priority,
     ))
@@ -380,11 +382,7 @@ pub(super) fn unsent(cx: &Context<'_, Cloudflare>, required: &[Required<'_>]) ->
             Known::Now(state) => sends(&state.content),
             Known::After(_) => false,
         })
-        .filter(|claim| {
-            !listed
-                .iter()
-                .any(|domain| normal(domain.as_str()) == claim.name)
-        })
+        .filter(|claim| !listed.iter().any(|domain| domain.as_str() == claim.name))
         .map(|claim| format!("`{}` sends mail and no Resend account lists it", claim.name))
         .collect();
     notes.dedup();

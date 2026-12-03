@@ -188,11 +188,6 @@ impl Kind for SnapshotSchedule {
     }
 
     async fn delete(c: &Client<'_, Self>, held: &Held<Self>) -> Call<()> {
-        let (region, name) = held
-            .id
-            .split_once('/')
-            .ok_or_else(|| Failure::Refused(format!("schedule `{}` has no region", held.key)))?;
-        c.remove(Collection::ResourcePolicy, Some(region), name)
-            .await
+        c.remove(Collection::ResourcePolicy, &held.id).await
     }
 }

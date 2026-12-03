@@ -17,7 +17,6 @@ use serde_json::{Value as Json, json};
 
 use std::collections::BTreeMap;
 
-use super::Access;
 use super::required::{required, unsent};
 use crate::engine::{Context, Held, Known, Listing, Refused};
 use crate::http::Call;
@@ -150,9 +149,7 @@ impl State {
                 .and_then(|ttl| u32::try_from(ttl).ok())
                 .unwrap_or(1),
             proxied: record.proxied.unwrap_or(false),
-            priority: record
-                .priority
-                .and_then(|priority| u16::try_from(priority).ok()),
+            priority: record.priority,
             comment: mark,
         }
     }
@@ -277,7 +274,7 @@ impl crate::engine::Kind for Kind {
         key: &Key,
         desired: &State,
     ) -> Call<Held<Kind>> {
-        let (client, _) = zone(c)?;
+        let client = c.client()?;
         let id = client.zone_id().await?;
         let mut body = json!({ "type": key.r#type(), "name": key.name() });
         for (field, value) in desired
@@ -304,7 +301,7 @@ impl crate::engine::Kind for Kind {
         held: &Held<Kind>,
         desired: &State,
     ) -> Call<Held<Kind>> {
-        let (client, _) = zone(c)?;
+        let client = c.client()?;
         let zone = client.zone_id().await?;
         let path = format!("zones/{zone}/dns_records/{}", held.id);
         let (current, _, _): (Json, _, _) =
@@ -318,17 +315,10 @@ impl crate::engine::Kind for Kind {
     }
 
     async fn delete(c: &crate::engine::Client<'_, Self>, held: &Held<Kind>) -> Call<()> {
-        let (client, _) = zone(c)?;
+        let client = c.client()?;
         let zone = client.zone_id().await?;
         let path = format!("zones/{zone}/dns_records/{}", held.id);
         let (_, _, _): (Json, _, _) = Client::send(client.request(Method::DELETE, &path)).await?;
         Ok(())
     }
-}
-
-/// Returns the zone's client, which a record of the Cloudflare account's file never needs.
-fn zone(c: &Access) -> Call<(&Client, &super::Scope)> {
-    c.zone().ok_or_else(|| {
-        crate::http::Failure::Refused(String::from("a Cloudflare account holds no DNS record"))
-    })
 }

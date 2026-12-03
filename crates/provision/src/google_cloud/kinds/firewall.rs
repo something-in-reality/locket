@@ -118,6 +118,6 @@ impl Kind for Firewall {
     }
 
     async fn delete(c: &Client<'_, Self>, held: &Held<Self>) -> Call<()> {
-        c.remove(Collection::Firewall, None, &held.id).await
+        c.remove(Collection::Firewall, &held.id).await
     }
 }

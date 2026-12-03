@@ -12,7 +12,7 @@ use super::super::Client;
 use super::super::zone::{CloudflareSetting, agrees};
 use super::{Access, Cloudflare};
 use crate::engine::{Context, Held, Known, Listing, Refused, Undeclared};
-use crate::http::{Call, Failure};
+use crate::http::Call;
 
 /// A setting of a zone.
 #[derive(Debug, Clone, Copy)]
@@ -38,9 +38,7 @@ fn held_setting(zone: &str, setting: CloudflareSetting) -> Held<Kind> {
 
 /// Sets the setting `key` to `desired` and returns it as Cloudflare answers it.
 async fn set(c: &Access, key: &str, desired: &State) -> Call<Held<Kind>> {
-    let (client, _) = c
-        .zone()
-        .ok_or_else(|| Failure::Refused(String::from("a Cloudflare account holds no setting")))?;
+    let client = c.client()?;
     let zone = client.zone_id().await?;
     let path = format!("zones/{zone}/settings/{key}");
     let request = client

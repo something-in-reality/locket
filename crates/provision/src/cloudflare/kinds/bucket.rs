@@ -12,7 +12,7 @@ use super::{Access, Cloudflare};
 use crate::engine::{Context, Held, Known, Listing, Refused};
 use crate::http::{Call, Failure};
 
-use super::super::r2::{self, Id, Jurisdiction, R2Bucket};
+use super::super::r2::{self, Jurisdiction, R2Bucket};
 use super::Declaration;
 
 /// A bucket of the Cloudflare account.
@@ -41,11 +41,7 @@ fn held_bucket(jurisdiction: Jurisdiction, bucket: R2Bucket) -> Held<Kind> {
         .and_then(|held| held.parse().ok())
         .unwrap_or(jurisdiction);
     Held {
-        id: Id {
-            jurisdiction: held,
-            name: bucket.name.clone(),
-        }
-        .to_string(),
+        id: format!("{held}/{}", bucket.name),
         key: bucket.name,
         state: State {
             jurisdiction: held,
@@ -156,12 +152,15 @@ impl crate::engine::Kind for Kind {
         held: &Held<Kind>,
         desired: &State,
     ) -> Call<Held<Kind>> {
-        let id: Id = held.id.parse()?;
-        let updated = account(c)?.set_class(&id, &desired.storage_class).await?;
-        Ok(held_bucket(id.jurisdiction, updated))
+        let jurisdiction = held.state.jurisdiction;
+        let class = &desired.storage_class;
+        let updated = account(c)?
+            .set_class(jurisdiction, &held.key, class)
+            .await?;
+        Ok(held_bucket(jurisdiction, updated))
     }
 
     async fn delete(c: &crate::engine::Client<'_, Self>, held: &Held<Kind>) -> Call<()> {
-        account(c)?.remove(&held.id.parse()?).await
+        account(c)?.remove(held.state.jurisdiction, &held.key).await
     }
 }

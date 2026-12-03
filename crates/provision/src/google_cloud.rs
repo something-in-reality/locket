@@ -5,66 +5,24 @@
 //! An account is a project, `accounts/google-cloud/<project>.toml`, which states the project's
 //! number and at most its billing account's cost export
 //! ([`Project`](declaration::google_cloud::Project)), read by [`cost()`]; the locket's hosts that
-//! run in it declare its objects ([`Host`]). The provider's token,
+//! run in it declare its objects ([`Host`]), each kind of them an
+//! [`engine::Kind`](crate::engine::Kind) of [`GoogleCloud`]. The provider's token,
 //! `accounts/google-cloud/token.secret`, is a service account's key as JSON, which opens the
-//! project's [`Client`] ([`Client::new`]). [`GoogleCloud`] is the provider, and each kind of
-//! object a project holds an [`engine::Kind`](crate::engine::Kind) of its own: [`Network`],
-//! [`Subnetwork`], [`Address`], [`Firewall`], [`ServiceAccount`], [`Pool`], [`PoolProvider`],
-//! [`StoreBucket`], [`HostBucket`], [`Bucket`], [`SnapshotSchedule`], [`Instance`], [`Disk`],
-//! [`Image`] and [`Staging`].
+//! project's [`Client`]. It needs, beside Compute's roles, Storage Admin, Service Account Admin,
+//! Service Account User and IAM Workload Identity Pool Admin in the project, and IAM's API
+//! enabled.
 //!
 //! Every object the locket makes in a project is marked as its own ([`Locket`]): a Compute
-//! object's and a service account's `description` is `locket <id>`, the locket's id in iroh's
-//! z-base-32 form, and a bucket, which has no description, carries the id as its label
-//! `locket-cluster`, a staging bucket its host as `locket-host`. A list reads the locket's
-//! objects by that mark and never by a name, and leaves those of the other lockets of its chain,
-//! so one project holds a chain's lockets. An object of no mark is declared by nothing and
-//! deleted, except a service account, which is left, and what Google made for a service of its
-//! own, which is noted; an object of a locket outside the chain fails the list, named.
+//! object's, a service account's and a pool's `description` is `locket <id>`, the locket's id in
+//! iroh's z-base-32 form, and a bucket, which has no description, carries the id as its label
+//! `locket-cluster`, a staging bucket and a host's bucket its host as `locket-host`. A list reads
+//! the locket's objects by that mark and never by a name, and leaves those of the other lockets of
+//! its chain, so one project holds a chain's lockets. Each object is named after the locket,
+//! `<locket>` or `<locket>-<host>`, and a locket whose names Compute, Cloud Storage or IAM would
+//! refuse is refused ([`Locket::refused`], [`Locket::refused_account`]).
 //!
-//! Each object is named after the locket: the network `<locket>`, auto mode, MTU 1500; per host
-//! `<locket>-<host>`, an external premium address in the host's region, a firewall rule that
-//! admits from anywhere the host's [`Port`](declaration::google_cloud::Port)s, and the instance,
-//! on that network and address, tagged by its name, with no metadata. A project a store host runs
-//! in ([`Host::store`]) holds the bucket `<project>-<locket>` that backs the store hosts' blob
-//! store, deleted objects restorable for 90 days, which `deploy` never removes, and the service
-//! account `<locket>-store` the store hosts run as, with Cloud Storage's read-write scope, the
-//! bucket's one member. A locket whose names Compute, Cloud Storage or IAM would refuse is
-//! refused ([`Locket::refused`], [`Locket::refused_account`]).
-//!
-//! `deploy`'s service account needs, beside Compute's roles, Storage Admin, Service Account
-//! Admin and Service Account User in the project, and IAM's API enabled.
-//!
-//! A host of the locket, a cloud host or not, may state buckets it writes to in a project
-//! ([`Bucket`](declaration::google_cloud::Bucket)): each is `<project>-<locket>-<host>-<name>`,
-//! which `deploy` never removes, written with a token the host signs with a key it derives,
-//! which the bucket's own provider of the locket's workload identity pool admits
-//! ([`federation`]). `deploy`'s service account needs IAM Workload Identity Pool Admin in the
-//! project too; a project whose pools it cannot list fails its pool, providers and host buckets
-//! alone. The bucket of store hosts and a host's bucket share their settings and the rules of
-//! their role's one member.
-//!
-//! An instance boots the image [`Images`] gives for its host, shared by the locket's instances
-//! of one store path: the project keeps it as `<locket>-<digest>`, imported by the first creation
-//! that needs it and deleted when the locket imports another of its architecture, or with the
-//! locket's network. Its second disk, `<locket>-<host>-volume`, is the host's credential as a FAT
-//! volume labelled `locket` ([`Images::volume`]), which the host's system takes at its first boot
-//! and removes from the volume. Each image is staged as `disk.raw` in a gzipped tar in the bucket
-//! `<project>-<locket>-<host>` of the host's region and imported, the volume's as
-//! `<locket>-<host>`; the volume's image, the upload and the bucket are deleted once the instance
-//! is made. What an interrupted creation leaves is the host's `staging`, deleted by the plan and
-//! by the next creation of the instance first.
-//!
-//! A host's disk may be snapshotted on a schedule, the resource policy `<locket>-<host>` in its
-//! region ([`SnapshotSchedule`]), and a new instance's disk made from a snapshot its host names
-//! instead of its image.
-//!
-//! An instance's machine type and service account are set with it stopped; its disk grows in
-//! place, its pool at the next boot, and its schedule is attached and detached in place; a
-//! smaller disk, another zone, another architecture or a disk not made from the snapshot its host
-//! names needs a new instance. A held instance not running is started. Compute's calls go through its SDK, its
-//! operations waited on to their end; Cloud Storage's and IAM's through their JSON APIs over
-//! locket's client.
+//! Compute's calls go through its SDK, its operations waited on to their end; Cloud Storage's and
+//! IAM's through their JSON APIs over locket's client.
 //!
 //! ```toml
 //! # locket.toml

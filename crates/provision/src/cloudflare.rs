@@ -16,35 +16,17 @@
 //! bot-management = { fight_mode = false, ai_training = "block" }
 //! ```
 //!
-//! A zone's records are stated by what uses each name: a host's `locket.dns` and `locket.names`,
-//! the `locket.dns` of the locket's own modules, and each domain a Resend account lists
-//! ([`kinds`]). Each is marked as its locket's by its comment, `locket <id> <host>` of a host's
-//! and `locket <id>` of the locket's own and Resend's ([`mark`](crate::mark)). A zone's client
-//! reads the records no comment marks and those its own locket marks, with their comment, and
-//! leaves those another locket marks unlisted, so each locket of a chain holds a zone to its own
-//! statements; a record nothing states is deleted.
+//! A zone's records are those the locket and the Resend accounts require ([`kinds`]), marked as
+//! the crate documents; a record another locket marks is not read.
 //!
-//! A record is keyed by its type and name where one record of its type is stated at its name,
-//! and a CNAME always: a changed content is an update of the held record. Otherwise it is keyed
-//! by its type, name and content.
-//!
-//! A held record's name is read in full, lower case, without a trailing dot, its Unicode labels
-//! in Punycode as Cloudflare holds them, and its content as the zone holds it. A declared name
-//! may write its labels in Unicode. A held value agrees with a declared one, as each kind's
-//! state is normalised:
-//! the host name of a CNAME, MX, NS or PTR up to case and one trailing dot, a TXT up to quoting
-//! and splitting into 255-byte strings, an AAAA up to address notation, a setting's value as
-//! JSON, and a bot management field the zone's plan does not hold as agreeing. A declared record
-//! is refused where Cloudflare's API refuses it whatever the zone's plan: `proxied = true` of a
-//! type it does not proxy or with a TTL other than 1, and a TTL or a priority outside its range.
-//! A record is changed by overwriting it whole, so its comment and tags are kept; a proxied
-//! record's TTL is 1. A setting is patched with its typed value and never deleted, and read by
-//! its id where the zone's list leaves it out. Bot management takes the fields Cloudflare's
-//! reference names writable, each with the values it lists ([`BotManagement`]), and is put with
-//! the fields that change alone, `ai_agents` with its held agents under the declared ones. A
-//! zone on Cloudflare's per-category AI controls accepts `ai_bots_protection` and keeps its held
-//! value, which the apply's check after the change reports as kept. A client looks its zone up
-//! once. A request is sent again as [`http::retry`] says.
+//! A held record's name is read in full, in Punycode, lower case, without a trailing dot. A
+//! held value agrees with a declared one as each kind's state is normalised: the host name of a
+//! CNAME, MX, NS or PTR up to case and one trailing dot, a TXT up to quoting and splitting into
+//! 255-byte strings, an AAAA up to address notation. A declared record is refused where
+//! Cloudflare's API refuses it whatever the zone's plan: `proxied = true` of a type it does not
+//! proxy or with a TTL other than 1, and a TTL outside its range. A record is changed by
+//! overwriting it whole, so its comment and tags are kept; a proxied record's TTL is 1. A client
+//! looks its zone up once.
 
 use std::fmt;
 
@@ -61,7 +43,7 @@ pub mod kinds;
 pub mod r2;
 mod zone;
 
-pub use dns::Record;
+pub(crate) use dns::Record;
 use dns::normal;
 pub(crate) use dns::{COMMENT_LENGTH, CONTENT};
 pub use kinds::Cloudflare;

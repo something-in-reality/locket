@@ -2,9 +2,8 @@
 //! project, and each kind of object a project holds is an [`engine::Kind`](crate::engine::Kind)
 //! of its own file here.
 //!
-//! A project's file states its number and at most its cost export
-//! ([`Project`](declaration::google_cloud::Project)): what each kind declares derives from the
-//! locket's hosts that run in it, and the buckets its hosts state in it. The network, address,
+//! What each kind declares derives from the locket's hosts that run in the project, and the
+//! buckets its hosts state in it. The network, address,
 //! firewall, service account, pool, provider, store bucket, host bucket, snapshot schedule and
 //! instance kinds declare the locket's objects; the subnetwork, bucket, disk, image and staging
 //! kinds declare nothing, so the plan deletes each object they hold.
@@ -15,9 +14,6 @@
 //! of the chain is left; one of a locket outside the chain fails the list, naming it; an
 //! unmarked object Google made for a service of its own (a `goog-*` label, an instance group's
 //! instance, a GKE or Kubernetes firewall rule) is a note and left.
-//!
-//! A kind is one file with one `impl Kind`, and one [`Kinds::with`] line in
-//! [`GoogleCloud::kinds`].
 
 use std::fmt;
 

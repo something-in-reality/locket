@@ -94,7 +94,7 @@ impl Kind for Network {
 
     /// Deletes the network and, when it is the locket's, the images the locket keeps.
     async fn delete(c: &Client<'_, Self>, held: &Held<Self>) -> Call<()> {
-        c.remove(Collection::Network, None, &held.id).await?;
+        c.remove(Collection::Network, &held.id).await?;
         match held.key {
             Key::Marked(_) => c.delete_cached().await,
             Key::Unmarked { .. } => Ok(()),

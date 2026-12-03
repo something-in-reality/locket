@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 use std::ops::RangeInclusive;
 
-use declaration::dns::Type;
+use declaration::dns::{Domain, Type};
 use serde::Deserialize;
 use serde_json::Value as Json;
 
@@ -32,86 +32,56 @@ pub(super) const PROXIABLE: [Type; 3] = [Type::A, Type::Aaaa, Type::Cname];
 /// 86400 on an Enterprise zone, from 60 on any other, whose plan locket does not read.
 pub(super) const TTL: RangeInclusive<i64> = 30..=86_400;
 
-/// The priorities a record takes.
-pub(super) const PRIORITY: RangeInclusive<i64> = 0..=65_535;
-
-/// A record, in Cloudflare's fields.
+/// A record a source states, in Cloudflare's fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(test, derive(Deserialize), serde(deny_unknown_fields))]
-pub struct Record {
+pub(crate) struct Record {
     /// The type.
     pub(crate) r#type: Type,
-    /// The name, in full, lower case, without a trailing dot; its labels may be Unicode.
-    pub(crate) name: String,
+    /// The name, in full.
+    pub(crate) name: Domain,
     /// The content.
     pub(crate) content: String,
-    /// The time to live in seconds, as written; 1 is Cloudflare's automatic.
+    /// The time to live in seconds, as stated; 1 is Cloudflare's automatic.
     pub(super) ttl: Option<i64>,
     /// Whether Cloudflare proxies the name.
     pub(super) proxied: Option<bool>,
-    /// A mail exchanger's priority, as written.
-    pub(super) priority: Option<i64>,
+    /// A mail exchanger's priority.
+    pub(super) priority: Option<u16>,
 }
 
 impl Record {
-    /// Returns the record `stated` states at `name`, holding `content`.
-    pub(crate) fn stated(
-        stated: &declaration::dns::Record,
-        name: &declaration::dns::Domain,
-        content: String,
-    ) -> Record {
-        Record {
-            ttl: stated.ttl,
-            proxied: stated.proxied,
-            ..Record::derived(stated.r#type, name, content, stated.priority)
-        }
-    }
-
-    /// Returns the record a host derives: `type` at `name` holding `content`, with `priority`,
-    /// an automatic TTL, unproxied.
+    /// Returns the record of `type` at `name` holding `content`, with `priority`, an automatic
+    /// TTL, unproxied.
     pub(crate) fn derived(
         r#type: Type,
-        name: &declaration::dns::Domain,
+        name: Domain,
         content: String,
         priority: Option<u16>,
-    ) -> Record {
+    ) -> Self {
         Record {
             r#type,
-            name: name.to_string(),
+            name,
             content,
             ttl: None,
             proxied: None,
-            priority: priority.map(i64::from),
+            priority,
         }
     }
 
-    /// Returns why the record, declared in the zone `zone`, is invalid: its name is not lower
-    /// case without a trailing dot and in the zone, `proxied = true` is not of a type Cloudflare
-    /// proxies or has a TTL other than 1, or a TTL or a priority is out of the range Cloudflare
-    /// takes.
-    pub(crate) fn validate(&self, zone: &str) -> Result<(), String> {
+    /// Returns why Cloudflare refuses the record whatever the zone's plan: `proxied = true` of a
+    /// type it does not proxy or with a TTL other than 1, or a TTL out of the range it takes.
+    pub(crate) fn validate(&self) -> Result<(), String> {
         let Record {
             r#type,
             name,
             ttl,
             proxied,
-            priority,
             ..
         } = self;
-        if *name != name.trim_end_matches('.').to_lowercase() {
-            return Err(format!(
-                "invalid `name` `{name}`: must be lower case without a trailing dot"
-            ));
-        }
-        let held = punycode(name)
-            .map_err(|_| format!("invalid `name` `{name}`: must be valid DNS labels"))?;
-        if held != zone && !held.ends_with(&format!(".{zone}")) {
-            return Err(format!("invalid `name` `{name}`: must be in zone `{zone}`"));
-        }
         if *proxied == Some(true) && !PROXIABLE.contains(r#type) {
             return Err(format!(
-                "invalid `proxied` of {} record `{name}`: only A, AAAA and CNAME records are proxied",
-                r#type
+                "invalid `proxied` of {type} record `{name}`: only A, AAAA and CNAME records are \
+                 proxied"
             ));
         }
         if let (Some(true), Some(ttl)) = (proxied, ttl.filter(|ttl| *ttl != 1)) {
@@ -124,11 +94,6 @@ impl Record {
             return Err(format!(
                 "invalid `ttl` `{ttl}` of record `{name}`: must be 1 or 60 to 86400 (30 to 86400 on \
                  an Enterprise zone)"
-            ));
-        }
-        if let Some(priority) = priority.filter(|priority| !PRIORITY.contains(priority)) {
-            return Err(format!(
-                "invalid `priority` `{priority}` of record `{name}`: must be 0 to 65535"
             ));
         }
         Ok(())

@@ -4,7 +4,7 @@
 use super::{Found, GoogleCloud, Key, marked};
 use crate::engine::{Client, Held, Kind, Known, Listing};
 use crate::google_cloud::{Collection, last};
-use crate::http::{Call, Failure};
+use crate::http::Call;
 
 /// A subnet of a custom-mode network of no mark, by its region.
 #[derive(Debug, Clone, Copy)]
@@ -45,10 +45,6 @@ impl Kind for Subnetwork {
     }
 
     async fn delete(c: &Client<'_, Self>, held: &Held<Self>) -> Call<()> {
-        let (region, name) = held
-            .id
-            .split_once('/')
-            .ok_or_else(|| Failure::Refused(format!("subnetwork `{}` has no region", held.key)))?;
-        c.remove(Collection::Subnetwork, Some(region), name).await
+        c.remove(Collection::Subnetwork, &held.id).await
     }
 }

@@ -318,10 +318,6 @@ impl Kind for Instance {
     }
 
     async fn delete(c: &Client<'_, Self>, held: &Held<Self>) -> Call<()> {
-        let (zone, name) = held
-            .id
-            .split_once('/')
-            .ok_or_else(|| Failure::Refused(format!("instance `{}` has no zone", held.key)))?;
-        c.remove(Collection::Instance, Some(zone), name).await
+        c.remove(Collection::Instance, &held.id).await
     }
 }

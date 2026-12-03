@@ -33,6 +33,6 @@ impl Kind for Bucket {
     }
 
     async fn delete(c: &Client<'_, Self>, held: &Held<Self>) -> Call<()> {
-        c.remove(Collection::Bucket, None, &held.id).await
+        c.remove(Collection::Bucket, &held.id).await
     }
 }

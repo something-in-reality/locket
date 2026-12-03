@@ -4,7 +4,10 @@
 //! the zone's plan holds. A declared field the zone does not hold agrees with any value, and one
 //! whose held value agrees with it, as [`agrees`] compares them, is stated as the held value; an
 //! object field changes by the declared members laid over the held ones. A change puts the
-//! fields that change alone.
+//! fields that change alone. The fields are those Cloudflare's reference names writable, each
+//! with the values it lists (`BotManagement`). A zone on
+//! per-category AI controls accepts `ai_bots_protection` and keeps its held value, which the
+//! apply's check reports as kept.
 
 use std::collections::BTreeMap;
 
@@ -15,7 +18,7 @@ use super::super::Client;
 use super::super::zone::agrees;
 use super::{Access, Cloudflare};
 use crate::engine::{Context, Held, Known, Listing, Refused, Undeclared};
-use crate::http::{Call, Failure};
+use crate::http::Call;
 
 /// The bot management of a zone.
 #[derive(Debug, Clone, Copy)]
@@ -52,9 +55,7 @@ fn laid_over(held: &Json, declared: &Json) -> Json {
 
 /// Puts `fields` to the zone's bot management and returns it as Cloudflare answers it.
 async fn put(c: &Access, fields: &State) -> Call<Held<Kind>> {
-    let (client, _) = c.zone().ok_or_else(|| {
-        Failure::Refused(String::from("a Cloudflare account holds no bot management"))
-    })?;
+    let client = c.client()?;
     let id = client.zone_id().await?;
     let request = client
         .request(Method::PUT, &format!("zones/{id}/bot_management"))
@@ -82,26 +83,17 @@ impl crate::engine::Kind for Kind {
             return Ok(Vec::new());
         };
         let key = cx.account.to_owned();
-        let mut state = match cx.observed.get::<Kind>(cx.account, &key) {
-            Some(held) => held.state.clone(),
-            None => State::new(),
-        };
-        let held = cx
-            .observed
-            .get::<Kind>(cx.account, &key)
-            .map(|held| &held.state);
+        let held = (cx.observed.get::<Kind>(cx.account, &key)).map(|held| &held.state);
+        let mut state = held.cloned().unwrap_or_default();
         for (field, value) in declared {
-            match held {
-                Some(held) => match held.get(&field) {
-                    None => {}
-                    Some(now) if agrees(now, &value) => {}
-                    Some(now) => {
-                        state.insert(field, laid_over(now, &value));
-                    }
-                },
+            match held.map(|held| held.get(&field)) {
                 None => {
                     state.insert(field, value);
                 }
+                Some(Some(now)) if !agrees(now, &value) => {
+                    state.insert(field, laid_over(now, &value));
+                }
+                Some(_) => {}
             }
         }
         Ok(vec![(key, Known::Now(state))])
