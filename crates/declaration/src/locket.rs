@@ -9,7 +9,10 @@ use protocol::Topology;
 use protocol::process::RekeyedSecret;
 use zeroize::Zeroizing;
 
+use provision::Provider;
+
 use crate::accounts;
+use crate::app::{self, App, AppName};
 use crate::error::{Error, Result};
 use crate::file;
 use crate::host::{Class, Host, Machine};
@@ -48,6 +51,7 @@ pub struct Locket {
     nix_darwin: Option<FlakeRef>,
     topology: Topology,
     hosts: BTreeMap<Name, Host>,
+    apps: BTreeMap<AppName, App>,
     secrets: Vec<Secret>,
     log: Sealed,
     directory: FileSystemObject,
@@ -77,8 +81,13 @@ impl Locket {
     fn new(manifest: Manifest, root: &Seed<Root>, imports: &Imports) -> Result<Self> {
         let locket = root.child(&manifest.name);
         let secrets = secret::secrets(&manifest.directory)?;
+        let apps = app::apps(&manifest.directory)?;
+        served(
+            &apps,
+            &accounts::declared(&manifest.directory, Provider::Cloudflare),
+        )?;
         let mut plaintexts: BTreeMap<String, Zeroizing<Vec<u8>>> = BTreeMap::new();
-        let hosts = manifest.hosts(imports, &secrets, |host, source, associated_data| {
+        let hosts = manifest.hosts(imports, &secrets, &apps, |host, source, associated_data| {
             if !plaintexts.contains_key(source) {
                 let opened = source.parse::<Secret>()?.open(root, &manifest.directory)?;
                 plaintexts.insert(source.to_owned(), opened);
@@ -106,6 +115,7 @@ impl Locket {
             file: manifest.file,
             locket: pinned,
             hosts,
+            apps,
             secrets,
             directory: manifest.directory,
         })
@@ -158,6 +168,12 @@ impl Locket {
     /// Returns every host, of both classes, in the order of their names.
     pub fn hosts(&self) -> impl Iterator<Item = &Host> {
         self.hosts.values()
+    }
+
+    /// Returns each app of `apps/`, by name, whether or not a host runs it.
+    #[must_use]
+    pub fn apps(&self) -> &BTreeMap<AppName, App> {
+        &self.apps
     }
 
     /// Returns the guests of `hypervisor`, in the order of their names.
@@ -227,6 +243,27 @@ impl Locket {
     }
 }
 
+/// Refuses an app of `apps` whose domain no zone of `zones`, the stems of
+/// `accounts/cloudflare/`, holds.
+fn served(apps: &BTreeMap<AppName, App>, zones: &std::collections::BTreeSet<String>) -> Result<()> {
+    for (name, app) in apps {
+        let Some(domain) = app.domain() else {
+            continue;
+        };
+        if !zones.iter().any(|zone| domain.within(zone)) {
+            return Err(Error::declared_with_help(
+                format!("unknown zone of domain `{domain}` of app `{name}`"),
+                format!(
+                    "declare the zone that holds it as `{}/{}/<zone>.toml`",
+                    provision::ACCOUNTS,
+                    Provider::Cloudflare
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 impl Manifest {
     /// Resolves every host under `root`, as [`Locket::open`] describes.
     pub(crate) fn resolve(self, root: &Seed<Root>) -> Result<Locket> {
@@ -241,6 +278,7 @@ impl Manifest {
         &self,
         imports: &Imports,
         secrets: &[Secret],
+        apps: &BTreeMap<AppName, App>,
         mut rekey: impl FnMut(&Name, &str, [&str; 2]) -> Result<RekeyedSecret>,
     ) -> Result<BTreeMap<Name, Host>> {
         let document = &self.document;
@@ -258,11 +296,18 @@ impl Manifest {
                     rekey(name, &source, [&source, &placement])
                 },
             )?;
+            if let Some(app) = declared.apps.iter().find(|app| !apps.contains_key(*app)) {
+                return Err(Error::declared_with_help(
+                    format!("unknown app `{app}` of host `{name}`"),
+                    format!("write `{}`", app.path().display()),
+                ));
+            }
             let host = Host {
                 name: name.clone(),
                 platform,
                 modules,
                 users: declared.users.clone(),
+                apps: declared.apps.clone(),
                 files,
                 secrets,
                 state_version: document.locket.state_version.of(Class::from(platform)),

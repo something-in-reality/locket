@@ -26,7 +26,8 @@ impl Domain {
     }
 
     /// Returns whether the name is `zone` or below it.
-    pub(crate) fn within(&self, zone: &str) -> bool {
+    #[must_use]
+    pub fn within(&self, zone: &str) -> bool {
         self.0 == zone
             || self
                 .0

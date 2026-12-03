@@ -28,6 +28,7 @@
 //! ```
 
 mod accounts;
+mod app;
 mod error;
 mod file;
 mod host;
@@ -39,6 +40,7 @@ mod secret;
 mod tree;
 
 pub use accounts::{Hosts, Previous, accounts, unopened};
+pub use app::{APPS, App, AppName};
 pub use error::{Error, Result};
 pub use host::{Class, Cloud, Declared, Guest, Host, Machine, StateVersion};
 pub use locket::Locket;

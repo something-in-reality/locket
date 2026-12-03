@@ -8,6 +8,7 @@ use provision::google_cloud::Zone;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::app::AppName;
 use crate::error::Error;
 use crate::secret::Readable;
 use crate::tree::{Import, ModuleName};
@@ -84,6 +85,9 @@ pub struct Declared {
     /// The users it carries, each with an account; none where it lists none.
     #[serde(default)]
     pub(crate) users: Vec<UserName>,
+    /// The apps of `apps/` it runs; none where it lists none.
+    #[serde(default)]
+    pub(crate) apps: Vec<AppName>,
 }
 
 /// Refuses a host's `state-version`, naming where the locket states it.
@@ -369,6 +373,7 @@ pub struct Host {
     pub(crate) platform: Platform,
     pub(crate) modules: Vec<String>,
     pub(crate) users: Vec<UserName>,
+    pub(crate) apps: Vec<AppName>,
     pub(crate) files: Vec<File>,
     pub(crate) secrets: Readable<RekeyedSecret>,
     pub(crate) state_version: Option<StateVersion>,
@@ -405,6 +410,12 @@ impl Host {
     #[must_use]
     pub fn users(&self) -> &[UserName] {
         &self.users
+    }
+
+    /// Returns the apps of `apps/` it runs, in the order the host lists them.
+    #[must_use]
+    pub fn apps(&self) -> &[AppName] {
+        &self.apps
     }
 
     /// Returns the host's `system.stateVersion`, the locket's `state-version` of its class, or

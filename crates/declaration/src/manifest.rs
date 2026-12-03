@@ -333,8 +333,10 @@ impl Document {
                 .iter()
                 .map(|name| ("modules", name.as_str()));
             let users = declared.users.iter().map(|user| ("users", user.as_str()));
+            let apps = declared.apps.iter().map(|app| ("apps", app.as_str()));
             let mut seen = BTreeSet::new();
-            if let Some((key, twice)) = modules.chain(users).find(|named| !seen.insert(*named)) {
+            let mut named = modules.chain(users).chain(apps);
+            if let Some((key, twice)) = named.find(|named| !seen.insert(*named)) {
                 return Err(Error::declared(format!(
                     "duplicate `{twice}` in `{key}` of host `{host}`"
                 )));

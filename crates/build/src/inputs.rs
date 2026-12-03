@@ -1,8 +1,9 @@
 //! The locket's flake: its inputs and the `flake.nix` derived from them. `[locket]` names
 //! `nixpkgs` and `nix-darwin` by their keys, the input `locket` is the running locket's own
 //! [`source`], and a `.nix` file states its own beside its modules,
-//! `inputs.<name> = "<flake reference>";`, which its modules read as `inputs.<name>`. One name
-//! holds one reference across the locket. [`lock`] writes `flake.nix` in a scratch directory,
+//! `inputs.<name> = "<flake reference>";`, which its modules read as `inputs.<name>`. Each app a
+//! host runs is the input `app-<app>`, its file's `source`. One name holds one reference across
+//! the locket. [`lock`] writes `flake.nix` in a scratch directory,
 //! holding the inputs and the outputs that compose each host ([`OUTPUTS`]), and nix locks it into
 //! `flake.lock` there, which tells the inputs each input declares and so which of them follow the
 //! locket's. The locket keeps the lock beside its file, as `locket.lock` or `chain/<name>.lock`.
@@ -171,10 +172,11 @@ struct Input {
     follows: Vec<InputName>,
 }
 
-/// The locket's `flake.nix`: its inputs alone, the locket's first and then the modules', and
-/// no outputs. Each input's own input named as a locket input follows the locket's, where the
-/// lock shows the input declares it: a locket input may follow those before it, and a module's
-/// input every one.
+/// The locket's `flake.nix`: its inputs alone, the locket's first, then the modules', then the
+/// apps', and no outputs. Each input's own input named as a locket input follows the locket's,
+/// where the lock shows the input declares it: a locket input may follow those before it, and a
+/// module's input every one. An app's input follows none: it builds as its own repository's
+/// lock pins it.
 ///
 /// `Display` writes the file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -183,12 +185,13 @@ pub(crate) struct Inputs {
 }
 
 impl Inputs {
-    /// Returns the flake of the locket's inputs `locket_inputs`, in their order, and the modules'
-    /// inputs `modules`, each by name, with the follows `lock` shows each input declares. An
-    /// input `lock` lacks follows none.
+    /// Returns the flake of the locket's inputs `locket_inputs`, in their order, the modules'
+    /// inputs `modules` and the apps' `apps`, each by name, with the follows `lock` shows each
+    /// locket and module input declares. An input `lock` lacks follows none.
     fn new(
         locket_inputs: impl IntoIterator<Item = (InputName, FlakeRef)>,
         modules: impl IntoIterator<Item = (InputName, FlakeRef)>,
+        apps: impl IntoIterator<Item = (InputName, FlakeRef)>,
         lock: Option<&LockFile>,
     ) -> Self {
         let input = |name: InputName, reference, followed: &[InputName]| {
@@ -219,6 +222,11 @@ impl Inputs {
                 .into_iter()
                 .map(|(name, reference)| input(name, reference, followed.as_slice())),
         );
+        inputs.extend(apps.into_iter().map(|(name, reference)| Input {
+            name,
+            reference,
+            follows: Vec::new(),
+        }));
         Inputs { inputs }
     }
 }
@@ -367,6 +375,28 @@ async fn lock(declaration: &Locket, infrastructure: &Path, update: &Update) -> R
             modules.insert(name, reference);
         }
     }
+    let mut apps = BTreeMap::new();
+    for app in declaration
+        .hosts()
+        .flat_map(declaration::Host::apps)
+        .collect::<BTreeSet<_>>()
+    {
+        let name = InputName(format!("app-{app}"));
+        let reference = declaration.apps()[app].source().clone();
+        let path = app.path();
+        if let Some((held, other)) = declared.get(&name) {
+            return Err(Error::Inputs(format!(
+                "mismatched references for input `{name}`: `{held}` {other}, `{reference}` in \
+                 `{}`",
+                path.display()
+            )));
+        }
+        declared.insert(
+            name.clone(),
+            (reference.clone(), format!("in `{}`", path.display())),
+        );
+        apps.insert(name, reference);
+    }
     let scratch = tempfile::tempdir()?;
     // The directory's real path: nix refuses a path reference that passes through a symlink, as
     // macOS's temporary directory does.
@@ -382,7 +412,13 @@ async fn lock(declaration: &Locket, infrastructure: &Path, update: &Update) -> R
         fs_err::write(&lock_path, bytes)?;
     }
     let flake = |lock: Option<&LockFile>| {
-        Inputs::new(locket_inputs.iter().cloned(), modules.clone(), lock).to_string()
+        Inputs::new(
+            locket_inputs.iter().cloned(),
+            modules.clone(),
+            apps.clone(),
+            lock,
+        )
+        .to_string()
     };
     let mut text = flake(read_lock(&lock_path)?.as_ref());
     fs_err::write(&path, &text)?;
@@ -564,9 +600,10 @@ mod tests {
         )
     }
 
-    // The flake holds the locket's inputs, then each module's. Where the lock shows an input
-    // declares a locket input, a locket input's follows one before it and a module's input's
-    // follows any; an input the lock lacks follows none.
+    // The flake holds the locket's inputs, then each module's, then each app's. Where the lock
+    // shows an input declares a locket input, a locket input's follows one before it and a
+    // module's input's follows any; an app's input follows none, and an input the lock lacks
+    // follows none.
     #[test]
     fn flake_follows_the_clusters_inputs_each_input_declares() {
         let locket_inputs = [
@@ -575,6 +612,7 @@ mod tests {
             input("locket", "path:/nix/store/x-source?narHash=sha256-A="),
         ];
         let modules = [input("alt", "github:something-in-reality/alt")];
+        let apps = [input("app-site", "github:o/site")];
         let lock: LockFile = serde_json::from_str(
             r#"{
               "nodes": {
@@ -584,16 +622,17 @@ mod tests {
                 "crane": {},
                 "alt": { "inputs": { "locket": ["locket"], "systems": "systems" } },
                 "systems": {},
-                "root": { "inputs": { "nixpkgs": "nixpkgs", "nix-darwin": "nix-darwin", "locket": "locket", "alt": "alt" } }
+                "app-site": { "inputs": { "nixpkgs": "nixpkgs" } },
+                "root": { "inputs": { "nixpkgs": "nixpkgs", "nix-darwin": "nix-darwin", "locket": "locket", "alt": "alt", "app-site": "app-site" } }
               },
               "root": "root",
               "version": 7
             }"#,
         )
         .expect("a lock file");
-        let unlocked = Inputs::new(locket_inputs.clone(), modules.clone(), None);
+        let unlocked = Inputs::new(locket_inputs.clone(), modules.clone(), apps.clone(), None);
         assert!(unlocked.inputs.iter().all(|input| input.follows.is_empty()));
-        let flake = Inputs::new(locket_inputs, modules, Some(&lock));
+        let flake = Inputs::new(locket_inputs, modules, apps, Some(&lock));
         assert_eq!(
             flake.to_string(),
             r#"# Written by `locket` from the locket's file and the inputs its modules state.
@@ -614,6 +653,9 @@ mod tests {
     "alt" = {
       url = "github:something-in-reality/alt";
       inputs."locket".follows = "locket";
+    };
+    "app-site" = {
+      url = "github:o/site";
     };
   };
 "#

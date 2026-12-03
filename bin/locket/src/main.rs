@@ -93,9 +93,14 @@ fn help(error: &anyhow::Error) -> Option<&str> {
 pub(crate) fn failed(subject: &str, error: &anyhow::Error) {
     anstream::eprintln!("{Error} {subject}{error:?}");
     if let Some(help) = help(error) {
-        let style = anstyle::Style::new().bold();
-        anstream::eprintln!("{style}help:{style:#} {help}");
+        advise(help);
     }
+}
+
+/// Prints `help` to standard error as rustc prints advice: a line of its own after `help:`.
+pub(crate) fn advise(help: &str) {
+    let style = anstyle::Style::new().bold();
+    anstream::eprintln!("{style}help:{style:#} {help}");
 }
 
 /// Where the help sends its reader for the commands it does not list.

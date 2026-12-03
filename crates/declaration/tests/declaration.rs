@@ -7,7 +7,9 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
-use declaration::{Class, Error, Hosts, Locket, Machine, Membership, Secret, StateVersion};
+use declaration::{
+    AppName, Class, Error, Hosts, Locket, Machine, Membership, Secret, StateVersion,
+};
 use identity::{Name, Root, Seed, UserName};
 use nix::FileSystemObject;
 use protocol::Role;
@@ -1098,4 +1100,55 @@ async fn cloud_hosts_declare_their_projects_resources() {
         refused.help(),
         Some("declare it as `accounts/google-cloud/other-project.toml`")
     );
+}
+
+// A host runs the apps its `apps` names, each `apps/<app>.nix`; an app no host names is still
+// read. An app a host names without its file is refused naming the file to write, and an app
+// whose domain no zone of `accounts/cloudflare/` holds is refused.
+#[test]
+fn a_host_runs_the_apps_it_names() {
+    let dir = fixture_copy();
+    let apps = dir.path().join("apps");
+    fs::create_dir_all(&apps).expect("apps/");
+    fs::write(
+        apps.join("site.nix"),
+        "{\n  source = \"github:o/site\";\n  domain = \"www.example.org\";\n}\n",
+    )
+    .expect("an app");
+    fs::write(apps.join("spare.nix"), "{ source = \"github:o/spare\"; }\n").expect("an app");
+    let zones = dir.path().join("accounts/cloudflare");
+    fs::create_dir_all(&zones).expect("the provider");
+    fs::write(zones.join("example.org.toml"), "").expect("the zone");
+    rewrite(dir.path(), MANIFEST, |text| {
+        text.replacen(
+            "[hosts.dev-5]\n",
+            "[hosts.dev-5]\napps           = [\"site\"]\n",
+            1,
+        )
+    });
+    let declaration = open(dir.path()).expect("the declaration");
+    let dev_5 = declaration.host(&name("dev-5")).expect("a host");
+    assert_eq!(
+        dev_5.apps().iter().map(AppName::as_str).collect::<Vec<_>>(),
+        ["site"]
+    );
+    let site = &declaration.apps()[&"site".to_owned().try_into().expect("a name")];
+    assert_eq!(site.source().to_string(), "github:o/site");
+    assert_eq!(declaration.apps().len(), 2);
+
+    fs::remove_file(zones.join("example.org.toml")).expect("the zone removed");
+    let refused = open(dir.path()).expect_err("a domain of no zone");
+    assert_eq!(
+        refused.to_string(),
+        "unknown zone of domain `www.example.org` of app `site`"
+    );
+    assert_eq!(
+        refused.help(),
+        Some("declare the zone that holds it as `accounts/cloudflare/<zone>.toml`")
+    );
+
+    fs::remove_file(apps.join("site.nix")).expect("the app removed");
+    let refused = open(dir.path()).expect_err("an app without its file");
+    assert_eq!(refused.to_string(), "unknown app `site` of host `dev-5`");
+    assert_eq!(refused.help(), Some("write `apps/site.nix`"));
 }

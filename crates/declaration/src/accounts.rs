@@ -40,7 +40,13 @@ pub type Previous = BTreeMap<Name, BTreeMap<Domain, RekeyedSecret>>;
 /// Returns the Google Cloud projects `directory` declares: the stem of each
 /// `accounts/google-cloud/<project>.toml`.
 pub(crate) fn projects(directory: &FileSystemObject) -> BTreeSet<String> {
-    let dir = Path::new(ACCOUNTS).join(Provider::GoogleCloud.to_string());
+    declared(directory, Provider::GoogleCloud)
+}
+
+/// Returns the accounts of `provider` that `directory` declares: the stem of each
+/// `accounts/<provider>/<account>.toml`.
+pub(crate) fn declared(directory: &FileSystemObject, provider: Provider) -> BTreeSet<String> {
+    let dir = Path::new(ACCOUNTS).join(provider.to_string());
     let Some(FileSystemObject::Directory(entries)) = tree::within(directory, &dir) else {
         return BTreeSet::new();
     };

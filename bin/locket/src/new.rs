@@ -155,6 +155,10 @@ pub(crate) fn app(settings: &Settings, name: &Name) -> Result<()> {
         "wrote app `{name}` at {}; `nix flake check` there builds and tests it",
         dir.display()
     );
+    crate::advise(&format!(
+        "a host runs it once a locket holds `apps/{name}.nix`, `{{ source = \"<flake \
+         reference>\"; }}`, and the host lists it in `apps`"
+    ));
     Ok(())
 }
 
