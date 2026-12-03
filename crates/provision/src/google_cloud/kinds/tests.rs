@@ -12,12 +12,12 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use super::*;
 use crate::engine::{Accounts, Held, Kind, Listing, observe, plan, render};
 use crate::fixtures::{PROJECT, compute, dev, done, mark, ops};
-use crate::google_cloud::Architecture;
 use crate::google_cloud::tests::{
     DIGEST, Disks, client, error, forge, held_address, held_bucket, held_firewall, held_image,
     held_instance, held_named, held_volume, serve_held, serve_instance, serve_machine,
     serve_unstage, serve_upload,
 };
+use declaration::google_cloud::Architecture;
 
 /// Mounts the answer `body` to a GET of `at`, expected once.
 async fn serve(server: &MockServer, at: &str, body: Json) {

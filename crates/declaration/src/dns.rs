@@ -6,12 +6,25 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use protocol::process::SecretName;
 use serde::Deserialize;
 
-pub use crate::cloudflare::Type;
+/// A record's type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, strum::Display)]
+#[serde(rename_all = "UPPERCASE")]
+#[strum(serialize_all = "UPPERCASE")]
+pub enum Type {
+    /// An IPv4 address.
+    A,
+    /// An IPv6 address.
+    Aaaa,
+    /// An alias of another name.
+    Cname,
+    /// A mail exchanger.
+    Mx,
+    /// Text.
+    Txt,
+}
 
 /// A DNS name: labels joined by dots, held as Cloudflare holds a name, in Punycode and lower
 /// case, without a trailing dot.
@@ -37,7 +50,7 @@ impl Domain {
     }
 
     /// Returns `relative` below the name, or the name itself without one.
-    pub(crate) fn join(&self, relative: Option<&Domain>) -> Domain {
+    pub fn join(&self, relative: Option<&Domain>) -> Domain {
         match relative {
             Some(relative) => Domain(format!("{relative}.{self}")),
             None => self.clone(),
@@ -116,11 +129,6 @@ pub enum Content {
     Dkim(SecretName),
 }
 
-/// Returns the content of a DKIM key record of the Ed25519 public key `public` (RFC 8463).
-pub(crate) fn dkim(public: &[u8; 32]) -> String {
-    format!("v=DKIM1; k=ed25519; p={}", STANDARD.encode(public))
-}
-
 /// A record as `locket.dns` states it, with `content` or `dkim`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -183,8 +191,7 @@ mod tests {
     }
 
     // A record states its content or, a TXT record, the signing key whose DKIM key it holds, and
-    // a priority if and only if it is an MX record; the key's record is RFC 8463's, of the raw
-    // public key in base64.
+    // a priority if and only if it is an MX record.
     #[test]
     fn a_record_states_its_content_or_its_dkim_key() {
         let read = |value: serde_json::Value| serde_json::from_value::<Record>(value);
@@ -203,9 +210,5 @@ mod tests {
         ] {
             assert!(read(refused.clone()).is_err(), "{refused}");
         }
-        assert_eq!(
-            dkim(&[0; 32]),
-            "v=DKIM1; k=ed25519; p=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
-        );
     }
 }

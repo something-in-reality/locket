@@ -7,16 +7,13 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
-use declaration::{
-    AppName, Class, Error, Hosts, Locket, Machine, Membership, Secret, StateVersion,
-};
+use declaration::Requirements;
+use declaration::{AppName, Class, Error, Locket, Machine, Membership, Secret, StateVersion};
 use expect_test::expect;
 use identity::{Name, Root, Seed, UserName};
 use nix::FileSystemObject;
 use protocol::Role;
 use protocol::process::{RekeyedSecret, SecretName};
-use provision::Requirements;
-use provision::dns::Records;
 
 /// The known-answer root: the bytes 0 to 31, as identity's vectors use it.
 const ROOT: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
@@ -835,17 +832,23 @@ fn with_services(dir: &Path) {
     }
 }
 
-/// Reads the accounts of the declaration `dir` under the known-answer root, and returns what
-/// its plan could not read, with why: each provider whose token failed, here before any call.
-async fn unread(dir: &Path) -> Vec<(String, String)> {
-    let accounts =
-        declaration::accounts(dir, &known_root(), Hosts::Absent, None).expect("the accounts");
-    accounts
-        .plan()
-        .await
-        .unread()
-        .iter()
-        .map(|(subject, why)| (subject.to_string(), why.message().to_owned()))
+/// Opens each provider's token of the accounts of the declaration `dir` under the known-answer
+/// root, and returns each that failed, with why: each provider here, none sealed.
+fn unread(dir: &Path) -> Vec<(String, String)> {
+    let accounts = declaration::accounts(dir).expect("the accounts");
+    let providers: BTreeSet<&str> = accounts
+        .files()
+        .keys()
+        .map(|(provider, _)| provider.as_str())
+        .collect();
+    providers
+        .into_iter()
+        .map(|provider| {
+            let refused = accounts
+                .token(&known_root(), provider)
+                .expect_err("no sealed token");
+            (provider.to_owned(), refused.to_string())
+        })
         .collect()
 }
 
@@ -854,7 +857,7 @@ fn services_refused(case: &str, edit: impl FnOnce(&Path)) -> Error {
     let dir = tempfile::tempdir().expect("a directory");
     with_services(dir.path());
     edit(dir.path());
-    declaration::accounts(dir.path(), &known_root(), Hosts::Absent, None).expect_err(case)
+    declaration::accounts(dir.path()).expect_err(case)
 }
 
 // The accounts are read from `accounts/` at the declaration's root, which holds no
@@ -862,10 +865,10 @@ fn services_refused(case: &str, edit: impl FnOnce(&Path)) -> Error {
 // the token to seal; a declaration without `accounts/` declares nothing. A file under a provider
 // other than its token or TOML, an account's directory, naming its file, and a directory naming
 // no provider are refused.
-#[tokio::test(flavor = "multi_thread")]
-async fn services_are_read_from_the_declarations_root_without_a_cluster() {
+#[test]
+fn services_are_read_from_the_declarations_root_without_a_cluster() {
     let dir = tempfile::tempdir().expect("a directory");
-    assert!(unread(dir.path()).await.is_empty());
+    assert!(unread(dir.path()).is_empty());
     with_services(dir.path());
     let missing = |provider: &str| {
         let token = format!("accounts/{provider}/token.secret");
@@ -875,7 +878,7 @@ async fn services_are_read_from_the_declarations_root_without_a_cluster() {
         )
     };
     assert_eq!(
-        unread(dir.path()).await,
+        unread(dir.path()),
         [missing("cloudflare"), missing("github")]
     );
 
@@ -895,12 +898,10 @@ async fn services_are_read_from_the_declarations_root_without_a_cluster() {
         fs::write(path.join("default.toml"), b"").expect("the file");
     });
     assert!(declared(&refusal), "{refusal:?}");
-    let refusal = services_refused("a token of no provider's", |dir| {
-        let path = dir.join("accounts/aws");
-        fs::create_dir_all(&path).expect("the directory");
-        fs::write(path.join("token.secret"), b"").expect("the file");
+    let refusal = services_refused("an account that is not TOML", |dir| {
+        fs::write(dir.join("accounts/github/acme.toml"), b"= 1").expect("the file");
     });
-    assert!(declared(&refusal), "{refusal:?}");
+    assert!(matches!(refusal, Error::Toml { .. }), "{refusal:?}");
 }
 
 // The refusals of `accounts/` read as the snapshot shows.
@@ -923,11 +924,9 @@ fn account_refusals_render() {
             }),
         ),
         (
-            "a token of no provider's",
+            "an account named other than DNS labels",
             Box::new(|dir: &Path| {
-                let path = dir.join("accounts/aws");
-                fs::create_dir_all(&path).expect("the directory");
-                fs::write(path.join("token.secret"), b"").expect("the file");
+                fs::write(dir.join("accounts/github/Locket_012.toml"), b"").expect("the file")
             }),
         ),
     ] {
@@ -937,7 +936,7 @@ fn account_refusals_render() {
     expect![[r#"
         a file under a provider: unexpected `accounts/cloudflare/notes.txt`: expected `accounts/<provider>/token.secret` and `accounts/<provider>/<account>.toml`
         an account's directory: unexpected directory `accounts/github/acme`: an account is one file, `accounts/github/acme.toml`
-        a token of no provider's: unknown provider `aws` in `accounts/`
+        an account named other than DNS labels: invalid account `Locket_012` of github: must be lower-case DNS labels joined by dots
     "#]].assert_eq(&rendered);
 }
 
@@ -1012,24 +1011,10 @@ fn the_lockets_modules_resolve_to_their_parts() {
     );
 }
 
-/// Returns what the plan of the accounts of `dir` could not read, as `<subject>: <why>`, its
-/// Google Cloud projects' resources declared by `hosts`.
-async fn unread_beside(dir: &Path, hosts: Hosts<'_>) -> Vec<String> {
-    let accounts = declaration::accounts(dir, &known_root(), hosts, None).expect("the accounts");
-    let plan = accounts.plan().await;
-    plan.unread()
-        .iter()
-        .map(|(subject, why)| format!("{subject}: {}", why.message()))
-        .collect()
-}
-
-// A cloud host resolves with its instance in the project it names, and once evaluated declares
-// its project's resources beside the accounts of `accounts/`, its firewall rule admitting the
-// ports its system's firewall admits: a project its hosts name is read, here unread for its
-// missing token; without the locket, or with one not evaluated, it is not read; a cloud host
-// without requirements, and one naming a project `accounts/` does not declare, are refused.
-#[tokio::test(flavor = "multi_thread")]
-async fn cloud_hosts_declare_their_projects_resources() {
+// A cloud host resolves with its instance in the project it names; one naming a project
+// `accounts/google-cloud/` does not declare is refused.
+#[test]
+fn cloud_hosts_name_their_projects() {
     let dir = fixture_copy();
     rewrite(dir.path(), MANIFEST, |text| {
         text + "\n[hosts.forge]\nsystem = { project = \"acme-infra\", zone = \"us-central1-a\", \
@@ -1044,57 +1029,6 @@ async fn cloud_hosts_declare_their_projects_resources() {
     assert_eq!(forge.platform().to_string(), "aarch64-linux");
     let dev_5 = declaration.host(&name("dev-5")).expect("a host");
     assert!(matches!(dev_5.machine(), Machine::Own(_)));
-    let requirements = BTreeMap::from([(
-        name("forge"),
-        Requirements {
-            ports: BTreeSet::from(["443/tcp".parse().expect("a port")]),
-            ..Requirements::default()
-        },
-    )]);
-    let (records, previous) = (Records::new(), BTreeMap::new());
-    let evaluated = Hosts::Evaluated {
-        locket: &declaration,
-        records: &records,
-        requirements: &requirements,
-        previous: &previous,
-    };
-    let accounts =
-        declaration::accounts(dir.path(), &known_root(), evaluated, None).expect("the accounts");
-    let firewall = accounts
-        .declared()
-        .resources()
-        .iter()
-        .find(|(resource, _)| resource.to_string() == "google-cloud/acme-infra/firewall/forge")
-        .map(|(_, fields)| fields["allowed"].clone());
-    assert_eq!(firewall, Some(serde_json::json!(["tcp:443"])));
-
-    assert_eq!(
-        unread_beside(dir.path(), evaluated).await,
-        [
-            "google-cloud: secret `accounts/google-cloud/token.secret` not found; seal it with \
-             `locket seal accounts/google-cloud/token.secret`"
-        ]
-    );
-    for locket in [Hosts::Absent, Hosts::Unevaluated] {
-        assert_eq!(
-            unread_beside(dir.path(), locket).await,
-            ["google-cloud: not read: its resources derive from the locket's hosts"]
-        );
-    }
-
-    let refused = declaration::accounts(
-        dir.path(),
-        &known_root(),
-        Hosts::Evaluated {
-            locket: &declaration,
-            records: &records,
-            requirements: &BTreeMap::new(),
-            previous: &previous,
-        },
-        None,
-    )
-    .expect_err("a cloud host without requirements");
-    assert!(declared(&refused), "{refused:?}");
 
     rewrite(dir.path(), MANIFEST, |text| {
         text.replace("project = \"acme-infra\"", "project = \"other-project\"")
@@ -1104,65 +1038,6 @@ async fn cloud_hosts_declare_their_projects_resources() {
         unknown project `other-project` of host `forge`
           help: declare it as `accounts/google-cloud/other-project.toml`"#]]
     .assert_eq(&render(&refused));
-}
-
-// A store host on Google Cloud declares the bucket and its service account only when `[locket]
-// bucket` names its project; without the key its project holds neither, and its instance runs
-// as no service account.
-#[test]
-fn the_bucket_is_declared_by_the_lockets_file() {
-    let dir = fixture_copy();
-    rewrite(dir.path(), MANIFEST, |text| {
-        text.replace(
-            r#"store   = ["dev-3", "local-server"]"#,
-            r#"store   = ["dev-3", "local-server", "forge"]"#,
-        ) + "\n[hosts.forge]\nsystem = { project = \"acme-infra\", zone = \"us-central1-a\", \
-               machine-type = \"c4a-standard-4\", disk = \"100GiB\" }\n"
-    });
-    let projects = dir.path().join("accounts/google-cloud");
-    fs::create_dir_all(&projects).expect("the provider");
-    fs::write(projects.join("acme-infra.toml"), "").expect("the project");
-    let requirements = BTreeMap::from([(name("forge"), Requirements::default())]);
-    let (records, previous) = (Records::new(), BTreeMap::new());
-    let declared = |dir: &Path| {
-        let declaration = open(dir).expect("the declaration");
-        let evaluated = Hosts::Evaluated {
-            locket: &declaration,
-            records: &records,
-            requirements: &requirements,
-            previous: &previous,
-        };
-        let accounts =
-            declaration::accounts(dir, &known_root(), evaluated, None).expect("the accounts");
-        let resources = accounts.declared().resources().clone();
-        let bucket = ["bucket", "service_account"].map(|kind| {
-            resources
-                .keys()
-                .any(|resource| resource.to_string() == format!("google-cloud/acme-infra/{kind}"))
-        });
-        let (_, instance) = resources
-            .iter()
-            .find(|(resource, _)| resource.to_string() == "google-cloud/acme-infra/instance/forge")
-            .expect("the instance");
-        let account = instance
-            .get("serviceAccount")
-            .and_then(serde_json::Value::as_str);
-        (bucket, account.map(str::to_owned))
-    };
-    assert_eq!(declared(dir.path()), ([false, false], None));
-    rewrite(dir.path(), MANIFEST, |text| {
-        text.replacen(
-            "[locket]\n",
-            "[locket]\nbucket = { project = \"acme-infra\" }\n",
-            1,
-        )
-    });
-    let (bucket, account) = declared(dir.path());
-    assert_eq!(bucket, [true, true]);
-    assert_eq!(
-        account.as_deref(),
-        Some("dev-store@acme-infra.iam.gserviceaccount.com")
-    );
 }
 
 // A host runs the apps its `apps` names, each `apps/<app>.nix`; an app no host names is still
@@ -1403,14 +1278,7 @@ fn the_gateway_is_the_public_edge() {
     };
     let accounts = |requirements: &[(Name, Requirements)]| {
         let requirements = requirements.iter().cloned().collect();
-        let (records, previous) = (Records::new(), BTreeMap::new());
-        let evaluated = Hosts::Evaluated {
-            locket: &declaration,
-            records: &records,
-            requirements: &requirements,
-            previous: &previous,
-        };
-        declaration::accounts(dir.path(), &known_root(), evaluated, None)
+        declaration::public(&declaration, &requirements)
     };
     let edge = required("edge", &["25/tcp", "443/tcp"], &[]);
     accounts(&[

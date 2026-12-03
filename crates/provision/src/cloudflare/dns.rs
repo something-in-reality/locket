@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use std::net::Ipv6Addr;
 use std::ops::RangeInclusive;
 
+use declaration::dns::Type;
 use serde::Deserialize;
 use serde_json::Value as Json;
 
@@ -37,23 +38,6 @@ pub(super) const TTL: RangeInclusive<i64> = 30..=86_400;
 /// The priorities a record takes.
 pub(super) const PRIORITY: RangeInclusive<i64> = 0..=65_535;
 
-/// A record's type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, strum::Display)]
-#[serde(rename_all = "UPPERCASE")]
-#[strum(serialize_all = "UPPERCASE")]
-pub enum Type {
-    /// An IPv4 address.
-    A,
-    /// An IPv6 address.
-    Aaaa,
-    /// An alias of another name.
-    Cname,
-    /// A mail exchanger.
-    Mx,
-    /// Text.
-    Txt,
-}
-
 /// A record, in Cloudflare's fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(test, derive(Deserialize), serde(deny_unknown_fields))]
@@ -75,8 +59,8 @@ pub(crate) struct Record {
 impl Record {
     /// Returns the record `stated` states at `name`, holding `content`.
     pub(crate) fn stated(
-        stated: &crate::dns::Record,
-        name: &crate::dns::Domain,
+        stated: &declaration::dns::Record,
+        name: &declaration::dns::Domain,
         content: String,
     ) -> Record {
         Record {
@@ -90,7 +74,7 @@ impl Record {
     /// an automatic TTL, unproxied.
     pub(crate) fn derived(
         r#type: Type,
-        name: &crate::dns::Domain,
+        name: &declaration::dns::Domain,
         content: String,
         priority: Option<u16>,
     ) -> Record {

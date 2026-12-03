@@ -16,10 +16,10 @@ nix.workspace = true
 # The path an `io::Error` drops, folded back in where the read happens.
 fs-err.workspace = true
 identity.workspace = true
+# A DNS name's A-labels (Punycode), the form Cloudflare holds a name in.
+idna = "1"
 # The topology a `Declaration` record carries.
 protocol.workspace = true
-# The owner's accounts of `accounts/`, whose tokens `deploy` alone opens.
-provision.workspace = true
 # The bucket that backs a store host's blob store, `gs://<bucket>`.
 url.workspace = true
 # A provider's opened token, redacted from `Debug`.
@@ -39,8 +39,6 @@ zeroize.workspace = true
 [dev-dependencies]
 proptest.workspace = true
 expect-test.workspace = true
-# A declared resource's fields.
+# A requirement's value, as a system's evaluation writes it.
 serde_json.workspace = true
 tempfile.workspace = true
-# The accounts' clients open on a runtime.
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

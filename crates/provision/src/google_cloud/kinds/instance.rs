@@ -13,9 +13,10 @@ use serde::Serialize;
 use super::{Found, GoogleCloud, Key, location};
 use crate::engine::{Client, Context, Held, Kind, Known, Listing, Refused};
 use crate::google_cloud::instance::{CREATION, Edit, STARTING, Spec};
+use crate::google_cloud::last;
 use crate::google_cloud::undeclared::Collection;
-use crate::google_cloud::{Architecture, last};
 use crate::http::{Call, Failure};
+use declaration::google_cloud::Architecture;
 
 /// The instance of a host, `<locket>-<host>`.
 #[derive(Debug, Clone, Copy)]
@@ -62,7 +63,7 @@ impl InstanceState {
             architecture: boot
                 .and_then(|disk| disk.architecture.as_ref())
                 .and_then(|architecture| architecture.name())
-                .and_then(Architecture::named),
+                .and_then(|name| name.parse().ok()),
             status: if STARTING.contains(&status) {
                 RUNNING.to_owned()
             } else {

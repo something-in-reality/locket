@@ -65,7 +65,6 @@ mod dns;
 pub mod r2;
 mod zone;
 
-pub use dns::Type;
 pub(crate) use dns::{COMMENT, COMMENT_LENGTH, CONTENT, Record};
 use dns::{PROXIED, automatic_when_proxied, normal, overwrite, same_content};
 pub(crate) use zone::Zone;

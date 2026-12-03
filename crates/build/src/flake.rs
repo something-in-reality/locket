@@ -6,13 +6,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::Path;
 
+use declaration::dns::Records;
 use declaration::{Class, Host, Locket, StateVersion};
 use identity::Name;
 use nix::{
     Daemon, Derivation, Expression, FileSystemObject, FlakeRef, Output, Platform, System, Tree,
 };
 use protocol::process::{SecretName, Secrets};
-use provision::dns::Records;
 use serde::Deserialize;
 
 use crate::configuration::{Configuration, LocketConfiguration};
@@ -72,7 +72,7 @@ pub struct Requirements {
     pub secrets: SecretRequirements,
     /// What a NixOS host requires of the accounts; none of a darwin host.
     #[serde(default)]
-    pub accounts: provision::Requirements,
+    pub accounts: declaration::Requirements,
 }
 
 /// The secrets a host reads, as its composed system holds them.

@@ -9,21 +9,26 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
+use declaration::ACCOUNTS;
 use identity::{Root, Seed};
-use provision::{ACCOUNTS, Change, Entry, Outcome, Provider, Resource, Subject};
+use provision::{Change, Entry, Outcome, Provider, Resource, Subject};
 
 use crate::create::Disks;
 use crate::layout::{Count, Detail, Heading, Layout, Line, Mark, Name, Table};
 use crate::live::{Bar, Live};
+
+mod open;
+
+pub(super) use open::{Hosts, Previous, unopened};
 
 /// What the locket's evaluation and the log give the accounts section: the records the locket's
 /// modules state, what each host requires of the accounts, and the Resend domains each host's
 /// previous system sent from, by name.
 #[derive(Debug, Default)]
 pub(super) struct Required {
-    pub(super) records: provision::dns::Records,
-    pub(super) requirements: BTreeMap<identity::Name, provision::Requirements>,
-    pub(super) previous: declaration::Previous,
+    pub(super) records: declaration::dns::Records,
+    pub(super) requirements: BTreeMap<identity::Name, declaration::Requirements>,
+    pub(super) previous: Previous,
 }
 
 /// The accounts section's plan: the accounts, and what each holds against its declaration.
@@ -50,19 +55,18 @@ impl<'a> Accounts<'a> {
     pub(super) async fn plan(
         infrastructure: &Path,
         root: &Seed<Root>,
-        hosts: declaration::Hosts<'_>,
+        hosts: Hosts<'_>,
         disks: Option<&'a Disks<'a>>,
         layout: &Layout,
         live: &Live,
     ) -> Result<Accounts<'a>> {
         let images = disks.map(|disks| disks as &'a dyn provision::Images);
-        let accounts =
-            declaration::accounts(infrastructure, root, hosts, images).with_context(|| {
-                format!(
-                    "failed to read `{}`",
-                    infrastructure.join(ACCOUNTS).display()
-                )
-            })?;
+        let accounts = open::open(infrastructure, root, hosts, images).with_context(|| {
+            format!(
+                "failed to read `{}`",
+                infrastructure.join(ACCOUNTS).display()
+            )
+        })?;
         let plan = accounts.plan_with(reading(&accounts, layout, live)).await;
         let accounts = Accounts { accounts, plan };
         accounts.imaged()?;
@@ -414,11 +418,25 @@ pub(super) mod tests {
 
     use provision::forge::{self, Forge};
     use provision::{
-        Declared, Failure, Held, Kind, Listed, Listing, Provider, Source, cloudflare, google_cloud,
+        Declared, Failure, Held, Kind, Listed, Listing, Provider, cloudflare, google_cloud,
     };
     use serde_json::{Value as Json, json};
 
     use super::*;
+
+    /// Returns the accounts of the files `(provider, account, text)`, as the declaration holds
+    /// them.
+    fn accounts<'a>(
+        files: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>,
+    ) -> BTreeMap<(String, String), toml::Table> {
+        files
+            .into_iter()
+            .map(|(provider, account, text)| {
+                let table = text.parse().expect("an account's TOML");
+                ((provider.to_owned(), account.to_owned()), table)
+            })
+            .collect()
+    }
 
     fn plain(text: &str) -> String {
         anstream::adapter::strip_str(text).to_string()
@@ -509,7 +527,7 @@ pub(super) mod tests {
         ];
         let accounts = BTreeMap::from([(String::from(ZONE), Ok(held.into()))]);
         let held = Held::from([(Provider::Cloudflare, Ok(accounts))]);
-        let declaration = Declared::new([]).expect("no account");
+        let declaration = Declared::new(&BTreeMap::new()).expect("no account");
         Accounts {
             accounts: declaration.open(|_| Err(io::Error::other("unread")), None),
             plan: provision::Plan::new(&declared, &held),
@@ -519,11 +537,11 @@ pub(super) mod tests {
     /// Accounts of one GitHub owner whose plan creates a repository and whose token does not
     /// open, so a pass of them reads nothing and fails the section.
     pub(in crate::deploy) fn unopened() -> Accounts<'static> {
-        let declaration = Declared::new([Source {
-            provider: "github",
-            account: "012-dev",
-            text: "[repositories.website]\ndescription = \"012.dev\"",
-        }])
+        let declaration = Declared::new(&accounts([(
+            "github",
+            "012-dev",
+            "[repositories.website]\ndescription = \"012.dev\"",
+        )]))
         .expect("the declaration");
         let held = Held::from([(
             Provider::Forge(Forge::Github),
@@ -540,7 +558,7 @@ pub(super) mod tests {
 
     /// Accounts with no account.
     pub(in crate::deploy) fn empty() -> Accounts<'static> {
-        let declaration = Declared::new([]).expect("no account");
+        let declaration = Declared::new(&BTreeMap::new()).expect("no account");
         Accounts {
             accounts: declaration.open(|_| Err(io::Error::other("unread")), None),
             plan: provision::Plan::default(),
@@ -578,7 +596,7 @@ pub(super) mod tests {
         let unread = Accounts::plan(
             infrastructure.path(),
             &root,
-            declaration::Hosts::Absent,
+            Hosts::Absent,
             None,
             &Layout::default(),
             &Live::new(&Layout::default()),
@@ -592,11 +610,7 @@ pub(super) mod tests {
              `locket seal accounts/cloudflare/token.secret`\n"
         );
 
-        let declaration = Declared::new([Source {
-            provider: "github",
-            account: "012-dev",
-            text: "[repositories.website]\ndescription = \"012.dev\"\n[repositories.notes]\ndescription = \"Notes\"",
-        }])
+        let declaration = Declared::new(&accounts([("github", "012-dev", "[repositories.website]\ndescription = \"012.dev\"\n[repositories.notes]\ndescription = \"Notes\"")]))
         .expect("the declaration");
         let listed = |name: &str, id: &str, description: &str| Listed {
             kind: Kind::Forge(forge::Kind::Repository { name: name.into() }),
@@ -647,18 +661,10 @@ pub(super) mod tests {
     // own; one losing it loses them. A new cloud host's address record waits on its address.
     #[test]
     fn a_hosts_records_are_printed_from_it_and_pending_on_its_address() {
-        let declaration = Declared::new([
-            Source {
-                provider: "cloudflare",
-                account: "example.com",
-                text: "",
-            },
-            Source {
-                provider: "google-cloud",
-                account: "acme-infra",
-                text: "",
-            },
-        ])
+        let declaration = Declared::new(&accounts([
+            ("cloudflare", "example.com", ""),
+            ("google-cloud", "acme-infra", ""),
+        ]))
         .expect("the accounts");
         let locket = google_cloud::Locket {
             name: String::from("dev"),
@@ -671,14 +677,14 @@ pub(super) mod tests {
             zone: "us-central1-a".parse().expect("a zone"),
             machine_type: String::from("c4a-standard-4"),
             disk: 100,
-            architecture: google_cloud::Architecture::Arm64,
+            architecture: declaration::google_cloud::Architecture::Arm64,
             ports: Vec::new(),
             store: false,
         };
         let declaration = declaration
             .with_hosts(&locket, [mail])
             .expect("the cloud host");
-        let module: provision::Requirements = serde_json::from_value(json!({
+        let module: declaration::Requirements = serde_json::from_value(json!({
             "names": ["mail.example.com"],
             "dns": { "example.com": [
                 { "type": "MX", "name": null, "content": "mail.example.com", "priority": 10 },
@@ -687,7 +693,7 @@ pub(super) mod tests {
             "resend": {},
         }))
         .expect("the requirements");
-        let required = |module: Option<&provision::Requirements>| {
+        let required = |module: Option<&declaration::Requirements>| {
             let required = module.map(|module| {
                 (
                     "mail".parse::<identity::Name>().expect("a name"),
@@ -699,7 +705,7 @@ pub(super) mod tests {
                 .clone()
                 .with_requirements(
                     &locket,
-                    &provision::dns::Records::new(),
+                    &declaration::dns::Records::new(),
                     &required,
                     &provision::Keys::default(),
                 )
@@ -838,11 +844,11 @@ pub(super) mod tests {
     // the provider, after its accounts.
     #[test]
     fn a_possible_rename_and_unread_members_are_noted() {
-        let declaration = Declared::new([Source {
-            provider: "github",
-            account: "012-dev",
-            text: "[repositories.site]\ndescription = \"012.dev\"",
-        }])
+        let declaration = Declared::new(&accounts([(
+            "github",
+            "012-dev",
+            "[repositories.site]\ndescription = \"012.dev\"",
+        )]))
         .expect("the declaration");
         let website = Listed {
             kind: Kind::Forge(forge::Kind::Repository {
@@ -883,11 +889,11 @@ pub(super) mod tests {
     // each provider's note below it.
     #[test]
     fn an_unchanged_section_is_one_line() {
-        let declaration = Declared::new([Source {
-            provider: "github",
-            account: "012-dev",
-            text: "[repositories.site]\ndescription = \"012.dev\"",
-        }])
+        let declaration = Declared::new(&accounts([(
+            "github",
+            "012-dev",
+            "[repositories.site]\ndescription = \"012.dev\"",
+        )]))
         .expect("the declaration");
         let site = Listed {
             kind: Kind::Forge(forge::Kind::Repository {
@@ -957,12 +963,12 @@ pub(super) mod tests {
             },
             repository("old", "23", json!({ "archived": false })),
         ];
-        let declaration = Declared::new([Source {
-            provider: "github",
-            account: "012-dev",
-            text: "[repository]\nvisibility = \"private\"\n[repositories.website]\ndescription = \"012.dev\"\n[repositories.notes]\ndescription = \"Notes\"\n[repositories.notes.deploy-keys.read]\nkey = \"ssh-ed25519 BBBB\"\n\
+        let declaration = Declared::new(&accounts([(
+            "github",
+            "012-dev",
+            "[repository]\nvisibility = \"private\"\n[repositories.website]\ndescription = \"012.dev\"\n[repositories.notes]\ndescription = \"Notes\"\n[repositories.notes.deploy-keys.read]\nkey = \"ssh-ed25519 BBBB\"\n\
                      read_only = true\n[repositories.fresh]",
-        }])
+        )]))
         .expect("the declaration");
         let held = Held::from([(
             Provider::Forge(Forge::Github),
@@ -993,12 +999,8 @@ pub(super) mod tests {
     // `diff` exits non-zero when it prints a failed line.
     #[test]
     fn a_failed_resource_fails_the_section() {
-        let declaration = Declared::new([Source {
-            provider: "github",
-            account: "012-dev",
-            text: "",
-        }])
-        .expect("the declaration");
+        let declaration =
+            Declared::new(&accounts([("github", "012-dev", "")])).expect("the declaration");
         let old = |id: &str| Listed {
             kind: Kind::Forge(forge::Kind::Repository { name: "old".into() }),
             id: id.into(),
@@ -1027,11 +1029,7 @@ pub(super) mod tests {
     #[test]
     fn an_accounts_buckets_are_laid_out_as_every_kind() {
         const ID: &str = "0123456789abcdef0123456789abcdef";
-        let declaration = Declared::new([Source {
-            provider: "cloudflare",
-            account: ID,
-            text: "[buckets.backups]\nlocation = \"weur\"\n[buckets.logs]\nstorage_class = \"InfrequentAccess\"",
-        }])
+        let declaration = Declared::new(&accounts([("cloudflare", ID, "[buckets.backups]\nlocation = \"weur\"\n[buckets.logs]\nstorage_class = \"InfrequentAccess\"")]))
         .expect("the declaration");
         let bucket = |name: &str| Resource {
             account: String::from(ID),
@@ -1099,12 +1097,8 @@ pub(super) mod tests {
             id: String::from("8ejkmcpqxot1uwisza345h769ybndrfg8ejkmcpqxot1uwisza34"),
             chain: BTreeSet::new(),
         };
-        let project = Source {
-            provider: "google-cloud",
-            account: "acme-infra",
-            text: "",
-        };
-        let declaration = Declared::new([project])
+        let project = ("google-cloud", "acme-infra", "");
+        let declaration = Declared::new(&accounts([project]))
             .expect("the project")
             .with_hosts(
                 &home,
@@ -1114,7 +1108,7 @@ pub(super) mod tests {
                     zone: "us-central1-a".parse().expect("a zone"),
                     machine_type: String::from("c4a-standard-4"),
                     disk: 100,
-                    architecture: google_cloud::Architecture::Arm64,
+                    architecture: declaration::google_cloud::Architecture::Arm64,
                     ports: vec!["23566/udp".parse().expect("a port")],
                     store: false,
                 }],

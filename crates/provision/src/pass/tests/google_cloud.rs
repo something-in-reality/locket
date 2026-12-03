@@ -11,8 +11,9 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use super::{Accounts, Clients, pass, words};
 use crate::Declared;
 use crate::fixtures::{PROJECT, compute, declared, dev, done, mark, ops};
-use crate::google_cloud::{self, Architecture, Client, Host, Locket};
+use crate::google_cloud::{Client, Host, Locket};
 use crate::resource::Provider;
+use declaration::google_cloud::{Architecture, Port, Protocol};
 
 /// The project's account of `declaration`, against Compute and Cloud Storage at `server`.
 fn accounts(declaration: &Declared, server: &MockServer) -> Accounts<'static> {
@@ -125,7 +126,7 @@ fn forge() -> Host {
         machine_type: String::from("c4a-standard-4"),
         disk: 100,
         architecture: Architecture::Arm64,
-        ports: vec![google_cloud::Port::new(google_cloud::Protocol::Udp, 23566)],
+        ports: vec![Port::new(Protocol::Udp, 23566)],
         store: false,
     }
 }

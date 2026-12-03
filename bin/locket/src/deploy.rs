@@ -166,12 +166,12 @@ pub(crate) async fn run(
     let (declaration, reach, mut daemon) = match open(declared.as_ref(), &root).await {
         Ok(Some(opened)) => opened,
         Ok(None) => {
-            let accounts = accounts(declaration::Hosts::Absent).await;
+            let accounts = accounts(accounts::Hosts::Absent).await;
             let sections = sections(Ok(None), accounts, nothing, &written, verb, layout, &live);
             return Ok(sections.await.0);
         }
         Err(error) => {
-            let accounts = accounts(declaration::Hosts::Unevaluated).await;
+            let accounts = accounts(accounts::Hosts::Unevaluated).await;
             let sections = sections(Err(error), accounts, nothing, &written, verb, layout, &live);
             return Ok(sections.await.0);
         }
@@ -184,7 +184,7 @@ pub(crate) async fn run(
         let flake = match flake {
             Ok(flake) => flake,
             Err(error) => {
-                let accounts = accounts(declaration::Hosts::Unevaluated).await;
+                let accounts = accounts(accounts::Hosts::Unevaluated).await;
                 let sections =
                     sections(Err(error), accounts, nothing, &written, verb, layout, &live);
                 return sections.await.0;
@@ -207,8 +207,7 @@ pub(crate) async fn run(
         let accounts = async {
             let required = required.await;
             if let Ok(required) = &required {
-                for (host, domain) in declaration::unopened(&root, declaration, &required.previous)
-                {
+                for (host, domain) in accounts::unopened(&root, declaration, &required.previous) {
                     eprintln!(
                         "Resend domain `{domain}` of host `{host}`'s previous system not seen: its \
                          key does not open"
@@ -216,13 +215,13 @@ pub(crate) async fn run(
                 }
             }
             let hosts = match &required {
-                Ok(required) => declaration::Hosts::Evaluated {
+                Ok(required) => accounts::Hosts::Evaluated {
                     locket: declaration,
                     records: &required.records,
                     requirements: &required.requirements,
                     previous: &required.previous,
                 },
-                Err(_) => declaration::Hosts::Unevaluated,
+                Err(_) => accounts::Hosts::Unevaluated,
             };
             let accounts =
                 Accounts::plan(&infrastructure, &root, hosts, Some(&disks), &layout, &live).await;
@@ -758,7 +757,7 @@ impl<'a> Context<'a> {
         let requirements = evaluated
             .iter()
             .map(|(host, .., requirements)| ((*host).clone(), requirements.accounts.clone()));
-        let mut previous = declaration::Previous::new();
+        let mut previous = accounts::Previous::new();
         if let Some(newest) = folded
             .as_ref()
             .and_then(|folds| folds.borrow().declaration().cloned())
@@ -1707,7 +1706,7 @@ pub(crate) mod tests {
             name("a"),
             Requirements {
                 secrets: SecretRequirements { opened, named },
-                accounts: provision::Requirements::default(),
+                accounts: declaration::Requirements::default(),
             },
         )]);
         plan.unread = vec![

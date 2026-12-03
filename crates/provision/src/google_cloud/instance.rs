@@ -4,6 +4,7 @@
 use std::fs::File;
 use std::time::Duration;
 
+use declaration::google_cloud::{Architecture, Port, Zone};
 use futures_util::future::LocalBoxFuture;
 use google_cloud_compute_v1::model::{
     self, AccessConfig, AttachedDisk, AttachedDiskInitializeParams, DisksResizeRequest, Instance,
@@ -11,7 +12,6 @@ use google_cloud_compute_v1::model::{
     ServiceAccount, ShieldedInstanceConfig, Tags,
 };
 use google_cloud_gax::paginator::Paginator as _;
-use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
 use crate::http::{Call, Failure};
@@ -20,9 +20,8 @@ use crate::plan::{Fields, Listed};
 use crate::resource::Kind as ResourceKind;
 
 use super::bucket::SCOPE;
-use super::firewall::Port;
 use super::undeclared::{Collection, Found, Object};
-use super::{Client, Kind, VOLUME, Zone, called, last, region};
+use super::{Client, Kind, VOLUME, called, last, region};
 
 /// How long an instance's creation has to finish: its image built, uploaded and imported, when the
 /// project holds none.
@@ -59,37 +58,10 @@ pub(super) const STARTING: [&str; 3] = [RUNNING, "PROVISIONING", "STAGING"];
 /// The machine series whose boot disk is Hyperdisk, which take no Persistent Disk.
 pub(super) const HYPERDISK: [&str; 9] = ["c4", "c4a", "c4d", "n4", "n4a", "n4d", "m4", "x4", "h4d"];
 
-/// A machine's architecture, as Compute names it.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, strum::Display, Serialize, Deserialize,
-)]
-pub enum Architecture {
-    /// 64-bit ARM.
-    #[strum(serialize = "ARM64")]
-    #[serde(rename = "ARM64")]
-    Arm64,
-    /// 64-bit x86.
-    #[strum(serialize = "X86_64")]
-    #[serde(rename = "X86_64")]
-    X86_64,
-}
-
-impl Architecture {
-    /// Returns the architecture Compute names `name`, when it is one locket builds for.
-    pub(super) fn named(name: &str) -> Option<Architecture> {
-        match name {
-            "ARM64" => Some(Architecture::Arm64),
-            "X86_64" => Some(Architecture::X86_64),
-            _ => None,
-        }
-    }
-}
-
 /// A cloud host as its project's resources derive from it: its name, the project and zone its
 /// instance is in, its machine type, the size of its disk in GiB, its architecture, the ports
 /// its firewall rule admits, and whether it is a store host, which the project's bucket backs.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Host {
     /// The host's name.
     pub name: String,

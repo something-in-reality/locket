@@ -1,14 +1,28 @@
 //! What the crate's tests state alike: fields written as JSON, the answers of Cloudflare's and
 //! GitHub's APIs, and a Google Cloud project with its hosts and Compute's paths.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value as Json, json};
+use toml::Table;
 use wiremock::ResponseTemplate;
 
+use crate::Declared;
 use crate::google_cloud::{Host, Locket};
 use crate::plan::Fields;
-use crate::{Declared, Source};
+
+/// Returns the accounts of the files `(provider, account, text)`, as the declaration holds them.
+pub(crate) fn accounts<'a>(
+    files: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>,
+) -> BTreeMap<(String, String), Table> {
+    files
+        .into_iter()
+        .map(|(provider, account, text)| {
+            let table = text.parse().expect("an account's TOML");
+            ((provider.to_owned(), account.to_owned()), table)
+        })
+        .collect()
+}
 
 /// The Google Cloud project of the tests.
 pub(crate) const PROJECT: &str = "acme-infra";
@@ -70,12 +84,7 @@ pub(crate) fn done() -> ResponseTemplate {
 
 /// Returns the declaration of [`PROJECT`], its resources declared by `hosts` of [`dev`].
 pub(crate) fn declared(hosts: Vec<Host>) -> Declared {
-    let project = Source {
-        provider: "google-cloud",
-        account: PROJECT,
-        text: "",
-    };
-    Declared::new([project])
+    Declared::new(&accounts([("google-cloud", PROJECT, "")]))
         .expect("the project")
         .with_hosts(&dev(), hosts)
         .expect("its hosts")

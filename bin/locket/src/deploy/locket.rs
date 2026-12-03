@@ -173,12 +173,12 @@ impl Evaluate for Evaluation<'_> {
                 opened: Composed::of(self.declaration, host).process.secrets,
                 named: Composed::named(),
             },
-            accounts: provision::Requirements::default(),
+            accounts: declaration::Requirements::default(),
         })
     }
 
-    async fn records(&self) -> build::Result<provision::dns::Records> {
-        Ok(provision::dns::Records::new())
+    async fn records(&self) -> build::Result<declaration::dns::Records> {
+        Ok(declaration::dns::Records::new())
     }
 }
 

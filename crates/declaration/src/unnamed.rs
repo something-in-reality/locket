@@ -7,8 +7,7 @@ use std::path::{Path, PathBuf};
 
 use nix::FileSystemObject;
 
-use provision::Provider;
-
+use crate::accounts::{ACCOUNTS, GOOGLE_CLOUD};
 use crate::app::AppName;
 use crate::error::{Error, Result};
 use crate::host::Machine;
@@ -49,8 +48,7 @@ impl Locket {
                     let apps = host.apps.iter().map(AppName::path);
                     let accounts = match &host.machine {
                         Machine::Cloud(cloud) => {
-                            let provider = Path::new(provision::ACCOUNTS)
-                                .join(Provider::GoogleCloud.to_string());
+                            let provider = Path::new(ACCOUNTS).join(GOOGLE_CLOUD);
                             vec![
                                 provider.join(format!("{}.toml", cloud.project())),
                                 provider.join(TOKEN),
@@ -71,7 +69,7 @@ impl Locket {
             entries(self.directory(), root).map(move |name| root.join(name))
         });
         let apps = self.apps().keys().map(AppName::path);
-        let projects = Path::new(provision::ACCOUNTS).join(Provider::GoogleCloud.to_string());
+        let projects = Path::new(ACCOUNTS).join(GOOGLE_CLOUD);
         let projects = entries(self.directory(), &projects).map(|name| projects.join(name));
         Ok(folders
             .chain(apps)

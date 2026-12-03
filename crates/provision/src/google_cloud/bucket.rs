@@ -188,7 +188,7 @@ impl Client<'_> {
         buckets: &[Bucket],
         declared: bool,
     ) -> Call<(Option<Listed>, Option<Note>)> {
-        let name = super::bucket(&self.project, &self.locket.name);
+        let name = declaration::google_cloud::bucket(&self.project, &self.locket.name);
         let bucket = buckets
             .iter()
             .find(|bucket| bucket.name == name && self.locket.labels(&bucket.labels));
@@ -244,7 +244,7 @@ impl Client<'_> {
     /// Creates the locket's bucket in the project at the location `fields` states, with their
     /// soft delete, marked as the locket's, and sets the members of its [`ROLE`].
     pub(super) async fn create_bucket(&self, fields: &Fields<Json>) -> Call<Listed> {
-        let name = super::bucket(&self.project, &self.locket.name);
+        let name = declaration::google_cloud::bucket(&self.project, &self.locket.name);
         let location = fields
             .get(LOCATION)
             .and_then(Json::as_str)

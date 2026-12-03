@@ -5,9 +5,22 @@ use std::collections::BTreeMap;
 use provision::forge::{self, Forge};
 use provision::{
     Change, Declared, Failure, Held, Keys, Kind, Listed, Listing, Note, Plan, Provider, Resource,
-    Source, Subject, cloudflare, google_cloud, resend,
+    Subject, cloudflare, google_cloud, resend,
 };
 use serde_json::{Value as Json, json};
+
+/// Returns the accounts of the files `(provider, account, text)`, as the declaration holds them.
+fn accounts<'a>(
+    files: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>,
+) -> BTreeMap<(String, String), toml::Table> {
+    files
+        .into_iter()
+        .map(|(provider, account, text)| {
+            let table = text.parse().expect("an account's TOML");
+            ((provider.to_owned(), account.to_owned()), table)
+        })
+        .collect()
+}
 
 /// Returns the fields `value` holds.
 fn fields(value: Json) -> BTreeMap<String, Json> {
@@ -58,11 +71,11 @@ fn github(kind: forge::Kind, id: &str, fields: Json) -> Listed {
 // held.
 #[test]
 fn a_visibility_change_is_shown_with_every_field() {
-    let declaration = Declared::new([Source {
-        provider: "github",
-        account: "012-dev",
-        text: "[repository]\nvisibility = \"private\"\n[repositories.Website]\ndescription = \"012.dev\"",
-    }])
+    let declaration = Declared::new(&accounts([(
+        "github",
+        "012-dev",
+        "[repository]\nvisibility = \"private\"\n[repositories.Website]\ndescription = \"012.dev\"",
+    )]))
     .expect("the declaration");
     let website = forge::Kind::Repository {
         name: "website".into(),
@@ -96,22 +109,14 @@ fn two_objects_of_one_name_are_a_failure() {
             json!({ "key": "ssh-ed25519 AAAA", "read_only": true }),
         )
     };
-    let undeclared = Declared::new([Source {
-        provider: "github",
-        account: "012-dev",
-        text: "",
-    }])
-    .expect("the declaration");
+    let undeclared =
+        Declared::new(&accounts([("github", "012-dev", "")])).expect("the declaration");
     let plan = Plan::new(undeclared.resources(), &owner(vec![key("41"), key("42")]));
     assert_eq!(
         lines(&plan),
         ["github/012-dev/deploy_key/locket/deploy failed duplicate name: held as 41, 42"]
     );
-    let declared = Declared::new([Source {
-        provider: "github",
-        account: "012-dev",
-        text: "[repositories.locket]\n[repositories.locket.deploy-keys.deploy]\nkey = \"ssh-ed25519 BBBB\"\nread_only = true",
-    }])
+    let declared = Declared::new(&accounts([("github", "012-dev", "[repositories.locket]\n[repositories.locket.deploy-keys.deploy]\nkey = \"ssh-ed25519 BBBB\"\nread_only = true")]))
     .expect("the declaration");
     let held = owner(vec![
         key("41"),
@@ -168,28 +173,12 @@ fn a_field_only_a_new_object_takes_is_a_replacement() {
 // them is planned.
 #[test]
 fn an_unread_provider_or_account_is_named_once_and_plans_nothing() {
-    let declaration = Declared::new([
-        Source {
-            provider: "cloudflare",
-            account: "012.dev",
-            text: "",
-        },
-        Source {
-            provider: "cloudflare",
-            account: "cover.dev",
-            text: "",
-        },
-        Source {
-            provider: "github",
-            account: "012-dev",
-            text: "[repositories.website]",
-        },
-        Source {
-            provider: "github",
-            account: "someone",
-            text: "[repositories.notes]",
-        },
-    ])
+    let declaration = Declared::new(&accounts([
+        ("cloudflare", "012.dev", ""),
+        ("cloudflare", "cover.dev", ""),
+        ("github", "012-dev", "[repositories.website]"),
+        ("github", "someone", "[repositories.notes]"),
+    ]))
     .expect("the declaration");
     let missing = Failure::Refused(String::from(
         "secret `accounts/cloudflare/token.secret` not found",
@@ -220,12 +209,8 @@ fn an_unread_provider_or_account_is_named_once_and_plans_nothing() {
 // Creations and changes run in the kinds' order, and removals after them in reverse.
 #[test]
 fn removals_follow_every_creation_in_reverse() {
-    let declaration = Declared::new([Source {
-        provider: "github",
-        account: "012-dev",
-        text: "[repositories.website]",
-    }])
-    .expect("the declaration");
+    let declaration = Declared::new(&accounts([("github", "012-dev", "[repositories.website]")]))
+        .expect("the declaration");
     let listed = |kind: forge::Kind, id: &str| Listed {
         kind: Kind::Forge(kind),
         id: id.to_owned(),
@@ -392,11 +377,11 @@ fn a_possible_rename_and_unread_members_are_noted() {
 // what the provider says of the account or of one resource is a note of it.
 #[test]
 fn a_failed_read_of_one_resource_fails_it_alone_and_a_providers_notes_are_shown() {
-    let declaration = Declared::new([Source {
-        provider: "cloudflare",
-        account: "012.dev",
-        text: "[settings]\nssl = \"strict\"\nwaf = \"on\"",
-    }])
+    let declaration = Declared::new(&accounts([(
+        "cloudflare",
+        "012.dev",
+        "[settings]\nssl = \"strict\"\nwaf = \"on\"",
+    )]))
     .expect("the declaration");
     let setting = |id: &str| Kind::Cloudflare(cloudflare::Kind::Setting { id: id.into() });
     let listing = Listing {
@@ -453,14 +438,10 @@ fn a_failed_read_of_one_resource_fails_it_alone_and_a_providers_notes_are_shown(
 /// Returns the declaration of the zone `012.dev` holding `records`, as [`locket`] states them.
 fn records(records: Json) -> Declared {
     let stated = serde_json::from_value(records).expect("the locket's records");
-    Declared::new([Source {
-        provider: "cloudflare",
-        account: "012.dev",
-        text: "",
-    }])
-    .expect("the zone")
-    .with_requirements(&locket(), &stated, &BTreeMap::new(), &Keys::default())
-    .expect("the declaration")
+    Declared::new(&accounts([("cloudflare", "012.dev", "")]))
+        .expect("the zone")
+        .with_requirements(&locket(), &stated, &BTreeMap::new(), &Keys::default())
+        .expect("the declaration")
 }
 
 /// Returns a held TXT record of `012.dev` at `name` with `content`, at the kind's defaults.
@@ -595,11 +576,7 @@ fn a_cname_is_one_record_at_its_name() {
 // compare on the next plan. A repository held unarchived compares every field.
 #[test]
 fn an_archived_repository_compares_archived_alone() {
-    let declaration = Declared::new([Source {
-        provider: "github",
-        account: "012-dev",
-        text: "[repository]\nhas_wiki = false\n[repositories.docs]\narchived = true\ndescription = \"Docs\"\n[repositories.map]\n[repositories.revived]\narchived = false\ndescription = \"new\"\n[repositories.live]",
-    }])
+    let declaration = Declared::new(&accounts([("github", "012-dev", "[repository]\nhas_wiki = false\n[repositories.docs]\narchived = true\ndescription = \"Docs\"\n[repositories.map]\n[repositories.revived]\narchived = false\ndescription = \"new\"\n[repositories.live]")]))
     .expect("the declaration");
     let repository = |name: &str, archived: bool, description: &str| {
         github(
@@ -631,12 +608,12 @@ fn an_archived_repository_compares_archived_alone() {
 // to `member`, and created with either.
 #[test]
 fn a_github_membership_role_is_compared() {
-    let declaration = Declared::new([Source {
-        provider: "github",
-        account: "012-dev",
-        text: "[members.raised]\nrole = \"admin\"\n[members.lowered]\nrole = \"member\"\n\
+    let declaration = Declared::new(&accounts([(
+        "github",
+        "012-dev",
+        "[members.raised]\nrole = \"admin\"\n[members.lowered]\nrole = \"member\"\n\
                   [members.owner]\nrole = \"admin\"\n[members.joined]\nrole = \"member\"",
-    }])
+    )]))
     .expect("the declaration");
     let membership = |user: &str, role: &str| {
         github(
@@ -665,11 +642,11 @@ fn a_github_membership_role_is_compared() {
 // the plan notes it on its resource. The fields the answer holds compare as ever.
 #[test]
 fn a_declared_field_the_answer_lacks_is_noted_and_not_compared() {
-    let declaration = Declared::new([Source {
-        provider: "cloudflare",
-        account: "012.dev",
-        text: "bot-management = { fight_mode = true, ai_training = \"block\" }",
-    }])
+    let declaration = Declared::new(&accounts([(
+        "cloudflare",
+        "012.dev",
+        "bot-management = { fight_mode = true, ai_training = \"block\" }",
+    )]))
     .expect("the declaration");
     let bot = Listed {
         kind: Kind::Cloudflare(cloudflare::Kind::BotManagement),
@@ -711,11 +688,11 @@ fn a_declared_field_the_answer_lacks_is_noted_and_not_compared() {
 // A setting the zone does not hold cannot be created: its step fails.
 #[test]
 fn a_setting_the_zone_lacks_fails() {
-    let declaration = Declared::new([Source {
-        provider: "cloudflare",
-        account: "012.dev",
-        text: "settings = { no_such_setting = \"on\" }",
-    }])
+    let declaration = Declared::new(&accounts([(
+        "cloudflare",
+        "012.dev",
+        "settings = { no_such_setting = \"on\" }",
+    )]))
     .expect("the declaration");
     let accounts = BTreeMap::from([(String::from("012.dev"), Ok(Listing::default()))]);
     let held = Held::from([(Provider::Cloudflare, Ok(accounts))]);
@@ -736,12 +713,8 @@ fn only_a_kind_created_on_request_is_removed() {
             user: "someone".into(),
         }),
     ]);
-    let declaration = Declared::new([Source {
-        provider: "github",
-        account: "012-dev",
-        text: "",
-    }])
-    .expect("the declaration");
+    let declaration =
+        Declared::new(&accounts([("github", "012-dev", "")])).expect("the declaration");
     let plan = Plan::new(declaration.resources(), &held);
     assert_eq!(
         lines(&plan)

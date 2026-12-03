@@ -7,9 +7,9 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use crate::dns::Domain;
 use identity::Name;
 use nix::{FileSystemObject, FlakeRef};
-use provision::dns::Domain;
 use rnix::ast::{self, HasEntry as _, InterpolPart};
 use serde::Deserialize;
 
