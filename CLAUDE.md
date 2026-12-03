@@ -271,6 +271,7 @@ builds them. A host's system is not a job.
 | Blobs | `object::ALPN`, iroh-blobs' own | Every host; pull only | |
 | An app's HTTP origin | `locket/http/0` | Every host (`gateway::Origin`) | Hosts of the locket |
 | A TCP listener | `locket/tcp/0` | Every host (`gateway::Listeners`) | Hosts of the locket |
+| SSH | `locket/ssh/0` | Every host (`ssh::Server`) | Endpoints admission admits |
 | The journal | `locket/journal/0` | A NixOS host (`daemon::systemd::journal::Server`) | Endpoints admission admits |
 
 ### SSH
@@ -280,13 +281,13 @@ builds them. A host's system is not a job.
 
 ### Journal
 
-`locket logs` queries a NixOS host's journal over `locket/journal/0`, and the host forwards its
-entries as `Diagnostic`s; journald alone holds them (`daemon`).
+`locket logs` queries a NixOS host's journal, and the host forwards its locket units' entries as
+`Diagnostic`s; journald alone holds the journal (`daemon`).
 
 ### Apps
 
 An app is a WebAssembly component that serves HTTP, handles the log's records into its own topics,
-or both (`app`); a host's process runs it (`daemon`).
+or both: the runtime is `app`'s, and the tasks that run it and keep its blobs are `daemon`'s.
 
 ### Gateway
 
