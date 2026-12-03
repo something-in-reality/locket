@@ -57,7 +57,7 @@ in
       assertions = [
         {
           assertion = user != null;
-          message = "missing `system.primaryUser`; set it";
+          message = "missing `system.primaryUser`\nhelp: set `system.primaryUser`";
         }
       ];
 

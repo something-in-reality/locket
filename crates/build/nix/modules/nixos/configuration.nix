@@ -53,7 +53,7 @@ in
   config = {
     assertions = lib.mapAttrsToList (device: option: {
       assertion = cfg.${device} == option.default || cfg.hypervisor != null;
-      message = "host `${toString cfg.name}` sets `locket.${device}` to ${builtins.toJSON cfg.${device}}, but it is no guest: only a guest has ${device}";
+      message = "host `${toString cfg.name}` sets `locket.${device}` to ${builtins.toJSON cfg.${device}} and is no guest\nhelp: remove it, only a guest has ${device}";
     }) devices;
 
     # The kernel takes the name from systemd-sysctl, which a switch restarts when its

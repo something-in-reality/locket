@@ -223,7 +223,7 @@ impl SystemConfiguration {
                         changes.push(format!("guest {guest} restarts"));
                     }
                 }
-                (None, Some(to)) => {
+                (None, Some(_)) => {
                     changes.push(format!("guest {guest} added"));
                 }
                 (Some(_), None) => changes.push(format!("guest {guest} removed")),
@@ -489,16 +489,10 @@ mod tests {
         let one = system(json!([guest("dev", 1)]));
         let two = system(json!([guest("dev", 2), guest("work", 1)]));
         assert!(earlier.changes(&headless).is_empty());
-        assert_eq!(
-            headless.changes(&one),
-            ["dev displays 0 → 1 at restart"]
-        );
+        assert_eq!(headless.changes(&one), ["dev displays 0 → 1 at restart"]);
         assert_eq!(
             one.changes(&two),
-            [
-                "dev displays 1 → 2 at restart",
-                "guest work added",
-            ]
+            ["dev displays 1 → 2 at restart", "guest work added",]
         );
         assert_eq!(
             two.changes(&headless),

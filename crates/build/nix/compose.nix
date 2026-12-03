@@ -66,7 +66,7 @@ let
       others = lib.subtractLists [ "nixos" "darwin" "inputs" ] (lib.attrNames file);
     in
     if others != [ ] then
-      throw "unknown attributes in `${path}`: ${lib.concatStringsSep ", " others}; expected `inputs`, `nixos` and `darwin`"
+      throw "unknown attributes in `${path}`: ${lib.concatStringsSep ", " others}\nhelp: use `inputs`, `nixos` or `darwin`"
     else
       lib.setDefaultModuleLocation path (file.${class} or { });
 

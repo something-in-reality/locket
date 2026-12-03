@@ -216,11 +216,11 @@
           assert base.config.locket.displays == 0 && !base.config.locket.sound;
           assert
             refused "displays" 1 == [
-              "host `dev-5` sets `locket.displays` to 1, but it is no guest: only a guest has displays"
+              "host `dev-5` sets `locket.displays` to 1 and is no guest\nhelp: remove it, only a guest has displays"
             ];
           assert
             refused "sound" true == [
-              "host `dev-5` sets `locket.sound` to true, but it is no guest: only a guest has sound"
+              "host `dev-5` sets `locket.sound` to true and is no guest\nhelp: remove it, only a guest has sound"
             ];
           pkgs.emptyFile;
         # A host's secrets, on declaration's fixture guest, whose configuration holds the secrets
@@ -474,7 +474,7 @@
               port = 443;
               local = 10443;
             } true == [
-              "port 443 claimed by the gateway's apps and listener `web.example.org` of host `dev-5`\nhelp: services share a port only when each sets `implicit-tls` and has a name of its own"
+              "port 443 claimed by the gateway's apps and listener `web.example.org` of host `dev-5`\nhelp: set `implicit-tls` and a name of its own on each service sharing a port"
             ];
           assert
             refused {
@@ -483,7 +483,7 @@
               local = 11993;
               implicit-tls = true;
             } true == [
-              "listener name `example.org` is the domain of app `site`\nhelp: a name is an app's or a listener's, since the gateway routes it by name"
+              "listener name `example.org` is the domain of app `site`\nhelp: name the listener apart from the app's domain"
             ];
           assert lib.length (refusals (ingress mail false).dev-5) == 2;
           assert own.networking.firewall.allowedUDPPorts == [ 23566 ];

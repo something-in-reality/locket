@@ -41,7 +41,7 @@ let
       if other != null then
         throw "conflicting kinds of secret `${name}`: `${first.kind}` at ${at first} and `${other.kind}` at ${at other}"
       else if lib.elem name config.locket.users then
-        throw "secret `${name}` at ${at first} is named like user `${name}`, whose secrets are at `/run/locket/${name}`"
+        throw "secret `${name}` at ${at first} is named like user `${name}`\nhelp: rename the secret, user secrets are at `/run/locket/${name}`"
       else
         first
     ) (lib.groupBy (secret: secret.name) stated);
@@ -57,12 +57,12 @@ let
       {
         sealed =
           readable.services.${secret.name}
-            or (throw "secret `${secret.name}` at ${at secret} not found: no module the host lists holds `<part>/secrets/${secret.name}.secret`; seal it with `locket seal modules/<module>/<part>/secrets/${secret.name}.secret`");
+            or (throw "secret `${secret.name}` at ${at secret} not found in any module of the host\nhelp: seal it with `locket seal modules/<module>/<part>/secrets/${secret.name}.secret`");
       }
     else if readable.services ? ${secret.name} then
       throw "derived secret `${secret.name}` at ${at secret} has the sealed file `${
         lib.head readable.services.${secret.name}."associated-data"
-      }`; read it as `sealed` or remove the file"
+      }`\nhelp: read it as `sealed` or remove the file"
     else
       secret.kind;
 

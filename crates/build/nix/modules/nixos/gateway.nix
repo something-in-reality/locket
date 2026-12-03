@@ -159,7 +159,7 @@ in
         };
       assertions = map (listener: {
         assertion = gateways != [ ];
-        message = "missing role `gateway` for listener `${listener.name}` on host `${cfg.name}`\nhelp: the gateway is the locket's public edge, a cloud host its file names in `[roles] gateway`, which serves each listener's port";
+        message = "missing role `gateway` for listener `${listener.name}` on host `${cfg.name}`\nhelp: name a cloud host in `[roles] gateway`";
       }) cfg.listeners;
     }
     (lib.mkIf (gateway != null) {
@@ -171,17 +171,17 @@ in
       assertions =
         map (port: {
           assertion = others port == [ ];
-          message = "duplicate port ${toString port} on gateway host `${cfg.name}`, opened by `${(lib.head (others port)).file}`\nhelp: the gateway opens each port it serves, which no other module opens";
+          message = "duplicate port ${toString port} on gateway host `${cfg.name}`, opened by `${(lib.head (others port)).file}`\nhelp: open no port the gateway serves";
         }) ports
         ++ map (port: {
           assertion = shared port;
           message = "port ${toString port} claimed by ${
             lib.concatMapStringsSep " and " (claim: claim.by) (claimed port)
-          }\nhelp: services share a port only when each sets `implicit-tls` and has a name of its own";
+          }\nhelp: set `implicit-tls` and a name of its own on each service sharing a port";
         }) ports
         ++ map (domain: {
           assertion = false;
-          message = "listener name `${domain}` is the domain of app `${gateway.routes.${domain}.app}`\nhelp: a name is an app's or a listener's, since the gateway routes it by name";
+          message = "listener name `${domain}` is the domain of app `${gateway.routes.${domain}.app}`\nhelp: name the listener apart from the app's domain";
         }) domains;
     })
   ];

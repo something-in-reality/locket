@@ -15,7 +15,7 @@ let
   signed =
     base: record:
     if record.dkim != null && cfg.process.secrets.services.${record.dkim} or null != "ed25519" then
-      throw "DKIM key `${record.dkim}` of record `${record.type}` of `locket.dns.\"${base}\"` is no signing key a service reads: read it as `systemd.services.<unit>.secrets.${record.dkim} = \"ed25519\"`"
+      throw "DKIM key `${record.dkim}` of record `${record.type}` of `locket.dns.\"${base}\"` is no signing key a service reads\nhelp: read it as `systemd.services.<unit>.secrets.${record.dkim} = \"ed25519\"`"
     else
       record;
 
@@ -26,7 +26,7 @@ let
     if cfg.readable.services ? ${sender.key} then
       sender
     else
-      throw "Resend key `${sender.key}` of `locket.resend.\"${domain}\"` not found: no module the host lists holds `<part>/secrets/${sender.key}.secret`; seal it with `locket seal modules/<module>/<part>/secrets/${sender.key}.secret`";
+      throw "Resend key `${sender.key}` of `locket.resend.\"${domain}\"` not found in any module of the host\nhelp: seal it with `locket seal modules/<module>/<part>/secrets/${sender.key}.secret`";
 
   ports =
     protocol: ports: ranges:

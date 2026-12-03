@@ -87,7 +87,7 @@ in
     # The guest mounts each share at its path relative to the primary user's home on the guest.
     assertions = map (guest: {
       assertion = guest.shares == [ ] || lib.elem user guest.users;
-      message = "user `${user}` missing from `users` of guest `${guest.name}`; add it to share folders";
+      message = "user `${user}` missing from `users` of guest `${guest.name}`\nhelp: add `${user}` to the guest's `users`";
     }) cfg.guests;
 
     launchd.user.agents = lib.listToAttrs (map agent cfg.guests);
