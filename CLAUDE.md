@@ -125,7 +125,7 @@ The declaration keeps five rules:
 - **Hosts.** Every host runs `locket daemon`, one process over its service manager (systemd on
   NixOS, launchd on a Mac), which follows the log, switches the host and reports what it runs. Each
   kind of machine comes to exist one way (`bin/locket/src/create.rs`): a Mac by `deploy` on it; a
-  machine of its own from the image `locket image` writes below `~/.cache/locket/`; a guest by
+  machine of its own from the image `locket build image` writes below `~/.cache/locket/`; a guest by
   `deploy` on its Mac, run by the hypervisor (an input of locket's flake); a cloud host by
   `deploy`'s accounts section, in the project its `system` names, which
   `accounts/google-cloud/<project>.toml` declares. A cloud host holding `builder` needs about 8 GB
@@ -180,7 +180,8 @@ The declaration keeps five rules:
   held), an app's `Entry` on its own topic `<app>/<name>` (a key's value, the newest entry of the
   key as a Kafka Streams changelog topic holds it, and the blobs it names) and its `Position` (the
   newest record of one input its host has handled, committed in the batch of its entries, and the
-  topics they wrote). Every decision is a method of `protocol::fold::Ref` and reads time only from records, so
+  topics they wrote), a `Job` (derivations `locket build` submits, or its withdrawal) and a `Run`
+  (a builder's take of a job, then its outcome). Every decision is a method of `protocol::fold::Ref` and reads time only from records, so
   a log replays to the same decisions. Every persisted value is an `identity::Format`: a version,
   then postcard.
 - **Moving the log.** The log's host binds a second endpoint under `Seed<Log>`'s key, serving
@@ -241,6 +242,21 @@ The declaration keeps five rules:
   stage changes and at coarse steps within one, best-effort through one task per process
   (`daemon`'s `tasks::progress`), so an append never delays or fails a deployment; `status` shows
   the furthest toward the newest `Declaration` until the host's `Status` names its system.
+- **Build jobs.** `locket build` evaluates its targets (flake outputs, or a host's image) to
+  derivations of one platform and submits a `Job`, serving each `.drv` file's closure as `deploy`
+  serves a host's; a builder of that platform, `Platform::CURRENT` (no emulation), takes the
+  oldest open job by appending its `Taken` run conditional on the `run` topic's newest, so one
+  builder takes it, builds through the same installer as a host's system, and appends the
+  `Finished` run: the build log and each output's closure as blobs, kept for its newest 16 jobs.
+  A builder runs one job at a time; a job is refused after a minute untaken only while no job of
+  its platform runs. An interrupt appends `Withdrawn`, which stops the build. With no builder of
+  the platform among those the locket's file declares and the log's newest `Declaration` names,
+  or a log that does not answer, the machine asking builds with its own nix; where only a
+  membership names the locket, any builder of that `Declaration` counts. A host's system is not
+  a job: `deploy`'s build is assigned by the `Declaration` to one named builder, rooted per host
+  and released on reassignment, superseded by the next `Declaration` rather than withdrawn, and
+  its result is the `Deploy` the hosts' processes of the previous release read; making it a job
+  would change `Declaration` and `Deploy` over two releases for no capability gained.
 - **Secrets.** A host reads only the secrets its configuration names, and only its listed modules'
   and users' own. `systemd.services.<unit>.secrets = { <name> = "sealed" | "derived" | "ed25519";
   }`: a sealed name is the own `<part>/secrets/<name>.secret` of exactly one listed module, unique
@@ -333,7 +349,7 @@ The declaration keeps five rules:
   none. The forwarder and the query read the journal one way, `journal::Read` (matches, a start
   at the head, after a cursor or at a time, an end time, follow), on a thread of their own
   through libsystemd's sd-journal.
-- **Commands.** `deploy`, `diff`, `status`, `ssh`, `new`, `seal`, `update`, `image` and `logs`, flat,
+- **Commands.** `deploy`, `diff`, `status`, `ssh`, `new`, `seal`, `update`, `build` and `logs`, flat,
   with `-C <DIR>` the one option, take a locket as an argument where one is needed (`ssh` as
   `<locket>/<host>` when a host's name is not unique on the chain). The plumbing a unit or host
   runs (`log`, `daemon`, `switch`, `sshd`) is hidden and listed by `locket help --all`.
@@ -381,7 +397,8 @@ Stored on purpose: a host's journal cursor and a switch's trial, and the mode of
   a host and of the locket, what it enables, when it is needed) and the hosts it admits; a refused
   host prints that definition.
 - A record: a `log::Payload` with its topic, its writers in `protocol`'s `Writers::of`, its
-  decisions on `protocol::fold::Ref`.
+  decisions on `protocol::fold::Ref`, or, for a topic folded apart as `job` and `run` are, pure
+  functions beside its fold.
 - A provider: a module of `provision` implementing `Provider`, each kind with its `Info`.
 - A secret a NixOS unit reads: `modules/<module>/<part>/secrets/<name>.secret` and
   `systemd.services.<unit>.secrets.<name> = "sealed"`, or `"derived"` or `"ed25519"` with no file
@@ -398,19 +415,10 @@ Stored on purpose: a host's journal cursor and a switch's trial, and the mode of
 
 - Tools load through direnv. While writing, `cargo check -p <crate>` and `cargo test -p <crate>`;
   the workspace's log crate is `-p log@0.0.0`.
-- A build on the host `build` runs there, the flake's tracked files streamed to it over `locket
-  ssh`. Check `<name>`:
-
-  ```sh
-  git ls-files -z | tar -c --null -T - | locket ssh build -- sh -c 'd=$(mktemp -d) &&
-    trap "rm -rf $d" EXIT && tar -x -C $d && cd $d && nix build --extra-experimental-features
-    "nix-command flakes" --no-link -L path:.#checks.aarch64-linux.<name>'
-  ```
-
-- The rapid gate, before every merge: that build of `treefmt`, `clippy` and `tests`, each
-  `path:.#checks.aarch64-linux.<name>` on one `nix build`.
-- The build gate, every check on `build`: the same with `nix flake check -L path:.` in place of
-  `nix build`.
+- The rapid gate, before every merge, built on a builder of the locket: `locket build
+  .#checks.aarch64-linux.{treefmt,clippy,tests}`.
+- The build gate, every check: `locket build $(nix eval --json .#checks.aarch64-linux --apply
+  builtins.attrNames | jq -r '.[] | ".#checks.aarch64-linux.\(.)"')`.
 - Tests are in-process Rust. Design them so the suite runs in seconds; test behaviour that will
   stay, not code likely to be replaced. No VM tests.
 - A locket is tested in one process, on Linux and macOS and in the build sandbox:
@@ -481,7 +489,9 @@ later. `protocol/tests/golden.rs`'s `previous_release_reads_what_this_build_appe
 records on that path to the last tagged release's bytes, and is updated at each release. A new
 topic is off that path: a previous release's daemon never folds it, and its log host takes it from
 a signed process alone, so the apps' `position` and `<app>/<name>` topics are written once the
-log's host runs a release that admits hosts to them.
+log's host runs a release that admits hosts to them; likewise a builder's `run` records, so
+`locket build` refuses a job no builder took until the log's host and a builder run a release
+with jobs.
 
 ## Release
 
