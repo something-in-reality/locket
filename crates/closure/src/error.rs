@@ -33,6 +33,14 @@ pub enum Error {
         /// What the transfer refused.
         source: Box<GetError>,
     },
+    /// No provider served a closure: each failed, the last with `source`.
+    #[error("no provider served build `{closure}`")]
+    Unserved {
+        /// The closure.
+        closure: Closure,
+        /// The last provider's failure.
+        source: Box<Error>,
+    },
     /// A closure has no provider other than the caller.
     #[error("no provider for build `{closure}` besides this endpoint")]
     NoProvider {
@@ -80,6 +88,7 @@ impl Error {
                 }
             ),
             Error::Metadata { .. } | Error::Layout { .. } => false,
+            Error::Unserved { source, .. } => source.is_transient(),
             Error::Object(error) => error.is_transient(),
             Error::Nix(error) => error.is_transient(),
         }
