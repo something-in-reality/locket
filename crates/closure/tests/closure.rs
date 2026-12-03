@@ -108,7 +108,9 @@ async fn closure_installs_from_an_object_host() {
     let lookup = MemoryLookup::new();
     let (_builder_dir, builder_root) = directory();
     let builder = endpoint(1, &lookup).await;
-    let builder_store = Store::open(&builder_root, &builder).await.expect("a store");
+    let builder_store = Store::open(&builder_root, &builder, None)
+        .await
+        .expect("a store");
     let (closure, held) = closure::add(&builder_store, &store_path, &mut builder_daemon)
         .await
         .expect("the closure");
@@ -124,7 +126,9 @@ async fn closure_installs_from_an_object_host() {
 
     let (_object_dir, object_root) = directory();
     let object = endpoint(2, &lookup).await;
-    let object_store = Store::open(&object_root, &object).await.expect("a store");
+    let object_store = Store::open(&object_root, &object, None)
+        .await
+        .expect("a store");
     let object_router = Router::builder(object.clone())
         .accept(object::ALPN, object_store.clone())
         .spawn();
@@ -254,7 +258,9 @@ async fn closure_installs_from_a_provider_when_the_store_fails_to_read_it() {
 
     let (_object_dir, object_root) = directory();
     let object = endpoint(2, &lookup).await;
-    let object_store = Store::open(&object_root, &object).await.expect("a store");
+    let object_store = Store::open(&object_root, &object, None)
+        .await
+        .expect("a store");
     object_store
         .tag(&TAG, [content])
         .await
@@ -283,7 +289,7 @@ async fn closure_installs_from_a_provider_when_the_store_fails_to_read_it() {
     }
     assert_eq!(removed, 1, "the NAR's data file");
 
-    let object_store = Store::open(&object_root, &object)
+    let object_store = Store::open(&object_root, &object, None)
         .await
         .expect("the store again");
     let (_installed, installed) = directory();
@@ -425,7 +431,9 @@ async fn closure_moves_by_pull_from_memory() {
 
     let (_object_dir, object_root) = directory();
     let object = endpoint(2, &lookup).await;
-    let object_store = Store::open(&object_root, &object).await.expect("a store");
+    let object_store = Store::open(&object_root, &object, None)
+        .await
+        .expect("a store");
     let object_router = Router::builder(object.clone())
         .accept(object::ALPN, object_store.clone())
         .spawn();

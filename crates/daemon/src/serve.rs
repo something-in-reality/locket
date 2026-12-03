@@ -139,7 +139,7 @@ pub async fn serve(
     let (leads, leading) = watch::channel(seat.as_ref().is_some_and(Seat::leads));
 
     let store = if process.roles.contains(&Role::Object) || process.roles.contains(&Role::Builder) {
-        let store = Store::open(state.join("blobs"), &endpoint).await?;
+        let store = Store::open(state.join("blobs"), &endpoint, None).await?;
         router = router.accept(object::ALPN, store.clone());
         Some(store)
     } else {

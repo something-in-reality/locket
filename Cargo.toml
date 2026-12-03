@@ -208,6 +208,7 @@ pin-project-lite = "0.2"
 wat = "1.263"
 tokio-util = { version = "0.7", features = ["io", "io-util"] }
 bytes = "1"
+url = { version = "2", features = ["serde"] }
 
 # The crates that hash a closure's bytes as `deploy` adds it: sha2 checks each NAR the nix daemon
 # sends against its path's hash, and iroh-blobs hashes each blob it stores with blake3 over

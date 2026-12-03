@@ -69,7 +69,7 @@ async fn file_moves_between_stores_and_outlives_its_publisher() {
     let lookup = MemoryLookup::new();
     let publisher = endpoint(1, &lookup).await;
     let (publisher_dir, publisher_root) = directory();
-    let publisher_store = Store::open(&publisher_root, &publisher)
+    let publisher_store = Store::open(&publisher_root, &publisher, None)
         .await
         .expect("a store");
     let held = publisher_store
@@ -85,7 +85,9 @@ async fn file_moves_between_stores_and_outlives_its_publisher() {
 
     let (_keeper_dir, keeper_root) = directory();
     let keeper = endpoint(2, &lookup).await;
-    let keeper_store = Store::open(&keeper_root, &keeper).await.expect("a store");
+    let keeper_store = Store::open(&keeper_root, &keeper, None)
+        .await
+        .expect("a store");
     let keeper_router = Router::builder(keeper.clone())
         .accept(object::ALPN, keeper_store.clone())
         .spawn();
@@ -116,7 +118,7 @@ async fn file_moves_between_stores_and_outlives_its_publisher() {
     keeper_router.shutdown().await.expect("the router stops");
     drop(keeper_store);
 
-    let keeper_store = Store::open(&keeper_root, &keeper)
+    let keeper_store = Store::open(&keeper_root, &keeper, None)
         .await
         .expect("the store again");
     keeper_store
@@ -334,7 +336,7 @@ async fn store_that_was_not_shut_down_says_so_and_fetches_again() {
 
     let (_keeper_dir, keeper_root) = directory();
     let keeper = endpoint(2, &lookup).await;
-    let running = Store::open(keeper_root.join("running"), &keeper)
+    let running = Store::open(keeper_root.join("running"), &keeper, None)
         .await
         .expect("a store");
     running.tag(&MODELS, [content]).await.expect("tagged");
@@ -344,7 +346,7 @@ async fn store_that_was_not_shut_down_says_so_and_fetches_again() {
         .expect("the sequence fetched");
     copy(&keeper_root.join("running"), &keeper_root.join("killed"));
 
-    let store = Store::open(keeper_root.join("killed"), &keeper)
+    let store = Store::open(keeper_root.join("killed"), &keeper, None)
         .await
         .expect("the store again");
     let said = messages.0.lock().expect("the messages").clone();

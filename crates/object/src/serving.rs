@@ -1,14 +1,19 @@
 //! [`Serving`], the requests a store serves, admitted while it is open.
 
+use std::future::Future;
+
 use iroh::endpoint::Connection;
 use iroh::protocol::{AcceptError, ProtocolHandler as _};
 use iroh_blobs::BlobsProtocol;
+use iroh_blobs::api::TempTag;
 use iroh_blobs::provider::events::{
     AbortReason, EventMask, EventSender, ObserveMode, ProviderMessage, RequestMode, RequestUpdate,
 };
 use irpc::channel::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
+
+use crate::archive::Archive;
 
 /// The store's event mask: iroh-blobs' defaults, which refuse a push, with every get, get-many
 /// and observe request put to [`Serving`] to admit. Observe requests are those
@@ -23,22 +28,30 @@ const EVENTS: EventMask = EventMask {
 /// The requests a store serves.
 ///
 /// iroh-blobs serves each request on a task of its own, reading the store until the request
-/// ends. A request is admitted while the store is open and tracked until it ends; [`close`]
-/// refuses new ones, closes every connection being served, and returns once each admitted request
-/// has ended, so the store then closes under no reader.
+/// ends, once the request is admitted. A get or get-many request of a store with an archive is
+/// admitted once the store has restored from the archive what it lacks of the blobs asked for,
+/// which it holds until the request ends; iroh-blobs waits on the admission before it serves. A
+/// request is admitted while the store is open and tracked until it ends; [`close`] refuses new
+/// ones, closes every connection being served, and returns once each admitted request has ended,
+/// so the store then closes under no reader. The archive's own task is tracked and ended the
+/// same way.
 ///
 /// [`close`]: Serving::close
 #[derive(Debug, Clone)]
 pub(crate) struct Serving {
-    /// The task that admits requests, and each admitted request until it ends.
+    /// The task that admits requests, each request until it ends, and the archive's task.
     requests: TaskTracker,
     /// Cancelled by [`Serving::close`], ending the admitting task and every [`Serving::accept`].
     closed: CancellationToken,
 }
 
 impl Serving {
-    /// Returns the protocol serving `blobs`, with each request put to a new `Serving`.
-    pub(crate) fn protocol(blobs: &iroh_blobs::api::Store) -> (BlobsProtocol, Serving) {
+    /// Returns the protocol serving `blobs`, restoring what a request asks of `archive`, with
+    /// each request put to a new `Serving`.
+    pub(crate) fn protocol(
+        blobs: &iroh_blobs::api::Store,
+        archive: Option<Archive>,
+    ) -> (BlobsProtocol, Serving) {
         let (events, mut messages) = EventSender::channel(32, EVENTS);
         let serving = Serving {
             requests: TaskTracker::new(),
@@ -57,13 +70,27 @@ impl Serving {
                 match message {
                     None => return,
                     Some(ProviderMessage::GetRequestReceived(request)) => {
-                        admitting.admit(request.tx, request.rx).await;
+                        let (archive, get) = (archive.clone(), request.inner.request.clone());
+                        let restored = async move {
+                            match archive {
+                                Some(archive) => archive.restore_requested(&get).await,
+                                None => Vec::new(),
+                            }
+                        };
+                        admitting.admit(restored, request.tx, request.rx);
                     }
                     Some(ProviderMessage::GetManyRequestReceived(request)) => {
-                        admitting.admit(request.tx, request.rx).await;
+                        let (archive, get) = (archive.clone(), request.inner.request.clone());
+                        let restored = async move {
+                            match archive {
+                                Some(archive) => archive.restore_many(&get).await,
+                                None => Vec::new(),
+                            }
+                        };
+                        admitting.admit(restored, request.tx, request.rx);
                     }
                     Some(ProviderMessage::ObserveRequestReceived(request)) => {
-                        admitting.admit(request.tx, request.rx).await;
+                        admitting.admit(async { Vec::new() }, request.tx, request.rx);
                     }
                     // EVENTS asks for no other message.
                     Some(_) => {}
@@ -73,16 +100,36 @@ impl Serving {
         (BlobsProtocol::new(blobs, Some(events)), serving)
     }
 
-    /// Admits a request, tracking it until `updates` ends, which it does as the request ends.
-    async fn admit(
+    /// Admits a request once `restored` has restored what it asks for, holding that and tracking
+    /// the request until `updates` ends, which it does as the request ends. A request still
+    /// restoring when the store closes is refused.
+    fn admit(
         &self,
+        restored: impl Future<Output = Vec<TempTag>> + Send + 'static,
         answer: oneshot::Sender<Result<(), AbortReason>>,
         mut updates: mpsc::Receiver<RequestUpdate>,
     ) {
-        self.requests
-            .spawn(async move { while let Ok(Some(_)) = updates.recv().await {} });
-        // A requester that is gone has ended its request.
-        answer.send(Ok(())).await.ok();
+        let closed = self.closed.clone();
+        self.requests.spawn(async move {
+            let _held = tokio::select! {
+                () = closed.cancelled() => return,
+                held = restored => held,
+            };
+            // A requester that is gone has ended its request.
+            answer.send(Ok(())).await.ok();
+            while let Ok(Some(_)) = updates.recv().await {}
+        });
+    }
+
+    /// Runs `task` until [`Serving::close`].
+    pub(crate) fn run(&self, task: impl Future<Output = ()> + Send + 'static) {
+        let closed = self.closed.clone();
+        self.requests.spawn(async move {
+            tokio::select! {
+                () = closed.cancelled() => {}
+                () = task => {}
+            }
+        });
     }
 
     /// Serves `connection` with `protocol` until it ends or [`Serving::close`] closes it.
@@ -101,7 +148,7 @@ impl Serving {
     }
 
     /// Refuses new requests, closes every connection being served, and returns once each
-    /// admitted request has ended.
+    /// admitted request and the archive's task have ended.
     pub(crate) async fn close(&self) {
         self.closed.cancel();
         self.requests.close();

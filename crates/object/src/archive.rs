@@ -1,0 +1,553 @@
+//! [`Archive`], a bucket that holds every blob a store keeps, under its hash.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::path::PathBuf;
+use std::str::FromStr as _;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use bytes::Bytes;
+use futures_util::{StreamExt as _, TryStreamExt as _, stream};
+use identity::Report;
+use iroh_blobs::api::TempTag;
+use iroh_blobs::api::blobs::BlobStatus;
+use iroh_blobs::hashseq::HashSeq;
+use iroh_blobs::protocol::{GetManyRequest, GetRequest};
+use iroh_blobs::{Hash, HashAndFormat};
+use object_store::client::{ClientOptions, HttpClient, HttpConnector};
+use object_store::gcp::GoogleCloudStorageBuilder;
+use object_store::path::Path;
+use object_store::{ObjectStore, ObjectStoreExt as _, ObjectStoreScheme, PutMode, WriteMultipart};
+use tokio::io::AsyncReadExt as _;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tracing::{debug, warn};
+use url::Url;
+
+use crate::error::{Error, Result};
+
+/// The prefix of a blob's key: `blobs/<hash>`, the hash in hex.
+const BLOBS: &str = "blobs";
+
+/// The bytes of one part of an upload: a multiple of 256 KiB, as Cloud Storage requires of every
+/// part but the last, and above the 5 MiB its multipart uploads require. A blob of one part is
+/// written by one request.
+const PART: usize = 8 << 20;
+
+/// The parts of one upload sent at once.
+const PARTS: usize = 4;
+
+/// The blobs uploaded or restored at once.
+const BLOBS_AT_ONCE: usize = 8;
+
+/// How often the archive is reconciled with the store's tags.
+const RECONCILE: Duration = Duration::from_hours(1);
+
+/// How long a blob no tag reaches stays in the archive, measured by this process: it covers
+/// another store host whose tags have not yet caught up with the log's, and the time a store
+/// whose disk was lost takes to be tagged again.
+const GRACE: Duration = Duration::from_hours(24);
+
+/// How long Cloud Storage's client waits to connect, and for each read of an answer; a transfer
+/// has no bound as a whole, so a blob of any size streams.
+const CONNECT: Duration = Duration::from_secs(15);
+const READ: Duration = Duration::from_secs(60);
+
+/// Returns the bucket `url` names: `gs://<bucket>`, Cloud Storage's, authenticated as the
+/// instance's service account by the metadata server.
+///
+/// # Errors
+///
+/// - [`Error::Scheme`] for a URL of another scheme, or with a path.
+/// - [`Error::Archive`] if the client cannot be built.
+pub fn bucket(url: &Url) -> Result<Arc<dyn ObjectStore>> {
+    let refused = || Error::Scheme { url: url.clone() };
+    let (scheme, path) = ObjectStoreScheme::parse(url).map_err(|_| refused())?;
+    let bucket = url.host_str().ok_or_else(refused)?;
+    if scheme != ObjectStoreScheme::GoogleCloudStorage || !path.as_ref().is_empty() {
+        return Err(refused());
+    }
+    let store = GoogleCloudStorageBuilder::new()
+        .with_bucket_name(bucket)
+        .with_http_connector(Connector)
+        .build()?;
+    Ok(Arc::new(store))
+}
+
+/// Cloud Storage's HTTP client, and the metadata server's: rustls on ring with the Mozilla roots,
+/// bounded per connection and per read.
+#[derive(Debug)]
+struct Connector;
+
+impl HttpConnector for Connector {
+    fn connect(&self, _: &ClientOptions) -> object_store::Result<HttpClient> {
+        let roots =
+            rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .expect("ring supports rustls' default protocol versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        let client = reqwest::Client::builder()
+            .tls_backend_preconfigured(tls)
+            .connect_timeout(CONNECT)
+            .read_timeout(READ)
+            .build()
+            .map_err(|source| object_store::Error::Generic {
+                store: "GCS",
+                source: source.into(),
+            })?;
+        Ok(HttpClient::new(client))
+    }
+}
+
+/// A bucket that holds every blob a store keeps, each under `blobs/<hash>`.
+///
+/// What the store's tags reach, each hash sequence with every blob it lists, is uploaded: all of
+/// it the bucket lacks at the start and hourly ([`Archiver`]), and each content as it is tagged
+/// or fetched whole. A blob the store lacks is restored from the bucket, and kept only if its
+/// BLAKE3 is its key. An object no tag reaches is deleted once [`GRACE`] has passed with none
+/// reaching it. Writes are create-only; an object already there is written.
+#[derive(Debug, Clone)]
+pub(crate) struct Archive {
+    bucket: Arc<dyn ObjectStore>,
+    blobs: iroh_blobs::api::Store,
+    /// The store's directory, whose disk bounds what a restore writes.
+    dir: PathBuf,
+    /// The blobs the bucket holds, as its listing and the uploads since show them.
+    present: Arc<Mutex<BTreeSet<Hash>>>,
+    /// The content to upload, tagged or fetched whole.
+    kept: UnboundedSender<HashAndFormat>,
+}
+
+/// The task that uploads what [`Archive::keep`] is given and reconciles the bucket hourly.
+#[derive(Debug)]
+pub(crate) struct Archiver {
+    archive: Archive,
+    kept: UnboundedReceiver<HashAndFormat>,
+}
+
+impl Archive {
+    /// Returns the archive of `blobs`, the store in `dir`, in `bucket`, and its task.
+    pub(crate) fn new(
+        bucket: Arc<dyn ObjectStore>,
+        blobs: &iroh_blobs::api::Store,
+        dir: PathBuf,
+    ) -> (Archive, Archiver) {
+        let (sender, kept) = unbounded_channel();
+        let archive = Archive {
+            bucket,
+            blobs: blobs.clone(),
+            dir,
+            present: Arc::default(),
+            kept: sender,
+        };
+        let archiver = Archiver {
+            archive: archive.clone(),
+            kept,
+        };
+        (archive, archiver)
+    }
+
+    /// Uploads what the bucket lacks of `content`, once the store holds it, on the archive's task.
+    pub(crate) fn keep(&self, content: HashAndFormat) {
+        // The archiver ends only as the store closes, which uploads nothing after.
+        self.kept.send(content).ok();
+    }
+
+    /// Restores from the bucket what the store lacks of `content` and the bucket holds, a hash
+    /// sequence first, then each blob it lists.
+    ///
+    /// # Errors
+    ///
+    /// As [`Archive::restore`].
+    pub(crate) async fn restore_content(&self, content: HashAndFormat) -> Result<Vec<TempTag>> {
+        let mut held = Vec::from_iter(self.restore(content.hash).await?);
+        if content.format.is_hash_seq() && self.complete(content.hash).await? {
+            let sequence = self.sequence(content.hash).await?;
+            held.extend(self.restore_all(sequence.iter()).await?);
+        }
+        Ok(held)
+    }
+
+    /// Restores from the bucket what the store lacks of the blobs `request` asks for, and returns
+    /// the temporary tags that hold them; a failure is logged at `warn`, and the request is served
+    /// what the store holds.
+    pub(crate) async fn restore_requested(&self, request: &GetRequest) -> Vec<TempTag> {
+        let mut held = Vec::new();
+        let restored = async {
+            held.extend(self.restore(request.hash).await?);
+            if request.ranges.is_blob() || !self.complete(request.hash).await? {
+                return Ok(());
+            }
+            let sequence = self.sequence(request.hash).await?;
+            let mut listed = Vec::new();
+            for (offset, _) in request.ranges.iter_non_empty_infinite() {
+                let Some(index) = offset.checked_sub(1) else {
+                    continue;
+                };
+                let blob = usize::try_from(index)
+                    .ok()
+                    .and_then(|index| sequence.get(index));
+                let Some(blob) = blob else {
+                    break;
+                };
+                listed.push(blob);
+            }
+            held.extend(self.restore_all(listed).await?);
+            Ok::<_, Error>(())
+        };
+        if let Err(error) = restored.await {
+            warn!(content = %request.hash, error = %Report::new(&error), "failed to restore");
+        }
+        held
+    }
+
+    /// Restores from the bucket what the store lacks of the blobs `request` asks for, as
+    /// [`Archive::restore_requested`] does.
+    pub(crate) async fn restore_many(&self, request: &GetManyRequest) -> Vec<TempTag> {
+        match self.restore_all(request.hashes.iter().copied()).await {
+            Ok(held) => held,
+            Err(error) => {
+                warn!(error = %Report::new(&error), "failed to restore");
+                Vec::new()
+            }
+        }
+    }
+
+    /// Restores each of `hashes` the store lacks, [`BLOBS_AT_ONCE`] at a time.
+    async fn restore_all(&self, hashes: impl IntoIterator<Item = Hash>) -> Result<Vec<TempTag>> {
+        stream::iter(hashes)
+            .map(|hash| self.restore(hash))
+            .buffer_unordered(BLOBS_AT_ONCE)
+            .try_filter_map(|held| async move { Ok(held) })
+            .try_collect()
+            .await
+    }
+
+    /// Restores the blob `hash` from the bucket when the store lacks it whole and the bucket
+    /// holds it, and returns the temporary tag that holds it.
+    ///
+    /// The object streams into the store, which hashes it as it imports it; the import is held
+    /// only if its BLAKE3 is `hash`, and otherwise left to the collector.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Archive`] if the bucket fails.
+    /// - [`Error::Full`] if the disk lacks room for the object.
+    /// - [`Error::Mismatch`] if the object's BLAKE3 is not `hash`.
+    /// - [`Error::Store`] or [`Error::Disk`] if the store or its disk fails.
+    async fn restore(&self, hash: Hash) -> Result<Option<TempTag>> {
+        if self.complete(hash).await? {
+            return Ok(None);
+        }
+        let got = match self.bucket.get(&key(hash)).await {
+            Ok(got) => got,
+            Err(object_store::Error::NotFound { .. }) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let (needed, available) = (got.meta.size, crate::store::available(Some(&self.dir))?);
+        if needed > available {
+            return Err(Error::Full {
+                content: HashAndFormat::raw(hash),
+                needed,
+                available,
+            });
+        }
+        let stream = got.into_stream().map_err(io::Error::other);
+        let held = self.blobs.add_stream(stream).await.temp_tag().await?;
+        if held.hash() != hash {
+            return Err(Error::Mismatch {
+                hash,
+                found: held.hash(),
+            });
+        }
+        debug!(%hash, bytes = needed, "restored");
+        self.present().insert(hash);
+        Ok(Some(held))
+    }
+
+    /// Uploads what the bucket lacks of `content` that the store holds whole.
+    async fn upload_content(&self, content: HashAndFormat) -> Result<()> {
+        let mut blobs = vec![content.hash];
+        if content.format.is_hash_seq() && self.complete(content.hash).await? {
+            blobs.extend(self.sequence(content.hash).await?);
+        }
+        self.upload_all(blobs).await
+    }
+
+    /// Uploads each of `hashes` the bucket lacks and the store holds whole, [`BLOBS_AT_ONCE`] at
+    /// a time.
+    async fn upload_all(&self, hashes: impl IntoIterator<Item = Hash>) -> Result<()> {
+        let absent: Vec<Hash> = {
+            let present = self.present();
+            let hashes = hashes.into_iter();
+            hashes.filter(|hash| !present.contains(hash)).collect()
+        };
+        stream::iter(absent)
+            .map(|hash| self.upload(hash))
+            .buffer_unordered(BLOBS_AT_ONCE)
+            .try_collect()
+            .await
+    }
+
+    /// Uploads the blob `hash` if the store holds it whole: in one create-only request when it
+    /// fits one [`PART`], and otherwise, unless the bucket holds it, in parts, [`PARTS`] at once.
+    ///
+    /// object_store's multipart upload has no create-only mode, so a blob of more than one part
+    /// that another store host uploads at once is written twice, with the same bytes.
+    async fn upload(&self, hash: Hash) -> Result<()> {
+        if !self.complete(hash).await? {
+            return Ok(());
+        }
+        let key = key(hash);
+        let mut reader = self.blobs.reader(hash);
+        let first = part(&mut reader).await?;
+        if first.len() < PART {
+            let put = self
+                .bucket
+                .put_opts(&key, first.into(), PutMode::Create.into())
+                .await;
+            match put {
+                Ok(_) | Err(object_store::Error::AlreadyExists { .. }) => {}
+                Err(error) => return Err(error.into()),
+            }
+        } else {
+            match self.bucket.head(&key).await {
+                Ok(_) => {
+                    self.present().insert(hash);
+                    return Ok(());
+                }
+                Err(object_store::Error::NotFound { .. }) => {}
+                Err(error) => return Err(error.into()),
+            }
+            let upload = self.bucket.put_multipart(&key).await?;
+            let mut upload = WriteMultipart::new_with_chunk_size(upload, PART);
+            let mut next = first;
+            let written = async {
+                while !next.is_empty() {
+                    upload.wait_for_capacity(PARTS).await?;
+                    upload.put(next);
+                    next = part(&mut reader).await?;
+                }
+                Ok::<_, Error>(())
+            }
+            .await;
+            match written {
+                Ok(()) => upload.finish().await.map(drop)?,
+                Err(error) => {
+                    // The upload's own failure is the one returned; an abort that fails leaves
+                    // parts the bucket's lifecycle removes.
+                    upload.abort().await.ok();
+                    return Err(error);
+                }
+            }
+        }
+        debug!(%hash, "archived");
+        self.present().insert(hash);
+        Ok(())
+    }
+
+    /// Lists the bucket's blobs as the set of what it holds, uploads what the store's tags reach
+    /// and the bucket lacks, and deletes each object no tag has reached for [`GRACE`] at `now`, as
+    /// `unreached`, the time this process first saw each unreached, records.
+    ///
+    /// A hash sequence a tag names that neither the store nor the bucket holds lists blobs this
+    /// store cannot know, so while one is tagged nothing is deleted.
+    async fn reconcile(&self, unreached: &mut BTreeMap<Hash, Instant>, now: Instant) -> Result<()> {
+        let listed: BTreeSet<Hash> = self
+            .bucket
+            .list(Some(&Path::from(BLOBS)))
+            .map_ok(|meta| {
+                let name = meta.location.filename().unwrap_or_default();
+                Hash::from_str(name).ok()
+            })
+            .try_filter_map(|hash| async move { Ok(hash) })
+            .try_collect()
+            .await?;
+        *self.present() = listed.clone();
+        let (reached, whole) = self.reached().await?;
+        self.upload_all(reached.iter().copied()).await?;
+        unreached.retain(|hash, _| listed.contains(hash) && !reached.contains(hash));
+        if !whole {
+            return Ok(());
+        }
+        for hash in listed.difference(&reached) {
+            let since = *unreached.entry(*hash).or_insert(now);
+            if now.duration_since(since) >= GRACE {
+                match self.bucket.delete(&key(*hash)).await {
+                    Ok(()) | Err(object_store::Error::NotFound { .. }) => {}
+                    Err(error) => return Err(error.into()),
+                }
+                debug!(%hash, "deleted from the archive");
+                self.present().remove(hash);
+                unreached.remove(hash);
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns every blob the store's tags reach, each hash sequence's restored from the bucket
+    /// when the store lacks it, and whether every hash sequence was read.
+    async fn reached(&self) -> Result<(BTreeSet<Hash>, bool)> {
+        let (mut reached, mut whole) = (BTreeSet::new(), true);
+        let mut tags = self.blobs.tags().list().await?;
+        while let Some(tag) = tags.next().await {
+            let tag = tag?;
+            reached.insert(tag.hash);
+            if !tag.format.is_hash_seq() {
+                continue;
+            }
+            let _held = self.restore(tag.hash).await?;
+            if self.complete(tag.hash).await? {
+                reached.extend(self.sequence(tag.hash).await?);
+            } else {
+                whole = false;
+            }
+        }
+        Ok((reached, whole))
+    }
+
+    /// Returns whether the store holds the blob `hash` whole.
+    async fn complete(&self, hash: Hash) -> Result<bool> {
+        let status = self.blobs.blobs().status(hash).await?;
+        Ok(matches!(status, BlobStatus::Complete { .. }))
+    }
+
+    /// Returns the hash sequence the store holds at `hash`.
+    async fn sequence(&self, hash: Hash) -> Result<HashSeq> {
+        let sequence = HashSeq::try_from(self.blobs.get_bytes(hash).await?);
+        Ok(sequence.map_err(iroh_blobs::api::Error::other)?)
+    }
+
+    /// Returns the set of the blobs the bucket holds.
+    fn present(&self) -> std::sync::MutexGuard<'_, BTreeSet<Hash>> {
+        self.present
+            .lock()
+            .expect("no thread panics holding the archive's set")
+    }
+}
+
+impl Archiver {
+    /// Reconciles the bucket now and every [`RECONCILE`], and uploads each content
+    /// [`Archive::keep`] is given; a failure is logged at `warn` and tried again at the next
+    /// reconcile. Runs until the store closes.
+    pub(crate) async fn run(mut self) {
+        let mut unreached = BTreeMap::new();
+        let mut reconciles = tokio::time::interval(RECONCILE);
+        loop {
+            tokio::select! {
+                _ = reconciles.tick() => {
+                    let reconciled = self.archive.reconcile(&mut unreached, Instant::now()).await;
+                    if let Err(error) = reconciled {
+                        warn!(error = %Report::new(&error), "failed to reconcile the archive");
+                    }
+                }
+                content = self.kept.recv() => {
+                    let Some(content) = content else {
+                        return;
+                    };
+                    if let Err(error) = self.archive.upload_content(content).await {
+                        warn!(
+                            content = %content.hash,
+                            error = %Report::new(&error),
+                            "failed to archive",
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Returns the key of the blob `hash`: `blobs/<hash>`, in hex.
+fn key(hash: Hash) -> Path {
+    Path::from(BLOBS).join(hash.to_hex().as_str())
+}
+
+/// Reads the next [`PART`] of `reader`, shorter at its end and empty past it.
+async fn part(reader: &mut (impl tokio::io::AsyncRead + Unpin)) -> Result<Bytes> {
+    let mut part = Vec::with_capacity(PART);
+    let read = reader.take(PART as u64).read_to_end(&mut part).await;
+    read.map_err(iroh_blobs::api::Error::from)?;
+    Ok(Bytes::from(part))
+}
+
+#[cfg(test)]
+mod tests {
+    use iroh_blobs::store::mem::MemStore;
+    use object_store::memory::InMemory;
+
+    use super::*;
+
+    /// Returns an archive of a store in memory over `bucket`, measuring the disk of `dir`.
+    fn archive(bucket: &Arc<InMemory>, dir: &tempfile::TempDir) -> (Archive, MemStore) {
+        let blobs = MemStore::new();
+        let (archive, _) = Archive::new(bucket.clone(), &blobs, dir.path().to_owned());
+        (archive, blobs)
+    }
+
+    /// Writes `bytes` to `bucket` under the key of their hash, and returns the hash.
+    async fn put(bucket: &InMemory, bytes: &'static [u8]) -> Hash {
+        let hash = Hash::new(bytes);
+        bucket
+            .put(&key(hash), Bytes::from_static(bytes).into())
+            .await
+            .expect("archived");
+        hash
+    }
+
+    /// Returns whether `bucket` holds each of `hashes`.
+    async fn holds(bucket: &InMemory, hashes: &[Hash]) -> Vec<bool> {
+        let mut held = Vec::new();
+        for hash in hashes {
+            held.push(bucket.head(&key(*hash)).await.is_ok());
+        }
+        held
+    }
+
+    // A reconcile uploads a tagged blob the bucket lacks, keeps a tagged blob and one unreached
+    // for less than the grace period, and deletes one unreached for the grace period.
+    #[tokio::test]
+    async fn reconcile_deletes_what_no_tag_reached_for_the_grace_period() {
+        let (bucket, dir) = (
+            Arc::new(InMemory::new()),
+            tempfile::tempdir().expect("a dir"),
+        );
+        let (archive, blobs) = archive(&bucket, &dir);
+        let tagged = put(&bucket, b"tagged").await;
+        let (stale, recent) = (put(&bucket, b"stale").await, put(&bucket, b"recent").await);
+        blobs.add_slice(b"tagged").with_tag().await.expect("tagged");
+        let local = blobs.add_slice(b"local").with_tag().await.expect("tagged");
+        let start = Instant::now();
+        let mut unreached = BTreeMap::from([(stale, start)]);
+        let reconciled = archive.reconcile(&mut unreached, start + GRACE).await;
+        reconciled.expect("reconciled");
+        assert_eq!(
+            holds(&bucket, &[tagged, local.hash, stale, recent]).await,
+            [true, true, false, true]
+        );
+        assert_eq!(unreached.into_keys().collect::<Vec<_>>(), [recent]);
+    }
+
+    // While a tag names a hash sequence neither the store nor the bucket holds, a reconcile
+    // deletes nothing.
+    #[tokio::test]
+    async fn reconcile_deletes_nothing_while_a_sequence_is_unknown() {
+        let (bucket, dir) = (
+            Arc::new(InMemory::new()),
+            tempfile::tempdir().expect("a dir"),
+        );
+        let (archive, blobs) = archive(&bucket, &dir);
+        let stale = put(&bucket, b"stale").await;
+        let unknown = HashAndFormat::hash_seq(Hash::new(b"unknown"));
+        blobs.tags().set("unknown", unknown).await.expect("tagged");
+        let start = Instant::now();
+        let mut unreached = BTreeMap::from([(stale, start)]);
+        let reconciled = archive.reconcile(&mut unreached, start + GRACE).await;
+        reconciled.expect("reconciled");
+        assert_eq!(holds(&bucket, &[stale]).await, [true]);
+    }
+}

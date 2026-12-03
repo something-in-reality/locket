@@ -10,17 +10,38 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+# A blob read in parts and written to the archive.
+bytes.workspace = true
 futures-util.workspace = true
+# The log of an archive's failures.
+identity.workspace = true
 iroh.workspace = true
 # The store, on disk and in memory, and the protocol that serves it.
 iroh-blobs = { workspace = true, features = ["fs-store"] }
 # The error iroh-blobs' tag requests answer with.
 irpc.workspace = true
+# The archive: a bucket every blob a store keeps is also in, and Cloud Storage's client of it. It
+# signs nothing, and takes ring where it would.
+object_store = { version = "0.14.2", default-features = false, features = [
+  "gcp-base",
+  "reqwest",
+  "ring",
+] }
+# Cloud Storage's HTTP client: rustls on ring with the Mozilla roots, as `provision`'s.
+reqwest = { version = "0.13", default-features = false, features = [
+  "rustls-no-provider",
+  "http2",
+  "stream",
+] }
+rustls.workspace = true
+webpki-roots = "1"
+# An archive's URL, `gs://<bucket>`.
+url.workspace = true
 # The free space of the disk a fetch writes onto.
 rustix.workspace = true
 thiserror.workspace = true
 # The wait between dials of a peer whose connection was lost, and the task admitting requests.
-tokio = { workspace = true, features = ["macros", "rt", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "time"] }
 # The requests the store serves, ended before it closes.
 tokio-util = { workspace = true, features = ["rt"] }
 

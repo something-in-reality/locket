@@ -5,6 +5,7 @@ use std::io;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::pin::pin;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt as _;
@@ -24,8 +25,10 @@ use iroh_blobs::store::fs::FsStore;
 use iroh_blobs::store::fs::options::Options;
 use iroh_blobs::store::mem::MemStore;
 use iroh_blobs::{ALPN, BlobFormat, BlobsProtocol, Hash, HashAndFormat};
+use object_store::ObjectStore;
 use tracing::debug;
 
+use crate::archive::{Archive, Archiver};
 use crate::error::{Error, Result};
 use crate::prefix::Prefix;
 use crate::serving::Serving;
@@ -44,7 +47,9 @@ const REDIAL: Duration = Duration::from_secs(1);
 ///
 /// - [`Store::fetch`], which downloads missing content from providers if the disk has room;
 /// - [`Store::tag`], which holds exactly the given content under one consumer's [`Prefix`];
-/// - [`Store::await_completion`], which returns once a peer holds content.
+/// - [`Store::await_completion`], which returns once a peer holds content;
+/// - an archive, given to [`Store::open`]: a bucket that holds every blob the store's tags
+///   reach, from which the store restores a blob it lacks, as the crate's documentation states.
 ///
 /// Content is a blob or a hash sequence, as iroh-blobs names it: a [`struct@Hash`] is a blob, and
 /// a [`HashAndFormat`] of [`BlobFormat::HashSeq`] is the sequence and every blob it lists. An
@@ -66,7 +71,7 @@ const REDIAL: Duration = Duration::from_secs(1);
 /// const MODELS: Prefix = Prefix::from_static("model");
 ///
 /// # async fn publish(endpoint: Endpoint) -> object::Result<()> {
-/// let store = Store::open("/var/lib/models/blobs", &endpoint).await?;
+/// let store = Store::open("/var/lib/models/blobs", &endpoint, None).await?;
 /// let router = Router::builder(endpoint).accept(object::ALPN, store.clone()).spawn();
 /// let held = store.add_path("/srv/model.bin").temp_tag().await?;
 /// store.tag(&MODELS, [held.hash()]).await?;
@@ -74,7 +79,7 @@ const REDIAL: Duration = Duration::from_secs(1);
 /// # }
 ///
 /// # async fn keep(endpoint: Endpoint, model: iroh_blobs::Hash, publisher: EndpointId) -> object::Result<()> {
-/// let store = Store::open("/var/lib/models/blobs", &endpoint).await?;
+/// let store = Store::open("/var/lib/models/blobs", &endpoint, None).await?;
 /// store.tag(&MODELS, [model]).await?;
 /// store.fetch(model, [publisher]).await?;
 /// store.export(model, "/srv/model.bin").await?;
@@ -92,32 +97,47 @@ pub struct Store {
     downloader: Downloader,
     /// The directory of an on-disk store, whose disk bounds what a fetch writes.
     dir: Option<PathBuf>,
+    /// The bucket an on-disk store archives its blobs in, when it has one.
+    archive: Option<Archive>,
 }
 
 impl Store {
-    /// Opens or creates the store in `dir`, served on and dialling from `endpoint`.
+    /// Opens or creates the store in `dir`, served on and dialling from `endpoint`, archiving
+    /// its blobs in `archive` when given.
     ///
-    /// The collector takes every blob that no tag or temporary tag holds.
+    /// The collector takes every blob that no tag or temporary tag holds. A store with an
+    /// archive reconciles it at once and hourly, uploads content as it is tagged or fetched, and
+    /// restores from it what it lacks of content fetched or asked of it.
     ///
     /// # Errors
     ///
     /// [`Error::Store`] if the store cannot be opened.
-    pub async fn open(dir: impl AsRef<Path>, endpoint: &Endpoint) -> Result<Store> {
+    pub async fn open(
+        dir: impl AsRef<Path>,
+        endpoint: &Endpoint,
+        archive: Option<Arc<dyn ObjectStore>>,
+    ) -> Result<Store> {
         let gc = GcConfig {
             interval: COLLECT,
             add_protected: None,
         };
-        Store::open_with(dir.as_ref(), gc, endpoint).await
+        Store::open_with(dir.as_ref(), gc, endpoint, archive).await
     }
 
-    /// Opens the store in `dir`, collecting as `gc` configures.
-    async fn open_with(dir: &Path, gc: GcConfig, endpoint: &Endpoint) -> Result<Store> {
+    /// Opens the store in `dir`, collecting as `gc` configures, archiving in `archive`.
+    async fn open_with(
+        dir: &Path,
+        gc: GcConfig,
+        endpoint: &Endpoint,
+        archive: Option<Arc<dyn ObjectStore>>,
+    ) -> Result<Store> {
         let mut options = Options::new(dir);
         options.gc = Some(gc);
         let blobs = FsStore::load_with_opts(dir.join("blobs.db"), options)
             .await
             .map_err(iroh_blobs::api::Error::other)?;
-        Ok(Store::new(&blobs, endpoint, Some(dir.to_owned())))
+        let archive = archive.map(|bucket| Archive::new(bucket, &blobs, dir.to_owned()));
+        Ok(Store::new(&blobs, endpoint, Some(dir.to_owned()), archive))
     }
 
     /// Returns a store in memory, served on and dialling from `endpoint`.
@@ -129,18 +149,28 @@ impl Store {
     /// Panics outside a tokio runtime.
     #[must_use]
     pub fn memory(endpoint: &Endpoint) -> Store {
-        Store::new(&MemStore::new(), endpoint, None)
+        Store::new(&MemStore::new(), endpoint, None, None)
     }
 
-    /// Returns the store over `blobs`, on `endpoint`.
-    fn new(blobs: &iroh_blobs::api::Store, endpoint: &Endpoint, dir: Option<PathBuf>) -> Store {
-        let (protocol, serving) = Serving::protocol(blobs);
+    /// Returns the store over `blobs`, on `endpoint`, archived by `archive` and its task.
+    fn new(
+        blobs: &iroh_blobs::api::Store,
+        endpoint: &Endpoint,
+        dir: Option<PathBuf>,
+        archive: Option<(Archive, Archiver)>,
+    ) -> Store {
+        let (archive, archiver) = archive.unzip();
+        let (protocol, serving) = Serving::protocol(blobs, archive.clone());
+        if let Some(archiver) = archiver {
+            serving.run(archiver.run());
+        }
         Store {
             protocol,
             serving,
             endpoint: endpoint.clone(),
             downloader: blobs.downloader(endpoint),
             dir,
+            archive,
         }
     }
 
@@ -148,7 +178,8 @@ impl Store {
     ///
     /// Other tags under the prefix are removed, so the collector takes what they alone held; tags
     /// under other prefixes stay. An on-disk store's tags persist across a restart. A consumer
-    /// tags content before fetching it, so fetched content is never untagged.
+    /// tags content before fetching it, so fetched content is never untagged. Content newly
+    /// tagged that the store holds is uploaded to its archive.
     ///
     /// # Errors
     ///
@@ -173,6 +204,7 @@ impl Store {
         for (name, content) in &wanted {
             if held.get(name) != Some(content) {
                 tags.set(name, *content).await?;
+                self.keep(*content);
             }
         }
         for name in held.into_keys() {
@@ -183,12 +215,14 @@ impl Store {
         Ok(())
     }
 
-    /// Fetches what the store lacks of `content` from `providers` in order, with iroh-blobs'
-    /// [`Downloader`]. The endpoint's own id is skipped.
+    /// Fetches what the store lacks of `content` from its archive, then the rest from
+    /// `providers` in order, with iroh-blobs' [`Downloader`]. The endpoint's own id is skipped.
     ///
-    /// The content's verified sizes arrive first; if the disk lacks room for the rest, the fetch
-    /// stops before writing it. The content is held while the fetch runs, and afterwards only by
-    /// tags.
+    /// The archive's objects are verified by their BLAKE3 as they are restored; an archive that
+    /// fails is logged at `debug` and the providers serve. The content's verified sizes arrive
+    /// first; if the disk lacks room for the rest, the fetch stops before writing it. The content
+    /// is held while the fetch runs, and afterwards only by tags; once whole, it is uploaded to
+    /// the archive.
     ///
     /// # Errors
     ///
@@ -204,7 +238,17 @@ impl Store {
     ) -> Result<()> {
         let content = content.into();
         let _held = self.tags().temp_tag(content).await?;
+        if let Some(archive) = &self.archive
+            && !self.local(content).await?.is_complete()
+        {
+            match archive.restore_content(content).await {
+                Ok(_) => {}
+                Err(error @ Error::Full { .. }) => return Err(error),
+                Err(error) => debug!(content = %content.hash, %error, "failed to restore"),
+            }
+        }
         if self.local(content).await?.is_complete() {
+            self.keep(content);
             return Ok(());
         }
         let own = self.endpoint.id();
@@ -225,7 +269,16 @@ impl Store {
             });
         }
         self.download(content, GetRequest::from(content), &providers)
-            .await
+            .await?;
+        self.keep(content);
+        Ok(())
+    }
+
+    /// Uploads `content` to the store's archive, when it has one.
+    fn keep(&self, content: HashAndFormat) {
+        if let Some(archive) = &self.archive {
+            archive.keep(content);
+        }
     }
 
     /// Downloads what the store lacks of `request`, for `content` or a part of it, from
@@ -358,15 +411,21 @@ impl Store {
 
     /// Returns the bytes available to this process on the store's disk, `u64::MAX` in memory.
     fn available(&self) -> Result<u64> {
-        let Some(dir) = &self.dir else {
-            return Ok(u64::MAX);
-        };
-        let disk = rustix::fs::statvfs(dir).map_err(|source| Error::Disk {
-            path: dir.clone(),
-            source: source.into(),
-        })?;
-        Ok(disk.f_bavail.saturating_mul(disk.f_frsize))
+        available(self.dir.as_deref())
     }
+}
+
+/// Returns the bytes available to this process on the disk of `dir`, `u64::MAX` for a store in
+/// memory, which has none.
+pub(crate) fn available(dir: Option<&Path>) -> Result<u64> {
+    let Some(dir) = dir else {
+        return Ok(u64::MAX);
+    };
+    let disk = rustix::fs::statvfs(dir).map_err(|source| Error::Disk {
+        path: dir.to_owned(),
+        source: source.into(),
+    })?;
+    Ok(disk.f_bavail.saturating_mul(disk.f_frsize))
 }
 
 impl Deref for Store {
@@ -454,7 +513,9 @@ mod tests {
                 Box::pin(future::ready(ProtectOutcome::Continue))
             })),
         };
-        let store = Store::open_with(dir, gc, &endpoint).await.expect("a store");
+        let store = Store::open_with(dir, gc, &endpoint, None)
+            .await
+            .expect("a store");
         (store, started)
     }
 

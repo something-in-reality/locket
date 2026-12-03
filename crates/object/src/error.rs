@@ -4,7 +4,8 @@ use std::path::PathBuf;
 
 use iroh::EndpointId;
 use iroh::endpoint::ConnectError;
-use iroh_blobs::HashAndFormat;
+use iroh_blobs::{Hash, HashAndFormat};
+use url::Url;
 
 /// The result of an `object` operation.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -63,6 +64,23 @@ pub enum Error {
         /// The bytes free on the disk.
         available: u64,
     },
+    /// The archive's bucket failed, or refused a request.
+    #[error("archive failed")]
+    Archive(#[from] object_store::Error),
+    /// An object of the archive holds other content than its key names.
+    #[error("archived `{hash}` holds `{found}`")]
+    Mismatch {
+        /// The hash its key names.
+        hash: Hash,
+        /// The hash of what it holds.
+        found: Hash,
+    },
+    /// The URL names no archive locket reaches.
+    #[error("invalid archive `{url}`: expected `gs://<bucket>`")]
+    Scheme {
+        /// The URL.
+        url: Url,
+    },
     /// The free space of the blob store's disk cannot be read.
     #[error("failed to read the free space of `{}`", path.display())]
     Disk {
@@ -77,8 +95,9 @@ impl Error {
     /// Returns whether the operation may succeed if retried as it is.
     ///
     /// A provider not reached, or not serving the content yet, is transient: the content may be
-    /// served later. A failure of this host's own store or disk, a disk without room, and a bad
-    /// prefix stand until someone changes them.
+    /// served later; so is an archive's failure other than a refusal of the request itself. A
+    /// failure of this host's own store or disk, a disk without room, a bad prefix or archive,
+    /// and an archived object of other content stand until someone changes them.
     #[must_use]
     pub fn is_transient(&self) -> bool {
         match self {
@@ -86,9 +105,16 @@ impl Error {
             | Error::Unserved { .. }
             | Error::Fetch { .. }
             | Error::NoProvider { .. } => true,
-            Error::Store(_) | Error::Prefix { .. } | Error::Full { .. } | Error::Disk { .. } => {
-                false
-            }
+            Error::Archive(source) => matches!(
+                source,
+                object_store::Error::Generic { .. } | object_store::Error::JoinError { .. }
+            ),
+            Error::Store(_)
+            | Error::Prefix { .. }
+            | Error::Full { .. }
+            | Error::Disk { .. }
+            | Error::Mismatch { .. }
+            | Error::Scheme { .. } => false,
         }
     }
 }
