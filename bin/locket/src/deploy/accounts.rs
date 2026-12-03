@@ -613,7 +613,7 @@ pub(super) mod tests {
             provider: "github",
             account: String::from("012-dev"),
             kind: "repository",
-            text: String::from("returns unread fields: [].topics"),
+            text: String::from("`notes` is held and not declared, and kept"),
         };
         let accounts = section(Plan {
             notes: vec![note],
@@ -622,7 +622,7 @@ pub(super) mod tests {
         });
         assert_eq!(
             plain(&accounts.render(&Layout::default())),
-            "github · 012-dev\n  · repository  returns unread fields: [].topics\n"
+            "github · 012-dev\n  · repository  `notes` is held and not declared, and kept\n"
         );
     }
 

@@ -239,7 +239,7 @@ impl crate::engine::Kind for Kind {
             return Ok(Listing::default());
         };
         let id = client.zone_id().await?;
-        let (records, unseen) = client.read_records(id).await?;
+        let records = client.read_records(id).await?;
         let mut held: Vec<Held<Kind>> = records
             .iter()
             .map(|record| held_record(&client.zone, record, false))
@@ -263,8 +263,7 @@ impl crate::engine::Kind for Kind {
         }
         Ok(Listing {
             held,
-            notes: crate::http::unread(unseen),
-            failed: Vec::new(),
+            ..Listing::default()
         })
     }
 
@@ -286,7 +285,7 @@ impl crate::engine::Kind for Kind {
         }
         automatic_when_proxied(&mut body);
         let request = client.request(Method::POST, &format!("zones/{id}/dns_records"));
-        let (created, _, _): (CloudflareRecord, _, _) = Client::send(request.json(&body)).await?;
+        let created: CloudflareRecord = Client::send(request.json(&body)).await?;
         Ok(held_record(
             &client.zone,
             &created,
@@ -304,11 +303,10 @@ impl crate::engine::Kind for Kind {
         let client = c.client()?;
         let zone = client.zone_id().await?;
         let path = format!("zones/{zone}/dns_records/{}", held.id);
-        let (current, _, _): (Json, _, _) =
-            Client::send(client.request(Method::GET, &path)).await?;
+        let current: Json = Client::send(client.request(Method::GET, &path)).await?;
         let body = overwrite(current, &desired.fields())?;
         let request = client.request(Method::PUT, &path).json(&body);
-        let (updated, _, _): (CloudflareRecord, _, _) = Client::send(request).await?;
+        let updated: CloudflareRecord = Client::send(request).await?;
         let mut updated = held_record(&client.zone, &updated, false);
         updated.key = held.key.clone();
         Ok(updated)
@@ -318,7 +316,7 @@ impl crate::engine::Kind for Kind {
         let client = c.client()?;
         let zone = client.zone_id().await?;
         let path = format!("zones/{zone}/dns_records/{}", held.id);
-        let (_, _, _): (Json, _, _) = Client::send(client.request(Method::DELETE, &path)).await?;
+        let _: Json = Client::send(client.request(Method::DELETE, &path)).await?;
         Ok(())
     }
 }

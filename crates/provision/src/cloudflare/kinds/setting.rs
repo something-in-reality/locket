@@ -44,7 +44,7 @@ async fn set(c: &Access, key: &str, desired: &State) -> Call<Held<Kind>> {
     let request = client
         .request(Method::PATCH, &path)
         .json(&json!({ "value": desired.value }));
-    let (updated, _, _): (CloudflareSetting, _, _) = Client::send(request).await?;
+    let updated: CloudflareSetting = Client::send(request).await?;
     Ok(held_setting(&client.zone, updated))
 }
 
@@ -98,7 +98,7 @@ impl crate::engine::Kind for Kind {
                 .filter(|setting| scope.settings.contains(&setting.id))
                 .map(|setting| held_setting(&client.zone, setting))
                 .collect(),
-            notes: crate::http::unread(read.unseen),
+            notes: Vec::new(),
             failed: read.failed,
         })
     }

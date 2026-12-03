@@ -83,12 +83,11 @@ impl Kind for DeployKey {
             .collect();
         let mut listing = Listing::default();
         for name in keyed {
-            let (keys, unseen) = match c.keys(name).await {
+            let keys = match c.keys(name).await {
                 Ok(keys) => keys,
                 Err(rejected) if rejected.is_absent() => continue,
                 Err(rejected) => return Err(rejected.into()),
             };
-            listing.notes.extend(crate::http::unread(unseen));
             listing.held.extend(keys.into_iter().map(|key| Held {
                 state: key.state(),
                 id: key.id.to_string(),

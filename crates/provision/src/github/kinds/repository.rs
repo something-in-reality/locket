@@ -64,7 +64,7 @@ impl Kind for Repository {
         declared: &[(Login, Known<Settings>)],
     ) -> Call<Listing<Self>> {
         let owner = c.held_owner(&c.login).await?;
-        let (repositories, unseen) = c.repositories(&owner).await?;
+        let repositories = c.repositories(&owner).await?;
         let held: Vec<Held<Self>> = repositories
             .into_iter()
             .map(|repository| Held {
@@ -73,8 +73,7 @@ impl Kind for Repository {
                 key: Login::new(&repository.name),
             })
             .collect();
-        let mut notes = http::unread(unseen);
-        notes.extend(unreturned(declared, &held));
+        let notes = unreturned(declared, &held);
         Ok(Listing {
             held,
             notes,

@@ -261,9 +261,9 @@ async fn a_declared_domain_is_read_singly_after_the_list() {
     );
 }
 
-// A member Resend does not name is noted, and a status it does not name is held as stated.
+// A status Resend does not name is held as stated.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_status_and_members_resend_adds_are_held_and_noted() {
+async fn a_status_resend_adds_is_held_as_stated() {
     let server = MockServer::start().await;
     let mut element = summary("d-1", "012.dev", "unheard_of");
     element["flag"] = json!(true);
@@ -278,10 +278,6 @@ async fn a_status_and_members_resend_adds_are_held_and_noted() {
     let listing = Domain::list(&client(&server), &declared())
         .await
         .expect("a read");
-    assert_eq!(
-        listing.notes,
-        ["returns unread fields: data[].flag, records[].weight"]
-    );
     assert_eq!(listing.held[0].state.status, "unheard_of");
 }
 

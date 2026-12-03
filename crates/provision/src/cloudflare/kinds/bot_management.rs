@@ -60,7 +60,7 @@ async fn put(c: &Access, fields: &State) -> Call<Held<Kind>> {
     let request = client
         .request(Method::PUT, &format!("zones/{id}/bot_management"))
         .json(fields);
-    let (updated, _, _): (State, _, _) = Client::send(request).await?;
+    let updated: State = Client::send(request).await?;
     Ok(held_fields(&client.zone, id, updated))
 }
 
@@ -112,8 +112,8 @@ impl crate::engine::Kind for Kind {
             return Ok(Listing::default());
         }
         let id = client.zone_id().await?;
-        let (fields, unseen) = client.read_bot_management(id).await?;
-        let mut notes = crate::http::unread(unseen);
+        let fields = client.read_bot_management(id).await?;
+        let mut notes = Vec::new();
         for (_, known) in declared {
             if let Known::Now(state) = known {
                 let lacking = state.keys().filter(|field| !fields.contains_key(*field));

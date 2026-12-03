@@ -26,7 +26,7 @@ use serde::Deserialize;
 use serde_json::{Value as Json, json};
 
 use crate::google;
-use crate::http::{self, Answer, Api, Call, Failure};
+use crate::http::{self, Api, Call, Failure};
 
 use crate::mark;
 
@@ -150,23 +150,6 @@ pub(super) struct Held {
     pub(super) oidc: Option<Oidc>,
 }
 
-impl Answer for Held {
-    const IGNORED: &'static [&'static str] = &[
-        "displayName",
-        "state",
-        "expireTime",
-        "mode",
-        "attributeMapping",
-    ];
-
-    fn ignore(value: &mut Json) {
-        http::without(value, Self::IGNORED);
-        if let Some(oidc) = value.get_mut("oidc") {
-            Oidc::ignore(oidc);
-        }
-    }
-}
-
 /// A provider's OIDC settings: its issuer and its JWKS.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -175,10 +158,6 @@ pub(super) struct Oidc {
     pub(super) issuer_uri: Option<String>,
     #[serde(default)]
     pub(super) jwks_json: Option<String>,
-}
-
-impl Answer for Oidc {
-    const IGNORED: &'static [&'static str] = &["allowedAudiences"];
 }
 
 impl Held {
@@ -205,19 +184,11 @@ struct Operation {
     error: Option<Status>,
 }
 
-impl Answer for Operation {
-    const IGNORED: &'static [&'static str] = &["metadata", "response"];
-}
-
 /// An operation's error.
 #[derive(Debug, Deserialize)]
 struct Status {
     #[serde(default)]
     message: String,
-}
-
-impl Answer for Status {
-    const IGNORED: &'static [&'static str] = &["code", "details"];
 }
 
 /// What a provider is set to: whether it is disabled, its issuer, its JWKS as JSON text, and its
@@ -260,12 +231,12 @@ impl Client<'_> {
     /// Waits for the operation `request` starts to its end, and fails with its error.
     async fn operated(&self, request: reqwest::RequestBuilder) -> Call<()> {
         let request = self.authorized(request).await?;
-        let (mut operation, _): (Operation, _) = http::call::<Iam, _>(request).await?;
+        let mut operation: Operation = http::call::<Iam, _>(request).await?;
         while !operation.done {
             tokio::time::sleep(POLL).await;
             let request = self.http.get(self.iam(&format!("v1/{}", operation.name)));
             let request = self.authorized(request).await?;
-            (operation, _) = http::call::<Iam, _>(request).await?;
+            operation = http::call::<Iam, _>(request).await?;
         }
         match operation.error {
             Some(error) => Err(Failure::Refused(error.message)),
@@ -280,7 +251,7 @@ impl Client<'_> {
         let pool = read.pool.get_or_try_init(|| async {
             let request = self.http.get(self.iam(&self.pools(None)));
             let request = self.authorized(request).await?;
-            let (pools, _): (Vec<Held>, _) = google::list::<Iam, _>(request).await?;
+            let pools: Vec<Held> = google::list::<Iam, _>(request).await?;
             let mark = self.locket.mark();
             Ok::<_, Failure>(pools.into_iter().find(|pool| {
                 pool.id() == self.locket.pool() && pool.description.as_deref() == Some(&mark)
@@ -293,7 +264,7 @@ impl Client<'_> {
     pub(super) async fn list_providers(&self) -> Call<Vec<Held>> {
         let request = self.http.get(self.iam(&self.providers(None)));
         let request = self.authorized(request).await?;
-        let (providers, _) = google::list::<Iam, _>(request).await?;
+        let providers = google::list::<Iam, _>(request).await?;
         Ok(providers)
     }
 
@@ -371,7 +342,7 @@ impl Client<'_> {
     /// Returns the pool or provider at `path` as IAM holds it.
     async fn get(&self, path: String) -> Call<Held> {
         let request = self.authorized(self.http.get(self.iam(&path))).await?;
-        let (held, _) = http::call::<Iam, _>(request).await?;
+        let held = http::call::<Iam, _>(request).await?;
         Ok(held)
     }
 }

@@ -7,7 +7,7 @@ use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
-use crate::http::{self, Call, Failure};
+use crate::http::{Call, Failure};
 
 use super::Client;
 
@@ -174,13 +174,6 @@ pub(super) struct CloudflareSetting {
     pub(super) value: Option<Json>,
 }
 
-impl http::Answer for CloudflareSetting {
-    #[rustfmt::skip]
-    const IGNORED: &'static [&'static str] = &[
-        "editable", "modified_on", "time_remaining", "certificate_status", "validation_errors",
-    ];
-}
-
 /// Returns whether a held value agrees with a declared one: numbers by value, arrays by element,
 /// an object when it holds every field declared of it (a declared null is a field held null or
 /// not at all), and any other value by equality.
@@ -203,13 +196,12 @@ impl Client {
     /// whose read fails otherwise is that setting's failure.
     pub(super) async fn read_settings(&self, id: &str, declared: &[&str]) -> Call<SettingsRead> {
         let path = format!("zones/{id}/settings");
-        let (settings, _, unseen): (Vec<CloudflareSetting>, _, _) =
+        let settings: Vec<CloudflareSetting> =
             Client::send(self.request(Method::GET, &path)).await?;
         let listed: BTreeSet<String> = settings.iter().map(|setting| setting.id.clone()).collect();
         let mut read = SettingsRead {
             found: settings,
             failed: Vec::new(),
-            unseen,
         };
         for setting in declared
             .iter()
@@ -217,10 +209,7 @@ impl Client {
         {
             let path = format!("{path}/{setting}");
             match Client::send(self.request(Method::GET, &path)).await {
-                Ok((found, _, unseen)) => {
-                    read.found.push(found);
-                    read.unseen.extend(unseen);
-                }
+                Ok(found) => read.found.push(found),
                 Err(Failure::Absent(_)) => {}
                 Err(failure) => read.failed.push(((*setting).to_owned(), failure)),
             }
@@ -229,13 +218,9 @@ impl Client {
     }
 
     /// Reads the bot management of the zone, held as `id`.
-    pub(super) async fn read_bot_management(
-        &self,
-        id: &str,
-    ) -> Call<(BTreeMap<String, Json>, http::Unseen)> {
+    pub(super) async fn read_bot_management(&self, id: &str) -> Call<BTreeMap<String, Json>> {
         let path = format!("zones/{id}/bot_management");
-        let (held, _, unseen) = Client::send(self.request(Method::GET, &path)).await?;
-        Ok((held, unseen))
+        Client::send(self.request(Method::GET, &path)).await
     }
 }
 
@@ -245,6 +230,4 @@ pub(super) struct SettingsRead {
     pub(super) found: Vec<CloudflareSetting>,
     /// The settings whose read failed, with why.
     pub(super) failed: Vec<(String, Failure)>,
-    /// The paths of the members locket does not read.
-    pub(super) unseen: http::Unseen,
 }

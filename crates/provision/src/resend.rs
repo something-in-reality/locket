@@ -38,7 +38,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
 use crate::engine::{Context, Held, Kind, Kinds, Known, Listing, Provider, Refused};
-use crate::http::{self, Call, Failure, Pace, Unseen};
+use crate::http::{self, Call, Failure, Pace};
 
 #[cfg(test)]
 mod tests;
@@ -191,7 +191,7 @@ impl Kind for Domain {
         c: &crate::engine::Client<'_, Self>,
         declared: &[(dns::Domain, Known<DomainState>)],
     ) -> Call<Listing<Domain>> {
-        let (domains, mut unseen) = c.list().await?;
+        let domains = c.list().await?;
         let mut listing = Listing::default();
         for summary in domains {
             let Ok(name) = summary.name.parse::<dns::Domain>() else {
@@ -201,15 +201,12 @@ impl Kind for Domain {
                 continue;
             };
             let summary = if declared.iter().any(|(key, _)| *key == name) {
-                let (domain, seen) = c.get(&name, &summary.id).await?;
-                unseen.extend(seen);
-                domain
+                c.get(&name, &summary.id).await?
             } else {
                 summary
             };
             listing.held.push(summary.held(name));
         }
-        listing.notes.extend(http::unread(unseen));
         Ok(listing)
     }
 
@@ -286,17 +283,6 @@ struct Domains {
     has_more: bool,
 }
 
-impl http::Answer for Domains {
-    const IGNORED: &'static [&'static str] = &["object"];
-
-    fn ignore(value: &mut Json) {
-        http::without(value, Self::IGNORED);
-        if let Some(data) = value.get_mut("data") {
-            <Vec<Summary>>::ignore(data);
-        }
-    }
-}
-
 /// A domain as Resend answers it: an element of the list, and the single read, which holds the
 /// domain's records.
 #[derive(Debug, Deserialize)]
@@ -306,21 +292,6 @@ struct Summary {
     status: String,
     region: String,
     records: Option<Vec<Record>>,
-}
-
-impl http::Answer for Summary {
-    #[rustfmt::skip]
-    const IGNORED: &'static [&'static str] = &[
-        "object", "created_at", "capabilities", "open_tracking", "click_tracking",
-        "tracking_subdomain",
-    ];
-
-    fn ignore(value: &mut Json) {
-        http::without(value, Self::IGNORED);
-        if let Some(records) = value.get_mut("records") {
-            <Vec<Record>>::ignore(records);
-        }
-    }
 }
 
 /// A DNS record Resend requires of a domain: its type, its name relative to the domain, its
@@ -336,13 +307,6 @@ pub struct Record {
     /// The preference of an `MX` record.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub priority: Option<u16>,
-}
-
-impl http::Answer for Record {
-    #[rustfmt::skip]
-    const IGNORED: &'static [&'static str] = &[
-        "record", "ttl", "routing_policy", "proxy_status", "status",
-    ];
 }
 
 impl Summary {
@@ -455,34 +419,32 @@ impl Client {
     }
 
     /// Returns the page of the team's domains `options` selects.
-    async fn page<T: Sync>(&self, options: ListOptions<T>) -> Call<(Domains, Unseen)> {
+    async fn page<T: Sync>(&self, options: ListOptions<T>) -> Call<Domains> {
         let answer = sent(&Method::GET, || {
             self.sdk
                 .send_raw(Method::GET, "/domains", Some(&options), None::<()>, None)
         })
         .await?;
-        http::read(answer)
+        serde_json::from_value(answer)
             .map_err(|error| Failure::Unknown(format!("failed to read domains: {error}")))
     }
 
     /// Returns every domain of the team: a page of [`PAGE`] after the last of the page before,
     /// while Resend says more remain. A page that says so and names no domain past the last read
     /// fails the read.
-    async fn list(&self) -> Call<(Vec<Summary>, Unseen)> {
+    async fn list(&self) -> Call<Vec<Summary>> {
         let mut domains = Vec::new();
-        let mut unseen = Unseen::new();
         let mut after: Option<String> = None;
         loop {
             let options = ListOptions::default().with_limit(PAGE);
-            let (page, seen) = match &after {
+            let page = match &after {
                 Some(id) => self.page(options.list_after(id)).await?,
                 None => self.page(options).await?,
             };
-            unseen.extend(seen);
             let last = page.data.last().map(|domain| domain.id.clone());
             domains.extend(page.data);
             if !page.has_more {
-                return Ok((domains, unseen));
+                return Ok(domains);
             }
             match last {
                 Some(last) if after.as_ref() != Some(&last) => after = Some(last),
@@ -496,14 +458,14 @@ impl Client {
     }
 
     /// Returns the domain `name` held as `id`, with its records.
-    async fn get(&self, name: &dns::Domain, id: &str) -> Call<(Summary, Unseen)> {
+    async fn get(&self, name: &dns::Domain, id: &str) -> Call<Summary> {
         let path = format!("/domains/{id}");
         let answer = sent(&Method::GET, || {
             self.sdk
                 .send_raw(Method::GET, &path, None::<()>, None::<()>, None)
         })
         .await?;
-        http::read(answer)
+        serde_json::from_value(answer)
             .map_err(|error| Failure::Unknown(format!("failed to read domain `{name}`: {error}")))
     }
 }

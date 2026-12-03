@@ -26,7 +26,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 
-use super::{Answer, Api};
+use super::Api;
 use crate::http::{self, Call, Failure};
 
 /// The header naming the jurisdiction a request reaches.
@@ -148,20 +148,6 @@ struct Page {
     result_info: Option<Cursor>,
 }
 
-impl http::Answer for Page {
-    const IGNORED: &'static [&'static str] = &["success", "errors", "messages"];
-
-    fn ignore(value: &mut Json) {
-        http::without(value, Self::IGNORED);
-        if let Some(buckets) = value.pointer_mut("/result/buckets") {
-            <Vec<R2Bucket>>::ignore(buckets);
-        }
-        if let Some(cursor) = value.get_mut("result_info") {
-            Cursor::ignore(cursor);
-        }
-    }
-}
-
 /// A page's buckets.
 #[derive(Debug, Deserialize)]
 struct Buckets {
@@ -174,10 +160,6 @@ struct Cursor {
     cursor: Option<String>,
 }
 
-impl http::Answer for Cursor {
-    const IGNORED: &'static [&'static str] = &["per_page", "total_count"];
-}
-
 /// A bucket, as Cloudflare holds it, in the members locket reads.
 #[derive(Debug, Deserialize)]
 pub(super) struct R2Bucket {
@@ -185,10 +167,6 @@ pub(super) struct R2Bucket {
     pub(super) jurisdiction: Option<String>,
     pub(super) location: Option<String>,
     pub(super) storage_class: Option<String>,
-}
-
-impl http::Answer for R2Bucket {
-    const IGNORED: &'static [&'static str] = &["creation_date"];
 }
 
 /// One Cloudflare account's client: its token, its id and the jurisdictions it lists.
@@ -242,13 +220,9 @@ impl Client {
     }
 
     /// Reads the buckets of `jurisdiction`, page by page, until a page is empty or holds no
-    /// cursor, with the paths of the members locket does not read.
-    pub(super) async fn buckets(
-        &self,
-        jurisdiction: Jurisdiction,
-    ) -> Call<(Vec<R2Bucket>, http::Unseen)> {
+    /// cursor.
+    pub(super) async fn buckets(&self, jurisdiction: Jurisdiction) -> Call<Vec<R2Bucket>> {
         let mut buckets = Vec::new();
-        let mut unseen = http::Unseen::new();
         let mut cursor: Option<String> = None;
         loop {
             let query: Vec<(&str, String)> = [("per_page", PER_PAGE.to_string())]
@@ -256,8 +230,7 @@ impl Client {
                 .chain(cursor.take().map(|cursor| ("cursor", cursor)))
                 .collect();
             let request = self.request(Method::GET, "", jurisdiction).query(&query);
-            let (page, unread): (Page, _) = http::call::<Api, _>(request).await?;
-            unseen.extend(unread);
+            let page: Page = http::call::<Api, _>(request).await?;
             let empty = page.result.buckets.is_empty();
             buckets.extend(page.result.buckets);
             cursor = page
@@ -265,7 +238,7 @@ impl Client {
                 .and_then(|info| info.cursor)
                 .filter(|cursor| !cursor.is_empty());
             if empty || cursor.is_none() {
-                return Ok((buckets, unseen));
+                return Ok(buckets);
             }
         }
     }
@@ -287,8 +260,7 @@ impl Client {
             body["storageClass"] = Json::from(class);
         }
         let request = self.request(Method::POST, "", jurisdiction).json(&body);
-        let (created, _): (Answer<R2Bucket>, _) = http::call::<Api, _>(request).await?;
-        Ok(created.result)
+        super::Client::send(request).await
     }
 
     /// Sets the storage class of the bucket `name` in `jurisdiction` to `class`, and returns it
@@ -302,15 +274,14 @@ impl Client {
         let request = self
             .request(Method::PATCH, &format!("/{name}"), jurisdiction)
             .header(STORAGE_CLASS_HEADER, class);
-        let (updated, _): (Answer<R2Bucket>, _) = http::call::<Api, _>(request).await?;
-        Ok(updated.result)
+        super::Client::send(request).await
     }
 
     /// Deletes the bucket `name` in `jurisdiction`. Cloudflare refuses a bucket that holds
     /// objects, and the failure says so.
     pub(super) async fn remove(&self, jurisdiction: Jurisdiction, name: &str) -> Call<()> {
         let request = self.request(Method::DELETE, &format!("/{name}"), jurisdiction);
-        match http::call::<Api, Answer<Json>>(request).await {
+        match super::Client::send::<Json>(request).await {
             Ok(_) => Ok(()),
             Err(Failure::Refused(message)) if message.contains(NOT_EMPTY) => Err(Failure::Refused(
                 format!("failed to delete bucket `{name}`: not empty ({message})"),

@@ -114,17 +114,14 @@ impl crate::engine::Kind for Kind {
             return Ok(Listing::default());
         };
         let mut listing = Listing::default();
-        let mut unseen = crate::http::Unseen::new();
         for jurisdiction in client.jurisdictions() {
-            let (buckets, unread) = client.buckets(*jurisdiction).await?;
-            unseen.extend(unread);
+            let buckets = client.buckets(*jurisdiction).await?;
             listing.held.extend(
                 buckets
                     .into_iter()
                     .map(|bucket| held_bucket(*jurisdiction, bucket)),
             );
         }
-        listing.notes = crate::http::unread(unseen);
         Ok(listing)
     }
 

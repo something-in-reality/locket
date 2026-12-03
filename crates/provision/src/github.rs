@@ -32,9 +32,9 @@
 //!
 //! Every request is sent again as [`http::retry`] says: a rate limit, a 403 or 429 with
 //! `Retry-After` or with `X-RateLimit-Remaining` at zero until `X-RateLimit-Reset`, is waited out
-//! as GitHub states, and writes keep GitHub's gap of one second. Each answer is read as a type
-//! that names the members locket reads and the members it ignores; the rest are reported unread.
+//! as GitHub states, and writes keep GitHub's gap of one second.
 
+use serde::de::DeserializeOwned;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::LazyLock;
@@ -49,7 +49,7 @@ use secrecy::SecretString;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value as Json;
 
-use crate::http::{self, Answer, Attempt as _, CONNECT, Failure, Pace, REQUEST, Unseen};
+use crate::http::{self, Attempt as _, CONNECT, Failure, Pace, REQUEST};
 
 mod deploy_key;
 mod kinds;
@@ -102,9 +102,9 @@ pub struct Owner {
     repositories: BTreeMap<String, RepositoryTable>,
 }
 
-/// Returns `value`, GitHub's answer, read as `T` ([`http::read`]).
-fn read<T: Answer>(value: Json) -> Reply<(T, Unseen)> {
-    http::read(value)
+/// Returns `value`, GitHub's answer, read as `T`.
+fn read<T: DeserializeOwned>(value: Json) -> Reply<T> {
+    serde_json::from_value(value)
         .map_err(|error| Rejected::unanswered(format!("failed to read the answer: {error}")))
 }
 
@@ -121,16 +121,6 @@ impl UserAnswer {
     fn is_organization(&self) -> bool {
         self.r#type.as_deref() == Some("Organization")
     }
-}
-
-impl Answer for UserAnswer {
-    #[rustfmt::skip]
-    const IGNORED: &'static [&'static str] = &[
-        "id", "node_id", "name", "email", "avatar_url", "gravatar_id", "url", "html_url",
-        "followers_url", "following_url", "gists_url", "starred_url", "subscriptions_url",
-        "organizations_url", "repos_url", "events_url", "received_events_url", "site_admin",
-        "starred_at", "user_view_type",
-    ];
 }
 
 /// Returns the `T` a member holds, or its default where GitHub holds `null` or leaves it out.
@@ -388,13 +378,13 @@ impl Client {
         .await
     }
 
-    /// Returns the object at `route` as `T`, with the paths of its unread members.
-    async fn fetch<T: Answer>(&self, route: &str) -> Reply<(T, Unseen)> {
+    /// Returns the object at `route` as `T`.
+    async fn fetch<T: DeserializeOwned>(&self, route: &str) -> Reply<T> {
         read(self.request(&Method::GET, route, None).await?)
     }
 
     /// Returns the object at `route` as `T`, or `None` when GitHub holds none.
-    async fn find<T: Answer>(&self, route: &str) -> Reply<Option<(T, Unseen)>> {
+    async fn find<T: DeserializeOwned>(&self, route: &str) -> Reply<Option<T>> {
         match self.fetch(route).await {
             Ok(found) => Ok(Some(found)),
             Err(rejected) if rejected.is_absent() => Ok(None),
@@ -408,8 +398,8 @@ impl Client {
     }
 
     /// Returns every object of the list at `route` as `T`, following its `Link` header page by
-    /// page, with the paths of their unread members.
-    async fn list<T: Answer>(&self, route: &str) -> Reply<(Vec<T>, Unseen)> {
+    /// page.
+    async fn list<T: DeserializeOwned>(&self, route: &str) -> Reply<Vec<T>> {
         let joint = if route.contains('?') { '&' } else { '?' };
         let route = format!("/{route}{joint}per_page=100");
         let items = self
@@ -423,8 +413,7 @@ impl Client {
 
     /// Returns the owner `login`, or `None` when GitHub holds none.
     async fn owner(&self, login: &str) -> Reply<Option<UserAnswer>> {
-        let owner = self.find::<UserAnswer>(&format!("users/{login}")).await?;
-        Ok(owner.map(|(owner, _)| owner))
+        self.find(&format!("users/{login}")).await
     }
 
     /// Returns the owner `login` as GitHub holds it, or refuses where it holds none.
@@ -441,12 +430,12 @@ impl Client {
 
     /// Returns the repositories of `owner`, the client's login: the organization's, or the
     /// token's user's own.
-    async fn repositories(&self, owner: &UserAnswer) -> Reply<(Vec<RepositoryAnswer>, Unseen)> {
+    async fn repositories(&self, owner: &UserAnswer) -> Reply<Vec<RepositoryAnswer>> {
         let login = self.login.as_str();
         if owner.is_organization() {
             return self.list(&format!("orgs/{login}/repos?type=all")).await;
         }
-        let (token, _): (UserAnswer, _) = self.fetch("user").await?;
+        let token: UserAnswer = self.fetch("user").await?;
         if token.login != owner.login {
             return Err(Rejected::refused(format!(
                 "token of `{}` not permitted to list repositories of user `{login}`",

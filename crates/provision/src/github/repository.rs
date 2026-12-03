@@ -8,7 +8,7 @@ use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json, json};
 
-use crate::http::{self, Answer};
+use crate::http::{self};
 
 use super::deploy_key::DeployKey;
 use super::{Client, Refusal, Rejected, Reply};
@@ -138,38 +138,6 @@ impl RepositoryAnswer {
     }
 }
 
-impl Answer for RepositoryAnswer {
-    #[rustfmt::skip]
-    const IGNORED: &'static [&'static str] = &[
-        // Identity, ownership and state GitHub derives.
-        "node_id", "full_name", "owner", "fork", "disabled", "permissions", "role_name",
-        "temp_clone_token", "license", "code_of_conduct", "organization", "parent", "source",
-        "template_repository", "master_branch", "anonymous_access_enabled", "language", "size",
-        "created_at", "updated_at", "pushed_at",
-        // Counts.
-        "forks", "forks_count", "open_issues", "open_issues_count", "watchers",
-        "watchers_count", "stargazers_count", "subscribers_count", "network_count",
-        // The address of the repository and of each of its resources.
-        "url", "html_url", "git_url", "ssh_url", "clone_url", "svn_url", "mirror_url",
-        "archive_url", "assignees_url", "blobs_url", "branches_url", "collaborators_url",
-        "comments_url", "commits_url", "compare_url", "contents_url", "contributors_url",
-        "deployments_url", "downloads_url", "events_url", "forks_url", "git_commits_url",
-        "git_refs_url", "git_tags_url", "hooks_url", "issue_comment_url", "issue_events_url",
-        "issues_url", "keys_url", "labels_url", "languages_url", "merges_url",
-        "milestones_url", "notifications_url", "pulls_url", "releases_url",
-        "stargazers_url", "statuses_url", "subscribers_url", "subscription_url", "tags_url",
-        "teams_url", "trees_url",
-        // Settings locket does not manage.
-        "homepage", "default_branch", "is_template", "topics", "has_pages", "has_downloads",
-        "has_discussions", "has_pull_requests", "pull_request_creation_policy",
-        "allow_forking", "web_commit_signoff_required", "allow_merge_commit",
-        "allow_squash_merge", "allow_rebase_merge", "allow_auto_merge", "allow_update_branch",
-        "delete_branch_on_merge", "use_squash_pr_title_as_default", "squash_merge_commit_title",
-        "squash_merge_commit_message", "merge_commit_title", "merge_commit_message",
-        "security_and_analysis", "custom_properties",
-    ];
-}
-
 impl Client {
     /// Archives the repository at `route`, or unarchives it.
     pub(super) async fn archive(&self, route: &str, archived: bool) -> Reply<()> {
@@ -218,7 +186,7 @@ impl Client {
 
     /// Returns the owner's repository `name` as GitHub holds it, read again.
     pub(super) async fn repository(&self, name: &str) -> Reply<RepositoryAnswer> {
-        let (repository, _) = self.fetch(&format!("repos/{}/{name}", self.login)).await?;
+        let repository = self.fetch(&format!("repos/{}/{name}", self.login)).await?;
         Ok(repository)
     }
 

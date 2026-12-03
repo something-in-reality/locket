@@ -44,15 +44,13 @@ impl Kind for Organization {
         if !owner.is_organization() {
             return Err(c.not_organization().into());
         }
-        let (organization, unseen): (OrganizationAnswer, _) =
-            c.fetch(&format!("orgs/{}", c.login)).await?;
+        let organization: OrganizationAnswer = c.fetch(&format!("orgs/{}", c.login)).await?;
         let held = vec![Held {
             key: Login::new(&c.login),
             id: organization.id.to_string(),
             state: organization.state(),
         }];
-        let mut notes = crate::http::unread(unseen);
-        notes.extend(unreturned(declared, &held));
+        let notes = unreturned(declared, &held);
         Ok(Listing {
             held,
             notes,

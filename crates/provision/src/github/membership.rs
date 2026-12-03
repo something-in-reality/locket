@@ -7,8 +7,6 @@ use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::to_value;
 
-use crate::http::{Answer, Unseen};
-
 use super::{Client, Reply, UserAnswer, read};
 
 /// A user's role in an organization.
@@ -36,14 +34,6 @@ pub(super) struct MembershipAnswer {
     pub(super) role: Role,
 }
 
-impl Answer for MembershipAnswer {
-    #[rustfmt::skip]
-    const IGNORED: &'static [&'static str] = &[
-        "url", "state", "direct_membership", "enterprise_teams_providing_indirect_membership",
-        "organization_url", "organization", "user", "permissions",
-    ];
-}
-
 impl Client {
     /// Returns the members of the organization `login`, listed by role, and those of `declared`
     /// that the lists lack: an invitation not yet accepted is a membership, held as the role it
@@ -52,20 +42,18 @@ impl Client {
         &self,
         login: &str,
         declared: &[&str],
-    ) -> Reply<(Vec<(String, Role)>, Unseen)> {
+    ) -> Reply<Vec<(String, Role)>> {
         let known: BTreeMap<String, &str> = declared
             .iter()
             .rev()
             .map(|user| (user.to_lowercase(), *user))
             .collect();
         let mut members = Vec::new();
-        let mut unseen = Unseen::new();
         let mut seen = BTreeSet::new();
         for role in [Role::Admin, Role::Member] {
             let name: &str = role.into();
             let route = format!("orgs/{login}/members?role={name}");
-            let (users, more): (Vec<UserAnswer>, _) = self.list(&route).await?;
-            unseen.extend(more);
+            let users: Vec<UserAnswer> = self.list(&route).await?;
             for user in users {
                 let lower = user.login.to_lowercase();
                 let spelled = known.get(&lower).copied().unwrap_or(user.login.as_str());
@@ -78,12 +66,11 @@ impl Client {
                 continue;
             }
             let route = format!("orgs/{login}/memberships/{user}");
-            if let Some((membership, more)) = self.find::<MembershipAnswer>(&route).await? {
-                unseen.extend(more);
+            if let Some(membership) = self.find::<MembershipAnswer>(&route).await? {
                 members.push((user.to_owned(), membership.role));
             }
         }
-        Ok((members, unseen))
+        Ok(members)
     }
 
     /// Sets the role of `user` in the owner's organization, which invites a user who is not a
@@ -96,7 +83,7 @@ impl Client {
         let route = format!("orgs/{}/memberships/{user}", self.login);
         let body = to_value(member).expect("a role serializes");
         let answer = self.request(&Method::PUT, &route, Some(&body)).await?;
-        Ok(read(answer)?.0)
+        read(answer)
     }
 
     /// Removes `user` from the owner's organization, or cancels the invitation not yet accepted.

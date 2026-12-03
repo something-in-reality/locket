@@ -28,6 +28,7 @@
 //! overwriting it whole, so its comment and tags are kept; a proxied record's TTL is 1. A client
 //! looks its zone up once.
 
+use serde::de::DeserializeOwned;
 use std::fmt;
 
 use reqwest::{Method, RequestBuilder};
@@ -36,7 +37,7 @@ use serde::Deserialize;
 use serde_json::Value as Json;
 use tokio::sync::OnceCell;
 
-use crate::http::{self, Call, Failure, Unseen};
+use crate::http::{self, Call, Failure};
 
 mod dns;
 pub mod kinds;
@@ -61,30 +62,12 @@ struct Answer<T> {
     result_info: Option<ResultInfo>,
 }
 
-impl<T: http::Answer> http::Answer for Answer<T> {
-    const IGNORED: &'static [&'static str] = &["success", "errors", "messages"];
-
-    fn ignore(value: &mut Json) {
-        http::without(value, Self::IGNORED);
-        if let Some(result) = value.get_mut("result") {
-            T::ignore(result);
-        }
-        if let Some(info) = value.get_mut("result_info") {
-            ResultInfo::ignore(info);
-        }
-    }
-}
-
 /// A list's paging.
 #[derive(Debug, Default, Deserialize)]
 struct ResultInfo {
     per_page: Option<u32>,
     total_count: Option<u32>,
     total_pages: Option<u32>,
-}
-
-impl http::Answer for ResultInfo {
-    const IGNORED: &'static [&'static str] = &["page", "count"];
 }
 
 impl ResultInfo {
@@ -105,8 +88,6 @@ struct CloudflareZone {
     id: String,
     name: Option<String>,
 }
-
-impl http::Answer for CloudflareZone {}
 
 /// One account's client: its token, its zone, whose id it looks up once, and the id of the
 /// locket whose marked records it reads.
@@ -178,34 +159,30 @@ impl Client {
             .bearer_auth(self.token.expose_secret())
     }
 
-    /// Sends `request` as [`http::call`] does, and reads the answer's result as `T`, with the
-    /// answer's paging and the paths of its members locket does not read.
-    async fn send<T: http::Answer>(request: RequestBuilder) -> Call<(T, ResultInfo, Unseen)> {
-        let (answer, unseen): (Answer<T>, _) = http::call::<Api, _>(request).await?;
-        let info = answer.result_info.unwrap_or_default();
-        Ok((answer.result, info, unseen))
+    /// Sends `request` as [`http::call`] does, and reads the answer's result as `T`.
+    async fn send<T: DeserializeOwned>(request: RequestBuilder) -> Call<T> {
+        let answer: Answer<T> = http::call::<Api, _>(request).await?;
+        Ok(answer.result)
     }
 
     /// Returns every object of the list at `path`, page by page, until a page is empty or the
-    /// answer names it the last, with the paths of the pages' members locket does not read.
-    async fn list<T: http::Answer>(&self, path: &str) -> Call<(Vec<T>, Unseen)> {
+    /// answer names it the last.
+    async fn list<T: DeserializeOwned>(&self, path: &str) -> Call<Vec<T>> {
         let mut items = Vec::new();
-        let mut unseen = Unseen::new();
         for page in 1.. {
             let query = [
                 ("per_page", PER_PAGE.to_string()),
                 ("page", page.to_string()),
             ];
             let request = self.request(Method::GET, path).query(&query);
-            let (found, info, unread): (Vec<T>, _, _) = Client::send(request).await?;
-            unseen.extend(unread);
-            let empty = found.is_empty();
-            items.extend(found);
-            if empty || info.is_last(page) {
+            let answer: Answer<Vec<T>> = http::call::<Api, _>(request).await?;
+            let empty = answer.result.is_empty();
+            items.extend(answer.result);
+            if empty || answer.result_info.unwrap_or_default().is_last(page) {
                 break;
             }
         }
-        Ok((items, unseen))
+        Ok(items)
     }
 
     /// Returns the id of the zone named as the client's: a refusal when the token reaches no zone
@@ -213,7 +190,7 @@ impl Client {
     async fn lookup(&self) -> Call<String> {
         let zone = &self.zone;
         let request = self.request(Method::GET, "zones").query(&[("name", zone)]);
-        let (zones, _, _): (Vec<CloudflareZone>, _, _) = Client::send(request).await?;
+        let zones: Vec<CloudflareZone> = Client::send(request).await?;
         let named: Vec<CloudflareZone> = zones
             .into_iter()
             .filter(|found| {

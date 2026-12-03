@@ -933,8 +933,7 @@ async fn a_list_follows_its_next_page() {
         .insert_header("link", format!("<{next}>; rel=\"next\"").as_str());
     serve(&server, "GET", "orgs/o/members", first).await;
     let github = client("", &server);
-    let (users, _): (Vec<UserAnswer>, _) =
-        (github.client.list("orgs/o/members").await).expect("listed");
+    let users: Vec<UserAnswer> = (github.client.list("orgs/o/members").await).expect("listed");
     let logins: Vec<&str> = users.iter().map(|user| user.login.as_str()).collect();
     assert_eq!(logins, ["first", "second"]);
 }
@@ -962,21 +961,6 @@ async fn a_users_repositories_are_the_tokens_own() {
             json!({ "description": "", "visibility": "private", "has_issues": true })
         )]
     );
-}
-
-// A read reports the paths of the members of GitHub's answers that locket neither reads nor
-// names as ignored.
-#[test]
-fn a_read_reports_the_members_it_does_not_read() {
-    use crate::github::repository::RepositoryAnswer;
-
-    let (repositories, unseen) = crate::github::read::<Vec<RepositoryAnswer>>(json!([{
-        "id": 1, "name": "r", "topics": [], "url": "u", "owner": { "login": "o" },
-        "brand_new": true,
-    }]))
-    .expect("read");
-    assert_eq!(repositories.len(), 1);
-    assert_eq!(unseen.into_iter().collect::<Vec<_>>(), ["[].brand_new"]);
 }
 
 /// Returns an answer of 200 with `body`, as GitHub answers.

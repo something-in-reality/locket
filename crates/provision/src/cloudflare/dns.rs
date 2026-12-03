@@ -8,7 +8,7 @@ use declaration::dns::{Domain, Type};
 use serde::Deserialize;
 use serde_json::Value as Json;
 
-use crate::http::{self, Call, Failure};
+use crate::http::{Call, Failure};
 use crate::mark;
 
 use super::Client;
@@ -100,8 +100,7 @@ impl Record {
     }
 }
 
-/// A DNS record, as Cloudflare holds it, in the members locket reads. A record's `data`, which
-/// holds the value of a CAA, SRV or HTTPS record, is not ignored and is named unread.
+/// A DNS record, as Cloudflare holds it, in the members locket reads.
 #[derive(Debug, Deserialize)]
 pub(super) struct CloudflareRecord {
     pub(super) id: String,
@@ -112,14 +111,6 @@ pub(super) struct CloudflareRecord {
     pub(super) proxied: Option<bool>,
     pub(super) priority: Option<u16>,
     pub(super) comment: Option<String>,
-}
-
-impl http::Answer for CloudflareRecord {
-    #[rustfmt::skip]
-    const IGNORED: &'static [&'static str] = &[
-        "tags", "meta", "settings", "private_routing", "proxiable", "created_on",
-        "modified_on", "comment_modified_on", "tags_modified_on", "zone_id", "zone_name",
-    ];
 }
 
 /// Returns `name` in Punycode, the form Cloudflare holds a name in, lower case; an error when a
@@ -249,18 +240,12 @@ impl Client {
         }
     }
 
-    /// Returns the records of the zone, held as `id`, that the client reads, with the paths of
-    /// the members locket does not read.
-    pub(super) async fn read_records(
-        &self,
-        id: &str,
-    ) -> Call<(Vec<CloudflareRecord>, http::Unseen)> {
-        let (records, unseen): (Vec<CloudflareRecord>, _) =
-            self.list(&format!("zones/{id}/dns_records")).await?;
-        let read = records
+    /// Returns the records of the zone, held as `id`, that the client reads.
+    pub(super) async fn read_records(&self, id: &str) -> Call<Vec<CloudflareRecord>> {
+        let records: Vec<CloudflareRecord> = self.list(&format!("zones/{id}/dns_records")).await?;
+        Ok(records
             .into_iter()
             .filter(|record| self.reads(record))
-            .collect();
-        Ok((read, unseen))
+            .collect())
     }
 }

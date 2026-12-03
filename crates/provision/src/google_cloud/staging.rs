@@ -73,9 +73,7 @@ impl Client<'_> {
     /// Returns Cloud Storage's answer to `request` as JSON.
     pub(super) async fn storage(&self, request: RequestBuilder) -> Call<Json> {
         let request = self.authorized(request).await?;
-        http::call::<Storage, Json>(request)
-            .await
-            .map(|(answer, _)| answer)
+        http::call::<Storage, Json>(request).await
     }
 
     /// Returns `path` of Cloud Storage's JSON API.
@@ -127,7 +125,7 @@ impl Client<'_> {
         let query = [("project", self.project.clone())];
         let request = self.http.get(self.url("storage/v1/b")).query(&query);
         let request = self.authorized(request).await?;
-        let (buckets, _): (Vec<Bucket>, _) = google::list::<Storage, _>(request).await?;
+        let buckets: Vec<Bucket> = google::list::<Storage, _>(request).await?;
         Ok(buckets)
     }
 
@@ -139,7 +137,7 @@ impl Client<'_> {
         ];
         let request = self.http.get(self.url("storage/v1/b")).query(&query);
         let request = self.authorized(request).await?;
-        let (buckets, _): (Vec<Bucket>, _) = google::list::<Storage, _>(request).await?;
+        let buckets: Vec<Bucket> = google::list::<Storage, _>(request).await?;
         Ok(self.staging_buckets(buckets))
     }
 

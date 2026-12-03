@@ -6,7 +6,7 @@ use reqwest::Url;
 use serde::Deserialize;
 
 use crate::google;
-use crate::http::{Answer, Call, Failure};
+use crate::http::{Call, Failure};
 
 use super::staging::Storage;
 use super::{Client, called};
@@ -41,8 +41,6 @@ struct Stored {
     name: String,
     generation: String,
 }
-
-impl Answer for Stored {}
 
 impl Client<'_> {
     /// Returns each disk of the project, of every zone, with the scope that holds it, as the
@@ -154,7 +152,7 @@ impl Client<'_> {
         let query = [("versions", "true")];
         let request = self.http.get(self.url(&format!("storage/v1/b/{name}/o")));
         let request = self.authorized(request.query(&query)).await?;
-        let (objects, _): (Vec<Stored>, _) = google::list::<Storage, _>(request).await?;
+        let objects: Vec<Stored> = google::list::<Storage, _>(request).await?;
         for object in objects {
             let mut url = Url::parse(&self.url(&format!("storage/v1/b/{name}/o")))
                 .map_err(|error| Failure::Refused(format!("invalid storage url: {error}")))?;

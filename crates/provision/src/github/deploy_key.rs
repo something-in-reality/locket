@@ -5,8 +5,6 @@ use reqwest::Method;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value as Json, json};
 
-use crate::http::{Answer, Unseen};
-
 use super::{Client, Rejected, Reply, read};
 
 /// `[deploy-keys."<title>"]`: a deploy key, in GitHub's fields.
@@ -54,13 +52,6 @@ impl KeyAnswer {
     }
 }
 
-impl Answer for KeyAnswer {
-    #[rustfmt::skip]
-    const IGNORED: &'static [&'static str] = &[
-        "url", "verified", "created_at", "added_by", "last_used", "enabled",
-    ];
-}
-
 /// Returns a key's type and base64, which identify it: its comment and the whitespace around
 /// the tokens are not part of the key.
 pub(super) fn key_tokens(key: &str) -> Option<(&str, &str)> {
@@ -70,7 +61,7 @@ pub(super) fn key_tokens(key: &str) -> Option<(&str, &str)> {
 
 impl Client {
     /// Returns the deploy keys of the owner's repository `name`.
-    pub(super) async fn keys(&self, name: &str) -> Reply<(Vec<KeyAnswer>, Unseen)> {
+    pub(super) async fn keys(&self, name: &str) -> Reply<Vec<KeyAnswer>> {
         self.list(&format!("repos/{}/{name}/keys", self.login))
             .await
     }
@@ -86,7 +77,7 @@ impl Client {
         let route = format!("repos/{}/{repository}/keys", self.login);
         let body = json!({ "title": title, "key": key.key, "read_only": key.read_only });
         let answer: Json = self.request(&Method::POST, &route, Some(&body)).await?;
-        Ok(read::<KeyAnswer>(answer)?.0)
+        read(answer)
     }
 
     /// Deletes the deploy key held as `id` of the owner's repository `repository`.

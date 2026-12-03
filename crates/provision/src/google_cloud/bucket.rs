@@ -20,7 +20,7 @@ use serde::Deserialize;
 use serde_json::{Value as Json, json};
 
 use crate::google;
-use crate::http::{self, Answer, Call, Failure};
+use crate::http::{self, Call, Failure};
 use crate::mark;
 
 use super::federation::Iam;
@@ -81,27 +81,11 @@ struct Account {
     description: Option<String>,
 }
 
-impl Answer for Account {
-    const IGNORED: &'static [&'static str] = &[
-        "name",
-        "projectId",
-        "uniqueId",
-        "displayName",
-        "etag",
-        "oauth2ClientId",
-        "disabled",
-    ];
-}
-
 /// A bucket's IAM policy, as Cloud Storage answers it and takes it.
 #[derive(Debug, Deserialize)]
 struct Policy {
     #[serde(default)]
     bindings: Vec<Binding>,
-}
-
-impl Answer for Policy {
-    const IGNORED: &'static [&'static str] = &["kind", "resourceId", "version", "etag"];
 }
 
 /// A binding of a bucket's IAM policy: a role and its members.
@@ -112,18 +96,12 @@ struct Binding {
     members: Vec<String>,
 }
 
-impl Answer for Binding {
-    const IGNORED: &'static [&'static str] = &["condition"];
-}
-
 /// An object of a bucket as a list of it answers, with only its creation time.
 #[derive(Debug, Deserialize)]
 struct Created {
     #[serde(rename = "timeCreated")]
     created: Timestamp,
 }
-
-impl Answer for Created {}
 
 /// Returns whether `failure` says one of the service accounts `emails` does not exist: IAM
 /// answers so for a service account made seconds before, which the other Google APIs do not yet
@@ -168,8 +146,6 @@ struct SoftDelete {
     retention: String,
 }
 
-impl Answer for Bucket {}
-
 /// Returns the soft delete policy of `retention` seconds, `None` for none, as Cloud Storage takes
 /// it.
 fn soft_delete(retention: Option<u64>) -> Json {
@@ -182,7 +158,7 @@ impl Client<'_> {
     pub(super) async fn service_account(&self) -> Call<Option<String>> {
         let url = self.iam(&format!("v1/projects/{}/serviceAccounts", self.project));
         let request = self.authorized(self.http.get(url)).await?;
-        let (accounts, _): (Vec<Account>, _) = google::list::<Iam, _>(request).await?;
+        let accounts: Vec<Account> = google::list::<Iam, _>(request).await?;
         let email = self.locket.email(&self.project);
         let ours = accounts.into_iter().find(|account| {
             account.email == email && self.locket.owns(account.description.as_deref())
@@ -219,7 +195,7 @@ impl Client<'_> {
     pub(super) async fn members(&self, name: &str) -> Call<Vec<String>> {
         let request = self.http.get(self.url(&format!("storage/v1/b/{name}/iam")));
         let request = self.authorized(request).await?;
-        let (policy, _): (Policy, _) = http::call::<Storage, _>(request).await?;
+        let policy: Policy = http::call::<Storage, _>(request).await?;
         let mut members: Vec<String> = policy
             .bindings
             .into_iter()
@@ -238,7 +214,7 @@ impl Client<'_> {
         ];
         let request = self.http.get(self.url(&format!("storage/v1/b/{name}/o")));
         let request = self.authorized(request.query(&query)).await?;
-        let (objects, _): (Vec<Created>, _) = google::list::<Storage, _>(request).await?;
+        let objects: Vec<Created> = google::list::<Storage, _>(request).await?;
         Ok(objects.into_iter().map(|object| object.created).max())
     }
 
@@ -298,7 +274,7 @@ impl Client<'_> {
     pub(super) async fn get_bucket(&self, name: &str) -> Call<Bucket> {
         let request = self.http.get(self.url(&format!("storage/v1/b/{name}")));
         let request = self.authorized(request).await?;
-        let (bucket, _): (Bucket, _) = http::call::<Storage, _>(request).await?;
+        let bucket: Bucket = http::call::<Storage, _>(request).await?;
         Ok(bucket)
     }
 

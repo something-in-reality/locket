@@ -42,7 +42,7 @@ impl Kind for Membership {
             };
         }
         let declared: Vec<&str> = declared.iter().map(|(user, _)| user.as_str()).collect();
-        let (members, unseen) = c.members(&c.login, &declared).await?;
+        let members = c.members(&c.login, &declared).await?;
         Ok(Listing {
             held: members
                 .into_iter()
@@ -52,8 +52,7 @@ impl Kind for Membership {
                     state: Member { role },
                 })
                 .collect(),
-            notes: crate::http::unread(unseen),
-            failed: Vec::new(),
+            ..Listing::default()
         })
     }
 

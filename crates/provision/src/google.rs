@@ -4,9 +4,10 @@
 
 use reqwest::RequestBuilder;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::Value as Json;
 
-use crate::http::{self, Answer, Api, Call, Failure, Unseen};
+use crate::http::{self, Api, Call, Failure};
 
 /// Returns `key`, Google Cloud's token, as a service account's key: the JSON `google-cloud-auth`
 /// builds its credentials from. Installs ring as rustls's default provider, which the key's
@@ -32,10 +33,6 @@ pub(crate) struct Page<T> {
     /// The items.
     #[serde(
         default = "Vec::new",
-        alias = "users",
-        alias = "groups",
-        alias = "members",
-        alias = "sendAs",
         alias = "accounts",
         alias = "workloadIdentityPools",
         alias = "workloadIdentityPoolProviders"
@@ -46,34 +43,10 @@ pub(crate) struct Page<T> {
     pub(crate) next_page_token: Option<String>,
 }
 
-impl<T: Answer> Answer for Page<T> {
-    const IGNORED: &'static [&'static str] = &["kind", "etag"];
-
-    fn ignore(value: &mut Json) {
-        http::without(value, Self::IGNORED);
-        for items in [
-            "items",
-            "users",
-            "groups",
-            "members",
-            "sendAs",
-            "accounts",
-            "workloadIdentityPools",
-            "workloadIdentityPoolProviders",
-        ] {
-            if let Some(items) = value.get_mut(items) {
-                <Vec<T>>::ignore(items);
-            }
-        }
-    }
-}
-
 /// Returns every item of the list `request` reads, of `A`'s API, page by page: `request`, then
-/// `request` with each page's token as `pageToken`, until a page names none; with the paths of
-/// the pages' members locket does not read.
-pub(crate) async fn list<A: Api, T: Answer>(request: RequestBuilder) -> Call<(Vec<T>, Unseen)> {
+/// `request` with each page's token as `pageToken`, until a page names none.
+pub(crate) async fn list<A: Api, T: DeserializeOwned>(request: RequestBuilder) -> Call<Vec<T>> {
     let mut items = Vec::new();
-    let mut unseen = Unseen::new();
     let mut next: Option<String> = None;
     loop {
         let page = request
@@ -83,12 +56,11 @@ pub(crate) async fn list<A: Api, T: Answer>(request: RequestBuilder) -> Call<(Ve
             Some(token) => page.query(&[("pageToken", token)]),
             None => page,
         };
-        let (page, unread): (Page<T>, _) = http::call::<A, _>(page).await?;
-        unseen.extend(unread);
+        let page: Page<T> = http::call::<A, _>(page).await?;
         items.extend(page.items);
         next = page.next_page_token.filter(|token| !token.is_empty());
         if next.is_none() {
-            return Ok((items, unseen));
+            return Ok(items);
         }
     }
 }
