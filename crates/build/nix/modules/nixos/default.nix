@@ -11,11 +11,13 @@
 {
   imports = [
     self.inputs.hjem.nixosModules.default
+    self.inputs.impermanence.nixosModules.default
     (import ../locket.nix { inherit self; })
     (import ../files.nix { inherit source; })
     (import ../configuration-json.nix { inherit self configuration source; })
     ./boot.nix
     ./filesystem.nix
+    ./persistence.nix
     ./image.nix
     ./locket.nix
     ./sshd.nix
