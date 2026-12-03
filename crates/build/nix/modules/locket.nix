@@ -166,7 +166,7 @@ in
     networking.hostName = lib.mkIf (cfg.name != null) cfg.name;
     environment.systemPackages = [ config.services.locket.package ];
     # First, so no `Host` or `Match` block of another module's holds it.
-    programs.ssh.extraConfig = lib.mkBefore "Include ~/.ssh/locket/*/config";
+    programs.ssh.extraConfig = lib.mkBefore "Include %d/.ssh/locket/*/config";
     environment.etc."locket/membership.toml" = lib.mkIf (cfg.membership != null) {
       source = (pkgs.formats.toml { }).generate "membership.toml" cfg.membership;
     };
