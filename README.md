@@ -113,7 +113,7 @@ A command runs on the nearest locket from the current directory up; `-C <DIR>` s
 - A Mac's switch has no trial.
 - Two lockets that share one Resend team remove each other's domains.
 - A machine that already runs NixOS is not adopted; a host is created by locket.
-- A host runs an app's HTTP handler only; it hands an app no records.
+- An app handles records in no order: none of one key waits for another.
 
 ## Built on
 

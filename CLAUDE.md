@@ -49,8 +49,8 @@ crates/closure/       a nix closure as a hash sequence: added from nix's store, 
 crates/declaration/   the locket's file, the tree walk, secrets, accounts/
 crates/build/         the locket's flake, evaluation, each host's configuration, images and disks
 crates/build/nix/     lib.compose, lib.locket, lib.outputs, options.locket, the NixOS and darwin modules
-crates/app/           the runtime apps run in: wasmtime, `wasi:http/service`, `locket:app`'s handler
-crates/app/template/  the repository `locket new app` writes: `app-template`, `wit/app.wit`
+crates/app/           the runtime apps run in: wasmtime, `wasi:http/service`, an app's topics as WIT
+crates/app/template/  the repository `locket new app` writes: `app-template`, its `wit/`
 crates/gateway/       the public edge: HTTPS by ACME and TCP to listeners, over iroh to their hosts
 crates/daemon/        `locket daemon`: one process over a platform, systemd's or launchd's, and its switch
 bin/locket/           the commands: deploy's pipeline, discovery, how a machine is created, settings
@@ -211,8 +211,8 @@ way, `log::Log::fold`; batches are stored at least once, so every fold is idempo
 | `Diagnostic` | A journal entry |
 | `Progress` | A stage of a host's way to its system (build, fetch, switch, confirm) with its counts: derivations built, as nix's `Builds` activity reports them, and bytes of the closure held |
 | `Entry` | An app's key and value on its own topic `<app>/<name>`, the newest entry of a key as a Kafka Streams changelog topic holds it, and the blobs it names |
-| `Position` | The newest record of one input an app's host has handled, committed in the batch of its entries, and the topics they wrote |
-| `Load` | Each app a host runs that failed to load, with why, appended as its process starts when it differs from the host's newest |
+| `Position` | An app's acknowledgement of one record of an input, on its topic `<app>/position` in the batch of the entries handling it wrote: the record, the input's committed offset, and the topics written |
+| `Load` | Every app a host runs and each that failed to load, with why, appended as its process starts when it differs from the host's newest |
 | `Job` | Derivations `locket build` submits, or its withdrawal |
 | `Run` | A builder's take of a job, then its outcome |
 
@@ -313,13 +313,33 @@ the backing store.
 
 ### Apps
 
-An app is a WebAssembly component that serves HTTP, handles the log's records into its own topics,
-or both: the runtime is `app`'s, and the tasks that run it and keep its blobs are `daemon`'s. The
-component is `component.wasm` of the package `packages.<system>.default` the app's flake builds,
-part of each running host's system and so built with it; the host's process configuration names
-it with the app's domain (`apps.nix`). The process serves each app at its domain
-through the host's origin, a failed app answering `503` and named in the host's `Load`, which
-`status` prints beneath the host.
+An app is a WebAssembly component that serves HTTP, is a function from a record of the log to
+records of its own topics, or both: the runtime is `app`'s, and the tasks that run it and keep its
+blobs are `daemon`'s. The component is `component.wasm` of the package `packages.<system>.default`
+the app's flake builds, part of each running host's system and so built with it; the host's
+process configuration names it with the app's domain (`apps.nix`). The process serves each app at
+its domain through the host's origin, a failed app answering `503` and named in the host's
+`Load`, which `status` prints beneath the host.
+
+An app's topics are WIT: each is an interface of the app's package `<app>:topics` holding the type
+of its values and `handle: async func(key: list<u8>, value: option<T>, blobs: list<blob>) ->
+result<_, refusal>`, as `wasi:http/handler` is for requests. An app imports its own topics and
+calls `handle` to append; it exports each topic it reads, of any app, and is handed each record
+there. Its inputs and outputs are read from the component at load, its world otherwise the
+`locket:app` world of `template/wit/deps/locket-app/app.wit`, which gives it the locket's blobs. A
+value crosses into and out of an instance as its WIT type, checked by the canonical ABI, and is
+stored as its WAVE text, parsed as the type the handing app takes; a value that does not parse is
+acknowledged unhandled. An app is refused that imports another app's topic, or a topic while its
+name is no WIT namespace.
+
+An app holds no state between records: a record and the blobs it names are all it is handed, and
+an app that needs memory reads it as an input, its own topic fed back. Records are therefore
+independent, and the hosts that run an app, each with a pool of workers, take its records as
+builders take jobs: a worker hands an unacknowledged record to a new instance and commits what it
+appended with the record's `Position` in one batch on `<app>/position`, conditional on that
+topic's newest record; a conflict refolds, dropping the answer if the record is acknowledged then
+and committing again otherwise. A record is handed at least once and its records are committed
+once, in no order across records.
 
 ### Gateway
 
@@ -343,7 +363,7 @@ runs (`log`, `daemon`, `switch`, `sshd`) is hidden and listed by `locket help --
 | Hosts | Trial activation on macOS; tunables; removing objects no tag reaches from the bucket, which only grows; a single blob larger than the room above `min_free` flowing through a store host's disk, which streaming its ranges into a multipart upload lifts; an overall bound on a read-through of an evicted blob, whose wait for disk room and download only Cloud Storage's client bounds, per connect and per read |
 | Bucket | A producer keeping a blob until it is in the system of record, which a backup needs: a snapshot reuses an unchanged file's blob, so one lost between a store host's disk and its bucket is a hole no later snapshot repairs. The one change: on a store with a bucket, `object`'s observe admission waits until the bucket holds each blob asked for (the set of uploaded blobs a `watch` the wait is woken by), then restores and admits as now, so `Store::await_completion` returns once a store host with a bucket holds the content there, and one without holds it on disk; `await_completion` of this endpoint's own id answers from this store by the same rule; the own-host branch of `daemon::tasks::holds` calls it after the `KEPT` tag. The Taker's `TAKEN` release already follows `tasks::stored`; no record or store is added. `deploy` and an app's producer then wait for the bucket too |
 | Accounts | Removing a Resend domain whose host's previous system the machine running `deploy` does not hold or whose key no longer opens; a mark on a Resend domain, so two lockets sharing one Resend team remove each other's domains |
-| Apps | Apps handling records: an app's inputs are to be read from its component's WIT imports (a producing app's `<app>:topics/<topic>` interface); until then a host runs an app's HTTP handler only. Authority over the apps' topics: any host writes `position` and `<app>/<name>` until the `Declaration`'s next version lists each host's apps. One host per app, which a conditional commit on the app's position would hold. An app's outbound HTTP through the gateway, the host's `wasi:http` outgoing hook dialling the gateway over iroh |
+| Apps | Authority over the apps' topics: any host writes `<app>/position` and `<app>/<name>` until the `Declaration`'s next version lists each host's apps. Ordered handling per key, absent because a stateless app's records are independent: an app that needs it, such as one folding its own topic fed back, would need a partition of each input by key with one worker per partition. An HTTP handler appending to a topic: its instance has no call to append to. A topic's type defined outside its interface or `locket:app/types`, whose interface a consumer imports with no instance to link. Refusing at load a consumer whose topic's WIT differs from its producer's, which needs the producer's type where the consumer loads, as a record of it in the log: a record that does not parse as the consumer's type is acknowledged unhandled, and one parses when the two types differ only in option fields it leaves out. An app's outbound HTTP through the gateway, the host's `wasi:http` outgoing hook dialling the gateway over iroh |
 | Gateway | `status`'s roles column, read from the topology, which does not hold `gateway`. Once the relay or outbound traffic need the role in the log, it enters the `Topology` over two releases |
 
 A third-party service's own outbound connections are not routed by locket: they are its module's
@@ -434,7 +454,7 @@ locket ssh laptop -- sh -c 'cd <clone> && nix develop -c cargo check -p daemon -
 |---|---|
 | Writing | Rust RFC and std rustdoc idioms. Comments state what the code does: concise, technical, affirmative; never history or alternatives |
 | Types | Parse, don't validate. Standard traits (`FromStr`, `Display`, `From`, `TryFrom`) over bespoke methods |
-| Formats | TOML for configuration, postcard on the wire and at rest, JSON where nix speaks it |
+| Formats | TOML for configuration, postcard on the wire and at rest, JSON where nix speaks it; an app's value as its WAVE text, wasmtime's `wave` |
 | Versions | The release version is one line in `nix/package.nix`; the crates are `0.0.0`. A persisted form that changes bumps its `identity::Format` version |
 | Commits | Conventional commits; a breaking change carries `!`. No attribution trailers |
 
@@ -487,8 +507,8 @@ change to a record or to the log's wire reaches the hosts in two releases:
 - `protocol/tests/golden.rs`'s `previous_release_reads_what_this_build_appends` holds the records
   on that path to the last tagged release's bytes, and is updated at each release.
 - A new topic is off that path: a previous release's daemon never folds it, and its log host
-  takes it from a signed process alone. So the apps' `position` and `<app>/<name>` topics are
-  written once the log's host runs a release that admits hosts to them; likewise a builder's
+  takes it from a signed process alone. So the apps' `<app>/position` and `<app>/<name>` topics
+  are written once the log's host runs a release that admits hosts to them; likewise a builder's
   `run` records, so `locket build` refuses a job no builder took until the log's host and a
   builder run a release with jobs.
 
