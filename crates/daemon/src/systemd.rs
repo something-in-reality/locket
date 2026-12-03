@@ -30,6 +30,9 @@ const UNIT: &str = "locket.service";
 /// The transient unit a switch runs as.
 const SWITCH_UNIT: &str = "locket-switch.service";
 
+/// The transient unit the host process starts before it confirms a trial, as it starts a switch.
+const CONFIRM_UNIT: &str = "locket-confirm.service";
+
 /// What a NixOS host is read from: NixOS's links, by default.
 #[derive(Debug, Clone)]
 pub(crate) struct Paths {

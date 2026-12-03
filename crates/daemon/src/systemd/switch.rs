@@ -11,7 +11,8 @@
 //! which leaves the system profile and the boot entries alone and restarts `locket.service` when
 //! the system changes its unit. It then reloads the unit, or starts it when it is stopped, and
 //! waits a bound to read the trial as confirmed: the host process, restarted or not, records the
-//! confirmation once a new fold of the log resolves while it runs the system. A trial that is
+//! confirmation once its reconcile reaches the switch while it runs the system, and otherwise
+//! records why it has not, which a trial unconfirmed within the bound fails with. A trial that is
 //! removed or replaced meanwhile is a failed switch, as one that stays unconfirmed is. Confirmed,
 //! the unit sets the system profile with `nix-env --set`, installs the boot entry with
 //! `switch-to-configuration boot`, as `nixos-rebuild switch` does, and reloads the host process,
@@ -38,10 +39,10 @@ use tokio::sync::OnceCell;
 use tracing::{info, warn};
 
 use super::manager::Manager;
-use super::{SWITCH_UNIT, UNIT};
+use super::{CONFIRM_UNIT, SWITCH_UNIT, UNIT};
 use crate::trial::{self, POLL, Phase, Trial};
 
-/// The longest systemd takes to start the switch, and to answer whether it runs.
+/// The longest systemd takes to start a transient unit, and to answer whether the switch runs.
 const START: Duration = Duration::from_secs(30);
 
 /// The longest setting the profile takes.
@@ -172,7 +173,9 @@ async fn switch(
 ) -> Result<()> {
     let trial = Trial::new(system);
     let system = trial.system.store_path();
-    trial::record(state, &trial).context("failed to record the trial")?;
+    trial::remove_reason(state)
+        .and_then(|()| trial::record(state, &trial))
+        .context("failed to record the trial")?;
     info!(%system, running = %running.display(), "trying");
     host.sync().await?;
     let tried = match try_system(host, state, &trial, confirm).await {
@@ -210,7 +213,8 @@ async fn switch(
 }
 
 /// Activates `trial`'s system on `host`, reloads the host process, and waits `confirm` for the
-/// trial's confirmation.
+/// trial's confirmation. A trial not confirmed in time fails with why the host process has not
+/// confirmed it as the cause, where it recorded why.
 async fn try_system(
     host: &impl Activation,
     state: &Path,
@@ -220,11 +224,18 @@ async fn try_system(
     let system = PathBuf::from(trial.system.store_path());
     host.activate(&system, "test").await?;
     host.reload().await.context("host process did not serve")?;
-    let confirmed = tokio::time::timeout(confirm, confirmed(state, trial)).await;
-    confirmed
-        .with_context(|| format!("trial not confirmed within {confirm:?}"))
-        .flatten()
-        .context("system not confirmed in the log")
+    let confirmed = match tokio::time::timeout(confirm, confirmed(state, trial)).await {
+        Ok(confirmed) => confirmed,
+        Err(_) => {
+            let unconfirmed = format!("trial not confirmed within {confirm:?}");
+            Err(match trial::reason(state) {
+                Ok(Some(reason)) => anyhow!(reason).context(unconfirmed),
+                Ok(None) => anyhow!(unconfirmed),
+                Err(unread) => unread.context(unconfirmed),
+            })
+        }
+    };
+    confirmed.context("system not confirmed in the log")
 }
 
 /// Sets `host`'s profile to `system` and installs its boot entry. When the boot entry fails to
@@ -274,36 +285,54 @@ impl Launcher {
         self.manager.get_or_try_init(Manager::system).await
     }
 
-    /// Starts `locket switch <system>` as the transient unit, as `nixos-rebuild` starts
-    /// `switch-to-configuration`, with this unit's `PATH`, `LOCALE_ARCHIVE` and `NIXOS_NO_CHECK`
-    /// and the state directory as its own, and returns once systemd has started it. systemd holds
-    /// one unit of the name, so a switch under way refuses the next.
+    /// Starts `locket switch <system>` as the switch's transient unit, as `nixos-rebuild` starts
+    /// `switch-to-configuration`, and returns once systemd has started it ([`Launcher::run`]).
+    /// systemd holds one unit of the name, so a switch under way refuses the next.
+    ///
+    /// # Errors
+    ///
+    /// What [`Launcher::run`] returns.
+    pub(crate) async fn start(&self, system: &System) -> Result<()> {
+        info!(%system, "starting the switch");
+        let args = ["switch".to_owned(), system.store_path().to_string()];
+        self.run(SWITCH_UNIT, args)
+            .await
+            .with_context(|| format!("failed to start the switch to `{system}`"))
+    }
+
+    /// Starts `locket --version` as the transient unit [`CONFIRM_UNIT`], which prints the
+    /// version and exits, through the call that starts a switch ([`Launcher::run`]), and returns
+    /// once systemd has started it.
+    ///
+    /// # Errors
+    ///
+    /// What [`Launcher::run`] returns.
+    pub(crate) async fn version(&self) -> Result<()> {
+        self.run(CONFIRM_UNIT, ["--version".to_owned()]).await
+    }
+
+    /// Starts this program with `args` as the transient unit `unit`, with this unit's `PATH`,
+    /// `LOCALE_ARCHIVE` and `NIXOS_NO_CHECK` and the state directory as its own, and returns once
+    /// its start job is done.
     ///
     /// # Errors
     ///
     /// systemd refusing the unit or failing to start it, and outlasting [`START`].
-    pub(crate) async fn start(&self, system: &System) -> Result<()> {
+    async fn run(&self, unit: &str, args: impl IntoIterator<Item = String>) -> Result<()> {
         let program = std::env::current_exe().context("failed to find the path of this program")?;
         let program = program.into_os_string().into_string().map_err(|program| {
             anyhow!("invalid program path `{}`: not UTF-8", program.display())
         })?;
-        let command = vec![
-            program,
-            "switch".to_owned(),
-            system.store_path().to_string(),
-        ];
+        let command = std::iter::once(program).chain(args).collect();
         let passed = ["PATH", "LOCALE_ARCHIVE", "NIXOS_NO_CHECK"].into_iter();
         let passed =
             passed.filter_map(|name| Some(format!("{name}={}", std::env::var(name).ok()?)));
         let state = format!("STATE_DIRECTORY={}", self.state.display());
         let environment = passed.chain([state]).collect();
-        info!(%system, "starting the switch");
         let manager = self.manager().await?;
-        tokio::time::timeout(START, manager.start(SWITCH_UNIT, command, environment))
+        tokio::time::timeout(START, manager.start(unit, command, environment))
             .await
-            .with_context(|| {
-                format!("timed out starting the switch to `{system}` after {START:?}")
-            })?
+            .with_context(|| format!("timed out starting `{unit}` after {START:?}"))?
     }
 
     /// Returns whether the switch's transient unit runs ([`ActiveState::is_running`](super::manager::ActiveState::is_running)).
@@ -366,13 +395,18 @@ mod tests {
     /// The bound a test's switch waits for its confirmation, on paused time.
     const CONFIRM: Duration = Duration::from_secs(2);
 
+    /// Why the host process of [`Restart::Fails`] has not confirmed the trial.
+    const REASON: &str = "failed to connect to the nix daemon";
+
     /// What the host process does to the trial on the first reload: records its confirmation,
-    /// leaves it unconfirmed, removes it, or records its confirmation and never answers, as when
-    /// the switch is killed before it commits.
+    /// leaves it unconfirmed, leaves it unconfirmed and records why ([`REASON`]), removes it, or
+    /// records its confirmation and never answers, as when the switch is killed before it
+    /// commits.
     #[derive(Debug, Clone, Copy)]
     enum Restart {
         Confirms,
         Starts,
+        Fails,
         Removes,
         Kills,
     }
@@ -518,6 +552,7 @@ mod tests {
             match self.restart {
                 Restart::Confirms => confirm(),
                 Restart::Starts => {}
+                Restart::Fails => trial::record_reason(&state, REASON).expect("the reason"),
                 Restart::Removes => trial::remove(&state).expect("the trial removed"),
                 Restart::Kills => {
                     confirm();
@@ -692,6 +727,14 @@ mod tests {
         .await;
         scenario("never confirmed", Host::new(Restart::Starts, &[])).await;
         scenario(
+            "never confirmed, the host process saying why",
+            Host::new(Restart::Fails, &[]),
+        )
+        .await;
+        let earlier = Host::new(Restart::Starts, &[]);
+        trial::record_reason(&earlier.state(), REASON).expect("an earlier trial's reason");
+        scenario("never confirmed, after an earlier trial's reason", earlier).await;
+        scenario(
             "boot entry fails",
             Host::new(Restart::Confirms, &["new boot"]),
         )
@@ -720,8 +763,14 @@ mod tests {
               error: `new test` exited with 1
               recorded: `new test` exited with 1
             never confirmed
-              error: system not confirmed in the log: trial not confirmed within 2s: deadline has elapsed
-              recorded: system not confirmed in the log: trial not confirmed within 2s: deadline has elapsed
+              error: system not confirmed in the log: trial not confirmed within 2s
+              recorded: system not confirmed in the log: trial not confirmed within 2s
+            never confirmed, the host process saying why
+              error: system not confirmed in the log: trial not confirmed within 2s: failed to connect to the nix daemon
+              recorded: system not confirmed in the log: trial not confirmed within 2s: failed to connect to the nix daemon
+            never confirmed, after an earlier trial's reason
+              error: system not confirmed in the log: trial not confirmed within 2s
+              recorded: system not confirmed in the log: trial not confirmed within 2s
             boot entry fails
               error: failed to commit the confirmed system: `new boot` exited with 1
               recorded: failed to commit the confirmed system: `new boot` exited with 1

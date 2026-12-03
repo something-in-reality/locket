@@ -66,14 +66,25 @@ pub trait Platform: Send + Sync + 'static {
     fn report(&self, reporter: &mut Reporter<'_>) -> impl Future<Output = Result<System>> + Send;
 
     /// Switches the machine to `system`, which the store holds, and returns once the switch has
-    /// ended. Returns inside `Ok` the failure the machine's `Status` records, where the switch
-    /// reports it itself, as a Mac's does; a NixOS host's switch records its own, which
-    /// [`Platform::report`] appends.
+    /// ended, reporting through `reporter`. Returns inside `Ok` the failure the machine's
+    /// `Status` records, where the switch reports it itself, as a Mac's does; a NixOS host's
+    /// switch records its own, which [`Platform::report`] appends. A NixOS host's process
+    /// confirms here the trial of a switch under way, so a trial is confirmed by a reconcile that
+    /// reached its switch.
     ///
     /// # Errors
     ///
     /// Any other failure, which fails the reconcile.
-    fn switch(&self, system: &System) -> impl Future<Output = Result<Result<(), String>>> + Send;
+    fn switch(
+        &self,
+        system: &System,
+        reporter: &mut Reporter<'_>,
+    ) -> impl Future<Output = Result<Result<(), String>>> + Send;
+
+    /// Takes `error`, the failure of a reconcile, for a switch under way: a NixOS host records it
+    /// as why its process has not confirmed the switch's trial, which the switch's failure names.
+    /// By default it takes nothing.
+    fn failed(&self, _error: &anyhow::Error) {}
 
     /// Binds `bound`, one of the process's endpoints, on `relay`, its builder completed by
     /// `configure`, once for each attempt: the host's on the hosts' port ([`Relay::host`]), the
