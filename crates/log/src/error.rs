@@ -1,5 +1,6 @@
 //! The crate's [`Error`].
 
+use std::borrow::Cow;
 use std::time::Duration;
 
 use crate::offset::Offset;
@@ -33,8 +34,8 @@ pub enum Error {
         jiff::fmt::friendly::SpanPrinter::new().unsigned_duration_to_string(.bound)
     )]
     TimedOut {
-        /// The topic appended to or folded.
-        topic: &'static str,
+        /// The topic committed to or folded.
+        topic: Cow<'static, str>,
         /// How long the log went without answering.
         bound: Duration,
     },

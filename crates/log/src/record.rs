@@ -35,7 +35,7 @@ pub trait Payload: Format + Send + 'static {
     const TOPIC: &'static str;
 }
 
-/// A payload of `T`'s topic, undecoded.
+/// A payload of `T`'s format, undecoded.
 ///
 /// A fold of `T` skips each record `T` cannot read; a fold of `Undecoded<T>` holds every record,
 /// so its reader can show one it cannot read with the reason, as `locket log` does.
@@ -72,7 +72,7 @@ pub struct Undecoded<T> {
     payload: PhantomData<fn() -> T>,
 }
 
-impl<T: Payload> Undecoded<T> {
+impl<T: Format> Undecoded<T> {
     /// Decodes the payload as `T`.
     ///
     /// # Errors
@@ -83,7 +83,7 @@ impl<T: Payload> Undecoded<T> {
     }
 }
 
-impl<T: Payload> Format for Undecoded<T> {
+impl<T: Format> Format for Undecoded<T> {
     const NAME: &'static str = T::NAME;
     const VERSION: u32 = T::VERSION;
 
@@ -122,7 +122,7 @@ pub struct Record<T> {
 
 impl Record<Vec<u8>> {
     /// Decodes the payload as `T`.
-    pub(crate) fn decode<T: Payload>(self) -> identity::Result<Record<T>> {
+    pub(crate) fn decode<T: Format>(self) -> identity::Result<Record<T>> {
         Ok(Record {
             offset: self.offset,
             time: self.time,

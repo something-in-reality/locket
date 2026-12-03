@@ -425,6 +425,42 @@ async fn batch_is_stored_in_order() {
     router.shutdown().await.expect("the router stops");
 }
 
+// A topic named at run time is committed to and folded as a payload's own topic is: records of
+// one format on two such topics stay apart, and the typed topic of the same name holds them.
+#[tokio::test(flavor = "multi_thread")]
+async fn topic_named_at_run_time_is_its_own_topic() {
+    let lookup = MemoryLookup::new();
+    let store = tempfile::tempdir().expect("a directory");
+    let (router, _server) = serve(key(1), &lookup, store.path(), |_, _| true).await;
+    let log = Log::new(endpoint(key(2), &lookup).await, log_host(1));
+    let (first, second) = (String::from("app/first"), String::from("app/second"));
+
+    let mut batch = Batch::new();
+    batch
+        .put_on(first.clone(), &Note("one".into()))
+        .put_after_on(second.clone(), &Note("two".into()), None)
+        .put(&Note("typed".into()));
+    log.writer().commit(&batch).await.expect("the batch");
+    let stale = Batch::new()
+        .put_after_on(second.clone(), &Note("stale".into()), None)
+        .clone();
+    let refused = log.writer().commit(&stale).await;
+    assert!(
+        matches!(refused, Err(Error::Conflict { .. })),
+        "{refused:?}"
+    );
+
+    for (topic, texts_held) in [
+        (first, ["one"]),
+        (second, ["two"]),
+        ("note".into(), ["typed"]),
+    ] {
+        let folded = log.fold_on(topic, Vec::<Record<Note>>::push).await;
+        assert_eq!(texts(&folded.expect("the fold").borrow()), texts_held);
+    }
+    router.shutdown().await.expect("the router stops");
+}
+
 /// Counts the events at a level and above.
 struct Count(tracing::Level, Arc<AtomicUsize>);
 

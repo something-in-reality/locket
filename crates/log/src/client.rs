@@ -1,5 +1,6 @@
 //! [`Log`], a log server's client, and its [`Writer`].
 
+use std::borrow::Cow;
 use std::convert::Infallible;
 use std::future::Future;
 use std::ops::Range;
@@ -7,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use backon::{BackoffBuilder as _, ExponentialBackoff, ExponentialBuilder};
-use identity::{EndpointId, Id, Report};
+use identity::{EndpointId, Format, Id, Report};
 use iroh::Endpoint;
 use irpc::channel::mpsc;
 use tokio::sync::watch;
@@ -167,8 +168,22 @@ impl Log {
         }
     }
 
-    /// Folds `T`'s topic into an `S` with `f`, from the topic's first record or the first after
-    /// [`Log::after`], and keeps the value current with each live record.
+    /// Folds `T`'s topic into an `S` with `f`, as [`Log::fold_on`] folds it.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Log::fold_on`].
+    pub async fn fold<T, S, F>(&self, f: F) -> Result<watch::Receiver<S>>
+    where
+        T: Payload,
+        S: Default + Send + Sync + 'static,
+        F: FnMut(&mut S, Record<T>) + Send + 'static,
+    {
+        self.fold_on(T::TOPIC, f).await
+    }
+
+    /// Folds `topic`, whose payloads are `T`, into an `S` with `f`, from the topic's first record
+    /// or the first after [`Log::after`], and keeps the value current with each live record.
     ///
     /// The receiver holds only complete values: it exists once the history stored when the fold
     /// subscribed is folded, and dropping the future before then stops the fold. If the log is
@@ -181,13 +196,17 @@ impl Log {
     ///
     /// [`Error::Refused`] if the log refuses the subscription, and [`Error::TimedOut`] if it sends
     /// none of the history within the client's timeout.
-    pub async fn fold<T, S, F>(&self, mut f: F) -> Result<watch::Receiver<S>>
+    pub async fn fold_on<T, S, F>(
+        &self,
+        topic: impl Into<Cow<'static, str>>,
+        mut f: F,
+    ) -> Result<watch::Receiver<S>>
     where
-        T: Payload,
+        T: Format + Send + 'static,
         S: Default + Send + Sync + 'static,
         F: FnMut(&mut S, Record<T>) + Send + 'static,
     {
-        let mut subscription = Subscription::new(self, T::TOPIC);
+        let mut subscription = Subscription::new(self, topic.into());
         let folded = subscription.history(&mut f).await?;
         subscription.live = true;
         let (sender, receiver) = watch::channel(folded);
@@ -195,7 +214,7 @@ impl Log {
             tokio::select! {
                 () = sender.closed() => {}
                 Err(error) = live(&mut subscription, &sender, f) => {
-                    warn!(topic = T::TOPIC, error = %Report::new(&error), "the fold ends");
+                    warn!(topic = %subscription.topic, error = %Report::new(&error), "the fold ends");
                 }
             }
         });
@@ -294,7 +313,7 @@ pub struct Batch {
 /// offset its topic's records must end before.
 #[derive(Debug, Clone)]
 struct Put {
-    topic: &'static str,
+    topic: Cow<'static, str>,
     bytes: Vec<u8>,
     end: Option<Offset>,
 }
@@ -306,19 +325,37 @@ impl Batch {
         Batch::default()
     }
 
-    /// Adds `payload` to the batch, on its topic.
+    /// Adds `payload` to the batch, on its topic, as [`Batch::put_on`] adds it.
     pub fn put<T: Payload>(&mut self, payload: &T) -> &mut Batch {
-        self.add(payload, None)
+        self.put_on(T::TOPIC, payload)
     }
 
-    /// Adds `payload` to the batch, on its topic, conditional on the topic's newest record being
+    /// Adds `payload` to the batch, on its topic, as [`Batch::put_after_on`] adds it.
+    pub fn put_after<T: Payload>(&mut self, payload: &T, newest: Option<Offset>) -> &mut Batch {
+        self.put_after_on(T::TOPIC, payload, newest)
+    }
+
+    /// Adds `payload` to the batch, on `topic`, as RocksDB's `WriteBatch::put_cf` adds to a
+    /// column family.
+    pub fn put_on(
+        &mut self,
+        topic: impl Into<Cow<'static, str>>,
+        payload: &impl Format,
+    ) -> &mut Batch {
+        self.add(topic.into(), payload, None)
+    }
+
+    /// Adds `payload` to the batch, on `topic`, conditional on the topic's newest record being
     /// `newest`, or the topic being empty for `None`, as Kubernetes stores an update only at the
     /// `resourceVersion` it names. The condition is held to the log as it stood before the batch.
-    pub fn put_after<T: Payload>(&mut self, payload: &T, newest: Option<Offset>) -> &mut Batch {
-        self.add(
-            payload,
-            Some(newest.map_or_else(Offset::default, Offset::next)),
-        )
+    pub fn put_after_on(
+        &mut self,
+        topic: impl Into<Cow<'static, str>>,
+        payload: &impl Format,
+        newest: Option<Offset>,
+    ) -> &mut Batch {
+        let end = newest.map_or_else(Offset::default, Offset::next);
+        self.add(topic.into(), payload, Some(end))
     }
 
     /// Returns how many records the batch holds.
@@ -333,10 +370,15 @@ impl Batch {
         self.puts.is_empty()
     }
 
-    /// Adds `payload` with `end`, its condition if any.
-    fn add<T: Payload>(&mut self, payload: &T, end: Option<Offset>) -> &mut Batch {
+    /// Adds `payload` on `topic` with `end`, its condition if any.
+    fn add(
+        &mut self,
+        topic: Cow<'static, str>,
+        payload: &impl Format,
+        end: Option<Offset>,
+    ) -> &mut Batch {
         self.puts.push(Put {
-            topic: T::TOPIC,
+            topic,
             bytes: payload.encode(),
             end,
         });
@@ -370,7 +412,10 @@ impl Writer {
     /// - [`Error::TimedOut`] if the log answers nothing within the client's timeout, naming the
     ///   batch's first topic; the batch may be stored all the same.
     pub async fn commit(&self, batch: &Batch) -> Result<Range<Offset>> {
-        let topic = batch.puts.first().map_or("", |put| put.topic);
+        let topic = batch
+            .puts
+            .first()
+            .map_or(Cow::Borrowed(""), |put| put.topic.clone());
         let mut backoff = BACKOFF.build();
         let committed = async {
             loop {
@@ -425,7 +470,7 @@ impl Writer {
     /// batch of one's, or `None` if the stream ends unanswered.
     async fn append(&self, put: &Put) -> Option<Committed> {
         let request = Append {
-            topic: put.topic.to_owned(),
+            topic: put.topic.clone().into_owned(),
         };
         let (payloads, mut answers) = self.client.bidi_streaming(request, 1, 1).await.ok()?;
         let bytes = put.bytes.clone();
@@ -448,7 +493,7 @@ impl Put {
     /// Returns the record as the wire carries it.
     fn sent(&self) -> protocol::Put {
         protocol::Put {
-            topic: self.topic.to_owned(),
+            topic: self.topic.clone().into_owned(),
             bytes: self.bytes.clone(),
             end: self.end,
         }
@@ -473,7 +518,7 @@ struct Subscription {
     client: irpc::Client<Protocol>,
     timeout: Option<Duration>,
     outage: Arc<Outage>,
-    topic: &'static str,
+    topic: Cow<'static, str>,
     from: Offset,
     log: Option<u128>,
     items: Option<mpsc::Receiver<Item>>,
@@ -485,7 +530,7 @@ impl Subscription {
     /// Returns the subscription to `topic` of `log` from the record its folds start at.
     ///
     /// It subscribes on its first receive.
-    fn new(log: &Log, topic: &'static str) -> Self {
+    fn new(log: &Log, topic: Cow<'static, str>) -> Self {
         Subscription {
             client: log.reads.clone(),
             timeout: log.timeout,
@@ -508,7 +553,7 @@ impl Subscription {
     /// history waits longer than the client's timeout for its next event.
     async fn recv(&mut self) -> Result<Event> {
         let bound = if self.live { None } else { self.timeout };
-        let topic = self.topic;
+        let topic = self.topic.clone();
         within(Instant::now(), bound, self.next())
             .await
             .map_err(|bound| timed_out(topic, bound))?
@@ -535,14 +580,14 @@ impl Subscription {
                 items
             } else {
                 let request = Subscribe {
-                    topic: self.topic.to_owned(),
+                    topic: self.topic.clone().into_owned(),
                     from: self.from,
                     log: self.log,
                 };
                 match self.client.server_streaming(request, BUFFER).await {
                     Ok(items) => self.items.insert(items),
                     Err(error) => {
-                        debug!(topic = self.topic, error = %Report::new(&error), "subscribing");
+                        debug!(topic = %self.topic, error = %Report::new(&error), "subscribing");
                         self.lost().await;
                         continue;
                     }
@@ -566,7 +611,7 @@ impl Subscription {
                 }
                 Ok(Some(Item::Refused(reason))) => return Err(Error::Refused { reason }),
                 Ok(None) | Err(_) => {
-                    debug!(topic = self.topic, "the subscription's stream ended");
+                    debug!(topic = %self.topic, "the subscription's stream ended");
                     self.items = None;
                     self.lost().await;
                 }
@@ -582,14 +627,14 @@ impl Subscription {
     /// history waits longer than the client's timeout for its next event.
     async fn history<T, S>(&mut self, f: &mut impl FnMut(&mut S, Record<T>)) -> Result<S>
     where
-        T: Payload,
+        T: Format,
         S: Default,
     {
         let mut folded = S::default();
         loop {
             match self.recv().await? {
                 Event::Record(record) => {
-                    if let Some(record) = decode::<T>(record) {
+                    if let Some(record) = decode::<T>(&self.topic, record) {
                         f(&mut folded, record);
                     }
                 }
@@ -608,13 +653,13 @@ async fn live<T, S>(
     mut f: impl FnMut(&mut S, Record<T>),
 ) -> Result<Infallible>
 where
-    T: Payload,
+    T: Format,
     S: Default,
 {
     loop {
         match subscription.recv().await? {
             Event::Record(record) => {
-                if let Some(record) = decode::<T>(record) {
+                if let Some(record) = decode::<T>(&subscription.topic, record) {
                     sender.send_modify(|folded| f(folded, record));
                 }
             }
@@ -626,25 +671,25 @@ where
     }
 }
 
-/// Decodes `record`'s payload as `T`, or logs the record and returns `None`: at `warn` for
-/// another version of `T`'s format, at `error` if it fails to decode.
-fn decode<T: Payload>(record: Record<Vec<u8>>) -> Option<Record<T>> {
+/// Decodes `record`'s payload, of `topic`, as `T`, or logs the record and returns `None`: at
+/// `warn` for another version of `T`'s format, at `error` if it fails to decode.
+fn decode<T: Format>(topic: &str, record: Record<Vec<u8>>) -> Option<Record<T>> {
     let offset = record.offset;
     match record.decode::<T>() {
         Ok(record) => Some(record),
         Err(error @ identity::Error::Version { .. }) => {
-            warn!(topic = T::TOPIC, %offset, error = %Report::new(&error), "skipping a record of another version");
+            warn!(topic, %offset, error = %Report::new(&error), "skipping a record of another version");
             None
         }
         Err(error) => {
-            error!(topic = T::TOPIC, %offset, error = %Report::new(&error), "skipping a record that fails to decode");
+            error!(topic, %offset, error = %Report::new(&error), "skipping a record that fails to decode");
             None
         }
     }
 }
 
 /// Returns the error of a wait for the log on `topic` that outlasted `bound`.
-fn timed_out(topic: &'static str, bound: Duration) -> Error {
+fn timed_out(topic: Cow<'static, str>, bound: Duration) -> Error {
     Error::TimedOut { topic, bound }
 }
 
@@ -684,7 +729,7 @@ mod tests {
     #[derive(Debug, serde::Serialize, serde::Deserialize)]
     struct Note(u32);
 
-    impl identity::Format for Note {
+    impl Format for Note {
         const NAME: &'static str = "a note";
     }
 
@@ -737,7 +782,7 @@ mod tests {
                 .await;
             assert_eq!(started.elapsed(), ANSWER, "reachable: {reachable}");
             assert!(
-                matches!(committed, Err(Error::TimedOut { topic: "note", bound }) if bound == ANSWER),
+                matches!(&committed, Err(Error::TimedOut { topic, bound }) if topic == "note" && *bound == ANSWER),
                 "{committed:?}"
             );
             let again = writer.commit(Batch::new().put(&Note(3))).await;
@@ -756,7 +801,7 @@ mod tests {
             let folded = log.fold(Vec::<Record<Note>>::push).await;
             assert_eq!(started.elapsed(), ANSWER, "reachable: {reachable}");
             assert!(
-                matches!(folded, Err(Error::TimedOut { topic: "note", bound }) if bound == ANSWER),
+                matches!(&folded, Err(Error::TimedOut { topic, bound }) if topic == "note" && *bound == ANSWER),
                 "{folded:?}"
             );
         }
@@ -877,7 +922,7 @@ mod tests {
             offset: Offset::default(),
             time: jiff::Timestamp::UNIX_EPOCH,
             author: identity::SecretKey::from_bytes(&[3; 32]).public(),
-            payload: identity::Format::encode(&Note(1)),
+            payload: Format::encode(&Note(1)),
         };
         answer(
             queued,

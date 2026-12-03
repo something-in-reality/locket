@@ -2,7 +2,9 @@
 //!
 //! Each record sits on one topic at an [`Offset`] of one sequence across every topic. The log
 //! stamps each [`Record`] with its author, the endpoint that appended it, and the log's time,
-//! which never decreases from one offset to the next. A topic's records are one [`Payload`] type.
+//! which never decreases from one offset to the next. A topic's records are of one format: a
+//! [`Payload`] names its own topic, and a topic named at run time takes any `identity::Format`
+//! ([`Batch::put_on`], [`Log::fold_on`]).
 //!
 //! The log is written one way and a topic read one way:
 //!
