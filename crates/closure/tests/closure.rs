@@ -5,8 +5,7 @@
 //! blob store. The closure of a path with no references, as a source is, moves by pull from a
 //! process's store in memory to an object host, which installs it from itself.
 
-use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use closure::Error;
@@ -15,20 +14,15 @@ use iroh::address_lookup::memory::MemoryLookup;
 use iroh::endpoint::presets;
 use iroh::protocol::Router;
 use iroh::{Endpoint, RelayMode};
+use nix::test_utils::{self, TempStore};
 use nix::{Daemon, FileSystemObject, PathInfo, StorePath, Tree};
 use object::{Prefix, Store};
 use tempfile::TempDir;
-use tokio::io::AsyncReadExt as _;
 
 /// The prefix the tests' stores tag closures under.
 const TAG: Prefix = Prefix::from_static("closure");
 
-/// Returns a connection to a daemon serving the store at `root`.
-async fn daemon(root: &Path) -> Daemon {
-    Daemon::spawn(root).await.expect("the daemon")
-}
-
-/// Returns a new directory and its canonical path, the root a store takes.
+/// Returns a new directory and its canonical path, the root a blob store takes.
 fn directory() -> (TempDir, PathBuf) {
     let dir = tempfile::tempdir().expect("a directory");
     let root = dir.path().canonicalize().expect("the directory's path");
@@ -38,11 +32,9 @@ fn directory() -> (TempDir, PathBuf) {
 /// Adds a file holding `contents` to the store `daemon` holds, and returns what the store
 /// records of it: a path with no references.
 async fn file(daemon: &mut Daemon, contents: &str) -> PathInfo {
-    let file = FileSystemObject::Regular {
-        executable: false,
-        contents: contents.as_bytes().to_vec(),
-    };
-    let tree = Tree::add(daemon, &file).await.expect("the file");
+    let tree = Tree::add(daemon, &FileSystemObject::regular(contents))
+        .await
+        .expect("the file");
     let queried = daemon.query_path_info(tree.store_path()).await;
     queried.expect("the query").expect("the path")
 }
@@ -51,26 +43,10 @@ async fn file(daemon: &mut Daemon, contents: &str) -> PathInfo {
 /// returns the referring path.
 async fn referrer(daemon: &mut Daemon) -> StorePath {
     let referred = file(daemon, "hello").await;
-    let contents = file(daemon, "refers to hello").await;
-    let mut nar = Vec::new();
-    let (mut reader, sink) = tokio::io::simplex(1024);
-    let (sent, read) = tokio::join!(
-        daemon.nar_from_path(&contents, sink),
-        reader.read_to_end(&mut nar)
-    );
-    sent.expect("the NAR");
-    read.expect("the NAR read");
-    let referrer = PathInfo {
-        store_path: "/nix/store/7dcp118s2w5k5h55n3a8w8vyxyj1yyli-referrer"
-            .parse()
-            .expect("a store path"),
-        references: BTreeSet::from([referred.store_path]),
-        ca: None,
-        ..contents
-    };
-    let added = daemon.add_to_store_nar(&referrer, nar.as_slice()).await;
-    added.expect("the referrer");
-    referrer.store_path
+    let contents = FileSystemObject::regular("refers to hello");
+    test_utils::referrer(daemon, &contents, &referred.store_path)
+        .await
+        .store_path
 }
 
 /// Binds an endpoint under the key of `seed` on loopback alone, with relays disabled, finding
@@ -96,11 +72,10 @@ async fn endpoint(seed: u8, lookup: &MemoryLookup) -> Endpoint {
 // NAR size to all of it.
 #[tokio::test(flavor = "multi_thread")]
 async fn closure_installs_from_an_object_host() {
-    let (_built, built) = directory();
-    let mut builder_daemon = daemon(&built).await;
-    let store_path = referrer(&mut builder_daemon).await;
+    let mut builder_nix = TempStore::new().await;
+    let store_path = referrer(&mut builder_nix.daemon).await;
     let path_infos = store_path
-        .closure(&mut builder_daemon)
+        .closure(&mut builder_nix.daemon)
         .await
         .expect("the closure");
     assert_eq!(path_infos.len(), 2);
@@ -111,7 +86,7 @@ async fn closure_installs_from_an_object_host() {
     let builder_store = Store::open(&builder_root, &builder, None)
         .await
         .expect("a store");
-    let (closure, held) = closure::add(&builder_store, &store_path, &mut builder_daemon)
+    let (closure, held) = closure::add(&builder_store, &store_path, &mut builder_nix.daemon)
         .await
         .expect("the closure");
     let content = closure::content(closure);
@@ -141,8 +116,7 @@ async fn closure_installs_from_an_object_host() {
         .await
         .expect("the closure fetched");
 
-    let (_installed, installed) = directory();
-    let mut host_daemon = daemon(&installed).await;
+    let mut host_nix = TempStore::new().await;
     let host = endpoint(3, &lookup).await;
     let mut reported = Vec::new();
     let progress = |held, total| reported.push((held, total));
@@ -151,7 +125,7 @@ async fn closure_installs_from_an_object_host() {
         None,
         &host,
         [object.id()],
-        &mut host_daemon,
+        &mut host_nix.daemon,
         progress,
     )
     .await
@@ -162,7 +136,8 @@ async fn closure_installs_from_an_object_host() {
     assert!(reported.is_sorted(), "{reported:?}");
     assert!(reported.iter().all(|(_, of)| *of == total), "{reported:?}");
     for path_info in &path_infos {
-        let copied = host_daemon
+        let copied = host_nix
+            .daemon
             .query_path_info(&path_info.store_path)
             .await
             .expect("the query");
@@ -173,7 +148,7 @@ async fn closure_installs_from_an_object_host() {
         None,
         &host,
         [object.id()],
-        &mut host_daemon,
+        &mut host_nix.daemon,
         |_, _| {},
     )
     .await
@@ -187,11 +162,10 @@ async fn closure_installs_from_an_object_host() {
 // without one keeps none, so the installing store copies each on as nix copies a source.
 #[tokio::test(flavor = "multi_thread")]
 async fn installed_paths_keep_their_content_address() {
-    let (_built, built) = directory();
-    let mut builder_daemon = daemon(&built).await;
-    let store_path = referrer(&mut builder_daemon).await;
+    let mut builder_nix = TempStore::new().await;
+    let store_path = referrer(&mut builder_nix.daemon).await;
     let path_infos = store_path
-        .closure(&mut builder_daemon)
+        .closure(&mut builder_nix.daemon)
         .await
         .expect("the closure");
     let addressed = |path_infos: &[PathInfo]| -> Vec<bool> {
@@ -206,29 +180,28 @@ async fn installed_paths_keep_their_content_address() {
     let lookup = MemoryLookup::new();
     let builder = endpoint(1, &lookup).await;
     let builder_store = Store::memory(&builder);
-    let (closure, _held) = closure::add(&builder_store, &store_path, &mut builder_daemon)
+    let (closure, _held) = closure::add(&builder_store, &store_path, &mut builder_nix.daemon)
         .await
         .expect("the closure");
     let builder_router = Router::builder(builder.clone())
         .accept(object::ALPN, builder_store.clone())
         .spawn();
 
-    let (_installed, installed) = directory();
-    let mut host_daemon = daemon(&installed).await;
+    let mut host_nix = TempStore::new().await;
     let host = endpoint(2, &lookup).await;
     closure::install(
         closure,
         None,
         &host,
         [builder.id()],
-        &mut host_daemon,
+        &mut host_nix.daemon,
         |_, _| {},
     )
     .await
     .expect("the closure installed");
     let mut copied = Vec::new();
     for path_info in &path_infos {
-        let queried = host_daemon.query_path_info(&path_info.store_path).await;
+        let queried = host_nix.daemon.query_path_info(&path_info.store_path).await;
         copied.push(queried.expect("the query").expect("the path"));
     }
     assert_eq!(copied, path_infos);
@@ -240,15 +213,14 @@ async fn installed_paths_keep_their_content_address() {
 // through it fails to read the blob, without waiting, and streams the path from a provider.
 #[tokio::test(flavor = "multi_thread")]
 async fn closure_installs_from_a_provider_when_the_store_fails_to_read_it() {
-    let (_built, built) = directory();
-    let mut builder_daemon = daemon(&built).await;
-    let path_info = file(&mut builder_daemon, &"x".repeat(32 * 1024)).await;
+    let mut builder_nix = TempStore::new().await;
+    let path_info = file(&mut builder_nix.daemon, &"x".repeat(32 * 1024)).await;
     let store_path = path_info.store_path.clone();
 
     let lookup = MemoryLookup::new();
     let builder = endpoint(1, &lookup).await;
     let builder_store = Store::memory(&builder);
-    let (closure, _held) = closure::add(&builder_store, &store_path, &mut builder_daemon)
+    let (closure, _held) = closure::add(&builder_store, &store_path, &mut builder_nix.daemon)
         .await
         .expect("the closure");
     let content = closure::content(closure);
@@ -292,21 +264,21 @@ async fn closure_installs_from_a_provider_when_the_store_fails_to_read_it() {
     let object_store = Store::open(&object_root, &object, None)
         .await
         .expect("the store again");
-    let (_installed, installed) = directory();
-    let mut object_daemon = daemon(&installed).await;
+    let mut object_nix = TempStore::new().await;
     let install = closure::install(
         closure,
         Some(&object_store),
         &object,
         [builder.id()],
-        &mut object_daemon,
+        &mut object_nix.daemon,
         |_, _| {},
     );
     tokio::time::timeout(Duration::from_secs(60), install)
         .await
         .expect("the installation ends")
         .expect("the closure installed from the provider");
-    let copied = object_daemon
+    let copied = object_nix
+        .daemon
         .query_path_info(&store_path)
         .await
         .expect("the query");
@@ -324,18 +296,17 @@ async fn closure_installs_from_the_next_provider_after_one_fails_part_way() {
     use iroh_blobs::store::mem::MemStore;
     use iroh_blobs::{BlobFormat, BlobsProtocol, Hash};
 
-    let (_built, built) = directory();
-    let mut builder_daemon = daemon(&built).await;
-    let store_path = referrer(&mut builder_daemon).await;
+    let mut builder_nix = TempStore::new().await;
+    let store_path = referrer(&mut builder_nix.daemon).await;
     let path_infos = store_path
-        .closure(&mut builder_daemon)
+        .closure(&mut builder_nix.daemon)
         .await
         .expect("the closure");
 
     let lookup = MemoryLookup::new();
     let whole = endpoint(1, &lookup).await;
     let whole_store = Store::memory(&whole);
-    let (closure, _held) = closure::add(&whole_store, &store_path, &mut builder_daemon)
+    let (closure, _held) = closure::add(&whole_store, &store_path, &mut builder_nix.daemon)
         .await
         .expect("the closure");
     let content = closure::content(closure);
@@ -363,38 +334,38 @@ async fn closure_installs_from_the_next_provider_after_one_fails_part_way() {
         .accept(object::ALPN, BlobsProtocol::new(&part_store, None))
         .spawn();
 
-    let (_installed, installed) = directory();
-    let mut host_daemon = daemon(&installed).await;
+    let mut host_nix = TempStore::new().await;
     let alone = closure::install(
         closure,
         None,
         &host,
         [part.id()],
-        &mut host_daemon,
+        &mut host_nix.daemon,
         |_, _| {},
     )
     .await;
     assert!(matches!(alone, Err(Error::Unserved { .. })), "{alone:?}");
-    let first = host_daemon
+    let first = host_nix
+        .daemon
         .query_path_info(&path_infos[0].store_path)
         .await
         .expect("the query after a provider failed");
     assert_eq!(first.as_ref(), Some(&path_infos[0]));
 
-    let (_installed, installed) = directory();
-    let mut host_daemon = daemon(&installed).await;
+    let mut host_nix = TempStore::new().await;
     closure::install(
         closure,
         None,
         &host,
         [part.id(), whole.id()],
-        &mut host_daemon,
+        &mut host_nix.daemon,
         |_, _| {},
     )
     .await
     .expect("the closure installed from the second provider");
     for path_info in &path_infos {
-        let copied = host_daemon
+        let copied = host_nix
+            .daemon
             .query_path_info(&path_info.store_path)
             .await
             .expect("the query");
@@ -412,16 +383,15 @@ async fn closure_installs_from_the_next_provider_after_one_fails_part_way() {
 // nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn closure_moves_by_pull_from_memory() {
-    let (_process_nix, process_root) = directory();
-    let mut process_daemon = daemon(&process_root).await;
-    let path_info = file(&mut process_daemon, "[cluster]\n").await;
+    let mut process_nix = TempStore::new().await;
+    let path_info = file(&mut process_nix.daemon, "[cluster]\n").await;
     let store_path = path_info.store_path.clone();
     assert!(path_info.references.is_empty());
 
     let lookup = MemoryLookup::new();
     let process = endpoint(1, &lookup).await;
     let process_store = Store::memory(&process);
-    let (closure, held) = closure::add(&process_store, &store_path, &mut process_daemon)
+    let (closure, held) = closure::add(&process_store, &store_path, &mut process_nix.daemon)
         .await
         .expect("the closure");
     let content = closure::content(closure);
@@ -463,38 +433,38 @@ async fn closure_moves_by_pull_from_memory() {
         .expect("the object host holds the closure");
     drop(held);
 
-    let (_object_nix, object_nix_root) = directory();
-    let mut object_daemon = daemon(&object_nix_root).await;
+    let mut object_nix = TempStore::new().await;
     closure::install(
         closure,
         Some(&object_store),
         &object,
         [process.id()],
-        &mut object_daemon,
+        &mut object_nix.daemon,
         |_, _| {},
     )
     .await
     .expect("the closure installed from the object host's store");
-    let copied = object_daemon
+    let copied = object_nix
+        .daemon
         .query_path_info(&store_path)
         .await
         .expect("the query");
     assert_eq!(copied.as_ref(), Some(&path_info));
 
-    let (_host_nix, host_nix_root) = directory();
-    let mut host_daemon = daemon(&host_nix_root).await;
+    let mut host_nix = TempStore::new().await;
     let host = endpoint(3, &lookup).await;
     closure::install(
         closure,
         None,
         &host,
         [host.id(), object.id()],
-        &mut host_daemon,
+        &mut host_nix.daemon,
         |_, _| {},
     )
     .await
     .expect("the closure installed from the object host");
-    let copied = host_daemon
+    let copied = host_nix
+        .daemon
         .query_path_info(&store_path)
         .await
         .expect("the query");
@@ -505,7 +475,7 @@ async fn closure_moves_by_pull_from_memory() {
         None,
         &host,
         [host.id()],
-        &mut host_daemon,
+        &mut host_nix.daemon,
         |_, _| {},
     )
     .await;

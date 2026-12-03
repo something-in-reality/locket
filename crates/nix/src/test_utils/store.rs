@@ -548,6 +548,7 @@ async fn refuse(writer: &mut (impl AsyncWrite + Unpin), message: &str) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_utils::copy;
     use crate::{Building, Builds, Daemon, System};
 
     // A derivation copied to another store builds there to the output it names, its `Builds`
@@ -568,13 +569,7 @@ mod tests {
             .await
             .expect("the closure")
         {
-            let (nar, sink) = tokio::io::simplex(1 << 16);
-            let (sent, added) = tokio::join!(
-                source.nar_from_path(&path_info, sink),
-                target.add_to_store_nar(&path_info, nar)
-            );
-            sent.expect("the NAR sent");
-            added.expect("the NAR added");
+            copy(&mut source, &mut target, &path_info).await;
         }
         assert_eq!(to.added(), [derivation.drv_path().clone()]);
         let link = dir.path().join("result");

@@ -73,7 +73,7 @@ mod platform;
 mod profile;
 mod store_path;
 mod system;
-#[cfg(feature = "test-utils")]
+#[cfg(any(test, feature = "test-utils"))]
 pub mod test_utils;
 mod tree;
 mod wire;

@@ -146,10 +146,8 @@ mod tests {
 
     #[test]
     fn link_names_the_system_it_resolves_to() {
-        let held = std::fs::read_dir("/nix/store")
-            .expect("this machine's store")
-            .map(|entry| entry.expect("an entry").path())
-            .find(|path| path.to_string_lossy().parse::<StorePath>().is_ok())
+        let held = crate::test_utils::held_directories()
+            .next()
             .expect("a store path");
         let directory = tempfile::tempdir().expect("a temporary directory");
         let link = directory.path().join("current-system");
