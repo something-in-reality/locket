@@ -157,6 +157,8 @@ pub async fn serve(
         },
     );
 
+    router = platform.journal(router);
+
     let host_of = |admission: &Admission| {
         let admission = admission.clone();
         move |endpoint: &EndpointId| admission.host(endpoint).is_some()

@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 use identity::Format as _;
+use iroh::protocol::RouterBuilder;
 use log::{Log, Record};
 use nix::System;
 use protocol::{Folds, Status};
@@ -22,7 +23,7 @@ use tokio::task::JoinSet;
 use tracing::info;
 
 use super::switch::Launcher;
-use super::{Paths, diagnostics, ready};
+use super::{Paths, diagnostics, journal, ready};
 use crate::platform::{Platform, Reporter};
 use crate::trial::{self, POLL, Phase, Trial};
 
@@ -112,6 +113,11 @@ impl Platform for Systemd {
 
     fn diagnostics(&self, tasks: &mut JoinSet<Result<Infallible>>, log: &Log, folds: &Folds) {
         diagnostics(tasks, log, &self.state, folds);
+    }
+
+    /// Returns `router` answering queries of the system journal ([`journal::Server`]).
+    fn journal(&self, router: RouterBuilder) -> RouterBuilder {
+        router.accept(protocol::journal::ALPN, journal::Server)
     }
 
     /// Observes the host, each append once the status fold holds the one before: appends each

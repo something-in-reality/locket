@@ -11,6 +11,7 @@ use futures_util::{Stream, stream};
 use identity::{Host, Id};
 use iroh::Endpoint;
 use iroh::endpoint::Builder;
+use iroh::protocol::RouterBuilder;
 use log::{Log, Writer};
 use nix::{Daemon, System};
 use protocol::{Build, Folds, Relay, Stage, Status};
@@ -47,6 +48,13 @@ pub trait Platform: Send + Sync + 'static {
     /// Spawns into `tasks` what forwards the process's diagnostics to `log`, waiting on `folds`
     /// after a refusal.
     fn diagnostics(&self, tasks: &mut JoinSet<Result<Infallible>>, log: &Log, folds: &Folds);
+
+    /// Returns `router` accepting queries of the machine's journal on
+    /// [`protocol::journal::ALPN`], where the platform has one; by default it has none, as a
+    /// Mac's process logs to its user's file.
+    fn journal(&self, router: RouterBuilder) -> RouterBuilder {
+        router
+    }
 
     /// Appends through `reporter` what the machine's boot and last switch left, once no switch
     /// runs: each failed switch, and the system the machine runs once it has committed it.

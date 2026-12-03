@@ -1,4 +1,6 @@
-//! [`Journal`]: the host forwards the journal entries of locket's units to the `diagnostic` topic.
+//! [`Journal`]: the host forwards the journal entries of locket's units to the `diagnostic` topic;
+//! and [`Server`]: it answers a query of its journal ([`protocol::journal`]), reading journald for
+//! each, so no entry is stored twice. Both read the journal one way ([`Read`]).
 //!
 //! It follows the journal through libsystemd's sd-journal after the cursor it saved, as Vector's
 //! journald source follows it with `journalctl`, on a thread of its own, appends a `Diagnostic`
@@ -31,11 +33,16 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail};
 use backon::{BackoffBuilder as _, ExponentialBuilder};
 use futures_util::{Stream, StreamExt as _};
+use iroh::endpoint::Connection;
+use iroh::protocol::{AcceptError, ProtocolHandler};
+use irpc::WithChannels;
 use jiff::Timestamp;
 use log::{Batch, Log, Writer};
+use protocol::journal::Query;
 use protocol::{Diagnostic, Folds, Priority};
 use systemd::journal::{self, JournalRef};
 use tokio::sync::mpsc;
+use tokio::task::JoinSet;
 use tracing::{info, warn};
 
 use super::UNIT;
@@ -111,8 +118,8 @@ impl Journal {
         }
     }
 
-    /// Follows the journal from the saved cursor, or from its first entry, on a thread that reads
-    /// it ([`follow`]), and forwards its entries ([`Journal::forward`]).
+    /// Follows the journal from the saved cursor, or from its first entry ([`Read`]), and forwards
+    /// its entries ([`Journal::forward`]).
     ///
     /// # Errors
     ///
@@ -124,18 +131,13 @@ impl Journal {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return Err(error.into()),
         };
-        let (sender, mut receiver) = mpsc::channel(BATCH);
-        let matches = self.matches.clone();
-        std::thread::Builder::new()
-            .name(String::from("journal"))
-            .spawn(move || {
-                if let Err(error) = follow(&matches, after.as_deref(), &sender) {
-                    sender.blocking_send(Err(error)).ok();
-                }
-            })
-            .context("failed to start the journal's reader")?;
-        let entries = futures_util::stream::poll_fn(move |cx| receiver.poll_recv(cx));
-        self.forward(entries, &mut folds).await?;
+        let read = Read {
+            matches: self.matches.clone(),
+            start: after.map_or(Start::Head, Start::After),
+            until: None,
+            follow: true,
+        };
+        self.forward(read.spawn()?, &mut folds).await?;
         bail!("journal reader ended")
     }
 
@@ -240,7 +242,7 @@ impl Journal {
 /// by name, a repeated field's last value, as text decoded lossily, and the bytes of its fields
 /// together.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Entry {
+pub(crate) struct Entry {
     cursor: String,
     time: i64,
     fields: BTreeMap<String, String>,
@@ -316,63 +318,203 @@ impl Entry {
     }
 }
 
-/// Reads the system journal's entries any of `matches` selects, after the entry at the cursor
-/// `after` or from the first, and sends each to `entries`, waiting for new ones at the end, as
-/// `journalctl --follow --after-cursor` reads them; every field whole, however long. Returns once
-/// `entries` is closed, within [`WAIT`] while it waits.
-///
-/// # Errors
-///
-/// The journal failing to open, to take a match or the cursor, or to read.
-fn follow(
-    matches: &[Conjunction],
-    after: Option<&str>,
-    entries: &mpsc::Sender<Result<Entry>>,
-) -> Result<()> {
-    let mut journal = journal::OpenOptions::default()
-        .system(true)
-        .local_only(true)
-        .open()
-        .context("failed to open the journal")?;
-    journal
-        .set_data_threshold(0)
-        .context("failed to read the journal's fields whole")?;
-    for (index, conjunction) in matches.iter().enumerate() {
-        if index > 0 {
-            journal.match_or().context("failed to match the journal")?;
-        }
-        for (field, value) in conjunction {
-            journal
-                .match_add(field, value.as_str())
-                .context("failed to match the journal")?;
-        }
+/// Where a [`Read`] starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Start {
+    /// At the journal's first entry.
+    Head,
+    /// After the entry at a cursor, as `journalctl --after-cursor` starts.
+    After(String),
+    /// At the first entry of a time or later, as `journalctl --since` starts.
+    Since(Timestamp),
+}
+
+/// A read of the system journal: the entries any of `matches` selects, every entry where it is
+/// empty, from `start` to the last at or before `until`; with `follow`, waiting at the journal's
+/// end for new ones, as `journalctl --follow` reads.
+#[derive(Debug, Clone)]
+pub(crate) struct Read {
+    pub(crate) matches: Vec<Conjunction>,
+    pub(crate) start: Start,
+    pub(crate) until: Option<Timestamp>,
+    pub(crate) follow: bool,
+}
+
+impl Read {
+    /// Returns the entries the read yields, read on a thread of its own, which ends once the
+    /// stream is dropped, within [`WAIT`] while it waits; a failure to read is the last item.
+    ///
+    /// # Errors
+    ///
+    /// The thread failing to start.
+    pub(crate) fn spawn(self) -> Result<impl Stream<Item = Result<Entry>> + Unpin + use<>> {
+        let (sender, mut receiver) = mpsc::channel(BATCH);
+        std::thread::Builder::new()
+            .name(String::from("journal"))
+            .spawn(move || {
+                if let Err(error) = self.read(&sender) {
+                    sender.blocking_send(Err(error)).ok();
+                }
+            })
+            .context("failed to start the journal's reader")?;
+        Ok(futures_util::stream::poll_fn(move |cx| {
+            receiver.poll_recv(cx)
+        }))
     }
-    // An entry the reader is at that is not yet sent: the first after the cursor's, where the
-    // journal no longer holds the cursor's own.
-    let mut at = false;
-    if let Some(cursor) = after {
+
+    /// Sends each entry of the read to `entries`, every field whole, however long. Returns once
+    /// the read ends, or once `entries` is closed.
+    ///
+    /// # Errors
+    ///
+    /// The journal failing to open, to take a match, to seek or to read.
+    fn read(&self, entries: &mpsc::Sender<Result<Entry>>) -> Result<()> {
+        let mut journal = journal::OpenOptions::default()
+            .system(true)
+            .local_only(true)
+            .open()
+            .context("failed to open the journal")?;
         journal
-            .seek_cursor(cursor)
-            .with_context(|| format!("failed to seek the journal to cursor `{cursor}`"))?;
-        at = journal.next().context("failed to read the journal")? > 0
-            && !journal
-                .test_cursor(cursor)
-                .context("failed to read the journal")?;
-    }
-    loop {
-        if !at && journal.next().context("failed to read the journal")? == 0 {
-            journal
-                .wait(Some(WAIT))
-                .context("failed to wait on the journal")?;
-            if entries.is_closed() {
+            .set_data_threshold(0)
+            .context("failed to read the journal's fields whole")?;
+        for (index, conjunction) in self.matches.iter().enumerate() {
+            if index > 0 {
+                journal.match_or().context("failed to match the journal")?;
+            }
+            for (field, value) in conjunction {
+                journal
+                    .match_add(field, value.as_str())
+                    .context("failed to match the journal")?;
+            }
+        }
+        // An entry the reader is at that is not yet sent: the first after the cursor's, where the
+        // journal no longer holds the cursor's own.
+        let mut at = false;
+        match &self.start {
+            Start::Head => {}
+            Start::After(cursor) => {
+                journal
+                    .seek_cursor(cursor)
+                    .with_context(|| format!("failed to seek the journal to cursor `{cursor}`"))?;
+                at = journal.next().context("failed to read the journal")? > 0
+                    && !journal
+                        .test_cursor(cursor)
+                        .context("failed to read the journal")?;
+            }
+            Start::Since(time) => {
+                let since = u64::try_from(time.as_microsecond()).unwrap_or(0);
+                journal
+                    .seek_realtime_usec(since)
+                    .with_context(|| format!("failed to seek the journal to `{time}`"))?;
+            }
+        }
+        let until = self.until.map(Timestamp::as_microsecond);
+        loop {
+            if !at && journal.next().context("failed to read the journal")? == 0 {
+                if !self.follow {
+                    return Ok(());
+                }
+                journal
+                    .wait(Some(WAIT))
+                    .context("failed to wait on the journal")?;
+                if entries.is_closed() {
+                    return Ok(());
+                }
+                continue;
+            }
+            at = false;
+            let entry = Entry::read(&mut journal);
+            if let (Some(until), Ok(entry)) = (until, &entry)
+                && entry.time > until
+            {
                 return Ok(());
             }
-            continue;
+            if entries.blocking_send(entry).is_err() {
+                return Ok(());
+            }
         }
-        at = false;
-        if entries.blocking_send(Entry::read(&mut journal)).is_err() {
-            return Ok(());
+    }
+}
+
+/// The host's answer to a query of its journal ([`protocol::journal::Protocol`]), served to every
+/// endpoint the host admits.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Server;
+
+impl Server {
+    /// Sends each entry `query` selects to its stream until the read ends or the stream is
+    /// closed; an entry longer than [`ENTRY`] is skipped and logged in its place, and a failure to
+    /// read is the stream's last item.
+    async fn answer(query: WithChannels<Query, protocol::journal::Protocol>) {
+        let WithChannels { inner, tx, .. } = query;
+        let Query {
+            unit: name,
+            since,
+            until,
+            follow,
+        } = inner;
+        let read = Read {
+            matches: name
+                .as_deref()
+                .map(|name| unit(&mangled(name)).to_vec())
+                .unwrap_or_default(),
+            start: since.map_or(Start::Head, Start::Since),
+            until,
+            follow,
+        };
+        let mut entries = match read.spawn() {
+            Ok(entries) => entries,
+            Err(error) => {
+                tx.send(Err(format!("{error:#}"))).await.ok();
+                return;
+            }
+        };
+        while let Some(entry) = entries.next().await {
+            let item = match entry.and_then(|entry| Ok((entry.length, entry.diagnostic()?))) {
+                Ok((length, _)) if length > ENTRY => {
+                    warn!(
+                        length,
+                        bound = ENTRY,
+                        "skipping a journal entry longer than the bound"
+                    );
+                    continue;
+                }
+                Ok((_, (_, diagnostic))) => Ok(diagnostic),
+                Err(error) => Err(format!("{error:#}")),
+            };
+            let failed = item.is_err();
+            if tx.send(item).await.is_err() || failed {
+                return;
+            }
         }
+    }
+}
+
+impl ProtocolHandler for Server {
+    /// Answers each query on `connection`, each on a task of its own, until the connection ends.
+    async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+        let mut answers = JoinSet::new();
+        loop {
+            while answers.try_join_next().is_some() {}
+            match irpc::rpc::read_request::<protocol::journal::Protocol>(&connection).await {
+                Ok(Some(protocol::journal::Message::Query(query))) => {
+                    answers.spawn(Server::answer(query));
+                }
+                Ok(None) => return Ok(()),
+                Err(_) if connection.close_reason().is_some() => return Ok(()),
+                Err(error) => return Err(AcceptError::from_err(error)),
+            }
+        }
+    }
+}
+
+/// Returns `name` as a unit's name, `.service` added where it has no suffix, as `journalctl
+/// --unit` mangles it.
+fn mangled(name: &str) -> String {
+    if name.contains('.') {
+        name.to_owned()
+    } else {
+        format!("{name}.service")
     }
 }
 
@@ -810,5 +952,14 @@ mod tests {
             .expect("the fold");
         assert_eq!(folded.borrow()[0].payload.message, "refused");
         forwarding.abort();
+    }
+
+    // A unit is named as `journalctl --unit` names it: `.service` is added where it has no
+    // suffix.
+    #[test]
+    fn unit_without_a_suffix_is_a_service() {
+        assert_eq!(mangled("locket"), "locket.service");
+        assert_eq!(mangled("locket-switch.service"), "locket-switch.service");
+        assert_eq!(mangled("boot.mount"), "boot.mount");
     }
 }

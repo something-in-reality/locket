@@ -68,6 +68,8 @@ sd-notify.workspace = true
 serde.workspace = true
 # The journal of locket's units, which the host forwards to the log.
 systemd.workspace = true
+# The journal's query, read from each connection's streams.
+irpc.workspace = true
 # The file of the secrets `locket secrets` opens.
 toml.workspace = true
 tracing-journald.workspace = true
