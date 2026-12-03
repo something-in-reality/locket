@@ -97,8 +97,8 @@ use instance::{
 };
 pub use instance::{Architecture, BootImage, Host, Images};
 pub use kinds::{
-    Account, Address, AddressState, Endpoints, Firewall, FirewallState, GoogleCloud, Instance,
-    InstanceState, Key, Network, NetworkState,
+    Account, Address, AddressState, Firewall, FirewallState, GoogleCloud, Instance, InstanceState,
+    Key, Network, NetworkState,
 };
 use network::{AUTO_SUBNETS, MTU};
 pub use undeclared::Collection;

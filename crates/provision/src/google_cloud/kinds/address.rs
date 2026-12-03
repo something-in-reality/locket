@@ -73,7 +73,7 @@ impl Kind for Address {
         true
     }
 
-    async fn list(c: &Client<Self>) -> Call<Listing<Self>> {
+    async fn list(c: &Client<'_, Self>, _: &[(Key, Known<AddressState>)]) -> Call<Listing<Self>> {
         let addresses = c.project_addresses().await?;
         c.sorted(addresses.into_iter().map(|(scope, address)| {
             let region = location(address.region.as_deref(), &scope);
@@ -93,7 +93,7 @@ impl Kind for Address {
         }))
     }
 
-    async fn create(c: &Client<Self>, key: &Key, _: &AddressState) -> Call<Held<Self>> {
+    async fn create(c: &Client<'_, Self>, key: &Key, _: &AddressState) -> Call<Held<Self>> {
         let Key::Marked(marked) = key else {
             unreachable!("a declared address is marked")
         };
@@ -108,11 +108,11 @@ impl Kind for Address {
         })
     }
 
-    async fn update(_: &Client<Self>, _: &Held<Self>, _: &AddressState) -> Call<Held<Self>> {
+    async fn update(_: &Client<'_, Self>, _: &Held<Self>, _: &AddressState) -> Call<Held<Self>> {
         unreachable!("every field of an address is a new address's (`replaces`)")
     }
 
-    async fn delete(c: &Client<Self>, held: &Held<Self>) -> Call<()> {
+    async fn delete(c: &Client<'_, Self>, held: &Held<Self>) -> Call<()> {
         let (region, name) = held
             .id
             .split_once('/')

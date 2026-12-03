@@ -9,18 +9,53 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::deploy_key::Titled;
 use super::{DeployKey, Github, Login, Membership, Organization, Repository};
-use crate::engine::{Accounts, Held, Kind, observe, plan, render};
+use crate::engine::{
+    Accounts, Context, Held, Kind, Listing, Observed, observe, plan, read, render,
+};
 use crate::fixtures::ok;
 use crate::github::{Client, Owner};
-use crate::http::Failure;
+use crate::http::{Call, Failure};
 
 const TOKEN: &str = "ghp_token_that_names_nobody";
 
-/// The client of the owner `012-dev`, whose file is `file`, against `server`.
-fn client(file: &str, server: &MockServer) -> Client {
-    let owner: Owner = toml::from_str(file).expect("an owner");
-    let api = format!("{}/github/", server.uri());
-    Client::at("012-dev", SecretString::from(TOKEN), &api).scoped(owner.scope())
+/// The owner `012-dev` with its file, reached through its client.
+struct At {
+    client: Client,
+    owner: Owner,
+}
+
+impl std::ops::Deref for At {
+    type Target = Client;
+
+    fn deref(&self) -> &Client {
+        &self.client
+    }
+}
+
+impl At {
+    /// Lists kind `K` given what the owner's file declares of it.
+    async fn list<K: Kind<Provider = Github>>(&self) -> Call<Listing<K>> {
+        let observed = Observed::default();
+        let cx = Context {
+            account: "012-dev",
+            file: &self.owner,
+            observed: &observed,
+        };
+        K::list(&self.client, &K::desired(&cx).expect("declared")).await
+    }
+}
+
+/// The owner `012-dev`, whose file is `file`, against `server`.
+fn client(file: &str, server: &MockServer) -> At {
+    At {
+        client: Client::at("012-dev", SecretString::from(TOKEN), &api(server)),
+        owner: toml::from_str(file).expect("an owner"),
+    }
+}
+
+/// The address of GitHub's API as `server` serves it.
+fn api(server: &MockServer) -> String {
+    format!("{}/github/", server.uri())
 }
 
 /// Serves `response` for `verb` at `route` under `/github/`.
@@ -100,7 +135,7 @@ async fn an_organization_is_listed_where_declared_and_updated_in_its_changed_fie
     .await;
     let github = client("[organization]\nblog = \"012.dev\"", &server);
 
-    let listing = Organization::list(&github).await.expect("listed");
+    let listing = github.list::<Organization>().await.expect("listed");
     assert_eq!(
         shown(&listing.held),
         [("012-dev".into(), "7".into(), settings(""))]
@@ -134,11 +169,11 @@ async fn an_organization_not_declared_is_not_listed_and_a_user_declaring_one_fai
     let owner = json!({ "login": "012-dev", "id": 7, "type": "User" });
     serve(&server, "GET", "users/012-dev", ok(owner)).await;
     let undeclared = client("", &server);
-    let listing = Organization::list(&undeclared).await.expect("listed");
+    let listing = undeclared.list::<Organization>().await.expect("listed");
     assert!(listing.held.is_empty());
     let declared = client("[organization]\nblog = \"x\"", &server);
     assert!(matches!(
-        Organization::list(&declared).await,
+        declared.list::<Organization>().await,
         Err(Failure::Refused(_))
     ));
 }
@@ -184,7 +219,7 @@ async fn memberships_are_listed_by_role_with_invitations_and_set_and_removed() {
         &server,
     );
 
-    let listing = Membership::list(&github).await.expect("listed");
+    let listing = github.list::<Membership>().await.expect("listed");
     assert_eq!(
         shown(&listing.held),
         [
@@ -287,7 +322,7 @@ async fn a_repository_is_listed_created_private_then_set_and_updated_in_its_chan
     .await;
     let github = client("", &server);
 
-    let listing = Repository::list(&github).await.expect("listed");
+    let listing = github.list::<Repository>().await.expect("listed");
     assert_eq!(
         shown(&listing.held),
         [("site".into(), "11".into(), repository_state("", false))]
@@ -390,7 +425,7 @@ async fn deploy_keys_are_listed_by_repository_normalised_created_and_deleted() {
                 [repositories.gone.deploy-keys.deploy]\nkey = \"ssh-ed25519 AAAAC3Nza\"";
     let github = client(file, &server);
 
-    let listing = DeployKey::list(&github).await.expect("listed");
+    let listing = github.list::<DeployKey>().await.expect("listed");
     assert_eq!(
         shown(&listing.held),
         [(
@@ -488,13 +523,11 @@ async fn a_plan_of_an_account_states_each_kind_in_its_order() {
         ResponseTemplate::new(404).set_body_json(json!({ "message": "Not Found" })),
     )
     .await;
-    crate::github::SERVED.with_borrow_mut(|served| {
-        *served = Some(format!("{}/github/", server.uri()));
-    });
-
     let mut accounts = Accounts::new();
+    let client = Client::at("012-dev", SecretString::from(TOKEN), &api(&server));
+    let file = read::<Github>("012-dev", ACCOUNT).expect("the file");
     accounts
-        .add::<Github>("012-dev", ACCOUNT, SecretString::from(TOKEN))
+        .add::<Github>("012-dev", file, Ok(client))
         .expect("the account");
     let plan = plan(&accounts, &observe(&accounts).await);
     expect![[r#"
@@ -503,7 +536,7 @@ async fn a_plan_of_an_account_states_each_kind_in_its_order() {
         github/012-dev/membership/bob create
         github/012-dev/repository/website create
         github/012-dev/deploy_key/website/deploy pending github/012-dev/repository/website
-        github/012-dev/repository/old retire
+        github/012-dev/repository/old retire (read-only once archived)
         github/012-dev/membership/carol delete
     "#]]
     .assert_eq(&render(&plan));

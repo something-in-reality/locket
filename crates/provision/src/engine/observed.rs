@@ -48,10 +48,12 @@ impl Clone for Box<dyn Listed> {
     }
 }
 
-/// One kind's objects of an account, by key, with the provider's notes.
+/// One kind's objects of an account, by key, with the provider's notes and the objects that
+/// failed to read.
 pub(super) struct Stored<K: Kind> {
     pub(super) held: BTreeMap<K::Key, Held<K>>,
     pub(super) notes: Vec<String>,
+    pub(super) failed: BTreeMap<K::Key, Failure>,
 }
 
 impl<K: Kind> Clone for Stored<K> {
@@ -59,6 +61,7 @@ impl<K: Kind> Clone for Stored<K> {
         Stored {
             held: self.held.clone(),
             notes: self.notes.clone(),
+            failed: self.failed.clone(),
         }
     }
 }
@@ -139,6 +142,19 @@ impl Observed {
         account: &str,
     ) -> Option<&Result<AccountHeld, Failure>> {
         self.accounts.get(provider)?.get(account)
+    }
+
+    /// Returns why the account of `address` holds nothing known: its read failed, or it is no
+    /// account. `None` when it was read.
+    pub(super) fn unread(&self, address: &Address) -> Option<Failure> {
+        let account = format!("{}/{}", address.provider, address.account);
+        match self.account(address.provider, &address.account) {
+            Some(Ok(_)) => None,
+            Some(Err(failure)) => Some(failure.clone().context(&account)),
+            None => Some(Failure::Refused(format!(
+                "waits on `{address}`, of `{account}`, which is no account"
+            ))),
+        }
     }
 
     /// Makes the change `effect` of the object at `address`.

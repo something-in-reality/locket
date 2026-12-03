@@ -91,7 +91,7 @@ impl<P: Provider> std::fmt::Debug for Kinds<P> {
 
 /// What one kind's plan decides in one account.
 pub(super) struct Planned {
-    /// Creations, updates, replacements and pending changes.
+    /// Failures, creations, updates, replacements and pending changes.
     pub(super) forward: Vec<Entry>,
     /// Deletions and retirements.
     pub(super) backward: Vec<Entry>,
@@ -104,8 +104,12 @@ pub(super) trait Ops<P: Provider> {
 
     fn after(&self) -> &'static [&'static str];
 
-    /// Lists the kind's objects in the account.
-    fn list<'a>(&'a self, client: &'a P::Client) -> LocalBoxFuture<'a, Call<Box<dyn Listed>>>;
+    /// Lists the kind's objects in the account, given the keys `cx` declares.
+    fn list<'a>(
+        &'a self,
+        client: &'a P::Client<'_>,
+        cx: &'a Context<'a, P>,
+    ) -> LocalBoxFuture<'a, Call<Box<dyn Listed>>>;
 
     /// Decides the change of each object of the kind, given what the account `held`.
     fn plan(&self, cx: &Context<'_, P>, held: &AccountHeld) -> Result<Planned, Failure>;
@@ -113,7 +117,7 @@ pub(super) trait Ops<P: Provider> {
     /// Makes the change of `entry`, which this kind planned.
     fn run<'a>(
         &'a self,
-        client: &'a P::Client,
+        client: &'a P::Client<'_>,
         entry: &'a Entry,
     ) -> LocalBoxFuture<'a, (Vec<Effect>, Outcome)>;
 }
@@ -139,9 +143,14 @@ impl<K: Kind> Ops<K::Provider> for Op<K> {
         K::AFTER
     }
 
-    fn list<'a>(&'a self, c: &'a Client<K>) -> LocalBoxFuture<'a, Call<Box<dyn Listed>>> {
+    fn list<'a>(
+        &'a self,
+        c: &'a Client<'_, K>,
+        cx: &'a Context<'a, K::Provider>,
+    ) -> LocalBoxFuture<'a, Call<Box<dyn Listed>>> {
         Box::pin(async move {
-            let listing = bounded(K::LIMIT, K::list(c)).await?;
+            let declared = K::desired(cx).unwrap_or_default();
+            let listing = bounded(K::LIMIT, K::list(c, &declared)).await?;
             let mut held = BTreeMap::new();
             for object in listing.held {
                 let key = object.key.clone();
@@ -152,6 +161,7 @@ impl<K: Kind> Ops<K::Provider> for Op<K> {
             Ok(Box::new(Stored::<K> {
                 held,
                 notes: listing.notes,
+                failed: listing.failed.into_iter().collect(),
             }) as Box<dyn Listed>)
         })
     }
@@ -167,6 +177,25 @@ impl<K: Kind> Ops<K::Provider> for Op<K> {
             account: cx.account.to_owned(),
             kind: K::NAME,
             key: key.to_string(),
+        };
+        let entry = |key: &K::Key, change, held: Option<&Held<K>>, desired: Option<K::State>| {
+            let effect = match (&change, held) {
+                (Change::Update(_) | Change::Replace(_) | Change::Retire, Some(held)) => {
+                    K::effect(&held.state, desired.as_ref())
+                }
+                (Change::Delete, Some(held)) => K::effect(&held.state, None),
+                _ => None,
+            };
+            Entry::new(
+                address(key),
+                change,
+                effect,
+                Item::<K> {
+                    key: key.clone(),
+                    held: held.cloned(),
+                    desired,
+                },
+            )
         };
         let mut planned = Planned {
             forward: Vec::new(),
@@ -184,6 +213,11 @@ impl<K: Kind> Ops<K::Provider> for Op<K> {
                 })
                 .collect(),
         };
+        for (key, failure) in &stored.failed {
+            planned
+                .forward
+                .push(entry(key, Change::Failed(failure.clone()), None, None));
+        }
 
         let mut declared = BTreeSet::new();
         for (key, known) in desired {
@@ -193,9 +227,15 @@ impl<K: Kind> Ops<K::Provider> for Op<K> {
                     K::NAME
                 )));
             }
+            if stored.failed.contains_key(&key) {
+                continue;
+            }
             let held = stored.held.get(&key);
             let (change, state) = match (known, held) {
-                (Known::After(awaited), _) => (Change::Pending(awaited), None),
+                (Known::After(awaited), _) => match cx.observed.unread(&awaited) {
+                    Some(failure) => (Change::Failed(failure), None),
+                    None => (Change::Pending(awaited), None),
+                },
                 (Known::Now(state), None) => (Change::Create, Some(state)),
                 (Known::Now(state), Some(held)) if held.state == state => continue,
                 (Known::Now(state), Some(held)) => {
@@ -207,19 +247,11 @@ impl<K: Kind> Ops<K::Provider> for Op<K> {
                     }
                 }
             };
-            planned.forward.push(Entry::new(
-                address(&key),
-                change,
-                Item::<K> {
-                    key,
-                    held: held.cloned(),
-                    desired: state,
-                },
-            ));
+            planned.forward.push(entry(&key, change, held, state));
         }
 
         for (key, held) in &stored.held {
-            if declared.contains(key) {
+            if declared.contains(key) || stored.failed.contains_key(key) {
                 continue;
             }
             let (change, state) = match K::UNDECLARED {
@@ -239,22 +271,14 @@ impl<K: Kind> Ops<K::Provider> for Op<K> {
                     continue;
                 }
             };
-            planned.backward.push(Entry::new(
-                address(key),
-                change,
-                Item::<K> {
-                    key: key.clone(),
-                    held: Some(held.clone()),
-                    desired: state,
-                },
-            ));
+            planned.backward.push(entry(key, change, Some(held), state));
         }
         Ok(planned)
     }
 
     fn run<'a>(
         &'a self,
-        c: &'a Client<K>,
+        c: &'a Client<'_, K>,
         entry: &'a Entry,
     ) -> LocalBoxFuture<'a, (Vec<Effect>, Outcome)> {
         Box::pin(async move {
@@ -268,7 +292,11 @@ impl<K: Kind> Ops<K::Provider> for Op<K> {
 }
 
 /// Makes `change` of the object of `item`.
-async fn run<K: Kind>(c: &Client<K>, change: &Change, item: &Item<K>) -> (Vec<Effect>, Outcome) {
+async fn run<K: Kind>(
+    c: &Client<'_, K>,
+    change: &Change,
+    item: &Item<K>,
+) -> (Vec<Effect>, Outcome) {
     let desired = || {
         item.desired
             .as_ref()
@@ -309,6 +337,7 @@ async fn run<K: Kind>(c: &Client<K>, change: &Change, item: &Item<K>) -> (Vec<Ef
             (effects, outcome)
         }
         Change::Pending(awaited) => (Vec::new(), Outcome::Left(format!("waits on {awaited}"))),
+        Change::Failed(failure) => (Vec::new(), Outcome::Failed(failure.clone())),
     }
 }
 
@@ -325,7 +354,7 @@ fn put<K: Kind>(object: Call<Held<K>>, word: &'static str) -> (Vec<Effect>, Outc
 
 /// Deletes `held`: an object the provider holds none of is already gone.
 async fn remove<K: Kind>(
-    c: &Client<K>,
+    c: &Client<'_, K>,
     held: &Held<K>,
     word: &'static str,
 ) -> (Vec<Effect>, Outcome) {

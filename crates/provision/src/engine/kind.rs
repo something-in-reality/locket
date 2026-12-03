@@ -3,13 +3,11 @@
 use std::fmt;
 use std::time::Duration;
 
-use secrecy::SecretString;
 use serde::Serialize;
-use serde::de::DeserializeOwned;
 
 use super::observed::{Address, Observed};
 use super::registry::Kinds;
-use crate::http::Call;
+use crate::http::{Call, Failure};
 use crate::kind::LIMIT;
 
 /// A provider: the company whose API holds the owner's accounts.
@@ -17,25 +15,19 @@ pub trait Provider: Sized + 'static {
     /// The provider's name: its directory under `accounts/`.
     const NAME: &'static str;
 
-    /// The grammar of `accounts/<provider>/<account>.toml`.
-    type Account: DeserializeOwned;
+    /// An account's file, `accounts/<provider>/<account>.toml`, as its provider reads it.
+    type Account;
 
-    /// What an account's token opens: the calls' access to the provider.
-    type Client;
-
-    /// Opens `account`, whose file is `file`, with its provider's `token`.
-    ///
-    /// # Errors
-    ///
-    /// The failure of the token's first use, where `open` makes one.
-    fn open(account: &str, file: &Self::Account, token: SecretString) -> Call<Self::Client>;
+    /// An account's access to the provider, opened by the caller with its token: what the calls
+    /// are made through, and what they may borrow for `'a`.
+    type Client<'a>;
 
     /// Returns the kinds the provider holds.
     fn kinds() -> Kinds<Self>;
 }
 
 /// The client of the provider of kind `K`.
-pub type Client<K> = <<K as Kind>::Provider as Provider>::Client;
+pub type Client<'a, K> = <<K as Kind>::Provider as Provider>::Client<'a>;
 
 /// A kind of object a provider's account holds.
 #[allow(async_fn_in_trait)]
@@ -76,19 +68,38 @@ pub trait Kind: Sized + 'static {
         false
     }
 
+    /// Returns what a change of `held` does beyond setting its fields, as the plan prints it:
+    /// to `desired`, or its deletion where `desired` is `None`. None.
+    fn effect(_held: &Self::State, _desired: Option<&Self::State>) -> Option<&'static str> {
+        None
+    }
+
     /// Lists the objects of the kind the account holds and the locket may act on, with notes of
-    /// what the provider says of the rest.
-    async fn list(c: &Client<Self>) -> Call<Listing<Self>>;
+    /// what the provider says of the rest, and the objects that fail to read. `declared` holds
+    /// what the declaration states, by key, as [`Kind::desired`] returns it before the kind is
+    /// read: what a kind whose provider lists too widely to read whole reads by, and what a
+    /// field the provider's answer lacks is noted against.
+    async fn list(
+        c: &Client<'_, Self>,
+        declared: &[(Self::Key, Known<Self::State>)],
+    ) -> Call<Listing<Self>>;
 
     /// Creates the object `key` as `desired`, and returns it as the provider then holds it.
-    async fn create(c: &Client<Self>, key: &Self::Key, desired: &Self::State) -> Call<Held<Self>>;
+    async fn create(
+        c: &Client<'_, Self>,
+        key: &Self::Key,
+        desired: &Self::State,
+    ) -> Call<Held<Self>>;
 
     /// Sets `held` to `desired`, and returns it as the provider then holds it.
-    async fn update(c: &Client<Self>, held: &Held<Self>, desired: &Self::State)
-    -> Call<Held<Self>>;
+    async fn update(
+        c: &Client<'_, Self>,
+        held: &Held<Self>,
+        desired: &Self::State,
+    ) -> Call<Held<Self>>;
 
     /// Deletes `held`.
-    async fn delete(c: &Client<Self>, held: &Held<Self>) -> Call<()>;
+    async fn delete(c: &Client<'_, Self>, held: &Held<Self>) -> Call<()>;
 }
 
 /// What is done with a held object the declaration does not state.
@@ -161,6 +172,9 @@ pub struct Listing<K: Kind> {
     pub held: Vec<Held<K>>,
     /// What the provider says of the account or of objects the locket leaves alone.
     pub notes: Vec<String>,
+    /// The objects that failed to read, or that cannot be made: the plan fails each, and its
+    /// account makes no change.
+    pub failed: Vec<(K::Key, Failure)>,
 }
 
 impl<K: Kind> Default for Listing<K> {
@@ -168,15 +182,7 @@ impl<K: Kind> Default for Listing<K> {
         Listing {
             held: Vec::new(),
             notes: Vec::new(),
-        }
-    }
-}
-
-impl<K: Kind> Clone for Listing<K> {
-    fn clone(&self) -> Self {
-        Listing {
-            held: self.held.clone(),
-            notes: self.notes.clone(),
+            failed: Vec::new(),
         }
     }
 }
@@ -190,6 +196,7 @@ where
         f.debug_struct("Listing")
             .field("held", &self.held)
             .field("notes", &self.notes)
+            .field("failed", &self.failed)
             .finish()
     }
 }

@@ -12,7 +12,7 @@ use crate::Outcome;
 use crate::http::Failure;
 
 /// Reads what every account holds: the accounts together, each account's kinds in order.
-pub async fn observe(accounts: &Accounts) -> Observed {
+pub async fn observe(accounts: &Accounts<'_>) -> Observed {
     let read = join_all(accounts.iter().map(|account| async move {
         (
             account.provider(),
@@ -31,31 +31,49 @@ pub async fn observe(accounts: &Accounts) -> Observed {
 /// An account of a provider, by name.
 type Key = (&'static str, String);
 
-/// Makes the changes of `plan`, and returns what the accounts then hold.
+/// Why a change of a failed account is not made.
+const STOPPED: &str = "an earlier change of the account failed";
+
+/// Makes the changes of `shown`, a plan the owner saw, and returns what the accounts then hold.
 ///
-/// The accounts go on together, each making its changes in order. An account stops at its first
-/// change that fails: the failure is that change's [`Outcome`], the account's later changes are
-/// reported [`Outcome::Left`], and the other accounts are not affected. A [`Change::Pending`]
-/// is made once a later plan, of what the accounts then hold, no longer shows it waiting. Each
-/// change is reported as it finishes.
+/// The accounts are read and planned again, and only a change that is the one `shown` holds for
+/// its object is made: any other is reported [`Outcome::Left`] as changed since the plan. An
+/// account whose plan holds a [`Change::Failed`] makes no change. The accounts go on together,
+/// each making its changes in order. An account stops at its first change that fails: the
+/// failure is that change's [`Outcome`], the account's later changes are reported
+/// [`Outcome::Left`], and the other accounts are not affected. A change made is checked against
+/// a plan of what its account then holds: a difference left fails it as [`Failure::Kept`]. A
+/// [`Change::Pending`] is made once a later plan no longer shows it waiting. Each change is
+/// reported as it finishes.
 pub async fn apply(
-    accounts: &Accounts,
-    plan: &Plan,
+    accounts: &Accounts<'_>,
+    shown: &Plan,
     mut report: impl FnMut(&Address, &Outcome),
 ) -> Observed {
+    let plan = super::plan(accounts, &observe(accounts).await);
     let mut observed = plan.observed.clone();
     let mut stopped = BTreeSet::new();
-    let (waiting, ready): (Vec<&Entry>, Vec<&Entry>) = plan
-        .entries
-        .iter()
-        .partition(|entry| matches!(entry.change, Change::Pending(_)));
-    let mut waiting: BTreeMap<Address, Address> = waiting
-        .into_iter()
-        .filter_map(|entry| match &entry.change {
-            Change::Pending(awaited) => Some((entry.address.clone(), awaited.clone())),
-            _ => None,
-        })
-        .collect();
+    let mut waiting = BTreeMap::new();
+    let mut ready = Vec::new();
+    for entry in &plan.entries {
+        let key = (entry.address.provider, entry.address.account.clone());
+        let seen = (shown.entries.iter())
+            .any(|shown| shown.address == entry.address && shown.change == entry.change);
+        match &entry.change {
+            _ if !seen => report(
+                &entry.address,
+                &Outcome::Left(String::from("changed since the plan")),
+            ),
+            Change::Failed(failure) => {
+                report(&entry.address, &Outcome::Failed(failure.clone()));
+                stopped.insert(key);
+            }
+            Change::Pending(awaited) => {
+                waiting.insert(entry.address.clone(), awaited.clone());
+            }
+            _ => ready.push(entry),
+        }
+    }
     execute(accounts, ready, &mut observed, &mut stopped, &mut report).await;
 
     while !waiting.is_empty() {
@@ -64,10 +82,7 @@ pub async fn apply(
         waiting.retain(|address, awaited| {
             let account = (address.provider, address.account.clone());
             if stopped.contains(&account) {
-                report(
-                    address,
-                    &Outcome::Left(String::from("an earlier change of the account failed")),
-                );
+                report(address, &Outcome::Left(String::from(STOPPED)));
                 return false;
             }
             match later.entries.iter().find(|entry| entry.address == *address) {
@@ -102,7 +117,7 @@ type Done<'a> = (Key, &'a Entry, Vec<Effect>, Outcome);
 /// Makes `entries`, each account's in order and the accounts together, and records what they
 /// changed in `observed`. An account that fails is added to `stopped`.
 async fn execute<'a>(
-    accounts: &'a Accounts,
+    accounts: &'a Accounts<'_>,
     entries: Vec<&'a Entry>,
     observed: &mut Observed,
     stopped: &mut BTreeSet<Key>,
@@ -131,18 +146,21 @@ async fn execute<'a>(
     for (key, queue) in &mut queues {
         if stopped.contains(key) {
             for entry in queue.drain(..) {
-                report(
-                    &entry.address,
-                    &Outcome::Left(String::from("an earlier change of the account failed")),
-                );
+                report(&entry.address, &Outcome::Left(String::from(STOPPED)));
             }
         } else if let Some(entry) = queue.pop_front() {
             start(&running, key.clone(), entry);
         }
     }
-    while let Some((key, entry, effects, outcome)) = running.next().await {
+    while let Some((key, entry, effects, mut outcome)) = running.next().await {
         for effect in effects {
             observed.apply(&entry.address, effect);
+        }
+        if let Outcome::Made(..) = outcome
+            && let Some(account) = accounts.find(entry.address.provider, &entry.address.account)
+            && let Some(failure) = account.check(entry, observed)
+        {
+            outcome = Outcome::Failed(failure);
         }
         report(&entry.address, &outcome);
         let queue = queues
@@ -151,10 +169,7 @@ async fn execute<'a>(
         if matches!(outcome, Outcome::Failed(_)) {
             stopped.insert(key);
             for entry in queue.drain(..) {
-                report(
-                    &entry.address,
-                    &Outcome::Left(String::from("an earlier change of the account failed")),
-                );
+                report(&entry.address, &Outcome::Left(String::from(STOPPED)));
             }
         } else if let Some(next) = queue.pop_front() {
             start(&running, key, next);

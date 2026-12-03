@@ -69,7 +69,7 @@ impl Kind for Network {
         true
     }
 
-    async fn list(c: &Client<Self>) -> Call<Listing<Self>> {
+    async fn list(c: &Client<'_, Self>, _: &[(Key, Known<NetworkState>)]) -> Call<Listing<Self>> {
         let networks = c.project_networks().await?;
         c.sorted(networks.into_iter().map(|network| {
             let name = network.name.clone().unwrap_or_default();
@@ -85,16 +85,16 @@ impl Kind for Network {
         }))
     }
 
-    async fn create(c: &Client<Self>, _: &Key, _: &NetworkState) -> Call<Held<Self>> {
+    async fn create(c: &Client<'_, Self>, _: &Key, _: &NetworkState) -> Call<Held<Self>> {
         Ok(held(&c.insert_network().await?))
     }
 
-    async fn update(_: &Client<Self>, _: &Held<Self>, _: &NetworkState) -> Call<Held<Self>> {
+    async fn update(_: &Client<'_, Self>, _: &Held<Self>, _: &NetworkState) -> Call<Held<Self>> {
         unreachable!("every field of a network is a new network's (`replaces`)")
     }
 
     /// Deletes the network and, when it is the locket's, the images the locket keeps.
-    async fn delete(c: &Client<Self>, held: &Held<Self>) -> Call<()> {
+    async fn delete(c: &Client<'_, Self>, held: &Held<Self>) -> Call<()> {
         c.remove(Collection::Network, None, &held.id).await?;
         match held.key {
             Key::Marked(_) => c.delete_cached().await,

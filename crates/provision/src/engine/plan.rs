@@ -26,6 +26,9 @@ pub enum Change {
     Retire,
     /// Declared with a state known once the object at the address exists: made after it.
     Pending(Address),
+    /// Failed to read, cannot be made, or waits on an account that failed to read: its account
+    /// makes no change.
+    Failed(Failure),
 }
 
 impl Change {
@@ -39,6 +42,7 @@ impl Change {
             Change::Delete => "delete",
             Change::Retire => "retire",
             Change::Pending(_) => "pending",
+            Change::Failed(_) => "failed",
         }
     }
 }
@@ -49,15 +53,23 @@ pub struct Entry {
     pub address: Address,
     /// What is done with it.
     pub change: Change,
+    /// What the change does beyond setting the object's fields, as its kind says.
+    pub effect: Option<&'static str>,
     /// The kind's item that makes the change.
     pub(super) work: Box<dyn Any>,
 }
 
 impl Entry {
-    pub(super) fn new(address: Address, change: Change, work: impl Any) -> Entry {
+    pub(super) fn new(
+        address: Address,
+        change: Change,
+        effect: Option<&'static str>,
+        work: impl Any,
+    ) -> Entry {
         Entry {
             address,
             change,
+            effect,
             work: Box::new(work),
         }
     }
@@ -68,6 +80,7 @@ impl fmt::Debug for Entry {
         f.debug_struct("Entry")
             .field("address", &self.address)
             .field("change", &self.change)
+            .field("effect", &self.effect)
             .finish_non_exhaustive()
     }
 }
@@ -119,7 +132,7 @@ impl Plan {
 /// deletions and retirements in the reverse. An account `observed` does not hold, or holds as
 /// unread, or whose file is refused, is [`Failed`] and has no entry.
 #[must_use]
-pub fn plan(accounts: &Accounts, observed: &Observed) -> Plan {
+pub fn plan(accounts: &Accounts<'_>, observed: &Observed) -> Plan {
     let mut plan = Plan {
         entries: Vec::new(),
         failed: Vec::new(),
@@ -157,7 +170,13 @@ pub fn render(plan: &Plan) -> String {
             Change::Pending(awaited) => {
                 let _ = write!(text, " {awaited}");
             }
+            Change::Failed(failure) => {
+                let _ = write!(text, " {failure}");
+            }
             Change::Create | Change::Delete | Change::Retire => {}
+        }
+        if let Some(effect) = entry.effect {
+            let _ = write!(text, " ({effect})");
         }
         text.push('\n');
     }

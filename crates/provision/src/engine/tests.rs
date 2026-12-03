@@ -7,7 +7,6 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use expect_test::expect;
-use secrecy::SecretString;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -23,6 +22,8 @@ struct World {
     /// Calls that fail, as `<verb> <kind>/<key>`.
     fail: BTreeSet<String>,
     hang: bool,
+    /// Whether an update is accepted and leaves the object as it was.
+    keep: bool,
 }
 
 thread_local! {
@@ -53,11 +54,11 @@ impl World {
 
 struct Mem;
 
-struct Client {
+struct Mock {
     world: Rc<RefCell<World>>,
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Debug, Deserialize, Default)]
 #[serde(default)]
 struct File {
     zones: BTreeSet<String>,
@@ -65,7 +66,7 @@ struct File {
     settings: BTreeMap<String, String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 struct RecordFile {
     zone: String,
     value: String,
@@ -75,13 +76,7 @@ struct RecordFile {
 impl Provider for Mem {
     const NAME: &'static str = "mem";
     type Account = File;
-    type Client = Client;
-
-    fn open(account: &str, _: &File, _: SecretString) -> Call<Client> {
-        Ok(Client {
-            world: world(account),
-        })
-    }
+    type Client<'a> = Mock;
 
     fn kinds() -> Kinds<Mem> {
         Kinds::new()
@@ -91,7 +86,7 @@ impl Provider for Mem {
     }
 }
 
-fn list<K>(c: &Client) -> Call<Listing<K>>
+fn list<K>(c: &Mock) -> Call<Listing<K>>
 where
     K: Kind<Provider = Mem, Key = String>,
     K::State: DeserializeOwned,
@@ -110,15 +105,21 @@ where
             state: serde_json::from_value(state.clone()).unwrap(),
         })
         .collect();
+    let failed = (world.fail.iter())
+        .filter_map(|call| call.strip_prefix(&format!("list {}/", K::NAME)))
+        .map(|key| (key.to_owned(), Failure::Refused(format!("list {key}"))))
+        .collect();
     Ok(Listing {
         held,
         notes: Vec::new(),
+        failed,
     })
 }
 
-fn make<K>(c: &Client, verb: &str, key: &str, state: &K::State, id: Option<&str>) -> Call<Held<K>>
+fn make<K>(c: &Mock, verb: &str, key: &str, state: &K::State, id: Option<&str>) -> Call<Held<K>>
 where
     K: Kind<Provider = Mem, Key = String>,
+    K::State: DeserializeOwned,
 {
     let mut world = c.world.borrow_mut();
     let call = format!("{verb} {}/{key}", K::NAME);
@@ -133,10 +134,17 @@ where
             world.next.to_string()
         }
     };
+    let slot = (K::NAME, key.to_owned());
+    if world.keep && verb == "update" {
+        let (_, value) = world.held[&slot].clone();
+        return Ok(Held {
+            key: key.to_owned(),
+            id,
+            state: serde_json::from_value(value).unwrap(),
+        });
+    }
     let value = serde_json::to_value(state).unwrap();
-    world
-        .held
-        .insert((K::NAME, key.to_owned()), (id.clone(), value));
+    world.held.insert(slot, (id.clone(), value));
     Ok(Held {
         key: key.to_owned(),
         id,
@@ -144,7 +152,7 @@ where
     })
 }
 
-fn unmake<K: Kind<Provider = Mem, Key = String>>(c: &Client, held: &Held<K>) -> Call<()> {
+fn unmake<K: Kind<Provider = Mem, Key = String>>(c: &Mock, held: &Held<K>) -> Call<()> {
     let mut world = c.world.borrow_mut();
     world.log.push(format!("delete {}/{}", K::NAME, held.key));
     world
@@ -156,16 +164,27 @@ fn unmake<K: Kind<Provider = Mem, Key = String>>(c: &Client, held: &Held<K>) -> 
 
 macro_rules! calls {
     () => {
-        async fn list(c: &Client) -> Call<Listing<Self>> {
+        async fn list(
+            c: &Client<'_, Self>,
+            _: &[(String, Known<Self::State>)],
+        ) -> Call<Listing<Self>> {
             list(c)
         }
-        async fn create(c: &Client, key: &String, desired: &Self::State) -> Call<Held<Self>> {
+        async fn create(
+            c: &Client<'_, Self>,
+            key: &String,
+            desired: &Self::State,
+        ) -> Call<Held<Self>> {
             make(c, "create", key, desired, None)
         }
-        async fn update(c: &Client, held: &Held<Self>, desired: &Self::State) -> Call<Held<Self>> {
+        async fn update(
+            c: &Client<'_, Self>,
+            held: &Held<Self>,
+            desired: &Self::State,
+        ) -> Call<Held<Self>> {
             make(c, "update", &held.key, desired, Some(&held.id))
         }
-        async fn delete(c: &Client, held: &Held<Self>) -> Call<()> {
+        async fn delete(c: &Client<'_, Self>, held: &Held<Self>) -> Call<()> {
             unmake(c, held)
         }
     };
@@ -274,42 +293,46 @@ impl Kind for Setting {
             .collect())
     }
 
-    async fn list(c: &Client) -> Call<Listing<Self>> {
+    async fn list(c: &Client<'_, Self>, _: &[(String, Known<Self::State>)]) -> Call<Listing<Self>> {
         if c.world.borrow().hang {
             std::future::pending::<()>().await;
         }
         list(c)
     }
-    async fn create(c: &Client, key: &String, desired: &Self::State) -> Call<Held<Self>> {
+    async fn create(c: &Client<'_, Self>, key: &String, desired: &Self::State) -> Call<Held<Self>> {
         make(c, "create", key, desired, None)
     }
-    async fn update(c: &Client, held: &Held<Self>, desired: &Self::State) -> Call<Held<Self>> {
+    async fn update(
+        c: &Client<'_, Self>,
+        held: &Held<Self>,
+        desired: &Self::State,
+    ) -> Call<Held<Self>> {
         make(c, "update", &held.key, desired, Some(&held.id))
     }
-    async fn delete(c: &Client, held: &Held<Self>) -> Call<()> {
+    async fn delete(c: &Client<'_, Self>, held: &Held<Self>) -> Call<()> {
         unmake(c, held)
     }
 }
 
-fn token() -> SecretString {
-    SecretString::from("token")
-}
-
-fn accounts(files: &[(&str, &str)]) -> Accounts {
+fn accounts(files: &[(&str, &str)]) -> Accounts<'static> {
     let mut accounts = Accounts::new();
     for (account, file) in files {
-        accounts.add::<Mem>(account, file, token()).unwrap();
+        let client = Mock {
+            world: world(account),
+        };
+        let file = read::<Mem>(account, file).unwrap();
+        accounts.add::<Mem>(account, file, Ok(client)).unwrap();
     }
     accounts
 }
 
 /// Returns the plan of `accounts` as it is held.
-async fn planned(accounts: &Accounts) -> Plan {
+async fn planned(accounts: &Accounts<'_>) -> Plan {
     plan(accounts, &observe(accounts).await)
 }
 
 /// Applies `plan`, returning each change reported as `<address> <outcome>`.
-async fn applied(accounts: &Accounts, plan: &Plan) -> (Vec<String>, Observed) {
+async fn applied(accounts: &Accounts<'_>, plan: &Plan) -> (Vec<String>, Observed) {
     let mut reports = Vec::new();
     let observed = apply(accounts, plan, |address, outcome| {
         reports.push(format!("{address} {outcome}"));
@@ -496,12 +519,8 @@ mod cycle {
 
     impl Provider for Loop {
         const NAME: &'static str = "loop";
-        type Account = toml::Table;
-        type Client = ();
-
-        fn open(_: &str, _: &toml::Table, _: SecretString) -> Call<()> {
-            Ok(())
-        }
+        type Account = ();
+        type Client<'a> = ();
 
         fn kinds() -> Kinds<Loop> {
             Kinds::new().with::<A>().with::<B>()
@@ -522,16 +541,23 @@ mod cycle {
                 ) -> Result<Vec<(String, Known<Nothing>)>, Refused> {
                     Ok(Vec::new())
                 }
-                async fn list(_: &()) -> Call<Listing<Self>> {
+                async fn list(
+                    _: &Client<'_, Self>,
+                    _: &[(String, Known<Self::State>)],
+                ) -> Call<Listing<Self>> {
                     Ok(Listing::default())
                 }
-                async fn create(_: &(), _: &String, _: &Nothing) -> Call<Held<Self>> {
+                async fn create(_: &Client<'_, Self>, _: &String, _: &Nothing) -> Call<Held<Self>> {
                     Err(Failure::Refused(String::new()))
                 }
-                async fn update(_: &(), _: &Held<Self>, _: &Nothing) -> Call<Held<Self>> {
+                async fn update(
+                    _: &Client<'_, Self>,
+                    _: &Held<Self>,
+                    _: &Nothing,
+                ) -> Call<Held<Self>> {
                     Err(Failure::Refused(String::new()))
                 }
-                async fn delete(_: &(), _: &Held<Self>) -> Call<()> {
+                async fn delete(_: &Client<'_, Self>, _: &Held<Self>) -> Call<()> {
                     Ok(())
                 }
             }
@@ -542,7 +568,7 @@ mod cycle {
 
     #[test]
     fn kinds_that_come_after_each_other_are_refused() {
-        let error = Accounts::new().add::<Loop>("x", "", token()).unwrap_err();
+        let error = Accounts::new().add::<Loop>("x", (), Ok(())).unwrap_err();
         assert!(matches!(
             error,
             Error::Cycle {
@@ -555,8 +581,50 @@ mod cycle {
 
 #[test]
 fn a_file_the_provider_does_not_read_is_refused() {
-    let error = Accounts::new()
-        .add::<Mem>("x", "zones = 3", token())
-        .unwrap_err();
+    let error = read::<Mem>("x", "zones = 3").unwrap_err();
     assert!(matches!(error, Error::File { .. }));
+}
+
+#[tokio::test]
+async fn an_object_that_fails_to_read_stops_its_account_and_is_shown() {
+    world("unread")
+        .borrow_mut()
+        .fail
+        .insert("list zone/b".into());
+    let accounts = accounts(&[("unread", "zones = [\"a\", \"b\"]")]);
+    let plan = planned(&accounts).await;
+    expect![[r#"
+        mem/unread/zone/b failed refused: list b
+        mem/unread/zone/a create
+    "#]]
+    .assert_eq(&render(&plan));
+    let (reports, _) = applied(&accounts, &plan).await;
+    assert_eq!(
+        reports,
+        [
+            "mem/unread/zone/b failed refused: list b",
+            "mem/unread/zone/a left an earlier change of the account failed",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_change_not_shown_is_left_and_one_the_provider_keeps_otherwise_fails() {
+    let accounts = accounts(&[("shown", "zones = [\"a\"]")]);
+    let shown = planned(&accounts).await;
+    world("shown")
+        .borrow_mut()
+        .seed("zone", "a", &ZoneState { active: false });
+    let (reports, _) = applied(&accounts, &shown).await;
+    assert_eq!(reports, ["mem/shown/zone/a left changed since the plan"]);
+
+    let plan = planned(&accounts).await;
+    world("shown").borrow_mut().keep = true;
+    let (reports, _) = applied(&accounts, &plan).await;
+    assert_eq!(
+        reports,
+        [
+            "mem/shown/zone/a failed the provider accepted the change and holds active: false -> true"
+        ]
+    );
 }

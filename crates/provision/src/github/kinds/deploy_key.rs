@@ -1,10 +1,11 @@
 //! A deploy key of a repository of the owner.
 
+use std::collections::BTreeSet;
 use std::fmt;
 
-use crate::engine::{Address, Context, Held, Kind, Known, Listing, Refused};
-use crate::github::{Client, DeployKey as Settings};
-use crate::http::{Attempt as _, Call, Failure};
+use crate::engine::{Address, Client, Context, Held, Kind, Known, Listing, Refused};
+use crate::github::DeployKey as Settings;
+use crate::http::{Attempt as _, Call};
 
 use super::{Github, Login, Repository, notes};
 
@@ -72,9 +73,16 @@ impl Kind for DeployKey {
 
     /// Lists the keys of each repository the file states a key of. A repository GitHub holds none
     /// of holds no key.
-    async fn list(c: &Client) -> Call<Listing<Self>> {
+    async fn list(
+        c: &Client<'_, Self>,
+        declared: &[(Titled, Known<Settings>)],
+    ) -> Call<Listing<Self>> {
+        let keyed: BTreeSet<&str> = declared
+            .iter()
+            .map(|(key, _)| key.repository.as_str())
+            .collect();
         let mut listing = Listing::default();
-        for name in &c.scope.keyed {
+        for name in keyed {
             let (keys, unseen) = match c.keys(name).await {
                 Ok(keys) => keys,
                 Err(rejected) if rejected.is_absent() => continue,
@@ -93,29 +101,22 @@ impl Kind for DeployKey {
         Ok(listing)
     }
 
-    async fn create(c: &Client, key: &Titled, desired: &Settings) -> Call<Held<Self>> {
+    async fn create(c: &Client<'_, Self>, key: &Titled, desired: &Settings) -> Call<Held<Self>> {
         let created = c
             .create_key(key.repository.as_str(), &key.title, desired)
             .await?;
-        let state = created.state();
-        if state != *desired {
-            return Err(Failure::Kept(format!(
-                "github accepted the key and kept `{}`, read-only {}",
-                state.key, state.read_only
-            )));
-        }
         Ok(Held {
             key: key.clone(),
             id: created.id.to_string(),
-            state,
+            state: created.state(),
         })
     }
 
-    async fn update(_: &Client, _: &Held<Self>, _: &Settings) -> Call<Held<Self>> {
+    async fn update(_: &Client<'_, Self>, _: &Held<Self>, _: &Settings) -> Call<Held<Self>> {
         unreachable!("a difference of a deploy key replaces it (`Kind::replaces`)")
     }
 
-    async fn delete(c: &Client, held: &Held<Self>) -> Call<()> {
+    async fn delete(c: &Client<'_, Self>, held: &Held<Self>) -> Call<()> {
         Ok(c.remove_key(held.key.repository.as_str(), &held.id).await?)
     }
 }

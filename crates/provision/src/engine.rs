@@ -52,7 +52,7 @@ mod registry;
 #[cfg(test)]
 mod tests;
 
-pub use accounts::Accounts;
+pub use accounts::{Accounts, read};
 pub use apply::{apply, observe};
 pub use kind::{Client, Context, Held, Kind, Known, Listing, Provider, Refused, Undeclared};
 pub use observed::{Address, Observed};

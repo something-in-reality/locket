@@ -17,14 +17,13 @@
 use std::cmp::Ordering;
 use std::fmt;
 
-use secrecy::SecretString;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value as Json};
 
 use super::{Client, Owner};
-use crate::engine::{self, Kinds};
-use crate::http::{Call, Failure, Unseen};
+use crate::engine::{self, Held, Kind, Kinds, Known};
+use crate::http::Unseen;
 
 mod deploy_key;
 mod membership;
@@ -45,11 +44,7 @@ pub(crate) struct Github;
 impl engine::Provider for Github {
     const NAME: &'static str = "github";
     type Account = Owner;
-    type Client = Client;
-
-    fn open(account: &str, file: &Owner, token: SecretString) -> Call<Client> {
-        Ok(Client::new(account, token).scoped(file.scope()))
-    }
+    type Client<'a> = Client;
 
     fn kinds() -> Kinds<Github> {
         Kinds::new()
@@ -136,18 +131,23 @@ fn changed<S: Serialize>(held: &S, desired: &S) -> Map<String, Json> {
         .collect()
 }
 
-/// Returns the failure of a change of `desired` that GitHub accepted and now holds as `held`
-/// when a field it was sent differs.
-fn kept<S: Serialize + DeserializeOwned + PartialEq>(desired: &S, held: &S) -> Call<()> {
-    if agreeing(desired, held) == *held {
-        Ok(())
-    } else {
-        let kept = changed(&agreeing(desired, held), held);
-        Err(Failure::Kept(format!(
-            "github accepted the change and kept {}",
-            Json::Object(kept)
-        )))
+/// Returns a note of each field `declared` states of an object in `held` that GitHub's answer
+/// lacks, which [`agreeing`] leaves uncompared.
+fn unreturned<K: Kind>(declared: &[(K::Key, Known<K::State>)], held: &[Held<K>]) -> Vec<String> {
+    let mut notes = Vec::new();
+    for (key, known) in declared {
+        let (Known::Now(state), Some(held)) = (known, held.iter().find(|held| held.key == *key))
+        else {
+            continue;
+        };
+        let returned = members(&held.state);
+        for field in members(state).keys() {
+            if !returned.contains_key(field) {
+                notes.push(format!("`{key}`: {field} is not returned"));
+            }
+        }
     }
+    notes
 }
 
 /// Returns the notes of the members of GitHub's answers that locket does not read.

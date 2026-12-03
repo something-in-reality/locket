@@ -5,6 +5,8 @@
 //! imported when the project keeps none, and its credential volume, deleted once the instance
 //! is made.
 
+use std::collections::BTreeSet;
+
 use google_cloud_compute_v1::model;
 use serde::Serialize;
 
@@ -124,9 +126,15 @@ impl Kind for Instance {
             || desired.disk_gb < held.disk_gb
     }
 
-    async fn list(c: &Client<Self>) -> Call<Listing<Self>> {
+    /// Lists the instances, and fails each declared instance the project does not hold whose
+    /// image the project keeps none of and this machine cannot give, so nothing is made in the
+    /// project ([`BootImage::unavailable`](crate::BootImage::unavailable)).
+    async fn list(
+        c: &Client<'_, Self>,
+        declared: &[(Key, Known<InstanceState>)],
+    ) -> Call<Listing<Self>> {
         let instances = c.project_instances().await?;
-        c.sorted(instances.into_iter().map(|(scope, instance)| {
+        let mut listing = c.sorted(instances.into_iter().map(|(scope, instance)| {
             let zone = location(instance.zone.as_deref(), &scope);
             let name = instance.name.clone().unwrap_or_default();
             let grouped = instance.metadata.as_ref().is_some_and(|metadata| {
@@ -145,10 +153,49 @@ impl Kind for Instance {
                         .any(|label| label.starts_with("goog-")),
                 name,
             }
-        }))
+        }))?;
+        if let Some(images) = c.images {
+            let kept: BTreeSet<String> = (c.project_images().await?.into_iter())
+                .filter(|image| c.locket.owns(image.description.as_deref()))
+                .filter_map(|image| image.name)
+                .collect();
+            for (key, _) in declared {
+                if listing.held.iter().any(|held| held.key == *key) {
+                    continue;
+                }
+                let host = key.host();
+                match images.image(host).await {
+                    Ok(image) => match image.unavailable {
+                        Some(why) if !kept.contains(&c.locket.kept(&image.digest)) => {
+                            let refused = format!(
+                                "cannot give the image of host `{host}`: project `{}` keeps no \
+                                 `{}` of locket `{}`, and {why}",
+                                c.project,
+                                c.locket.kept(&image.digest),
+                                c.locket.name
+                            );
+                            listing
+                                .failed
+                                .push((key.clone(), Failure::Refused(refused)));
+                        }
+                        _ => {}
+                    },
+                    Err(failure) => listing.failed.push((key.clone(), failure)),
+                }
+            }
+        }
+        Ok(listing)
     }
 
-    async fn create(c: &Client<Self>, key: &Key, desired: &InstanceState) -> Call<Held<Self>> {
+    /// A machine type or a service account is set with the instance stopped.
+    fn effect(held: &InstanceState, desired: Option<&InstanceState>) -> Option<&'static str> {
+        let desired = desired?;
+        (held.machine_type != desired.machine_type
+            || held.service_account != desired.service_account)
+            .then_some("stops and starts the instance")
+    }
+
+    async fn create(c: &Client<'_, Self>, key: &Key, desired: &InstanceState) -> Call<Held<Self>> {
         let architecture = desired
             .architecture
             .map(|architecture| architecture.to_string());
@@ -165,7 +212,7 @@ impl Kind for Instance {
     /// Grows the disk in place, sets the machine type and the service account with the instance
     /// stopped, and starts it where it stopped or is not running.
     async fn update(
-        c: &Client<Self>,
+        c: &Client<'_, Self>,
         held_: &Held<Self>,
         desired: &InstanceState,
     ) -> Call<Held<Self>> {
@@ -187,7 +234,7 @@ impl Kind for Instance {
         Ok(held(&held_.key, &instance))
     }
 
-    async fn delete(c: &Client<Self>, held: &Held<Self>) -> Call<()> {
+    async fn delete(c: &Client<'_, Self>, held: &Held<Self>) -> Call<()> {
         let (zone, name) = held
             .id
             .split_once('/')

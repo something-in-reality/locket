@@ -19,9 +19,6 @@ use crate::google_cloud::tests::{
     serve_unstage, serve_upload,
 };
 
-/// A throwaway RSA key for these tests, which opens nothing.
-const KEY: &str = "-----BEGIN PRIVATE KEY-----\nMIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQCE7aM/D6/DiJF5\n3azqaOePiEtCNtpTE+54Tok+fSJ9V7TOwL4SSNXVESjkYWhz/MepeXF6Q/u4Z1aG\n5B8JBIqsHmH7IUIebHRwFJ6bolBvJsl4zFvgvnQ9jE4+djhYFw4WIlZBwTGr9Ln/\nowUGdLaTd08MD/dPlYCgW6egzzV/jqCTHFFxk4LSLU3ydeapFRQeQgo7RJmCnFNr\np/dnyrpgpuEFPq2AaV+0aVGO9lStxemi2iANGFTzSwdoIBu7T/Qx9Uq5t9jjIU6k\n7wr+SiCOTr7T4Ih4/WHVEoGFSYveAZDSUZDCH/ul1i5d0JyZsswlxJLvc6i74Tua\ncpR45i1NAgMBAAECggEABKp2lP1CbuNc6LqPVX6fYd/+dSFuRaDCFQEOJJCgPdST\nZcCbtsjyNNE3V8W4hv4CyWtqiYiF27wRtVjEmfgJznzD0JyjIwlRmbH5TfojK7VX\nStpMEbzshaxmfkO2HzwEywZ1mEegtWVvuu4T16+QBFW+FZp8S29N36DNsBhd3a9o\nUkXLsdOz1lltlaOzMxKL4fitxZOIy5P6Z0R97nPAMPj1lEXwhA3+agzy8Tbr6XRO\nM21kV8sND2gcvdaFZZ1wUPWerNhEiSkUrQGtYICq7U+d+8H3WjqGM8haGY5PzOWH\npViFoSN66Ch25V4MYN+QX6FIxnBTHrNln0PEA1EtAQKBgQC5D2hGuATJUq885If2\n96ebkBWhn6DcDZyuHr+Z/yEpiHofiwikcJmXSOT7grSduOx9R1/Qx7g9/2VVLTRN\nWdULRYz0c3IG/45YsyN0D195Sre38OKLjYX4pNhP2mhI9+WLNkplILc94S/HN0uq\n2LR8gTgox4wowpU1Dc6DD547AQKBgQC34litIdPSjSObYOif2/eGfu+6IcGMCrHV\n4YRdYh2yKlqt12kUSEiulb24bQCuoLmmYfQrN8Ez0vUc08IZheJ+C5Qb3JDjHkzF\nEpTIWAREzX7SRUZNoK87bo6V0ZPLfoytfUNFcFP8SIFzP2PMNTCNhQmElMkwH647\nEu9ejPRuTQKBgH1BhmzHRMYXJvDqJXTtbw6F2X5JkxEeTXw0566N1p5L94y+CB10\n8SBKgGITt7hBYB/zXVDsvTGJWcbrD8mDEgXND3itYvKFqo0ywr5dYVuxTOQ9MLkQ\nEyuWN6rkw00QLNeq6XPFTwGdFz+Zl6eNgav7sk03sxArk94S+EIRIiIBAoGANTcF\n3qTJfkdmJJM4/vpTedLGYaFfN73olTL8cWHxohvrvh92w23fytZ+3x58cg0FbQcv\n+EncWbkVQlBt/aDnWP7Uz/NW4sNkCCxGbmw6YAbwSr3NiK2VyKdIEEdkdCGdaJ+1\nliTZyUraW5Xetbw23t2/UWUVjB2++E2UhFJacokCgYBwcwQ+EOkVtciIMsoi6lAx\nqa86h2P3CUR0tAhDeNC0A9/AtaW+iVyBpTQyHyASGdHfVPtZcbIAjnCcxIHONlCw\n8/Djwwwr20UzJ5TBNdmDPZ8O9Jr5Xbo2wCMeaYLQOwFs7FZoYHSHbzcackzvRA4s\n/5qINdrCJgtkv79AxhdX9A==\n-----END PRIVATE KEY-----\n";
-
 /// Mounts the answer `body` to a GET of `at`, expected once.
 async fn serve(server: &MockServer, at: &str, body: Json) {
     Mock::given(method("GET"))
@@ -84,7 +81,7 @@ async fn the_network_is_listed_created_and_deleted() {
     )
     .await;
     let c = client(&server, None);
-    let listing = Network::list(&c).await.expect("a list");
+    let listing = Network::list(&c, &[]).await.expect("a list");
     expect![[r#"
         Listing {
             held: [
@@ -111,6 +108,7 @@ async fn the_network_is_listed_created_and_deleted() {
                 },
             ],
             notes: [],
+            failed: [],
         }"#]]
     .assert_eq(&listed(&listing));
 
@@ -188,7 +186,7 @@ async fn an_address_is_listed_created_and_deleted() {
     )
     .await;
     let c = client(&server, None);
-    let listing = Address::list(&c).await.expect("a list");
+    let listing = Address::list(&c, &[]).await.expect("a list");
     expect![[r#"
         Listing {
             held: [
@@ -225,6 +223,7 @@ async fn an_address_is_listed_created_and_deleted() {
             notes: [
                 "`dataproc` is made by Google",
             ],
+            failed: [],
         }"#]]
     .assert_eq(&listed(&listing));
 
@@ -287,7 +286,7 @@ async fn a_firewall_rule_is_listed_created_updated_and_deleted() {
     )
     .await;
     let c = client(&server, None);
-    let listing = Firewall::list(&c).await.expect("a list");
+    let listing = Firewall::list(&c, &[]).await.expect("a list");
     expect![[r#"
         Listing {
             held: [
@@ -334,6 +333,7 @@ async fn a_firewall_rule_is_listed_created_updated_and_deleted() {
             notes: [
                 "`gke-web-all` is made by Google",
             ],
+            failed: [],
         }"#]]
     .assert_eq(&listed(&listing));
 
@@ -439,7 +439,7 @@ async fn an_instance_is_listed_and_replaced_as_compute_allows() {
     )
     .await;
     let c = client(&server, None);
-    let listing = Instance::list(&c).await.expect("a list");
+    let listing = Instance::list(&c, &[]).await.expect("a list");
     expect![[r#"
         Listing {
             held: [
@@ -498,6 +498,7 @@ async fn an_instance_is_listed_and_replaced_as_compute_allows() {
             notes: [
                 "`pool-a1b2` is made by Google",
             ],
+            failed: [],
         }"#]]
     .assert_eq(&listed(&listing));
 
@@ -633,7 +634,7 @@ async fn another_lockets_object_fails_the_list() {
         json!({ "items": [held_firewall("x-forge", Some("locket someone-else"))] }),
     )
     .await;
-    let failure = Firewall::list(&client(&server, None)).await;
+    let failure = Firewall::list(&client(&server, None), &[]).await;
     assert!(
         matches!(failure, Err(Failure::Refused(ref why)) if why.contains("someone-else")),
         "{failure:?}"
@@ -681,45 +682,17 @@ async fn a_project_plans_against_what_it_holds() {
     let file = Account {
         locket: dev(),
         hosts: vec![forge()],
-        endpoints: Endpoints {
-            compute: server.uri(),
-            storage: format!("{}/", server.uri()),
-            iam: format!("{}/", server.uri()),
-        },
     };
-    let key = json!({
-        "type": "service_account", "project_id": PROJECT, "private_key_id": "test",
-        "private_key": KEY, "client_email": format!("deploy@{PROJECT}.iam.gserviceaccount.com"),
-        "client_id": "1", "token_uri": format!("{}/token", server.uri()),
-    });
-    Mock::given(method("POST"))
-        .and(path("/token"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "access_token": "token", "token_type": "Bearer", "expires_in": 3600,
-        })))
-        .mount(&server)
-        .await;
     let mut accounts = Accounts::new();
     accounts
-        .add::<GoogleCloud>(
-            PROJECT,
-            &toml::to_string(&file).expect("a file"),
-            key.to_string().into(),
-        )
+        .add::<GoogleCloud>(PROJECT, file, Ok(client(&server, None)))
         .expect("the account");
     let plan = plan(&accounts, &observe(&accounts).await);
     expect![[r#"
-        google-cloud/acme-infra/instance/forge update machineType: c4a-standard-2 -> c4a-standard-4
+        google-cloud/acme-infra/instance/forge update machineType: c4a-standard-2 -> c4a-standard-4 (stops and starts the instance)
         google-cloud/acme-infra/instance/undeclared/us-central1-a/locket-build delete
         google-cloud/acme-infra/address/undeclared/us-central1/locket-forge delete
         google-cloud/acme-infra/network/undeclared/default delete
     "#]]
     .assert_eq(&render(&plan));
-}
-
-#[test]
-fn a_file_without_its_locket_does_not_read() {
-    let mut accounts = Accounts::new();
-    let added = accounts.add::<GoogleCloud>(PROJECT, "", "{}".to_owned().into());
-    assert!(matches!(added, Err(crate::engine::Error::File { .. })));
 }

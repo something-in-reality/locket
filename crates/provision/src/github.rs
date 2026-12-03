@@ -75,21 +75,6 @@ pub(crate) use repository::{Repository, RepositoryTable};
 /// GitHub's REST API.
 const API: &str = "https://api.github.com/";
 
-#[cfg(test)]
-thread_local! {
-    /// The API the clients of a test's thread reach instead of GitHub's.
-    static SERVED: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
-}
-
-/// Returns the address of the API the provider's clients reach.
-fn api() -> String {
-    #[cfg(test)]
-    if let Some(served) = SERVED.with_borrow(Clone::clone) {
-        return served;
-    }
-    String::from(API)
-}
-
 /// How long a secondary rate limit that states no wait is waited out: GitHub asks for at least a
 /// minute.
 const SECONDARY: Duration = Duration::from_secs(60);
@@ -243,20 +228,6 @@ impl Owner {
     /// Returns the client of the owner `account` on GitHub, writing with `token`.
     pub(crate) fn client(&self, account: &str, token: SecretString) -> Box<dyn DynProvider> {
         Box::new(Client::new(account, token))
-    }
-
-    /// Returns what the owner's file names, which a read of its kinds is limited to.
-    pub(crate) fn scope(&self) -> Scope {
-        Scope {
-            organization: self.organization.is_some(),
-            members: self.members.keys().cloned().collect(),
-            keyed: self
-                .repositories
-                .iter()
-                .filter(|(_, repository)| !repository.deploy_keys.is_empty())
-                .map(|(name, _)| name.clone())
-                .collect(),
-        }
     }
 
     /// Returns the resources the owner declares, each with its declared fields.
@@ -491,27 +462,13 @@ impl From<octocrab::Error> for Rejected {
 /// A request's result.
 type Reply<T> = Result<T, Rejected>;
 
-/// What an owner's file names of what GitHub lists too widely to read whole: the objects a read
-/// looks for beyond the lists.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct Scope {
-    /// Whether the file states the organization's settings.
-    organization: bool,
-    /// The logins it states members of, as it spells them: an invitation not yet accepted is in
-    /// no list of members.
-    members: Vec<String>,
-    /// The repositories it states deploy keys of.
-    keyed: Vec<String>,
-}
-
-/// One account's client: octocrab, authenticated as the provider's token, its owner, the token's
-/// pace, and the [`Scope`] of its reads.
+/// One account's client: octocrab, authenticated as the provider's token, its owner, and the
+/// token's pace.
 #[derive(Clone)]
 pub(crate) struct Client {
     crab: Octocrab,
     login: String,
     pace: Pace,
-    scope: Scope,
 }
 
 impl fmt::Debug for Client {
@@ -527,7 +484,7 @@ impl Client {
     pub(crate) fn new(login: &str, token: SecretString) -> Client {
         Client {
             pace: PACE.clone(),
-            ..Client::at(login, token, &api())
+            ..Client::at(login, token, API)
         }
     }
 
@@ -551,13 +508,7 @@ impl Client {
             crab,
             login: login.to_owned(),
             pace: Pace::default(),
-            scope: Scope::default(),
         }
-    }
-
-    /// Returns the client limited to reading what `scope` names.
-    pub(crate) fn scoped(self, scope: Scope) -> Client {
-        Client { scope, ..self }
     }
 
     /// Makes `call`, a request of `method`, as [`http::retry`] says of what GitHub answered,

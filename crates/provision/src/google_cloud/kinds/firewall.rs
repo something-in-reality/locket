@@ -85,7 +85,7 @@ impl Kind for Firewall {
             .collect())
     }
 
-    async fn list(c: &Client<Self>) -> Call<Listing<Self>> {
+    async fn list(c: &Client<'_, Self>, _: &[(Key, Known<FirewallState>)]) -> Call<Listing<Self>> {
         let rules = c.project_firewalls().await?;
         c.sorted(rules.into_iter().map(|rule| {
             let name = rule.name.clone().unwrap_or_default();
@@ -101,7 +101,7 @@ impl Kind for Firewall {
         }))
     }
 
-    async fn create(c: &Client<Self>, key: &Key, desired: &FirewallState) -> Call<Held<Self>> {
+    async fn create(c: &Client<'_, Self>, key: &Key, desired: &FirewallState) -> Call<Held<Self>> {
         let rule = c.insert_firewall(key.host(), desired.rule()?).await?;
         Ok(Held {
             key: key.clone(),
@@ -111,7 +111,7 @@ impl Kind for Firewall {
     }
 
     async fn update(
-        c: &Client<Self>,
+        c: &Client<'_, Self>,
         held: &Held<Self>,
         desired: &FirewallState,
     ) -> Call<Held<Self>> {
@@ -122,7 +122,7 @@ impl Kind for Firewall {
         })
     }
 
-    async fn delete(c: &Client<Self>, held: &Held<Self>) -> Call<()> {
+    async fn delete(c: &Client<'_, Self>, held: &Held<Self>) -> Call<()> {
         c.remove(Collection::Firewall, None, &held.id).await
     }
 }

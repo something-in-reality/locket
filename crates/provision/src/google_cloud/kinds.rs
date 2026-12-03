@@ -1,10 +1,8 @@
 //! Google Cloud as an [`engine::Provider`]: one account is one project, and each kind of object
 //! a project holds for its locket is an [`engine::Kind`] of its own file here.
 //!
-//! The project's file is its [`Account`]: the locket, its hosts that run in the project, and
-//! optionally the APIs' endpoints. A project declares nothing of its own, so what each kind
-//! declares derives from the hosts; the file is written by the caller that read the locket, as
-//! TOML through [`Account`]'s `Serialize`.
+//! A project declares nothing of its own: what each kind declares derives from the locket's
+//! hosts that run in it, its [`Account`].
 //!
 //! An object belongs to the locket its mark names ([`mark`]). Each kind's `list` returns only the
 //! objects the locket may act on, [`Key::Marked`] by the part of its name the locket derives
@@ -21,10 +19,7 @@
 
 use std::fmt;
 
-use secrecy::{ExposeSecret as _, SecretString};
-use serde::{Deserialize, Serialize};
-
-use super::{COMPUTE, Client, Host, IAM, Locket, STORAGE};
+use super::{Client, Host, Locket};
 use crate::engine::{Kind, Kinds, Listing, Provider, Refused};
 use crate::http::{Call, Failure};
 use crate::mark;
@@ -46,43 +41,15 @@ pub use network::{Network, NetworkState};
 #[derive(Debug, Clone, Copy)]
 pub struct GoogleCloud;
 
-/// A project's file.
-///
-/// The token of the provider, `accounts/google-cloud/token.secret`, is a service account's key as
-/// JSON.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// A project as the locket declares it: the locket whose objects it holds, and the locket's
+/// hosts that run in it. The token of the provider, `accounts/google-cloud/token.secret`, is a
+/// service account's key as JSON, which opens the project's [`Client`].
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Account {
     /// The locket whose objects the project holds.
     pub locket: Locket,
     /// The locket's hosts that run in the project.
-    #[serde(default)]
     pub hosts: Vec<Host>,
-    /// The APIs' endpoints.
-    #[serde(default)]
-    pub endpoints: Endpoints,
-}
-
-/// The base URLs of the APIs a project is read and changed through.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Endpoints {
-    /// Compute Engine's.
-    pub compute: String,
-    /// Cloud Storage's JSON API, ending in `/`.
-    pub storage: String,
-    /// IAM's, ending in `/`.
-    pub iam: String,
-}
-
-impl Default for Endpoints {
-    fn default() -> Self {
-        Endpoints {
-            compute: COMPUTE.to_owned(),
-            storage: STORAGE.to_owned(),
-            iam: IAM.to_owned(),
-        }
-    }
 }
 
 impl Account {
@@ -110,27 +77,7 @@ impl Account {
 impl Provider for GoogleCloud {
     const NAME: &'static str = "google-cloud";
     type Account = Account;
-    type Client = Client<'static>;
-
-    /// Opens the project with the service account key `token`, with no source of hosts' disks.
-    ///
-    /// # Errors
-    ///
-    /// [`Failure::Refused`] when `token` is not a service account's key as JSON.
-    fn open(project: &str, file: &Account, token: SecretString) -> Call<Client<'static>> {
-        let Endpoints {
-            compute,
-            storage,
-            iam,
-        } = &file.endpoints;
-        Client::with_endpoints(
-            project,
-            file.locket.clone(),
-            token.expose_secret(),
-            (compute, storage, iam),
-            None,
-        )
-    }
+    type Client<'a> = Client<'a>;
 
     fn kinds() -> Kinds<GoogleCloud> {
         Kinds::new()
