@@ -3,7 +3,7 @@
 //! limit, for as long as the provider asks within [`LIMITED`], and after a lost or failed answer
 //! as [`again`] says; the pace of one token's writes ([`Pace`]); the wait on an object just made,
 //! or on what is written under it, while its provider answers it absent or not yet shown
-//! ([`found`]); and how an answer becomes a [`Failure`]
+//! ([`settled`]); and how an answer becomes a [`Failure`]
 //! ([`call`], [`Api`], [`Failed::answered`]).
 
 use std::sync::{Arc, Once};
@@ -67,7 +67,7 @@ const WAITING: ExponentialBuilder = ExponentialBuilder::new()
 pub(crate) const LIMITED: Duration = Duration::from_secs(180);
 
 /// How a request is sent again while its provider has not yet settled what it names: after a
-/// second, doubled per attempt up to eight seconds, for a minute in all. [`found`] reads an
+/// second, doubled per attempt up to eight seconds, for a minute in all. [`settled`] reads an
 /// object just made by it; a provider's own wait for an operation it is finishing takes it too.
 pub(crate) const SETTLING: ExponentialBuilder = ExponentialBuilder::new()
     .with_min_delay(Duration::from_secs(1))
@@ -100,7 +100,7 @@ pub(crate) trait Attempt {
     fn after(&self) -> Option<Duration>;
 
     /// Returns whether the provider answered that what the request names is absent, or not yet
-    /// shown as its read lags its write: [`found`] sends it again.
+    /// shown as its read lags its write, which [`settled`] sends again.
     fn is_absent(&self) -> bool;
 }
 
@@ -166,24 +166,15 @@ impl Pace {
     }
 }
 
-/// Returns what `request` answers about an object just made, or under one, sent again as
-/// [`SETTLING`] waits while its provider answers what it names absent or not yet shown
-/// ([`Attempt::is_absent`]): a provider's read can lag its write. The pass's time limit bounds
-/// it.
-pub(crate) async fn found<T, E: Attempt, F: Future<Output = Result<T, E>>>(
+/// Returns what `request` answers about an object, or a change naming one, that its provider has
+/// not yet shown to the API the request goes to, sent again as [`SETTLING`] waits while `unseen`
+/// says the failure is that: a provider's read can lag its write ([`Attempt::is_absent`]), and a
+/// new service account is not at once visible to the other Google APIs. The pass's time limit
+/// bounds it, and any other failure is returned at once.
+pub(crate) async fn settled<T, E, F: Future<Output = Result<T, E>>>(
+    unseen: impl Fn(&E) -> bool,
     request: impl FnMut() -> F,
 ) -> Result<T, E> {
-    request.retry(SETTLING).when(E::is_absent).await
-}
-
-/// Returns what `request` answers about a change that names an object its provider has not yet
-/// shown to the API the request goes to, sent again as [`SETTLING`] waits while `unseen` says the
-/// failure is that: a new service account is not at once visible to the other Google APIs. The
-/// pass's time limit bounds it, and any other failure is returned at once.
-pub(crate) async fn settled<T, F: Future<Output = Call<T>>>(
-    unseen: impl Fn(&Failure) -> bool,
-    request: impl FnMut() -> F,
-) -> Call<T> {
     request.retry(SETTLING).when(unseen).await
 }
 
@@ -430,7 +421,7 @@ mod tests {
 
     use reqwest::Method;
 
-    use super::{Attempt, Call, Failure, Pace, found, retry, settled};
+    use super::{Attempt, Call, Failure, Pace, retry, settled};
     use tokio::time::Instant;
 
     /// An attempt's failure of `status`, rate limited when `limited`, asking `after`.
@@ -540,36 +531,6 @@ mod tests {
             assert!(done.is_ok());
         }
         assert_eq!(start.elapsed(), Duration::from_secs(2));
-    }
-
-    // An object just made and answered absent is read again until it is found; a refusal is
-    // answered at once.
-    #[tokio::test(start_paused = true)]
-    async fn an_object_just_made_is_read_again_while_absent() {
-        let answered = |status| Answered {
-            status,
-            limited: false,
-            after: None,
-        };
-        let calls = Cell::new(0);
-        let read = found(|| async {
-            calls.set(calls.get() + 1);
-            if calls.get() < 3 {
-                Err(answered(404))
-            } else {
-                Ok("found")
-            }
-        })
-        .await;
-        assert!(matches!(read, Ok("found")));
-        let calls = Cell::new(0);
-        let refused: Result<(), _> = found(|| async {
-            calls.set(calls.get() + 1);
-            Err(answered(403))
-        })
-        .await;
-        assert!(refused.is_err_and(|refused| refused.status == 403));
-        assert_eq!(calls.get(), 1);
     }
 
     // A change naming an object not yet shown is sent again until it is, within the limit; any
