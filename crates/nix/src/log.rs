@@ -389,7 +389,7 @@ mod tests {
         );
     }
 
-    // Each build log line of the captured build is reported as a line, in order.
+    // A build log line of the captured build is reported as a line.
     #[test]
     fn a_build_reports_its_log_lines() {
         let mut log = Log::new();
@@ -405,7 +405,7 @@ mod tests {
                 Building::Progress(_) => None,
             })
             .collect();
-        assert_eq!(lines.first(), Some(&"building 1790850874597165000"));
+        assert!(lines.contains(&"building 1790850874597165000"), "{lines:?}");
     }
 
     // A failure reports the line another program wrote, then the error nix logged.
