@@ -38,6 +38,7 @@ mod membership;
 mod role;
 mod secret;
 mod tree;
+mod unnamed;
 
 pub use accounts::{Hosts, Previous, accounts, unopened};
 pub use app::{APPS, App, AppName};

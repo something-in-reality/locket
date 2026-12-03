@@ -1152,3 +1152,39 @@ fn a_host_runs_the_apps_it_names() {
     assert_eq!(refused.to_string(), "unknown app `site` of host `dev-5`");
     assert_eq!(refused.help(), Some("write `apps/site.nix`"));
 }
+
+// Every entry beside the locket's file that no locket of its chain names is listed: a module, a
+// user, an app no host lists, and a Google Cloud project no cloud host names.
+#[test]
+fn entries_nothing_names_are_listed() {
+    let dir = fixture_copy();
+    let declaration = open(dir.path()).expect("the declaration");
+    assert_eq!(
+        declaration.unnamed().expect("the chain's files"),
+        Vec::<PathBuf>::new()
+    );
+    for folder in ["modules/spare", "users/spare"] {
+        fs::create_dir_all(dir.path().join(folder)).expect("a folder");
+        fs::write(dir.path().join(folder).join("default.nix"), "{ }\n").expect("a part");
+    }
+    fs::create_dir_all(dir.path().join("apps")).expect("apps/");
+    fs::write(
+        dir.path().join("apps/spare.nix"),
+        "{ source = \"github:o/spare\"; }\n",
+    )
+    .expect("an app");
+    let projects = dir.path().join("accounts/google-cloud");
+    fs::create_dir_all(&projects).expect("the provider");
+    fs::write(projects.join("spare.toml"), "").expect("a project");
+    let declaration = open(dir.path()).expect("the declaration");
+    assert_eq!(
+        declaration.unnamed().expect("the chain's files"),
+        [
+            "modules/spare",
+            "users/spare",
+            "apps/spare.nix",
+            "accounts/google-cloud/spare.toml"
+        ]
+        .map(PathBuf::from)
+    );
+}

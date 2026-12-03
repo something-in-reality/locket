@@ -22,7 +22,7 @@ pub const LOCKET: &str = "locket.toml";
 pub const CHAIN: &str = "chain";
 
 /// The extension of a locket's file, which its owner writes.
-const MANIFEST: &str = "toml";
+pub(crate) const MANIFEST: &str = "toml";
 
 /// The extension of the file that locks a locket's flake inputs, which locket writes beside the
 /// locket's file.
@@ -346,7 +346,7 @@ impl Document {
     }
 
     /// Parses `text`, the locket's file read at `path`, and checks its relations.
-    fn parse(text: &str, path: &Path) -> Result<Self> {
+    pub(crate) fn parse(text: &str, path: &Path) -> Result<Self> {
         let document: Document = toml::from_str(text).map_err(|source| Error::Toml {
             path: path.to_owned(),
             source,

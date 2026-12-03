@@ -587,11 +587,14 @@ struct Plan {
     requirements: BTreeMap<Name, Requirements>,
     /// The secret files of modules and users no host of the locket reads.
     unread: Vec<Secret>,
+    /// The entries beside the locket's file no locket of its chain names
+    /// ([`declaration::Locket::unnamed`]).
+    unnamed_files: Vec<PathBuf>,
 }
 
 impl Plan {
     /// Returns a note for each name `locket.secrets` gives a host's users that one of them has
-    /// no file of, and for each secret file no host reads.
+    /// no file of, for each secret file no host reads, and for each entry nothing names.
     fn notes(&self) -> impl Iterator<Item = String> {
         let missing = self.requirements.iter().flat_map(|(host, requirements)| {
             let secrets = &requirements.secrets;
@@ -614,7 +617,9 @@ impl Plan {
                 self.locket
             )
         });
-        missing.chain(unread)
+        let unnamed = (self.unnamed_files.iter())
+            .map(|path| format!("note: nothing names `{}`", path.display()));
+        missing.chain(unread).chain(unnamed)
     }
 
     /// Returns the lines that list each secret each host's services read with its source, by
@@ -887,6 +892,7 @@ impl<'a> Context<'a> {
                 .cloned()
                 .collect(),
             requirements,
+            unnamed_files: declaration.unnamed()?,
         };
         let context = Context {
             declaration,
@@ -1652,6 +1658,7 @@ pub(crate) mod tests {
             credentials: BTreeMap::new(),
             requirements: BTreeMap::new(),
             unread: Vec::new(),
+            unnamed_files: Vec::new(),
         }
     }
 
@@ -1740,6 +1747,7 @@ pub(crate) mod tests {
                 .parse()
                 .expect("a secret"),
         ];
+        plan.unnamed_files = vec![PathBuf::from("apps/spare.nix")];
         assert_eq!(
             plan.secrets().collect::<Vec<_>>(),
             [
@@ -1756,6 +1764,7 @@ pub(crate) mod tests {
                  names; seal `users/dyl/secrets/docker.secret`",
                 "note: secret `modules/mail/stalwart/secrets/relay-key.secret` is read by no host of \
                  locket `dev`",
+                "note: nothing names `apps/spare.nix`",
             ]
         );
     }
