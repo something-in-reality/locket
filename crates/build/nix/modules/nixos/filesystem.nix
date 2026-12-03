@@ -1,6 +1,7 @@
 # Every locket host's filesystems. The root is tmpfs, so each boot starts it empty. The disk holds
 # two partitions, found by label: the ESP, mounted at /boot, and the pool, mounted at /pool, which
-# holds what persists. /nix, /var, /home and /etc/machine-id bind from the same paths under /pool.
+# holds what persists. /nix and /etc/machine-id bind from the same paths under /pool, and each
+# path locket.persistence keeps (persistence.nix).
 #
 # The disk is image.nix's image, written to a disk of any size. At boot the initrd's systemd-repart
 # grows the pool's partition into the space after it, and the pool's filesystem then grows to fill
@@ -32,20 +33,6 @@
     device = "/pool/nix";
     fsType = "none";
     options = [ "bind" ];
-  };
-
-  fileSystems."/var" = {
-    device = "/pool/var";
-    fsType = "none";
-    options = [ "bind" ];
-  };
-
-  # In place before activation, which creates each user's home.
-  fileSystems."/home" = {
-    device = "/pool/home";
-    fsType = "none";
-    options = [ "bind" ];
-    neededForBoot = true;
   };
 
   # In place before systemd starts, which reads the machine id first and writes it on first boot.

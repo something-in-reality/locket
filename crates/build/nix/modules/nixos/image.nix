@@ -109,8 +109,6 @@ in
         };
         repartConfig = config.systemd.repart.partitions."20-pool" // {
           Minimize = "guess";
-          # The sources of the binds filesystem.nix mounts beside /nix.
-          MakeDirectories = "/var /home";
         };
       };
     };
