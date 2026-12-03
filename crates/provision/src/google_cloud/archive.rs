@@ -1,0 +1,277 @@
+//! The archive of a project's store hosts: the bucket `<project>-<locket>` every store host of the
+//! locket in the project keeps its blobs in, and the service account `<locket>-store` its
+//! instances run as, the one member of the bucket's role [`ROLE`].
+//!
+//! The service account is marked as the locket's by its description; one without the mark, or of
+//! another locket of the chain, is left, so the account `deploy` runs as and the project's own
+//! are never listed. The bucket is marked by its label `locket-cluster`, as a staging bucket is,
+//! without a host's; it is created in the region of the project's first store host, which it
+//! keeps, with uniform bucket-level access, public access prevented, and a lifecycle rule that
+//! aborts a multipart upload left incomplete for a day. Its removal deletes every object in it.
+
+use serde::Deserialize;
+use serde_json::{Value as Json, json};
+
+use crate::google;
+use crate::http::{self, Answer, Api, Call, Failure};
+use crate::kind::{Effects, Info, Step};
+use crate::mark;
+use crate::plan::{Fields, Listed};
+use crate::resource::Kind as ResourceKind;
+
+use super::undeclared::Bucket;
+use super::{Client, Kind, Locket};
+
+/// What the plan knows of the locket's service account in a project.
+pub(super) const ACCOUNT: Info = Info::new(Step::ServiceAccount);
+
+/// What the plan knows of the locket's archive in a project: its removal deletes its objects.
+pub(super) const ARCHIVE: Info = Info {
+    effects: Effects {
+        update: None,
+        replace: "replace, deleting its objects",
+        remove: "deleting its objects",
+    },
+    ..Info::new(Step::Archive)
+};
+
+/// The archive's fields: its location, which only its creation reads, and the members of
+/// [`ROLE`].
+pub(super) const LOCATION: &str = "location";
+pub(super) const MEMBERS: &str = "members";
+
+/// The role on the archive its service account holds: reading, writing, listing and deleting
+/// its objects, and nothing of the bucket's own settings.
+const ROLE: &str = "roles/storage.objectUser";
+
+/// The scope of an instance's service account's tokens: Cloud Storage, read and write.
+pub(super) const SCOPE: &str = "https://www.googleapis.com/auth/devstorage.read_write";
+
+/// The longest account id of a service account IAM takes.
+const LONGEST_ACCOUNT: usize = 30;
+
+/// IAM's API: an error answer's message is Google's ([`google::message`]).
+struct Iam;
+
+impl Api for Iam {
+    fn message(body: &[u8]) -> Option<String> {
+        google::message(body)
+    }
+}
+
+impl Locket {
+    /// Returns the account id of the service account its store hosts run as: `<locket>-store`.
+    fn account(&self) -> String {
+        format!("{}-store", self.name)
+    }
+
+    /// Returns the email of the service account its store hosts in `project` run as.
+    pub(super) fn email(&self, project: &str) -> String {
+        format!("{}@{project}.iam.gserviceaccount.com", self.account())
+    }
+
+    /// Returns why IAM would refuse the account id of the locket's service account: one longer
+    /// than 30 characters.
+    pub(super) fn refused_account(&self) -> Option<String> {
+        let account = self.account();
+        (account.len() > LONGEST_ACCOUNT).then(|| {
+            format!(
+                "invalid locket `{}` of store hosts in Google Cloud: its service account \
+                 `{account}` is longer than {LONGEST_ACCOUNT} characters",
+                self.name
+            )
+        })
+    }
+}
+
+/// A service account of the project as IAM lists it.
+#[derive(Debug, Deserialize)]
+struct Account {
+    email: String,
+    #[serde(default)]
+    description: Option<String>,
+}
+
+impl Answer for Account {
+    const IGNORED: &'static [&'static str] = &[
+        "name",
+        "projectId",
+        "uniqueId",
+        "displayName",
+        "etag",
+        "oauth2ClientId",
+        "disabled",
+    ];
+}
+
+/// A bucket's IAM policy, as Cloud Storage answers it and takes it.
+#[derive(Debug, Deserialize)]
+struct Policy {
+    #[serde(default)]
+    bindings: Vec<Binding>,
+}
+
+impl Answer for Policy {
+    const IGNORED: &'static [&'static str] = &["kind", "resourceId", "version", "etag"];
+}
+
+/// A binding of a bucket's IAM policy: a role and its members.
+#[derive(Debug, Deserialize)]
+struct Binding {
+    role: String,
+    #[serde(default)]
+    members: Vec<String>,
+}
+
+impl Answer for Binding {}
+
+impl Client<'_> {
+    /// Returns `path` of IAM's API.
+    fn iam(&self, path: &str) -> String {
+        format!("{}{path}", self.iam)
+    }
+
+    /// Returns the locket's service account of the project, when it holds it.
+    pub(super) async fn service_account(&self) -> Call<Option<Listed>> {
+        let url = self.iam(&format!("v1/projects/{}/serviceAccounts", self.project));
+        let request = self.authorized(self.http.get(url)).await?;
+        let (accounts, _): (Vec<Account>, _) = google::list::<Iam, _>(request).await?;
+        let email = self.locket.email(&self.project);
+        let ours = accounts.into_iter().find(|account| {
+            account.email == email && self.locket.owns(account.description.as_deref())
+        });
+        Ok(ours.map(|account| Listed {
+            kind: ResourceKind::GoogleCloud(Kind::ServiceAccount),
+            id: account.email,
+            fields: Fields::new(),
+        }))
+    }
+
+    /// Creates the locket's service account, marked as the locket's.
+    pub(super) async fn create_service_account(&self) -> Call<Listed> {
+        let url = self.iam(&format!("v1/projects/{}/serviceAccounts", self.project));
+        let body = json!({
+            "accountId": self.locket.account(),
+            "serviceAccount": {
+                "displayName": self.locket.account(),
+                "description": self.locket.mark(),
+            },
+        });
+        let request = self.authorized(self.http.post(url).json(&body)).await?;
+        http::call::<Iam, Json>(request).await?;
+        Ok(Listed {
+            kind: ResourceKind::GoogleCloud(Kind::ServiceAccount),
+            id: self.locket.email(&self.project),
+            fields: Fields::new(),
+        })
+    }
+
+    /// Deletes the service account `email`.
+    pub(super) async fn delete_service_account(&self, email: &str) -> Call<()> {
+        let url = self.iam(&format!(
+            "v1/projects/{}/serviceAccounts/{email}",
+            self.project
+        ));
+        let request = self.authorized(self.http.delete(url)).await?;
+        http::call::<Iam, Json>(request).await.map(drop)
+    }
+
+    /// Returns the locket's archive among `buckets`, the project's, with the members of its
+    /// [`ROLE`], when the project holds it.
+    pub(super) async fn archive(&self, buckets: &[Bucket]) -> Call<Option<Listed>> {
+        let name = super::archive(&self.project, &self.locket.name);
+        let Some(bucket) = buckets
+            .iter()
+            .find(|bucket| bucket.name == name && self.locket.labels(&bucket.labels))
+        else {
+            return Ok(None);
+        };
+        let members = self.members(&name).await?;
+        Ok(Some(Listed {
+            kind: ResourceKind::GoogleCloud(Kind::Archive),
+            id: name,
+            fields: Fields::from([
+                (String::from(LOCATION), Json::from(bucket.location.clone())),
+                (String::from(MEMBERS), Json::from(members)),
+            ]),
+        }))
+    }
+
+    /// Returns the members of [`ROLE`] on the bucket `name`, sorted.
+    async fn members(&self, name: &str) -> Call<Vec<String>> {
+        let request = self.http.get(self.url(&format!("storage/v1/b/{name}/iam")));
+        let request = self.authorized(request).await?;
+        let (policy, _): (Policy, _) = http::call::<super::staging::Storage, _>(request).await?;
+        let mut members: Vec<String> = policy
+            .bindings
+            .into_iter()
+            .filter(|binding| binding.role == ROLE)
+            .flat_map(|binding| binding.members)
+            .collect();
+        members.sort();
+        Ok(members)
+    }
+
+    /// Creates the locket's archive in the project at the location `fields` states, marked as
+    /// the locket's, and sets the members of its [`ROLE`].
+    pub(super) async fn create_archive(&self, fields: &Fields<Json>) -> Call<Listed> {
+        let name = super::archive(&self.project, &self.locket.name);
+        let location = fields
+            .get(LOCATION)
+            .and_then(Json::as_str)
+            .ok_or_else(|| Failure::Refused(format!("`{LOCATION}` of bucket `{name}` missing")))?;
+        let body = json!({
+            "name": name,
+            "location": location,
+            "labels": { mark::LABEL: self.locket.id },
+            "storageClass": "STANDARD",
+            "iamConfiguration": {
+                "uniformBucketLevelAccess": { "enabled": true },
+                "publicAccessPrevention": "enforced",
+            },
+            "lifecycle": { "rule": [{
+                "action": { "type": "AbortIncompleteMultipartUpload" },
+                "condition": { "age": 1 },
+            }] },
+        });
+        let request = self
+            .http
+            .post(self.url("storage/v1/b"))
+            .query(&[("project", &self.project)])
+            .json(&body);
+        self.storage(request)
+            .await
+            .map_err(|failure| failure.context(&format!("failed to create bucket `{name}`")))?;
+        self.update_archive(&name, fields).await
+    }
+
+    /// Sets the members of [`ROLE`] on the archive `name` to those `fields` states, keeping its
+    /// policy's other bindings.
+    pub(super) async fn update_archive(&self, name: &str, fields: &Fields<Json>) -> Call<Listed> {
+        let members = fields.get(MEMBERS).cloned().unwrap_or_else(|| json!([]));
+        let url = self.url(&format!("storage/v1/b/{name}/iam"));
+        let mut policy = self.storage(self.http.get(&url)).await?;
+        let bindings = policy["bindings"].as_array().cloned().unwrap_or_default();
+        let mut bindings: Vec<Json> = bindings
+            .into_iter()
+            .filter(|binding| binding["role"] != ROLE)
+            .collect();
+        if members
+            .as_array()
+            .is_some_and(|members| !members.is_empty())
+        {
+            bindings.push(json!({ "role": ROLE, "members": members }));
+        }
+        policy["bindings"] = Json::from(bindings);
+        self.storage(self.http.put(&url).json(&policy)).await?;
+        let location = fields.get(LOCATION).cloned().unwrap_or(Json::Null);
+        Ok(Listed {
+            kind: ResourceKind::GoogleCloud(Kind::Archive),
+            id: name.to_owned(),
+            fields: Fields::from([
+                (String::from(LOCATION), location),
+                (String::from(MEMBERS), Json::from(self.members(name).await?)),
+            ]),
+        })
+    }
+}

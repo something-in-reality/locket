@@ -322,7 +322,7 @@ impl Client<'_> {
     }
 
     /// Deletes each version of each object of the bucket `name`, then the bucket.
-    async fn empty_and_delete(&self, name: &str) -> Call<()> {
+    pub(super) async fn empty_and_delete(&self, name: &str) -> Call<()> {
         let query = [("versions", "true")];
         let request = self.http.get(self.url(&format!("storage/v1/b/{name}/o")));
         let request = self.authorized(request.query(&query)).await?;
@@ -344,7 +344,7 @@ impl Client<'_> {
     }
 }
 
-/// A bucket of the project, by its name, with its labels.
+/// A bucket of the project, by its name, with its labels and location.
 #[derive(Debug, Clone, Deserialize)]
 pub(super) struct Bucket {
     /// Its name.
@@ -352,6 +352,9 @@ pub(super) struct Bucket {
     /// Its labels.
     #[serde(default)]
     pub(super) labels: BTreeMap<String, String>,
+    /// Its location, as `US-CENTRAL1`.
+    #[serde(default)]
+    pub(super) location: String,
 }
 
 impl Answer for Bucket {}

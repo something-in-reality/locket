@@ -19,9 +19,15 @@
 //! `<locket>`, with a subnet in each region, MTU 1500; and per host `<locket>-<host>`: an
 //! external premium address in the host's region, a firewall rule that admits from anywhere the
 //! host's [`Port`]s, those its system's firewall admits, and the instance, on that network and
-//! address, tagged by its name, with no
-//! service account and no metadata. A locket whose names Compute or Cloud Storage would refuse
-//! is refused when its hosts are given ([`Locket::refused`]).
+//! address, tagged by its name, with no metadata. A project with a store host of the locket
+//! holds its archive ([`archive`]): the bucket `<project>-<locket>` the store hosts keep their
+//! blobs in, and the service account `<locket>-store` they run as, with Cloud Storage's
+//! read-write scope, the bucket's one member; any other instance runs as no service account. A
+//! locket whose names Compute, Cloud Storage or IAM would refuse is refused when its hosts are
+//! given ([`Locket::refused`]).
+//!
+//! `deploy`'s service account needs, beside Compute's roles, Storage Admin, Service Account
+//! Admin and Service Account User in the project, and IAM's API enabled.
 //!
 //! An instance boots the image [`Images`] gives for its host, the base image of its platform for
 //! every host but the bootstrap's, which carries no credential and is shared by the locket's
@@ -36,8 +42,8 @@
 //! is made. An interrupted creation leaves them, listed as the host's `staging`, which `deploy`
 //! removes, as the next creation of the instance does first.
 //!
-//! An instance's machine type is set by stopping it, and its disk grows in place, its pool at the
-//! next boot; a smaller disk, another zone or another architecture needs a new instance. A held
+//! An instance's machine type and service account are set by stopping it, which its plan line
+//! says, and its disk grows in place, its pool at the next boot; a smaller disk, another zone or another architecture needs a new instance. A held
 //! instance not running is started. Compute's own calls go through its SDK, its operations waited
 //! on to their end; the staging bucket through Cloud Storage's JSON API over locket's client.
 //!
@@ -73,6 +79,7 @@ use crate::provider::Provider;
 use crate::resource::Kind as ResourceKind;
 
 mod address;
+mod archive;
 mod firewall;
 mod instance;
 mod network;
@@ -80,9 +87,12 @@ mod staging;
 mod undeclared;
 
 use address::{ADDRESS_TYPE, NETWORK_TIER};
+use archive::{LOCATION, MEMBERS};
 use firewall::{ALLOWED, SOURCE_RANGES, TARGET_TAGS, allowed};
 pub use firewall::{Port, Protocol};
-use instance::{ARCHITECTURE, DISK, MACHINE_TYPE, RUNNING, STARTING, STATUS, ZONE};
+use instance::{
+    ARCHITECTURE, DISK, MACHINE_TYPE, RUNNING, SERVICE_ACCOUNT, STARTING, STATUS, ZONE,
+};
 pub use instance::{Architecture, BootImage, Host, Images};
 use network::{AUTO_SUBNETS, MTU};
 pub use undeclared::Collection;
@@ -107,6 +117,9 @@ const COMPUTE: &str = "https://compute.googleapis.com";
 /// Cloud Storage's JSON API.
 const STORAGE: &str = "https://storage.googleapis.com/";
 
+/// IAM's API.
+const IAM: &str = "https://iam.googleapis.com/";
+
 /// A Google Cloud resource of a project, of the locket, by the host it is of.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, strum::IntoStaticStr)]
 #[strum(serialize_all = "snake_case")]
@@ -125,6 +138,10 @@ pub enum Kind {
         /// The host it is of.
         host: String,
     },
+    /// The service account the locket's store hosts in the project run as.
+    ServiceAccount,
+    /// The bucket the locket's store hosts in the project archive their blobs in.
+    Archive,
     /// The instance of `host`.
     Instance {
         /// The host it is of.
@@ -164,6 +181,8 @@ impl kind::Kind for Kind {
             Kind::Network => &network::INFO,
             Kind::Address { .. } => &address::INFO,
             Kind::Firewall { .. } => &firewall::INFO,
+            Kind::ServiceAccount => &archive::ACCOUNT,
+            Kind::Archive => &archive::ARCHIVE,
             Kind::Instance { .. } => &instance::INFO,
             Kind::Staging { .. } => &staging::INFO,
             Kind::Undeclared { collection, .. } => undeclared::info(*collection),
@@ -171,12 +190,14 @@ impl kind::Kind for Kind {
     }
 
     /// Returns whether `held` agrees with `declared`: a declared running instance by any status
-    /// of [`STARTING`], and any other value by equality.
+    /// of [`STARTING`], an archive's location by any, as its creation alone reads it, and any
+    /// other value by equality.
     fn agrees(&self, field: &str, held: Option<&Json>, declared: &Json) -> bool {
         match (self, field) {
             (Kind::Instance { .. }, STATUS) => held
                 .and_then(Json::as_str)
                 .is_some_and(|status| STARTING.contains(&status)),
+            (Kind::Archive, LOCATION) => true,
             _ => held == Some(declared),
         }
     }
@@ -194,14 +215,16 @@ impl kind::Kind for Kind {
 }
 
 impl fmt::Display for Kind {
-    /// Writes `network`, `address/<region>/<host>`, `firewall/<host>`, `instance/<host>` or
-    /// `staging/<host>`, and an undeclared object as `undeclared <kind> <location>/<name>`, its
+    /// Writes `network`, `address/<region>/<host>`, `firewall/<host>`, `service_account`,
+    /// `archive`, `instance/<host>` or `staging/<host>`, and an undeclared object as `undeclared <kind> <location>/<name>`, its
     /// location where it has one.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Kind::Network => write!(f, "network"),
             Kind::Address { region, host } => write!(f, "address/{region}/{host}"),
             Kind::Firewall { host } => write!(f, "firewall/{host}"),
+            Kind::ServiceAccount => write!(f, "service_account"),
+            Kind::Archive => write!(f, "archive"),
             Kind::Instance { host } => write!(f, "instance/{host}"),
             Kind::Staging { host } => write!(f, "staging/{host}"),
             Kind::Undeclared {
@@ -396,12 +419,14 @@ fn region(zone: &str) -> &str {
 }
 
 /// Returns the resources `hosts`, of `locket`, declare in `project`, with their fields: the
-/// locket's network, when one names it, and each host's address, firewall rule and instance.
+/// locket's network, when one names it, each host's address, firewall rule and instance, and,
+/// when a store host is among them, the archive and its service account, the archive in the
+/// first store host's region.
 ///
 /// # Errors
 ///
-/// [`Error::Declared`] when a host's names are refused
-/// ([`Locket::refused`]).
+/// [`Error::Declared`] when a host's names are refused ([`Locket::refused`]), or the service
+/// account's of a store host ([`Locket::refused_account`]).
 pub(crate) fn resources(
     locket: &Locket,
     project: &str,
@@ -411,6 +436,20 @@ pub(crate) fn resources(
         serde_json::from_value(value).expect("an object's fields")
     };
     let mut resources = Vec::new();
+    let email = locket.email(project);
+    if let Some(first) = hosts.iter().find(|host| host.store) {
+        if let Some(refused) = locket.refused_account() {
+            return Err(Error::declared(refused));
+        }
+        resources.push((Kind::ServiceAccount, Fields::new()));
+        resources.push((
+            Kind::Archive,
+            fields(json!({
+                LOCATION: first.zone.region().to_uppercase(),
+                MEMBERS: [format!("serviceAccount:{email}")],
+            })),
+        ));
+    }
     for host in hosts {
         if let Some(refused) = locket.refused(project, &host.name) {
             return Err(Error::declared(refused));
@@ -440,6 +479,7 @@ pub(crate) fn resources(
                 DISK: host.disk,
                 ARCHITECTURE: host.architecture.to_string(),
                 STATUS: RUNNING,
+                SERVICE_ACCOUNT: host.store.then_some(&email),
             })),
         ));
     }
@@ -519,14 +559,15 @@ struct Sdk {
 }
 
 /// One project's client, of one locket: the project's name, the locket, the service account's
-/// credentials, Compute's and Cloud Storage's endpoints, the SDK's clients once built, locket's
-/// HTTP client, and the source of its hosts' disks, when given.
+/// credentials, Compute's, Cloud Storage's and IAM's endpoints, the SDK's clients once built,
+/// locket's HTTP client, and the source of its hosts' disks, when given.
 pub(crate) struct Client<'a> {
     project: String,
     locket: Locket,
     credentials: Credentials,
     compute: String,
     storage: String,
+    iam: String,
     sdk: OnceCell<Sdk>,
     http: reqwest::Client,
     images: Option<&'a dyn Images>,
@@ -579,19 +620,20 @@ impl<'a> Client<'a> {
             project,
             locket,
             credentials,
-            (COMPUTE, STORAGE),
+            (COMPUTE, STORAGE, IAM),
             images,
         ))
     }
 
     /// Returns the client of `locket`'s objects in `project` with `credentials`, against Compute
-    /// at `compute` and Cloud Storage at `storage`, whose hosts' disks `images` gives, when given.
-    /// The SDK's HTTP client takes rustls's default provider, which this installs as ring.
+    /// at `compute`, Cloud Storage at `storage` and IAM at `iam`, whose hosts' disks `images`
+    /// gives, when given. The SDK's HTTP client takes rustls's default provider, which this
+    /// installs as ring.
     pub(crate) fn at(
         project: &str,
         locket: Locket,
         credentials: Credentials,
-        (compute, storage): (&str, &str),
+        (compute, storage, iam): (&str, &str, &str),
         images: Option<&'a dyn Images>,
     ) -> Client<'a> {
         http::install_ring();
@@ -601,6 +643,7 @@ impl<'a> Client<'a> {
             credentials,
             compute: compute.to_owned(),
             storage: storage.to_owned(),
+            iam: iam.to_owned(),
             sdk: OnceCell::new(),
             http: http::client(),
             images,
@@ -658,13 +701,14 @@ impl Provider for Client<'_> {
         }
     }
 
-    /// Lists the locket's network, addresses, firewall rules and instances, and what its
-    /// interrupted creations staged; nothing of another locket's or of none. Of each instance of
+    /// Lists the locket's network, addresses, firewall rules, instances, service account and
+    /// archive, and what its interrupted creations staged; nothing of another locket's or of
+    /// none. Of each instance of
     /// `scope` the project does not hold whose image the locket does not keep, imports the
     /// instance when this machine gives the image, and fails it when the image fails to evaluate
     /// or this machine cannot give it ([`BootImage::unavailable`]), so nothing is made for it.
     async fn read(&self, scope: &[&Kind]) -> Call<Listing> {
-        let (networks, addresses, firewalls, instances, disks, held_images, buckets) = futures_util::try_join!(
+        let (networks, addresses, firewalls, instances, disks, held_images, buckets, account) = futures_util::try_join!(
             self.networks(),
             self.addresses(),
             self.firewalls(),
@@ -672,7 +716,9 @@ impl Provider for Client<'_> {
             self.disks(),
             self.project_images(),
             self.project_buckets(),
+            self.service_account(),
         )?;
+        let archive = self.archive(&buckets).await?;
         let (images, others): (Vec<_>, Vec<_>) = held_images
             .into_iter()
             .partition(|image| self.locket.owns(image.description.as_deref()));
@@ -747,7 +793,11 @@ impl Provider for Client<'_> {
                 }
             }
         }
-        let listed = found.listed.into_iter().chain(staged).collect::<Vec<_>>();
+        let listed = (found.listed.into_iter())
+            .chain(account)
+            .chain(archive)
+            .chain(staged)
+            .collect::<Vec<_>>();
         Ok(Listing {
             failed,
             imports,
@@ -761,6 +811,8 @@ impl Provider for Client<'_> {
             Kind::Network => self.create_network().await,
             Kind::Address { region, host } => self.create_address(region, host).await,
             Kind::Firewall { host } => self.create_firewall(host, fields).await,
+            Kind::ServiceAccount => self.create_service_account().await,
+            Kind::Archive => self.create_archive(fields).await,
             Kind::Instance { host } => self.create_instance(host, fields).await,
             Kind::Staging { .. } | Kind::Undeclared { .. } => {
                 unreachable!("`{kind}` is listed and never declared: the plan creates none")
@@ -772,7 +824,8 @@ impl Provider for Client<'_> {
         match kind {
             Kind::Firewall { .. } => self.update_firewall(&held.id, fields).await,
             Kind::Instance { .. } => self.update_instance(held, fields).await,
-            Kind::Network | Kind::Address { .. } => {
+            Kind::Archive => self.update_archive(&held.id, fields).await,
+            Kind::Network | Kind::Address { .. } | Kind::ServiceAccount => {
                 unreachable!("every field of `{kind}` only a new one takes (`Info::replaced_by`)")
             }
             Kind::Staging { .. } | Kind::Undeclared { .. } => {
@@ -798,6 +851,8 @@ impl Provider for Client<'_> {
                 self.remove(Collection::Address, Some(region), name).await
             }
             Kind::Firewall { .. } => self.remove(Collection::Firewall, None, id).await,
+            Kind::ServiceAccount => self.delete_service_account(id).await,
+            Kind::Archive => self.empty_and_delete(id).await,
             Kind::Instance { .. } => {
                 let (zone, name) = scoped()?;
                 self.remove(Collection::Instance, Some(zone), name).await

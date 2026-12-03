@@ -7,7 +7,8 @@ use std::time::Duration;
 use futures_util::future::LocalBoxFuture;
 use google_cloud_compute_v1::model::{
     self, AccessConfig, AttachedDisk, AttachedDiskInitializeParams, DisksResizeRequest, Instance,
-    InstancesSetMachineTypeRequest, NetworkInterface, ShieldedInstanceConfig, Tags,
+    InstancesSetMachineTypeRequest, InstancesSetServiceAccountRequest, NetworkInterface,
+    ServiceAccount, ShieldedInstanceConfig, Tags,
 };
 use google_cloud_gax::paginator::Paginator as _;
 use serde_json::Value as Json;
@@ -17,6 +18,7 @@ use crate::kind::{Effects, Info, Step};
 use crate::plan::{Fields, Listed};
 use crate::resource::Kind as ResourceKind;
 
+use super::archive::SCOPE;
 use super::firewall::Port;
 use super::undeclared::{Collection, Found, Object};
 use super::{Client, Kind, VOLUME, Zone, called, last, region};
@@ -29,7 +31,9 @@ const CREATION: Duration = Duration::from_secs(2 * 60 * 60);
 pub(super) const INFO: Info = Info {
     replaced_by: &[ZONE, ARCHITECTURE],
     effects: Effects {
-        update: Some("restart for a machine type, grow at next boot for a disk"),
+        update: Some(
+            "restart for a machine type or a service account, grow at next boot for a disk",
+        ),
         replace: "replace, deleting its disks",
         remove: "deleting its disks",
     },
@@ -43,6 +47,7 @@ pub(super) const MACHINE_TYPE: &str = "machineType";
 pub(super) const DISK: &str = "diskSizeGb";
 pub(super) const ARCHITECTURE: &str = "architecture";
 pub(super) const STATUS: &str = "status";
+pub(super) const SERVICE_ACCOUNT: &str = "serviceAccount";
 
 /// The status a declared instance is held in.
 pub(super) const RUNNING: &str = "RUNNING";
@@ -65,8 +70,9 @@ pub enum Architecture {
 }
 
 /// A cloud host as its project's resources derive from it: its name, the project and zone its
-/// instance is in, its machine type, the size of its disk in GiB, its architecture, and the ports
-/// its firewall rule admits.
+/// instance is in, its machine type, the size of its disk in GiB, its architecture, the ports
+/// its firewall rule admits, and whether it is a store host, which archives in the project's
+/// bucket.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Host {
     /// The host's name.
@@ -83,6 +89,8 @@ pub struct Host {
     pub architecture: Architecture,
     /// What its firewall rule admits from anywhere.
     pub ports: Vec<Port>,
+    /// Whether it holds the locket's store, and so runs as the archive's service account.
+    pub store: bool,
 }
 
 impl Host {
@@ -131,6 +139,13 @@ pub(super) fn disk_type(machine_type: &str) -> (&'static str, u64) {
     } else {
         ("pd-balanced", 10)
     }
+}
+
+/// Returns the service account `fields` name an instance runs as, with Cloud Storage's
+/// read-write scope; none when they name null.
+fn service_account(fields: &Fields<Json>) -> Option<ServiceAccount> {
+    let email = fields.get(SERVICE_ACCOUNT).and_then(Json::as_str)?;
+    Some(ServiceAccount::new().set_email(email).set_scopes([SCOPE]))
 }
 
 impl<'a> Client<'a> {
@@ -188,7 +203,8 @@ impl<'a> Client<'a> {
             .ok_or_else(|| Failure::Unknown(format!("instance `{name}` is not the locket's")))
     }
 
-    /// Creates the instance of `host` with `fields`: checks its machine type's architecture,
+    /// Creates the instance of `host` with `fields`, running as the service account they name:
+    /// checks its machine type's architecture,
     /// reads its address, clears a leftover staging, takes the image its host boots from the
     /// project or imports it ([`Client::boot_image`]), stages its host's credential volume,
     /// creates it from both, and deletes what was staged, also when the creation fails.
@@ -288,6 +304,7 @@ impl<'a> Client<'a> {
                         .set_nat_ip(ip)
                         .set_network_tier(model::access_config::NetworkTier::Premium)])])
                 .set_tags(Tags::new().set_items([name]))
+                .set_service_accounts(service_account(fields))
                 .set_shielded_instance_config(
                     ShieldedInstanceConfig::new().set_enable_secure_boot(false),
                 );
@@ -306,8 +323,8 @@ impl<'a> Client<'a> {
         self.instance(zone, name).await
     }
 
-    /// Sets the instance held as `held` to `fields`: grows its disk, sets its machine type with it
-    /// stopped and starts it, and starts it when it is not running.
+    /// Sets the instance held as `held` to `fields`: grows its disk, sets its machine type and
+    /// its service account with it stopped and starts it, and starts it when it is not running.
     pub(super) async fn update_instance(
         &self,
         held: &Listed,
@@ -329,7 +346,8 @@ impl<'a> Client<'a> {
             self.done(resize.poller()).await?;
         }
         let machine_type = fields.get(MACHINE_TYPE).and_then(Json::as_str);
-        if let Some(machine_type) = machine_type {
+        let account = fields.contains_key(SERVICE_ACCOUNT);
+        if machine_type.is_some() || account {
             let stop = sdk
                 .instances
                 .stop()
@@ -337,6 +355,25 @@ impl<'a> Client<'a> {
                 .set_zone(zone)
                 .set_instance(name);
             self.done(stop.poller()).await?;
+        }
+        if account {
+            let account = service_account(fields).into_iter().next();
+            let set = sdk
+                .instances
+                .set_service_account()
+                .set_project(&self.project)
+                .set_zone(zone)
+                .set_instance(name)
+                .set_body(
+                    InstancesSetServiceAccountRequest::new()
+                        .set_or_clear_email(
+                            account.as_ref().and_then(|account| account.email.clone()),
+                        )
+                        .set_scopes(account.map(|account| account.scopes).unwrap_or_default()),
+                );
+            self.done(set.poller()).await?;
+        }
+        if let Some(machine_type) = machine_type {
             let set = sdk
                 .instances
                 .set_machine_type()
@@ -349,7 +386,7 @@ impl<'a> Client<'a> {
                 );
             self.done(set.poller()).await?;
         }
-        if machine_type.is_some() || fields.contains_key(STATUS) {
+        if machine_type.is_some() || account || fields.contains_key(STATUS) {
             let start = sdk
                 .instances
                 .start()
@@ -364,7 +401,7 @@ impl<'a> Client<'a> {
 
 impl Client<'_> {
     /// Returns the instance as the plan holds it, when it is the locket's: its zone, machine
-    /// type, boot disk's size and architecture, and status.
+    /// type, boot disk's size and architecture, status, and service account, null for none.
     pub(super) fn instance_listed(&self, instance: Instance) -> Option<Listed> {
         let host = self.owned(instance.name.as_deref(), instance.description.as_deref())?;
         let name = instance.name.unwrap_or_default();
@@ -387,6 +424,9 @@ impl Client<'_> {
                 ),
             ),
         ]);
+        let account = instance.service_accounts.first();
+        let account = account.and_then(|account| account.email.clone());
+        fields.insert(String::from(SERVICE_ACCOUNT), Json::from(account));
         if let Some(size) = boot.and_then(|disk| disk.disk_size_gb) {
             fields.insert(String::from(DISK), Json::from(size));
         }

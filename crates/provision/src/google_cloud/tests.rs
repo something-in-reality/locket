@@ -96,7 +96,7 @@ fn client_of<'a>(
         PROJECT,
         locket,
         anonymous::Builder::new().build(),
-        (&server.uri(), &storage),
+        (&server.uri(), &storage, &storage),
         images,
     )
 }
@@ -116,6 +116,7 @@ fn forge() -> Host {
             Port::new(Protocol::Udp, 23566),
             "443/udp".parse().expect("a port"),
         ],
+        store: false,
     }
 }
 
@@ -160,7 +161,7 @@ fn a_host_declares_its_address_firewall_rule_and_instance() {
              \"targetTags\":[\"dev-forge\"]}",
             "google-cloud/acme-infra/instance/forge \
              {\"architecture\":\"ARM64\",\"diskSizeGb\":100,\"machineType\":\"c4a-standard-4\",\
-             \"status\":\"RUNNING\",\"zone\":\"us-central1-a\"}",
+             \"serviceAccount\":null,\"status\":\"RUNNING\",\"zone\":\"us-central1-a\"}",
         ]
     );
     assert!(declared(Vec::new()).resources().is_empty());
@@ -487,7 +488,22 @@ async fn serve_lists(server: &MockServer) {
                 bucket("acme-infra-dev-old", &dev(), "old"),
                 bucket("acme-infra-dev-gone", &dev(), "gone"),
                 bucket("acme-infra-ops-forge", &ops(), "forge"),
+                { "name": "acme-infra-ops", "location": "US-CENTRAL1",
+                  "labels": { "locket-cluster": ops().id } },
                 { "name": "acme-infra-locket-mail" },
+            ],
+        })))
+        .expect(1)
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/v1/projects/{PROJECT}/serviceAccounts")))
+        .respond_with(answer(json!({
+            "accounts": [
+                { "email": format!("ops-store@{PROJECT}.iam.gserviceaccount.com"),
+                  "description": theirs },
+                { "email": format!("deploy@{PROJECT}.iam.gserviceaccount.com") },
+                { "email": format!("dev-store@{PROJECT}.iam.gserviceaccount.com") },
             ],
         })))
         .expect(1)
@@ -557,7 +573,7 @@ async fn each_locket_reads_its_own_objects() {
              \"targetTags\":[\"dev-forge\"]}",
             "instance/forge us-central1-a/dev-forge \
              {\"architecture\":\"ARM64\",\"diskSizeGb\":100,\"machineType\":\"c4a-standard-4\",\
-             \"status\":\"RUNNING\",\"zone\":\"us-central1-a\"}",
+             \"serviceAccount\":null,\"status\":\"RUNNING\",\"zone\":\"us-central1-a\"}",
             "staging/gone gone {\"bucket\":\"acme-infra-dev-gone\",\"image\":null}",
             "staging/old old {\"bucket\":\"acme-infra-dev-old\",\"image\":\"dev-old\"}",
         ]
@@ -1445,3 +1461,323 @@ async fn an_upload_resumes_from_what_storage_holds() {
 
 /// One chunk of an upload, as the tests count it.
 const CHUNK_BYTES: u64 = 8 << 20;
+
+/// The email of `dev`'s store hosts' service account in the project.
+fn store_email() -> String {
+    format!("dev-store@{PROJECT}.iam.gserviceaccount.com")
+}
+
+/// The host `forge` as a store host of `dev`.
+fn store() -> Host {
+    Host {
+        store: true,
+        ..forge()
+    }
+}
+
+// A store host declares the project's archive, in its region, whose role names the service
+// account the store host runs as; a host of no store runs as none. A locket whose service
+// account IAM would refuse is refused with a store host alone.
+#[test]
+fn a_store_host_declares_the_archive_and_its_service_account() {
+    let declaration = declared(vec![store()]);
+    let lines: Vec<String> = declaration
+        .resources()
+        .iter()
+        .filter(|(resource, _)| {
+            matches!(
+                resource.kind,
+                ResourceKind::GoogleCloud(
+                    Kind::ServiceAccount | Kind::Archive | Kind::Instance { .. }
+                )
+            )
+        })
+        .map(|(resource, fields)| format!("{resource} {}", Json::from_iter(fields.clone())))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "google-cloud/acme-infra/service_account {}".to_owned(),
+            format!(
+                "google-cloud/acme-infra/archive {{\"location\":\"US-CENTRAL1\",\
+                 \"members\":[\"serviceAccount:{}\"]}}",
+                store_email()
+            ),
+            format!(
+                "google-cloud/acme-infra/instance/forge \
+                 {{\"architecture\":\"ARM64\",\"diskSizeGb\":100,\"machineType\":\"c4a-standard-4\",\
+                 \"serviceAccount\":\"{}\",\"status\":\"RUNNING\",\"zone\":\"us-central1-a\"}}",
+                store_email()
+            ),
+        ]
+    );
+    let long = Locket {
+        name: String::from("a-locket-named-at-length"),
+        ..dev()
+    };
+    let project = Source {
+        provider: "google-cloud",
+        account: PROJECT,
+        text: "",
+    };
+    let declared = || Declared::new([project.clone()]).expect("the project");
+    assert!(declared().with_hosts(&long, [forge()]).is_ok());
+    let refused = declared()
+        .with_hosts(&long, [store()])
+        .expect_err("a long service account");
+    assert_eq!(
+        refused.to_string(),
+        "invalid locket `a-locket-named-at-length` of store hosts in Google Cloud: its service \
+         account `a-locket-named-at-length-store` is longer than 30 characters"
+    );
+}
+
+// An instance whose service account changes is updated, which its plan line says restarts it;
+// the archive's location agrees whatever it holds, as its creation alone reads it.
+#[test]
+fn a_service_account_restarts_its_instance_and_the_location_is_kept() {
+    let change = instance_change(json!({ "serviceAccount": store_email() }));
+    assert!(matches!(change, Change::Update { .. }), "{change:?}");
+    let effect = kind::Kind::info(&Kind::Instance {
+        host: String::from("forge"),
+    })
+    .effects
+    .update;
+    assert!(
+        effect.is_some_and(
+            |effect| effect.contains("restart for a machine type or a service account")
+        ),
+        "{effect:?}"
+    );
+    assert!(kind::Kind::agrees(
+        &Kind::Archive,
+        LOCATION,
+        Some(&json!("EUROPE-WEST4")),
+        &json!("US-CENTRAL1"),
+    ));
+}
+
+/// Mounts each of the project's Compute lists empty, and its buckets as `buckets`.
+async fn serve_empty(server: &MockServer, buckets: Json) {
+    for list in [
+        "global/networks",
+        "aggregated/addresses",
+        "global/firewalls",
+        "aggregated/instances",
+        "global/images",
+        "aggregated/disks",
+    ] {
+        Mock::given(method("GET"))
+            .and(path(compute(list)))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .mount(server)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path("/storage/v1/b"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "items": buckets })))
+        .mount(server)
+        .await;
+}
+
+// A read lists the locket's service account by its mark and its archive by its label, with
+// the members of the archive's role; another locket's archive and an unmarked service account
+// are left.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_lists_the_archive_and_its_service_account() {
+    let server = MockServer::start().await;
+    serve_empty(
+        &server,
+        json!([
+            { "name": "acme-infra-dev", "location": "US-CENTRAL1",
+              "labels": { "locket-cluster": dev().id } },
+            { "name": "acme-infra-ops", "location": "US-CENTRAL1",
+              "labels": { "locket-cluster": ops().id } },
+        ]),
+    )
+    .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/v1/projects/{PROJECT}/serviceAccounts")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "accounts": [
+                { "email": store_email(), "description": mark(&dev()) },
+                { "email": format!("deploy@{PROJECT}.iam.gserviceaccount.com") },
+            ],
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/storage/v1/b/acme-infra-dev/iam"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "kind": "storage#policy", "etag": "CAE=", "version": 1,
+            "bindings": [
+                { "role": "roles/storage.legacyBucketOwner",
+                  "members": ["projectOwner:acme-infra"] },
+                { "role": "roles/storage.objectUser",
+                  "members": [format!("serviceAccount:{}", store_email())] },
+            ],
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let listing = client(&server, None).read(&[]).await.expect("a read");
+    let lines: Vec<String> = listing
+        .listed
+        .iter()
+        .map(|listed| {
+            let fields = Json::from_iter(listed.fields.clone());
+            format!("{} {} {fields}", kind_of(listed), listed.id)
+        })
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            format!("service_account {} {{}}", store_email()),
+            format!(
+                "archive acme-infra-dev {{\"location\":\"US-CENTRAL1\",\
+                 \"members\":[\"serviceAccount:{}\"]}}",
+                store_email()
+            ),
+        ]
+    );
+}
+
+// The archive is created in its region, marked the locket's, private and aborting incomplete
+// uploads, and its role is set to its members beside the policy's other bindings; the service
+// account is created marked the locket's.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_archive_and_its_service_account_are_created() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path(format!("/v1/projects/{PROJECT}/serviceAccounts")))
+        .and(body_partial_json(json!({
+            "accountId": "dev-store",
+            "serviceAccount": { "description": mark(&dev()) },
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "email": store_email() })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/storage/v1/b"))
+        .and(query_param("project", PROJECT))
+        .and(body_partial_json(json!({
+            "name": "acme-infra-dev", "location": "US-CENTRAL1",
+            "labels": { "locket-cluster": dev().id },
+            "iamConfiguration": {
+                "uniformBucketLevelAccess": { "enabled": true },
+                "publicAccessPrevention": "enforced",
+            },
+            "lifecycle": { "rule": [{ "action": { "type": "AbortIncompleteMultipartUpload" } }] },
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "name": "acme-infra-dev" })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let owner = json!({ "role": "roles/storage.legacyBucketOwner",
+                        "members": ["projectOwner:acme-infra"] });
+    let member = format!("serviceAccount:{}", store_email());
+    let role = json!({ "role": "roles/storage.objectUser", "members": [member] });
+    Mock::given(method("GET"))
+        .and(path("/storage/v1/b/acme-infra-dev/iam"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "kind": "storage#policy", "etag": "CAE=", "bindings": [owner],
+        })))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/storage/v1/b/acme-infra-dev/iam"))
+        .and(body_partial_json(
+            json!({ "etag": "CAE=", "bindings": [owner, role] }),
+        ))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({ "bindings": [owner, role] })),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/storage/v1/b/acme-infra-dev/iam"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "kind": "storage#policy", "etag": "CAF=", "bindings": [owner, role],
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = client(&server, None);
+    let account = client
+        .create(&Kind::ServiceAccount, &Fields::new())
+        .await
+        .expect("created");
+    assert_eq!(account.id, store_email());
+    let resources = resources(&dev(), PROJECT, &[store()]).expect("the resources");
+    let fields = &resources
+        .iter()
+        .find(|(kind, _)| *kind == Kind::Archive)
+        .expect("the archive")
+        .1;
+    let archive = client
+        .create(&Kind::Archive, fields)
+        .await
+        .expect("created");
+    assert_eq!(archive.fields[MEMBERS], json!([member]));
+}
+
+// A host that becomes a store host has its service account set with its instance stopped, then
+// started.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_service_account_is_set_with_the_instance_stopped() {
+    let server = MockServer::start().await;
+    let instance = compute("zones/us-central1-a/instances/dev-forge");
+    for (call, body) in [
+        ("stop", json!({})),
+        (
+            "setServiceAccount",
+            json!({ "email": store_email(), "scopes": [archive::SCOPE] }),
+        ),
+        ("start", json!({})),
+    ] {
+        Mock::given(method("POST"))
+            .and(path(format!("{instance}/{call}")))
+            .and(body_partial_json(body))
+            .respond_with(done())
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path(instance.as_str()))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(held_instance("RUNNING", "c4a-standard-4")),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let kind = Kind::Instance {
+        host: String::from("forge"),
+    };
+    let held = Listed {
+        kind: ResourceKind::GoogleCloud(kind.clone()),
+        id: String::from("us-central1-a/dev-forge"),
+        fields: Fields::new(),
+    };
+    let fields = Fields::from([(String::from(SERVICE_ACCOUNT), json!(store_email()))]);
+    client(&server, None)
+        .update(&kind, &held, &fields)
+        .await
+        .expect("updated");
+    let order: Vec<String> = server
+        .received_requests()
+        .await
+        .expect("requests")
+        .iter()
+        .map(|request| {
+            let path = request.url.path();
+            path.rsplit('/').next().unwrap_or_default().to_owned()
+        })
+        .collect();
+    assert_eq!(order, ["stop", "setServiceAccount", "start", "dev-forge"]);
+}
