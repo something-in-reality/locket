@@ -1,14 +1,12 @@
 //! What the crate's tests state alike: fields written as JSON, the answers of Cloudflare's and
 //! GitHub's APIs, and a Google Cloud project with its hosts and Compute's paths.
 
-use std::collections::BTreeMap;
-
 use serde_json::{Value as Json, json};
 use wiremock::ResponseTemplate;
 
+use crate::Declared;
 use crate::google_cloud::{Host, Locket};
 use crate::plan::Fields;
-use crate::{Declared, Source};
 
 /// The Google Cloud project of the tests.
 pub(crate) const PROJECT: &str = "acme-infra";
@@ -64,16 +62,10 @@ pub(crate) fn done() -> ResponseTemplate {
     }))
 }
 
-/// Returns the declaration of [`PROJECT`], its resources declared by `hosts` of [`dev`].
+/// Returns the declaration of [`PROJECT`], which [`dev`] names, its resources declared by
+/// `hosts` of [`dev`].
 pub(crate) fn declared(hosts: Vec<Host>) -> Declared {
-    let project = Source {
-        provider: "google-cloud",
-        account: PROJECT,
-        default: "",
-        files: BTreeMap::new(),
-    };
-    Declared::new([project])
-        .expect("the project")
-        .with_hosts(&dev(), hosts)
+    Declared::default()
+        .with_hosts(&dev(), [String::from(PROJECT)], hosts)
         .expect("its hosts")
 }

@@ -1,14 +1,15 @@
-//! `r2`: the R2 buckets of a Cloudflare account, `accounts/cloudflare/<account-id>/`.
+//! `r2`: the R2 buckets of a Cloudflare account, `accounts/cloudflare/<account-id>.toml`.
 //!
-//! The directory is named by the account's id, 32 hexadecimal digits, as the dashboard copies it
-//! (Account ID). Its `default.toml` is empty, and each other `<name>.toml` declares the bucket of
-//! that name: its `jurisdiction`, `location` and default `storage_class`, in Cloudflare's names
+//! The file is named by the account's id, 32 hexadecimal digits, as the dashboard copies it
+//! (Account ID). Each `[buckets.<name>]` declares the bucket of that name: its
+//! `jurisdiction`, `location` and default `storage_class`, in Cloudflare's names
 //! and values. A bucket left without a jurisdiction is in `default`, and without a storage class
 //! takes `Standard`; one left without a location is placed by Cloudflare. The token needs Workers
 //! R2 Storage Write on the account.
 //!
 //! ```toml
-//! # accounts/cloudflare/0123456789abcdef0123456789abcdef/backups.toml
+//! # accounts/cloudflare/0123456789abcdef0123456789abcdef.toml
+//! [buckets.backups]
 //! jurisdiction  = "eu"
 //! location      = "weur"
 //! storage_class = "Standard"
@@ -178,7 +179,7 @@ pub(crate) enum StorageClass {
     InfrequentAccess,
 }
 
-/// `<account-id>/<name>.toml`: the bucket `name`. A field left out takes [`defaults`].
+/// `[buckets.<name>]`: the bucket `name`. A field left out takes [`defaults`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Bucket {
@@ -193,46 +194,43 @@ pub(crate) struct Bucket {
     storage_class: Option<StorageClass>,
 }
 
-/// `<account-id>/default.toml`, empty, with the account's buckets.
+/// `<account-id>.toml`: the account's buckets.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Account {
     /// The buckets, by name.
-    #[serde(skip)]
+    #[serde(default)]
     buckets: BTreeMap<String, Bucket>,
 }
 
 impl Account {
-    /// Returns whether `directory`, a directory of `accounts/cloudflare/`, names the Cloudflare
+    /// Returns whether `account`, a file's stem in `accounts/cloudflare/`, names the Cloudflare
     /// account: 32 lower-case hexadecimal digits, its id.
-    pub(crate) fn names(directory: &str) -> bool {
-        directory.len() == 32
-            && directory
+    pub(crate) fn names(account: &str) -> bool {
+        account.len() == 32
+            && account
                 .bytes()
                 .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
     }
 
-    /// Returns the account holding `buckets`, declared in `dir`, each by its file's name.
+    /// Returns the refusal of the account, declared in the file `path`, when a bucket's name
+    /// breaks Cloudflare's grammar of bucket names.
     ///
     /// # Errors
     ///
-    /// [`Error::Declared`](crate::Error::Declared) when a name breaks Cloudflare's grammar of
-    /// bucket names.
-    pub(crate) fn with(
-        mut self,
-        dir: &str,
-        buckets: impl IntoIterator<Item = (String, Bucket)>,
-    ) -> crate::Result<Account> {
-        for (name, bucket) in buckets {
-            if name.len() < 3 || name.parse::<identity::Name>().is_err() {
-                return Err(crate::Error::declared(format!(
-                    "invalid bucket `{dir}/{name}.toml`: must be 3 to 63 lower-case letters, \
-                     digits and hyphens, starting and ending with a letter or digit"
-                )));
-            }
-            self.buckets.insert(name, bucket);
+    /// [`Error::Declared`](crate::Error::Declared) naming the bucket.
+    pub(crate) fn validate(&self, path: &str) -> crate::Result<()> {
+        match self
+            .buckets
+            .keys()
+            .find(|name| name.len() < 3 || name.parse::<identity::Name>().is_err())
+        {
+            Some(name) => Err(crate::Error::declared(format!(
+                "invalid bucket `{name}` of `{path}`: must be 3 to 63 lower-case letters, digits \
+                 and hyphens, starting and ending with a letter or digit"
+            ))),
+            None => Ok(()),
         }
-        Ok(self)
     }
 
     /// Returns the buckets the account declares, each with its declared fields.
@@ -516,7 +514,7 @@ mod tests {
     use crate::kind::Kind as _;
 
     #[test]
-    fn an_account_directory_is_named_by_its_id() {
+    fn an_account_file_is_named_by_its_id() {
         assert!(Account::names("0123456789abcdef0123456789abcdef"));
         assert!(!Account::names("012.dev"));
         assert!(!Account::names("0123456789ABCDEF0123456789ABCDEF"));
@@ -525,20 +523,17 @@ mod tests {
 
     #[test]
     fn a_bucket_name_breaking_cloudflares_grammar_is_refused() {
+        let account = |name: &str| Account {
+            buckets: [(String::from(name), Bucket::default())].into(),
+        };
         for name in ["ab", "-backups", "Backups", "back_ups"] {
-            let refused = Account::default()
-                .with(
-                    "accounts/cloudflare/a",
-                    [(String::from(name), Bucket::default())],
-                )
+            let refused = account(name)
+                .validate("accounts/cloudflare/a.toml")
                 .expect_err(name);
             assert!(refused.to_string().contains("invalid bucket"), "{refused}");
         }
-        Account::default()
-            .with(
-                "accounts/cloudflare/a",
-                [(String::from("abc"), Bucket::default())],
-            )
+        account("abc")
+            .validate("accounts/cloudflare/a.toml")
             .expect("a bucket");
     }
 

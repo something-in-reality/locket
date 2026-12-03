@@ -2,15 +2,15 @@
 //! holds, and changed to agree, by `locket deploy`. locket keeps no record of them.
 //!
 //! A provider is the company whose API holds an account; an account is the owner's zone,
-//! Cloudflare account, organisation, domain or project there. A provider's accounts are the
-//! directories under `accounts/<provider>/`, at the declaration's root, beside the
-//! provider's one sealed token, `token.secret`. An account's `default.toml` holds its own settings
-//! and each other `<name>.toml` one resource of it, named by its file: a Cloudflare zone's
-//! settings and bot management and its groups of records; a Cloudflare account's R2 buckets; a
+//! Cloudflare account, organisation, domain or project there. A provider's accounts are the files
+//! `accounts/<provider>/<account>.toml`, at the declaration's root, beside the provider's one
+//! sealed token, `token.secret`. An account's file holds its settings and its resources: a
+//! Cloudflare zone's settings, bot management and records; a Cloudflare account's R2 buckets; a
 //! GitHub owner's settings, members and shared repository settings, and its repositories with
-//! their deploy keys; a Resend domain. A Google Cloud project declares nothing of its own: the locket's cloud hosts
-//! declare its resources ([`Declared::with_hosts`]), an instance per host with its network,
-//! address and firewall rule, each marked the locket's, so a project holds several lockets.
+//! their deploy keys. A host states each Resend domain it sends from. A Google Cloud project is
+//! named by the locket and declares nothing of its own: the locket's cloud hosts declare its
+//! resources ([`Declared::with_hosts`]), an instance per host with its network, address and
+//! firewall rule, each marked the locket's, so a project holds several lockets.
 //!
 //! [`Declared`] holds the accounts and the resources they declare. [`Declared::open`] takes
 //! each provider's token, which `declaration` opens under the root seed, into [`Accounts`], with
@@ -40,8 +40,7 @@
 //! let declaration = Declared::new([Source {
 //!     provider: "github",
 //!     account: "012-dev",
-//!     default: "",
-//!     files: BTreeMap::from([("website", "description = \"012.dev\"")]),
+//!     text: "[repositories.website]\ndescription = \"012.dev\"",
 //! }])?;
 //! let old = Listed {
 //!     kind: Kind::Github(github::Kind::Repository { name: "old".into() }),

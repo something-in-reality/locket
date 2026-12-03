@@ -16,7 +16,7 @@ use secrecy::SecretString;
 use crate::error::{Error, Result};
 use crate::host::{Host, Machine};
 use crate::locket::Locket;
-use crate::secret::{DEFAULT, Secret, TOKEN};
+use crate::secret::{Secret, TOKEN};
 use crate::tree;
 
 /// The locket's hosts, which declare resources of the accounts, as [`accounts`] reads them
@@ -41,26 +41,25 @@ pub type Previous = BTreeMap<Name, BTreeMap<Domain, RekeyedSecret>>;
 /// ignore files exclude, and opens each provider's client.
 ///
 /// Each provider's directory holds its token, `token.secret`, opened under `root`, and its
-/// accounts, each a directory of `default.toml` and one `<name>.toml` per resource. A declaration
-/// without `accounts/` declares no account. A provider whose token cannot be opened as text is
-/// held with why.
+/// accounts, each one file, `<account>.toml`. A declaration without `accounts/` declares no
+/// account. A provider whose token cannot be opened as text is held with why.
 ///
 /// The cloud hosts of `hosts`, once evaluated, declare their Google Cloud projects' resources,
-/// each project read as the locket's alone, with `images`, if given, as their disks, and each
-/// host's firewall rule admitting the ports its requirements name; otherwise no project is
-/// read. Its hosts' requirements derive records of the zones, each zone's client reading the
-/// records the locket marks, and the Resend domains they send from, each managed with the key a
-/// host names, opened with the host's seed ([`provision::Declared::with_requirements`]); a
-/// domain only a previous system sent from is managed with its key as that system holds it,
-/// and is not seen where that key does not open. A locket that did not evaluate reads no
-/// zone.
+/// each project the locket or a host names read as the locket's alone, with `images`, if given,
+/// as their disks, and each host's firewall rule admitting the ports its requirements name;
+/// otherwise no project is read. Its hosts' requirements derive records of the zones, each
+/// zone's client reading the records the locket marks, and the Resend domains they send from,
+/// each managed with the key a host names, opened with the host's seed
+/// ([`provision::Declared::with_requirements`]); a domain only a previous system sent from is
+/// managed with its key as that system holds it, and is not seen where that key does not open.
+/// A locket that did not evaluate reads no zone.
 ///
 /// # Errors
 ///
 /// - [`Error::Io`] or [`Error::Ignore`] if the declaration cannot be read.
 /// - [`Error::Declared`] if `accounts/` holds what its layout does not name.
-/// - [`Error::Provision`] if an account breaks its provider's grammar, a cloud host names an
-///   undeclared project, or a host's requirements conflict with a zone or another host's.
+/// - [`Error::Provision`] if an account breaks its provider's grammar, or a host's requirements
+///   conflict with a zone or another host's.
 pub fn accounts<'a>(
     infrastructure: impl AsRef<Path>,
     root: &Seed<Root>,
@@ -72,7 +71,7 @@ pub fn accounts<'a>(
     let refused = |path: &Path| {
         Error::declared(format!(
             "unexpected `{}`: expected `{ACCOUNTS}/<provider>/{TOKEN}` and \
-             `{ACCOUNTS}/<provider>/<account>/{DEFAULT}.toml` with `<name>.toml` beside it",
+             `{ACCOUNTS}/<provider>/<account>.toml`",
             path.display()
         ))
     };
@@ -98,36 +97,26 @@ pub fn accounts<'a>(
                 let name = name.to_str().ok_or_else(|| refused(&path))?;
                 match object {
                     FileSystemObject::Regular { .. } if name == TOKEN => {}
-                    FileSystemObject::Directory(files) => {
-                        let mut default = None;
-                        let mut resources = BTreeMap::new();
-                        for (file, object) in files {
-                            let path = path.join(file);
-                            let (Some(stem), FileSystemObject::Regular { contents, .. }) = (
-                                file.to_str()
-                                    .and_then(|file| file.strip_suffix(".toml"))
-                                    .filter(|stem| !stem.is_empty()),
-                                object,
-                            ) else {
-                                return Err(refused(&path));
-                            };
-                            let text = std::str::from_utf8(contents).map_err(|_| refused(&path))?;
-                            if stem == DEFAULT {
-                                default = Some(text);
-                            } else {
-                                resources.insert(stem, text);
-                            }
-                        }
-                        let default = default
-                            .ok_or_else(|| refused(&path.join(format!("{DEFAULT}.toml"))))?;
+                    FileSystemObject::Regular { contents, .. } => {
+                        let account = name
+                            .strip_suffix(".toml")
+                            .filter(|stem| !stem.is_empty())
+                            .ok_or_else(|| refused(&path))?;
+                        let text = std::str::from_utf8(contents).map_err(|_| refused(&path))?;
                         accounts.push(provision::Source {
                             provider,
-                            account: name,
-                            default,
-                            files: resources,
+                            account,
+                            text,
                         });
                     }
-                    _ => return Err(refused(&path)),
+                    FileSystemObject::Directory(_) => {
+                        return Err(Error::declared(format!(
+                            "unexpected directory `{}`: an account is one file, `{}.toml`",
+                            path.display(),
+                            path.display()
+                        )));
+                    }
+                    FileSystemObject::Symlink { .. } => return Err(refused(&path)),
                 }
             }
         }
@@ -153,7 +142,11 @@ pub fn accounts<'a>(
                 })
                 .collect::<Result<Vec<_>>>()?;
             declaration = declaration
-                .with_hosts(&owner, cloud_hosts.into_iter().flatten())?
+                .with_hosts(
+                    &owner,
+                    declared.project().map(str::to_owned),
+                    cloud_hosts.into_iter().flatten(),
+                )?
                 .with_requirements(
                     &owner,
                     requirements,

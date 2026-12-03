@@ -1,22 +1,20 @@
 //! `cloudflare`: the DNS records, settings and bot management of a zone, and the R2 buckets of
 //! the Cloudflare account.
 //!
-//! An account is a zone, `accounts/cloudflare/<zone>/`, or the Cloudflare account itself,
-//! `accounts/cloudflare/<account-id>/`, named by its 32-digit hexadecimal id, which holds its R2
-//! buckets ([`r2`]). A zone's `default.toml` holds the zone's settings and bot management, and
-//! each other `<name>.toml` a group of its records; a group's name is for people and is no part
-//! of a record's identity. The provider's token, `accounts/cloudflare/token.secret`, is an API
+//! An account is a zone, `accounts/cloudflare/<zone>.toml`, or the Cloudflare account itself,
+//! `accounts/cloudflare/<account-id>.toml`, named by its 32-digit hexadecimal id, which holds its
+//! R2 buckets ([`r2`]). A zone's file holds the zone's settings, bot management and records. The
+//! provider's token, `accounts/cloudflare/token.secret`, is an API
 //! token with Zone Read and DNS Write on every zone, Zone Settings Write and Bot Management Write
 //! on a zone that declares either, and Workers R2 Storage Write on an account that declares a
 //! bucket. A zone is found by its name, in Punycode where it has Unicode labels; locket creates
 //! and deletes no zone.
 //!
 //! ```toml
-//! # accounts/cloudflare/012.dev/default.toml
+//! # accounts/cloudflare/012.dev.toml
 //! settings = { ssl = "strict", always_use_https = "on" }
 //! bot-management = { fight_mode = false, ai_training = "block" }
 //!
-//! # accounts/cloudflare/012.dev/mail.toml
 //! [[records]]
 //! type     = "MX"
 //! name     = "012.dev"
@@ -75,7 +73,7 @@ use crate::resource::Kind as ResourceKind;
 
 pub mod r2;
 
-pub(crate) use r2::{Account, Bucket};
+pub(crate) use r2::Account;
 
 /// Cloudflare's API.
 const API: &str = "https://api.cloudflare.com/client/v4/";
@@ -259,17 +257,17 @@ impl fmt::Display for Kind {
     }
 }
 
-/// An account directory of `accounts/cloudflare/`, parsed: a zone, or the Cloudflare account.
+/// An account file of `accounts/cloudflare/`, parsed: a zone, or the Cloudflare account.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Directory {
-    /// `<zone>/`: the zone's settings, bot management and records.
+    /// `<zone>.toml`: the zone's settings, bot management and records.
     Zone(Zone),
-    /// `<account-id>/`: the account's buckets.
+    /// `<account-id>.toml`: the account's buckets.
     Account(Account),
 }
 
 impl Directory {
-    /// Returns the resources the directory declares, each with its declared fields.
+    /// Returns the resources the file declares, each with its declared fields.
     pub(crate) fn resources(&self) -> Vec<(ResourceKind, Fields<Json>)> {
         match self {
             Directory::Zone(zone) => zone
@@ -285,7 +283,7 @@ impl Directory {
         }
     }
 
-    /// Returns the client of the directory `name` with `token`; a zone's reads the records the
+    /// Returns the client of the account `name` with `token`; a zone's reads the records the
     /// locket `owner` marks, and none marked without one.
     pub(crate) fn client(
         &self,
@@ -296,7 +294,7 @@ impl Directory {
         self.client_at(name, token, owner, API)
     }
 
-    /// Returns the client of the directory `name` with `token` and `owner`, against the API at
+    /// Returns the client of the account `name` with `token` and `owner`, against the API at
     /// `api`.
     pub(crate) fn client_at(
         &self,
@@ -312,14 +310,13 @@ impl Directory {
     }
 }
 
-/// `<zone>/default.toml`: the zone's settings and bot management, with the records of its
-/// groups.
+/// `<zone>.toml`: the zone's settings, bot management and records.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub(crate) struct Zone {
-    /// The records of every group, each with its group's name.
-    #[serde(skip)]
-    pub(crate) records: Vec<(String, Record)>,
+    /// The records.
+    #[serde(default)]
+    pub(crate) records: Vec<Record>,
     /// The settings, by Cloudflare's id, each with its value.
     #[serde(default)]
     pub(crate) settings: BTreeMap<String, Json>,
@@ -477,14 +474,6 @@ pub(crate) enum SbfmVerifiedBots {
     Block,
 }
 
-/// `<zone>/<name>.toml`: a group of the zone's records.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Group {
-    /// The records.
-    pub(crate) records: Vec<Record>,
-}
-
 /// A record's type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, strum::Display)]
 #[serde(rename_all = "UPPERCASE")]
@@ -616,37 +605,25 @@ impl Record {
 }
 
 impl Zone {
-    /// Returns the zone holding the records of `groups`, each by its name.
-    pub(crate) fn with(mut self, groups: impl IntoIterator<Item = (String, Group)>) -> Zone {
-        self.records
-            .extend(groups.into_iter().flat_map(|(name, group)| {
-                group
-                    .records
-                    .into_iter()
-                    .map(move |record| (name.clone(), record))
-            }));
-        self
-    }
-
-    /// Returns the refusal of the zone `zone`, declared in `dir`, when a record declares what
-    /// [`Record::validate`] refuses, or a name declares two CNAME records.
-    pub(crate) fn validate(&self, dir: &str, zone: &str) -> crate::Result<()> {
+    /// Returns the refusal of the zone `zone`, declared in the file `path`, when a record
+    /// declares what [`Record::validate`] refuses, or a name declares two CNAME records.
+    pub(crate) fn validate(&self, path: &str, zone: &str) -> crate::Result<()> {
         let mut cnames = BTreeSet::new();
         self.records
             .iter()
-            .try_for_each(|(_, record)| {
+            .try_for_each(|record| {
                 record.validate(zone)?;
                 if record.r#type == Type::Cname && !cnames.insert(normal(&record.name)) {
                     return Err(format!("duplicate CNAME record at `{}`", record.name));
                 }
                 Ok(())
             })
-            .map_err(|reason| crate::Error::declared(format!("{dir}/: {reason}")))
+            .map_err(|reason| crate::Error::declared(format!("{path}: {reason}")))
     }
 
     /// Returns the resources the zone declares, each with its declared fields.
     pub(crate) fn resources(&self) -> Vec<(Kind, Fields<Json>)> {
-        let records = self.records.iter().map(|(_, record)| record.resource());
+        let records = self.records.iter().map(Record::resource);
         let settings = self.settings.iter().map(|(id, value)| {
             let kind = Kind::Setting { id: id.clone() };
             (kind, Fields::from([(String::from(VALUE), value.clone())]))
@@ -1309,8 +1286,8 @@ mod tests {
     use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
     use super::{
-        COMMENT, CONTENT, Call, Client, Failure, Fields, Group, Kind, Listed, Provider as _,
-        ResourceKind, ResultInfo, Zone, agrees, mark, marked, same_content, text,
+        COMMENT, CONTENT, Call, Client, Failure, Fields, Kind, Listed, Provider as _, ResourceKind,
+        ResultInfo, Zone, agrees, mark, marked, same_content, text,
     };
     use crate::fixtures::{answer, given};
     use crate::plan::differences;
@@ -1347,20 +1324,13 @@ mod tests {
         priority = 0
     "#;
 
-    /// Returns the zone `012.dev` its `default.toml` and its groups' files declare.
-    fn declared(default: &str, groups: &[&str]) -> Zone {
-        let groups = groups.iter().map(|group| {
-            (
-                String::from("group"),
-                toml::from_str(group).expect("a group"),
-            )
-        });
-        toml::from_str::<Zone>(default)
-            .expect("a zone")
-            .with(groups)
+    /// Returns the zone `012.dev` its file declares: `default`, its settings, then `records`,
+    /// each text of `[[records]]`.
+    fn declared(default: &str, records: &[&str]) -> Zone {
+        toml::from_str::<Zone>(&[&[default], records].concat().join("\n")).expect("a zone")
     }
 
-    /// Reads the zone `012.dev` by `client`, with the kinds `default` and the groups declare.
+    /// Reads the zone `012.dev` by `client`, with the kinds `default` and the records declare.
     async fn read(client: &Client, default: &str) -> Call<Vec<Listed>> {
         let kinds: Vec<Kind> = declared(default, &[WEB, MAIL])
             .resources()
@@ -2712,7 +2682,7 @@ mod tests {
             "[[records]]\ntype = \"SRV\"\nname = \"012.dev\"\ncontent = \"x\"",
             "[zones.\"012.dev\"]\nsettings = {}",
         ] {
-            assert!(toml::from_str::<Group>(group).is_err(), "{group}");
+            assert!(toml::from_str::<Zone>(group).is_err(), "{group}");
         }
         assert!(toml::from_str::<Zone>("[[records]]\ntype = \"A\"").is_err());
     }

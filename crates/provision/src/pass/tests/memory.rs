@@ -171,8 +171,7 @@ async fn a_failure_stops_its_own_account_alone() {
         (
             "cloudflare",
             "012.dev",
-            "settings = { no_such_setting = \"on\" }",
-            &[],
+            &["settings = { no_such_setting = \"on\" }"],
         ),
     ]);
     let refused = Memory::new(
@@ -213,11 +212,10 @@ async fn a_change_the_provider_accepts_and_does_not_make_fails() {
     let declaration = declaration(&[(
         "cloudflare",
         "012.dev",
-        r#"
+        &[r#"
         settings = { ssl = "strict" }
         bot-management = { fight_mode = false, enable_js = false, ai_bots_protection = "block" }
-        "#,
-        &[],
+        "#],
     )]);
     let zone = Memory::new(
         [vec![setting("ssl", "full"), bot_management(per_category())]],
@@ -280,7 +278,7 @@ async fn a_resource_changed_since_the_plan_is_left_alone() {
 // token without permission is answered not found, and stops its account.
 #[tokio::test]
 async fn a_removal_answered_absent_is_done_only_once_a_read_confirms_it() {
-    let declaration = declaration(&[("cloudflare", "012.dev", "", &[])]);
+    let declaration = declaration(&[("cloudflare", "012.dev", &[])]);
     let stale = || vec![record("old-1", "TXT", "old.012.dev", "\"stale\"")];
     let absent = || {
         Err(Failure::Absent(String::from(
@@ -321,7 +319,7 @@ async fn a_removal_answered_absent_is_done_only_once_a_read_confirms_it() {
 // nothing is asked of the provider.
 #[tokio::test]
 async fn a_removal_gone_since_the_plan_is_absent_already() {
-    let declaration = declaration(&[("cloudflare", "012.dev", "", &[])]);
+    let declaration = declaration(&[("cloudflare", "012.dev", &[])]);
     let zone = Memory::new(
         [
             vec![record("old-1", "TXT", "old.012.dev", "\"stale\"")],
@@ -351,8 +349,7 @@ async fn two_objects_of_one_name_block_their_kind_alone() {
     let declaration = declaration(&[(
         "cloudflare",
         "012.dev",
-        "settings = { ssl = \"strict\" }",
-        &[("send", SEND)],
+        &["settings = { ssl = \"strict\" }", SEND],
     )]);
     let zone = Memory::new(
         [vec![
@@ -383,7 +380,7 @@ async fn two_objects_of_one_name_block_their_kind_alone() {
 // as the next plan would create it again.
 #[tokio::test]
 async fn an_object_created_under_another_name_fails() {
-    let declaration = declaration(&[("cloudflare", "012.dev", "", &[("send", SEND)])]);
+    let declaration = declaration(&[("cloudflare", "012.dev", &[SEND])]);
     let zone = Memory::new(
         [vec![]],
         [Ok(record(
@@ -419,7 +416,7 @@ fn dmarc_held(answered: &str) -> Memory {
 // place: its content is set on the held record's id, and nothing is created or deleted.
 #[tokio::test]
 async fn a_records_changed_content_is_updated_in_place() {
-    let declaration = declaration(&[("cloudflare", "012.dev", "", &[("dmarc", DMARC)])]);
+    let declaration = declaration(&[("cloudflare", "012.dev", &[DMARC])]);
     let zone = dmarc_held("v=DMARC1; p=quarantine");
     let accounts = in_memory(&declaration, &[(Provider::Cloudflare, "012.dev", &zone)]);
     let plan = accounts.plan().await;
@@ -445,7 +442,7 @@ async fn a_records_changed_content_is_updated_in_place() {
 // A content update the provider accepts and keeps the old content of fails its change.
 #[tokio::test]
 async fn a_content_update_the_provider_keeps_fails() {
-    let declaration = declaration(&[("cloudflare", "012.dev", "", &[("dmarc", DMARC)])]);
+    let declaration = declaration(&[("cloudflare", "012.dev", &[DMARC])]);
     let zone = dmarc_held("v=DMARC1; p=none");
     let accounts = in_memory(&declaration, &[(Provider::Cloudflare, "012.dev", &zone)]);
     let plan = accounts.plan().await;
@@ -467,8 +464,7 @@ async fn a_declared_field_the_answer_lacks_is_not_sent() {
     let declaration = declaration(&[(
         "cloudflare",
         "012.dev",
-        "bot-management = { fight_mode = true, ai_training = \"block\" }",
-        &[],
+        &["bot-management = { fight_mode = true, ai_training = \"block\" }"],
     )]);
     let zone = Memory::new(
         [vec![bot_management(json!({ "fight_mode": false }))]],
@@ -505,8 +501,7 @@ async fn a_field_not_sent_that_changes_fails_the_update() {
     let declaration = declaration(&[(
         "cloudflare",
         "012.dev",
-        "bot-management = { ai_bots_protection = \"block\" }",
-        &[],
+        &["bot-management = { ai_bots_protection = \"block\" }"],
     )]);
     let mut reset = per_category();
     reset["ai_bots_protection"] = json!("block");
@@ -536,7 +531,7 @@ async fn a_field_not_sent_that_changes_fails_the_update() {
 // and named, and nothing is asked of the provider: the plan showed another object.
 #[tokio::test]
 async fn a_removal_whose_name_holds_another_object_is_left_alone() {
-    let declaration = declaration(&[("github", "012-dev", "", &[])]);
+    let declaration = declaration(&[("github", "012-dev", &[])]);
     let repository = |id: &str| {
         let kind = Kind::Github(github::Kind::Repository { name: "old".into() });
         listed(kind, id, json!({ "archived": false, "description": "" }))
@@ -580,18 +575,15 @@ fn forge() -> Declared {
         "resend": {},
     }))
     .expect("the requirements");
-    declaration(&[
-        ("cloudflare", "012.dev", "", &[]),
-        ("google-cloud", fixtures::PROJECT, "", &[]),
-    ])
-    .with_hosts(&fixtures::dev(), [host])
-    .expect("the cloud host")
-    .with_requirements(
-        &fixtures::dev(),
-        &BTreeMap::from([("forge".parse().expect("a name"), required)]),
-        &crate::Keys::default(),
-    )
-    .expect("the requirements")
+    declaration(&[("cloudflare", "012.dev", &[])])
+        .with_hosts(&fixtures::dev(), [], [host])
+        .expect("the cloud host")
+        .with_requirements(
+            &fixtures::dev(),
+            &BTreeMap::from([("forge".parse().expect("a name"), required)]),
+            &crate::Keys::default(),
+        )
+        .expect("the requirements")
 }
 
 /// Returns each Google Cloud resource of `declaration` as Compute answers its creation, in the

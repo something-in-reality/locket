@@ -194,11 +194,14 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
 - **SSH.** OpenSSH's `ssh` through one `ProxyCommand`; each connection is one `sshd -i` with keys
   the host's seed derives. From a Mac to its own guest over `hypervisor connect`; otherwise over
   iroh through `locket proxy`.
-- **Accounts.** `accounts/<provider>/<account>/`, one file per resource beside the provider's
-  sealed token. An account named in `accounts/` is held to its files, so `diff` is where a
-  removal is seen before it happens. `deploy` reads what each account holds and creates, updates,
-  replaces and removes, asking nothing. Each kind states its rules once as a `kind::Info`; each
-  provider implements `Provider`.
+- **Accounts.** `accounts/<provider>/<account>.toml`, one file per account beside the provider's
+  sealed token; a directory there is refused, naming the file. A Google Cloud project needs no
+  file: `[defaults] project` and each cloud host's `project` name it (an empty
+  `<project>.toml` names one besides). An account matches its declaration: removing a declared
+  thing removes it, and `archived = true` keeps a repository and freezes it; `diff` is where a
+  removal is seen before it happens. `deploy` reads what each account holds and creates,
+  updates, replaces and removes, asking nothing. Each kind states its rules once as a
+  `kind::Info`; each provider implements `Provider`.
 - **Requirements.** A NixOS host's modules state what it needs of the accounts (`locket.names`,
   `locket.dns`, `locket.resend`, and the ports `networking.firewall` admits), which compose reads
   into `locket.requirements.accounts`, and `Declared::with_requirements` derives the

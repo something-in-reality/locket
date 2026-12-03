@@ -6,8 +6,8 @@
 //! ([`cloudflare::mark`]). A name derives an address record of the cloud host's external address,
 //! whose IP address is known once Compute reserves it, and a Resend domain the records Resend
 //! requires of it, known once Resend holds the domain in its region ([`Derived`]). Validation
-//! names both sources of a conflict: a file of a zone, `accounts/cloudflare/<zone>/<group>.toml`,
-//! or a host.
+//! names both sources of a conflict: a zone's file, `accounts/cloudflare/<zone>.toml`, or a
+//! host.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -51,7 +51,7 @@ pub struct Requirements {
 /// What declares a record of a zone: a file of the zone, by its path, or a host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Source<'a> {
-    /// `accounts/cloudflare/<zone>/<group>.toml`.
+    /// `accounts/cloudflare/<zone>.toml`.
     File(String),
     /// A host of the locket.
     Host(&'a Name),
@@ -320,10 +320,10 @@ impl Declared {
         let mut claims: Vec<Claim<'_>> = zones
             .iter()
             .flat_map(|(zone, declared)| {
-                declared.records.iter().map(move |(group, record)| Claim {
+                declared.records.iter().map(move |record| Claim {
                     zone,
                     kind: record.resource().0,
-                    source: Source::File(format!("{ACCOUNTS}/cloudflare/{zone}/{group}.toml")),
+                    source: Source::File(format!("{ACCOUNTS}/cloudflare/{zone}.toml")),
                 })
             })
             .collect();
@@ -532,7 +532,7 @@ fn claimed(claims: &[Claim<'_>], claim: &Claim<'_>) -> Result<()> {
 fn outside(host: &Name, what: &str, name: &Domain) -> Error {
     Error::declared(format!(
         "{what} `{name}` of host `{host}` is in no zone: declare the zone that holds it as \
-         `{ACCOUNTS}/cloudflare/<zone>/`"
+         `{ACCOUNTS}/cloudflare/<zone>.toml`"
     ))
 }
 
@@ -585,23 +585,13 @@ mod tests {
         );
     }
 
-    /// The zone `example.com`, whose file `web.toml` holds an A record of `www`, and the
-    /// project of the cloud hosts `mail` and `relay`, of the locket `dev`.
+    /// The zone `example.com`, whose file holds an A record of `www`, and the project of the
+    /// cloud hosts `mail` and `relay`, of the locket `dev`.
     fn declared() -> Declared {
         let zone = Source {
             provider: "cloudflare",
             account: "example.com",
-            default: "",
-            files: BTreeMap::from([(
-                "web",
-                "[[records]]\ntype = \"A\"\nname = \"www.example.com\"\ncontent = \"192.0.2.1\"",
-            )]),
-        };
-        let project = Source {
-            provider: "google-cloud",
-            account: PROJECT,
-            default: "",
-            files: BTreeMap::new(),
+            text: "[[records]]\ntype = \"A\"\nname = \"www.example.com\"\ncontent = \"192.0.2.1\"",
         };
         let mail = google_cloud::Host {
             name: String::from("mail"),
@@ -612,10 +602,11 @@ mod tests {
             architecture: google_cloud::Architecture::Arm64,
             ports: Vec::new(),
         };
-        Declared::new([zone, project])
+        Declared::new([zone])
             .expect("the accounts")
             .with_hosts(
                 &dev(),
+                [],
                 [
                     mail.clone(),
                     google_cloud::Host {
@@ -868,7 +859,7 @@ mod tests {
             ),
             (
                 vec![("mail", json!({ "names": ["www.example.com"] }))],
-                "name `www.example.com` of host `mail`: `accounts/cloudflare/example.com/web.toml` \
+                "name `www.example.com` of host `mail`: `accounts/cloudflare/example.com.toml` \
                  declares `dns_record/A/www.example.com 192.0.2.1` at it",
             ),
             (
@@ -891,7 +882,7 @@ mod tests {
                 ] } }),
                 )],
                 "duplicate record `cloudflare/example.com/dns_record/A/www.example.com 192.0.2.1`: \
-                 `accounts/cloudflare/example.com/web.toml` and host `mail` declare it",
+                 `accounts/cloudflare/example.com.toml` and host `mail` declare it",
             ),
             (
                 vec![("dev", mx.clone()), ("mail", mx.clone())],

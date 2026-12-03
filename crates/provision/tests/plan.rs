@@ -44,8 +44,7 @@ fn a_visibility_change_is_shown_with_every_field() {
     let declaration = Declared::new([Source {
         provider: "github",
         account: "012-dev",
-        default: "[repository]\nvisibility = \"private\"",
-        files: BTreeMap::from([("Website", "description = \"012.dev\"")]),
+        text: "[repository]\nvisibility = \"private\"\n[repositories.Website]\ndescription = \"012.dev\"",
     }])
     .expect("the declaration");
     let website = github::Kind::Repository {
@@ -83,8 +82,7 @@ fn two_objects_of_one_name_are_a_failure() {
     let undeclared = Declared::new([Source {
         provider: "github",
         account: "012-dev",
-        default: "",
-        files: BTreeMap::new(),
+        text: "",
     }])
     .expect("the declaration");
     let plan = Plan::new(undeclared.resources(), &owner(vec![key("41"), key("42")]));
@@ -95,11 +93,7 @@ fn two_objects_of_one_name_are_a_failure() {
     let declared = Declared::new([Source {
         provider: "github",
         account: "012-dev",
-        default: "",
-        files: BTreeMap::from([(
-            "locket",
-            "[deploy-keys.deploy]\nkey = \"ssh-ed25519 BBBB\"\nread_only = true",
-        )]),
+        text: "[repositories.locket]\n[repositories.locket.deploy-keys.deploy]\nkey = \"ssh-ed25519 BBBB\"\nread_only = true",
     }])
     .expect("the declaration");
     let held = owner(vec![
@@ -161,29 +155,22 @@ fn an_unread_provider_or_account_is_named_once_and_plans_nothing() {
         Source {
             provider: "cloudflare",
             account: "012.dev",
-            default: "",
-            files: BTreeMap::from([(
-                "web",
-                "[[records]]\ntype = \"A\"\nname = \"012.dev\"\ncontent = \"192.0.2.1\"",
-            )]),
+            text: "[[records]]\ntype = \"A\"\nname = \"012.dev\"\ncontent = \"192.0.2.1\"",
         },
         Source {
             provider: "cloudflare",
             account: "cover.dev",
-            default: "",
-            files: BTreeMap::new(),
+            text: "",
         },
         Source {
             provider: "github",
             account: "012-dev",
-            default: "",
-            files: BTreeMap::from([("website", "")]),
+            text: "[repositories.website]",
         },
         Source {
             provider: "github",
             account: "someone",
-            default: "",
-            files: BTreeMap::from([("notes", "")]),
+            text: "[repositories.notes]",
         },
     ])
     .expect("the declaration");
@@ -219,8 +206,7 @@ fn removals_follow_every_creation_in_reverse() {
     let declaration = Declared::new([Source {
         provider: "github",
         account: "012-dev",
-        default: "",
-        files: BTreeMap::from([("website", "")]),
+        text: "[repositories.website]",
     }])
     .expect("the declaration");
     let listed = |kind: github::Kind, id: &str| Listed {
@@ -268,15 +254,14 @@ fn removals_follow_every_creation_in_reverse() {
     );
 }
 
-// A declaration refuses an unknown provider, a misspelt key, a file a provider does not take,
-// and an account's name other than DNS labels.
+// A declaration refuses an unknown provider, a misspelt key, a provider that takes no file, and
+// an account's name other than DNS labels.
 #[test]
 fn a_declaration_refuses_what_its_grammar_forbids() {
     let project = Source {
         provider: "google-cloud",
         account: "acme-infra",
-        default: "",
-        files: BTreeMap::new(),
+        text: "",
     };
     let cases = [
         (
@@ -289,17 +274,10 @@ fn a_declaration_refuses_what_its_grammar_forbids() {
         ),
         (
             Source {
-                default: "regions = \"x\"",
+                text: "regions = \"x\"",
                 ..project.clone()
             },
-            "failed to parse `accounts/google-cloud/acme-infra/default.toml`",
-        ),
-        (
-            Source {
-                files: BTreeMap::from([("other", "")]),
-                ..project.clone()
-            },
-            "unsupported file `accounts/google-cloud/acme-infra/other.toml`",
+            "failed to parse `accounts/google-cloud/acme-infra.toml`",
         ),
         (
             Source {
@@ -314,8 +292,8 @@ fn a_declaration_refuses_what_its_grammar_forbids() {
                 account: "012.dev",
                 ..project
             },
-            "unsupported directory `accounts/resend/012.dev/`: a host states each Resend domain \
-             it sends from as `locket.resend.<domain>`",
+            "unsupported file `accounts/resend/012.dev.toml`: a host states each Resend domain it \
+             sends from as `locket.resend.<domain>`",
         ),
     ];
     for (source, expected) in cases {
@@ -357,12 +335,8 @@ fn a_kinds_defaults_are_compared_as_declared() {
     let declaration = Declared::new([Source {
         provider: "cloudflare",
         account: "012.dev",
-        default: "",
-        files: BTreeMap::from([(
-            "web",
-            "[[records]]\ntype = \"A\"\nname = \"012.dev\"\ncontent = \"192.0.2.1\"\n\
+        text: "[[records]]\ntype = \"A\"\nname = \"012.dev\"\ncontent = \"192.0.2.1\"\n\
              [[records]]\ntype = \"A\"\nname = \"www.012.dev\"\ncontent = \"192.0.2.1\"",
-        )]),
     }])
     .expect("the declaration");
     let held = zone(
@@ -403,13 +377,9 @@ fn a_possible_rename_and_unread_members_are_noted() {
     let declaration = Declared::new([Source {
         provider: "cloudflare",
         account: "012.dev",
-        default: "",
-        files: BTreeMap::from([(
-            "mail",
-            "[[records]]\ntype = \"MX\"\nname = \"012.dev\"\ncontent = \"new.example\"\n\
+        text: "[[records]]\ntype = \"MX\"\nname = \"012.dev\"\ncontent = \"new.example\"\n\
              priority = 5\n\
              [[records]]\ntype = \"TXT\"\nname = \"012.dev\"\ncontent = \"new\"",
-        )]),
     }])
     .expect("the declaration");
     let held = zone(
@@ -462,8 +432,7 @@ fn a_failed_read_of_one_resource_fails_it_alone_and_a_providers_notes_are_shown(
     let declaration = Declared::new([Source {
         provider: "cloudflare",
         account: "012.dev",
-        default: "[settings]\nssl = \"strict\"\nwaf = \"on\"",
-        files: BTreeMap::new(),
+        text: "[settings]\nssl = \"strict\"\nwaf = \"on\"",
     }])
     .expect("the declaration");
     let setting = |id: &str| Kind::Cloudflare(cloudflare::Kind::Setting { id: id.into() });
@@ -518,13 +487,12 @@ fn a_failed_read_of_one_resource_fails_it_alone_and_a_providers_notes_are_shown(
     );
 }
 
-/// Returns the declaration of the zone `012.dev` whose one group holds `records`.
+/// Returns the declaration of the zone `012.dev` whose file holds `records`.
 fn records(records: &str) -> Declared {
     Declared::new([Source {
         provider: "cloudflare",
         account: "012.dev",
-        default: "",
-        files: BTreeMap::from([("records", records)]),
+        text: records,
     }])
     .expect("the declaration")
 }
@@ -666,13 +634,7 @@ fn an_archived_repository_compares_archived_alone() {
     let declaration = Declared::new([Source {
         provider: "github",
         account: "012-dev",
-        default: "[repository]\nhas_wiki = false",
-        files: BTreeMap::from([
-            ("docs", "archived = true\ndescription = \"Docs\""),
-            ("map", ""),
-            ("revived", "archived = false\ndescription = \"new\""),
-            ("live", ""),
-        ]),
+        text: "[repository]\nhas_wiki = false\n[repositories.docs]\narchived = true\ndescription = \"Docs\"\n[repositories.map]\n[repositories.revived]\narchived = false\ndescription = \"new\"\n[repositories.live]",
     }])
     .expect("the declaration");
     let repository = |name: &str, archived: bool, description: &str| {
@@ -708,9 +670,8 @@ fn a_github_membership_role_is_compared() {
     let declaration = Declared::new([Source {
         provider: "github",
         account: "012-dev",
-        default: "[members.raised]\nrole = \"admin\"\n[members.lowered]\nrole = \"member\"\n\
+        text: "[members.raised]\nrole = \"admin\"\n[members.lowered]\nrole = \"member\"\n\
                   [members.owner]\nrole = \"admin\"\n[members.joined]\nrole = \"member\"",
-        files: BTreeMap::new(),
     }])
     .expect("the declaration");
     let membership = |user: &str, role: &str| {
@@ -743,8 +704,7 @@ fn a_declared_field_the_answer_lacks_is_noted_and_not_compared() {
     let declaration = Declared::new([Source {
         provider: "cloudflare",
         account: "012.dev",
-        default: "bot-management = { fight_mode = true, ai_training = \"block\" }",
-        files: BTreeMap::new(),
+        text: "bot-management = { fight_mode = true, ai_training = \"block\" }",
     }])
     .expect("the declaration");
     let bot = Listed {

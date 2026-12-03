@@ -99,7 +99,10 @@ infrastructure/
 │   ├── default.nix
 │   ├── home/.gitconfig
 │   └── secrets/netrc.secret
-└── accounts/github/acme/               # an account at a provider
+└── accounts/
+    └── github/
+        ├── token.secret                # the provider's sealed token
+        └── acme.toml                   # an account at a provider
 ```
 
 `locket.toml` names:
@@ -208,21 +211,29 @@ A user's secret is readable by that user alone; a service's by root, which hands
 service. `diff` lists each secret a host's services read with its source, and notes a user
 without a file `locket.secrets` names and a secret file no host reads.
 
-Accounts at Cloudflare, GitHub and Google Cloud live in `accounts/<provider>/<account>/`, one
-file per resource, beside the provider's sealed token.
-`deploy` reads what each account holds, then creates, updates and removes: an account named
-there is held to its files, so what it holds and the files do not name is removed. `diff` shows
-each removal before `deploy` makes it. One repository of the GitHub organisation `acme`:
+An account at Cloudflare or GitHub is one file, `accounts/<provider>/<account>.toml`, beside the
+provider's sealed token, `accounts/<provider>/token.secret`. An account matches its declaration:
+`deploy` reads what each account holds, then creates and updates what the file declares, and
+removing a declared thing from the file removes it; `archived = true` keeps a repository and
+freezes it. `diff` shows each removal before `deploy` makes it. The GitHub organisation `acme`,
+with the settings its repositories share and one repository:
 
 ```toml
-# accounts/github/acme/website.toml
+# accounts/github/acme.toml
+[repository]
+visibility = "private"
+
+[repositories.website]
 description = "The website"
 visibility  = "public"
 has_wiki    = false
 ```
 
-A cloud host runs on a Compute Engine instance of the Google Cloud project it names, which
-`accounts/google-cloud/<project>/` declares with an empty `default.toml`. `deploy` creates the
+A Cloudflare zone's file holds its `settings`, its `bot-management` and its `[[records]]`.
+
+A cloud host runs on a Compute Engine instance of the Google Cloud project it names, which needs
+no file: `[defaults] project` and each host's `project` name the projects the locket holds, and
+the provider's token is `accounts/google-cloud/token.secret`. `deploy` creates the
 instance from the base image of its platform, which the project keeps once the first instance
 imports it, with its credential on a small second disk, and an address and a firewall rule
 admitting the ports its system's `networking.firewall` admits on every interface
@@ -266,8 +277,8 @@ them. A mail module:
 }
 ```
 
-Each record lands in the Cloudflare zone of `accounts/cloudflare/<zone>/` that contains it,
-beside the zone's own files, marked by its comment as the locket's and the host's. `diff` names
+Each record lands in the Cloudflare zone of `accounts/cloudflare/<zone>.toml` that contains it,
+beside the zone's own records, marked by its comment as the locket's and the host's. `diff` names
 the host each record comes from; on a new host the address records are pending until `deploy`
 reserves its address, and a Resend domain's records until Resend creates the domain, and the
 same `deploy` makes them:

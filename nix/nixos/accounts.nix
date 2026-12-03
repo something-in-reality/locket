@@ -62,7 +62,7 @@ in
           description = ''
             The names the host answers to. Each is one address record of the host's public
             address as its provider reports it, an A record of an IPv4 address or an AAAA record
-            of an IPv6 one, in the Cloudflare zone of `accounts/cloudflare/<zone>/` that
+            of an IPv6 one, in the Cloudflare zone of `accounts/cloudflare/<zone>.toml` that
             contains the name; a name in no declared zone fails `deploy`. Only a cloud host has
             a public address its provider reports: on any other host a name fails `deploy`. A
             name belongs to one host: another host naming it, or an A, AAAA or CNAME record at it
@@ -98,7 +98,7 @@ in
           description = ''
             The records the zones hold for the host, by the name each record's `name` is
             relative to: a zone or a name within one, in the Cloudflare zone of
-            `accounts/cloudflare/<zone>/` that contains it; a name in no declared zone fails
+            `accounts/cloudflare/<zone>.toml` that contains it; a name in no declared zone fails
             `deploy`. Definitions from several modules merge.
 
             Each record joins the records of its zone's files, marked as the locket's and the

@@ -1,4 +1,4 @@
-//! [`Declared`]: the owner's accounts, read from `accounts/<provider>/<account>/`, and the
+//! [`Declared`]: the owner's accounts, read from `accounts/<provider>/<account>.toml`, and the
 //! resources they declare.
 
 use std::collections::BTreeMap;
@@ -17,32 +17,30 @@ use crate::{cloudflare, github, google_cloud, resend};
 /// The directory of the owner's accounts, at the declaration's root.
 pub const ACCOUNTS: &str = "accounts";
 
-/// One account as the declaration holds it, `accounts/<provider>/<account>/`: its provider's
-/// directory name, its own, and the text of its files.
+/// One account as the declaration holds it, `accounts/<provider>/<account>.toml`: its
+/// provider's directory name, its own name, and the text of its file.
 #[derive(Debug, Clone)]
 pub struct Source<'a> {
     /// The directory under `accounts/`: the provider's name.
     pub provider: &'a str,
-    /// The directory under the provider's: the account's name.
+    /// The file's stem: the account's name.
     pub account: &'a str,
-    /// `default.toml`: the account's own settings.
-    pub default: &'a str,
-    /// Each other `<name>.toml`, by name: one resource of the account, named by its file.
-    pub files: BTreeMap<&'a str, &'a str>,
+    /// The file's text: the account's settings and resources.
+    pub text: &'a str,
 }
 
-/// An account's files, parsed as its provider's grammar.
+/// An account's file, parsed as its provider's grammar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum File {
-    /// `accounts/cloudflare/<zone>/`: a zone and its groups of records; or
-    /// `accounts/cloudflare/<account-id>/`: the Cloudflare account and its R2 buckets.
+    /// `accounts/cloudflare/<zone>.toml`: a zone and its records; or
+    /// `accounts/cloudflare/<account-id>.toml`: the Cloudflare account and its R2 buckets.
     Cloudflare(cloudflare::Directory),
-    /// `accounts/github/<login>/`: an owner and its repositories.
+    /// `accounts/github/<login>.toml`: an owner and its repositories.
     Github(github::Owner),
     /// A sending domain a host states, or stated in its previous system.
     Resend(resend::Domain),
-    /// `accounts/google-cloud/<project>/`: a project, whose resources the locket's hosts
-    /// declare.
+    /// A project the locket names, or `accounts/google-cloud/<project>.toml`, whose resources
+    /// the locket's hosts declare.
     GoogleCloud(google_cloud::Project),
 }
 
@@ -52,22 +50,6 @@ fn parse<T: DeserializeOwned>(path: &str, text: &str) -> Result<T> {
         path: PathBuf::from(path),
         source,
     })
-}
-
-/// Returns each file of `files`, in the account directory `dir`, parsed as `T`, by name.
-fn parse_each<T: DeserializeOwned>(
-    dir: &str,
-    files: &BTreeMap<&str, &str>,
-) -> Result<Vec<(String, T)>> {
-    files
-        .iter()
-        .map(|(name, text)| {
-            Ok((
-                (*name).to_owned(),
-                parse(&format!("{dir}/{name}.toml"), text)?,
-            ))
-        })
-        .collect()
 }
 
 /// Declares `resource` with `fields` among `resources`.
@@ -99,46 +81,27 @@ fn labels(name: &str) -> bool {
 }
 
 impl File {
-    /// Returns the files of `source`, the account directory `dir` of `provider`, parsed.
-    fn new(provider: Provider, dir: &str, source: &Source<'_>) -> Result<File> {
-        let default = format!("{dir}/default.toml");
-        let alone = || match source.files.keys().next() {
-            Some(name) => Err(Error::declared(format!(
-                "unsupported file `{dir}/{name}.toml`: a {provider} account takes `default.toml` \
-                 only"
-            ))),
-            None => Ok(()),
-        };
+    /// Returns `source`, the account file `path` of `provider`, parsed.
+    fn new(provider: Provider, path: &str, source: &Source<'_>) -> Result<File> {
         Ok(match provider {
             Provider::Cloudflare if cloudflare::Account::names(source.account) => {
-                let buckets = parse_each::<cloudflare::Bucket>(dir, &source.files)?;
-                let account =
-                    parse::<cloudflare::Account>(&default, source.default)?.with(dir, buckets)?;
+                let account = parse::<cloudflare::Account>(path, source.text)?;
+                account.validate(path)?;
                 File::Cloudflare(cloudflare::Directory::Account(account))
             }
             Provider::Cloudflare => {
-                let groups = parse_each::<cloudflare::Group>(dir, &source.files)?;
-                let zone = parse::<cloudflare::Zone>(&default, source.default)?.with(groups);
-                zone.validate(dir, source.account)?;
+                let zone = parse::<cloudflare::Zone>(path, source.text)?;
+                zone.validate(path, source.account)?;
                 File::Cloudflare(cloudflare::Directory::Zone(zone))
             }
-            Provider::Github => File::Github(
-                parse::<github::Owner>(&default, source.default)?.with(parse_each::<
-                    github::RepositoryTable,
-                >(
-                    dir, &source.files
-                )?),
-            ),
+            Provider::Github => File::Github(parse(path, source.text)?),
             Provider::Resend => {
                 return Err(Error::declared(format!(
-                    "unsupported directory `{dir}/`: a host states each Resend domain it sends \
-                     from as `locket.resend.<domain>`"
+                    "unsupported file `{path}`: a host states each Resend domain it sends from as \
+                     `locket.resend.<domain>`"
                 )));
             }
-            Provider::GoogleCloud => {
-                alone()?;
-                File::GoogleCloud(parse(&default, source.default)?)
-            }
+            Provider::GoogleCloud => File::GoogleCloud(parse(path, source.text)?),
         })
     }
 
@@ -175,10 +138,10 @@ pub(crate) enum Owner {
 
 /// The owner's accounts, and the resources they declare.
 ///
-/// A `Declared` exists only if every account's files parse as its provider's grammar, every
+/// A `Declared` exists only if every account's file parses as its provider's grammar, every
 /// account's name is lower-case DNS labels joined by dots, and no two resources name one object.
 /// A Google Cloud project is read only once [`Declared::with_hosts`] gave the locket's hosts,
-/// which declare its resources; [`Declared::with_requirements`] adds what the hosts derive.
+/// which name it and declare its resources; [`Declared::with_requirements`] adds what the hosts derive.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Declared {
     pub(crate) accounts: BTreeMap<(Provider, String), File>,
@@ -227,31 +190,32 @@ impl Declared {
         Plan::of(&declared, &unresolved, held)
     }
 
-    /// Returns the declaration with `locket` and `hosts`, the locket's cloud hosts, given to
-    /// each project, and their resources: in each project the locket's network, and each host's
-    /// address, firewall rule and instance. Each project is read as the locket's alone.
+    /// Returns the declaration with `locket`, `projects`, the projects it names beside its
+    /// hosts', and `hosts`, the locket's cloud hosts, given to each project, and their
+    /// resources: in each project the locket's network, and each host's address, firewall rule
+    /// and instance. Each project is an account, read as the locket's alone.
     ///
     /// # Errors
     ///
-    /// [`Error::Declared`] when a host names a project `accounts/google-cloud/` does not declare,
-    /// or a name of its objects is one Compute or Cloud Storage refuses
-    /// ([`google_cloud::Locket::refused`]).
+    /// [`Error::Declared`] when a name of a project's objects is one Compute or Cloud Storage
+    /// refuses ([`google_cloud::Locket::refused`]).
     pub fn with_hosts(
         mut self,
         locket: &google_cloud::Locket,
+        projects: impl IntoIterator<Item = String>,
         hosts: impl IntoIterator<Item = google_cloud::Host>,
     ) -> Result<Declared> {
-        let mut projects: BTreeMap<String, Vec<google_cloud::Host>> = BTreeMap::new();
+        let mut projects: BTreeMap<String, Vec<google_cloud::Host>> = projects
+            .into_iter()
+            .map(|project| (project, Vec::new()))
+            .collect();
         for host in hosts {
-            let (name, project) = (&host.name, &host.project);
-            let account = (Provider::GoogleCloud, project.clone());
-            if !self.accounts.contains_key(&account) {
-                return Err(Error::declared(format!(
-                    "unknown project `{project}` of host `{name}`: declare it as \
-                     `{ACCOUNTS}/google-cloud/{project}/default.toml`"
-                )));
-            }
-            projects.entry(project.clone()).or_default().push(host);
+            projects.entry(host.project.clone()).or_default().push(host);
+        }
+        for project in projects.keys() {
+            self.accounts
+                .entry((Provider::GoogleCloud, project.clone()))
+                .or_insert_with(|| File::GoogleCloud(google_cloud::Project::default()));
         }
         for ((_, project), file) in &mut self.accounts {
             if let File::GoogleCloud(declared) = file {
@@ -275,8 +239,8 @@ impl Declared {
     ///
     /// [`Error::Toml`] when an account's file breaks its provider's grammar, and
     /// [`Error::Declared`] when a provider is unknown, an account's name breaks the grammar of
-    /// DNS labels joined by dots, an account holds a file its provider does not take, an
-    /// account's file states what its provider forbids, or two resources name one object.
+    /// DNS labels joined by dots, a provider takes no file, an account's file states what its
+    /// provider forbids, or two resources name one object.
     pub fn new<'a>(accounts: impl IntoIterator<Item = Source<'a>>) -> Result<Declared> {
         let mut declaration = Declared::default();
         for source in accounts {
@@ -287,7 +251,7 @@ impl Declared {
                     source.provider
                 ))
             })?;
-            let dir = format!("{ACCOUNTS}/{provider}/{}", source.account);
+            let path = format!("{ACCOUNTS}/{provider}/{}.toml", source.account);
             if !labels(source.account) {
                 return Err(Error::declared(format!(
                     "invalid account `{}` of {provider}: must be lower-case DNS labels joined by \
@@ -295,7 +259,7 @@ impl Declared {
                     source.account
                 )));
             }
-            let file = File::new(provider, &dir, &source)?;
+            let file = File::new(provider, &path, &source)?;
             for (kind, fields) in file.resources() {
                 let resource = Resource {
                     account: source.account.to_owned(),

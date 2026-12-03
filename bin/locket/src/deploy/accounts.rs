@@ -530,10 +530,10 @@ pub(super) mod tests {
     #[tokio::test]
     async fn the_plan_is_printed_per_account() {
         let infrastructure = tempfile::tempdir().expect("a directory");
-        for account in ["cloudflare/012.dev", "cloudflare/cover.dev"] {
-            let dir = infrastructure.path().join("accounts").join(account);
-            fs_err::create_dir_all(&dir).expect("the account");
-            fs_err::write(dir.join("default.toml"), "").expect("its settings");
+        let cloudflare = infrastructure.path().join("accounts/cloudflare");
+        fs_err::create_dir_all(&cloudflare).expect("the provider");
+        for zone in ["012.dev", "cover.dev"] {
+            fs_err::write(cloudflare.join(format!("{zone}.toml")), "").expect("the account");
         }
         let seed = infrastructure.path().join("seed");
         let hex: String = (0u8..32).map(|byte| format!("{byte:02x}")).collect();
@@ -559,11 +559,7 @@ pub(super) mod tests {
         let declaration = Declared::new([Source {
             provider: "github",
             account: "012-dev",
-            default: "",
-            files: BTreeMap::from([
-                ("website", "description = \"012.dev\""),
-                ("notes", "description = \"Notes\""),
-            ]),
+            text: "[repositories.website]\ndescription = \"012.dev\"\n[repositories.notes]\ndescription = \"Notes\"",
         }])
         .expect("the declaration");
         let listed = |name: &str, id: &str, description: &str| Listed {
@@ -615,20 +611,11 @@ pub(super) mod tests {
     // own; one losing it loses them. A new cloud host's address record waits on its address.
     #[test]
     fn a_hosts_records_are_printed_from_it_and_pending_on_its_address() {
-        let declaration = Declared::new([
-            Source {
-                provider: "cloudflare",
-                account: "example.com",
-                default: "",
-                files: BTreeMap::new(),
-            },
-            Source {
-                provider: "google-cloud",
-                account: "acme-infra",
-                default: "",
-                files: BTreeMap::new(),
-            },
-        ])
+        let declaration = Declared::new([Source {
+            provider: "cloudflare",
+            account: "example.com",
+            text: "",
+        }])
         .expect("the accounts");
         let locket = google_cloud::Locket {
             name: String::from("dev"),
@@ -644,7 +631,7 @@ pub(super) mod tests {
             ports: Vec::new(),
         };
         let declaration = declaration
-            .with_hosts(&locket, [mail])
+            .with_hosts(&locket, [], [mail])
             .expect("the cloud host");
         let module: provision::Requirements = serde_json::from_value(json!({
             "names": ["mail.example.com"],
@@ -807,8 +794,7 @@ pub(super) mod tests {
         let declaration = Declared::new([Source {
             provider: "github",
             account: "012-dev",
-            default: "",
-            files: BTreeMap::from([("site", "description = \"012.dev\"")]),
+            text: "[repositories.site]\ndescription = \"012.dev\"",
         }])
         .expect("the declaration");
         let website = Listed {
@@ -853,8 +839,7 @@ pub(super) mod tests {
         let declaration = Declared::new([Source {
             provider: "github",
             account: "012-dev",
-            default: "",
-            files: BTreeMap::from([("site", "description = \"012.dev\"")]),
+            text: "[repositories.site]\ndescription = \"012.dev\"",
         }])
         .expect("the declaration");
         let site = Listed {
@@ -928,16 +913,8 @@ pub(super) mod tests {
         let declaration = Declared::new([Source {
             provider: "github",
             account: "012-dev",
-            default: "[repository]\nvisibility = \"private\"",
-            files: BTreeMap::from([
-                ("website", "description = \"012.dev\""),
-                (
-                    "notes",
-                    "description = \"Notes\"\n[deploy-keys.read]\nkey = \"ssh-ed25519 BBBB\"\n\
-                     read_only = true",
-                ),
-                ("fresh", ""),
-            ]),
+            text: "[repository]\nvisibility = \"private\"\n[repositories.website]\ndescription = \"012.dev\"\n[repositories.notes]\ndescription = \"Notes\"\n[repositories.notes.deploy-keys.read]\nkey = \"ssh-ed25519 BBBB\"\n\
+                     read_only = true\n[repositories.fresh]",
         }])
         .expect("the declaration");
         let held = Held::from([(
@@ -972,8 +949,7 @@ pub(super) mod tests {
         let declaration = Declared::new([Source {
             provider: "github",
             account: "012-dev",
-            default: "",
-            files: BTreeMap::new(),
+            text: "",
         }])
         .expect("the declaration");
         let old = |id: &str| Listed {
@@ -1007,11 +983,7 @@ pub(super) mod tests {
         let declaration = Declared::new([Source {
             provider: "cloudflare",
             account: ID,
-            default: "",
-            files: BTreeMap::from([
-                ("backups", "location = \"weur\""),
-                ("logs", "storage_class = \"InfrequentAccess\""),
-            ]),
+            text: "[buckets.backups]\nlocation = \"weur\"\n[buckets.logs]\nstorage_class = \"InfrequentAccess\"",
         }])
         .expect("the declaration");
         let bucket = |name: &str| Resource {
@@ -1075,19 +1047,14 @@ pub(super) mod tests {
     /// The accounts of the project `acme-infra`, whose one cloud host, `forge`, declares its
     /// address, firewall rule, instance and the network, against `held`.
     fn acme(held: impl Into<Listing>) -> Accounts<'static> {
-        let declaration = Declared::new([Source {
-            provider: "google-cloud",
-            account: "acme-infra",
-            default: "",
-            files: BTreeMap::new(),
-        }])
-        .and_then(|declaration| {
-            let home = google_cloud::Locket {
-                name: String::from("home"),
-                id: String::from("8ejkmcpqxot1uwisza345h769ybndrfg8ejkmcpqxot1uwisza34"),
-            };
-            declaration.with_hosts(
+        let home = google_cloud::Locket {
+            name: String::from("home"),
+            id: String::from("8ejkmcpqxot1uwisza345h769ybndrfg8ejkmcpqxot1uwisza34"),
+        };
+        let declaration = Declared::default()
+            .with_hosts(
                 &home,
+                [],
                 [google_cloud::Host {
                     name: String::from("forge"),
                     project: String::from("acme-infra"),
@@ -1098,8 +1065,7 @@ pub(super) mod tests {
                     ports: vec!["23566/udp".parse().expect("a port")],
                 }],
             )
-        })
-        .expect("the declaration");
+            .expect("the declaration");
         let held = Held::from([(
             Provider::GoogleCloud,
             Ok(BTreeMap::from([(

@@ -1925,9 +1925,9 @@ pub(crate) mod tests {
             let code = run(&settings, &key, None, verb).await.expect("a run");
             assert_eq!(code, ExitCode::SUCCESS, "{verb:?}");
         }
-        let zone = infrastructure.path().join("accounts/cloudflare/012.dev");
-        fs_err::create_dir_all(&zone).expect("an account");
-        fs_err::write(zone.join("default.toml"), "").expect("its settings");
+        let cloudflare = infrastructure.path().join("accounts/cloudflare");
+        fs_err::create_dir_all(&cloudflare).expect("the provider");
+        fs_err::write(cloudflare.join("012.dev.toml"), "").expect("an account");
         let code = run(&settings, &key, None, Verb::Deploy)
             .await
             .expect("a run");

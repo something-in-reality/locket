@@ -165,30 +165,24 @@ fn a_host_declares_its_address_firewall_rule_and_instance() {
     assert!(declared(Vec::new()).resources().is_empty());
 }
 
-// A host names a declared project; its locket's name starts with a lower-case letter, as a
-// Compute name does; and each name of its objects, the longest its volume's disk, its kept image
-// and its staging bucket, fits in 63 characters.
+// A host's project is an account with no file of its own; its locket's name starts with a
+// lower-case letter, as a Compute name does; and each name of its objects, the longest its
+// volume's disk, its kept image and its staging bucket, fits in 63 characters.
 #[test]
-fn a_host_names_a_declared_project_and_names_compute_takes() {
-    let project = Source {
-        provider: "google-cloud",
-        account: PROJECT,
-        default: "",
-        files: BTreeMap::new(),
-    };
+fn a_host_names_its_project_and_names_compute_takes() {
     let other = Host {
         project: String::from("other-project"),
         ..forge()
     };
-    let refused = Declared::new([project.clone()])
-        .expect("the project")
-        .with_hosts(&dev(), [other])
-        .expect_err("an unknown project");
-    assert_eq!(
-        refused.to_string(),
-        "unknown project `other-project` of host `forge`: declare it as \
-         `accounts/google-cloud/other-project/default.toml`"
-    );
+    let declared = Declared::default()
+        .with_hosts(&dev(), [String::from(PROJECT)], [other])
+        .expect("the projects");
+    let projects: Vec<&str> = declared
+        .accounts
+        .keys()
+        .map(|(_, name)| name.as_str())
+        .collect();
+    assert_eq!(projects, [PROJECT, "other-project"]);
     let named = |locket: &str, host: &str| {
         let locket = Locket {
             name: locket.to_owned(),
@@ -198,9 +192,8 @@ fn a_host_names_a_declared_project_and_names_compute_takes() {
             name: host.to_owned(),
             ..forge()
         };
-        Declared::new([project.clone()])
-            .expect("the project")
-            .with_hosts(&locket, [host])
+        Declared::default()
+            .with_hosts(&locket, [], [host])
             .map(drop)
             .map_err(|refused| refused.to_string())
     };
@@ -235,8 +228,9 @@ fn a_host_names_a_declared_project_and_names_compute_takes() {
         ))
     );
     let file = Source {
-        files: BTreeMap::from([("extra", "")]),
-        ..project
+        provider: "google-cloud",
+        account: PROJECT,
+        text: "extra = true",
     };
     assert!(Declared::new([file]).is_err());
 }
@@ -320,8 +314,7 @@ async fn a_project_is_read_only_with_the_lockets_hosts() {
     let project = Source {
         provider: "google-cloud",
         account: PROJECT,
-        default: "",
-        files: BTreeMap::new(),
+        text: "",
     };
     let token = |_| Ok::<_, std::io::Error>(String::from("{}").into());
     let unread = Declared::new([project]).expect("the project");

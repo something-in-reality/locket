@@ -1,15 +1,15 @@
 //! `github`: the organizations, memberships, repositories and deploy keys of an owner.
 //!
-//! An account is an owner, a user or an organization, `accounts/github/<login>/`. Its
-//! `default.toml` holds the organization's settings, its members and the settings every
-//! repository of the owner shares; each other `<name>.toml` is the repository `<name>`, its own
-//! settings over the shared ones, and its deploy keys. The provider's token,
+//! An account is an owner, a user or an organization, `accounts/github/<login>.toml`: the
+//! organization's settings, its members, the settings every repository of the owner shares
+//! (`[repository]`), and each repository (`[repositories.<name>]`), its own settings over the
+//! shared ones, and its deploy keys. The provider's token,
 //! `accounts/github/token.secret`, is a personal access token that reaches every owner; GitHub
 //! says whether an owner is the token's user or an organization. A field the declaration leaves
 //! out is GitHub's.
 //!
 //! ```toml
-//! # accounts/github/012-dev/default.toml
+//! # accounts/github/012-dev.toml
 //! [organization]
 //! blog = "012.dev"
 //!
@@ -19,10 +19,10 @@
 //! [repository]
 //! visibility = "private"
 //!
-//! # accounts/github/012-dev/website.toml
+//! [repositories.website]
 //! description = "012.dev"
 //!
-//! [deploy-keys."deploy"]
+//! [repositories.website.deploy-keys."deploy"]
 //! key       = "ssh-ed25519 AAAA..."
 //! read_only = true
 //! ```
@@ -204,7 +204,7 @@ impl fmt::Display for Kind {
     }
 }
 
-/// `<login>/default.toml`: a user or an organization, with the repositories of its other files.
+/// `<login>.toml`: a user or an organization, and its repositories.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Owner {
@@ -217,7 +217,7 @@ pub(crate) struct Owner {
     #[serde(default)]
     repository: Repository,
     /// The repositories, by name.
-    #[serde(skip)]
+    #[serde(default)]
     repositories: BTreeMap<String, RepositoryTable>,
 }
 
@@ -313,7 +313,7 @@ impl Repository {
     }
 }
 
-/// `<login>/<name>.toml`: a repository's settings beside its deploy keys.
+/// `[repositories.<name>]`: a repository's settings beside its deploy keys.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "RepositoryFile")]
 pub(crate) struct RepositoryTable {
@@ -323,7 +323,7 @@ pub(crate) struct RepositoryTable {
     deploy_keys: BTreeMap<String, DeployKey>,
 }
 
-/// A repository's file as written: its deploy keys, and the remaining keys, its settings.
+/// A repository's table as written: its deploy keys, and the remaining keys, its settings.
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
 struct RepositoryFile {
@@ -356,15 +356,6 @@ pub(crate) struct DeployKey {
 }
 
 impl Owner {
-    /// Returns the owner holding `repositories`, each by name.
-    pub(crate) fn with(
-        mut self,
-        repositories: impl IntoIterator<Item = (String, RepositoryTable)>,
-    ) -> Owner {
-        self.repositories.extend(repositories);
-        self
-    }
-
     /// Returns the resources the owner declares, each with its declared fields.
     pub(crate) fn resources(&self) -> Vec<(Kind, Fields<Json>)> {
         let mut resources = Vec::new();
@@ -1280,15 +1271,16 @@ mod tests {
 
     const TOKEN: &str = "ghp_token_that_names_nobody";
 
-    /// The owner `login` declared by its `default.toml`, `default`, and its repositories'
-    /// files, each by name.
+    /// The owner `login` declared by `default`, its file without repositories, and its
+    /// repositories' tables, each by name.
     fn account(login: &str, default: &str, repositories: &[(&str, &str)]) -> Account {
         let repositories = repositories.iter().map(|(name, text)| {
             let repository = toml::from_str(text).expect("a repository");
             ((*name).to_owned(), repository)
         });
-        let owner: Owner = toml::from_str(default).expect("an owner");
-        (login.to_owned(), owner.with(repositories))
+        let mut owner: Owner = toml::from_str(default).expect("an owner");
+        owner.repositories.extend(repositories);
+        (login.to_owned(), owner)
     }
 
     /// The client of `account` against `server`.
@@ -2472,7 +2464,7 @@ mod tests {
             "[organization]\nweb_commit_signoff_required = false",
             "[members.b]\nrole = \"owner\"",
             "[actions]\nenabled = true",
-            "[repositories.notes]\ndescription = \"x\"",
+            "[repositories.notes]\nhas_discussions = false",
         ] {
             assert!(toml::from_str::<Owner>(text).is_err(), "{text}");
         }

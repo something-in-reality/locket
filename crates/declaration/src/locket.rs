@@ -45,6 +45,7 @@ pub struct Locket {
     locket: Pinned,
     nixpkgs: FlakeRef,
     nix_darwin: Option<FlakeRef>,
+    project: Option<String>,
     topology: Topology,
     hosts: BTreeMap<Name, Host>,
     secrets: Vec<Secret>,
@@ -100,6 +101,7 @@ impl Locket {
             log: locket.seal_log(document.roles.log()),
             nixpkgs: declared.nixpkgs.clone(),
             nix_darwin: declared.nix_darwin.clone(),
+            project: document.defaults.project.clone(),
             topology: Topology::new(ids, document.roles.clone())?,
             name: manifest.name,
             file: manifest.file,
@@ -146,6 +148,13 @@ impl Locket {
     #[must_use]
     pub fn nix_darwin(&self) -> Option<&FlakeRef> {
         self.nix_darwin.as_ref()
+    }
+
+    /// Returns `[defaults] project`: the Google Cloud project of every cloud host that states
+    /// none, which the locket names whether or not a host runs in it.
+    #[must_use]
+    pub fn project(&self) -> Option<&str> {
+        self.project.as_deref()
     }
 
     /// Returns the log's seed sealed to the host that holds `log`.

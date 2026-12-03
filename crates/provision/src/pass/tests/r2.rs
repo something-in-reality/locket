@@ -55,10 +55,9 @@ async fn listing(server: &MockServer, jurisdiction: &str, buckets: Json, reads: 
         .await;
 }
 
-/// The declaration of the account with the bucket `backups` its file `text` declares.
-fn backups(text: &'static str) -> crate::declared::Declared {
-    let files: &'static [(&str, &str)] = Box::leak(Box::new([("backups", text)]));
-    declaration(&[("cloudflare", ID, "", files)])
+/// The declaration of the account with the bucket `backups` its table `text` declares.
+fn backups(text: &str) -> crate::declared::Declared {
+    declaration(&[("cloudflare", ID, &["[buckets.backups]", text])])
 }
 
 // A bucket declared and not held is created in its jurisdiction with its location hint and the
@@ -193,7 +192,7 @@ async fn a_bucket_that_holds_objects_is_not_deleted() {
         .expect(1..)
         .mount(&server)
         .await;
-    let declaration = declaration(&[("cloudflare", ID, "", &[])]);
+    let declaration = declaration(&[("cloudflare", ID, &[])]);
     let accounts = accounts(&declaration, &server);
     let plan = accounts.plan().await;
     let (passed, lines) = pass(&accounts, &plan).await;

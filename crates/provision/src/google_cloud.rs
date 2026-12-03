@@ -1,10 +1,11 @@
 //! `google_cloud`: a Compute Engine project's machines, one instance per cloud host of the
 //! locket, with the network, address and firewall rule each needs.
 //!
-//! An account is a project, `accounts/google-cloud/<project>/`, whose `default.toml` is empty: a
-//! project declares nothing of its own. Its resources derive from the locket's hosts that name
-//! it ([`Host`], given by [`Declared::with_hosts`](crate::Declared::with_hosts)); without
-//! them, as when the locket fails to read, a project is not read. The provider's token,
+//! An account is a project the locket names, as `[defaults] project` or a cloud host's
+//! `project`, or one `accounts/google-cloud/<project>.toml` names, empty: a project declares
+//! nothing of its own. Its resources derive from the locket's hosts that name it ([`Host`],
+//! given by [`Declared::with_hosts`](crate::Declared::with_hosts)); without them, as when the
+//! locket fails to read, a project is not read. The provider's token,
 //! `accounts/google-cloud/token.secret`, is a service account's key as JSON.
 //!
 //! Every object locket makes in a project belongs to one locket ([`Locket`]): its
@@ -39,10 +40,8 @@
 //! on to their end; the staging bucket through Cloud Storage's JSON API over locket's client.
 //!
 //! ```toml
-//! # accounts/google-cloud/acme-infra/default.toml, empty
-//!
 //! # locket.toml
-//! [locket]
+//! [defaults]
 //! project = "acme-infra"
 //!
 //! [hosts.forge]
@@ -268,9 +267,9 @@ impl fmt::Display for Kind {
     }
 }
 
-/// `<project>/default.toml`, empty, with the locket and its hosts in the project once
-/// [`Declared::with_hosts`](crate::Declared::with_hosts) gave them.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+/// A project: `<project>.toml`, empty, or one the locket names, with the locket and its hosts in
+/// the project once [`Declared::with_hosts`](crate::Declared::with_hosts) gave them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Project {
     /// The locket and its hosts in the project; `None` before they are given.

@@ -866,14 +866,14 @@ fn relay_is_the_one_the_declaration_names() {
 /// Writes the accounts `accounts/` declares in `dir`: the Cloudflare zones `012.dev` and
 /// `cover.dev`, and the GitHub owner `012-dev`.
 fn with_services(dir: &Path) {
-    for (account, text) in [
-        ("cloudflare/012.dev", ""),
-        ("cloudflare/cover.dev", ""),
-        ("github/012-dev", ""),
+    for account in [
+        "cloudflare/012.dev",
+        "cloudflare/cover.dev",
+        "github/012-dev",
     ] {
-        let path = dir.join("accounts").join(account);
-        fs::create_dir_all(&path).expect("the account's directory");
-        fs::write(path.join("default.toml"), text).expect("the account's settings");
+        let path = dir.join("accounts").join(format!("{account}.toml"));
+        fs::create_dir_all(path.parent().expect("a provider")).expect("the provider's directory");
+        fs::write(path, "").expect("the account");
     }
 }
 
@@ -902,8 +902,8 @@ fn services_refused(case: &str, edit: impl FnOnce(&Path)) -> Error {
 // The accounts are read from `accounts/` at the declaration's root, which holds no
 // locket: a provider whose token is missing is unread once, whatever its count of accounts, naming
 // the token to seal; a declaration without `accounts/` declares nothing. A file under a provider
-// other than its token, an account without `default.toml`, a file of an account other than TOML,
-// and a directory naming no provider are refused.
+// other than its token or TOML, an account's directory, naming its file, and a directory naming
+// no provider are refused.
 #[tokio::test(flavor = "multi_thread")]
 async fn services_are_read_from_the_declarations_root_without_a_cluster() {
     let dir = tempfile::tempdir().expect("a directory");
@@ -924,32 +924,29 @@ async fn services_are_read_from_the_declarations_root_without_a_cluster() {
     for (case, file) in [
         ("a file under a provider", "cloudflare/notes.txt"),
         ("a token of an account", "cloudflare/012.dev.secret"),
-        (
-            "a token inside an account",
-            "cloudflare/012.dev/token.secret",
-        ),
-        (
-            "a file of an account other than TOML",
-            "cloudflare/012.dev/notes.txt",
-        ),
-        (
-            "an account without default.toml",
-            "resend/012.dev/other.toml",
-        ),
+        ("a file with no account's name", "cloudflare/.toml"),
     ] {
         let refusal = services_refused(case, |dir| {
-            let path = dir.join("accounts").join(file);
-            fs::create_dir_all(path.parent().expect("a parent")).expect("the directory");
-            fs::write(path, b"").expect("the file");
+            fs::write(dir.join("accounts").join(file), b"").expect("the file");
         });
         assert!(
             chain(&refusal).contains(
-                "`accounts/<provider>/token.secret` and `accounts/<provider>/<account>/default.toml`"
+                "`accounts/<provider>/token.secret` and `accounts/<provider>/<account>.toml`"
             ),
             "{case}: {}",
             chain(&refusal)
         );
     }
+    let refusal = services_refused("an account's directory", |dir| {
+        let path = dir.join("accounts/github/acme");
+        fs::create_dir_all(&path).expect("the directory");
+        fs::write(path.join("default.toml"), b"").expect("the file");
+    });
+    assert_eq!(
+        chain(&refusal),
+        "unexpected directory `accounts/github/acme`: an account is one file, \
+         `accounts/github/acme.toml`"
+    );
     let refusal = services_refused("a token of no provider's", |dir| {
         let path = dir.join("accounts/aws");
         fs::create_dir_all(&path).expect("the directory");
@@ -1001,9 +998,9 @@ async fn unread_beside(dir: &Path, hosts: Hosts<'_>) -> Vec<String> {
 
 // A cloud host resolves with its instance, and once evaluated declares its project's resources
 // beside the accounts of `accounts/`, its firewall rule admitting the ports its system's
-// firewall admits: a project its hosts name is read, here unread for its missing token; without
-// the locket, or with one not evaluated, it is not read; a cloud host without requirements, and
-// one naming a project `accounts/` does not declare, are refused.
+// firewall admits: a project its hosts or `[defaults]` name is an account with no file, read,
+// here unread for its missing token; without the locket, or with one not evaluated, it is not
+// an account; a cloud host without requirements is refused.
 #[tokio::test(flavor = "multi_thread")]
 async fn cloud_hosts_declare_their_projects_resources() {
     let dir = fixture_copy();
@@ -1011,9 +1008,6 @@ async fn cloud_hosts_declare_their_projects_resources() {
         text + "\n[hosts.forge]\nsystem = { project = \"acme-infra\", zone = \"us-central1-a\", \
                 machine-type = \"c4a-standard-4\", disk = \"100GiB\" }\n"
     });
-    let project = dir.path().join("accounts/google-cloud/acme-infra");
-    fs::create_dir_all(&project).expect("the project");
-    fs::write(project.join("default.toml"), "").expect("its settings");
     let declaration = open(dir.path()).expect("the declaration");
     let forge = declaration.host(&name("forge")).expect("the cloud host");
     assert!(matches!(forge.machine(), Machine::Cloud(_)));
@@ -1046,10 +1040,7 @@ async fn cloud_hosts_declare_their_projects_resources() {
         ]
     );
     for locket in [Hosts::Absent, Hosts::Unevaluated] {
-        assert_eq!(
-            unread_beside(dir.path(), locket).await,
-            ["google-cloud: not read: its resources derive from the locket's hosts"]
-        );
+        assert!(unread_beside(dir.path(), locket).await.is_empty());
     }
 
     let refused = declaration::accounts(
@@ -1066,19 +1057,20 @@ async fn cloud_hosts_declare_their_projects_resources() {
     );
 
     rewrite(dir.path(), MANIFEST, |text| {
-        text.replace("acme-infra", "other-project")
+        text.replacen(
+            "[defaults]\n",
+            "[defaults]\nproject = \"other-project\"\n",
+            1,
+        )
     });
     let declaration = open(dir.path()).expect("the declaration");
-    let refused = declaration::accounts(
+    let accounts = declaration::accounts(
         dir.path(),
         &known_root(),
         Hosts::Evaluated(&declaration, &requirements, &BTreeMap::new()),
         None,
     )
-    .expect_err("an undeclared project");
-    assert!(
-        chain(&refused).contains("unknown project `other-project` of host `forge`"),
-        "{}",
-        chain(&refused)
-    );
+    .expect("the accounts");
+    let projects: Vec<_> = accounts.accounts().map(|(_, name)| name).collect();
+    assert_eq!(projects, ["acme-infra", "other-project"]);
 }

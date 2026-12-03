@@ -32,9 +32,6 @@ const GRAMMAR: &str = "a module's own secret, held by one of its parts, \
 /// A provider's sealed token, within the provider's directory.
 pub(crate) const TOKEN: &str = "token.secret";
 
-/// The stem of an account's own settings file, within the account's directory.
-pub(crate) const DEFAULT: &str = "default";
-
 /// Returns a sealed file's stem: `name` less `.secret`, if `name` ends in `.secret` after at
 /// least one character.
 pub(crate) fn sealed_stem(name: &str) -> Option<&str> {

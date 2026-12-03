@@ -22,31 +22,28 @@ mod r2;
 
 const TOKEN: &str = "provider-test-token";
 
-/// An account: its provider, its name, its `default.toml`, and its other files, each by name.
-type Files = (
-    &'static str,
-    &'static str,
-    &'static str,
-    &'static [(&'static str, &'static str)],
-);
+/// An account: its provider, its name, and its file's parts, joined by lines.
+type Written<'a> = (&'a str, &'a str, &'a [&'a str]);
 
-/// The declaration of `accounts`, a Resend domain's `default.toml` holding its region, as a host
-/// states it, managed with the tests' token.
-fn declaration(accounts: &[Files]) -> Declared {
-    let (domains, sources): (Vec<&Files>, Vec<&Files>) = accounts
+/// The declaration of `accounts`, a Resend domain's file holding its region, as a host states
+/// it, managed with the tests' token.
+fn declaration(accounts: &[Written<'_>]) -> Declared {
+    let (domains, sources): (Vec<&Written<'_>>, Vec<&Written<'_>>) = accounts
         .iter()
         .partition(|(provider, ..)| *provider == "resend");
-    let sources = sources
+    let texts: Vec<(&str, &str, String)> = sources
         .into_iter()
-        .map(|&(provider, account, default, files)| Source {
-            provider,
-            account,
-            default,
-            files: files.iter().copied().collect(),
-        });
+        .map(|&(provider, account, parts)| (provider, account, parts.join("\n")))
+        .collect();
+    let sources = texts.iter().map(|(provider, account, text)| Source {
+        provider,
+        account,
+        text,
+    });
     let mut declaration = Declared::new(sources).expect("the declaration");
-    for (_, domain, default, _) in domains {
-        let region: BTreeMap<String, resend::Region> = toml::from_str(default).expect("a region");
+    for (_, domain, parts) in domains {
+        let region: BTreeMap<String, resend::Region> =
+            toml::from_str(&parts.join("\n")).expect("a region");
         let file = resend::Domain {
             region: Some(region["region"]),
             key: resend::Key(SecretString::from(TOKEN)),
@@ -151,12 +148,7 @@ content = "send.example.net"
 // created; a setting and the bot management are set; an undeclared record is deleted.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_zone_is_brought_to_its_declaration() {
-    let declaration = declaration(&[(
-        "cloudflare",
-        "012.dev",
-        ZONE,
-        &[("mail", MAIL), ("send", SEND)],
-    )]);
+    let declaration = declaration(&[("cloudflare", "012.dev", &[ZONE, MAIL, SEND])]);
     let server = MockServer::start().await;
     let bearer = format!("Bearer {TOKEN}");
     Mock::given(method("GET"))
@@ -289,8 +281,7 @@ fn a_setting_the_zone_lacks_fails() {
     let declaration = declaration(&[(
         "cloudflare",
         "012.dev",
-        "settings = { no_such_setting = \"on\" }",
-        &[],
+        &["settings = { no_such_setting = \"on\" }"],
     )]);
     let accounts = BTreeMap::from([(String::from("012.dev"), Ok(Listing::default()))]);
     let held = Held::from([(Provider::Cloudflare, Ok(accounts))]);
@@ -312,23 +303,27 @@ visibility = "private"
 "#;
 
 const NOTES: &str = r#"
+[repositories.notes]
 description = "Notes"
 
-[deploy-keys."read"]
+[repositories.notes.deploy-keys."read"]
 key = "ssh-ed25519 BBBB"
 read_only = true
 "#;
 
 /// The organization `012-dev` with the repositories `website` and `fresh`, and the user
 /// `someone` with `notes`.
-const OWNERS: [Files; 2] = [
+const OWNERS: [Written<'static>; 2] = [
     (
         "github",
         "012-dev",
-        ORGANIZATION,
-        &[("website", "description = \"012.dev\""), ("fresh", "")],
+        &[
+            ORGANIZATION,
+            "[repositories.website]\ndescription = \"012.dev\"",
+            "[repositories.fresh]",
+        ],
     ),
-    ("github", "someone", "", &[("notes", NOTES)]),
+    ("github", "someone", &[NOTES]),
 ];
 
 // An organization and a user: the organization's settings are set where they differ; a
@@ -537,7 +532,7 @@ async fn owners_are_brought_to_their_declaration() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_user_other_than_the_tokens_fails_the_read() {
     let server = MockServer::start().await;
-    let declaration = declaration(&[("github", "someone-else", "", &[("notes", "")])]);
+    let declaration = declaration(&[("github", "someone-else", &["[repositories.notes]"])]);
     Mock::given(method("GET"))
         .and(path("/github/users/someone-else"))
         .respond_with(ok(
@@ -616,7 +611,7 @@ async fn undeclared_repository(server: &MockServer, archived: bool, archives: u6
 // An undeclared repository is archived and never deleted; one already archived is unchanged.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_undeclared_repository_is_archived_and_never_deleted() {
-    let declaration = declaration(&[("github", "012-dev", "", &[])]);
+    let declaration = declaration(&[("github", "012-dev", &[])]);
     let repository = Resource {
         account: String::from("012-dev"),
         kind: Kind::Github(github::Kind::Repository { name: "old".into() }),
@@ -648,7 +643,7 @@ async fn an_undeclared_repository_is_archived_and_never_deleted() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_account_reads_its_own_domain_alone() {
     let server = MockServer::start().await;
-    let declaration = declaration(&[("resend", "012.dev", "region = \"us-east-1\"", &[])]);
+    let declaration = declaration(&[("resend", "012.dev", &["region = \"us-east-1\""])]);
     Mock::given(method("GET"))
         .and(path("/resend/domains"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -697,9 +692,9 @@ async fn an_empty_declaration_plans_nothing_and_calls_no_provider() {
 }
 
 /// The domains `012.dev` and `mail.012.dev`, each an account.
-const DOMAINS: [Files; 2] = [
-    ("resend", "012.dev", "region = \"ap-northeast-1\"", &[]),
-    ("resend", "mail.012.dev", "region = \"us-east-1\"", &[]),
+const DOMAINS: [Written<'static>; 2] = [
+    ("resend", "012.dev", &["region = \"ap-northeast-1\""]),
+    ("resend", "mail.012.dev", &["region = \"us-east-1\""]),
 ];
 
 /// Mounts on `server` Resend's list of domains and the single read of its domain: `012.dev` held
@@ -848,8 +843,10 @@ async fn a_visibility_is_set_with_the_other_fields() {
     let declaration = declaration(&[(
         "github",
         "012-dev",
-        "[repository]\nvisibility = \"private\"",
-        &[("website", "description = \"012.dev\"")],
+        &[
+            "[repository]\nvisibility = \"private\"",
+            "[repositories.website]\ndescription = \"012.dev\"",
+        ],
     )]);
     let server = MockServer::start().await;
     Mock::given(method("GET"))
@@ -917,15 +914,12 @@ fn one_object_declared_twice_is_refused() {
     let short = "[[records]]\ntype = \"AAAA\"\nname = \"v6.012.dev\"\ncontent = \"2001:db8::1\"";
     let long = "[[records]]\ntype = \"AAAA\"\nname = \"v6.012.dev\"\ncontent = \
                 \"2001:0db8:0000:0000:0000:0000:0000:0001\"";
-    for files in [
-        [("mail", record), ("web", record)],
-        [("long", long), ("short", short)],
-    ] {
+    for records in [[record, record], [long, short]] {
+        let text = records.join("\n");
         let refused = Declared::new([Source {
             provider: "cloudflare",
             account: "012.dev",
-            default: "",
-            files: BTreeMap::from(files),
+            text: &text,
         }])
         .expect_err("one record twice");
         assert!(refused.to_string().contains("name one object"), "{refused}");
@@ -991,7 +985,7 @@ fn only_a_kind_created_on_request_is_removed() {
     )]);
     let held = Held::from([(Provider::Github, Ok(accounts))]);
     let plan = Plan::new(
-        declaration(&[("github", "012-dev", "", &[])]).resources(),
+        declaration(&[("github", "012-dev", &[])]).resources(),
         &held,
     );
     assert_eq!(words(&plan), ["github/012-dev/membership/someone removed"]);
@@ -1048,12 +1042,7 @@ async fn empty_organization(server: &MockServer) {
 // A membership created as `admin`, which grants ownership of the organization, is created.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_membership_created_as_admin_is_made() {
-    let declaration = declaration(&[(
-        "github",
-        "012-dev",
-        "[members.owner]\nrole = \"admin\"",
-        &[],
-    )]);
+    let declaration = declaration(&[("github", "012-dev", &["[members.owner]\nrole = \"admin\""])]);
     let server = MockServer::start().await;
     empty_organization(&server).await;
     Mock::given(method("PUT"))
