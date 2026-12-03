@@ -81,8 +81,8 @@ impl Settings {
     ) -> Result<Source> {
         let start = self.start(current)?;
         if let Some(top) = nearest(&start) {
-            let (name, file) = self.locket(&top, name)?;
-            return Ok(Source::Files { top, name, file });
+            let (_, file) = self.locket(&top, name)?;
+            return Ok(Source::Files(file));
         }
         if self.directory.is_some() {
             return Err(outside());
@@ -181,13 +181,7 @@ impl Settings {
         }
     }
 
-    /// Finds the only locket, or the one chosen, as [`Settings::source`] does, then reads the
-    /// key and binds as [`Reach::new`] binds, admitting no host.
-    pub(crate) async fn reach(&self) -> Result<Reach> {
-        self.source(None)?.reach(&root()?).await
-    }
-
-    /// Binds as [`Settings::reach`] does, for the locket `host` names, admitting `host`, and
+    /// Binds as [`Source::reach`] does, for the locket `host` names, admitting `host`, and
     /// returns the reach with the host's id.
     pub(crate) async fn admitting(&self, host: &HostRef) -> Result<(Reach, Id<identity::Host>)> {
         let root = root()?;
@@ -197,14 +191,11 @@ impl Settings {
         Ok((Reach::new(&membership, &root, [id], endpoint).await?, id))
     }
 
-    /// Returns the top of the locket's directory and locket `name`'s declaration under `root`.
-    pub(crate) fn declaration(
-        &self,
-        root: &Seed<Root>,
-        name: Option<&Name>,
-    ) -> Result<(PathBuf, Locket)> {
+    /// Returns the top of the locket's directory and the only locket's declaration, or the one
+    /// `-C` chooses, under `root`.
+    pub(crate) fn declaration(&self, root: &Seed<Root>) -> Result<(PathBuf, Locket)> {
         let top = self.top()?;
-        let (_, file) = self.locket(&top, name)?;
+        let (_, file) = self.locket(&top, None)?;
         Ok((top, open(&file, root)?))
     }
 }
@@ -247,12 +238,8 @@ impl fmt::Display for HostRef {
 /// Where a reaching command finds its locket, as [`Settings::source`] returns it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Source {
-    /// The top of the locket's directory, and the locket's name and file.
-    Files {
-        top: PathBuf,
-        name: Name,
-        file: PathBuf,
-    },
+    /// The locket's file.
+    Files(PathBuf),
     /// This machine's membership.
     Membership(Membership),
 }
@@ -266,7 +253,7 @@ impl Source {
     /// The locket's file failing to read or to parse.
     pub(crate) fn membership(&self, root: &Seed<Root>) -> Result<Membership> {
         match self {
-            Source::Files { file, .. } => Membership::open(file, root)
+            Source::Files(file) => Membership::open(file, root)
                 .with_context(|| format!("failed to read `{}`", file.display())),
             Source::Membership(membership) => Ok(membership.clone()),
         }
@@ -281,7 +268,7 @@ impl Source {
     /// The locket's file failing to read.
     pub(crate) fn hosts(&self) -> Result<Option<BTreeMap<Name, declaration::Declared>>> {
         match self {
-            Source::Files { file, .. } => declaration::hosts(file)
+            Source::Files(file) => declaration::hosts(file)
                 .with_context(|| format!("failed to read `{}`", file.display()))
                 .map(Some),
             Source::Membership(_) => Ok(None),
@@ -552,14 +539,7 @@ log = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
         let found = here
             .source_from(&top.join("modules"), &membership, None)
             .expect("the files");
-        assert_eq!(
-            found,
-            Source::Files {
-                top: top.to_owned(),
-                name: name("dev"),
-                file: file.clone(),
-            }
-        );
+        assert_eq!(found, Source::Files(file.clone()));
         let root = Seed::<Root>::generate();
         let derived = found.membership(&root).expect("the derived membership");
         assert_eq!(derived.name(), &name("dev"));

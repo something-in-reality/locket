@@ -7,7 +7,7 @@ use anyhow::{Context as _, Result};
 use log::{Log, Payload, Record, Undecoded};
 use protocol::{Declaration, Declarations, Deploy, Diagnostic, Status, Topology};
 
-use crate::settings::Settings;
+use crate::settings::{self, Settings};
 
 /// A topic `locket log` prints: the topic of one of the records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -31,7 +31,7 @@ const COMMAND: &str = "locket";
 
 /// Prints `topic`'s records to its end, and with `follow`, each record the log stores after.
 pub(crate) async fn run(settings: &Settings, topic: Topic, follow: bool) -> Result<()> {
-    let reach = settings.reach().await?;
+    let reach = settings.source(None)?.reach(&settings::root()?).await?;
     reach
         .close_after(async {
             let (log, id) = reach.log();

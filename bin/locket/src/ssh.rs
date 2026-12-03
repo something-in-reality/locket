@@ -58,16 +58,13 @@ pub(crate) async fn run(
     command: &[String],
 ) -> Result<ExitCode> {
     let source = match settings::nearest(&settings.start(Path::new("."))?) {
-        Some(top) => {
-            let (name, file) = settings.locket_of(&top, &target.host)?;
-            Source::Files { top, name, file }
-        }
+        Some(top) => Source::Files(settings.locket_of(&top, &target.host)?.1),
         None => settings.source(target.host.locket.as_ref())?,
     };
     let root = settings::root()?;
     let host = &target.host.host;
     let membership = match source {
-        Source::Files { file, .. } => {
+        Source::Files(file) => {
             let declaration = settings::open(&file, &root)?;
             permitted(&target, declaration.host(host)?.class())?;
             declaration.membership()

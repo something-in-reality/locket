@@ -18,7 +18,7 @@ use deploy::layout::{Detail, Layout, Line, Mark};
 pub(crate) async fn run(settings: &Settings, inputs: Vec<InputName>) -> Result<()> {
     let update = Update::from(inputs);
     let root = settings::root()?;
-    let (infrastructure, declaration) = settings.declaration(&root, None)?;
+    let (infrastructure, declaration) = settings.declaration(&root)?;
     let moved = build::update(&declaration, &infrastructure, &update)
         .await
         .context("failed to lock the locket's flake")?;
