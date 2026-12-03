@@ -76,7 +76,7 @@ pub enum Error {
         message: String,
     },
     /// The daemon does not trust this client to add an unsigned path.
-    #[error("unsigned `{store_path}` not permitted: user not in nix's `trusted-users`")]
+    #[error("unsigned `{store_path}` not permitted for user outside `trusted-users`")]
     Trust {
         /// The path.
         store_path: StorePath,
