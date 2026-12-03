@@ -195,14 +195,14 @@ async fn switch(
     }
     if let Err(back) = host.activate(running, "test").await {
         let back = format!("{back:#}");
-        warn!(running = %running.display(), error = back, "switching back failed");
+        warn!(running = %running.display(), error = back, "failed to switch back");
         error = error.context(format!(
             "failed to switch back to `{}`: {back:#}",
             running.display()
         ));
     }
     if let Err(reload) = host.reload().await {
-        warn!(error = %format_args!("{reload:#}"), "reloading the host process");
+        warn!(error = %format_args!("{reload:#}"), "failed to reload host process");
     }
     Err(error)
 }

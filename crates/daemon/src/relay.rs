@@ -41,13 +41,13 @@ pub(crate) async fn follow(
             declared.is_some()
         })
         .await
-        .context("the declaration fold ended")?;
+        .context("declaration fold ended")?;
     let relay = declared.expect("the wait ends once the declaration states another relay");
     let rewritten = credential.with_relay(relay.clone());
     identity::file::write(path, 0o600, |file| file.write_all(&rewritten.to_bytes()))
         .with_context(|| format!("failed to write the credential `{}`", path.display()))?;
     let relay = Named(relay.as_ref());
-    info!(%relay, "wrote the credential on the declared relay");
+    info!(%relay, "wrote credential on declared relay");
     bail!("restarting on the declared relay {relay}")
 }
 

@@ -60,7 +60,7 @@ const SAVE: ExponentialBuilder = ExponentialBuilder::new()
     .without_max_times();
 
 /// What the forwarder says when a cursor fails to save.
-const STOPPED: &str = "failed to save the journal cursor; forwarding stopped";
+const STOPPED: &str = "journal forwarding stopped";
 
 /// The forwarder: the journal matches it follows, the file it saves its cursor in, and its
 /// writer of `Diagnostic`.
@@ -136,7 +136,7 @@ impl Journal {
                     warn!(
                         length = line.len(),
                         bound = ENTRY,
-                        "skipping a journal entry longer than the bound"
+                        "skipped journal entry over bound"
                     );
                     continue;
                 }
@@ -189,7 +189,7 @@ impl Journal {
             tokio::time::sleep(waits.next().expect("the backoff has no limit")).await;
         }
         if stopped {
-            info!("saved the journal cursor; forwarding resumed");
+            info!("journal forwarding resumed");
         }
     }
 

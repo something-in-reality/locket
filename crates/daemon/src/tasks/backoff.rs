@@ -75,14 +75,14 @@ impl Backoff {
                             task = T::TASK,
                             error = %format_args!("{error:#}"),
                             ?wait,
-                            "reconcile failed"
+                            "failed to reconcile"
                         );
                     } else {
                         warn!(
                             task = T::TASK,
                             error = %format_args!("{error:#}"),
                             ?wait,
-                            "reconcile failed"
+                            "failed to reconcile"
                         );
                     }
                     tokio::time::sleep(wait).await;

@@ -272,7 +272,7 @@ impl Runner {
                     }
                 }
                 Ok(Handled::Reject(why)) => {
-                    warn!(%app, %input, offset = %record.offset, %why, "the app rejected a record");
+                    warn!(%app, %input, offset = %record.offset, %why, "app rejected record");
                     match self.commit(input, record, &[]).await {
                         Ok(()) => return Ok(()),
                         Err(error) => format!("{error:#}"),
@@ -282,7 +282,7 @@ impl Runner {
                 Err(error) => format!("{error:#}"),
             };
             let wait = waits.next().expect("the backoff has no limit");
-            warn!(%app, %input, offset = %record.offset, %why, ?wait, "the app is handed a record again");
+            warn!(%app, %input, offset = %record.offset, %why, ?wait, "handing record to app again");
             tokio::time::sleep(wait).await;
         }
     }
@@ -353,7 +353,7 @@ impl Runner {
                 if handled.is_none_or(|handled| handled < record.offset) {
                     return Err(error).context("failed to commit an app's outputs");
                 }
-                debug!(%app, %input, "found the commit an unanswered append made");
+                debug!(%app, %input, "found commit of unanswered append");
                 None
             }
         };
@@ -378,7 +378,7 @@ impl Runner {
                 records.retain(|offset, _| *offset > record.offset);
             }
         });
-        info!(%app, %input, offset = %record.offset, outputs = outputs.len(), "handled a record");
+        info!(%app, %input, offset = %record.offset, outputs = outputs.len(), "handled record");
         Ok(())
     }
 
@@ -514,7 +514,7 @@ impl Keeper {
                 }
                 Err(error) => {
                     let wait = waits.next().expect("the backoff has no limit");
-                    warn!(error = %format_args!("{error:#}"), ?wait, "failed to keep the apps' blobs");
+                    warn!(error = %format_args!("{error:#}"), ?wait, "failed to keep apps' blobs");
                     tokio::time::sleep(wait).await;
                 }
             }

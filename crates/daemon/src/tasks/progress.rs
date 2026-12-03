@@ -133,7 +133,7 @@ async fn append(writer: Writer, mut received: mpsc::UnboundedReceiver<Progress>)
         if let Err(error) = writer.commit(&batch).await {
             let error = Report::new(&error);
             for Progress { host, stage, .. } in &latest {
-                info!(%host, %stage, %error, "dropped a progress the log did not take");
+                info!(%host, %stage, %error, "dropped progress not taken by log");
             }
         }
     }

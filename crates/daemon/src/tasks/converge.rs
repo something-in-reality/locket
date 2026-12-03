@@ -90,7 +90,7 @@ impl<P: Platform> Converge<P> {
                 ended = reconciles => return ended,
                 Some(()) = reloads.next() => {}
             }
-            info!("reloaded; reconciling again");
+            info!("reloaded");
         }
     }
 }
@@ -165,7 +165,7 @@ impl<P: Platform> Reconcile for Converge<P> {
             let ready = tokio::select! {
                 ready = ready => ready?,
                 () = folds.undeclared(&system) => {
-                    info!(%system, "the newest declaration names the system for no host; leaving it");
+                    info!(%system, "newest declaration names no host for system");
                     return Ok(());
                 }
             };

@@ -115,7 +115,7 @@ impl Seat {
             }
             Some(_) => (None, start(None)),
         };
-        info!(?store, ?start, "the log's seed held");
+        info!(?store, ?start, "log seed held");
         Ok(Seat {
             server,
             log,
@@ -191,7 +191,7 @@ impl Seat {
             }
         }
         if self.server.hand_over(log::ANSWER).await? {
-            info!("handed the log over; the process ends, to start again");
+            info!("handed log over");
         } else {
             info!(
                 "the follower has not acknowledged the end; the process ends, to ask the log's id \
@@ -207,11 +207,11 @@ impl Seat {
         loop {
             match self.server.follow(&self.endpoint, self.log).await {
                 Ok(ended) => bail!(
-                    "the log ended at {} for this host, which lacks the log's seed to lead it",
+                    "log ended at {}, and host lacks the log's seed",
                     ended.end()
                 ),
                 Err(log::Error::Refused { reason }) => {
-                    debug!(reason, "the log refuses this host as its follower");
+                    debug!(reason, "log refused host as follower");
                     tokio::time::sleep(log::ANSWER).await;
                 }
                 Err(error) => return Err(error).context("failed to follow the log"),
@@ -237,7 +237,7 @@ impl Seat {
         let router = self.server.route(router).spawn();
         *self.router.lock().unwrap_or_else(PoisonError::into_inner) = Some(router);
         leads.send_replace(true);
-        info!(mode = ?self.server.mode(), "serving the log");
+        info!(mode = ?self.server.mode(), "serving log");
         Ok(())
     }
 

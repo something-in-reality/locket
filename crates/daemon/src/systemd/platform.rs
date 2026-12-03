@@ -138,7 +138,7 @@ impl Platform for Systemd {
                 while self.launcher.running().await? {
                     tokio::time::sleep(POLL).await;
                 }
-                info!("the switch ended; observing the host again");
+                info!("switch ended");
                 continue;
             }
             let running = System::from_link(&self.paths.current)?;
@@ -162,7 +162,7 @@ impl Platform for Systemd {
             tokio::time::sleep(POLL).await;
         }
         if trial::read(&self.state)?.is_none() {
-            bail!("the switch to `{system}` ended without recording its trial");
+            bail!("switch to `{system}` recorded no trial");
         }
         Ok(Ok(()))
     }
@@ -223,8 +223,7 @@ fn observed(machine: &Machine<'_>, recorded: Option<Result<Trial, String>>) -> O
         settled: false,
     };
     if booted == running && profile != booted {
-        let fallback = "the boot loader fell back from it to";
-        let failure = format!("{fallback} {booted}: its boots did not complete");
+        let failure = format!("boot loader fell back to {booted}");
         observed
             .failures
             .push(Status::new(profile.clone(), Err(failure)));

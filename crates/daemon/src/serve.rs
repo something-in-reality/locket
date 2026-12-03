@@ -247,7 +247,7 @@ pub async fn serve(
             let running = seat.run(&*platform, folds, host, &leads);
             tokio::select! {
                 ran = running => ran,
-                () = seat.closed() => bail!("log store stopped writing after a failed commit"),
+                () = seat.closed() => bail!("log store stopped writing"),
             }
         };
         tokio::select! {

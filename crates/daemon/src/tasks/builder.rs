@@ -137,7 +137,7 @@ impl Builder {
             let built = tokio::select! {
                 built = built => built?,
                 () = folds.undeclared(&system) => {
-                    info!(%host, "the newest declaration names the system for no host; leaving the build");
+                    info!(%host, "newest declaration names no host for system");
                     return Ok(());
                 }
             };
