@@ -131,6 +131,23 @@ impl Store {
         store_path
     }
 
+    /// Holds `store_path` as an empty regular file with no references, as a store holds a path
+    /// another machine built.
+    pub fn hold(&self, store_path: StorePath) {
+        let nar = regular(b"");
+        let path_info = PathInfo {
+            store_path,
+            nar_hash: NarHash::from(<[u8; 32]>::from(Sha256::digest(&nar))),
+            nar_size: nar.len() as u64,
+            references: BTreeSet::new(),
+            ca: None,
+            signatures: BTreeSet::new(),
+        };
+        self.lock()
+            .insert(path_info, nar)
+            .expect("a path without references");
+    }
+
     /// Adds a derivation named `name` whose build gives a file holding `built`, or fails with its
     /// error.
     ///
