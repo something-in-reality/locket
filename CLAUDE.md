@@ -502,7 +502,7 @@ with jobs.
 
 1. The rapid gate, then the build gate (above): the package, clippy, every test with the
    compile-fail tests and doctests, and the module evaluations, in the sandbox.
-2. Bump `version` in `nix/package.nix`, add the release to `CHANGELOG.md`, commit `chore:
-   release <version>`, tag `v<version>`, push both.
+2. Bump `version` in `nix/package.nix`, commit `chore: release <version>`, tag `v<version>`, push
+   both.
 3. In `~/code/infrastructure`: install the release's `locket`, then `locket diff` and
    `locket deploy`, and commit the lock it wrote.
