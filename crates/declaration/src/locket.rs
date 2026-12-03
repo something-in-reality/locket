@@ -265,7 +265,7 @@ impl Manifest {
                 users: declared.users.clone(),
                 files,
                 secrets,
-                state_version: declared.state_version.clone(),
+                state_version: document.locket.state_version.of(Class::from(platform)),
                 machine: document.machine(name, &projects)?,
             };
             Ok((name.clone(), host))

@@ -11,7 +11,7 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
 
 use crate::error::{Error, Result};
-use crate::host::{Class, Declared, Machine};
+use crate::host::{Class, Declared, Machine, StateVersion};
 use crate::tree::{self, Imports};
 
 /// The file of a single locket, at the top of its directory.
@@ -108,10 +108,31 @@ pub(crate) struct Document {
 /// Refuses `[defaults]`, naming what states each of its keys.
 fn refuse_defaults<'de, D: Deserializer<'de>>(_: D) -> std::result::Result<(), D::Error> {
     Err(D::Error::custom(
-        "unsupported `[defaults]`: each host states its own `modules`, `users` and \
-         `state-version`, and a cloud host's project is its `system`'s `project` or else the one \
-         `accounts/google-cloud/<project>.toml`",
+        "unsupported `[defaults]`: each host states its own `modules` and `users`, the locket \
+         states `[locket] state-version`, and a cloud host's project is its `system`'s `project` \
+         or else the one `accounts/google-cloud/<project>.toml`",
     ))
+}
+
+/// `[locket] state-version`: the [`StateVersion`] of the locket's hosts of each class, the
+/// release its first ones were installed with, as `{ nixos = "27.05", darwin = 6 }`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct StateVersions {
+    /// The NixOS hosts' release.
+    pub(crate) nixos: Option<String>,
+    /// The darwin hosts' number.
+    pub(crate) darwin: Option<u32>,
+}
+
+impl StateVersions {
+    /// Returns the state version of the hosts of `class`, if stated.
+    pub(crate) fn of(&self, class: Class) -> Option<StateVersion> {
+        match class {
+            Class::Nixos => self.nixos.clone().map(StateVersion::Release),
+            Class::Darwin => self.darwin.map(StateVersion::Number),
+        }
+    }
 }
 
 /// `[locket]`: what holds for the whole locket.
@@ -126,6 +147,9 @@ pub(crate) struct Locket {
     pub(crate) nix_darwin: Option<FlakeRef>,
     /// The URL of the relay the locket's endpoints use, or n0's relays if absent.
     pub(crate) relay: Option<RelayUrl>,
+    /// The state version of the hosts of each class.
+    #[serde(default)]
+    pub(crate) state_version: StateVersions,
 }
 
 impl Document {
@@ -223,6 +247,19 @@ impl Document {
         if let (None, Some((host, _))) = (&self.locket.nix_darwin, darwin) {
             return Err(Error::declared(format!(
                 "missing `nix-darwin` in `[locket]` for Mac `{host}`"
+            )));
+        }
+        let classes: BTreeSet<Class> = self
+            .hosts
+            .keys()
+            .map(|name| Class::from(self.platform(name)))
+            .collect();
+        if let Some(class) = [Class::Nixos, Class::Darwin].into_iter().find(|class| {
+            self.locket.state_version.of(*class).is_some() && !classes.contains(class)
+        }) {
+            let class = class.as_str();
+            return Err(Error::declared(format!(
+                "unused `{class}` in `[locket] state-version`: the locket has no {class} host"
             )));
         }
         for (host, declared) in &self.hosts {
@@ -589,8 +626,8 @@ mod tests {
             let refusal = chain(&parse(&text).expect_err(defaults));
             assert!(
                 refusal.contains(
-                    "unsupported `[defaults]`: each host states its own `modules`, `users` and \
-                     `state-version`"
+                    "unsupported `[defaults]`: each host states its own `modules` and `users`, \
+                     the locket states `[locket] state-version`"
                 ),
                 "{defaults}: {refusal}"
             );
@@ -756,8 +793,13 @@ mod tests {
             ),
             (
                 "[roles]",
-                "state-version = \"26.11\"\n[roles]",
-                "unknown field `state-version`",
+                "state-version = { freebsd = 1 }\n[roles]",
+                "unknown field `freebsd`",
+            ),
+            (
+                "[roles]",
+                "state-version = { darwin = 6 }\n[roles]",
+                "unused `darwin` in `[locket] state-version`: the locket has no darwin host",
             ),
             (
                 "system = \"aarch64-linux\"",

@@ -152,14 +152,16 @@ infrastructure/
         └── acme.toml                   # an account at a provider
 ```
 
-`locket.toml` states the locket, the roles and the hosts. There are no defaults: a host states all
-it takes.
+`locket.toml` states the locket, the roles and the hosts. A host lists all its modules and users;
+the locket states the `state-version` of each class of host it has, the release its first hosts of
+the class were installed with, and `deploy` names the one to state where it is missing.
 
 ```toml
 [locket]
-name       = "home"
-nixpkgs    = "github:NixOS/nixpkgs/nixos-unstable"
-nix-darwin = "github:nix-darwin/nix-darwin"
+name          = "home"
+nixpkgs       = "github:NixOS/nixpkgs/nixos-unstable"
+nix-darwin    = "github:nix-darwin/nix-darwin"
+state-version = { nixos = "26.11", darwin = 6 }
 
 [roles]
 log     = "dev"         # one host
@@ -167,16 +169,14 @@ object  = ["dev"]       # a set
 builder = ["dev"]       # NixOS hosts
 
 [hosts.laptop]
-system        = "aarch64-darwin"
-state-version = 6
-modules       = ["shell"]
-users         = ["alice"]
+system  = "aarch64-darwin"
+modules = ["shell"]
+users   = ["alice"]
 
 [hosts.dev]
-system        = { hypervisor = "laptop", memory = "8GiB", disk = "64GiB" }
-state-version = "26.11"
-modules       = ["shell"]
-users         = ["alice"]
+system  = { hypervisor = "laptop", memory = "8GiB", disk = "64GiB" }
+modules = ["shell"]
+users   = ["alice"]
 ```
 
 A host's `system` is its platform, or the table of where it runs: on a Mac as a guest

@@ -955,10 +955,11 @@ async fn services_are_read_from_the_declarations_root_without_a_cluster() {
     assert_eq!(chain(&refusal), "unknown provider `aws` in `accounts/`");
 }
 
-// A host's state version is the one its table states: a release for NixOS, a number for
-// nix-darwin, and none for a host that states none.
+// A host's state version is the locket's of its class: a release for NixOS, a number for
+// nix-darwin, and none for a class the locket states none of. A host's own `state-version` and
+// one of a class the locket has no host of are refused.
 #[test]
-fn state_version_is_the_hosts_declared_one() {
+fn state_version_is_the_lockets_of_the_hosts_class() {
     let dir = fixture_copy();
     let declaration = open(dir.path()).expect("the fixture");
     let version = |host: &str| {
@@ -974,15 +975,38 @@ fn state_version_is_the_hosts_declared_one() {
     );
     assert_eq!(version("laptop"), Some(StateVersion::Number(6)));
 
+    let stated = "state-version = { nixos = \"26.11\", darwin = 6 }";
     rewrite(dir.path(), MANIFEST, |text| {
-        let stated = "state-version = \"26.11\"\nmodules       = [\"default\", \"nixos\"]\n";
         assert!(text.contains(stated));
-        text.replacen(stated, "modules       = [\"default\", \"nixos\"]\n", 1)
+        text.replacen(stated, "state-version = { darwin = 6 }", 1)
     });
-    let declaration = open(dir.path()).expect("a host without a state version");
+    let declaration = open(dir.path()).expect("a locket without a NixOS state version");
     let dev_5 = declaration.host(&name("dev-5")).expect("the host");
     assert_eq!(dev_5.state_version(), None);
     assert_eq!(dev_5.class(), Class::Nixos);
+
+    rewrite(dir.path(), MANIFEST, |text| {
+        text.replacen(
+            "[hosts.dev-5]\n",
+            "[hosts.dev-5]\nstate-version = \"26.11\"\n",
+            1,
+        )
+    });
+    let refusal = chain(&open(dir.path()).expect_err("a host's own state version"));
+    assert!(
+        refusal.contains("unsupported `state-version` of a host: the locket states each class's"),
+        "{refusal}"
+    );
+
+    rewrite(dir.path(), MANIFEST, |text| {
+        text.replacen("state-version = \"26.11\"\n", "", 1)
+            .replacen(
+                "state-version = { darwin = 6 }",
+                "state-version = { darwin = 6, nixos = \"26.11\" }",
+                1,
+            )
+    });
+    open(dir.path()).expect("the locket's state versions");
 }
 
 /// Returns what the plan of the accounts of `dir` could not read, as `<subject>: <why>`, its

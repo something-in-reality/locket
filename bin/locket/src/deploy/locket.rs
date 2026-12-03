@@ -1182,22 +1182,17 @@ fn write(declared: &Path, log: &str, modules: &BTreeMap<String, Vec<String>>, us
     let mut file = format!(
         "[locket]\n\
          nixpkgs = \"github:NixOS/nixpkgs/nixos-unstable\"\n\
-         nix-darwin = \"github:nix-darwin/nix-darwin\"\n\n\
+         nix-darwin = \"github:nix-darwin/nix-darwin\"\n\
+         state-version = {{ nixos = \"26.11\", darwin = 6 }}\n\n\
          [roles]\nlog = \"{log}\"\nobject = [\"a\"]\nbuilder = [\"a\"]\n",
     );
     for (name, system) in HOSTS {
-        let state_version = if system.ends_with("darwin") {
-            "6"
-        } else {
-            "\"26.11\""
-        };
         let modules: Vec<String> = std::iter::once("base")
             .chain(modules[name].iter().map(String::as_str))
             .map(|module| format!("\"{module}\""))
             .collect();
         file.push_str(&format!(
-            "\n[hosts.{name}]\nsystem = \"{system}\"\nstate-version = {state_version}\n\
-             modules = [{}]\nusers = [\"{user}\"]\n",
+            "\n[hosts.{name}]\nsystem = \"{system}\"\nmodules = [{}]\nusers = [\"{user}\"]\n",
             modules.join(", "),
         ));
     }

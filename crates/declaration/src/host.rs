@@ -75,14 +75,23 @@ pub struct Declared {
     pub(crate) machine: Machine<Option<String>>,
     /// A short line on what the host is for, when stated.
     pub(crate) description: Option<Description>,
-    /// Its `system.stateVersion`, if stated.
-    pub(crate) state_version: Option<StateVersion>,
+    /// `state-version`, refused: the locket states each class's.
+    #[serde(default, deserialize_with = "refuse_state_version")]
+    state_version: (),
     /// The modules of `modules/` it lists.
     #[serde(default)]
     pub(crate) modules: Vec<ModuleName>,
     /// The users it carries, each with an account; none where it lists none.
     #[serde(default)]
     pub(crate) users: Vec<UserName>,
+}
+
+/// Refuses a host's `state-version`, naming where the locket states it.
+fn refuse_state_version<'de, D: Deserializer<'de>>(_: D) -> Result<(), D::Error> {
+    Err(D::Error::custom(
+        "unsupported `state-version` of a host: the locket states each class's as \
+         `[locket] state-version = { nixos = \"<release>\", darwin = <number> }`",
+    ))
 }
 
 /// The machine that runs a host, as its `system` states it, with a cloud host's `Project`: its
@@ -419,8 +428,8 @@ impl Host {
         &self.users
     }
 
-    /// Returns the host's `system.stateVersion`, its `state-version`, or `None` if it states
-    /// none.
+    /// Returns the host's `system.stateVersion`, the locket's `state-version` of its class, or
+    /// `None` if the locket states none for it.
     #[must_use]
     pub fn state_version(&self) -> Option<&StateVersion> {
         self.state_version.as_ref()

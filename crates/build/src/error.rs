@@ -1,5 +1,5 @@
 //! The crate's error: the modules stating inputs the locket's flake cannot hold, nix failing to
-//! evaluate, lock or answer, a host stating no `state-version`, a lock other than nix writes, a
+//! evaluate, lock or answer, a class of hosts without a `state-version`, a lock other than nix writes, a
 //! built image departing from the layout image.nix writes, and a disk failing to write.
 
 use std::path::PathBuf;
@@ -33,13 +33,13 @@ pub enum Error {
     /// nix refused.
     #[error(transparent)]
     Nix(#[from] nix::Error),
-    /// Hosts of the declaration state no `state-version`.
-    #[error("{}", missing(.file, .hosts))]
+    /// The locket's file states no `state-version` of a class it has hosts of.
+    #[error("{}", missing(.file, .classes))]
     StateVersion {
         /// The locket's file.
         file: PathBuf,
-        /// Each host without one, with the newest its class's module system states.
-        hosts: Vec<(identity::Name, declaration::StateVersion)>,
+        /// Each class without one, with the newest its module system states.
+        classes: Vec<(declaration::Class, declaration::StateVersion)>,
     },
     /// A system's `configuration.json` fails to parse as this locket's form of it.
     #[error("failed to parse `{}` as a system's configuration", .path.display())]
@@ -84,19 +84,20 @@ pub enum Error {
     },
 }
 
-/// Returns the refusal for `hosts`, each without a `state-version` in the locket's file `file`:
-/// what to add for each.
+/// Returns the refusal for `classes`, each without a `state-version` in the locket's file
+/// `file`: what to add to `[locket] state-version` for each.
 fn missing(
     file: &std::path::Path,
-    hosts: &[(identity::Name, declaration::StateVersion)],
+    classes: &[(declaration::Class, declaration::StateVersion)],
 ) -> String {
     let mut text = format!(
-        "missing `state-version` in `{}`: a host's is the release it was first installed with, \
-         and a host new to the locket takes the newest; add",
+        "missing `state-version` in `{}`: a class's is the release the locket's hosts of it were \
+         first installed with, and a locket new to the class takes the newest; add to \
+         `[locket] state-version`",
         file.display()
     );
-    for (host, version) in hosts {
-        text.push_str(&format!("\n  [hosts.{host}] state-version = {version}"));
+    for (class, version) in classes {
+        text.push_str(&format!("\n  {} = {version}", class.as_str()));
     }
     text
 }

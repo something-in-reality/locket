@@ -12,13 +12,16 @@ use identity::{Name, Root, Seed};
 use crate::settings::{self, Settings};
 
 /// What a new locket's file holds: its name in `locket.toml`, the nixpkgs its hosts build from,
-/// and the shape of a host, which states its modules and users, commented.
+/// and commented, the state version of each class of host and the shape of a host, which states
+/// its modules and users.
 fn template(name: Option<&Name>) -> String {
     let name = name
         .map(|name| format!("name    = \"{name}\"\n"))
         .unwrap_or_default();
     format!(
-        "[locket]\n{name}nixpkgs = \"github:NixOS/nixpkgs/nixos-unstable\"\n\n\
+        "[locket]\n{name}nixpkgs = \"github:NixOS/nixpkgs/nixos-unstable\"\n\
+         # The release each class's first host is installed with; `deploy` tells it.\n\
+         # state-version = {{ nixos = \"26.11\" }}\n\n\
          # [roles]\n# log = \"server\"\n#\n# [hosts.server]\n# system  = \"x86_64-linux\"\n\
          # modules = [\"base\"]\n# users   = [\"alice\"]\n"
     )

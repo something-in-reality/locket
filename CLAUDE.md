@@ -61,13 +61,14 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
   from the current directory or `-C`; a command that runs on a host with no files reads
   `/etc/locket/membership.toml`. `locket new` writes `locket.toml`, `new chain` moves it to
   `chain/<name>.toml`, and nothing derived from the name changes.
-- **The locket's file.** `[locket]` names `nixpkgs`, `nix-darwin` and `relay`; the file also holds
-  the roles (`log` one host, `object` a set, `builder` a list of NixOS hosts; a Mac may hold `log`
-  and `object`), and the hosts, each stating all it takes: `system`, `description`, every module in
-  `modules`, every user in `users` (none, no accounts) and `state-version`; there are no defaults. A
-  host's `system` is its platform, or the table of the Mac (`hypervisor`) or Google Cloud project it
-  runs in. A module, `modules/<module>/`, is a folder of parts and nothing else: each `<part>.nix`,
-  or `<part>/default.nix` beside the part's data, `home/` (plain files placed in homes),
+- **The locket's file.** `[locket]` names `nixpkgs`, `nix-darwin`, `relay` and the `state-version`
+  of each class of host the locket has (a host states none); the file also holds the roles (`log`
+  one host, `object` a set, `builder` a list of NixOS hosts; a Mac may hold `log` and `object`), and
+  the hosts, each stating all it takes: `system`, `description`, every module in `modules` and every
+  user in `users` (none, no accounts); there are no defaults. A host's `system` is its platform, or
+  the table of the Mac (`hypervisor`) or Google Cloud project it runs in. A module,
+  `modules/<module>/`, is a folder of parts and nothing else: each `<part>.nix`, or
+  `<part>/default.nix` beside the part's data, `home/` (plain files placed in homes),
   `secrets/<name>.secret` (its own secrets, each sealed under the key) and any file its
   `default.nix` reads. A user's folder, `users/<user>/`, is one part. Each part is `{ inputs?;
   nixos?; darwin?; }`; `declaration::tree` walks them and refuses any other shape, naming the path.

@@ -82,7 +82,7 @@ pub struct SecretRequirements {
 /// directory it was read from as a tree in the store, the locket's `flake.nix` and `flake.lock` as
 /// a tree of their own, and that tree with each host's configuration and the reference to the
 /// declaration tree, each pinned by its NAR hash, and each host's state version as
-/// `[hosts.<name>] state-version` states it.
+/// `[locket] state-version` states it for the host's class.
 ///
 /// Every output is the locket's input `locket`'s `lib.compose` over a host's configuration,
 /// infrastructure's tree and the locket's locked inputs, which the flake's outputs state.
@@ -132,7 +132,8 @@ impl<'a> Flake<'a> {
     /// [`Error::Inputs`] when the modules state one name with two references, [`Error::Io`] when
     /// a file of the flake fails to read or write, [`Error::Nix`] when nix fails to read the
     /// modules, lock the flake or evaluate a state version, or the daemon refuses a tree, and
-    /// [`Error::StateVersion`] when a host states no `state-version`.
+    /// [`Error::StateVersion`] when the locket states no `state-version` of a class it has hosts
+    /// of.
     pub async fn new(
         daemon: &mut Daemon,
         declaration: &'a Locket,
@@ -287,10 +288,10 @@ fn base(platform: Platform, state_version: &StateVersion) -> String {
 }
 
 /// Returns each host of `declaration` by its name with its state version, the one its
-/// `[hosts.<name>] state-version` states. A host that states none is refused with the newest its
-/// class's module system states in the locket's flake `flake`, the release a host new to the
-/// locket takes; the locket's owner states it, as the release of a host already installed
-/// is the one it was first installed with.
+/// `[locket] state-version` states for its class. A class the locket states none of is refused
+/// with the newest its module system states in the locket's flake `flake`, the release a
+/// locket new to the class takes; the locket's owner states it, as the release of hosts already
+/// installed is the one they were first installed with.
 async fn state_versions(
     declaration: &Locket,
     flake: &FlakeRef,
@@ -307,20 +308,17 @@ async fn state_versions(
         return Ok(stated);
     }
     let classes: BTreeSet<Class> = missing.iter().map(|host| host.class()).collect();
-    let mut newest = BTreeMap::new();
+    let mut newest = Vec::new();
     for class in classes {
         let version: StateVersion = Expression::new(STATE_VERSION)
             .argstr("locket", flake)
             .value(class.as_str())
             .await?;
-        newest.insert(class, version);
+        newest.push((class, version));
     }
     Err(Error::StateVersion {
         file: declaration.file().to_owned(),
-        hosts: missing
-            .into_iter()
-            .map(|host| (host.name().clone(), newest[&host.class()].clone()))
-            .collect(),
+        classes: newest,
     })
 }
 
