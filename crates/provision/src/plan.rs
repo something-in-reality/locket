@@ -490,10 +490,7 @@ impl Plan {
                 let paths: Vec<&str> = paths.into_iter().collect();
                 (
                     Subject::Provider(provider),
-                    format!(
-                        "{provider} returns unread fields: {}",
-                        paths.join(", ")
-                    ),
+                    format!("{provider} returns unread fields: {}", paths.join(", ")),
                 )
             });
         let mut notes: Vec<(Subject, String)> = read
@@ -671,10 +668,7 @@ fn renames(entries: &[Entry]) -> impl Iterator<Item = (Subject, String)> {
             {
                 Some((
                     Subject::Resource(entry.resource.clone()),
-                    format!(
-                        "may rename {}",
-                        other.resource
-                    ),
+                    format!("may rename {}", other.resource),
                 ))
             }
             _ => None,

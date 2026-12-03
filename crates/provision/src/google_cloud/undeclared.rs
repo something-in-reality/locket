@@ -20,7 +20,7 @@ use serde::Deserialize;
 
 use crate::google;
 use crate::http::{Answer, Call, Failure};
-use crate::kind::{Effects, Info, Step};
+use crate::kind::{Info, Step};
 use crate::plan::{Fields, Listed, Note};
 use crate::resource::Kind as ResourceKind;
 

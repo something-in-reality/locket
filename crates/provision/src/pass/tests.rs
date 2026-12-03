@@ -1003,9 +1003,7 @@ async fn a_call_past_its_time_limit_is_unknown() {
     let outcome: Call<()> = bounded(LIMIT, std::future::pending()).await;
     assert_eq!(
         outcome,
-        Err(Failure::Unknown(String::from(
-            "timed out after 5m"
-        )))
+        Err(Failure::Unknown(String::from("timed out after 5m")))
     );
 }
 
