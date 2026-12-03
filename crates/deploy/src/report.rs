@@ -330,7 +330,6 @@ pub(crate) async fn follow(
     report: &mut Report,
     live: &Live,
     table: Table,
-    layout: &Layout,
     followed: Followed,
     interrupt: impl Future<Output = std::io::Result<()>>,
 ) -> Result<Option<Outcome>> {
@@ -350,7 +349,7 @@ pub(crate) async fn follow(
     let mut deadline = Instant::now() + QUIET;
     let mut heard = None;
     loop {
-        let changed = report.lines(&folds.borrow(), layout, false);
+        let changed = report.lines(&folds.borrow(), live.layout(), false);
         if !changed.is_empty() {
             deadline = Instant::now() + QUIET;
         }
@@ -397,7 +396,7 @@ pub(crate) async fn follow(
                 }
             }
             () = sleep_until(deadline) => {
-                let pending = report.lines(&folds.borrow(), layout, true);
+                let pending = report.lines(&folds.borrow(), live.layout(), true);
                 for (host, line) in pending {
                     if let Some(bar) = bars.remove(&host) {
                         bar.finish(&line);
@@ -727,7 +726,6 @@ mod tests {
             &mut report,
             &live,
             recorded.table,
-            &layout,
             followed,
             std::future::pending(),
         );

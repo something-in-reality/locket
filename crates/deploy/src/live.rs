@@ -16,25 +16,35 @@ use crate::layout::{Detail, Layout, Line, Mark, Name, Table};
 /// How often a spinner turns.
 const TICK: Duration = Duration::from_millis(120);
 
-/// The live region of standard output, on a terminal; nothing elsewhere.
+/// Standard output as `layout` lays it out, with its live region on a terminal; no region
+/// elsewhere.
 #[derive(Debug, Clone)]
-pub(crate) struct Live(Option<MultiProgress>);
+pub(crate) struct Live {
+    layout: Layout,
+    region: Option<MultiProgress>,
+}
 
 impl Live {
-    /// Returns the live region of `layout`'s standard output: redrawn on a terminal, absent
+    /// Returns standard output laid out as `layout`: its region redrawn on a terminal, absent
     /// elsewhere.
     pub(crate) fn new(layout: &Layout) -> Live {
-        Live(
-            layout
-                .0
-                .map(|_| MultiProgress::with_draw_target(ProgressDrawTarget::stdout())),
-        )
+        let region =
+            (layout.0).map(|_| MultiProgress::with_draw_target(ProgressDrawTarget::stdout()));
+        Live {
+            layout: *layout,
+            region,
+        }
+    }
+
+    /// Returns how standard output is laid out.
+    pub(crate) fn layout(&self) -> &Layout {
+        &self.layout
     }
 
     /// Returns the bar of `name` in `table`, in `phase`: drawn below the region's other bars on
     /// a terminal, and printing nothing elsewhere.
     pub(crate) fn bar(&self, table: Table, name: &Name, phase: &str) -> Bar {
-        let progress = self.0.as_ref().map(|multi| {
+        let progress = self.region.as_ref().map(|multi| {
             let style =
                 ProgressStyle::with_template("  {spinner:.dim} {prefix}{wide_msg} {elapsed:.dim}")
                     .expect("the template parses")
@@ -65,7 +75,7 @@ impl Live {
     /// Runs `f` with the region's bars cleared from the terminal, as for a prompt, and draws them
     /// again after.
     pub(crate) fn suspend<R>(&self, f: impl FnOnce() -> R) -> R {
-        match &self.0 {
+        match &self.region {
             Some(multi) => multi.suspend(f),
             None => f(),
         }
@@ -89,7 +99,7 @@ pub(crate) struct Block {
 impl Block {
     /// Returns an empty block in `live`.
     pub(crate) fn new(live: Live) -> Block {
-        let quiet = live.0.as_ref().and_then(|_| Quiet::new());
+        let quiet = live.region.as_ref().and_then(|_| Quiet::new());
         Block {
             live,
             bars: Vec::new(),
@@ -103,7 +113,7 @@ impl Block {
         if lines == self.shown {
             return;
         }
-        match &self.live.0 {
+        match &self.live.region {
             Some(multi) => {
                 if self.bars.len() != lines.len() {
                     self.bars.iter().for_each(ProgressBar::finish_and_clear);
@@ -128,7 +138,7 @@ impl Block {
 
     /// Leaves the lines shown as ordinary output, ending the redraw.
     pub(crate) fn finish(self) {
-        if self.live.0.is_some() {
+        if self.live.region.is_some() {
             self.bars.iter().for_each(ProgressBar::finish_and_clear);
             self.shown.iter().for_each(|line| self.live.print(line));
         }

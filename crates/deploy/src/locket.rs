@@ -886,7 +886,7 @@ impl Fixture {
     /// `act` on the plan, or the refusal, with what acting on it takes and where it prints.
     async fn planned<T>(
         &self,
-        act: impl AsyncFnOnce(Result<(Plan, Context<'_>)>, &Layout, &Live) -> T,
+        act: impl AsyncFnOnce(Result<(Plan, Context<'_>)>, &Live) -> T,
     ) -> T {
         let declaration = self.declaration();
         let root = self.root();
@@ -915,13 +915,12 @@ impl Fixture {
                 oneshot::channel().0,
                 std::future::ready(BTreeSet::new()),
                 &mut daemon,
-                &layout,
                 &live,
             );
             let planned = observed
                 .await
                 .and_then(|(observed, context)| Ok((context.plan(observed)?, context)));
-            act(planned, &layout, &live).await
+            act(planned, &live).await
         });
         let acted = acted.await;
         // `close_after` bounds the close by `DRAIN`; the test waits for it, so the endpoint
@@ -933,13 +932,13 @@ impl Fixture {
     /// Runs `deploy` on the declaration, its steps in order, its follow ended by `interrupt`;
     /// returns each host's change and the exit code.
     async fn deploy_until(&self, interrupt: impl Future<Output = std::io::Result<()>>) -> Deployed {
-        self.planned(async |planned, layout, live| {
+        self.planned(async |planned, live| {
             let (plan, context) = planned.expect("the plan");
             let changes = changes(&plan);
-            let created = plan.create(context, layout, live).await;
+            let created = plan.create(context, live).await;
             let created = created.expect("the machines");
             let restarted = BTreeSet::new();
-            let published = created.publish(layout, live, interrupt, &restarted);
+            let published = created.publish(live, interrupt, &restarted);
             let (code, _) = published.await.expect("the publish");
             Deployed { changes, code }
         })
@@ -953,7 +952,7 @@ impl Fixture {
 
     /// Plans the declaration, as `diff` does, and returns each host's change, or the refusal.
     async fn plan(&self) -> Result<BTreeMap<String, Change>> {
-        self.planned(async |planned, _, _| Ok(changes(&planned?.0)))
+        self.planned(async |planned, _| Ok(changes(&planned?.0)))
             .await
     }
 

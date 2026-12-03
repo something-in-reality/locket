@@ -54,7 +54,6 @@ impl<'a> Accounts<'a> {
         root: &Seed<Root>,
         evaluated: Option<Evaluated<'_>>,
         disks: Option<&'a Disks<'a>>,
-        layout: &Layout,
         live: &Live,
     ) -> Result<Accounts<'a>> {
         let images = disks.map(|disks| disks as &'a dyn provision::Images);
@@ -66,7 +65,7 @@ impl<'a> Accounts<'a> {
         })?;
         let observed = {
             let name = Name::from("accounts");
-            let _bar = live.bar(layout.table([&name]), &name, "reading");
+            let _bar = live.bar(live.layout().table([&name]), &name, "reading");
             provision::observe(&accounts).await
         };
         let plan = provision::plan(&accounts, &observed);
@@ -212,7 +211,8 @@ impl<'a> Accounts<'a> {
     ///
     /// A change failing, which stops its account; an object left, as one changed since the plan
     /// or of an account stopped.
-    pub(super) async fn publish(self, layout: &Layout, live: &Live) -> Result<Count> {
+    pub(super) async fn publish(self, live: &Live) -> Result<Count> {
+        let layout = live.layout();
         let table = self.table(layout);
         let mut marks = Vec::new();
         let mut stopped = Vec::new();
@@ -484,16 +484,10 @@ pub(super) mod tests {
         fs_err::write(&seed, hex).expect("the known-answer seed");
         let root = Seed::<Root>::read(&seed).expect("the seed");
         let layout = Layout::default();
-        let unread = Accounts::plan(
-            infrastructure.path(),
-            &root,
-            None,
-            None,
-            &layout,
-            &Live::new(&layout),
-        )
-        .await
-        .expect("the plan");
+        let live = Live::new(&layout);
+        let unread = Accounts::plan(infrastructure.path(), &root, None, None, &live)
+            .await
+            .expect("the plan");
         expect_test::expect![[r#"
             github · 012-dev
               ✗ secret `accounts/github/token.secret` not found; seal it with `locket seal accounts/github/token.secret`
