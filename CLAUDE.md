@@ -219,22 +219,7 @@ Seed<Root>           the key
    └─ Seed<Log>      apart from any host; sealed to the first `store` host; its id names the log
 ```
 
-- Derivations are BLAKE3, by name, under fixed context strings. Those with values keep the word
-  `belmont`, since changing one changes every id and unseals nothing; a new one says `locket`.
-- A seed's id is the public half of its endpoint key.
-- A renamed host or locket is another one, created anew.
-- A host admits the hosts the newest `Declaration` names and any `locket` the locket's key signed.
-
-The credential:
-
-| Host | Holds | Kept current by |
-|---|---|---|
-| NixOS | `/boot/locket`: its seed, the locket's names and id, the log's id, the relay | `deploy`, over `locket ssh root@<host>`: one that differs is rewritten and the process restarted (`diff` shows `~ <host>` with `credential`); an unreachable host is listed and checked by the next `deploy` |
-| Mac | Nothing: it derives its own from the key | |
-
-A NixOS host also holds its credential to the relay the newest `Declaration` states (version 2):
-on a difference it writes `/boot/locket` again on that relay and ends, and systemd starts it on
-it (`daemon::relay`).
+Derivation, the credential each host holds and how `deploy` keeps it current are `identity`'s.
 
 ## Hosts
 
