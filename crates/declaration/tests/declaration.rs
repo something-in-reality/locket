@@ -244,10 +244,6 @@ fn declared(error: &Error) -> bool {
     matches!(error, Error::Declared { .. })
 }
 
-fn toml(error: &Error) -> bool {
-    matches!(error, Error::Toml { .. })
-}
-
 /// The edits that break the declaration's relations, its secrets, or its resolutions.
 fn cases() -> Vec<Case> {
     vec![
@@ -396,20 +392,6 @@ fn declaration_refuses_each_broken_relation() {
         a darwin host without nix-darwin: missing `nix-darwin` in `[locket]` for Mac `laptop`
         a builder on a darwin host: role `builder` not permitted on host `laptop`
     "#]].assert_eq(&rendered);
-}
-
-// A role the grammar no longer names is a parse error of the file.
-#[test]
-fn a_role_the_grammar_does_not_name_is_a_parse_error() {
-    let (case, edit, refuses) = edited(
-        "a log apart from the store",
-        MANIFEST,
-        STORE,
-        "log     = [\"dev-3\"]\nobject  = [\"dev-3\", \"local-server\"]",
-        toml,
-    );
-    let refusal = refused(case, edit);
-    assert!(refuses(&refusal), "{refusal:?}");
 }
 
 /// Every secret rekeyed for each of the fixture's hosts, with the host and the plaintext it

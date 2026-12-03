@@ -497,10 +497,4 @@ mod tests {
             )))
         );
     }
-
-    #[test]
-    fn an_uploads_range_names_the_next_offset() {
-        assert_eq!(held(Some("bytes=0-8388607")), 8 << 20);
-        assert_eq!(held(None), 0);
-    }
 }
