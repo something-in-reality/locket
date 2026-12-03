@@ -57,6 +57,15 @@ impl<T: Output> Derivation<T> {
         }
     }
 
+    /// Returns the same derivation with its output read as a `U`, as [`NonNull::cast`] reads
+    /// the same pointer as another type.
+    ///
+    /// [`NonNull::cast`]: std::ptr::NonNull::cast
+    #[must_use]
+    pub fn cast<U: Output>(self) -> Derivation<U> {
+        Derivation::new(self.drv_path, self.out_path)
+    }
+
     /// Returns the store path of the `.drv` file.
     #[must_use]
     pub fn drv_path(&self) -> &StorePath {
