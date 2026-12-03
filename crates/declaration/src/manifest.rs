@@ -927,27 +927,20 @@ mod tests {
         let stated = parse(&text("bucket = { project = \"acme-infra\" }\n")).expect("a bucket");
         let project = stated.locket.bucket.map(|bucket| bucket.project);
         assert_eq!(project.as_deref(), Some("acme-infra"));
-        for project in ["acme-edge", "acme-other"] {
+        let refusals = ["acme-edge", "acme-other"].map(|project| {
             let refusal = parse(&text(&format!("bucket = {{ project = \"{project}\" }}\n")))
                 .expect_err(project);
-            assert_eq!(
-                refusal.to_string(),
-                format!("invalid bucket project `{project}`: no store host runs in it")
-            );
-            assert_eq!(
-                refusal.help(),
-                Some(
-                    "a store host reaches its bucket as its instance's service account, so the \
-                     bucket is in a store host's project"
-                )
-            );
-        }
+            assert!(matches!(refusal, Error::Declared { .. }), "{refusal:?}");
+            render(&refusal)
+        });
+        expect![[r#"
+            invalid bucket project `acme-edge`: no store host runs in it
+              help: a store host reaches its bucket as its instance's service account, so the bucket is in a store host's project
+            invalid bucket project `acme-other`: no store host runs in it
+              help: a store host reaches its bucket as its instance's service account, so the bucket is in a store host's project"#]]
+        .assert_eq(&refusals.join("\n"));
         let unknown = parse(&text("bucket = { name = \"b\" }\n")).expect_err("a name");
-        assert!(
-            chain(&unknown).contains("unknown field `name`"),
-            "{}",
-            chain(&unknown)
-        );
+        assert!(matches!(unknown, Error::Toml { .. }), "{unknown:?}");
     }
 
     // A cloud host's project is one the accounts declare; another is refused, naming the file

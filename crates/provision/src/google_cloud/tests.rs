@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Write as _;
 
+use expect_test::expect;
 use futures_util::future::LocalBoxFuture;
 use google_cloud_auth::credentials::anonymous;
 use serde_json::{Value as Json, json};
@@ -1535,11 +1536,9 @@ fn a_store_host_declares_the_bucket_and_its_service_account() {
     let refused = declared()
         .with_hosts(&long, [store()])
         .expect_err("a long service account");
-    assert_eq!(
-        refused.to_string(),
-        "invalid locket `a-locket-named-at-lengths` of store hosts in Google Cloud: its service \
-         account `a-locket-named-at-lengths-store` is longer than 30 characters"
-    );
+    assert!(matches!(refused, Error::Declared(_)), "{refused:?}");
+    expect![[r#"invalid locket `a-locket-named-at-lengths` of store hosts in Google Cloud: its service account `a-locket-named-at-lengths-store` is longer than 30 characters"#]]
+    .assert_eq(&refused.to_string());
 }
 
 // An instance whose service account changes is updated, which its plan line says restarts it;
@@ -1553,12 +1552,8 @@ fn a_service_account_restarts_its_instance_and_the_location_is_kept() {
     })
     .effects
     .update;
-    assert!(
-        effect.is_some_and(
-            |effect| effect.contains("restart for a machine type or a service account")
-        ),
-        "{effect:?}"
-    );
+    expect!["restart for a machine type or a service account, grow at next boot for a disk"]
+        .assert_eq(effect.expect("an instance's update effect"));
     assert!(kind::Kind::agrees(
         &Kind::Bucket,
         LOCATION,
