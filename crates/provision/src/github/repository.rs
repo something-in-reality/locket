@@ -9,11 +9,25 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json, json};
 
 use crate::http::{self, Answer};
+use crate::kind::{Effects, Exists, Info, Removal, Step};
 use crate::plan::{Fields, Listed};
 use crate::resource::Kind as ResourceKind;
 
 use super::deploy_key::DeployKey;
 use super::{Client, Kind, Refusal, Rejected, Reply};
+
+/// What the plan knows of a repository: it is archived, never deleted.
+pub(super) const INFO: Info = Info {
+    exists: Exists::OnRequest(Removal::Archive {
+        field: ARCHIVED,
+        past: "archived",
+    }),
+    effects: Effects {
+        remove: "archives the repository; GitHub keeps it",
+        ..Effects::PLAIN
+    },
+    ..Info::new(Step::Repository)
+};
 
 /// A repository's visibility: `public`, `private` or `internal`.
 pub(super) const VISIBILITY: &str = "visibility";

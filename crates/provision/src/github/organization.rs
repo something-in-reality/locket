@@ -5,10 +5,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
 use crate::http::Answer;
+use crate::kind::{Exists, Info, Step};
 use crate::plan::{Listed, fields};
 use crate::resource::Kind as ResourceKind;
 
 use super::{Kind, or_default};
+
+/// What the plan knows of the organization: it exists with its owner.
+pub(super) const INFO: Info = Info {
+    exists: Exists::WithParent,
+    ..Info::new(Step::Organization)
+};
 
 /// The organization field GitHub takes of an enterprise plan only.
 pub(super) const INTERNAL: &str = "members_can_create_internal_repositories";

@@ -7,10 +7,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
 use crate::http::Answer;
+use crate::kind::{Info, Step};
 use crate::plan::{Fields, Listed, Listing};
 use crate::resource::Kind as ResourceKind;
 
 use super::{Client, Kind, Reply, UserAnswer};
+
+/// What the plan knows of a membership.
+pub(super) const INFO: Info = Info::new(Step::Membership);
 
 /// A user's role in an organization.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

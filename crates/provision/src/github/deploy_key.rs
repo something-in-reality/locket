@@ -6,10 +6,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 
 use crate::http::{Answer, Unseen};
+use crate::kind::{Info, Step};
 use crate::plan::{Fields, Listed, Listing};
 use crate::resource::Kind as ResourceKind;
 
 use super::{Client, Kind, Rejected, Reply, read};
+
+/// What the plan knows of a deploy key: GitHub changes none of its fields.
+pub(super) const INFO: Info = Info {
+    replaced_by: &["key", "read_only"],
+    ..Info::new(Step::DeployKey)
+};
 
 /// `[deploy-keys."<title>"]`: a deploy key, in GitHub's fields.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

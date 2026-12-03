@@ -50,7 +50,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::Value as Json;
 
 use crate::http::{self, Answer, Attempt as _, CONNECT, Call, Failure, Pace, REQUEST, Unseen};
-use crate::kind::{self, Effects, Exists, Info, Removal, Step};
+use crate::kind::{self, Info};
 use crate::plan::{Fields, Listed, Listing, fields};
 use crate::provider::Provider;
 use crate::resource::Kind as ResourceKind;
@@ -165,31 +165,11 @@ impl kind::Kind for Kind {
     /// owner; a repository is archived, never deleted; GitHub changes none of a deploy key's
     /// fields.
     fn info(&self) -> &'static Info {
-        const ORGANIZATION: Info = Info {
-            exists: Exists::WithParent,
-            ..Info::new(Step::Organization)
-        };
-        const MEMBERSHIP: Info = Info::new(Step::Membership);
-        const REPOSITORY: Info = Info {
-            exists: Exists::OnRequest(Removal::Archive {
-                field: ARCHIVED,
-                past: "archived",
-            }),
-            effects: Effects {
-                remove: "archives the repository; GitHub keeps it",
-                ..Effects::PLAIN
-            },
-            ..Info::new(Step::Repository)
-        };
-        const DEPLOY_KEY: Info = Info {
-            replaced_by: &["key", "read_only"],
-            ..Info::new(Step::DeployKey)
-        };
         match self {
-            Kind::Organization => &ORGANIZATION,
-            Kind::Membership { .. } => &MEMBERSHIP,
-            Kind::Repository { .. } => &REPOSITORY,
-            Kind::DeployKey { .. } => &DEPLOY_KEY,
+            Kind::Organization => &organization::INFO,
+            Kind::Membership { .. } => &membership::INFO,
+            Kind::Repository { .. } => &repository::INFO,
+            Kind::DeployKey { .. } => &deploy_key::INFO,
         }
     }
 }
