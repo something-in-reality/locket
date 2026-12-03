@@ -325,7 +325,15 @@ The declaration keeps five rules:
   else to the port's one listener, behind a PROXY protocol v2 header naming the client, the
   gateway's port and, as `PP2_TYPE_AUTHORITY`, the listener, to its loopback port on its host;
   the service trusts the header from 127.0.0.1.
-- **Commands.** `deploy`, `diff`, `status`, `ssh`, `new`, `seal`, `update` and `image`, flat,
+- **Journal.** `locket logs` reads a host's journal as a query, not as records: journald holds
+  the entries, so nothing is stored twice. `protocol::journal::Protocol` is one irpc request on
+  ALPN `locket/journal/0` (unit, since, until, follow) answered by a stream of `Diagnostic`s,
+  the record a forwarded entry is; a NixOS host's `Platform::journal` serves it
+  (`daemon::systemd::journal::Server`) to every endpoint admission admits, and a Mac's serves
+  none. The forwarder and the query read the journal one way, `journal::Read` (matches, a start
+  at the head, after a cursor or at a time, an end time, follow), on a thread of their own
+  through libsystemd's sd-journal.
+- **Commands.** `deploy`, `diff`, `status`, `ssh`, `new`, `seal`, `update`, `image` and `logs`, flat,
   with `-C <DIR>` the one option, take a locket as an argument where one is needed (`ssh` as
   `<locket>/<host>` when a host's name is not unique on the chain). The plumbing a unit or host
   runs (`log`, `daemon`, `switch`, `sshd`) is hidden and listed by `locket help --all`.

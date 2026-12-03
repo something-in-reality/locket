@@ -48,6 +48,17 @@
 //! A host that loses its state directory loses only what it alone held: the forwarder sends its
 //! boot's journal again, the builder links each system it builds for the next `Declaration`, and
 //! a blob store fetches its closures again from the locket's other stores.
+//!
+//! # Journal
+//!
+//! `locket logs <host> [<unit>]` prints a NixOS host's journal without a shell on it: every
+//! unit's entries, or one unit's as `journalctl --unit` selects them (`stalwart` is
+//! `stalwart.service`), oldest first, one line each: time, unit, priority, message. `--since` and
+//! `--until` bound the entries by time, each an RFC 3339 timestamp or a span before now such as
+//! `1h`; `--follow` keeps printing each entry as the journal receives it. The host's process reads
+//! journald for each query and keeps nothing; it answers the locket's hosts and the owner's
+//! `locket`. A Mac's process has no journal to serve: its events are in its user's
+//! `~/Library/Logs/locket.log`.
 
 pub mod darwin;
 mod install;
