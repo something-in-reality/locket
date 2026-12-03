@@ -14,7 +14,8 @@
 //!   [`Membership::read`] reads a machine's from [`MEMBERSHIP`].
 //! - [`Secret::write`] seals a plaintext under the root at its source.
 //! - [`directory`] reads the declaration's directory as the store holds it.
-//! - [`accounts`] reads `accounts/`, which the lockets of a chain share.
+//! - [`accounts`] reads `accounts/`, which the lockets of a chain share, and opens each provider's
+//!   token; [`public`] holds a locket's gateway to its edge.
 //!
 //! # Files
 //!
@@ -203,7 +204,7 @@ mod secret;
 mod tree;
 mod unnamed;
 
-pub use accounts::{Hosts, Previous, accounts, unopened};
+pub use accounts::{Accounts, accounts, public};
 pub use app::{APPS, App, AppName};
 pub use error::{Error, Result};
 pub use host::{Class, Cloud, Declared, Guest, Host, Machine, StateVersion};

@@ -16,6 +16,10 @@ use crate::create::Disks;
 use crate::layout::{Count, Detail, Heading, Layout, Line, Mark, Name, Table};
 use crate::live::{Bar, Live};
 
+mod open;
+
+pub(super) use open::{Hosts, Previous, unopened};
+
 /// What the locket's evaluation and the log give the accounts section: the records the locket's
 /// modules state, what each host requires of the accounts, and the Resend domains each host's
 /// previous system sent from, by name.
@@ -23,7 +27,7 @@ use crate::live::{Bar, Live};
 pub(super) struct Required {
     pub(super) records: provision::dns::Records,
     pub(super) requirements: BTreeMap<identity::Name, provision::Requirements>,
-    pub(super) previous: declaration::Previous,
+    pub(super) previous: Previous,
 }
 
 /// The accounts section's plan: the accounts, and what each holds against its declaration.
@@ -50,19 +54,18 @@ impl<'a> Accounts<'a> {
     pub(super) async fn plan(
         infrastructure: &Path,
         root: &Seed<Root>,
-        hosts: declaration::Hosts<'_>,
+        hosts: Hosts<'_>,
         disks: Option<&'a Disks<'a>>,
         layout: &Layout,
         live: &Live,
     ) -> Result<Accounts<'a>> {
         let images = disks.map(|disks| disks as &'a dyn provision::Images);
-        let accounts =
-            declaration::accounts(infrastructure, root, hosts, images).with_context(|| {
-                format!(
-                    "failed to read `{}`",
-                    infrastructure.join(ACCOUNTS).display()
-                )
-            })?;
+        let accounts = open::open(infrastructure, root, hosts, images).with_context(|| {
+            format!(
+                "failed to read `{}`",
+                infrastructure.join(ACCOUNTS).display()
+            )
+        })?;
         let plan = accounts.plan_with(reading(&accounts, layout, live)).await;
         let accounts = Accounts { accounts, plan };
         accounts.imaged()?;
@@ -578,7 +581,7 @@ pub(super) mod tests {
         let unread = Accounts::plan(
             infrastructure.path(),
             &root,
-            declaration::Hosts::Absent,
+            Hosts::Absent,
             None,
             &Layout::default(),
             &Live::new(&Layout::default()),
