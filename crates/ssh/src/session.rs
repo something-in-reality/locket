@@ -46,7 +46,7 @@ const SSH_VDISABLE: u32 = 255;
 pub async fn open(
     endpoint: &Endpoint,
     host: EndpointId,
-) -> Result<impl AsyncRead + AsyncWrite + Unpin + Send + 'static> {
+) -> Result<impl AsyncRead + AsyncWrite + Unpin + Send + 'static + use<>> {
     let connection = endpoint
         .connect(host, crate::ALPN)
         .await

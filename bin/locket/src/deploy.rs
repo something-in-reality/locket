@@ -187,8 +187,8 @@ pub(crate) async fn run(
             .filter(|host| host.class() == Class::Nixos)
             .map(|host| host.name().clone());
         let client = ssh::client(&root, key, declaration.name(), nixos, Some(&infrastructure));
-        let (flake, client) = match (flake, client) {
-            (Ok(flake), Ok(client)) => (flake, client),
+        let flake = match (flake, client) {
+            (Ok(flake), Ok(_)) => flake,
             (Err(error), _) | (_, Err(error)) => {
                 let accounts = accounts(declaration::Hosts::Unevaluated).await;
                 let sections =
@@ -196,7 +196,7 @@ pub(crate) async fn run(
                 return sections.await.0;
             }
         };
-        let credentials = Credentials::new(declaration, &root, client);
+        let credentials = Credentials::new(declaration, &root, reach.endpoint().clone());
         let disks = Disks::new(&flake, &root);
         let nodename = darwin::nodename();
         let mac = Mac::find(&disks, &nodename);

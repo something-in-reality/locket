@@ -20,18 +20,19 @@
 //! to connect, and a Mac's sshd refuses root.
 
 use std::collections::BTreeSet;
-use std::convert::Infallible;
-use std::io;
-use std::os::unix::process::CommandExt as _;
+use std::io::{self, Cursor};
 use std::path::{Path, PathBuf};
+use std::process::{ExitCode, Stdio};
 use std::str::FromStr;
 
 use anyhow::{Context as _, Result, bail};
 use declaration::Class;
-use identity::{Name, Root, Seed};
+use identity::{Host, Name, Root, Seed};
+use iroh::Endpoint;
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite};
 use tokio::net::UnixStream;
 
-use crate::reach::Reach;
+use crate::reach::{self, Reach};
 use crate::settings::{self, HostRef, Settings, Source};
 
 /// The host and the user `locket ssh` names: `[USER@][LOCKET/]HOST`.
@@ -60,11 +61,13 @@ impl FromStr for Target {
     }
 }
 
-/// Writes the client's configuration for the target, and for the NixOS hosts its locket declares
-/// when it runs among the locket's files, then replaces this process with `ssh` to the target,
-/// running `command` there, or the user's login shell when it is empty. Returns only the reason
-/// `ssh` failed to start.
-pub(crate) fn run(settings: &Settings, target: Target, command: &[String]) -> Result<Infallible> {
+/// Opens an SSH session to the target as its user, or this process's user, and runs `command`
+/// there with this process's standard streams, or the user's login shell when it is empty, as
+/// [`ssh::Session::attach`] runs it. Returns the command's exit code.
+///
+/// It also writes the client's configuration of OpenSSH's `ssh` for the target, and for the
+/// NixOS hosts its locket declares when it runs among the locket's files.
+pub(crate) async fn run(settings: &Settings, target: Target, command: &[String]) -> Result<ExitCode> {
     let source = match settings::nearest(&settings.start(Path::new("."))?) {
         Some(top) => {
             let (name, file) = settings.locket_of(&top, &target.host)?;
@@ -92,13 +95,101 @@ pub(crate) fn run(settings: &Settings, target: Target, command: &[String]) -> Re
             (membership, hosts, None)
         }
     };
-    let client = client(&root, &key, membership.name(), hosts, top.as_deref())?;
-    let destination = match &target.user {
-        Some(user) => format!("{user}@{host}"),
-        None => host.to_string(),
+    client(&root, &key, membership.name(), hosts, top.as_deref())?;
+    let user = match target.user {
+        Some(user) => user,
+        None => local_user()?,
     };
-    let error = client.ssh(&destination, command)?.exec();
-    Err(error).context("failed to run ssh")
+    let seed = root.child(membership.name()).child(host);
+    let reach = Reach::new(&membership, &root, [], reach::endpoint(&membership)).await?;
+    let exit = reach
+        .close_after(async {
+            let session = session(reach.endpoint(), &seed, host, &user).await?;
+            let exit = session.attach(command).await;
+            // The command has ended: a connection that fails to close carries nothing more.
+            let _ = session.close().await;
+            match exit {
+                Err(ssh::Error::Output(error)) => Err(crate::output(error)),
+                exit => exit.with_context(|| format!("failed to run the session on host `{host}`")),
+            }
+        })
+        .await?;
+    Ok(ExitCode::from(exit.code()))
+}
+
+/// Opens an SSH session as `user` to host `name`, whose seed is `seed`: to a guest of this Mac
+/// through its hypervisor when the guest answers there ([`guest`]), and otherwise over iroh
+/// through `endpoint`.
+///
+/// # Errors
+///
+/// The host failing to answer, its key differing from the derived one, and the user being
+/// refused.
+pub(crate) async fn session(
+    endpoint: &Endpoint,
+    seed: &Seed<Host>,
+    name: &Name,
+    user: &str,
+) -> Result<ssh::Session> {
+    let keys = ssh::Keys::from(seed);
+    let connected = match guest(name).await {
+        Some(stream) => ssh::Session::connect(stream, &keys, user).await,
+        None => match ssh::open(endpoint, seed.id().into()).await {
+            Ok(stream) => ssh::Session::connect(stream, &keys, user).await,
+            Err(error) => Err(error),
+        },
+    };
+    connected.with_context(|| format!("failed to connect to host `{name}` as `{user}`"))
+}
+
+/// Returns the name of this process's user, whom a target without a user names.
+fn local_user() -> Result<String> {
+    let name = uzers::get_current_username().context("this process's user not found")?;
+    name.into_string()
+        .map_err(|name| anyhow::anyhow!("invalid user name `{}`: not UTF-8", name.display()))
+}
+
+/// The hypervisor's program below the home of the user it runs its guests as, where the Mac's
+/// system installs it.
+const HYPERVISOR: &str = "Applications/Hypervisor.app/Contents/MacOS/hypervisor";
+
+/// Returns a stream to the sshd of this Mac's guest `name` through its hypervisor, where this
+/// machine is a Mac holding the guest's configuration and the guest answers there; otherwise
+/// `None`, and the guest is reached over iroh.
+async fn guest(name: &Name) -> Option<impl AsyncRead + AsyncWrite + Unpin + Send + 'static + use<>> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let file = Path::new(build::GUESTS).join(format!("{name}.toml"));
+    let home = std::env::home_dir()?;
+    if !file.exists() {
+        return None;
+    }
+    hypervisor(&home.join(HYPERVISOR), &file).await
+}
+
+/// Returns a stream to the sshd of the guest whose configuration is `file`, which `hypervisor
+/// connect` joins over the hypervisor's own channel to the guest, or `None` when it ends or
+/// fails before its first byte, as for a guest without the hypervisor's module.
+async fn hypervisor(
+    hypervisor: &Path,
+    file: &Path,
+) -> Option<impl AsyncRead + AsyncWrite + Unpin + Send + 'static + use<>> {
+    // A hypervisor that fails to start or to answer leaves the guest to iroh.
+    let mut child = tokio::process::Command::new(hypervisor)
+        .arg("connect")
+        .arg(file)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .ok()?;
+    let input = child.stdin.take().expect("standard input is piped");
+    let mut output = child.stdout.take().expect("standard output is piped");
+    let mut first = [0; 1];
+    match output.read(&mut first).await {
+        Ok(1) => Some(tokio::io::join(Cursor::new(first).chain(output), input)),
+        _ => None,
+    }
 }
 
 /// Writes the client's configuration of the locket `name` under `root`, the key at `key`, to
@@ -197,10 +288,6 @@ fn proxy_command(top: Option<&Path>, key: &Path, name: &Name) -> Result<String> 
     let home = std::env::home_dir().context("home directory not found")?;
     direct(&home.join(HYPERVISOR), &proxy)
 }
-
-/// The hypervisor's program below the home of the user it runs its guests as, where the Mac's
-/// system installs it.
-const HYPERVISOR: &str = "Applications/Hypervisor.app/Contents/MacOS/hypervisor";
 
 /// Returns the `ProxyCommand` that reaches a guest of this Mac through `hypervisor`, the
 /// hypervisor's program, and any other host through `proxy`: where this machine holds the
@@ -353,6 +440,40 @@ mod tests {
             ["-C", top, "proxy", "--key", key_path, "dev", "%n"]
         );
         assert_eq!(words(None)[1..], ["proxy", "--key", key_path, "dev", "%n"]);
+    }
+
+    // A guest is reached through its hypervisor when `connect` answers, its first byte kept;
+    // one that ends or fails to start before its first byte leaves the guest to iroh.
+    #[tokio::test]
+    async fn a_guest_answers_through_its_hypervisor_or_not_at_all() {
+        use std::os::unix::fs::PermissionsExt as _;
+        use tokio::io::AsyncWriteExt as _;
+
+        let dir = tempfile::tempdir().expect("a directory");
+        let program = |name: &str, script: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).expect("a script");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                .expect("an executable");
+            path
+        };
+        let file = dir.path().join("dev-3.toml");
+        let script = format!(
+            "test \"$1 $2\" = \"connect {}\" || exit 1; printf guest; cat",
+            file.display()
+        );
+        let answering = program("answering", &script);
+        let mut stream = hypervisor(&answering, &file)
+            .await
+            .expect("an answering guest");
+        let silent = program("silent", "exit 1");
+        assert!(hypervisor(&silent, &file).await.is_none());
+        assert!(hypervisor(&dir.path().join("absent"), &file).await.is_none());
+
+        stream.write_all(b" and host").await.expect("a write");
+        let mut read = [0; 14];
+        stream.read_exact(&mut read).await.expect("the output");
+        assert_eq!(&read, b"guest and host");
     }
 
     // On a Mac the command is one shell script: the hypervisor's `connect` for a guest whose

@@ -1,20 +1,22 @@
 //! Each NixOS host's credential held to the one the declaration derives: `diff` has each host
 //! compare the credential at its [`PATH`] with the derived one, and `deploy` has each host whose
 //! credential differs write the derived one there and restart its process, which reads it at
-//! start. Each runs over `locket ssh root@<host>`. The credential crosses only ssh's standard
-//! input: the host compares and writes it, and neither side prints it.
+//! start. Each runs over an SSH session as root, as `locket ssh root@<host>` opens it. The
+//! credential crosses only the command's standard input: the host compares and writes it, and
+//! neither side prints it.
 //!
 //! A host that cannot be reached is listed, and the next `deploy` checks it again.
 
 use std::collections::BTreeMap;
-use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use declaration::{Class, Locket};
-use futures_util::future;
+use futures_util::future::{self, BoxFuture, FutureExt as _};
 use identity::{Name, Root, Seed};
-use tokio::io::AsyncWriteExt as _;
+use iroh::Endpoint;
+use zeroize::Zeroizing;
 
 /// The credential's path on a NixOS host: [`identity::Credential::NAME`] at the root of its ESP,
 /// which systemd hands `locket.service`.
@@ -34,8 +36,11 @@ pub(crate) enum Held {
     Unreached(String),
 }
 
-/// How a command reaches a host: `locket ssh root@<host>`'s client, which runs `argv` there.
-type Remote = Box<dyn Fn(&Name, &[String]) -> Result<std::process::Command> + Send + Sync>;
+/// How a command reaches a host: runs `argv` on the host as root with the input given, and
+/// returns its exit code.
+type Remote = Box<
+    dyn Fn(&Name, Vec<String>, Zeroizing<Vec<u8>>) -> BoxFuture<'static, Result<u8>> + Send + Sync,
+>;
 
 /// The credentials of a declaration's NixOS hosts, under the root seed, and how each host is
 /// reached.
@@ -48,10 +53,23 @@ pub(crate) struct Credentials<'a> {
 
 impl<'a> Credentials<'a> {
     /// Returns the credentials of `declaration`'s NixOS hosts under `root`, each host reached as
-    /// root through `client`.
-    pub(crate) fn new(declaration: &'a Locket, root: &'a Seed<Root>, client: ssh::Client) -> Self {
-        let remote =
-            move |host: &Name, argv: &[String]| Ok(client.ssh(&format!("root@{host}"), argv)?);
+    /// root over an SSH session through `endpoint`.
+    pub(crate) fn new(declaration: &'a Locket, root: &'a Seed<Root>, endpoint: Endpoint) -> Self {
+        let locket = Arc::new(root.child(declaration.name()));
+        let remote = move |host: &Name, argv: Vec<String>, input: Zeroizing<Vec<u8>>| {
+            let (locket, endpoint, host) = (Arc::clone(&locket), endpoint.clone(), host.clone());
+            async move {
+                let seed = locket.child(&host);
+                let session = crate::ssh::session(&endpoint, &seed, &host, "root").await?;
+                let sink = tokio::io::sink;
+                let exit = session.exec(&argv, &input[..], sink(), sink()).await;
+                // The command has ended: a connection that fails to close carries nothing more.
+                let _ = session.close().await;
+                let exit = exit.with_context(|| format!("failed to run a command on host `{host}`"))?;
+                Ok(exit.code())
+            }
+            .boxed()
+        };
         Credentials {
             declaration,
             root,
@@ -64,11 +82,7 @@ impl<'a> Credentials<'a> {
     /// answers it holds: a locket whose hosts are not reached over ssh.
     #[cfg(test)]
     pub(crate) fn held(declaration: &'a Locket, root: &'a Seed<Root>) -> Self {
-        let remote = |_: &Name, _: &[String]| {
-            let mut command = std::process::Command::new("sh");
-            command.args(["-c", "cat > /dev/null"]);
-            Ok(command)
-        };
+        let remote = |_: &Name, _: Vec<String>, _: Zeroizing<Vec<u8>>| async { Ok(0) }.boxed();
         Credentials {
             declaration,
             root,
@@ -118,7 +132,7 @@ impl<'a> Credentials<'a> {
 
     /// Runs `cmp` of standard input with the file at [`PATH`] on `host`. With no file there it
     /// reads standard input to its end and exits 1.
-    async fn compare(&self, host: &Name) -> Result<i32> {
+    async fn compare(&self, host: &Name) -> Result<u8> {
         let path = shlex::try_quote(&self.path)?;
         let script =
             format!("if test -e {path}; then cmp -s - {path}; else cat > /dev/null; exit 1; fi");
@@ -148,31 +162,11 @@ impl<'a> Credentials<'a> {
 
     /// Runs `argv` on `host` with the credential the declaration derives for it on standard
     /// input, and returns its exit code, within [`ANSWER`].
-    async fn run(&self, host: &Name, argv: &[String]) -> Result<i32> {
+    async fn run(&self, host: &Name, argv: &[String]) -> Result<u8> {
         let credential = self
             .declaration
             .credential(self.root, self.declaration.host(host)?)?;
-        let mut command = tokio::process::Command::from((self.remote)(host, argv)?);
-        command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        let answered = async {
-            let mut child = command.spawn().context("failed to run ssh")?;
-            let mut input = child.stdin.take().context("ssh's standard input")?;
-            input.write_all(&credential.to_bytes()).await?;
-            drop(input);
-            let output = child.wait_with_output().await?;
-            match output.status.code() {
-                Some(255) | None => {
-                    let said = String::from_utf8_lossy(&output.stderr);
-                    let said = said.lines().last().unwrap_or("no answer").trim();
-                    bail!("failed to reach host `{host}`: {said}")
-                }
-                Some(code) => Ok(code),
-            }
-        };
+        let answered = (self.remote)(host, argv.to_vec(), credential.to_bytes());
         tokio::time::timeout(ANSWER, answered)
             .await
             .with_context(|| format!("host `{host}` did not answer within {ANSWER:?}"))?
@@ -196,6 +190,26 @@ mod tests {
 
     fn name(text: &str) -> Name {
         text.parse().expect("a name")
+    }
+
+    /// Runs `argv` here as a host's shell runs it, with `input` on standard input and `path` as
+    /// `PATH`, and returns its exit code.
+    async fn local(argv: &[String], input: &[u8], path: &str) -> Result<u8> {
+        use std::process::Stdio;
+        use tokio::io::AsyncWriteExt as _;
+
+        let mut child = tokio::process::Command::new("sh")
+            .arg("-c")
+            .arg(shlex::try_join(argv.iter().map(String::as_str))?)
+            .env("PATH", path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()?;
+        let mut stdin = child.stdin.take().expect("standard input is piped");
+        stdin.write_all(input).await?;
+        drop(stdin);
+        let status = child.wait().await?;
+        Ok(u8::try_from(status.code().context("a signal ended the command")?)?)
     }
 
     /// Opens, under `root`, a declaration in `dir` of two NixOS hosts, `a` and `b`, and a Mac
@@ -246,16 +260,15 @@ mod tests {
             bin.display(),
             std::env::var("PATH").unwrap_or_default()
         );
-        let remote = move |host: &Name, argv: &[String]| {
-            if host.as_str() != "a" {
-                bail!("failed to connect to host `{host}`");
+        let remote = move |host: &Name, argv: Vec<String>, input: Zeroizing<Vec<u8>>| {
+            let (host, path) = (host.clone(), path.clone());
+            async move {
+                if host.as_str() != "a" {
+                    bail!("failed to connect to host `{host}`");
+                }
+                local(&argv, &input, &path).await
             }
-            let mut command = std::process::Command::new("sh");
-            command
-                .arg("-c")
-                .arg(shlex::try_join(argv.iter().map(String::as_str))?)
-                .env("PATH", &path);
-            Ok(command)
+            .boxed()
         };
         let held = dir.path().join("locket");
         let credentials = Credentials {
@@ -308,13 +321,16 @@ mod tests {
         let declaration = declaration(dir.path(), &root);
         let attempts = Arc::new(AtomicUsize::new(0));
         let counted = Arc::clone(&attempts);
-        let remote = move |host: &Name, _: &[String]| {
-            if counted.fetch_add(1, Ordering::SeqCst) == 0 {
-                bail!("failed to connect to host `{host}`");
+        let remote = move |host: &Name, _: Vec<String>, _: Zeroizing<Vec<u8>>| {
+            let unreached = counted.fetch_add(1, Ordering::SeqCst) == 0;
+            let host = host.clone();
+            async move {
+                if unreached {
+                    bail!("failed to connect to host `{host}`");
+                }
+                Ok(0)
             }
-            let mut command = std::process::Command::new("sh");
-            command.args(["-c", "cat > /dev/null"]);
-            Ok(command)
+            .boxed()
         };
         let credentials = Credentials {
             declaration: &declaration,

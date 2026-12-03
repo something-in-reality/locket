@@ -432,7 +432,7 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
             watch,
             long,
         } => status::run(settings, locket.as_ref(), watch, long).await?,
-        Command::Ssh { host, command } => match ssh::run(settings, host, &command)? {},
+        Command::Ssh { host, command } => return ssh::run(settings, host, &command).await,
         Command::New {
             app: Some(NewApp::App { name }),
             ..
