@@ -31,31 +31,30 @@ let
 
   # What claims each port of the gateway: a listener of a host, its names, and whether it opens
   # with TLS; the gateway itself on port 80, and on port 443 for its apps' domains.
-  claims =
-    [
-      {
-        port = 80;
-        by = "the gateway";
-        names = [ ];
-        implicit-tls = false;
-      }
-      {
-        port = 443;
-        by = "the gateway's apps";
-        names = lib.attrNames gateway.routes;
-        implicit-tls = true;
-      }
-    ]
-    ++ lib.concatLists (
-      lib.mapAttrsToList (
-        host:
-        map (listener: {
-          inherit (listener) port implicit-tls;
-          by = "listener `${listener.name}` of host `${host}`";
-          names = [ listener.name ];
-        })
-      ) listeners
-    );
+  claims = [
+    {
+      port = 80;
+      by = "the gateway";
+      names = [ ];
+      implicit-tls = false;
+    }
+    {
+      port = 443;
+      by = "the gateway's apps";
+      names = lib.attrNames gateway.routes;
+      implicit-tls = true;
+    }
+  ]
+  ++ lib.concatLists (
+    lib.mapAttrsToList (
+      host:
+      map (listener: {
+        inherit (listener) port implicit-tls;
+        by = "listener `${listener.name}` of host `${host}`";
+        names = [ listener.name ];
+      })
+    ) listeners
+  );
   ports = lib.unique (map (claim: claim.port) claims);
   claimed = port: lib.filter (claim: claim.port == port) claims;
 
@@ -153,7 +152,11 @@ in
     {
       locket.ingress =
         lib.optionalAttrs (cfg.listeners != [ ]) { inherit (cfg) listeners; }
-        // lib.optionalAttrs (gateway != null) { gateway = gateway // { inherit listeners; }; };
+        // lib.optionalAttrs (gateway != null) {
+          gateway = gateway // {
+            inherit listeners;
+          };
+        };
       assertions = map (listener: {
         assertion = gateways != [ ];
         message = "missing role `gateway` for listener `${listener.name}` on host `${cfg.name}`\nhelp: the gateway is the locket's public edge, a cloud host its file names in `[roles] gateway`, which serves each listener's port";
@@ -172,7 +175,9 @@ in
         }) ports
         ++ map (port: {
           assertion = shared port;
-          message = "port ${toString port} claimed by ${lib.concatMapStringsSep " and " (claim: claim.by) (claimed port)}\nhelp: services share a port only when each sets `implicit-tls` and has a name of its own";
+          message = "port ${toString port} claimed by ${
+            lib.concatMapStringsSep " and " (claim: claim.by) (claimed port)
+          }\nhelp: services share a port only when each sets `implicit-tls` and has a name of its own";
         }) ports
         ++ map (domain: {
           assertion = false;

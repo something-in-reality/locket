@@ -441,7 +441,9 @@
             ];
             served = ingress mail true;
             edge = served.edge.config;
-            refused = listener: gateway: refusals (ingress (mail ++ [ listener ]) gateway).${if gateway then "edge" else "dev-5"};
+            refused =
+              listener: gateway:
+              refusals (ingress (mail ++ [ listener ]) gateway).${if gateway then "edge" else "dev-5"};
           in
           assert lib.all (port: lib.elem port edge.networking.firewall.allowedTCPPorts) [
             25
@@ -449,18 +451,21 @@
             443
             993
           ];
-          assert edge.locket.names == [
-            "example.org"
-            "mail.example.org"
-          ];
-          assert map (listener: listener.port) edge.locket.process.gateway.listeners.dev-5 == [
-            25
-            993
-          ];
-          assert map (listener: listener.local) served.dev-5.config.locket.process.listeners == [
-            10025
-            10993
-          ];
+          assert
+            edge.locket.names == [
+              "example.org"
+              "mail.example.org"
+            ];
+          assert
+            map (listener: listener.port) edge.locket.process.gateway.listeners.dev-5 == [
+              25
+              993
+            ];
+          assert
+            map (listener: listener.local) served.dev-5.config.locket.process.listeners == [
+              10025
+              10993
+            ];
           assert !(edge.locket.process ? listeners);
           assert refusals served.edge == [ ] && refusals served.dev-5 == [ ];
           assert

@@ -201,14 +201,17 @@ in
 
   config = {
     # Each service's secrets, and each of the host's users' of those locket.secrets names.
-    locket.process = configuration.process // config.locket.ingress // {
-      secrets = {
-        services = lib.mapAttrs (_: opened) services;
-        users = lib.genAttrs config.locket.users (
-          user: lib.intersectAttrs config.locket.secrets (readable.users.${user} or { })
-        );
+    locket.process =
+      configuration.process
+      // config.locket.ingress
+      // {
+        secrets = {
+          services = lib.mapAttrs (_: opened) services;
+          users = lib.genAttrs config.locket.users (
+            user: lib.intersectAttrs config.locket.secrets (readable.users.${user} or { })
+          );
+        };
       };
-    };
 
     # A ramfs, which never swaps: secrets stay in memory, as sops-nix and agenix keep theirs.
     systemd.mounts = [
