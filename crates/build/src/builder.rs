@@ -64,11 +64,15 @@ mod tests {
         text.parse().expect("a name")
     }
 
-    /// Opens the declaration of `locket`, the text of a locket's file that imports nothing.
+    /// Opens the declaration of `locket`, the text of a locket's file that imports nothing, beside
+    /// the Google Cloud project `acme-infra`.
     fn declared(locket: &str) -> Locket {
         let declaration = tempfile::tempdir().expect("a directory");
         let dir = declaration.path().join("chain");
         fs::create_dir_all(&dir).expect("the clusters' directory");
+        let projects = declaration.path().join("accounts/google-cloud");
+        fs::create_dir_all(&projects).expect("the provider's directory");
+        fs::write(projects.join("acme-infra.toml"), "").expect("the project's file");
         let file = dir.join("dev.toml");
         fs::write(&file, locket).expect("the locket's file");
         Locket::open(&file, &known_root()).expect("the declaration")

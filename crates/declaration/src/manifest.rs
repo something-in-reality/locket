@@ -187,8 +187,7 @@ fn role<'de, D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Vec<N
 fn refuse_defaults<'de, D: Deserializer<'de>>(_: D) -> std::result::Result<(), D::Error> {
     Err(D::Error::custom(
         "unsupported `[defaults]`: each host states its own `modules` and `users`, the locket \
-         states `[locket] state-version`, and a cloud host's project is its `system`'s `project` \
-         or else the one `accounts/google-cloud/<project>.toml`",
+         states `[locket] state-version`, and a cloud host's project is its `system`'s `project`",
     ))
 }
 
@@ -246,8 +245,8 @@ impl Document {
         }
     }
 
-    /// Returns the machine that runs host `name`, a cloud host's project its own or else the one
-    /// of `projects`, the Google Cloud projects the accounts declare.
+    /// Returns the machine that runs host `name`, a cloud host's in one of `projects`, the Google
+    /// Cloud projects the accounts declare.
     ///
     /// # Panics
     ///
@@ -255,28 +254,20 @@ impl Document {
     ///
     /// # Errors
     ///
-    /// [`Error::Declared`] for a cloud host that states no project when the accounts declare
-    /// none, or more than one.
+    /// [`Error::Declared`] for a cloud host whose project the accounts do not declare.
     pub(crate) fn machine(&self, name: &Name, projects: &BTreeSet<String>) -> Result<Machine> {
-        let only = match projects.len() {
-            1 => projects.first().map(String::as_str),
-            _ => None,
-        };
-        let machine = self.hosts[name].machine.clone().placed(only);
-        machine.ok_or_else(|| {
-            let accounts = format!("{ACCOUNTS}/{}", Provider::GoogleCloud);
-            Error::declared(if projects.is_empty() {
-                format!(
-                    "missing project of cloud host `{name}`: declare it as \
-                     `{accounts}/<project>.toml`"
-                )
-            } else {
-                format!(
-                    "ambiguous project of cloud host `{name}`: state `project` in its `system`, \
-                     one of the files of `{accounts}/`"
-                )
-            })
-        })
+        let machine = &self.hosts[name].machine;
+        if let Machine::Cloud(cloud) = machine
+            && !projects.contains(cloud.project())
+        {
+            let project = cloud.project();
+            return Err(Error::declared(format!(
+                "unknown project `{project}` of host `{name}`: declare it as \
+                 `{ACCOUNTS}/{}/{project}.toml`",
+                Provider::GoogleCloud
+            )));
+        }
+        Ok(machine.clone())
     }
 
     /// Returns whether the host `name` is a Mac: a machine of its own on Darwin.
@@ -745,7 +736,7 @@ mod tests {
         let instance = "system = { project = \"acme-infra\", zone = \"us-central1-a\", \
                         machine-type = \"c4a-standard-4\", disk = \"100GiB\" }";
         let document = parse(&host(instance)).expect("a cloud host");
-        let machine = document.machine(&name("forge"), &BTreeSet::new());
+        let machine = document.machine(&name("forge"), &BTreeSet::from(["acme-infra".to_owned()]));
         let Machine::Cloud(cloud) = machine.expect("a machine") else {
             panic!("an instance");
         };
@@ -780,6 +771,10 @@ mod tests {
             (
                 String::from("system = { project = \"acme-infra\", zone = \"us-central1-a\" }"),
                 "missing field `machine-type`",
+            ),
+            (
+                instance.replace("project = \"acme-infra\", ", ""),
+                "missing field `project`",
             ),
             (
                 instance.replace(" }", ", memory = \"1GiB\" }"),
@@ -832,45 +827,27 @@ mod tests {
         assert_eq!(kinds, ["macOS", "aarch64-linux", "laptop", "GCP"]);
     }
 
-    // A cloud host states its project, or takes the one project the accounts declare; one that
-    // states none is refused by name where they declare none or several.
+    // A cloud host's project is one the accounts declare; another is refused, naming the file
+    // that declares it.
     #[test]
-    fn a_cloud_host_takes_the_one_declared_project() {
-        let instance = "system = { zone = \"us-central1-a\", machine-type = \"c4a-standard-4\", \
-                        disk = \"100GiB\" }";
+    fn a_cloud_host_names_a_declared_project() {
         let text = with("store = [\"a\"]")
-            + &format!(
-                "[hosts.forge]\n{instance}\n[hosts.edge]\n{}\n",
-                instance.replace("{ zone", "{ project = \"other\", zone")
-            );
+            + "[hosts.forge]\nsystem = { project = \"acme-infra\", zone = \"us-central1-a\", \
+               machine-type = \"c4a-standard-4\", disk = \"100GiB\" }\n";
         let document = parse(&text).expect("the declaration");
-        let project = |projects: &[&str], host: &str| {
-            let projects = projects.iter().map(|&project| project.to_owned()).collect();
-            document
-                .machine(&name(host), &projects)
-                .map(|machine| match machine {
-                    Machine::Cloud(cloud) => cloud.project().to_owned(),
-                    _ => panic!("an instance"),
-                })
-                .map_err(|refused| chain(&refused))
-        };
-        assert_eq!(
-            project(&["acme-infra"], "forge"),
-            Ok(String::from("acme-infra"))
+        let projects = |projects: &[&str]| projects.iter().map(|&p| p.to_owned()).collect();
+        let machine = document.machine(&name("forge"), &projects(&["acme-infra", "other"]));
+        assert!(matches!(machine, Ok(Machine::Cloud(cloud)) if cloud.project() == "acme-infra"));
+        let refusal = chain(
+            &document
+                .machine(&name("forge"), &projects(&["other"]))
+                .expect_err("an undeclared project"),
         );
-        assert_eq!(project(&["acme-infra"], "edge"), Ok(String::from("other")));
-        assert_eq!(project(&[], "edge"), Ok(String::from("other")));
-        let refusal = project(&[], "forge").expect_err("no project");
         assert!(
             refusal.contains(
-                "missing project of cloud host `forge`: declare it as \
-                 `accounts/google-cloud/<project>.toml`"
+                "unknown project `acme-infra` of host `forge`: declare it as \
+                 `accounts/google-cloud/acme-infra.toml`"
             ),
-            "{refusal}"
-        );
-        let refusal = project(&["acme-infra", "other"], "forge").expect_err("two projects");
-        assert!(
-            refusal.contains("ambiguous project of cloud host `forge`"),
             "{refusal}"
         );
     }

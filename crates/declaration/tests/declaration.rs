@@ -1020,17 +1020,16 @@ async fn unread_beside(dir: &Path, hosts: Hosts<'_>) -> Vec<String> {
         .collect()
 }
 
-// A cloud host resolves with its instance, in the one project `accounts/` declares where it
-// names none, and once evaluated declares its project's resources beside the accounts of
-// `accounts/`, its firewall rule admitting the ports its system's firewall admits: a project its
-// hosts name is read, here unread for its missing token; without the locket, or with one not
-// evaluated, it is not read; a cloud host without requirements, one naming a project `accounts/`
-// does not declare, and one naming none beside two declared projects are refused.
+// A cloud host resolves with its instance in the project it names, and once evaluated declares
+// its project's resources beside the accounts of `accounts/`, its firewall rule admitting the
+// ports its system's firewall admits: a project its hosts name is read, here unread for its
+// missing token; without the locket, or with one not evaluated, it is not read; a cloud host
+// without requirements, and one naming a project `accounts/` does not declare, are refused.
 #[tokio::test(flavor = "multi_thread")]
 async fn cloud_hosts_declare_their_projects_resources() {
     let dir = fixture_copy();
     rewrite(dir.path(), MANIFEST, |text| {
-        text + "\n[hosts.forge]\nsystem = { zone = \"us-central1-a\", \
+        text + "\n[hosts.forge]\nsystem = { project = \"acme-infra\", zone = \"us-central1-a\", \
                 machine-type = \"c4a-standard-4\", disk = \"100GiB\" }\n"
     });
     let projects = dir.path().join("accounts/google-cloud");
@@ -1088,32 +1087,14 @@ async fn cloud_hosts_declare_their_projects_resources() {
     );
 
     rewrite(dir.path(), MANIFEST, |text| {
-        text.replace("{ zone", "{ project = \"other-project\", zone")
+        text.replace("project = \"acme-infra\"", "project = \"other-project\"")
     });
-    let declaration = open(dir.path()).expect("the declaration");
-    let refused = declaration::accounts(
-        dir.path(),
-        &known_root(),
-        Hosts::Evaluated(&declaration, &requirements, &BTreeMap::new()),
-        None,
-    )
-    .expect_err("an undeclared project");
+    let refused = open(dir.path()).expect_err("an undeclared project");
     assert!(
         chain(&refused).contains(
             "unknown project `other-project` of host `forge`: declare it as \
              `accounts/google-cloud/other-project.toml`"
         ),
-        "{}",
-        chain(&refused)
-    );
-
-    fs::write(projects.join("other-project.toml"), "").expect("a second project");
-    rewrite(dir.path(), MANIFEST, |text| {
-        text.replace("{ project = \"other-project\", zone", "{ zone")
-    });
-    let refused = open(dir.path()).expect_err("an ambiguous project");
-    assert!(
-        chain(&refused).contains("ambiguous project of cloud host `forge`"),
         "{}",
         chain(&refused)
     );

@@ -101,9 +101,9 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
   kind of machine comes to exist one way (`bin/locket/src/create.rs`): a Mac by `deploy` on it; a
   machine of its own from the image `locket image` writes below `~/.cache/locket/`; a guest by
   `deploy` on its Mac, run by the hypervisor (an input of locket's flake); a cloud host by
-  `deploy`'s accounts section, in the project its `system` names, or else the one
-  `accounts/google-cloud/` declares. A cloud host holding `builder` needs about 8 GB of memory, to
-  build locket. A Mac's system writes each guest's file for the hypervisor
+  `deploy`'s accounts section, in the project its `system` names, which
+  `accounts/google-cloud/<project>.toml` declares. A cloud host holding `builder` needs about 8 GB
+  of memory, to build locket. A Mac's system writes each guest's file for the hypervisor
   (`crates/build/nix/modules/darwin/guests.nix`, its keys in the hypervisor's CLAUDE.md "Interface")
   from the guest's `system` table, `memory`, `disk`, `shares` and `nested-virtualization`, and from
   the guest's own system its devices, `crates/build/nix/modules/devices.nix`'s options:
@@ -209,9 +209,8 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
   (`programs.ssh.extraConfig`), so plain `ssh <host>` works there too.
 - **Accounts.** `accounts/<provider>/<account>.toml`, one file per account beside the provider's
   sealed token; a directory there is refused, naming the file. A Google Cloud project is an empty
-  `<project>.toml`; a cloud host that names no project takes the one declared, and is refused where
-  several are. An account matches its declaration: removing a declared thing removes it, and
-  `archived = true` keeps a repository and freezes it; `diff` is where a removal is seen before it
+  `<project>.toml`; a cloud host names its own, and one the accounts do not declare is refused. An
+  account matches its declaration: removing a declared thing removes it, and `archived = true` keeps a repository and freezes it; `diff` is where a removal is seen before it
   happens. `deploy` reads what each account holds and creates, updates, replaces and removes, asking
   nothing. Each kind states its rules once as a `kind::Info`; each provider implements `Provider`.
 - **Requirements.** A NixOS host's modules state what it needs of the accounts (`locket.names`,

@@ -184,7 +184,8 @@ users   = ["alice"]
 
 A host's `system` is its platform, or the table of where it runs: on a Mac as a guest
 (`hypervisor`, `memory`, `disk`, optional `shares` and `nested-virtualization`), or in a Google
-Cloud project (`zone`, `machine-type`, `disk`, optional `project`). `users` are the accounts on the
+Cloud project (`project`, `zone`, `machine-type`, `disk`), whose `accounts/google-cloud/<project>.toml`
+declares it. `users` are the accounts on the
 host; none means no accounts.
 
 A module, `modules/<module>/`, is a folder of parts and holds nothing else. A part is `<part>.nix`,

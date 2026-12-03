@@ -70,9 +70,9 @@ impl Class {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Declared {
-    /// The machine that runs it, as stated: a cloud host's project when it states one.
+    /// The machine that runs it.
     #[serde(rename = "system")]
-    pub(crate) machine: Machine<Option<String>>,
+    pub(crate) machine: Machine,
     /// A short line on what the host is for, when stated.
     pub(crate) description: Option<Description>,
     /// `state-version`, refused: the locket states each class's.
@@ -94,36 +94,18 @@ fn refuse_state_version<'de, D: Deserializer<'de>>(_: D) -> Result<(), D::Error>
     ))
 }
 
-/// The machine that runs a host, as its `system` states it, with a cloud host's `Project`: its
-/// project, or as stated, `Option<String>`, before the accounts give it one.
+/// The machine that runs a host, as its `system` states it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Machine<Project = String> {
+pub enum Machine {
     /// A machine of its own, of the platform stated, as `"aarch64-darwin"`.
     Own(Platform),
     /// A virtual machine on a Mac the locket declares: a table with `hypervisor`.
     Guest(Guest),
     /// A Compute Engine instance: a table with `zone`.
-    Cloud(Cloud<Project>),
+    Cloud(Cloud),
 }
 
-impl Machine<Option<String>> {
-    /// Returns the machine with a cloud host's project its own or else `project`, or `None` for a
-    /// cloud host that states none when `project` is `None`.
-    pub(crate) fn placed(self, project: Option<&str>) -> Option<Machine> {
-        Some(match self {
-            Machine::Own(platform) => Machine::Own(platform),
-            Machine::Guest(guest) => Machine::Guest(guest),
-            Machine::Cloud(cloud) => Machine::Cloud(Cloud {
-                project: cloud.project.or_else(|| project.map(str::to_owned))?,
-                zone: cloud.zone,
-                machine_type: cloud.machine_type,
-                disk: cloud.disk,
-            }),
-        })
-    }
-}
-
-impl<'de> Deserialize<'de> for Machine<Option<String>> {
+impl<'de> Deserialize<'de> for Machine {
     /// Reads a string as a platform, and a table as a [`Guest`] or a [`Cloud`] by its key.
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let value = toml::Value::deserialize(deserializer)?;
@@ -146,7 +128,7 @@ impl<'de> Deserialize<'de> for Machine<Option<String>> {
     }
 }
 
-impl<Project> std::fmt::Display for Machine<Project> {
+impl std::fmt::Display for Machine {
     /// Writes where the machine runs: `macOS` for a Mac, the Mac's name for a guest, `GCP` for a
     /// Compute Engine instance, and the platform of a machine of its own.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -230,13 +212,13 @@ fn whole_gib<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error
     }
 }
 
-/// A cloud host's Compute Engine instance, as its `system` table states it: `project`, `zone`,
-/// `machine-type`, and the boot `disk` in whole GiB. Where the table states no project, the
-/// project is the one `accounts/google-cloud/` declares ([`Machine`]'s `Project`).
+/// A cloud host's Compute Engine instance, as its `system` table states it: `project`, an
+/// account `accounts/google-cloud/<project>.toml` declares, `zone`, `machine-type`, and the boot
+/// `disk` in whole GiB.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
-pub struct Cloud<Project = String> {
-    pub(crate) project: Project,
+pub struct Cloud {
+    pub(crate) project: String,
     pub(crate) zone: Zone,
     pub(crate) machine_type: MachineType,
     #[serde(deserialize_with = "whole_gib")]
@@ -244,15 +226,12 @@ pub struct Cloud<Project = String> {
 }
 
 impl Cloud {
-    /// Returns the project: an account of `accounts/google-cloud/`, its own or else the one the
-    /// accounts declare.
+    /// Returns the project, an account of `accounts/google-cloud/`.
     #[must_use]
     pub(crate) fn project(&self) -> &str {
         &self.project
     }
-}
 
-impl<Project> Cloud<Project> {
     /// Returns the zone.
     #[must_use]
     pub(crate) fn zone(&self) -> &Zone {
@@ -356,9 +335,9 @@ impl Guest {
 }
 
 impl Declared {
-    /// Returns the machine that runs the host, as stated.
+    /// Returns the machine that runs the host.
     #[must_use]
-    pub fn machine(&self) -> &Machine<Option<String>> {
+    pub fn machine(&self) -> &Machine {
         &self.machine
     }
 

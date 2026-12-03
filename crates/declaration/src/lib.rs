@@ -2,8 +2,8 @@
 //!
 //! A locket is `locket.toml`, or `chain/<name>.toml` in a chain of several: the inputs, the
 //! roles, and the hosts, each with its `system`, the [`Machine`] that runs it (a platform, a
-//! [`Guest`] of a `hypervisor`, or a [`Cloud`] host of a `project`, its own or the one
-//! `accounts/google-cloud/` declares), its [`StateVersion`], modules and users. Its identity derives from the root seed and the file. Reading spawns no process: it
+//! [`Guest`] of a `hypervisor`, or a [`Cloud`] host of a `project` `accounts/google-cloud/`
+//! declares), its [`StateVersion`], modules and users. Its identity derives from the root seed and the file. Reading spawns no process: it
 //! parses the file, walks the declaration's directory, and seals under the root seed.
 //!
 //! - [`Locket::open`] derives every id and resolves every [`Host`] of either [`Class`]: its
