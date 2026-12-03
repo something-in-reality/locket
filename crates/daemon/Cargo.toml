@@ -25,6 +25,8 @@ ed25519-dalek.workspace = true
 closure.workspace = true
 fs-err.workspace = true
 futures-util.workspace = true
+# The public edge on the gateway's host, and the origin of apps on every host.
+gateway.workspace = true
 identity.workspace = true
 iroh.workspace = true
 # The temporary tag that holds each closure a builder adds until a store tags it.
@@ -43,6 +45,7 @@ tempfile.workspace = true
 tokio = { workspace = true, features = [
   "io-util",
   "macros",
+  "net",
   "process",
   "rt",
   "signal",

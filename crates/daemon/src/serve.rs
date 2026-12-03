@@ -1,7 +1,9 @@
 //! [`serve`]: a host's process on any [`Platform`]: its protocol handlers and tasks; and
 //! [`filter`], the events it logs.
 
+use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::net::Ipv6Addr;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -14,6 +16,7 @@ use object::Store;
 use protocol::admission::{self, Admission};
 use protocol::process::Process;
 use protocol::{Folds, Relay, Role};
+use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tracing::{info, warn};
@@ -30,6 +33,9 @@ use crate::tasks::{blobs, builder, converge};
 
 /// The directory of ssh's server in the state directory.
 pub(crate) const SSH: &str = "ssh";
+
+/// The directory of the gateway's certificates and ACME account in the state directory.
+const GATEWAY: &str = "gateway";
 
 /// The events the process logs, and on NixOS forwards to the `diagnostic` topic, unless
 /// `RUST_LOG` names others: those at `info` and above, of QUIC's state machine and iroh's router
@@ -59,7 +65,10 @@ pub(crate) fn filter() -> EnvFilter {
 /// host's endpoint on the relay its credential holds, or n0's ([`Platform::bind`]), with its
 /// [`Admission`] as the hook, serves on one router admission, ssh,
 /// whose sshd reads the files it writes below `ssh` in the platform's state directory and logs in
-/// the host's users, and the blob store when its roles name it. On a store host it takes the
+/// the host's users, the origin of the host's apps ([`gateway::Origin`]), which takes a client's
+/// address from a host of the locket alone, and the blob store when its roles name it. Given its
+/// configuration's `gateway`, it binds TCP ports 80 and 443 and serves [`gateway::Gateway`] there,
+/// its certificates cached below `gateway` in the state directory. On a store host it takes the
 /// log's [`Seat`], opening the log's sealed seed where its configuration carries it: with it, it
 /// leads the log, binding the log's endpoint under the seed's key on any port, with the same
 /// hook, and serving admission and the log there; follows it into its own store, folding that
@@ -75,7 +84,8 @@ pub(crate) fn filter() -> EnvFilter {
 ///
 /// # Errors
 ///
-/// `config` failing to read, the endpoint failing to bind, a store or ssh's files failing to
+/// `config` failing to read, the endpoint or the gateway's ports failing to bind, a route's
+/// domain refused, a store or ssh's files failing to
 /// open, a secret failing to open, and a task failing.
 #[cfg_attr(
     not(feature = "test-utils"),
@@ -146,6 +156,25 @@ pub async fn serve(
         },
     );
 
+    let trusted = admission.clone();
+    let origin = gateway::Origin::new(BTreeMap::new(), move |endpoint| {
+        trusted.host(endpoint).is_some()
+    });
+    router = router.accept(gateway::ALPN, origin.clone());
+    let gateway = match &process.gateway {
+        Some(routes) => {
+            let bind = |port| async move {
+                let bound = TcpListener::bind((Ipv6Addr::UNSPECIFIED, port)).await;
+                bound.with_context(|| format!("failed to bind TCP port {port}"))
+            };
+            let (http, https) = (bind(80).await?, bind(443).await?);
+            let cache = state.join(GATEWAY);
+            let gateway = gateway::Gateway::new(endpoint.clone(), routes, origin, cache)?;
+            Some((gateway, http, https))
+        }
+        None => None,
+    };
+
     let router = router.spawn();
     info!(id = %endpoint.id(), roles = ?process.roles, "serving");
     let stop = platform.stop()?;
@@ -179,6 +208,9 @@ pub async fn serve(
             let path = path.to_owned();
             let folds = folds.clone();
             tasks.spawn(async move { relay::follow(folds, held, &path).await });
+        }
+        if let Some((gateway, http, https)) = gateway {
+            tasks.spawn(async move { match gateway.serve(http, https).await {} });
         }
         if let Some(store) = &store {
             let tags = blobs::Tags::new(store.clone(), host);
