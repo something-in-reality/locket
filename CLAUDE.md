@@ -174,9 +174,12 @@ The declaration keeps five rules:
   build's result), `Status` (what a host runs or failed to switch to), `Diagnostic` (a journal
   entry), `Progress` (a stage of a host's way to its system, build, fetch, switch or confirm, with
   its counts: derivations built as nix's `Builds` activity reports them, bytes of the closure
-  held). Every decision is a
-  method of `protocol::fold::Ref` and reads time only from records, so a log replays to the same
-  decisions. Every persisted value is an `identity::Format`: a version, then postcard.
+  held), an app's `Entry` on its own topic `<app>/<name>` (a key's value, the newest entry of the
+  key as a Kafka Streams changelog topic holds it, and the blobs it names) and its `Position` (the
+  newest record its host has handled, committed in the batch of its entries, and the topics they
+  wrote). Every decision is a method of `protocol::fold::Ref` and reads time only from records, so
+  a log replays to the same decisions. Every persisted value is an `identity::Format`: a version,
+  then postcard.
 - **Moving the log.** The log's host binds a second endpoint under `Seed<Log>`'s key, serving
   admission and the log. iroh authenticates the key it dials, so the id names the log, not a host,
   and the process that orders appends can change without a credential changing. Naming another host
@@ -423,7 +426,10 @@ wire, and N-1's daemon reads enough of N's records to switch to N. On the wire, 
 this release's ALPN and the previous one's: a server accepts both and a client offers both, and
 the previous one's requests (`locket/log/3`'s `Append`, one record at a time) go one release
 later. `protocol/tests/golden.rs`'s `previous_release_reads_what_this_build_appends` holds the
-records on that path to the last tagged release's bytes, and is updated at each release.
+records on that path to the last tagged release's bytes, and is updated at each release. A new
+topic is off that path: a previous release's daemon never folds it, and its log host takes it from
+a signed process alone, so the apps' `position` and `<app>/<name>` topics are written once the
+log's host runs a release that admits hosts to them.
 
 ## Release
 

@@ -4833,6 +4833,7 @@ dependencies = [
  "hex",
  "identity",
  "iroh",
+ "iroh-blobs",
  "jiff 1.0.1",
  "log 0.0.0",
  "nix",

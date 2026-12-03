@@ -19,6 +19,8 @@ futures-util.workspace = true
 # A closure's hash as text.
 hex.workspace = true
 identity.workspace = true
+# A blob an app's entry names.
+iroh-blobs.workspace = true
 # Admission: the endpoint's hooks and the admission protocol's handler.
 iroh.workspace = true
 # `Record`, `Offset` and `Payload`: the log's vocabulary.

@@ -8,7 +8,7 @@ use log::Offset;
 use nix::{StorePath, System};
 use protocol::{
     Build, Closure, Counts, Declaration, Deploy, Diagnostic, Priority, Progress, Roles, Stage,
-    Status, Topology, Version,
+    Status, Topology, Version, app,
 };
 
 /// The toplevel of declaration's fixture host `dev-3`, as this cycle's evaluation gave it.
@@ -296,6 +296,47 @@ fn progress_is_the_known_answer() {
         };
         known(&uncounted, &format!("00{GHOST}ac02{index}00"));
     }
+}
+
+// Version 1, the key and the value as an option, each bytes with their length, then the blobs:
+// their count and each hash's 32 bytes. A deleted key's value is `None`.
+#[test]
+fn entry_is_the_known_answer() {
+    let entry = app::Entry {
+        key: b"page".to_vec(),
+        value: Some(b"two".to_vec()),
+        blobs: vec![iroh_blobs::Hash::from_bytes([0x0b; 32])],
+    };
+    known(
+        &entry,
+        &format!(
+            "00{}01{}01{}",
+            string("page"),
+            string("two"),
+            "0b".repeat(32)
+        ),
+    );
+    let deleted = app::Entry {
+        value: None,
+        blobs: Vec::new(),
+        ..entry
+    };
+    known(&deleted, &format!("00{}0000", string("page")));
+}
+
+// Version 1, the app's name, the handled offset as a varint, then the topics: their count and
+// each as its text.
+#[test]
+fn position_is_the_known_answer() {
+    let position = app::Position {
+        app: name("site"),
+        handled: Offset::from(300),
+        topics: ["site/pages".to_owned()].into(),
+    };
+    known(
+        &position,
+        &format!("00{}ac0201{}", string("site"), string("site/pages")),
+    );
 }
 
 // The previous release's daemon reads what this build appends on its way to the next system: the

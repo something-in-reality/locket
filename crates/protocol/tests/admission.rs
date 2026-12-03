@@ -15,6 +15,7 @@ use log::Follower;
 use log::server::Server;
 use log::{Batch, Log, Offset, Payload, Record};
 use protocol::admission::{self, Admission, Client};
+use protocol::app;
 use protocol::{
     Declaration, Declarations, Deploy, Deploys, Diagnostic, Folds, Progress, Roles, Status,
     Statuses, Topology,
@@ -229,6 +230,8 @@ async fn hosts_are_admitted_by_the_declaration_and_processes_by_signature() {
         Deploy::TOPIC,
         Diagnostic::TOPIC,
         Progress::TOPIC,
+        app::Position::TOPIC,
+        "site/pages",
     ];
     for topic in signed {
         assert!(admission.writes(&process, topic), "{topic}");
@@ -254,6 +257,8 @@ async fn hosts_are_admitted_by_the_declaration_and_processes_by_signature() {
     let dev = EndpointId::from(dev);
     assert!(admission.writes(&dev, Status::TOPIC));
     assert!(admission.writes(&dev, Progress::TOPIC));
+    assert!(admission.writes(&dev, app::Position::TOPIC));
+    assert!(admission.writes(&dev, "site/pages"));
     assert!(!admission.writes(&dev, Deploy::TOPIC));
     assert!(admission.writes(&host, Deploy::TOPIC));
     assert!(!admission.writes(&dev, Declaration::TOPIC));
