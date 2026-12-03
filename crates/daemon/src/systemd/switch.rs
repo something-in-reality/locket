@@ -555,16 +555,19 @@ mod tests {
         assert_eq!(host.calls(), ["new test", "reload", "new boot", "reload"]);
     }
 
-    // A trial removed while the switch waits for its confirmation commits nothing: the switch
-    // reads no confirmation, records the failure, and returns to the system that was running.
+    // A switch whose trial is not confirmed, because the trial was removed while it waited or
+    // the host process never confirmed it within the deadline, commits nothing: the switch
+    // records the failure and returns to the system that was running.
     #[tokio::test(start_paused = true)]
-    async fn removed_trial_commits_nothing() {
-        let host = Host::new(Restart::Removes, &[]);
-        host.switch("new").await.expect_err("a failed switch");
-        assert_eq!(host.profiled(), [store_path("old")]);
-        host.failure("new");
-        assert_eq!(host.read_by("old"), host.trial());
-        assert_eq!(host.calls(), ["new test", "reload", "old test", "reload"]);
+    async fn unconfirmed_trial_commits_nothing() {
+        for restart in [Restart::Removes, Restart::Starts] {
+            let host = Host::new(restart, &[]);
+            host.switch("new").await.expect_err("a failed switch");
+            assert_eq!(host.profiled(), [store_path("old")]);
+            host.failure("new");
+            assert_eq!(host.read_by("old"), host.trial());
+            assert_eq!(host.calls(), ["new test", "reload", "old test", "reload"]);
+        }
     }
 
     // A switch that ends once the host process confirmed its trial commits nothing and leaves the
@@ -619,18 +622,6 @@ mod tests {
         assert_eq!(host.calls(), ["new test", "old test", "reload"]);
         let new = nix::test_utils::system(store_path("new"));
         assert_eq!(host.trial(), Some(Trial::new(new)));
-    }
-
-    // A switch the host process never confirms returns to the system that was running and
-    // records that the system was not confirmed in the log.
-    #[tokio::test(start_paused = true)]
-    async fn unconfirmed_switch_returns_to_the_running_system() {
-        let host = Host::new(Restart::Starts, &[]);
-        host.switch("new").await.expect_err("a failed switch");
-        assert_eq!(host.profiled(), [store_path("old")]);
-        host.failure("new");
-        assert_eq!(host.read_by("old"), host.trial());
-        assert_eq!(host.calls(), ["new test", "reload", "old test", "reload"]);
     }
 
     // Two failed switches in a row each return to the system the host ran before both, and

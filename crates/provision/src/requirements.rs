@@ -1222,4 +1222,33 @@ mod tests {
             assert!(refusal.contains(named), "{refusal}");
         }
     }
+
+    // Two statements of one object are refused: one record stated twice, or one record stated
+    // twice in two notations of its content, which name one object as the plan matches it.
+    #[test]
+    fn one_object_declared_twice_is_refused() {
+        let record = json!({ "type": "A", "content": "203.0.113.7" });
+        let short = json!({ "type": "AAAA", "content": "2001:db8::1" });
+        let long = json!({ "type": "AAAA", "content": "2001:0db8:0000:0000:0000:0000:0000:0001" });
+        let zone = || {
+            Declared::new([Source {
+                provider: "cloudflare",
+                account: "012.dev",
+                text: "",
+            }])
+            .expect("the zone")
+        };
+        for records in [[record.clone(), record], [long, short]] {
+            let stated = serde_json::from_value(json!({ "v6.012.dev": records })).expect("records");
+            let refused = zone()
+                .with_requirements(
+                    &dev(),
+                    &stated,
+                    &BTreeMap::new(),
+                    &Keys::default(),
+                )
+                .expect_err("one record twice");
+            assert!(matches!(refused, Error::Declared(_)), "{refused:?}");
+        }
+    }
 }

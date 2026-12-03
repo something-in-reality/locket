@@ -1020,6 +1020,13 @@ async fn writes_keep_the_gap_and_reads_do_not() {
         assert!(updated.is_ok(), "{updated:?}");
     }
     assert!(started.elapsed() >= gap, "{:?}", started.elapsed());
+
+    let started = Instant::now();
+    for _ in 0..3 {
+        let read = github.fetch::<RepositoryAnswer>("repos/o/r").await;
+        assert!(read.is_ok(), "{:?}", read.err());
+    }
+    assert!(started.elapsed() < gap, "{:?}", started.elapsed());
 }
 
 // A 422 states what it found wanting in its errors: a visibility already held is success

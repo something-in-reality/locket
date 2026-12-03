@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 
-use expect_test::expect;
 use provision::forge::{self, Forge};
 use provision::{
     Change, Declared, Failure, Held, Keys, Kind, Listed, Listing, Note, Plan, Provider, Resource,
@@ -270,47 +269,6 @@ fn removals_follow_every_creation_in_reverse() {
             "github/012-dev/membership/someone removed",
         ]
     );
-}
-
-// A declaration refuses an unknown provider, a misspelt key, a provider that takes no file, and
-// an account's name other than DNS labels.
-#[test]
-fn a_declaration_refuses_what_its_grammar_forbids() {
-    let project = Source {
-        provider: "google-cloud",
-        account: "acme-infra",
-        text: "",
-    };
-    let cases = [
-        Source {
-            provider: "google",
-            ..project.clone()
-        },
-        Source {
-            text: "regions = \"x\"",
-            ..project.clone()
-        },
-        Source {
-            account: "Locket_012",
-            ..project.clone()
-        },
-        Source {
-            provider: "resend",
-            account: "012.dev",
-            ..project
-        },
-    ];
-    let mut rendered = String::new();
-    for source in cases {
-        let refused = Declared::new([source]).expect_err("a refused declaration");
-        rendered.push_str(&format!("{refused}\n"));
-    }
-    expect![[r#"
-        unknown provider `google` under `accounts/`: expected `cloudflare`, `github`, or `google-cloud`
-        failed to parse `accounts/google-cloud/acme-infra.toml`
-        invalid account `Locket_012` of google-cloud: must be lower-case DNS labels joined by dots
-        unsupported file `accounts/resend/012.dev.toml`: a host states each Resend domain it sends from as `locket.resend.<domain>`
-    "#]].assert_eq(&rendered);
 }
 
 /// Returns what the zone `012.dev` holds: `listed`, its answers holding `unseen` unread.
@@ -748,4 +706,48 @@ fn a_declared_field_the_answer_lacks_is_noted_and_not_compared() {
         ["cloudflare/012.dev/bot_management unchanged "]
     );
     assert_eq!(plan.notes().len(), 1);
+}
+
+// A setting the zone does not hold cannot be created: its step fails.
+#[test]
+fn a_setting_the_zone_lacks_fails() {
+    let declaration = Declared::new([Source {
+        provider: "cloudflare",
+        account: "012.dev",
+        text: "settings = { no_such_setting = \"on\" }",
+    }])
+    .expect("the declaration");
+    let accounts = BTreeMap::from([(String::from("012.dev"), Ok(Listing::default()))]);
+    let held = Held::from([(Provider::Cloudflare, Ok(accounts))]);
+    let plan = Plan::new(declaration.resources(), &held);
+    let entries = plan.entries();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].word(), "failed");
+}
+
+// A held resource of a kind the provider creates on request is removed where no declaration
+// names it, and one of a kind that exists with its parent is not planned.
+#[test]
+fn only_a_kind_created_on_request_is_removed() {
+    let listed = |kind: forge::Kind| github(kind, "1", json!({}));
+    let held = owner(vec![
+        listed(forge::Kind::Organization),
+        listed(forge::Kind::Membership {
+            user: "someone".into(),
+        }),
+    ]);
+    let declaration = Declared::new([Source {
+        provider: "github",
+        account: "012-dev",
+        text: "",
+    }])
+    .expect("the declaration");
+    let plan = Plan::new(declaration.resources(), &held);
+    assert_eq!(
+        lines(&plan)
+            .iter()
+            .filter(|line| !line.contains(" unchanged"))
+            .collect::<Vec<_>>(),
+        ["github/012-dev/membership/someone removed "]
+    );
 }

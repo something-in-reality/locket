@@ -294,3 +294,51 @@ impl Declared {
             .collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use expect_test::expect;
+
+    use super::*;
+
+    // A declaration refuses an unknown provider, a misspelt key, a provider that takes no file, and
+    // an account's name other than DNS labels.
+    #[test]
+    fn a_declaration_refuses_what_its_grammar_forbids() {
+        let project = Source {
+            provider: "google-cloud",
+            account: "acme-infra",
+            text: "",
+        };
+        let cases = [
+            Source {
+                provider: "google",
+                ..project.clone()
+            },
+            Source {
+                text: "regions = \"x\"",
+                ..project.clone()
+            },
+            Source {
+                account: "Locket_012",
+                ..project.clone()
+            },
+            Source {
+                provider: "resend",
+                account: "012.dev",
+                ..project
+            },
+        ];
+        let mut rendered = String::new();
+        for source in cases {
+            let refused = Declared::new([source]).expect_err("a refused declaration");
+            rendered.push_str(&format!("{refused}\n"));
+        }
+        expect![[r#"
+            unknown provider `google` under `accounts/`: expected `cloudflare`, `github`, or `google-cloud`
+            failed to parse `accounts/google-cloud/acme-infra.toml`
+            invalid account `Locket_012` of google-cloud: must be lower-case DNS labels joined by dots
+            unsupported file `accounts/resend/012.dev.toml`: a host states each Resend domain it sends from as `locket.resend.<domain>`
+        "#]].assert_eq(&rendered);
+    }
+}

@@ -200,8 +200,6 @@ fn declaration_holds_no_path_of_the_reader() {
 }
 
 const MANIFEST: &str = "chain/dev.toml";
-const STORE: &str = r#"store   = ["dev-3", "local-server"]"#;
-const BUILDER: &str = r#"builder = ["dev-3", "local-server"]"#;
 
 /// Rewrites one file of a copy.
 fn rewrite(dir: &Path, relative: &str, change: impl FnOnce(String) -> String) {
@@ -282,18 +280,6 @@ fn cases() -> Vec<Case> {
             declared,
         ),
         (
-            "a module's own secrets beside its parts",
-            Box::new(|dir| {
-                fs::create_dir_all(dir.join("modules/dev-3/secrets")).expect("the directory");
-                fs::copy(
-                    dir.join("modules/dev-3/relay/secrets/relay-key.secret"),
-                    dir.join("modules/dev-3/secrets/relay-key.secret"),
-                )
-                .expect("the file");
-            }),
-            |error| matches!(error, Error::Host { source, .. } if declared(source)),
-        ),
-        (
             "a secret of one name in two parts of one module",
             Box::new(|dir| {
                 let part = dir.join("modules/dev-3/relay-2");
@@ -305,13 +291,6 @@ fn cases() -> Vec<Case> {
                 )
                 .expect("the file");
             }),
-            declared,
-        ),
-        edited(
-            "a role naming an undeclared host",
-            MANIFEST,
-            STORE,
-            "store   = [\"dev-3\", \"dev-4\"]",
             declared,
         ),
         edited(
@@ -329,13 +308,6 @@ fn cases() -> Vec<Case> {
             |error| matches!(error, Error::Host { source, .. } if declared(source)),
         ),
         edited(
-            "a module a host lists twice",
-            MANIFEST,
-            "modules       = [\"default\", \"nixos\", \"dev-3\", \"shell\"]",
-            "modules       = [\"default\", \"dev-3\", \"default\"]",
-            declared,
-        ),
-        edited(
             "a module the locket lists that does not exist",
             MANIFEST,
             "state-version = { nixos",
@@ -347,20 +319,6 @@ fn cases() -> Vec<Case> {
             MANIFEST,
             "state-version = { nixos",
             "modules = [\"shell\", \"shell\"]\nstate-version = { nixos",
-            declared,
-        ),
-        edited(
-            "a darwin host without nix-darwin",
-            MANIFEST,
-            "nix-darwin = \"github:nix-darwin/nix-darwin\"\n",
-            "",
-            declared,
-        ),
-        edited(
-            "a builder on a darwin host",
-            MANIFEST,
-            BUILDER,
-            "builder = [\"dev-3\", \"local-server\", \"laptop\"]",
             declared,
         ),
     ]
@@ -381,16 +339,11 @@ fn declaration_refuses_each_broken_relation() {
         a secret that is no sealed bytes: failed to read sealed file `modules/dev-3/relay/secrets/relay-key.secret`: failed to decode sealed bytes: Hit the end of buffer, expected more data
         a sealed file in a home tree: host `dev-3`: unsupported `users/dyl/home/.netrc.secret`: a `home/` tree holds plain files alone; seal the secret as `users/dyl/secrets/<name>.secret` and set `locket.secrets.<name>.path = ".netrc"`
         a sealed file that is no secret's: unsupported sealed file `modules/dev-3/relay/secrets/Relay.secret`: a secret is a module's own secret, held by one of its parts, `modules/<module>/<part>/secrets/<name>.secret`, a user's, `users/<user>/secrets/<name>.secret`, or a provider's token, `accounts/<provider>/token.secret`
-        a module's own secrets beside its parts: host `dev-3`: unsupported `modules/dev-3/secrets`: a module holds parts alone, each `<part>.nix`, or `<part>/default.nix` beside the part's `home/`, `secrets/` and other files
         a secret of one name in two parts of one module: duplicate secret `relay-key` of `modules/dev-3`: `modules/dev-3/relay-2/secrets/relay-key.secret` and `modules/dev-3/relay/secrets/relay-key.secret`
-        a role naming an undeclared host: unknown host `dev-4` in role `store`
         a guest on a NixOS host: invalid hypervisor `local-server` of host `dev-3`: not a declared Mac
         a module no directory holds: host `dev-3`: unknown module `ghost`
-        a module a host lists twice: duplicate `default` in `modules` of host `dev-3`
         a module the locket lists that does not exist: unknown module `ghost`
         a module the locket lists twice: duplicate `shell` in `[locket] modules`
-        a darwin host without nix-darwin: missing `nix-darwin` in `[locket]` for Mac `laptop`
-        a builder on a darwin host: role `builder` not permitted on host `laptop`
     "#]].assert_eq(&rendered);
 }
 

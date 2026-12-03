@@ -105,18 +105,6 @@ fn changing(stage: Stage, counts: Option<Counts>) -> String {
     format!("{}  {word}", bar(stage, fraction, false))
 }
 
-/// Returns how long before `now` `time` is, in its largest whole unit of seconds, minutes, hours
-/// and days: `4m`.
-fn age(time: Timestamp, now: Timestamp) -> String {
-    let seconds = now.as_second().saturating_sub(time.as_second()).max(0);
-    match seconds {
-        0..60 => format!("{seconds}s"),
-        60..3_600 => format!("{}m", seconds / 60),
-        3_600..86_400 => format!("{}h", seconds / 3_600),
-        _ => format!("{}d", seconds / 86_400),
-    }
-}
-
 /// A host's cells.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Row {
@@ -150,7 +138,8 @@ fn row(
     };
     let (mark, state) = match folds.phase(id) {
         Some(Phase::Running) => {
-            let since = running.map_or_else(String::new, |record| age(record.time, now));
+            let since =
+                running.map_or_else(String::new, |record| crate::layout::age(record.time, now));
             (Mark::Running, since)
         }
         Some(Phase::Built) => {
@@ -725,19 +714,5 @@ mod tests {
             plain(changing(Stage::Switch, None)),
             "━━━━ ━━━━ ──── ────  switch"
         );
-    }
-
-    // An age is in the largest whole unit of seconds, minutes, hours and days.
-    #[test]
-    fn age_is_short_and_relative() {
-        let now: Timestamp = "2026-12-02T12:00:00Z".parse().expect("a time");
-        for (time, expected) in [
-            ("2026-12-02T11:59:30Z", "30s"),
-            ("2026-12-02T11:56:00Z", "4m"),
-            ("2026-12-02T10:00:00Z", "2h"),
-            ("2026-11-29T12:00:00Z", "3d"),
-        ] {
-            assert_eq!(age(time.parse().expect("a time"), now), expected, "{time}");
-        }
     }
 }

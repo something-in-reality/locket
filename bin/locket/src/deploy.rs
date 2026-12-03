@@ -1953,78 +1953,71 @@ pub(crate) mod tests {
         Layout(Some(layout::Terminal { width, now }))
     }
 
-    // On an 80-column terminal the TXT record's long content is cut at the width; a change prints
-    // a field per line under the detail column, a single field's change without its name; the
-    // failure wraps its reason.
+    // On an 80-column terminal the TXT record's long content is cut at the width, a change prints
+    // a field per line under the detail column, a single field's change without its name, and
+    // the failure wraps its reason; on a 120-column terminal the content, the reason and the
+    // changes fit on their lines.
     #[test]
-    fn a_run_on_an_80_column_terminal() {
-        assert_eq!(
-            applied(terminal(80)),
-            joined(&[
-                "machines  dev · 12 minutes ago",
-                "  = a  26.11 (11111111)",
-                "  ~ b  locket 0.63.0 → 0.64.0 · nixpkgs e713fda → 0c1d2e3",
-                "       dev memory 12 → 14 GiB (22222222)",
-                "",
-                "cloudflare · esther-research.org",
-                "  + dns record TXT esther-research.org  content \"google-site-verification=NhmJ3…",
-                "                                        proxied false · ttl 3600",
-                "  ~ bot management                      ai_training  disabled → disallow",
-                "                                        ai_user      disabled → only_on_ad_pages",
-                "  ~ setting always_use_https            off → on",
-                "  ~ setting min_tls_version             1.0 → 1.2",
-                "  ~ setting ssl                         full → strict",
-                "",
-                "  1 host changes · 1 host unchanged · 1 resource new · 4 resources change",
-                "  2 resources unchanged",
-                "",
-                "  ✓ dns record TXT esther-research.org",
-                "  ✓ setting always_use_https",
-                "  ✗ setting min_tls_version             rate limited: 429: 971: Please wait and",
-                "                                        consider throttling your request speed",
-                "  ✓ setting ssl",
-                "  ✓ bot management",
-                "  … b  switching",
-                "       26.11 (11111111) since 12 minutes ago",
-                "  ✓ b  26.11 (22222222) since 12 minutes ago",
-                "✗ 1 change failed · 1 host running · 4 changes",
-            ])
-        );
-    }
+    fn a_run_on_a_terminal_fits_its_width() {
+        let both = [80, 120]
+            .into_iter()
+            .map(|width| format!("{width} columns\n{}", applied(terminal(width))))
+            .collect::<String>();
+        expect![[r#"
+            80 columns
+            machines  dev · 12 minutes ago
+              = a  26.11 (11111111)
+              ~ b  locket 0.63.0 → 0.64.0 · nixpkgs e713fda → 0c1d2e3
+                   dev memory 12 → 14 GiB (22222222)
 
-    // On a 120-column terminal the TXT record's content and the failure's reason fit on their
-    // lines.
-    #[test]
-    fn a_run_on_a_120_column_terminal() {
-        assert_eq!(
-            applied(terminal(120)),
-            joined(&[
-                "machines  dev · 12 minutes ago",
-                "  = a  26.11 (11111111)",
-                "  ~ b  locket 0.63.0 → 0.64.0 · nixpkgs e713fda → 0c1d2e3 · dev memory 12 → 14 GiB (22222222)",
-                "",
-                "cloudflare · esther-research.org",
-                "  + dns record TXT esther-research.org  content \"google-site-verification=NhmJ3sOM0Ewtlb2F9DEd5v85qArUdsqt7BOJXXBYGGI\"",
-                "                                        proxied false · ttl 3600",
-                "  ~ bot management                      ai_training  disabled → disallow",
-                "                                        ai_user      disabled → only_on_ad_pages",
-                "  ~ setting always_use_https            off → on",
-                "  ~ setting min_tls_version             1.0 → 1.2",
-                "  ~ setting ssl                         full → strict",
-                "",
-                "  1 host changes · 1 host unchanged · 1 resource new · 4 resources change · 2 resources unchanged",
-                "",
-                "  ✓ dns record TXT esther-research.org",
-                "  ✓ setting always_use_https",
-                "  ✗ setting min_tls_version             rate limited: 429: 971: Please wait and consider throttling your request speed",
-                "  ✓ setting ssl",
-                "  ✓ bot management",
-                "  … b  switching",
-                "       26.11 (11111111) since 12 minutes ago",
-                "  ✓ b  26.11 (22222222) since 12 minutes ago",
-                "✗ 1 change failed · 1 host running · 4 changes",
-            ])
-        );
+            cloudflare · esther-research.org
+              + dns record TXT esther-research.org  content "google-site-verification=NhmJ3…
+                                                    proxied false · ttl 3600
+              ~ bot management                      ai_training  disabled → disallow
+                                                    ai_user      disabled → only_on_ad_pages
+              ~ setting always_use_https            off → on
+              ~ setting min_tls_version             1.0 → 1.2
+              ~ setting ssl                         full → strict
+
+              1 host changes · 1 host unchanged · 1 resource new · 4 resources change
+              2 resources unchanged
+
+              ✓ dns record TXT esther-research.org
+              ✓ setting always_use_https
+              ✗ setting min_tls_version             rate limited: 429: 971: Please wait and
+                                                    consider throttling your request speed
+              ✓ setting ssl
+              ✓ bot management
+              … b  switching
+                   26.11 (11111111) since 12 minutes ago
+              ✓ b  26.11 (22222222) since 12 minutes ago
+            ✗ 1 change failed · 1 host running · 4 changes
+            120 columns
+            machines  dev · 12 minutes ago
+              = a  26.11 (11111111)
+              ~ b  locket 0.63.0 → 0.64.0 · nixpkgs e713fda → 0c1d2e3 · dev memory 12 → 14 GiB (22222222)
+
+            cloudflare · esther-research.org
+              + dns record TXT esther-research.org  content "google-site-verification=NhmJ3sOM0Ewtlb2F9DEd5v85qArUdsqt7BOJXXBYGGI"
+                                                    proxied false · ttl 3600
+              ~ bot management                      ai_training  disabled → disallow
+                                                    ai_user      disabled → only_on_ad_pages
+              ~ setting always_use_https            off → on
+              ~ setting min_tls_version             1.0 → 1.2
+              ~ setting ssl                         full → strict
+
+              1 host changes · 1 host unchanged · 1 resource new · 4 resources change · 2 resources unchanged
+
+              ✓ dns record TXT esther-research.org
+              ✓ setting always_use_https
+              ✗ setting min_tls_version             rate limited: 429: 971: Please wait and consider throttling your request speed
+              ✓ setting ssl
+              ✓ bot management
+              … b  switching
+                   26.11 (11111111) since 12 minutes ago
+              ✓ b  26.11 (22222222) since 12 minutes ago
+            ✗ 1 change failed · 1 host running · 4 changes
+        "#]].assert_eq(&both);
     }
 
     // To a pipe every value prints in full and the time in RFC 3339.

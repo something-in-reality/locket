@@ -422,8 +422,8 @@ pub(crate) fn duration(duration: Duration) -> String {
     SpanPrinter::new().unsigned_duration_to_string(&duration)
 }
 
-/// Returns how long before `now` `time` is, in its largest whole unit: `12 minutes ago`.
-fn ago(time: Timestamp, now: Timestamp) -> String {
+/// Returns how long before `now` `time` is, in its largest whole unit, as a span before `now`.
+fn elapsed(time: Timestamp, now: Timestamp) -> Span {
     let (then, now) = (
         time.to_zoned_datetime(TimeZone::UTC),
         now.to_zoned_datetime(TimeZone::UTC),
@@ -437,7 +437,7 @@ fn ago(time: Timestamp, now: Timestamp) -> String {
         Unit::Minute,
         Unit::Second,
     ];
-    let span = units
+    units
         .into_iter()
         .filter_map(|unit| {
             let difference = ZonedDateTimeDifference::new(&now)
@@ -446,11 +446,22 @@ fn ago(time: Timestamp, now: Timestamp) -> String {
             then.since(difference).ok()
         })
         .find(|span| !span.is_zero())
-        .unwrap_or_else(Span::new);
+        .unwrap_or_else(Span::new)
+}
+
+/// Returns how long before `now` `time` is, in its largest whole unit: `12 minutes ago`.
+fn ago(time: Timestamp, now: Timestamp) -> String {
     SpanPrinter::new()
         .designator(Designator::Verbose)
         .spacing(Spacing::BetweenUnitsAndDesignators)
-        .span_to_string(&span)
+        .span_to_string(&elapsed(time, now))
+}
+
+/// Returns how long before `now` `time` is, in its largest whole unit, compactly: `4m`.
+pub(crate) fn age(time: Timestamp, now: Timestamp) -> String {
+    SpanPrinter::new()
+        .designator(Designator::Compact)
+        .span_to_string(&elapsed(time, now).negate())
 }
 
 /// Returns the columns `text` takes: one per character.
@@ -599,5 +610,19 @@ mod tests {
             "  1 host changes · 2 hosts unchanged\n  1 resource changes · 2 resources unchanged"
         );
         assert_eq!(Layout::default().totals([]), "  no changes");
+    }
+
+    // An age is in the largest whole unit of seconds, minutes, hours and days.
+    #[test]
+    fn age_is_short_and_relative() {
+        let now: Timestamp = "2026-12-02T12:00:00Z".parse().expect("a time");
+        for (time, expected) in [
+            ("2026-12-02T11:59:30Z", "30s"),
+            ("2026-12-02T11:56:00Z", "4m"),
+            ("2026-12-02T10:00:00Z", "2h"),
+            ("2026-11-29T12:00:00Z", "3d"),
+        ] {
+            assert_eq!(age(time.parse().expect("a time"), now), expected, "{time}");
+        }
     }
 }

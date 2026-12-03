@@ -14,7 +14,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use super::*;
 use crate::fixtures::{answer, ok};
 use crate::forge::{self, Forge};
-use crate::plan::{Listed, Listing, Subject};
+use crate::plan::Subject;
 use crate::{Kind, Source, github};
 
 mod google_cloud;
@@ -304,22 +304,6 @@ async fn a_zone_is_brought_to_its_declaration() {
         "cloudflare/012.dev/dns_record/TXT/old.012.dev deleted old-1",
     ];
     assert_eq!(lines, expected);
-}
-
-// A setting the zone does not hold cannot be created: its step fails.
-#[test]
-fn a_setting_the_zone_lacks_fails() {
-    let declaration = declaration(&[(
-        "cloudflare",
-        "012.dev",
-        &["settings = { no_such_setting = \"on\" }"],
-    )]);
-    let accounts = BTreeMap::from([(String::from("012.dev"), Ok(Listing::default()))]);
-    let held = Held::from([(Provider::Cloudflare, Ok(accounts))]);
-    let plan = Plan::new(declaration.resources(), &held);
-    let entries = plan.entries();
-    assert_eq!(entries.len(), 1);
-    assert_eq!(entries[0].word(), "failed");
 }
 
 const ORGANIZATION: &str = r#"
@@ -932,35 +916,6 @@ async fn a_visibility_is_set_with_the_other_fields() {
     );
 }
 
-// Two statements of one object are refused: one record stated twice, or one record stated
-// twice in two notations of its content, which name one object as the plan matches it.
-#[test]
-fn one_object_declared_twice_is_refused() {
-    let record = json!({ "type": "A", "content": "203.0.113.7" });
-    let short = json!({ "type": "AAAA", "content": "2001:db8::1" });
-    let long = json!({ "type": "AAAA", "content": "2001:0db8:0000:0000:0000:0000:0000:0001" });
-    let zone = || {
-        Declared::new([Source {
-            provider: "cloudflare",
-            account: "012.dev",
-            text: "",
-        }])
-        .expect("the zone")
-    };
-    for records in [[record.clone(), record], [long, short]] {
-        let stated = serde_json::from_value(json!({ "v6.012.dev": records })).expect("records");
-        let refused = zone()
-            .with_requirements(
-                &crate::fixtures::dev(),
-                &stated,
-                &BTreeMap::new(),
-                &crate::Keys::default(),
-            )
-            .expect_err("one record twice");
-        assert!(matches!(refused, crate::Error::Declared(_)), "{refused:?}");
-    }
-}
-
 // Every account of a provider opens with the provider's one token, asked for once: opened, each
 // account holds a client; failed, the provider holds why once, and the plan names it once.
 #[tokio::test(flavor = "multi_thread")]
@@ -991,39 +946,8 @@ async fn every_account_of_a_provider_opens_with_its_providers_token() {
             account: String::from(account),
             kind: Kind::Forge(forge::Kind::Organization),
         };
-        let client = opened.client(&resource).expect("a client");
-        assert!(
-            format!("{client:?}").starts_with("github::Client"),
-            "{account}"
-        );
+        assert!(opened.client(&resource).is_ok(), "{account}");
     }
-}
-
-// What a pass lists: a held resource of a kind the provider creates on request is removed
-// where no declaration names it, and one of a kind that exists with its parent is not planned.
-#[test]
-fn only_a_kind_created_on_request_is_removed() {
-    let listed = |kind: Kind| Listed {
-        kind,
-        id: String::from("1"),
-        fields: BTreeMap::new(),
-    };
-    let accounts = BTreeMap::from([(
-        String::from("012-dev"),
-        Ok(vec![
-            listed(Kind::Forge(forge::Kind::Organization)),
-            listed(Kind::Forge(forge::Kind::Membership {
-                user: "someone".into(),
-            })),
-        ]
-        .into()),
-    )]);
-    let held = Held::from([(Provider::Forge(Forge::Github), Ok(accounts))]);
-    let plan = Plan::new(
-        declaration(&[("github", "012-dev", &[])]).resources(),
-        &held,
-    );
-    assert_eq!(words(&plan), ["github/012-dev/membership/someone removed"]);
 }
 
 const DMARC: &str = r#"

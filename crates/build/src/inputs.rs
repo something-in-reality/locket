@@ -38,7 +38,13 @@ pub(crate) type Directory = BTreeMap<OsString, FileSystemObject>;
 /// and the hosts' processes a locket derives are of its own source, so the hosts run the
 /// locket that deploys them.
 pub(crate) fn source() -> FlakeRef {
-    match option_env!("LOCKET_SOURCE") {
+    source_of(option_env!("LOCKET_SOURCE"))
+}
+
+/// Returns the flake reference of `stated`, the `LOCKET_SOURCE` of the build, or else of the
+/// git checkout this crate is compiled in.
+fn source_of(stated: Option<&str>) -> FlakeRef {
+    match stated {
         Some(source) => FlakeRef::from(source.to_owned()),
         None => {
             let checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -667,15 +673,16 @@ mod tests {
         );
     }
 
-    // A locket that cargo builds, without `LOCKET_SOURCE`, is its own checkout's.
+    // A locket built by nix is of the source the build states; one cargo builds is of its own
+    // checkout.
     #[test]
-    fn source_is_this_locket() {
-        let source = source().to_string();
-        if option_env!("LOCKET_SOURCE").is_none() {
-            let checkout = source.strip_prefix("git+file://").expect("a git checkout");
-            let manifest = Path::new(checkout).join("crates/build/Cargo.toml");
-            assert!(manifest.is_file(), "{source}");
-        }
+    fn source_is_the_stated_one_or_this_checkout() {
+        let stated = "/nix/store/00000000000000000000000000000000-source";
+        assert_eq!(source_of(Some(stated)).to_string(), stated);
+        let source = source_of(None).to_string();
+        let checkout = source.strip_prefix("git+file://").expect("a git checkout");
+        let manifest = Path::new(checkout).join("crates/build/Cargo.toml");
+        assert!(manifest.is_file(), "{source}");
     }
 
     #[test]
