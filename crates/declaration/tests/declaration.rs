@@ -7,13 +7,13 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
+use declaration::Requirements;
 use declaration::{AppName, Class, Error, Locket, Machine, Membership, Secret, StateVersion};
 use expect_test::expect;
 use identity::{Name, Root, Seed, UserName};
 use nix::FileSystemObject;
 use protocol::Role;
 use protocol::process::{RekeyedSecret, SecretName};
-use provision::Requirements;
 
 /// The known-answer root: the bytes 0 to 31, as identity's vectors use it.
 const ROOT: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
@@ -836,12 +836,16 @@ fn with_services(dir: &Path) {
 /// root, and returns each that failed, with why: each provider here, none sealed.
 fn unread(dir: &Path) -> Vec<(String, String)> {
     let accounts = declaration::accounts(dir).expect("the accounts");
-    let providers: BTreeSet<&str> = accounts.sources().map(|source| source.provider).collect();
+    let providers: BTreeSet<&str> = accounts
+        .files()
+        .keys()
+        .map(|(provider, _)| provider.as_str())
+        .collect();
     providers
         .into_iter()
         .map(|provider| {
             let refused = accounts
-                .token(&known_root(), provider.parse().expect("a provider"))
+                .token(&known_root(), provider)
                 .expect_err("no sealed token");
             (provider.to_owned(), refused.to_string())
         })
@@ -894,12 +898,10 @@ fn services_are_read_from_the_declarations_root_without_a_cluster() {
         fs::write(path.join("default.toml"), b"").expect("the file");
     });
     assert!(declared(&refusal), "{refusal:?}");
-    let refusal = services_refused("a token of no provider's", |dir| {
-        let path = dir.join("accounts/aws");
-        fs::create_dir_all(&path).expect("the directory");
-        fs::write(path.join("token.secret"), b"").expect("the file");
+    let refusal = services_refused("an account that is not TOML", |dir| {
+        fs::write(dir.join("accounts/github/acme.toml"), b"= 1").expect("the file");
     });
-    assert!(declared(&refusal), "{refusal:?}");
+    assert!(matches!(refusal, Error::Toml { .. }), "{refusal:?}");
 }
 
 // The refusals of `accounts/` read as the snapshot shows.
@@ -922,11 +924,9 @@ fn account_refusals_render() {
             }),
         ),
         (
-            "a token of no provider's",
+            "an account named other than DNS labels",
             Box::new(|dir: &Path| {
-                let path = dir.join("accounts/aws");
-                fs::create_dir_all(&path).expect("the directory");
-                fs::write(path.join("token.secret"), b"").expect("the file");
+                fs::write(dir.join("accounts/github/Locket_012.toml"), b"").expect("the file")
             }),
         ),
     ] {
@@ -936,7 +936,7 @@ fn account_refusals_render() {
     expect![[r#"
         a file under a provider: unexpected `accounts/cloudflare/notes.txt`: expected `accounts/<provider>/token.secret` and `accounts/<provider>/<account>.toml`
         an account's directory: unexpected directory `accounts/github/acme`: an account is one file, `accounts/github/acme.toml`
-        a token of no provider's: unknown provider `aws` in `accounts/`
+        an account named other than DNS labels: invalid account `Locket_012` of github: must be lower-case DNS labels joined by dots
     "#]].assert_eq(&rendered);
 }
 

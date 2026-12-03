@@ -14,10 +14,12 @@ use wiremock::matchers::{body_partial_json, header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::*;
+use crate::fixtures::accounts;
 use crate::fixtures::{PROJECT, compute, declared, dev, done, mark, ops};
 use crate::plan::{Change, Held, Plan};
 use crate::resource::{Provider as ResourceProvider, Resource};
-use crate::{Declared, Source, Subject};
+use crate::{Declared, Subject};
+use declaration::google_cloud::{Architecture, Port, Protocol};
 
 /// The digest of the image every host boots in the tests.
 const DIGEST: &str = "0c1n8wqpamqvbxd2fbm1nh0yzynvl2fb";
@@ -173,16 +175,12 @@ fn a_host_declares_its_address_firewall_rule_and_instance() {
 // and its staging bucket, fits in 63 characters.
 #[test]
 fn a_host_names_a_declared_project_and_names_compute_takes() {
-    let project = Source {
-        provider: "google-cloud",
-        account: PROJECT,
-        text: "",
-    };
+    let project = ("google-cloud", PROJECT, "");
     let other = Host {
         project: String::from("other-project"),
         ..forge()
     };
-    let refused = Declared::new([project.clone()])
+    let refused = Declared::new(&accounts([project]))
         .expect("the project")
         .with_hosts(&dev(), [other])
         .expect_err("an unknown project");
@@ -200,7 +198,7 @@ fn a_host_names_a_declared_project_and_names_compute_takes() {
             name: host.to_owned(),
             ..forge()
         };
-        Declared::new([project.clone()])
+        Declared::new(&accounts([project]))
             .expect("the project")
             .with_hosts(&locket, [host])
             .map(drop)
@@ -236,35 +234,19 @@ fn a_host_names_a_declared_project_and_names_compute_takes() {
              `012-…`, and a name starts with a lower-case letter"
         ))
     );
-    let file = Source {
-        text: "extra = true",
-        ..project
-    };
-    assert!(Declared::new([file]).is_err());
+    let file = (project.0, project.1, "extra = true");
+    assert!(Declared::new(&accounts([file])).is_err());
 }
 
-// A zone is `<region>-<letter>`; a port is `<port>[-<port>]/<tcp|udp>`.
+// A firewall rule's allowed entries are each port's `<protocol>:<ports>`, sorted.
 #[test]
-fn zones_and_ports_read_as_compute_names_them() {
-    let zone: Zone = "northamerica-northeast1-b".parse().expect("a zone");
-    assert_eq!(zone.region(), "northamerica-northeast1");
-    for invalid in [
-        "us-central1",
-        "us-central1-ab",
-        "central1-a",
-        "US-central1-a",
-        "-a",
-    ] {
-        assert!(invalid.parse::<Zone>().is_err(), "{invalid}");
-    }
+fn ports_are_allowed_as_compute_reads_them() {
     let range: Port = "60000-61000/udp".parse().expect("a range");
-    assert_eq!(range.ports(), 60000..=61000);
-    assert_eq!(range.protocol(), Protocol::Udp);
-    assert_eq!(range.to_string(), "60000-61000/udp");
-    assert_eq!(range.allowed(), "udp:60000-61000");
-    for invalid in ["443", "443/sctp", "0/tcp", "2-1/tcp", "70000/tcp", "a/tcp"] {
-        assert!(invalid.parse::<Port>().is_err(), "{invalid}");
-    }
+    let tcp: Port = "443/tcp".parse().expect("a port");
+    assert_eq!(
+        allowed([&range, &tcp]),
+        json!(["tcp:443", "udp:60000-61000"])
+    );
 }
 
 /// Returns the change the plan holds of the declared instance of `forge` against an instance
@@ -319,13 +301,9 @@ fn an_instance_changes_in_place_or_is_replaced_as_compute_allows() {
 // Without the locket's hosts, a project is not read; with them, its token is opened.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_project_is_read_only_with_the_lockets_hosts() {
-    let project = Source {
-        provider: "google-cloud",
-        account: PROJECT,
-        text: "",
-    };
+    let project = ("google-cloud", PROJECT, "");
     let token = |_| Ok::<_, std::io::Error>(String::from("{}").into());
-    let unread = Declared::new([project]).expect("the project");
+    let unread = Declared::new(&accounts([project])).expect("the project");
     let plan = unread.open(token, None).plan().await;
     assert_eq!(
         plan.unread(),
@@ -1526,12 +1504,8 @@ fn a_store_host_declares_the_bucket_and_its_service_account() {
         name: String::from("a-locket-named-at-lengths"),
         ..dev()
     };
-    let project = Source {
-        provider: "google-cloud",
-        account: PROJECT,
-        text: "",
-    };
-    let declared = || Declared::new([project.clone()]).expect("the project");
+    let project = ("google-cloud", PROJECT, "");
+    let declared = || Declared::new(&accounts([project])).expect("the project");
     assert!(declared().with_hosts(&long, [forge()]).is_ok());
     let refused = declared()
         .with_hosts(&long, [store()])

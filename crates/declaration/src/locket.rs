@@ -7,15 +7,14 @@ use identity::{Credential, Id, Name, Names, Root, Sealed, Seed};
 use nix::{FileSystemObject, FlakeRef};
 use protocol::Topology;
 use protocol::process::RekeyedSecret;
+use url::Url;
 use zeroize::Zeroizing;
 
-use provision::{Provider, google_cloud};
-use url::Url;
-
-use crate::accounts;
+use crate::accounts::{self, ACCOUNTS, CLOUDFLARE};
 use crate::app::{self, App, AppName};
 use crate::error::{Error, Result};
 use crate::file;
+use crate::google_cloud;
 use crate::host::{Class, Host, Machine};
 use crate::manifest::Manifest;
 use crate::membership::{Membership, Pinned};
@@ -86,10 +85,7 @@ impl Locket {
         let locket = root.child(&manifest.name);
         let secrets = secret::secrets(&manifest.directory)?;
         let apps = app::apps(&manifest.directory)?;
-        served(
-            &apps,
-            &accounts::declared(&manifest.directory, Provider::Cloudflare),
-        )?;
+        served(&apps, &accounts::declared(&manifest.directory, CLOUDFLARE))?;
         let mut plaintexts: BTreeMap<String, Zeroizing<Vec<u8>>> = BTreeMap::new();
         let hosts = manifest.hosts(imports, &secrets, &apps, |host, source, associated_data| {
             if !plaintexts.contains_key(source) {
@@ -307,8 +303,7 @@ fn served(apps: &BTreeMap<AppName, App>, zones: &std::collections::BTreeSet<Stri
                 format!("unknown zone of domain `{domain}` of app `{name}`"),
                 format!(
                     "declare the zone that holds it as `{}/{}/<zone>.toml`",
-                    provision::ACCOUNTS,
-                    Provider::Cloudflare
+                    ACCOUNTS, CLOUDFLARE
                 ),
             ));
         }

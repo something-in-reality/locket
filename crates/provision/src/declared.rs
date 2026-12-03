@@ -4,9 +4,10 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use identity::Name;
+use declaration::ACCOUNTS;
 use serde::de::DeserializeOwned;
 use serde_json::Value as Json;
+use toml::Table;
 
 use crate::error::{Error, Result};
 use crate::forge::{self, Forge};
@@ -14,21 +15,6 @@ use crate::plan::{Fields, Held, Plan, Unresolved};
 use crate::requirements::Derived;
 use crate::resource::{Kind, Provider, Resource};
 use crate::{cloudflare, google_cloud, resend};
-
-/// The directory of the owner's accounts, at the declaration's root.
-pub const ACCOUNTS: &str = "accounts";
-
-/// One account as the declaration holds it, `accounts/<provider>/<account>.toml`: its
-/// provider's directory name, its own name, and the text of its file.
-#[derive(Debug, Clone)]
-pub struct Source<'a> {
-    /// The directory under `accounts/`: the provider's name.
-    pub provider: &'a str,
-    /// The file's stem: the account's name.
-    pub account: &'a str,
-    /// The file's text: the account's settings and resources.
-    pub text: &'a str,
-}
 
 /// An account's file, parsed as its provider's grammar.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,9 +31,9 @@ pub(crate) enum File {
     GoogleCloud(google_cloud::Project),
 }
 
-/// Returns `text`, the file `path`, parsed as `T`.
-fn parse<T: DeserializeOwned>(path: &str, text: &str) -> Result<T> {
-    toml::from_str(text).map_err(|source| Error::Toml {
+/// Returns `table`, the file `path`, parsed as `T`.
+fn parse<T: DeserializeOwned>(path: &str, table: &Table) -> Result<T> {
+    table.clone().try_into().map_err(|source| Error::Toml {
         path: PathBuf::from(path),
         source,
     })
@@ -76,33 +62,28 @@ pub(crate) fn insert(
     Ok(())
 }
 
-/// Returns whether `name` is lower-case DNS labels joined by dots.
-fn labels(name: &str) -> bool {
-    name.split('.').all(|label| label.parse::<Name>().is_ok())
-}
-
 impl File {
-    /// Returns `source`, the account file `path` of `provider`, parsed.
-    fn new(provider: Provider, path: &str, source: &Source<'_>) -> Result<File> {
+    /// Returns `table`, the file `path` of the account `name` of `provider`, parsed.
+    fn new(provider: Provider, path: &str, name: &str, table: &Table) -> Result<File> {
         Ok(match provider {
-            Provider::Cloudflare if cloudflare::Account::names(source.account) => {
-                let account = parse::<cloudflare::Account>(path, source.text)?;
+            Provider::Cloudflare if cloudflare::Account::names(name) => {
+                let account = parse::<cloudflare::Account>(path, table)?;
                 account.validate(path)?;
                 File::Cloudflare(cloudflare::Directory::Account(account))
             }
             Provider::Cloudflare => {
-                let zone = parse::<cloudflare::Zone>(path, source.text)?;
+                let zone = parse::<cloudflare::Zone>(path, table)?;
                 zone.validate(path)?;
                 File::Cloudflare(cloudflare::Directory::Zone(zone))
             }
-            Provider::Forge(_) => File::Forge(parse(path, source.text)?),
+            Provider::Forge(_) => File::Forge(parse(path, table)?),
             Provider::Resend => {
                 return Err(Error::declared(format!(
                     "unsupported file `{path}`: a host states each Resend domain it sends from as \
                      `locket.resend.<domain>`"
                 )));
             }
-            Provider::GoogleCloud => File::GoogleCloud(parse(path, source.text)?),
+            Provider::GoogleCloud => File::GoogleCloud(parse(path, table)?),
         })
     }
 
@@ -233,47 +214,39 @@ impl Declared {
         Ok(self)
     }
 
-    /// Returns the declaration of `accounts`.
+    /// Returns the declaration of `accounts`, each account's file by its provider's directory
+    /// name and its own.
     ///
     /// # Errors
     ///
     /// [`Error::Toml`] when an account's file breaks its provider's grammar, and
-    /// [`Error::Declared`] when a provider is unknown, an account's name breaks the grammar of
-    /// DNS labels joined by dots, a provider takes no file, an account's file states what its
-    /// provider forbids, or two resources name one object.
-    pub fn new<'a>(accounts: impl IntoIterator<Item = Source<'a>>) -> Result<Declared> {
+    /// [`Error::Declared`] when a provider is unknown, a provider takes no file, an account's
+    /// file states what its provider forbids, or two resources name one object.
+    pub fn new(accounts: &BTreeMap<(String, String), Table>) -> Result<Declared> {
         let mut declaration = Declared::default();
-        for source in accounts {
-            let provider = source.provider.parse::<Provider>().map_err(|_| {
+        for ((provider, account), table) in accounts {
+            let provider = provider.parse::<Provider>().map_err(|_| {
                 let forges = <Forge as strum::VariantNames>::VARIANTS
                     .iter()
                     .map(|forge| format!("`{forge}`, "));
                 Error::declared(format!(
-                    "unknown provider `{}` under `{ACCOUNTS}/`: expected `cloudflare`, {}or \
-                     `google-cloud`",
-                    source.provider,
+                    "unknown provider `{provider}` under `{ACCOUNTS}/`: expected `cloudflare`, \
+                     {}or `google-cloud`",
                     forges.collect::<String>(),
                 ))
             })?;
-            let path = format!("{ACCOUNTS}/{provider}/{}.toml", source.account);
-            if !labels(source.account) {
-                return Err(Error::declared(format!(
-                    "invalid account `{}` of {provider}: must be lower-case DNS labels joined by \
-                     dots",
-                    source.account
-                )));
-            }
-            let file = File::new(provider, &path, &source)?;
+            let path = format!("{ACCOUNTS}/{provider}/{account}.toml");
+            let file = File::new(provider, &path, account, table)?;
             for (kind, fields) in file.resources() {
                 let resource = Resource {
-                    account: source.account.to_owned(),
+                    account: account.clone(),
                     kind,
                 };
                 insert(&mut declaration.resources, resource, fields)?;
             }
             declaration
                 .accounts
-                .insert((provider, source.account.to_owned()), file);
+                .insert((provider, account.clone()), file);
         }
         Ok(declaration)
     }
@@ -300,44 +273,25 @@ mod tests {
     use expect_test::expect;
 
     use super::*;
+    use crate::fixtures::accounts;
 
-    // A declaration refuses an unknown provider, a misspelt key, a provider that takes no file, and
-    // an account's name other than DNS labels.
+    // A declaration refuses an unknown provider, a misspelt key, and a provider that takes no
+    // file.
     #[test]
     fn a_declaration_refuses_what_its_grammar_forbids() {
-        let project = Source {
-            provider: "google-cloud",
-            account: "acme-infra",
-            text: "",
-        };
         let cases = [
-            Source {
-                provider: "google",
-                ..project.clone()
-            },
-            Source {
-                text: "regions = \"x\"",
-                ..project.clone()
-            },
-            Source {
-                account: "Locket_012",
-                ..project.clone()
-            },
-            Source {
-                provider: "resend",
-                account: "012.dev",
-                ..project
-            },
+            ("google", "acme-infra", ""),
+            ("google-cloud", "acme-infra", "regions = \"x\""),
+            ("resend", "012.dev", ""),
         ];
         let mut rendered = String::new();
-        for source in cases {
-            let refused = Declared::new([source]).expect_err("a refused declaration");
+        for case in cases {
+            let refused = Declared::new(&accounts([case])).expect_err("a refused declaration");
             rendered.push_str(&format!("{refused}\n"));
         }
         expect![[r#"
             unknown provider `google` under `accounts/`: expected `cloudflare`, `github`, or `google-cloud`
             failed to parse `accounts/google-cloud/acme-infra.toml`
-            invalid account `Locket_012` of google-cloud: must be lower-case DNS labels joined by dots
             unsupported file `accounts/resend/012.dev.toml`: a host states each Resend domain it sends from as `locket.resend.<domain>`
         "#]].assert_eq(&rendered);
     }

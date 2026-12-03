@@ -6,10 +6,10 @@ use std::fmt;
 use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
 
+use crate::accounts::ACCOUNTS;
 use identity::{Format as _, Name, Root, Sealed, Seed, UserName};
 use nix::FileSystemObject;
 use protocol::process::SecretName;
-use provision::ACCOUNTS;
 use serde::Serialize;
 use zeroize::Zeroizing;
 

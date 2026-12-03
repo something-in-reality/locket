@@ -604,11 +604,11 @@ fn forge() -> Declared {
         zone: "us-central1-a".parse().expect("a zone"),
         machine_type: String::from("c4a-standard-4"),
         disk: 100,
-        architecture: crate::google_cloud::Architecture::Arm64,
+        architecture: declaration::google_cloud::Architecture::Arm64,
         ports: Vec::new(),
         store: false,
     };
-    let required: crate::Requirements = serde_json::from_value(json!({
+    let required: declaration::Requirements = serde_json::from_value(json!({
         "names": ["forge.012.dev"],
         "dns": { "012.dev": [{ "type": "MX", "name": null, "content": "forge.012.dev",
                                "priority": 10 }] },
@@ -624,7 +624,7 @@ fn forge() -> Declared {
     .expect("the cloud host")
     .with_requirements(
         &fixtures::dev(),
-        &crate::dns::Records::new(),
+        &declaration::dns::Records::new(),
         &BTreeMap::from([("forge".parse().expect("a name"), required)]),
         &crate::Keys::default(),
     )

@@ -30,7 +30,7 @@ the log's folds.
 | locket | Hosts that share one log, and the file that states them. | `declaration::Locket`, resolved onto its hosts; `Declaration`, the log's record of one |
 | host | A machine in a locket. | `Seed<Host>` |
 | chain | Several lockets under one key, one file each in `chain/`. | `Seed<Locket>` per locket |
-| account | A provider account the lockets hold: a DNS zone, a cloud project. | `provision::Declared` |
+| account | A provider account the lockets hold: a DNS zone, a cloud project. | `provision::Declared`, from `declaration::accounts` |
 | key | The one secret a person holds, `~/.config/locket/key` or `LOCKET_KEY`. | `Seed<Root>` |
 
 ## Layout
@@ -44,9 +44,9 @@ crates/nix/           the nix daemon's protocol, evaluation, flakes, profiles, a
 crates/log/           the log's client (writer and fold) and its server on fjall
 crates/object/        the blob store over iroh-blobs: fetch, per-consumer tags, pull only, the bucket
 crates/protocol/      the records, the topology, admission, the relay preset, the folds and decisions
-crates/provision/     accounts/: the accounts, the plan, each provider, cloud hosts
 crates/closure/       a nix closure as a hash sequence: added from nix's store, installed into it
-crates/declaration/   the locket's file, the tree walk, secrets, accounts/
+crates/declaration/   the locket's file, the tree walk, secrets, accounts/ as TOML tables, and what a host requires of them: names, DNS records, ports
+crates/provision/     each provider's grammar read from those tables, the plan, each provider, cloud hosts
 crates/build/         the locket's flake, evaluation, each host's configuration, images and disks
 crates/build/nix/     lib.compose, lib.locket, lib.outputs, options.locket, the NixOS and darwin modules
 crates/app/           the runtime apps run in: wasmtime, `wasi:http/service`, `locket:app`'s handler
@@ -159,8 +159,12 @@ and the host's opener places them (`declaration`).
 ### Accounts
 
 One file per account, `accounts/<provider>/<account>.toml`; a directory there is refused, naming
-the file. An account is held to its declaration, and its records and Resend domains are stated
-only by what uses each name, through the options above: the rules are `provision`'s.
+the file. `declaration` holds each as a TOML table by provider and account, with the provider's
+sealed token, and each host's requirements (`declaration::Requirements`); it knows no provider's
+grammar. `provision` depends on `declaration`: it reads each provider's grammar from the tables
+and acts on the requirements; `bin/locket`'s accounts section joins them and opens the clients.
+An account is held to its declaration, and its records and Resend domains are stated only by what
+uses each name, through the options above: the rules are `provision`'s.
 
 ## Identity
 

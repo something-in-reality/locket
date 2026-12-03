@@ -59,7 +59,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::str::FromStr;
 
 use google_cloud_auth::credentials::{Credentials, service_account};
 use google_cloud_compute_v1::client;
@@ -90,11 +89,10 @@ mod undeclared;
 use address::{ADDRESS_TYPE, NETWORK_TIER};
 use bucket::{LOCATION, MEMBERS, RETENTION, SOFT_DELETE};
 use firewall::{ALLOWED, SOURCE_RANGES, TARGET_TAGS, allowed};
-pub use firewall::{Port, Protocol};
 use instance::{
     ARCHITECTURE, DISK, MACHINE_TYPE, RUNNING, SERVICE_ACCOUNT, STARTING, STATUS, ZONE,
 };
-pub use instance::{Architecture, BootImage, Host, Images};
+pub use instance::{BootImage, Host, Images};
 use network::{AUTO_SUBNETS, MTU};
 pub use undeclared::Collection;
 use undeclared::{Found, Object};
@@ -338,74 +336,6 @@ impl Locket {
             "invalid cloud host `{host}` of locket `{locket}` in project `{project}`: its \
              {what} `{name}` is longer than {LONGEST} characters"
         ))
-    }
-}
-
-/// Returns the bucket that backs the blob store of the store hosts of `locket` in `project`:
-/// `<project>-<locket>`.
-#[must_use]
-pub fn bucket(project: &str, locket: &str) -> String {
-    format!("{project}-{locket}")
-}
-
-/// A zone of Compute Engine, `<region>-<letter>`, as `us-central1-a`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
-#[serde(try_from = "String")]
-pub struct Zone(String);
-
-impl Zone {
-    /// Returns the zone's region: the zone without its letter.
-    #[must_use]
-    pub(crate) fn region(&self) -> &str {
-        region(&self.0)
-    }
-}
-
-impl FromStr for Zone {
-    type Err = Error;
-
-    /// Reads `<region>-<letter>`: a region of lower-case words joined by `-`, ending in a digit,
-    /// and one lower-case letter.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Declared`] for any other text.
-    fn from_str(text: &str) -> Result<Zone, Error> {
-        let refused = || {
-            Error::declared(format!(
-                "invalid zone `{text}`: expected `<region>-<letter>`, as `us-central1-a`"
-            ))
-        };
-        let (region, letter) = text.rsplit_once('-').ok_or_else(refused)?;
-        let lower = |part: &str| {
-            !part.is_empty()
-                && part
-                    .chars()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-        };
-        let letter = letter.len() == 1 && letter.chars().all(|c| c.is_ascii_lowercase());
-        let region = region.contains('-')
-            && region.split('-').all(lower)
-            && region.ends_with(|c: char| c.is_ascii_digit());
-        if letter && region {
-            Ok(Zone(text.to_owned()))
-        } else {
-            Err(refused())
-        }
-    }
-}
-
-impl TryFrom<String> for Zone {
-    type Error = Error;
-
-    fn try_from(text: String) -> Result<Zone, Error> {
-        text.parse()
-    }
-}
-
-impl fmt::Display for Zone {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
     }
 }
 

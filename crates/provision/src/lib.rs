@@ -89,13 +89,13 @@
 //! use std::collections::BTreeMap;
 //!
 //! use provision::forge::{self, Forge};
-//! use provision::{Change, Declared, Held, Kind, Listed, Plan, Provider, Source};
+//! use provision::{Change, Declared, Held, Kind, Listed, Plan, Provider};
 //!
-//! let declaration = Declared::new([Source {
-//!     provider: "github",
-//!     account: "012-dev",
-//!     text: "[repositories.website]\ndescription = \"012.dev\"",
-//! }])?;
+//! let website = "[repositories.website]\ndescription = \"012.dev\"".parse()?;
+//! let declaration = Declared::new(&BTreeMap::from([(
+//!     (String::from("github"), String::from("012-dev")),
+//!     website,
+//! )]))?;
 //! let old = Listed {
 //!     kind: Kind::Forge(forge::Kind::Repository { name: "old".into() }),
 //!     id: "7".into(),
@@ -120,7 +120,6 @@
 
 pub mod cloudflare;
 mod declared;
-pub mod dns;
 mod error;
 #[cfg(test)]
 mod fixtures;
@@ -138,7 +137,7 @@ mod requirements;
 pub mod resend;
 mod resource;
 
-pub use declared::{ACCOUNTS, Declared, Source};
+pub use declared::Declared;
 pub use error::{Error, Result};
 pub use google_cloud::{BootImage, Images};
 pub use http::Failure;
@@ -146,5 +145,5 @@ pub use pass::{Accounts, Outcome};
 pub use plan::{
     Change, Difference, Entry, Held, Listed, Listing, Note, Origin, Plan, Subject, text,
 };
-pub use requirements::{Keys, Requirements};
+pub use requirements::Keys;
 pub use resource::{Kind, Provider, Resource};

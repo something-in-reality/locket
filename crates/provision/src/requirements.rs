@@ -1,5 +1,5 @@
-//! [`Requirements`]: what a host of the locket requires of the accounts, as its system states it,
-//! and the resources they derive ([`Declared::with_requirements`]).
+//! What a host of the locket requires of the accounts ([`Requirements`]), and the resources they
+//! derive ([`Declared::with_requirements`]).
 //!
 //! A name or a record's name resolves to the declared Cloudflare zone that contains it, the
 //! longest; a record is marked as its source's by its comment ([`mark`](crate::mark)): a host's, or
@@ -8,43 +8,32 @@
 //! Resend requires of it, known once Resend holds the domain in its region ([`Derived`]).
 //! Validation names both sources of a conflict: the locket or a host.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::net::IpAddr;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use declaration::dns::{Content, Domain, Records, Type};
+use declaration::resend::Region;
+use declaration::{ACCOUNTS, Requirements};
 use identity::Name;
-use serde::Deserialize;
 use serde_json::Value as Json;
 
-use crate::ACCOUNTS;
 use crate::cloudflare::{self, COMMENT, COMMENT_LENGTH, Directory};
 use crate::declared::{Declared, File, Owner};
-use crate::dns::{self, Content, Domain, Records, Type};
 use crate::error::{Error, Result};
-use crate::google_cloud::{self, Port};
+use crate::google_cloud;
 use crate::http::Failure;
 use crate::kind::Kind as _;
 use crate::plan::{Fields, Held, Unresolved};
 use crate::resend;
-use crate::resend::Sender;
 use crate::resource::{Kind, Provider, Resource};
 use protocol::process::SecretName;
 
-/// What a NixOS host requires of the accounts, as its system's `locket.requirements.accounts`
-/// holds it: the names it answers to, the records the zones hold for it, the ports its firewall
-/// admits, and the Resend domains it sends from. A darwin host requires none.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Requirements {
-    /// The names the host answers to, `locket.names`, each an address record of its public
-    /// address.
-    pub names: BTreeSet<Domain>,
-    /// The records `locket.dns` lists, by the name each is relative to.
-    pub dns: Records,
-    /// The ports `networking.firewall` admits, which a cloud host's firewall rule admits.
-    pub ports: BTreeSet<Port>,
-    /// The Resend domains the host sends from, `locket.resend`.
-    pub resend: BTreeMap<Domain, Sender>,
+/// Returns the content of a DKIM key record of the Ed25519 public key `public` (RFC 8463).
+pub(crate) fn dkim(public: &[u8; 32]) -> String {
+    format!("v=DKIM1; k=ed25519; p={}", STANDARD.encode(public))
 }
 
 /// What states a record of a zone: the locket's own modules, by the locket's name, or a host.
@@ -104,7 +93,7 @@ enum From {
     /// The records Resend requires of the domain `domain`, held as `at` in `region`.
     Resend {
         domain: Domain,
-        region: resend::Region,
+        region: Region,
         at: Resource,
     },
 }
@@ -351,7 +340,7 @@ impl Declared {
                         (Content::Text(text), _) => text.clone(),
                         (Content::Dkim(key), Source::Host(host)) => {
                             let public = keys.dkim.get(&(host.clone(), key.clone()));
-                            dns::dkim(public.ok_or_else(|| {
+                            dkim(public.ok_or_else(|| {
                                 Error::declared(format!(
                                     "DKIM key `{key}` of host `{host}` not derived"
                                 ))
@@ -554,49 +543,20 @@ fn outside(source: Source<'_>, what: &str, name: &Domain) -> Error {
 
 #[cfg(test)]
 mod tests {
-    use expect_test::expect;
     use serde_json::json;
 
     use super::*;
-    use crate::Source;
+    use crate::fixtures::accounts;
     use crate::fixtures::{PROJECT, dev, given};
     use crate::plan::{Change, Listed, Listing, Origin};
 
-    // The value a NixOS system's `locket.requirements.accounts` evaluates to reads as typed
-    // requirements: a record without a name or priority holds them null, and each port of the
-    // firewall is `<port>[-<port>]/<protocol>`, port 0 refused by name.
+    // A DKIM key's record is RFC 8463's, of the raw public key in base64.
     #[test]
-    fn a_systems_requirements_read_as_typed() {
-        let evaluated = json!({
-            "names": ["mail.example.com"],
-            "dns": { "example.com": [
-                { "type": "MX", "name": null, "content": "mail.example.com", "priority": 10 },
-                { "type": "TXT", "name": "_dmarc", "content": "v=DMARC1; p=quarantine",
-                  "priority": null },
-            ] },
-            "ports": ["25/tcp", "443/tcp", "443-443/tcp", "23566/udp", "60000-61000/udp"],
-            "resend": { "example.com": { "region": "ap-northeast-1", "key": "resend-key" } },
-        });
-        let read: Requirements = serde_json::from_value(evaluated).expect("requirements");
-        let ports: Vec<String> = read.ports.iter().map(ToString::to_string).collect();
-        assert_eq!(ports, ["25/tcp", "443/tcp", "23566/udp", "60000-61000/udp"]);
-        let zone: Domain = "example.com".parse().expect("a name");
-        assert_eq!(read.dns[&zone][0].r#type, Type::Mx);
+    fn a_dkim_record_holds_the_raw_public_key() {
         assert_eq!(
-            read.dns[&zone][1].name.as_ref().map(Domain::as_str),
-            Some("_dmarc")
+            dkim(&[0; 32]),
+            "v=DKIM1; k=ed25519; p=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
         );
-        assert_eq!(read.resend[&zone].key.as_str(), "resend-key");
-        assert!(
-            serde_json::from_value::<Requirements>(json!({ "names": [], "dns": {},
-            "ports": ["443"], "resend": {} }))
-            .is_err()
-        );
-        let zero = serde_json::from_value::<Requirements>(json!({ "names": [], "dns": {},
-            "ports": ["0-80/tcp"], "resend": {} }))
-        .expect_err("port 0");
-        expect!["invalid port `0-80/tcp`: port 0 is no port a firewall admits"]
-            .assert_eq(&zero.to_string());
     }
 
     /// The records the locket `dev` states: an A record of `www.example.com`.
@@ -610,27 +570,19 @@ mod tests {
     /// The zone `example.com` and the project of the cloud hosts `mail` and `relay`, of the
     /// locket `dev`.
     fn declared() -> Declared {
-        let zone = Source {
-            provider: "cloudflare",
-            account: "example.com",
-            text: "",
-        };
-        let project = Source {
-            provider: "google-cloud",
-            account: PROJECT,
-            text: "",
-        };
+        let zone = ("cloudflare", "example.com", "");
+        let project = ("google-cloud", PROJECT, "");
         let mail = google_cloud::Host {
             name: String::from("mail"),
             project: String::from(PROJECT),
             zone: "us-central1-a".parse().expect("a zone"),
             machine_type: String::from("c4a-standard-4"),
             disk: 100,
-            architecture: google_cloud::Architecture::Arm64,
+            architecture: declaration::google_cloud::Architecture::Arm64,
             ports: Vec::new(),
             store: false,
         };
-        Declared::new([zone, project])
+        Declared::new(&accounts([zone, project]))
             .expect("the accounts")
             .with_hosts(
                 &dev(),
@@ -1231,14 +1183,7 @@ mod tests {
         let record = json!({ "type": "A", "content": "203.0.113.7" });
         let short = json!({ "type": "AAAA", "content": "2001:db8::1" });
         let long = json!({ "type": "AAAA", "content": "2001:0db8:0000:0000:0000:0000:0000:0001" });
-        let zone = || {
-            Declared::new([Source {
-                provider: "cloudflare",
-                account: "012.dev",
-                text: "",
-            }])
-            .expect("the zone")
-        };
+        let zone = || Declared::new(&accounts([("cloudflare", "012.dev", "")])).expect("the zone");
         for records in [[record.clone(), record], [long, short]] {
             let stated = serde_json::from_value(json!({ "v6.012.dev": records })).expect("records");
             let refused = zone()

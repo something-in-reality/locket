@@ -628,7 +628,7 @@ async fn an_update_overwrites_the_record_whole_keeping_its_comment_and_tags() {
 #[tokio::test]
 async fn a_file_records_held_mark_is_cleared_by_its_update() {
     let (kind, declared) = Record {
-        r#type: crate::dns::Type::A,
+        r#type: declaration::dns::Type::A,
         name: String::from("cloud.012.dev"),
         content: String::from("192.0.2.1"),
         ttl: None,

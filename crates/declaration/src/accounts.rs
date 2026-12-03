@@ -1,30 +1,40 @@
 //! [`Accounts`]: the owner's accounts in `accounts/`, as the declaration holds them.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::path::Path;
 
 use identity::{Name, Root, Seed};
 use nix::FileSystemObject;
-use provision::google_cloud::{Port, Protocol};
-use provision::{ACCOUNTS, Provider, Requirements};
 use secrecy::SecretString;
 
 use crate::error::{Error, Result};
+use crate::google_cloud::{Port, Protocol};
 use crate::host::Machine;
 use crate::locket::Locket;
+use crate::requirements::Requirements;
 use crate::secret::{Secret, TOKEN};
 use crate::tree;
+
+/// The directory of the owner's accounts, at the declaration's root.
+pub const ACCOUNTS: &str = "accounts";
+
+/// The directory of the Cloudflare accounts, under [`ACCOUNTS`].
+pub(crate) const CLOUDFLARE: &str = "cloudflare";
+
+/// The directory of the Google Cloud accounts, under [`ACCOUNTS`].
+pub(crate) const GOOGLE_CLOUD: &str = "google-cloud";
 
 /// Returns the Google Cloud projects `directory` declares: the stem of each
 /// `accounts/google-cloud/<project>.toml`.
 pub(crate) fn projects(directory: &FileSystemObject) -> BTreeSet<String> {
-    declared(directory, Provider::GoogleCloud)
+    declared(directory, GOOGLE_CLOUD)
 }
 
 /// Returns the accounts of `provider` that `directory` declares: the stem of each
 /// `accounts/<provider>/<account>.toml`.
-pub(crate) fn declared(directory: &FileSystemObject, provider: Provider) -> BTreeSet<String> {
-    let dir = Path::new(ACCOUNTS).join(provider.to_string());
+pub(crate) fn declared(directory: &FileSystemObject, provider: &str) -> BTreeSet<String> {
+    let dir = Path::new(ACCOUNTS).join(provider);
     let Some(FileSystemObject::Directory(entries)) = tree::within(directory, &dir) else {
         return BTreeSet::new();
     };
@@ -37,24 +47,20 @@ pub(crate) fn declared(directory: &FileSystemObject, provider: Provider) -> BTre
         .collect()
 }
 
-/// The accounts a declaration holds: each account's file by its provider's directory name and its
-/// own, and the declaration's tree, which holds each provider's sealed token.
+/// The accounts a declaration holds: each account's file, parsed as TOML, by its provider's
+/// directory name and its own, and the declaration's tree, which holds each provider's sealed
+/// token.
 #[derive(Debug)]
 pub struct Accounts {
     directory: FileSystemObject,
-    files: BTreeMap<(String, String), String>,
+    files: BTreeMap<(String, String), toml::Table>,
 }
 
 impl Accounts {
-    /// Returns each account's file as a source of its provider, ordered by provider and account.
-    pub fn sources(&self) -> impl Iterator<Item = provision::Source<'_>> {
-        self.files
-            .iter()
-            .map(|((provider, account), text)| provision::Source {
-                provider,
-                account,
-                text,
-            })
+    /// Returns each account's file, by its provider's directory name and the account's name.
+    #[must_use]
+    pub fn files(&self) -> &BTreeMap<(String, String), toml::Table> {
+        &self.files
     }
 
     /// Opens `provider`'s token, `accounts/<provider>/token.secret`, under `root`.
@@ -63,7 +69,7 @@ impl Accounts {
     ///
     /// [`Error::Declared`] if the token is not sealed or is not UTF-8 text, and the errors of
     /// [`unseal`](crate::unseal).
-    pub fn token(&self, root: &Seed<Root>, provider: Provider) -> Result<SecretString> {
+    pub fn token(&self, root: &Seed<Root>, provider: impl fmt::Display) -> Result<SecretString> {
         let secret = Secret::token(provider);
         let opened = secret.open(root, &self.directory)?;
         let text = std::str::from_utf8(&opened)
@@ -76,11 +82,13 @@ impl Accounts {
 /// ignore files exclude.
 ///
 /// Each provider's directory holds its token, `token.secret`, and its accounts, each one file,
-/// `<account>.toml`. A declaration without `accounts/` declares no account.
+/// `<account>.toml`, whose name is lower-case DNS labels joined by dots. A declaration without
+/// `accounts/` declares no account.
 ///
 /// # Errors
 ///
 /// - [`Error::Io`] or [`Error::Ignore`] if the declaration cannot be read.
+/// - [`Error::Toml`] if an account's file is not TOML.
 /// - [`Error::Declared`] if `accounts/` holds what its layout does not name.
 pub fn accounts(infrastructure: impl AsRef<Path>) -> Result<Accounts> {
     let directory = tree::directory(infrastructure.as_ref())?;
@@ -104,11 +112,6 @@ pub fn accounts(infrastructure: impl AsRef<Path>) -> Result<Accounts> {
             else {
                 return Err(refused(&path));
             };
-            if provider.parse::<Provider>().is_err() {
-                return Err(Error::declared(format!(
-                    "unknown provider `{provider}` in `{ACCOUNTS}/`"
-                )));
-            }
             for (name, object) in entries {
                 let path = path.join(name);
                 let name = name.to_str().ok_or_else(|| refused(&path))?;
@@ -119,8 +122,21 @@ pub fn accounts(infrastructure: impl AsRef<Path>) -> Result<Accounts> {
                             .strip_suffix(".toml")
                             .filter(|stem| !stem.is_empty())
                             .ok_or_else(|| refused(&path))?;
+                        if !account
+                            .split('.')
+                            .all(|label| label.parse::<Name>().is_ok())
+                        {
+                            return Err(Error::declared(format!(
+                                "invalid account `{account}` of {provider}: must be lower-case \
+                                 DNS labels joined by dots"
+                            )));
+                        }
                         let text = std::str::from_utf8(contents).map_err(|_| refused(&path))?;
-                        files.insert((provider.to_owned(), account.to_owned()), text.to_owned());
+                        let table = text.parse().map_err(|source| Error::Toml {
+                            path: path.clone(),
+                            source,
+                        })?;
+                        files.insert((provider.to_owned(), account.to_owned()), table);
                     }
                     FileSystemObject::Directory(_) => {
                         return Err(Error::declared(format!(

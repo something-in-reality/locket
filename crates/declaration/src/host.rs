@@ -1,10 +1,10 @@
 //! A host as declared, its [`Class`] and [`Machine`], and [`Host`], what it resolves to.
 
+use crate::google_cloud::Zone;
 use bytesize::ByteSize;
 use identity::{Name, UserName};
 use nix::Platform;
 use protocol::process::{File, RekeyedSecret};
-use provision::google_cloud::Zone;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 

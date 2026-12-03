@@ -3,16 +3,12 @@
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
-use std::fmt;
-use std::ops::RangeInclusive;
-use std::str::FromStr;
 
+use declaration::google_cloud::Port;
 use google_cloud_compute_v1::model::{self, Firewall};
 use google_cloud_gax::paginator::Paginator as _;
-use serde::Deserialize;
 use serde_json::Value as Json;
 
-use crate::Error;
 use crate::http::{Call, Failure};
 use crate::kind::{Info, Step};
 use crate::plan::{Fields, Listed};
@@ -31,122 +27,13 @@ pub(super) const ALLOWED: &str = "allowed";
 pub(super) const SOURCE_RANGES: &str = "sourceRanges";
 pub(super) const TARGET_TAGS: &str = "targetTags";
 
-/// A transport protocol a host serves on.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, strum::Display, strum::EnumString,
-)]
-#[strum(serialize_all = "lowercase")]
-pub enum Protocol {
-    /// TCP.
-    Tcp,
-    /// UDP.
-    Udp,
-}
-
-/// A port, or a range of ports, a host serves to the internet on: `<port>[-<port>]/<tcp|udp>`, as
-/// `443/tcp` or `60000-61000/udp`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
-#[serde(try_from = "String")]
-pub struct Port {
-    protocol: Protocol,
-    first: u16,
-    last: u16,
-}
-
-impl Port {
-    /// Returns the port `port` of `protocol`.
-    #[must_use]
-    pub fn new(protocol: Protocol, port: u16) -> Port {
-        Port {
-            protocol,
-            first: port,
-            last: port,
-        }
-    }
-
-    /// Returns its protocol.
-    #[must_use]
-    pub fn protocol(&self) -> Protocol {
-        self.protocol
-    }
-
-    /// Returns its ports, first to last.
-    #[must_use]
-    pub fn ports(&self) -> RangeInclusive<u16> {
-        self.first..=self.last
-    }
-
-    /// Returns it as a firewall rule's allowed entry is read: `<protocol>:<port>[-<port>]`.
-    pub(super) fn allowed(&self) -> String {
-        format!("{}:{}", self.protocol, self.range())
-    }
-
-    /// Returns its ports as Compute writes them: `<port>` or `<first>-<last>`.
-    pub(super) fn range(&self) -> String {
-        if self.first == self.last {
-            self.first.to_string()
-        } else {
-            format!("{}-{}", self.first, self.last)
-        }
-    }
-}
-
-impl FromStr for Port {
-    type Err = Error;
-
-    /// Reads `<port>[-<port>]/<tcp|udp>`.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Declared`] for any other text.
-    fn from_str(text: &str) -> Result<Port, Error> {
-        let refused = || {
-            Error::declared(format!(
-                "invalid port `{text}`: expected `<port>[-<port>]/<tcp|udp>`, as `443/tcp`"
-            ))
-        };
-        let (ports, protocol) = text.split_once('/').ok_or_else(refused)?;
-        let protocol: Protocol = protocol.parse().map_err(|_| refused())?;
-        if ports.split('-').any(|port| port.parse() == Ok(0_u16)) {
-            return Err(Error::declared(format!(
-                "invalid port `{text}`: port 0 is no port a firewall admits"
-            )));
-        }
-        let number = |text: &str| text.parse::<u16>().ok().filter(|port| *port > 0);
-        let (first, last) = match ports.split_once('-') {
-            Some((first, last)) => (number(first), number(last)),
-            None => (number(ports), number(ports)),
-        };
-        match (first, last) {
-            (Some(first), Some(last)) if first <= last => Ok(Port {
-                protocol,
-                first,
-                last,
-            }),
-            _ => Err(refused()),
-        }
-    }
-}
-
-impl TryFrom<String> for Port {
-    type Error = Error;
-
-    fn try_from(text: String) -> Result<Port, Error> {
-        text.parse()
-    }
-}
-
-impl fmt::Display for Port {
-    /// Writes `<port>[-<port>]/<protocol>`.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}/{}", self.range(), self.protocol)
-    }
-}
-
 /// Returns `ports` as a firewall rule's `allowed` is compared: each `<protocol>:<ports>`,
 /// sorted.
 pub(super) fn allowed<'a>(ports: impl IntoIterator<Item = &'a Port>) -> Json {
-    let mut allowed: Vec<String> = ports.into_iter().map(Port::allowed).collect();
+    let mut allowed: Vec<String> = ports
+        .into_iter()
+        .map(|port| format!("{}:{}", port.protocol(), port.range()))
+        .collect();
     allowed.sort();
     allowed.dedup();
     Json::from(allowed)

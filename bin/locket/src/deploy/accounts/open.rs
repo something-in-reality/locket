@@ -5,14 +5,14 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::{Result, anyhow};
-use declaration::{Host, Locket, Machine};
+use declaration::dns::{Content, Domain, Records};
+use declaration::google_cloud::{Architecture, Port};
+use declaration::{Host, Locket, Machine, Requirements};
 use identity::{Name, Root, Seed};
 use nix::Platform;
 use protocol::process::RekeyedSecret;
-use provision::dns::{Content, Domain, Records};
-use provision::google_cloud::{self, Architecture, Port};
 use provision::resend::Key;
-use provision::{Keys, Requirements};
+use provision::{Keys, google_cloud};
 use secrecy::SecretString;
 
 /// The locket's hosts, which declare resources of the accounts, as [`open`] reads them
@@ -69,7 +69,7 @@ pub(super) fn open<'a>(
     images: Option<&'a dyn provision::Images>,
 ) -> Result<provision::Accounts<'a>> {
     let files = declaration::accounts(infrastructure)?;
-    let mut declared = provision::Declared::new(files.sources())?;
+    let mut declared = provision::Declared::new(files.files())?;
     match hosts {
         Hosts::Evaluated {
             locket,

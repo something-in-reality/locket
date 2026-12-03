@@ -1706,7 +1706,7 @@ pub(crate) mod tests {
             name("a"),
             Requirements {
                 secrets: SecretRequirements { opened, named },
-                accounts: provision::Requirements::default(),
+                accounts: declaration::Requirements::default(),
             },
         )]);
         plan.unread = vec![

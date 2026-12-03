@@ -4,9 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+use declaration::dns::Domain;
 use nix::{Daemon, StorePath};
 use protocol::process::{RekeyedSecret, SecretKind};
-use provision::dns::Domain;
 use serde::Deserialize;
 
 use crate::error::{Error, Result};

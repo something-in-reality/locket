@@ -5,10 +5,10 @@ use std::path::{Path, PathBuf};
 
 use identity::{Name, RelayUrl};
 use nix::{FileSystemObject, FlakeRef, Platform};
-use provision::{ACCOUNTS, Provider};
 use serde::de::{Error as _, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
+use crate::accounts::{ACCOUNTS, GOOGLE_CLOUD};
 use crate::error::{Error, Result};
 use crate::host::{Class, Declared, Machine, StateVersion};
 use crate::tree::{self, Import, Imports, ModuleName};
@@ -302,10 +302,7 @@ impl Document {
             let project = cloud.project();
             return Err(Error::declared_with_help(
                 format!("unknown project `{project}` of host `{name}`"),
-                format!(
-                    "declare it as `{ACCOUNTS}/{}/{project}.toml`",
-                    Provider::GoogleCloud
-                ),
+                format!("declare it as `{ACCOUNTS}/{}/{project}.toml`", GOOGLE_CLOUD),
             ));
         }
         Ok(machine.clone())

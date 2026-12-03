@@ -12,10 +12,11 @@ use wiremock::matchers::{body_json, body_partial_json, header, method, path, que
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::*;
+use crate::fixtures::accounts as accounts_of;
 use crate::fixtures::{answer, ok};
 use crate::forge::{self, Forge};
 use crate::plan::Subject;
-use crate::{Kind, Source, github};
+use crate::{Kind, github};
 
 mod google_cloud;
 mod memory;
@@ -28,7 +29,7 @@ type Written<'a> = (&'a str, &'a str, &'a [&'a str]);
 
 /// The declaration of `accounts`, a Resend domain's file holding its region, as a host states
 /// it, managed with the tests' token; an account of `locket` holds records as the locket `dev`
-/// states them, in the TOML of [`Records`](crate::dns::Records).
+/// states them, in the TOML of [`Records`](declaration::dns::Records).
 fn declaration(accounts: &[Written<'_>]) -> Declared {
     let (stated, accounts): (Vec<&Written<'_>>, Vec<&Written<'_>>) = accounts
         .iter()
@@ -40,12 +41,8 @@ fn declaration(accounts: &[Written<'_>]) -> Declared {
         .into_iter()
         .map(|&(provider, account, parts)| (provider, account, parts.join("\n")))
         .collect();
-    let sources = texts.iter().map(|(provider, account, text)| Source {
-        provider,
-        account,
-        text,
-    });
-    let mut declaration = Declared::new(sources).expect("the declaration");
+    let files = accounts_of(texts.iter().map(|(p, a, text)| (*p, *a, text.as_str())));
+    let mut declaration = Declared::new(&files).expect("the declaration");
     if !stated.is_empty() {
         let text: Vec<&str> = stated
             .iter()
@@ -63,7 +60,7 @@ fn declaration(accounts: &[Written<'_>]) -> Declared {
             .expect("the locket's records");
     }
     for (_, domain, parts) in domains {
-        let region: BTreeMap<String, resend::Region> =
+        let region: BTreeMap<String, declaration::resend::Region> =
             toml::from_str(&parts.join("\n")).expect("a region");
         let file = resend::Domain {
             region: Some(region["region"]),
