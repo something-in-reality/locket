@@ -14,7 +14,7 @@
 //! log, and `locket build image HOST` the disk a host's new machine boots; with no builder of the
 //! platform, this machine's nix builds, and the command says so in one line. It prints the build
 //! log, then each output's store path, fetched into this machine's store, and exits with the
-//! build's status; an interrupt withdraws the job and exits 130. A builder of a release before
+//! build's status; SIGINT, SIGTERM or SIGHUP withdraws the job and exits 130. A builder of a release before
 //! `locket build` takes no job: the command withdraws a job none takes within a minute and says
 //! so (`job`).
 
@@ -224,8 +224,8 @@ Examples:
 const BUILD: &str = "\
 A builder of the outputs' platform builds them as a job on the log; with none,
 this machine's nix does, and says so. Prints the build log, then each output's
-store path; the outputs are fetched into this machine's store, not rooted. An
-interrupt withdraws the job.
+store path; the outputs are fetched into this machine's store, not rooted.
+SIGINT, SIGTERM or SIGHUP withdraws the job.
 
 `locket build image HOST` writes the disk a NixOS host on a machine of its own
 boots from to locket/LOCKET/HOST.raw below the cache directory ($XDG_CACHE_HOME,

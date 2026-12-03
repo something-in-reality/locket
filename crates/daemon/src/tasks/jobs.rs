@@ -4,11 +4,13 @@
 //! finish, then takes the oldest open job of its own platform, appending its `Taken` run
 //! conditional on the `run` topic's newest record: of builders racing for a job one takes it, and
 //! a conflict sends the others back to the folds. For each target it installs the `.drv` file's
-//! closure from the submitter and the store hosts and builds it, as a builder builds a host's
+//! closure from the store hosts and the submitter and builds it, as a builder builds a host's
 //! system ([`Installer::build`]), writing each build log line to a file in `builder/jobs/`,
 //! which holds the running job's files alone; then it adds the
 //! outputs' closures and the log to its blob store and appends the `Finished` run. A job
-//! withdrawn while it runs is left, its run finished with the withdrawal. The blobs of the newest
+//! withdrawn while it runs is left, its run finished with the withdrawal. A job whose `.drv` closure
+//! no provider serves, as when its submitter has gone, finishes failed with that cause, which
+//! names the submitter, the last provider tried. The blobs of the newest
 //! [`KEPT`] jobs it finished stay tagged `job/` on its store, a function of the `run` fold, so the
 //! submitter and anyone after it fetch the log and the outputs from the builder.
 
@@ -135,7 +137,8 @@ impl Jobs {
 
     /// Builds each of `targets` of the job `record` through `daemon` and returns the `Finished`
     /// state, the log's blob and the outputs' closures or why the build failed, with the
-    /// temporary tags holding those blobs. The job's withdrawal ends the build.
+    /// temporary tags holding those blobs. The job's withdrawal ends the build, and a `.drv`
+    /// closure no provider serves fails it.
     ///
     /// # Errors
     ///
@@ -171,7 +174,10 @@ impl Jobs {
             );
             let withdrawn = self.jobs.wait_for(|jobs| jobs.is_withdrawn(offset));
             let result = tokio::select! {
-                result = building => result?,
+                result = building => match result {
+                    Err(error) if unserved(&error) => Err(format!("{error:#}")),
+                    result => result?,
+                },
                 _ = withdrawn => Err(String::from("withdrawn by its submitter")),
             };
             match result {
@@ -249,6 +255,16 @@ impl Jobs {
     }
 }
 
+/// Returns whether `error` is a closure no provider served ([`closure::Error::Unserved`]).
+fn unserved(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<closure::Error>(),
+            Some(closure::Error::Unserved { .. })
+        )
+    })
+}
+
 /// Empties `dir`, which holds the files of the job running: its log and its outputs' links.
 ///
 /// # Errors
@@ -282,13 +298,15 @@ impl Reconcile for Jobs {
                 let stores =
                     declaration.map(|declaration| declaration.payload.topology().providers());
                 let stores = stores.into_iter().flatten().map(EndpointId::from);
-                std::iter::once(record.author).chain(stores).collect()
+                stores.chain([record.author]).collect()
             };
             let mut daemon = self.installer.daemon().await?;
             let (state, _held) = match self.build(&record, &targets, &providers, &mut daemon).await
             {
                 Ok(built) => built,
-                Err(error) if transient(&error) => return Err(error),
+                Err(error) if transient(&error) => {
+                    return Err(error.context(format!("failed to run job `{}`", record.offset)));
+                }
                 Err(error) => {
                     warn!(job = %record.offset, error = %format_args!("{error:#}"), "failed to run the job");
                     let state = State::Finished {
@@ -319,5 +337,141 @@ impl Reconcile for Jobs {
                 .context("the run fold ended")?;
             self.keep().await?;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use identity::SecretKey;
+    use iroh::address_lookup::memory::MemoryLookup;
+    use iroh::endpoint::presets;
+    use iroh::protocol::Router;
+    use iroh::{Endpoint, RelayMode};
+    use log::server::Server;
+    use nix::StorePath;
+    use protocol::{Deploys, Statuses};
+
+    use super::*;
+
+    /// The longest the test waits for the builder.
+    const WAIT: Duration = Duration::from_secs(20);
+
+    /// Binds an endpoint under the key of `seed` on loopback alone, finding others through
+    /// `lookup`.
+    async fn endpoint(seed: u8, lookup: &MemoryLookup) -> Endpoint {
+        Endpoint::builder(presets::Minimal)
+            .secret_key(SecretKey::from_bytes(&[seed; 32]))
+            .relay_mode(RelayMode::Disabled)
+            .clear_ip_transports()
+            .bind_addr("127.0.0.1:0")
+            .expect("a loopback address")
+            .address_lookup(lookup.clone())
+            .bind()
+            .await
+            .expect("an endpoint")
+    }
+
+    // A builder that starts holding a job whose submitter is gone finishes it failed, as no
+    // provider serves its `.drv` closure, and then takes and builds the next job.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_held_job_whose_submitter_is_gone_fails_and_the_next_is_built() {
+        let state = tempfile::tempdir().expect("a directory");
+        let server =
+            Server::open(state.path().join("log"), |_: &EndpointId, _: &str| true).expect("a log");
+        let lookup = MemoryLookup::new();
+        let builder = endpoint(1, &lookup).await;
+        let gone = endpoint(2, &lookup).await;
+        let submitter = endpoint(3, &lookup).await;
+        lookup.add_endpoint_info(builder.addr());
+        lookup.add_endpoint_info(submitter.addr());
+
+        let submitted = nix::test_utils::Store::serve(&state.path().join("submitted.socket"));
+        let mut daemon = Daemon::connect(submitted.socket())
+            .await
+            .expect("the daemon");
+        let mut targets = Vec::new();
+        let mut stores = Vec::new();
+        for (endpoint, name) in [(&gone, "gone"), (&submitter, "next")] {
+            let derivation = submitted.derivation::<StorePath>(name, Ok(name.to_owned()));
+            let store = Store::memory(endpoint);
+            let (closure, held) = closure::add(&store, derivation.drv_path(), &mut daemon)
+                .await
+                .expect("the closure");
+            targets.push(Target {
+                derivation,
+                closure,
+            });
+            stores.push((store, held));
+        }
+        let _router = Router::builder(submitter.clone())
+            .accept(object::ALPN, stores[1].0.clone())
+            .spawn();
+        let mut offsets = Vec::new();
+        for (endpoint, target) in [&gone, &submitter].into_iter().zip(&targets) {
+            let job = Job::Submitted {
+                platform: Platform::CURRENT,
+                targets: vec![target.clone()],
+            };
+            let writer = server.client(endpoint).writer();
+            let committed = writer.commit(Batch::new().put(&job)).await;
+            offsets.push(committed.expect("the job").start);
+        }
+        let (held, next) = (offsets[0], offsets[1]);
+        let log = server.client(&builder);
+        let taken = Run {
+            job: held,
+            state: State::Taken,
+        };
+        let writer = log.writer();
+        let committed = writer.commit(Batch::new().put(&taken)).await;
+        committed.expect("the take");
+
+        let built = nix::test_utils::Store::serve(&state.path().join("built.socket"));
+        let store = Store::memory(&builder);
+        let installer = Installer::new(builder.clone(), Some(store.clone()), built.socket());
+        let host = builder.id().to_string().parse().expect("an id");
+        let jobs = Jobs::new(host, state.path(), store, &log, installer)
+            .await
+            .expect("the jobs");
+        let (_declared, declarations) = watch::channel(None);
+        let (_reported, statuses) = watch::channel(Statuses::default());
+        let deploys = log.fold(Deploys::insert).await.expect("the fold");
+        let folds = Folds::new(declarations, deploys, statuses);
+        let running = tokio::spawn(jobs.run(folds, Backoff::new(Duration::from_millis(10))));
+
+        let mut runs = log
+            .fold::<Run, Runs, _>(Runs::insert)
+            .await
+            .expect("the fold");
+        let finished = |runs: &Runs, job: Offset| {
+            let taken = runs.get(job)?;
+            taken.finished.as_ref().map(|run| run.payload.state.clone())
+        };
+        let waited = runs.wait_for(|runs| finished(runs, next).is_some());
+        tokio::time::timeout(WAIT, waited)
+            .await
+            .expect("the next job finished")
+            .expect("the fold");
+        let runs = runs.borrow();
+        assert!(
+            matches!(
+                finished(&runs, held),
+                Some(State::Finished { result: Err(_), .. })
+            ),
+            "{:?}",
+            finished(&runs, held)
+        );
+        assert!(
+            matches!(
+                finished(&runs, next),
+                Some(State::Finished { result: Ok(_), .. })
+            ),
+            "{:?}",
+            finished(&runs, next)
+        );
+        assert_eq!(built.built(), [targets[1].derivation.out_path().clone()]);
+        running.abort();
     }
 }
