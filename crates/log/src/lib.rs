@@ -17,7 +17,7 @@
 //!   a fold of [`Undecoded`] payloads holds every record.
 //!
 //! Every wait for the log's answer is bounded, by [`ANSWER`] unless [`Log::timeout`] sets
-//! otherwise; [`Log::reachability`] states whether the log answers.
+//! otherwise.
 //!
 //! The `server` feature serves the log: `server::Server` is an iroh protocol handler over a
 //! fjall store, one keyspace per topic. A store leads the log or follows it
@@ -76,7 +76,7 @@ mod record;
 #[cfg(feature = "server")]
 pub mod server;
 
-pub use client::{ANSWER, Batch, Log, Reachability, Writer};
+pub use client::{ANSWER, Batch, Log, Writer};
 pub(crate) use dial::dial;
 pub use error::{Error, Result};
 pub use offset::Offset;
