@@ -294,8 +294,6 @@ One totally ordered store of records, each under a topic.
 | Write | `Writer::commit` of a `log::Batch` | Records of any topics stored whole or not at all, each conditional on its topic's newest when asked, held to the log as it stood before the batch, as etcd's `Txn` compares |
 | Read | `Log::fold` | Batches are stored at least once, so every fold is idempotent |
 
-- A batch is one fjall write batch in one journal entry, so no crash stores part of one. A
-  replica, which may hold part of a batch, leads only from the end marker.
 - Every decision is a method of `protocol::fold::Ref` and reads time only from records, so a log
   replays to the same decisions.
 - Every persisted value is an `identity::Format`: a version, then postcard.
@@ -316,47 +314,9 @@ One totally ordered store of records, each under a topic.
 
 ### Moving the log
 
-The log's host binds a second endpoint under `Seed<Log>`'s key, serving admission and the log.
-iroh authenticates the key it dials, so the id names the log, not a host, and the process that
-orders appends can change without a credential changing. Naming another host first in `store`
-moves the log, as Kafka moves a partition's leader.
-
-| A store | Does |
-|---|---|
-| Leads | Orders appends, at the log's id |
-| Is a replica | Follows the log's id into its own store without end (`Start::Replicate`), holds no seed, and reads and writes at the log's holder |
-| Has ended | Serves the stream to the named host only |
-
-The mode is `log::server::Mode`, in the store's meta keyspace. Admission answers how an endpoint
-follows (`log::Follower`): the named host as the successor, which alone reads the end marker and
-counts as caught up; each other store host as a replica.
-
-A process holding the seed starts by one rule (`daemon::seat::start`): an absent store
-bootstraps; any other store asks the log's id first.
-
-| The log's id | The process |
-|---|---|
-| Opens | Follows to the marker, then serves |
-| Refuses | Is plain |
-| Does not answer | A replica waits; an ended holder serves the stream to the named host only; a primary serves |
-
-The hand-over:
-
-1. Converge creates the named host's store as a replica before it switches to the system
-   carrying the log's seed. A replica named first holds the log already, so its follow is short.
-2. The follower folds its own store, so its `Status` for the `Declaration` naming it proves it
-   holds that record.
-3. Once the log holds that `Status` (`Ref::successor`), the holder ends the log on its store in
-   the batch that stops its appends, and sends the remaining records and the end marker.
-4. The follower leads from the marker in the same process, at the same id and offsets, binding
-   the log's key before it acknowledges.
-5. Acknowledged, the holder becomes a replica and its process ends, restarting as a replica while
-   it is a store host and plain otherwise. Unacknowledged for `log::ANSWER`, its process ends and
-   the start rule decides again.
-6. Each replica's stream ends; it dials the log's id again, which the new holder answers.
-
-A holder keeps its system until it has handed over (`Ref::next`). `diff` and `deploy` refuse to
-move a log that answers unless both hosts have reported a `Status`.
+Naming another host first in `store` moves the log: the log's id is `Seed<Log>`'s, not a host's,
+and the store hands the log over to the named host. The modes and the hand-over are `log`'s; where
+a process holding the seed starts is `daemon`'s `seat`.
 
 ## Deploy
 

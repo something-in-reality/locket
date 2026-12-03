@@ -22,6 +22,49 @@
 //! fjall store, one keyspace per topic. A store leads the log or follows it
 //! (`server::Server::follow`); `server::Server::hand_over` ends the log on the leader's store
 //! and makes its successor the leader, while each replica keeps following.
+//!
+//! A batch is one fjall write batch in one journal entry, so no crash stores part of one. A
+//! replica, which may hold part of a batch, leads only from the end marker.
+//!
+//! # Moving the log
+//!
+//! The log's host binds a second endpoint under `Seed<Log>`'s key, serving admission and the log.
+//! iroh authenticates the key it dials, so the log's id names the log, not a host, and the process
+//! that orders appends can change without a credential changing. Naming another host first in
+//! `store` moves the log, as Kafka moves a partition's leader.
+//!
+//! A store's mode is `server::Mode`, in its meta keyspace:
+//!
+//! | Mode | The store |
+//! |---|---|
+//! | `Leader` | Orders appends, at the log's id |
+//! | `Replica` | Follows the log's id into itself without end; its host holds no seed, and reads and writes at the log's holder |
+//! | `Ended` | Serves the stream to the named host only |
+//!
+//! Admission answers how an endpoint follows ([`Follower`]): the named host as the
+//! [`Successor`](Follower::Successor), which alone reads the end marker and counts as caught up;
+//! each other store host as a [`Replica`](Follower::Replica). Where a process holding the log's
+//! seed starts is `daemon`'s (its `seat` module).
+//!
+//! The hand-over:
+//!
+//! 1. Converge creates the named host's store as a replica before it switches to the system
+//!    carrying the log's seed. A replica named first holds the log already, so its follow is
+//!    short.
+//! 2. The follower folds its own store, so its `Status` for the `Declaration` naming it proves it
+//!    holds that record.
+//! 3. Once the log holds that `Status` (`protocol::fold::Ref::successor`), the holder ends the log
+//!    on its store in the batch that stops its appends, and sends the remaining records and the
+//!    end marker.
+//! 4. The follower leads from the marker in the same process, at the same id and offsets, binding
+//!    the log's key before it acknowledges.
+//! 5. Acknowledged, the holder becomes a replica and its process ends, restarting as a replica
+//!    while it is a store host and plain otherwise. Unacknowledged for [`ANSWER`], its process
+//!    ends and the start rule decides again.
+//! 6. Each replica's stream ends; it dials the log's id again, which the new holder answers.
+//!
+//! A holder keeps its system until it has handed over (`protocol::fold::Ref::next`). `diff` and
+//! `deploy` refuse to move a log that answers unless both hosts have reported a `Status`.
 
 mod client;
 mod dial;
