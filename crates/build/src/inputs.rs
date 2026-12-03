@@ -502,6 +502,8 @@ pub(crate) async fn locked(declaration: &Locket, infrastructure: &Path) -> Resul
 mod tests {
     use std::fs;
 
+    use expect_test::expect;
+
     use super::*;
     use crate::flake::tests::{copy, fixture, known_root};
 
@@ -563,11 +565,8 @@ mod tests {
         let refusal = lock(&declaration, infrastructure.path(), &Update::default())
             .await
             .expect_err("one input of two references");
-        assert_eq!(
-            refusal.to_string(),
-            "mismatched references for input `alt`: `github:something-in-reality/alt` in \
-             `modules/apps/alt`, `github:example/alt` in `modules/shell/alt.nix`"
-        );
+        assert!(matches!(refusal, Error::Inputs(_)), "{refusal:?}");
+        let mut rendered = format!("{refusal}\n");
 
         fs::write(
             infrastructure.path().join("modules/shell/alt.nix"),
@@ -577,14 +576,16 @@ mod tests {
         let refusal = lock(&declaration, infrastructure.path(), &Update::default())
             .await
             .expect_err("locket is the running locket's");
-        assert_eq!(
-            refusal.to_string(),
-            format!(
-                "mismatched references for input `locket`: `{}` as the running `locket`'s \
-                 source, `github:example/locket` in `modules/shell/alt.nix`",
-                source()
-            )
+        assert!(matches!(refusal, Error::Inputs(_)), "{refusal:?}");
+        rendered.push_str(
+            &refusal
+                .to_string()
+                .replace(&source().to_string(), "<source>"),
         );
+        expect![[r#"
+            mismatched references for input `alt`: `github:something-in-reality/alt` in `modules/apps/alt`, `github:example/alt` in `modules/shell/alt.nix`
+            mismatched references for input `locket`: `<source>` as the running `locket`'s source, `github:example/locket` in `modules/shell/alt.nix`"#]]
+        .assert_eq(&rendered);
     }
 
     fn text(object: &FileSystemObject) -> String {

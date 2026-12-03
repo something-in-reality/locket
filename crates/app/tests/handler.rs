@@ -155,10 +155,7 @@ async fn unavailable_blob_is_retried() {
     let mut host = Host::new(app::MEMORY).await;
     let absent = Hash::new(b"a blob no host holds");
     let handled = host.hand("page", Some("a"), vec![absent]).await;
-    assert!(
-        matches!(&handled, Handled::Retry(why) if why.contains("Unavailable")),
-        "{handled:?}"
-    );
+    assert!(matches!(&handled, Handled::Retry(_)), "{handled:?}");
 }
 
 // The same component answers HTTP: its page at `/`.

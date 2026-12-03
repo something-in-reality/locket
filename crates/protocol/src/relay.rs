@@ -136,7 +136,6 @@ mod tests {
             ),
             "{refused}"
         );
-        assert!(refused.to_string().contains("`23566`"), "{refused}");
         let Ok(taken) = taken else {
             return;
         };

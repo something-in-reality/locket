@@ -45,6 +45,7 @@ tracing.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+expect-test.workspace = true
 # The log's server a host runs, which takes a topic the declaration states.
 log = { workspace = true, features = ["server"] }
 # `test-utils`: the relay server the relay test's endpoints share.

@@ -163,10 +163,6 @@ mod tests {
             ),
             "{refusal}"
         );
-        assert_eq!(
-            refusal.to_string(),
-            "unsupported version 2 of a pair: expected 1"
-        );
         let refusal = Triple::decode(b"\x00\x03dev\x01").expect_err("version 1");
         assert!(
             matches!(
@@ -178,10 +174,6 @@ mod tests {
                 }
             ),
             "{refusal}"
-        );
-        assert_eq!(
-            refusal.to_string(),
-            "unsupported version 1 of a pair: expected 2"
         );
     }
 

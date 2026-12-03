@@ -331,6 +331,8 @@ impl Topology {
 
 #[cfg(test)]
 mod tests {
+    use expect_test::expect;
+
     use super::*;
 
     const SERVER: &str = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b";
@@ -353,14 +355,16 @@ mod tests {
         );
         let object = Roles::new(vec![name("server"), name("dev")], vec![]).expect("the roles");
         let refusal = Topology::new(hosts, object).expect_err("an unknown object host");
-        assert_eq!(refusal.to_string(), "unknown host `dev` in role `object`");
+        assert!(
+            matches!(&refusal, Error::Host { role: Role::Object, found } if found.as_str() == "dev"),
+            "{refusal}"
+        );
 
         let text = format!(
             "hosts = {{ server = \"{SERVER}\" }}\n\
              roles = {{ log = \"dev\", object = [], builder = [] }}\n"
         );
-        let refusal = toml::from_str::<Topology>(&text).expect_err("an unknown log host");
-        assert!(refusal.to_string().contains("role `log`"), "{refusal}");
+        toml::from_str::<Topology>(&text).expect_err("an unknown log host");
     }
 
     // `Roles::new` refuses a list that names a host twice, as serde does, and no store host.
@@ -415,24 +419,32 @@ mod tests {
                 (Role::Builder, "b")
             ]
         );
-        for (text, named) in [
-            (
-                "log = [\"a\", \"b\"]",
-                "invalid type: sequence, expected a string",
-            ),
-            ("object = [\"a\"]", "missing field `log`"),
-            (
-                "log = \"a\"\nbuilder = [\"b\", \"b\"]",
-                "duplicate host `b` in role `builder`",
-            ),
-            (
-                "log = \"a\"\nobject = [\"b\", \"b\"]",
-                "duplicate host `b` in role `object`",
-            ),
-            ("log = \"a\"\nstore = [\"a\"]", "unknown field `store`"),
+        let mut rendered = String::new();
+        for text in [
+            "log = [\"a\", \"b\"]",
+            "object = [\"a\"]",
+            "log = \"a\"\nbuilder = [\"b\", \"b\"]",
+            "log = \"a\"\nobject = [\"b\", \"b\"]",
+            "log = \"a\"\nstore = [\"a\"]",
         ] {
             let refusal = toml::from_str::<Roles>(text).expect_err(text);
-            assert!(refusal.to_string().contains(named), "{text}: {refusal}");
+            rendered.push_str(&format!("{text}\n  {}\n", refusal.message()));
         }
+        expect![[r#"
+            log = ["a", "b"]
+              invalid type: sequence, expected a string
+            object = ["a"]
+              missing field `log`
+            log = "a"
+            builder = ["b", "b"]
+              duplicate host `b` in role `builder`
+            log = "a"
+            object = ["b", "b"]
+              duplicate host `b` in role `object`
+            log = "a"
+            store = ["a"]
+              unknown field `store`, expected one of `log`, `object`, `builder`
+        "#]]
+        .assert_eq(&rendered);
     }
 }

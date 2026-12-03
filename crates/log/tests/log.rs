@@ -254,9 +254,14 @@ async fn a_stale_conditional_record_is_refused() {
     let second = one.commit(&after("second", Some(first))).await;
     let second = second.expect("a fresh record").start;
     let refused = two.commit(&after("from a stale plan", Some(first))).await;
-    assert_eq!(
-        refused.expect_err("a stale record").to_string(),
-        format!("mismatched newest record: expected offset {first}, found offset {second}")
+    let refused = refused.expect_err("a stale record");
+    assert!(
+        matches!(
+            refused,
+            Error::Conflict { expected: Some(expected), found }
+                if expected == first && found == second
+        ),
+        "{refused}"
     );
     let third = put(&two, &Note("unconditional".into())).await;
     let third = third.expect("an unconditional record");
