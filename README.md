@@ -2,14 +2,12 @@
 
 A declarative control plane for macOS and NixOS machines.
 
+- **Locket**: a set of hosts and accounts, declared and deployed as one.
 - **Key**: the root secret. Every identity is derived from it.
-- **Locket**: a set of hosts and accounts that share one log. The unit that is declared and
-  deployed.
 - **Chain**: several lockets under one key.
-- **Host**: a machine in a locket: a Mac, a NixOS machine, a guest on a Mac, a cloud instance.
-- **Account**: a provider account a locket holds: a DNS zone, a repository owner, a cloud project.
-- **Module**: a named unit of NixOS and nix-darwin configuration that a host lists.
-- **Role**: a job a host does for its locket: `log`, `object`, `builder`.
+- **Host**: a machine in a locket.
+- **Account**: a provider account a locket holds.
+- **Module**: a unit of configuration a host lists.
 
 ## Features
 
