@@ -89,6 +89,8 @@ hex = "0.4"
 getrandom = "0.4"
 # `.gitignore` semantics over a directory walk: the infrastructure directory as `locket` reads it.
 ignore = "0.4"
+# The root key as words: BIP-39 English, 24 words with the checksum.
+bip39 = { version = "3", features = ["zeroize"] }
 base64 = "0.23"
 # The ESP's FAT filesystem, read and written in place. `chrono` off: every entry carries the DOS
 # epoch, so equal inputs write equal bytes.

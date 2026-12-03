@@ -297,7 +297,7 @@ lives in the locket's file and the gateway's closure alone (`declaration::Role`)
 
 ## Commands
 
-`deploy`, `diff`, `status`, `ssh`, `new`, `seal`, `update`, `build` and `logs`: flat, with
+`deploy`, `diff`, `status`, `ssh`, `new`, `seal`, `key`, `update`, `build` and `logs`: flat, with
 `-C <DIR>` the one option. A command takes a locket as an argument where one is needed (`ssh` as
 `<locket>/<host>` when a host's name is not unique on the chain). The plumbing a unit or host
 runs (`log`, `daemon`, `switch`, `sshd`) is hidden and listed by `locket help --all`.

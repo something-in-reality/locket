@@ -250,7 +250,7 @@ fn key(path: &Path) -> Result<Option<Seed<Root>>> {
     let key = Seed::<Root>::create_new(path)
         .with_context(|| format!("failed to create the key at `{}`", path.display()))?;
     eprintln!("created the key at {}", path.display());
-    crate::advise("back it up, every locket's keys derive from it");
+    crate::advise("back it up with `locket key export`, every locket's keys derive from it");
     Ok(Some(key))
 }
 

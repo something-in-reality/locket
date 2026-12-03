@@ -66,7 +66,7 @@ mod seed;
 
 pub use credential::{Credential, Names};
 pub use encoding::Format;
-pub use error::{Error, Result};
+pub use error::{Error, Result, Words};
 pub use id::Id;
 pub use iroh_base::{EndpointId, RelayUrl, SecretKey, Signature};
 pub use level::{Host, Level, Locket, Log, Parent, Root};

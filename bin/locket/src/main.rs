@@ -23,6 +23,7 @@ mod credentials;
 mod darwin;
 mod deploy;
 mod job;
+mod key;
 mod layout;
 mod live;
 mod logs;
@@ -212,6 +213,18 @@ Examples:
   locket seal modules/mail/stalwart/secrets/resend-key.secret < key.txt  from a file
   locket seal users/dyl/secrets/netrc.secret --from users/dyl/home/.netrc.secret";
 
+/// What `key` prints and reads.
+const KEY: &str = "\
+The key is 32 bytes; its words are the 24 of the BIP-39 English list that spell
+them, the last a checksum. `export` prints them, numbered, at the terminal and
+nowhere else, for a copy on paper. `import` asks for them at the terminal
+without echoing them and writes the key where there is none, ~/.config/locket/key
+or the file LOCKET_KEY names; it never replaces a key.
+
+Examples:
+  locket key export
+  locket key import";
+
 /// The examples of `update`.
 const UPDATE: &str = "\
 Writes the lock file only; deploy changes the hosts.
@@ -278,6 +291,15 @@ struct Arguments {
     settings: Settings,
     #[command(subcommand)]
     command: Command,
+}
+
+/// What `locket key` does.
+#[derive(Debug, Subcommand)]
+enum KeyAction {
+    /// Print the key's 24 words at the terminal
+    Export,
+    /// Write the key from 24 words typed at the terminal
+    Import,
 }
 
 /// What `locket new` starts besides a locket.
@@ -356,6 +378,12 @@ enum Command {
         /// Seal the file at OLD as PATH and remove OLD
         #[arg(long, value_name = "OLD")]
         from: Option<PathBuf>,
+    },
+    /// Print or restore the key as words
+    #[command(after_help = KEY, subcommand_required = true)]
+    Key {
+        #[command(subcommand)]
+        action: KeyAction,
     },
     /// Update pinned inputs
     #[command(after_help = UPDATE)]
@@ -503,6 +531,12 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
         } => new::app(settings, &name)?,
         Command::New { name, app: None } => new::run(settings, name)?,
         Command::Seal { path, from } => seal::run(settings, &path, from.as_deref())?,
+        Command::Key {
+            action: KeyAction::Export,
+        } => key::export()?,
+        Command::Key {
+            action: KeyAction::Import,
+        } => key::import()?,
         Command::Update { input } => update::run(settings, input).await?,
         Command::Build {
             image: Some(BuildImage::Image { host }),
@@ -592,7 +626,7 @@ mod tests {
         assert_eq!(
             listed,
             [
-                "deploy", "diff", "status", "ssh", "new", "seal", "update", "build", "logs"
+                "deploy", "diff", "status", "ssh", "new", "seal", "key", "update", "build", "logs"
             ]
         );
         assert!(help.trim_end().ends_with(PLUMBING), "{help}");
@@ -610,6 +644,7 @@ mod tests {
               ssh     Connect to a host
               new     Start a locket, a chain or an app
               seal    Seal a secret
+              key     Print or restore the key as words
               update  Update pinned inputs
               build   Build flake outputs or a host's image on a builder
               logs    Print a host's journal
@@ -634,6 +669,7 @@ mod tests {
               ssh      Connect to a host
               new      Start a locket, a chain or an app
               seal     Seal a secret
+              key      Print or restore the key as words
               update   Update pinned inputs
               build    Build flake outputs or a host's image on a builder
               logs     Print a host's journal

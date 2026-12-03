@@ -13,6 +13,8 @@ workspace = true
 aes-siv.workspace = true
 # The text form of sealed bytes.
 base64.workspace = true
+# The root key as 24 BIP-39 words.
+bip39.workspace = true
 # `zeroize`: `Zeroize` for the hasher and output reader, which hold copies of
 # the key material they derive from.
 blake3 = { workspace = true, features = ["zeroize"] }

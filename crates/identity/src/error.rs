@@ -26,6 +26,9 @@ pub enum Error {
         /// The file the seed was read from.
         path: PathBuf,
     },
+    /// The words are not a root key.
+    #[error("invalid words for a key")]
+    Words(#[from] Words),
     /// The sealed bytes fail authentication under this seed and associated data.
     #[error("failed to open sealed bytes")]
     Open,
@@ -53,4 +56,24 @@ pub enum Error {
     /// An I/O error.
     #[error(transparent)]
     Io(#[from] std::io::Error),
+}
+
+/// Why 24 words are not a root key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum Words {
+    /// A key is 24 words.
+    #[error("{found} words, expected 24")]
+    Count {
+        /// The words given.
+        found: usize,
+    },
+    /// A word is not on the BIP-39 English list.
+    #[error("word {position} is not on the list")]
+    Unknown {
+        /// The word's place among the words, from 1.
+        position: usize,
+    },
+    /// The last word does not match the others: a word is mistyped or out of place.
+    #[error("the words fail their checksum")]
+    Checksum,
 }
