@@ -753,7 +753,7 @@ struct Fixture {
 
 impl Fixture {
     /// Writes the declaration under a root seed of its own, starts the machines, `a` on its own
-    /// system as `locket image a` writes it and `b` and `m` on a base system, and starts each
+    /// system as `locket build image a` writes it and `b` and `m` on a base system, and starts each
     /// process.
     async fn new(warnings: &Warnings) -> Fixture {
         let dir = tempfile::tempdir().expect("a directory");

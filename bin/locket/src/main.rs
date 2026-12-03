@@ -7,12 +7,22 @@
 //! the locket's key admits to each host, and through it the locket's log. `locket daemon` is a
 //! host's process: on Linux, the one systemd runs on a NixOS host; on a Mac, the one launchd
 //! runs (`darwin::serve`); the crate `daemon` holds both.
+//!
+//! # Builds
+//!
+//! `locket build OUTPUT...` builds flake outputs on a builder of their platform, as a job on the
+//! log, and `locket build image HOST` the disk a host's new machine boots; with no builder of the
+//! platform, this machine's nix builds, and the command says so in one line. It prints the build
+//! log, then each output's store path, fetched into this machine's store, and exits with the
+//! build's status; an interrupt withdraws the job and exits 130. A builder of a release before
+//! `locket build` takes no job: the command withdraws a job none takes within a minute and says
+//! so (`job`).
 
 mod create;
 mod credentials;
 mod darwin;
 mod deploy;
-mod image;
+mod job;
 mod layout;
 mod live;
 mod logs;
@@ -201,13 +211,23 @@ Examples:
   locket update            every input
   locket update nixpkgs    one input";
 
-/// What `image` writes.
-const IMAGE: &str = "\
-Writes the disk a NixOS host on a machine of its own boots from to
-locket/LOCKET/HOST.raw below the cache directory ($XDG_CACHE_HOME, else
-~/.cache), replacing the one written before, and prints its path. deploy
+/// Where `build` builds and what it prints.
+const BUILD: &str = "\
+A builder of the outputs' platform builds them as a job on the log; with none,
+this machine's nix does, and says so. Prints the build log, then each output's
+store path; the outputs are fetched into this machine's store, not rooted. An
+interrupt withdraws the job.
+
+`locket build image HOST` writes the disk a NixOS host on a machine of its own
+boots from to locket/LOCKET/HOST.raw below the cache directory ($XDG_CACHE_HOME,
+else ~/.cache), replacing the one written before, and prints its path. deploy
 creates the others: a Mac, run on it; a guest, run on its hypervisor; a cloud
-host's instance.";
+host's instance.
+
+Examples:
+  locket build .#checks.aarch64-linux.tests
+  locket build .#checks.aarch64-linux.{clippy,tests}   one job
+  locket build image dev-3";
 
 /// What `logs` prints.
 const LOGS: &str = "\
@@ -258,6 +278,16 @@ enum NewApp {
     App {
         /// Name of the app
         name: Name,
+    },
+}
+
+/// What `locket build` builds besides flake outputs.
+#[derive(Debug, Subcommand)]
+enum BuildImage {
+    /// Build the disk image a host's new machine boots
+    Image {
+        /// Host whose image to build: [LOCKET/]HOST
+        host: HostRef,
     },
 }
 
@@ -324,11 +354,18 @@ enum Command {
         /// Inputs to update [default: all]
         input: Vec<InputName>,
     },
-    /// Build a host's disk image
-    #[command(after_help = IMAGE)]
-    Image {
-        /// Host to build: [LOCKET/]HOST
-        host: HostRef,
+    /// Build flake outputs or a host's image on a builder
+    #[command(
+        after_help = BUILD,
+        args_conflicts_with_subcommands = true,
+        subcommand_negates_reqs = true
+    )]
+    Build {
+        /// Flake outputs to build, as `nix build` names them
+        #[arg(value_name = "OUTPUT", required = true)]
+        outputs: Vec<String>,
+        #[command(subcommand)]
+        image: Option<BuildImage>,
     },
     /// Print a host's journal
     #[command(after_help = LOGS)]
@@ -458,7 +495,14 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
         Command::New { name, app: None } => new::run(settings, name)?,
         Command::Seal { path, from } => seal::run(settings, &path, from.as_deref())?,
         Command::Update { input } => update::run(settings, input).await?,
-        Command::Image { host } => image::run(settings, &host).await?,
+        Command::Build {
+            image: Some(BuildImage::Image { host }),
+            ..
+        } => return job::run(settings, job::Wanted::Image(host)).await,
+        Command::Build {
+            outputs,
+            image: None,
+        } => return job::run(settings, job::Wanted::Outputs(outputs)).await,
         Command::Logs {
             host,
             unit,
@@ -537,7 +581,7 @@ mod tests {
         assert_eq!(
             listed,
             [
-                "deploy", "diff", "status", "ssh", "new", "seal", "update", "image", "logs"
+                "deploy", "diff", "status", "ssh", "new", "seal", "update", "build", "logs"
             ]
         );
         assert!(help.trim_end().ends_with(PLUMBING), "{help}");
@@ -636,7 +680,6 @@ mod tests {
             &["diff", "Dev_3"],
             &["apply"],
             &["plan"],
-            &["build", "dev"],
             &["seed"],
             &["init"],
         ] {
@@ -664,20 +707,37 @@ mod tests {
     }
 
     #[test]
-    fn image_takes_a_host_and_its_locket() {
-        let Command::Image { host } = command(&["image", "dev-3"]) else {
-            panic!("expected image");
+    fn build_takes_outputs_or_an_image_and_its_host() {
+        let Command::Build {
+            outputs,
+            image: None,
+        } = command(&["build", ".#checks.aarch64-linux.tests", ".#default"])
+        else {
+            panic!("expected build");
         };
-        assert_eq!(host.to_string(), "dev-3");
-        let Command::Image { host } = command(&["image", "work/dev-3"]) else {
-            panic!("expected image");
+        assert_eq!(outputs, [".#checks.aarch64-linux.tests", ".#default"]);
+        let host = |line: &[&str]| match command(line) {
+            Command::Build {
+                image: Some(BuildImage::Image { host }),
+                ..
+            } => host,
+            other => panic!("expected build image, found {other:?}"),
         };
+        assert_eq!(host(&["build", "image", "dev-3"]).to_string(), "dev-3");
+        let host = host(&["build", "image", "work/dev-3"]);
         assert_eq!(
             (host.locket.as_ref().map(Name::as_str), host.host.as_str()),
             (Some("work"), "dev-3")
         );
-        assert!(parse(&["image"]).is_err());
-        assert!(parse(&["image", "Dev_3"]).is_err());
+        for refused in [
+            &["build"][..],
+            &["build", "image"],
+            &["build", "image", "Dev_3"],
+            &["build", "image", "a", "b"],
+            &["image", "dev-3"],
+        ] {
+            assert!(parse(refused).is_err(), "{refused:?}");
+        }
     }
 
     #[test]

@@ -20,7 +20,7 @@ use crate::builder;
 pub const GUESTS: &str = "/var/lib/locket/guests";
 
 /// Returns the path of the disk the guest `name` boots from on its hypervisor: the image
-/// `locket image <guest>` writes there, and the path the hypervisor's configuration names for the
+/// `locket deploy` on its hypervisor writes there, and the path the hypervisor's configuration names for the
 /// guest's service.
 #[must_use]
 pub fn disk(name: &Name) -> PathBuf {

@@ -24,12 +24,12 @@
 //! its ESP sits, and [`Image::stamp`] copies it with a host's credential; [`volume`] writes the
 //! volume that carries a credential to a disk holding none, as a cloud host's second disk.
 //!
-//! `locket deploy` and `locket image` evaluate through one [`Flake`], so a system's derivation
+//! `locket deploy` and `locket build image` evaluate through one [`Flake`], so a system's derivation
 //! is the same whichever of them evaluates it.
 //!
 //! # Examples
 //!
-//! `locket image <host>`: a new machine's image, stamped with its credential.
+//! `locket build image <host>`: a new machine's image, stamped with its credential.
 //!
 //! ```no_run
 //! use build::Flake;
