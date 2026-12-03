@@ -60,7 +60,7 @@ use identity::EndpointId;
 
 pub use error::{Error, Result};
 pub use gateway::Gateway;
-pub use origin::{Origin, app};
+pub use origin::{Origin, app, unloaded};
 pub use tcp::Listeners;
 
 /// The ALPN of a request forwarded to the host that runs its app: HTTP/1.1 on one bidirectional

@@ -136,3 +136,11 @@ pub fn app(app: App) -> Handler {
         .boxed()
     })
 }
+
+/// Returns the [`Handler`] of an app that failed to load: `503`, with `why`.
+pub fn unloaded(why: String) -> Handler {
+    Arc::new(move |_, _| {
+        let why = why.clone();
+        async move { answer(StatusCode::SERVICE_UNAVAILABLE, why) }.boxed()
+    })
+}

@@ -9,6 +9,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# For tests of other crates: `Gateway::with_test_ca`, each certificate from a test CA.
+test-utils = []
+
 [dependencies]
 # The caller an app is handed, and the app a host runs.
 app.workspace = true

@@ -163,6 +163,43 @@ impl Gateway {
         Ok(Gateway { edge, acme })
     }
 
+    /// Returns the gateway of [`Gateway::new`] with each domain's certificate from a test CA of
+    /// its own, which the roots returned beside it trust, for tests of crates that run a gateway
+    /// in one process.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Gateway::new`].
+    #[cfg(feature = "test-utils")]
+    pub fn with_test_ca(
+        endpoint: Endpoint,
+        gateway: &process::Gateway,
+        origin: Origin,
+    ) -> Result<(Gateway, rustls::RootCertStore)> {
+        use rustls::pki_types::CertificateDer;
+        use rustls::pki_types::pem::PemObject as _;
+        use tokio_rustls_acme::caches::TestCache;
+
+        let caches: BTreeMap<String, TestCache<io::Error>> = (gateway.routes.keys())
+            .map(|domain| (domain.clone(), TestCache::new()))
+            .collect();
+        let mut roots = rustls::RootCertStore::empty();
+        for cache in caches.values() {
+            let pem = cache.ca_pem();
+            let certificate = CertificateDer::from_pem_slice(pem.as_bytes());
+            let certificate = certificate.expect("a test CA's certificate is PEM");
+            roots
+                .add(certificate)
+                .expect("a test CA's certificate is a root");
+        }
+        let caches = std::sync::Mutex::new(caches);
+        let gateway = Gateway::with_acme(endpoint, gateway, origin, |domain| {
+            let cache = caches.lock().expect("the caches").remove(domain);
+            AcmeConfig::new([domain]).cache(cache.expect("a test CA of each domain"))
+        })?;
+        Ok((gateway, roots))
+    }
+
     /// Returns the ports the gateway serves: 80, 443 and each listener's.
     pub fn ports(&self) -> BTreeSet<u16> {
         let ports = self.edge.services.keys().copied();

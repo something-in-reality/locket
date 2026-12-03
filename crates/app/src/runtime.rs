@@ -196,6 +196,16 @@ impl App {
         &self.world
     }
 
+    /// Returns whether the app answers HTTP requests: it exports `wasi:http/handler`.
+    pub fn serves(&self) -> bool {
+        self.service.is_some()
+    }
+
+    /// Returns whether the app handles records: it exports `locket:app/handler`.
+    pub fn handles(&self) -> bool {
+        self.records.is_some()
+    }
+
     /// Answers `request` from `caller` in a new instance.
     ///
     /// The app is handed the request with one `Forwarded` header naming `caller`, and its body
