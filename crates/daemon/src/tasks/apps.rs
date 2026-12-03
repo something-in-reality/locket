@@ -37,7 +37,7 @@ use protocol::Folds;
 use protocol::app::{self as records, Changelog, Load, Loads, POSITION, Position, Positions};
 use protocol::process;
 use tokio::sync::{Mutex, watch};
-use tokio::task::JoinSet;
+use tokio::task::{JoinError, JoinSet};
 use tracing::{debug, info, warn};
 
 use super::supervisor::{Backoff, Ended, Restart, Task};
@@ -581,7 +581,7 @@ impl Task for Arc<Runner> {
     ///
     /// # Errors
     ///
-    /// The store failing to set its tags, a worker's panic, and [`Ended`].
+    /// The store failing to set its tags, and [`Ended`]. A worker's panic unwinds from here.
     async fn run(&mut self, _: &mut Folds) -> Result<()> {
         let runner = Arc::clone(self);
         let pending = runner.produced.lock().await.clone();
@@ -605,7 +605,12 @@ impl Task for Arc<Runner> {
             }
             tokio::select! {
                 Some(done) = working.join_next() => {
-                    let (input, offset) = done.context("a worker panicked")??;
+                    let done = match done.map_err(JoinError::try_into_panic) {
+                        Ok(done) => done,
+                        Err(Ok(panic)) => std::panic::resume_unwind(panic),
+                        Err(Err(cancelled)) => Err(cancelled.into()),
+                    };
+                    let (input, offset) = done?;
                     taken.remove(&(input, offset));
                 }
                 changed = queue.changed() => changed.map_err(|_| Ended)?,

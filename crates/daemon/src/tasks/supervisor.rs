@@ -8,7 +8,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use backon::{BackoffBuilder as _, ExponentialBackoff, ExponentialBuilder};
 use protocol::Folds;
-use tokio::task::JoinSet;
+use tokio::task::{JoinError, JoinSet};
 use tracing::{debug, info, warn};
 
 use super::transient;
@@ -115,19 +115,24 @@ impl Supervisor {
             .spawn(supervise(task, self.folds.clone(), self.first));
     }
 
-    /// Returns once a task ends the process: a [`Restart::No`] task's end, a
-    /// [`Restart::Always`] task's [`Ended`], or a task's panic.
+    /// Returns once a task ends the process: a [`Restart::No`] task's end or a
+    /// [`Restart::Always`] task's [`Ended`]. A task's panic unwinds from here, as it would from
+    /// the process's own thread, and is never run again.
     ///
     /// # Errors
     ///
-    /// The task's failure, its panic, and no task running.
+    /// The task's failure, and no task running.
     #[cfg_attr(
         not(feature = "test-utils"),
         expect(unreachable_pub, reason = "exported under `test-utils`")
     )]
     pub async fn run(&mut self) -> Result<()> {
         let joined = self.tasks.join_next().await.context("no task running")?;
-        joined?
+        match joined.map_err(JoinError::try_into_panic) {
+            Ok(ended) => ended,
+            Err(Ok(panic)) => std::panic::resume_unwind(panic),
+            Err(Err(cancelled)) => Err(cancelled.into()),
+        }
     }
 
     /// Ends every task, and returns once each has ended.
@@ -249,6 +254,19 @@ mod tests {
         }
     }
 
+    /// A [`Restart::Always`] task whose run panics.
+    #[derive(Debug)]
+    struct Panics;
+
+    impl Task for Panics {
+        const NAME: &'static str = "panics";
+        const RESTART: Restart = Restart::Always;
+
+        async fn run(&mut self, _: &mut Folds) -> Result<()> {
+            panic!("the task panics");
+        }
+    }
+
     /// A [`Restart::No`] task that succeeds once `done` is sent.
     #[derive(Debug)]
     struct Once {
@@ -327,6 +345,17 @@ mod tests {
             .expect("the run after the reload")
             .expect("the task runs");
         supervisor.shutdown().await;
+    }
+
+    // A task's panic unwinds from the supervisor's run, though its policy restarts it.
+    #[tokio::test]
+    #[should_panic(expected = "the task panics")]
+    async fn a_panic_unwinds_from_the_run() {
+        let (_senders, folds) = folds();
+        let mut supervisor = Supervisor::new(folds, Duration::from_millis(10));
+        supervisor.spawn(Panics);
+        let ended = tokio::time::timeout(WAIT, supervisor.run()).await;
+        drop(ended.expect("the run ends"));
     }
 
     // The end of a `Restart::No` task ends the supervisor's run, while its other tasks run on.
