@@ -543,7 +543,7 @@ mod tests {
         for (roles, named) in [
             (
                 "store = []",
-                "missing host of role `store`, whose first host holds the log",
+                "missing host of role `store`",
             ),
             (
                 "store = \"a\"",

@@ -27,7 +27,7 @@ pub enum Error {
         found: String,
     },
     /// The roles name no store host, whose first holds the log.
-    #[error("missing host of role `store`, whose first host holds the log")]
+    #[error("missing host of role `store`")]
     NoStore,
     /// A role's list names a host twice.
     #[error("duplicate host `{found}` in role `{role}`")]
@@ -52,7 +52,7 @@ pub enum Error {
         source: iroh::endpoint::BindError,
     },
     /// A declaration's build names a builder its topology's roles lack.
-    #[error("unknown builder `{found}` for the build of `{host}`")]
+    #[error("unknown builder `{found}` for build of `{host}`")]
     Builder {
         /// The host the build is for.
         host: Name,

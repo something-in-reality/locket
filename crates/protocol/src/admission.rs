@@ -206,7 +206,7 @@ impl ProtocolHandler for Admission {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
         let remote = connection.remote_id();
         let Some(unsigned) = Guard::within(&self.0.unsigned, remote) else {
-            debug!(%remote, "closing an admission connection past the bounds on unsigned ones");
+            debug!(%remote, "closed connection past bound on unsigned ones");
             connection.close(BUSY, b"too many connections without a signature");
             return Ok(());
         };
@@ -219,7 +219,7 @@ impl ProtocolHandler for Admission {
             Ok::<_, AcceptError>((send, bytes))
         };
         let Ok(presented) = tokio::time::timeout(PRESENT, presented).await else {
-            debug!(%remote, "closing an admission connection that presented no signature");
+            debug!(%remote, "closed connection without signature");
             connection.close(TIMED_OUT, b"no signature presented");
             return Ok(());
         };
@@ -229,7 +229,7 @@ impl ProtocolHandler for Admission {
             self.0.locket.verify(&remote, &signature).is_ok()
         });
         if !verified {
-            debug!(%remote, "refusing a signature that fails to verify");
+            debug!(%remote, "refused signature that fails to verify");
             connection.close(REFUSED, b"the signature fails to verify");
             return Ok(());
         }
@@ -239,7 +239,7 @@ impl ProtocolHandler for Admission {
             .await
             .map_err(AcceptError::from_err)?;
         send.finish()?;
-        debug!(%remote, "admitted a signed process");
+        debug!(%remote, "admitted signed process");
         connection.closed().await;
         Ok(())
     }
@@ -415,12 +415,12 @@ impl Shared {
             if answer == [ADMITTED] {
                 Ok::<_, Box<dyn std::error::Error + Send + Sync>>(connection)
             } else {
-                Err(format!("the host did not admit this endpoint: answered {answer:?}").into())
+                Err(format!("host did not admit endpoint: answered {answer:?}").into())
             }
         };
         presented
             .await
-            .inspect_err(|error| debug!(%host, error = %Report::new(&**error), "presenting the locket key's signature"))
+            .inspect_err(|error| debug!(%host, error = %Report::new(&**error), "failed to present signature"))
             .ok()
     }
 }
@@ -456,7 +456,7 @@ fn admit(
     if connection.side() == Side::Client || admits(&remote) {
         return AfterHandshakeOutcome::Accept;
     }
-    debug!(%remote, "closing a connection from an endpoint not admitted");
+    debug!(%remote, "closed connection from endpoint not admitted");
     AfterHandshakeOutcome::Reject {
         error_code: NOT_ADMITTED,
         reason: b"not admitted".to_vec(),
