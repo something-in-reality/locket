@@ -3,7 +3,8 @@
 //! A host serves [`ALPN`] with a [`Server`]: each stream is the standard input and output of one
 //! `sshd -i` (inetd mode), so sshd listens on no port. The client is OpenSSH's `ssh` with
 //! `locket proxy` as its `ProxyCommand`, which joins its standard streams to a stream with
-//! [`proxy`]. [`Client`] writes the client's configuration. [`Keys`] are a host's SSH keys.
+//! [`proxy`]. [`Client`] writes the client's configuration. [`Session`] is an SSH client of its
+//! own over any stream, such as [`open`]'s. [`Keys`] are a host's SSH keys.
 //!
 //! `ssh` and `sshd` are the OpenSSH in locket's closure (`LOCKET_OPENSSH` at build time), built
 //! with its configuration directory in the store, so neither reads `/etc/ssh`.
@@ -12,6 +13,7 @@ mod client;
 mod error;
 mod keys;
 mod server;
+mod session;
 
 use std::path::{Path, PathBuf};
 
@@ -19,6 +21,7 @@ pub use client::{Client, proxy};
 pub use error::{Error, Result};
 pub use keys::Keys;
 pub use server::Server;
+pub use session::{Exit, Session, open};
 
 /// The ALPN of ssh: one SSH connection on each stream.
 pub const ALPN: &[u8] = b"locket/ssh/0";

@@ -42,6 +42,16 @@ impl From<&Seed<Host>> for Keys {
 }
 
 impl Keys {
+    /// Returns the host key's public half, which a client accepts of the host alone.
+    pub(crate) fn host_key(&self) -> &ssh_key::PublicKey {
+        self.host.public_key()
+    }
+
+    /// Returns the user key, which a client authenticates with.
+    pub(crate) fn user_key(&self) -> &PrivateKey {
+        &self.user
+    }
+
     /// Returns the host key's public half for `known_hosts`: `ssh-ed25519 <base64>`.
     pub(crate) fn host_public(&self) -> Result<String> {
         Ok(self.host.public_key().to_openssh()?)

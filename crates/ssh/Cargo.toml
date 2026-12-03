@@ -14,14 +14,25 @@ fs-err.workspace = true
 # The SSH keys a host's seed derives.
 identity.workspace = true
 iroh.workspace = true
-# The process's effective user, which decides whom sshd logs in.
-rustix = { workspace = true, features = ["process"] }
+# The SSH client: a session over a stream to a host's sshd.
+russh.workspace = true
+# The process's effective user, which decides whom sshd logs in; the terminal a session attaches.
+rustix = { workspace = true, features = ["process", "stdio", "termios"] }
 # A command's words, and the ProxyCommand's, quoted for the remote and the local shell.
 shlex.workspace = true
 # The SSH keys in OpenSSH's encoding: a private key file and an `authorized_keys` line.
 ssh-key.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "process"] }
+tokio = { workspace = true, features = [
+  "io-std",
+  "io-util",
+  "macros",
+  "net",
+  "process",
+  "rt",
+  "signal",
+  "sync",
+] }
 tracing.workspace = true
 zeroize.workspace = true
 

@@ -148,6 +148,8 @@ rustix = { version = "1", features = ["fs"] }
 shlex = "2"
 # The SSH keys in OpenSSH's encoding: a private key file and an `authorized_keys` line.
 ssh-key = { version = "0.7.0-rc.12", default-features = false, features = ["alloc", "ed25519"] }
+# The SSH client of `locket ssh`, over any stream; `ring` provides its ciphers.
+russh = { version = "0.65.4", default-features = false, features = ["ring"] }
 # Each crate enables the features it uses.
 tokio = { version = "1", default-features = false }
 # Libraries emit, binaries subscribe: `tracing` everywhere, the subscriber only in binaries.
