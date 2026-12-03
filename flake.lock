@@ -68,11 +68,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796228506,
-        "narHash": "sha256-GcNrrpRf1xYHB0gGaMzgKzAhfmliZZ1kwi3vbdX3hzo=",
+        "lastModified": 1796260447,
+        "narHash": "sha256-oGDJY553kLc0RLV96TohdWMvny2EQn9VDj7y7aomO1c=",
         "owner": "something-in-reality",
         "repo": "hypervisor",
-        "rev": "1ac16ec094ef2bc9c213bcfe6980e6838462e34b",
+        "rev": "9196e9c1a2b500aea218c41755671fa3a0e3e34e",
         "type": "github"
       },
       "original": {
