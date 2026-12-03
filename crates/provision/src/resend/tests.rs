@@ -205,7 +205,7 @@ fn a_domain_in_a_held_status_is_unchanged_in_the_plan() {
     let change = |status: &str| {
         let observed = Observed::default().with("acme", vec![held("eu-west-1", status)]);
         let plan = plan(&accounts, &observed);
-        plan.entries().first().map(|entry| entry.change.clone())
+        plan.entries.first().map(|entry| entry.change.clone())
     };
     for status in [
         "verified",
@@ -224,7 +224,7 @@ fn a_domain_in_a_held_status_is_unchanged_in_the_plan() {
     let none = team("", Err(unread()));
     let observed = Observed::default().with("acme", vec![held("eu-west-1", "verified")]);
     let plan = plan(&none, &observed);
-    assert!(matches!(plan.entries()[0].change, Change::Delete));
+    assert!(matches!(plan.entries[0].change, Change::Delete));
 }
 
 // One list, then the declared domain read singly: its region and status as Resend states them,

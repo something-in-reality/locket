@@ -45,14 +45,13 @@ impl fmt::Display for Address {
 }
 
 /// One kind's objects of an account, erased.
-pub(super) trait Listed: Any {
+pub(super) trait Listed: Any + fmt::Debug {
     fn as_any(&self) -> &dyn Any;
     fn clone_box(&self) -> Box<dyn Listed>;
     /// Holds `held`, a `Held<K>` of the listed kind, in place of the object at its key.
     fn put(&mut self, held: Box<dyn Any>);
     /// Drops the object whose key prints as `key`.
     fn remove(&mut self, key: &str);
-    fn len(&self) -> usize;
 }
 
 impl Clone for Box<dyn Listed> {
@@ -63,20 +62,11 @@ impl Clone for Box<dyn Listed> {
 
 /// One kind's objects of an account, by key, with the provider's notes and the objects that
 /// failed to read.
+#[derive(Debug, Clone)]
 pub(super) struct Stored<K: Kind> {
     pub(super) held: BTreeMap<K::Key, Held<K>>,
     pub(super) notes: Vec<String>,
     pub(super) failed: BTreeMap<K::Key, Failure>,
-}
-
-impl<K: Kind> Clone for Stored<K> {
-    fn clone(&self) -> Self {
-        Stored {
-            held: self.held.clone(),
-            notes: self.notes.clone(),
-            failed: self.failed.clone(),
-        }
-    }
 }
 
 impl<K: Kind> Listed for Stored<K> {
@@ -98,14 +88,10 @@ impl<K: Kind> Listed for Stored<K> {
     fn remove(&mut self, key: &str) {
         self.held.retain(|held, _| held.to_string() != key);
     }
-
-    fn len(&self) -> usize {
-        self.held.len()
-    }
 }
 
 /// What one account held: each kind's objects, or why the kind was not read.
-#[derive(Clone)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct AccountHeld {
     pub(super) kinds: BTreeMap<&'static str, Result<Box<dyn Listed>, Failure>>,
 }
@@ -137,9 +123,9 @@ pub(super) enum Effect {
 }
 
 /// What each account held when it was read, or why it could not be.
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Observed {
-    accounts: BTreeMap<&'static str, BTreeMap<String, Result<AccountHeld, Failure>>>,
+    pub(super) accounts: BTreeMap<&'static str, BTreeMap<String, Result<AccountHeld, Failure>>>,
 }
 
 impl Observed {
@@ -197,34 +183,6 @@ impl Observed {
         }
     }
 
-    /// Holds `held` as the objects of kind `K` that `account` held, beside what it holds of other
-    /// kinds, as a test states them.
-    #[cfg(test)]
-    pub(crate) fn with<K: Kind>(mut self, account: &str, held: Vec<Held<K>>) -> Observed {
-        let stored = Stored::<K> {
-            held: held
-                .into_iter()
-                .map(|held| (held.key.clone(), held))
-                .collect(),
-            notes: Vec::new(),
-            failed: BTreeMap::new(),
-        };
-        let entry = self
-            .accounts
-            .entry(<K::Provider as Provider>::NAME)
-            .or_default()
-            .entry(account.to_owned())
-            .or_insert_with(|| {
-                Ok(AccountHeld {
-                    kinds: BTreeMap::new(),
-                })
-            });
-        if let Ok(account) = entry {
-            account.kinds.insert(K::NAME, Ok(Box::new(stored)));
-        }
-        self
-    }
-
     /// Returns the object `key` of kind `K` that `account` held, if it held one.
     #[must_use]
     pub fn get<K: Kind>(&self, account: &str, key: &K::Key) -> Option<&Held<K>> {
@@ -239,26 +197,5 @@ impl Observed {
             .as_ref()
             .ok()?;
         Some(&held.stored::<K>().ok()?.held)
-    }
-}
-
-impl fmt::Debug for Observed {
-    /// Writes each account with the count of objects it held of each kind.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut map = f.debug_map();
-        for (provider, accounts) in &self.accounts {
-            for (account, held) in accounts {
-                let counts = held.as_ref().map(|held| {
-                    held.kinds
-                        .iter()
-                        .map(|(kind, listed)| {
-                            (*kind, listed.as_ref().map(|listed| listed.len()).ok())
-                        })
-                        .collect::<BTreeMap<_, _>>()
-                });
-                map.entry(&format_args!("{provider}/{account}"), &counts);
-            }
-        }
-        map.finish()
     }
 }

@@ -64,8 +64,8 @@ pub async fn apply(
     shown: &Plan,
     mut report: impl FnMut(&Address, &Outcome),
 ) -> Observed {
-    let plan = super::plan(accounts, &observe(accounts).await);
-    let mut observed = plan.observed.clone();
+    let mut observed = observe(accounts).await;
+    let plan = super::plan(accounts, &observed);
     let mut stopped = Stopped::new();
     let mut waiting = BTreeMap::new();
     let mut ready = Vec::new();

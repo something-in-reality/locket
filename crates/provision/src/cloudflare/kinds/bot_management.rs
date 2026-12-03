@@ -18,7 +18,7 @@ use crate::engine::{Context, Held, Known, Listing, Refused, Undeclared};
 use crate::http::{Call, Failure};
 
 /// The bot management of a zone.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Kind;
 
 /// The fields of the bot management, each as the zone holds it, without those held null.
@@ -154,13 +154,5 @@ impl crate::engine::Kind for Kind {
             .map(|(field, value)| (field.clone(), value.clone()))
             .collect();
         put(c, &changed).await
-    }
-
-    /// The bot management exists with its zone: a deletion is refused, which
-    /// [`Undeclared::Keep`] never asks for.
-    async fn delete(_: &crate::engine::Client<'_, Self>, _: &Held<Kind>) -> Call<()> {
-        Err(Failure::Refused(String::from(
-            "bot management exists with its zone",
-        )))
     }
 }

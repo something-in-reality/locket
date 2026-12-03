@@ -26,7 +26,7 @@ impl fmt::Display for Titled {
 }
 
 /// A deploy key of a repository. GitHub changes none of its fields: a difference replaces it.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct DeployKey;
 
 impl Kind for DeployKey {
@@ -110,10 +110,6 @@ impl Kind for DeployKey {
             id: created.id.to_string(),
             state: created.state(),
         })
-    }
-
-    async fn update(_: &Client<'_, Self>, _: &Held<Self>, _: &Settings) -> Call<Held<Self>> {
-        unreachable!("a difference of a deploy key replaces it (`Kind::replaces`)")
     }
 
     async fn delete(c: &Client<'_, Self>, held: &Held<Self>) -> Call<()> {

@@ -3,7 +3,7 @@
 //! interrupted creation staged ([`Staging`](super::Staging)).
 
 use super::{Found, GoogleCloud, Key, google, marked};
-use crate::engine::{Client, Context, Held, Kind, Known, Listing, Refused};
+use crate::engine::{Client, Held, Kind, Known, Listing};
 use crate::google_cloud::Collection;
 use crate::http::Call;
 
@@ -17,10 +17,6 @@ impl Kind for Image {
     type State = ();
 
     const NAME: &'static str = "image";
-
-    fn desired(_: &Context<'_, GoogleCloud>) -> Result<Vec<(Key, Known<()>)>, Refused> {
-        Ok(Vec::new())
-    }
 
     async fn list(c: &Client<'_, Self>, _: &[(Key, Known<()>)]) -> Call<Listing<Self>> {
         let images = c.read_images().await?;
@@ -36,14 +32,6 @@ impl Kind for Image {
                 name,
             }
         }))
-    }
-
-    async fn create(_: &Client<'_, Self>, _: &Key, _: &()) -> Call<Held<Self>> {
-        unreachable!("nothing declares an image")
-    }
-
-    async fn update(_: &Client<'_, Self>, _: &Held<Self>, _: &()) -> Call<Held<Self>> {
-        unreachable!("nothing declares an image")
     }
 
     async fn delete(c: &Client<'_, Self>, held: &Held<Self>) -> Call<()> {

@@ -9,7 +9,7 @@ use super::{Github, Login, agreeing, changed, members, unreturned};
 /// A repository: archived where the file no longer states it, never deleted. An archived
 /// repository is frozen, so only its `archived` is compared, unless the file states it
 /// unarchived: it is then unarchived first and set as the file states in the same update.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct Repository;
 
 impl Kind for Repository {

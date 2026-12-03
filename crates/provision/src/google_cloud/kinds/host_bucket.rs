@@ -137,8 +137,4 @@ impl Kind for HostBucket {
     ) -> Call<Held<Self>> {
         store_bucket::update(c, held, desired).await
     }
-
-    async fn delete(_: &Client<'_, Self>, _: &Held<Self>) -> Call<()> {
-        unreachable!("a host's bucket is kept")
-    }
 }

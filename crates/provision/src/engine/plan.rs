@@ -1,10 +1,9 @@
 //! [`plan`]: the decision, made by one pure function from what the accounts declare and what
-//! they hold, of each object's [`Change`]; and [`render`], the plan as text.
+//! they hold, of each object's [`Change`].
 
 use std::any::Any;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fmt::Write as _;
 
 use super::accounts::Accounts;
 use super::observed::{Address, Observed};
@@ -33,22 +32,6 @@ pub enum Change {
     Failed(Failure),
 }
 
-impl Change {
-    /// Returns the change's word.
-    #[must_use]
-    pub fn word(&self) -> &'static str {
-        match self {
-            Change::Create => "create",
-            Change::Update(_) => "update",
-            Change::Replace(_) => "replace",
-            Change::Delete => "delete",
-            Change::Retire => "retire",
-            Change::Pending(_) => "pending",
-            Change::Failed(_) => "failed",
-        }
-    }
-}
-
 /// One object's change.
 pub struct Entry {
     /// The object.
@@ -61,24 +44,6 @@ pub struct Entry {
     pub fields: BTreeMap<String, Json>,
     /// The kind's item that makes the change.
     pub(super) work: Box<dyn Any>,
-}
-
-impl Entry {
-    pub(super) fn new(
-        address: Address,
-        change: Change,
-        effect: Option<&'static str>,
-        fields: BTreeMap<String, Json>,
-        work: impl Any,
-    ) -> Entry {
-        Entry {
-            address,
-            change,
-            effect,
-            fields,
-            work: Box::new(work),
-        }
-    }
 }
 
 impl fmt::Debug for Entry {
@@ -127,61 +92,16 @@ pub struct Failed {
 }
 
 /// The changes of every account, in the order they are made.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Plan {
-    pub(super) entries: Vec<Entry>,
-    pub(super) failed: Vec<Failed>,
-    pub(super) notes: Vec<Note>,
-    pub(super) unchanged: usize,
-    pub(super) observed: Observed,
-}
-
-impl Plan {
-    /// Returns the changes: each account's in the order it makes them, the accounts by provider
-    /// and name.
-    #[must_use]
-    pub fn entries(&self) -> &[Entry] {
-        &self.entries
-    }
-
-    /// Returns the accounts that could not be planned, which have no entry.
-    #[must_use]
-    pub fn failed(&self) -> &[Failed] {
-        &self.failed
-    }
-
-    /// Returns what the providers say, the objects kept, and what a declaration leaves unmet.
-    #[must_use]
-    pub fn notes(&self) -> &[Note] {
-        &self.notes
-    }
-
-    /// Returns how many objects are declared and agree.
-    #[must_use]
-    pub fn unchanged(&self) -> usize {
-        self.unchanged
-    }
-}
-
-#[cfg(any(test, feature = "test-utils"))]
-impl Plan {
-    /// Returns the plan of `entries`, the accounts `failed`, `notes` and `unchanged` objects
-    /// agreeing, as a caller's test states it. Its entries make no change.
-    #[must_use]
-    pub fn of(
-        entries: Vec<Entry>,
-        failed: Vec<Failed>,
-        notes: Vec<Note>,
-        unchanged: usize,
-    ) -> Plan {
-        Plan {
-            entries,
-            failed,
-            notes,
-            unchanged,
-            observed: Observed::default(),
-        }
-    }
+    /// The changes: each account's in the order it makes them, the accounts by provider and name.
+    pub entries: Vec<Entry>,
+    /// The accounts that could not be planned, which have no entry.
+    pub failed: Vec<Failed>,
+    /// What the providers say, the objects kept, and what a declaration leaves unmet.
+    pub notes: Vec<Note>,
+    /// How many objects are declared and agree.
+    pub unchanged: usize,
 }
 
 #[cfg(any(test, feature = "test-utils"))]
@@ -195,7 +115,13 @@ impl Entry {
         effect: Option<&'static str>,
         fields: BTreeMap<String, Json>,
     ) -> Entry {
-        Entry::new(address, change, effect, fields, ())
+        Entry {
+            address,
+            change,
+            effect,
+            fields,
+            work: Box::new(()),
+        }
     }
 }
 
@@ -206,13 +132,7 @@ impl Entry {
 /// unread, or whose file is refused, is [`Failed`] and has no entry.
 #[must_use]
 pub fn plan(accounts: &Accounts<'_>, observed: &Observed) -> Plan {
-    let mut plan = Plan {
-        entries: Vec::new(),
-        failed: Vec::new(),
-        notes: Vec::new(),
-        unchanged: 0,
-        observed: observed.clone(),
-    };
+    let mut plan = Plan::default();
     for account in accounts.iter() {
         match account.plan(accounts, observed) {
             Ok(planned) => {
@@ -228,44 +148,6 @@ pub fn plan(accounts: &Accounts<'_>, observed: &Observed) -> Plan {
         }
     }
     plan
-}
-
-/// Returns `plan` as text: a line for each change, each account that could not be planned, and
-/// each note.
-#[must_use]
-pub fn render(plan: &Plan) -> String {
-    let mut text = String::new();
-    for entry in &plan.entries {
-        let _ = write!(text, "{} {}", entry.address, entry.change.word());
-        match &entry.change {
-            Change::Update(differences) | Change::Replace(differences) => {
-                let shown: Vec<String> = differences.iter().map(ToString::to_string).collect();
-                let _ = write!(text, " {}", shown.join(", "));
-            }
-            Change::Pending(awaited) => {
-                let _ = write!(text, " {awaited}");
-            }
-            Change::Failed(failure) => {
-                let _ = write!(text, " {failure}");
-            }
-            Change::Create | Change::Delete | Change::Retire => {}
-        }
-        if let Some(effect) = entry.effect {
-            let _ = write!(text, " ({effect})");
-        }
-        text.push('\n');
-    }
-    for failed in &plan.failed {
-        let _ = writeln!(
-            text,
-            "{}/{} failed {}",
-            failed.provider, failed.account, failed.failure
-        );
-    }
-    for note in &plan.notes {
-        let _ = writeln!(text, "note {note}");
-    }
-    text
 }
 
 /// Returns `value` as a line shows it: a string as itself, null as `none`, any other value as

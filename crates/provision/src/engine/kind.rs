@@ -11,9 +11,8 @@ use super::registry::Kinds;
 use crate::http::{Call, Failure};
 use crate::locket::Locket;
 
-/// How long an account's list, and one change of a kind that states no other limit, has to
-/// finish: longer than a request waits out its rate limits
-/// ([`http::LIMITED`](crate::http::LIMITED)).
+/// How long one call of a kind has to finish, unless the kind states another: longer than a
+/// request waits out its rate limits ([`http::LIMITED`](crate::http::LIMITED)).
 pub(crate) const LIMIT: Duration = Duration::from_secs(300);
 
 /// A provider: the company whose API holds the owner's accounts.
@@ -24,15 +23,13 @@ pub trait Provider: Sized + 'static {
     /// An account's file, `accounts/<provider>/<account>.toml`, as its provider reads it.
     type Account: 'static;
 
-    /// An account's access to the provider, opened by the caller with its token: what the calls
-    /// are made through, and what they may borrow for `'a`.
+    /// An account's access to the provider, opened with its token, borrowing for `'a`.
     type Client<'a>;
 
     /// Returns the kinds the provider holds.
     fn kinds() -> Kinds<Self>;
 
-    /// Drops what `client` kept of the account's last read: an observe calls it before it lists
-    /// the account's kinds, so what several kinds' lists read is read once per observe.
+    /// Drops what `client` kept of the account's last read, before an observe lists its kinds.
     fn reread(_client: &Self::Client<'_>) {}
 }
 
@@ -44,15 +41,15 @@ pub type Declared<K> = Vec<(<K as Kind>::Key, Known<<K as Kind>::State>)>;
 
 /// A kind of object a provider's account holds.
 #[allow(async_fn_in_trait)]
-pub trait Kind: Sized + 'static {
+pub trait Kind: Sized + Clone + fmt::Debug + 'static {
     /// The provider that holds objects of the kind.
     type Provider: Provider;
 
     /// What tells an object from its siblings.
-    type Key: Ord + Clone + fmt::Display;
+    type Key: Ord + Clone + fmt::Display + fmt::Debug;
 
     /// The object's fields: normalised when parsed, so equal states agree.
-    type State: Clone + PartialEq + Serialize;
+    type State: Clone + PartialEq + Serialize + fmt::Debug;
 
     /// The kind's name, as an address writes it.
     const NAME: &'static str;
@@ -66,16 +63,18 @@ pub trait Kind: Sized + 'static {
     /// How long one call of the kind has to finish.
     const LIMIT: Duration = LIMIT;
 
-    /// Returns the objects the account's file states, by key, and for each its state, or the
-    /// object whose creation its state waits on.
+    /// Returns the objects the declaration states, by key, each with its state or the object it
+    /// waits on. None.
     ///
     /// # Errors
     ///
-    /// [`Refused`] if the file states what the provider cannot hold.
-    fn desired(cx: &Context<'_, Self::Provider>) -> Result<Declared<Self>, Refused>;
+    /// [`Refused`] if the declaration states what the provider cannot hold.
+    fn desired(_cx: &Context<'_, Self::Provider>) -> Result<Declared<Self>, Refused> {
+        Ok(Vec::new())
+    }
 
-    /// Returns what the plan notes of the declaration of the account in `cx`: a declaration it
-    /// holds that another account leaves unmet. None.
+    /// Returns what the plan notes of the declaration in `cx`, such as what another account
+    /// leaves unmet. None.
     fn notes(_cx: &Context<'_, Self::Provider>) -> Vec<String> {
         Vec::new()
     }
@@ -85,8 +84,8 @@ pub trait Kind: Sized + 'static {
         false
     }
 
-    /// Returns what a change of `held`, the object at `key`, does beyond setting its fields, as
-    /// the plan prints it: to `desired`, or its deletion where `desired` is `None`. None.
+    /// Returns what a change of `held` at `key` to `desired`, or its deletion with `None`, does
+    /// beyond setting its fields. None.
     fn effect(
         _key: &Self::Key,
         _held: &Self::State,
@@ -96,31 +95,42 @@ pub trait Kind: Sized + 'static {
     }
 
     /// Lists the objects of the kind the account holds and the locket may act on, with notes of
-    /// what the provider says of the rest, and the objects that fail to read. `declared` holds
-    /// what the declaration states, by key, as [`Kind::desired`] returns it before the kind is
-    /// read: what a kind whose provider lists too widely to read whole reads by, and what a
-    /// field the provider's answer lacks is noted against.
+    /// what the provider says of the rest, and the objects that fail to read. `declared` is what
+    /// [`Kind::desired`] returns before the kind is read: what a kind whose provider lists too
+    /// widely reads by, and what a field the provider's answer lacks is noted against.
     async fn list(
         c: &Client<'_, Self>,
         declared: &[(Self::Key, Known<Self::State>)],
     ) -> Call<Listing<Self>>;
 
     /// Creates the object `key` as `desired`, and returns it as the provider then holds it.
+    /// Refused.
     async fn create(
-        c: &Client<'_, Self>,
-        key: &Self::Key,
-        desired: &Self::State,
-    ) -> Call<Held<Self>>;
+        _c: &Client<'_, Self>,
+        _key: &Self::Key,
+        _desired: &Self::State,
+    ) -> Call<Held<Self>> {
+        Err(unsupported::<Self>("created"))
+    }
 
-    /// Sets `held` to `desired`, and returns it as the provider then holds it.
+    /// Sets `held` to `desired`, and returns it as the provider then holds it. Refused.
     async fn update(
-        c: &Client<'_, Self>,
-        held: &Held<Self>,
-        desired: &Self::State,
-    ) -> Call<Held<Self>>;
+        _c: &Client<'_, Self>,
+        _held: &Held<Self>,
+        _desired: &Self::State,
+    ) -> Call<Held<Self>> {
+        Err(unsupported::<Self>("set in place"))
+    }
 
-    /// Deletes `held`.
-    async fn delete(c: &Client<'_, Self>, held: &Held<Self>) -> Call<()>;
+    /// Deletes `held`. Refused.
+    async fn delete(_c: &Client<'_, Self>, _held: &Held<Self>) -> Call<()> {
+        Err(unsupported::<Self>("deleted"))
+    }
+}
+
+/// Returns the failure of a call kind `K` does not make.
+fn unsupported<K: Kind>(verb: &str) -> Failure {
+    Failure::Refused(format!("a `{}` is not {verb}", K::NAME))
 }
 
 /// What is done with a held object the declaration does not state.
@@ -128,32 +138,23 @@ pub trait Kind: Sized + 'static {
 pub enum Undeclared<S> {
     /// Deleted.
     Delete,
-    /// Updated to the state the function returns: a repository archived, a pool disabled. An
-    /// object already in that state is left.
+    /// Updated to the state the function returns, unless already in it.
     Retire(fn(&S) -> S),
     /// Noted and never removed.
     Keep,
 }
-
-impl<S> Clone for Undeclared<S> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<S> Copy for Undeclared<S> {}
 
 /// A declared object's state, or the object it waits on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Known<S> {
     /// The state, wholly known.
     Now(S),
-    /// Known once the object at the address exists: a plan states it
-    /// [`Pending`](super::Change::Pending), and the apply makes it after.
+    /// Known once the object at the address exists: [`Pending`](super::Change::Pending).
     After(Address),
 }
 
 /// An object as the provider holds it.
+#[derive(Debug, Clone)]
 pub struct Held<K: Kind> {
     /// What tells it from its siblings.
     pub key: K::Key,
@@ -163,38 +164,14 @@ pub struct Held<K: Kind> {
     pub state: K::State,
 }
 
-impl<K: Kind> Clone for Held<K> {
-    fn clone(&self) -> Self {
-        Held {
-            key: self.key.clone(),
-            id: self.id.clone(),
-            state: self.state.clone(),
-        }
-    }
-}
-
-impl<K: Kind> fmt::Debug for Held<K>
-where
-    K::Key: fmt::Debug,
-    K::State: fmt::Debug,
-{
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Held")
-            .field("key", &self.key)
-            .field("id", &self.id)
-            .field("state", &self.state)
-            .finish()
-    }
-}
-
 /// What one list of a kind returns.
+#[derive(Debug)]
 pub struct Listing<K: Kind> {
     /// The objects the locket may act on.
     pub held: Vec<Held<K>>,
     /// What the provider says of the account or of objects the locket leaves alone.
     pub notes: Vec<String>,
-    /// The objects that failed to read, or that cannot be made: the plan fails each, and its
-    /// account makes no change.
+    /// The objects that failed to read, or cannot be made, each failed by the plan.
     pub failed: Vec<(K::Key, Failure)>,
 }
 
@@ -208,22 +185,7 @@ impl<K: Kind> Default for Listing<K> {
     }
 }
 
-impl<K: Kind> fmt::Debug for Listing<K>
-where
-    K::Key: fmt::Debug,
-    K::State: fmt::Debug,
-{
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Listing")
-            .field("held", &self.held)
-            .field("notes", &self.notes)
-            .field("failed", &self.failed)
-            .finish()
-    }
-}
-
-/// What [`Kind::desired`] reads: the account, its file, the locket, every other account's file,
-/// and what the accounts hold.
+/// What [`Kind::desired`] reads.
 pub struct Context<'a, P: Provider> {
     /// The account's name.
     pub account: &'a str,
@@ -231,8 +193,7 @@ pub struct Context<'a, P: Provider> {
     pub file: &'a P::Account,
     /// The accounts, which hold the locket and every account's file.
     pub accounts: &'a Accounts<'a>,
-    /// What the accounts held when the plan was made: an object another kind's state waits on is
-    /// read here.
+    /// What the accounts held when the plan was made.
     pub observed: &'a Observed,
 }
 
@@ -246,11 +207,6 @@ impl<'a, P: Provider> Context<'a, P> {
         self.accounts
             .locket()
             .ok_or_else(|| Refused::new(Unevaluated))
-    }
-
-    /// Returns each account of provider `Q`, by name, with its file.
-    pub fn files<Q: Provider>(&self) -> impl Iterator<Item = (&'a str, &'a Q::Account)> {
-        self.accounts.files::<Q>()
     }
 }
 

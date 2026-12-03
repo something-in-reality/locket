@@ -103,10 +103,6 @@ impl Kind for StoreBucket {
     ) -> Call<Held<Self>> {
         update(c, held_, desired).await
     }
-
-    async fn delete(_: &Client<'_, Self>, _: &Held<Self>) -> Call<()> {
-        unreachable!("the store hosts' bucket is kept")
-    }
 }
 
 /// Creates the bucket `name`, at `key`, as `desired`, and for a host's bucket marked as its

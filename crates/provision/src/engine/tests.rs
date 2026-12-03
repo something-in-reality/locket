@@ -10,8 +10,10 @@ use expect_test::expect;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use super::observed::{AccountHeld, Stored};
 use super::*;
 use crate::http::Call;
+use std::fmt::Write as _;
 
 /// What an account's provider holds, shared between a test and the client its account opens.
 #[derive(Default)]
@@ -80,8 +82,8 @@ impl Provider for Mem {
 
     fn kinds() -> Kinds<Mem> {
         Kinds::new()
-            .with::<Record>()
             .with::<Zone>()
+            .with::<Record>()
             .with::<Setting>()
     }
 }
@@ -190,6 +192,7 @@ macro_rules! calls {
     };
 }
 
+#[derive(Debug, Clone, Copy)]
 struct Zone;
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -216,6 +219,7 @@ impl Kind for Zone {
     calls!();
 }
 
+#[derive(Debug, Clone, Copy)]
 struct Record;
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -262,6 +266,7 @@ impl Kind for Record {
     calls!();
 }
 
+#[derive(Debug, Clone, Copy)]
 struct Setting;
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -342,7 +347,7 @@ async fn applied(accounts: &Accounts<'_>, plan: &Plan) -> (Vec<String>, Observed
 }
 
 fn changes(plan: &Plan) -> Vec<String> {
-    plan.entries()
+    plan.entries
         .iter()
         .map(|entry| format!("{} {}", entry.address, entry.change.word()))
         .collect()
@@ -380,7 +385,7 @@ async fn a_dependent_waits_for_what_it_follows_and_is_made_by_the_same_apply() {
     );
     let record = observed.get::<Record>("order", &"www".to_owned()).unwrap();
     assert_eq!(record.state.zone_id, "1");
-    assert!(planned(&accounts).await.entries().is_empty());
+    assert!(planned(&accounts).await.entries.is_empty());
 }
 
 #[tokio::test]
@@ -447,7 +452,7 @@ ttl = 300
             "mem/rules/zone/old retired 2",
         ]
     );
-    assert!(planned(&accounts).await.entries().is_empty());
+    assert!(planned(&accounts).await.entries.is_empty());
 }
 
 // A change that fails stops the later changes of its kind and of the kinds after it in its
@@ -519,78 +524,11 @@ async fn a_list_that_outlasts_its_limit_fails_its_kind() {
     .assert_eq(&render(&plan));
 }
 
-mod cycle {
-    use super::*;
-
-    struct Loop;
-    struct A;
-    struct B;
-
-    #[derive(Clone, PartialEq, Serialize)]
-    struct Nothing;
-
-    impl Provider for Loop {
-        const NAME: &'static str = "loop";
-        type Account = ();
-        type Client<'a> = ();
-
-        fn kinds() -> Kinds<Loop> {
-            Kinds::new().with::<A>().with::<B>()
-        }
-    }
-
-    macro_rules! kind {
-        ($kind:ident, $name:literal, $after:literal) => {
-            impl Kind for $kind {
-                type Provider = Loop;
-                type Key = String;
-                type State = Nothing;
-                const NAME: &'static str = $name;
-                const AFTER: &[&'static str] = &[$after];
-
-                fn desired(
-                    _: &Context<'_, Loop>,
-                ) -> Result<Vec<(String, Known<Nothing>)>, Refused> {
-                    Ok(Vec::new())
-                }
-                async fn list(
-                    _: &Client<'_, Self>,
-                    _: &[(String, Known<Self::State>)],
-                ) -> Call<Listing<Self>> {
-                    Ok(Listing::default())
-                }
-                async fn create(_: &Client<'_, Self>, _: &String, _: &Nothing) -> Call<Held<Self>> {
-                    Err(Failure::Refused(String::new()))
-                }
-                async fn update(
-                    _: &Client<'_, Self>,
-                    _: &Held<Self>,
-                    _: &Nothing,
-                ) -> Call<Held<Self>> {
-                    Err(Failure::Refused(String::new()))
-                }
-                async fn delete(_: &Client<'_, Self>, _: &Held<Self>) -> Call<()> {
-                    Ok(())
-                }
-            }
-        };
-    }
-    kind!(A, "a", "b");
-    kind!(B, "b", "a");
-
-    #[test]
-    fn kinds_that_come_after_each_other_are_refused() {
-        let error = Accounts::new(None)
-            .add::<Loop>("x", (), Ok(()))
-            .unwrap_err();
-        assert!(matches!(
-            error,
-            Error::Cycle {
-                provider: "loop",
-                ..
-            }
-        ));
-    }
+// A kind registered before a kind it comes after is a fault of the provider's code.
+#[test]
+#[should_panic]
+fn a_kind_added_before_what_it_comes_after_panics() {
+    let _ = Kinds::<Mem>::new().with::<Record>();
 }
 
 #[test]
@@ -664,4 +602,82 @@ async fn a_shown_change_no_longer_planned_is_left_or_fails_with_its_read() {
         reports[0].starts_with("mem/unread/zone/a failed "),
         "{reports:?}"
     );
+}
+
+impl Observed {
+    /// Holds `held` as the objects of kind `K` that `account` held, beside what it holds of other
+    /// kinds, as a test states them.
+    pub(crate) fn with<K: Kind>(mut self, account: &str, held: Vec<Held<K>>) -> Observed {
+        let stored = Stored::<K> {
+            held: held
+                .into_iter()
+                .map(|held| (held.key.clone(), held))
+                .collect(),
+            notes: Vec::new(),
+            failed: BTreeMap::new(),
+        };
+        let entry = self
+            .accounts
+            .entry(<K::Provider as Provider>::NAME)
+            .or_default()
+            .entry(account.to_owned())
+            .or_insert_with(|| Ok(AccountHeld::default()));
+        if let Ok(account) = entry {
+            account.kinds.insert(K::NAME, Ok(Box::new(stored)));
+        }
+        self
+    }
+}
+
+impl Change {
+    /// Returns the change's word.
+    #[must_use]
+    pub fn word(&self) -> &'static str {
+        match self {
+            Change::Create => "create",
+            Change::Update(_) => "update",
+            Change::Replace(_) => "replace",
+            Change::Delete => "delete",
+            Change::Retire => "retire",
+            Change::Pending(_) => "pending",
+            Change::Failed(_) => "failed",
+        }
+    }
+}
+
+/// Returns `plan` as text: a line for each change, each account that could not be planned, and
+/// each note.
+pub(crate) fn render(plan: &Plan) -> String {
+    let mut text = String::new();
+    for entry in &plan.entries {
+        let _ = write!(text, "{} {}", entry.address, entry.change.word());
+        match &entry.change {
+            Change::Update(differences) | Change::Replace(differences) => {
+                let shown: Vec<String> = differences.iter().map(ToString::to_string).collect();
+                let _ = write!(text, " {}", shown.join(", "));
+            }
+            Change::Pending(awaited) => {
+                let _ = write!(text, " {awaited}");
+            }
+            Change::Failed(failure) => {
+                let _ = write!(text, " {failure}");
+            }
+            Change::Create | Change::Delete | Change::Retire => {}
+        }
+        if let Some(effect) = entry.effect {
+            let _ = write!(text, " ({effect})");
+        }
+        text.push('\n');
+    }
+    for failed in &plan.failed {
+        let _ = writeln!(
+            text,
+            "{}/{} failed {}",
+            failed.provider, failed.account, failed.failure
+        );
+    }
+    for note in &plan.notes {
+        let _ = writeln!(text, "note {note}");
+    }
+    text
 }

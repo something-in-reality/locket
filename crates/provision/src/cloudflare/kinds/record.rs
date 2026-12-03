@@ -30,7 +30,7 @@ use super::super::{CONTENT, Client, Record};
 use super::Cloudflare;
 
 /// A record of a zone.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Kind;
 
 /// What tells a record from its siblings.

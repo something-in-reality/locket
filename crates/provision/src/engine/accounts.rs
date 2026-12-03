@@ -10,17 +10,10 @@ use super::Error;
 use super::apply::Outcome;
 use super::kind::{Context, Provider};
 use super::observed::{AccountHeld, Effect, Observed};
-use super::plan::{Change, Entry, Note};
-use super::registry::Ops;
+use super::plan::{Change, Entry};
+use super::registry::{Ops, Planned};
 use crate::http::{Call, Failure};
 use crate::locket::Locket;
-
-/// What one account's plan decides.
-pub(super) struct Planned {
-    pub(super) entries: Vec<Entry>,
-    pub(super) notes: Vec<Note>,
-    pub(super) unchanged: usize,
-}
 
 /// One account, erased over its provider.
 pub(super) trait Account {
@@ -61,27 +54,20 @@ pub(super) trait Account {
             Ok(planned) => planned,
             Err(failure) => return Some(failure),
         };
-        let left = planned
-            .entries
-            .into_iter()
-            .find(|left| left.address == entry.address)?;
-        match left.change {
+        let left = (planned.entries.into_iter()).find(|left| left.address == entry.address)?;
+        let kept = match left.change {
             Change::Update(differences) | Change::Replace(differences) => {
                 let kept: Vec<String> = differences.iter().map(ToString::to_string).collect();
-                Some(Failure::Kept(format!(
-                    "the provider accepted the change and holds {}",
-                    kept.join(", ")
-                )))
+                format!("holds {}", kept.join(", "))
             }
-            Change::Create => Some(Failure::Kept(String::from(
-                "the provider accepted the change and holds no such object",
-            ))),
-            Change::Delete | Change::Retire => Some(Failure::Kept(String::from(
-                "the provider accepted the change and still holds the object",
-            ))),
-            Change::Failed(failure) => Some(failure),
-            Change::Pending(_) => None,
-        }
+            Change::Create => String::from("holds no such object"),
+            Change::Delete | Change::Retire => String::from("still holds the object"),
+            Change::Failed(failure) => return Some(failure),
+            Change::Pending(_) => return None,
+        };
+        Some(Failure::Kept(format!(
+            "the provider accepted the change and {kept}"
+        )))
     }
 }
 
@@ -113,9 +99,7 @@ impl<P: Provider> Account for Bound<'_, P> {
         Box::pin(async move {
             let client = self.client.as_ref().map_err(Clone::clone)?;
             P::reread(client);
-            let mut held = AccountHeld {
-                kinds: BTreeMap::new(),
-            };
+            let mut held = AccountHeld::default();
             for ops in &self.kinds {
                 let failed = (ops.after().iter())
                     .find_map(|after| held.kinds.get(after)?.as_ref().err().cloned());
@@ -153,23 +137,17 @@ impl<P: Provider> Account for Bound<'_, P> {
             accounts,
             observed,
         };
-        let mut entries = Vec::new();
+        let mut planned = Planned::default();
         let mut backward = Vec::new();
-        let mut notes = Vec::new();
-        let mut unchanged = 0;
         for ops in &self.kinds {
-            let planned = ops.plan(&cx, held)?;
-            entries.extend(planned.forward);
-            backward.push(planned.backward);
-            notes.extend(planned.notes);
-            unchanged += planned.unchanged;
+            let (kind, back) = ops.plan(&cx, held)?;
+            planned.entries.extend(kind.entries);
+            planned.notes.extend(kind.notes);
+            planned.unchanged += kind.unchanged;
+            backward.push(back);
         }
-        entries.extend(backward.into_iter().rev().flatten());
-        Ok(Planned {
-            entries,
-            notes,
-            unchanged,
-        })
+        planned.entries.extend(backward.into_iter().rev().flatten());
+        Ok(planned)
     }
 
     fn run<'a>(&'a self, entry: &'a Entry) -> LocalBoxFuture<'a, (Vec<Effect>, Outcome)> {
@@ -235,15 +213,13 @@ impl<'c> Accounts<'c> {
     ///
     /// # Errors
     ///
-    /// [`Error::Duplicate`] if the account is added; [`Error::Unknown`] or [`Error::Cycle`] if
-    /// `P`'s kinds cannot be ordered.
+    /// [`Error::Duplicate`] if the account is added.
     pub fn add<P: Provider>(
         &mut self,
         account: &str,
         file: P::Account,
         client: Call<P::Client<'c>>,
     ) -> Result<(), Error> {
-        let kinds = P::kinds().ordered()?;
         let key = (P::NAME, account.to_owned());
         if self.accounts.contains_key(&key) {
             return Err(Error::Duplicate {
@@ -257,7 +233,7 @@ impl<'c> Accounts<'c> {
                 name: account.to_owned(),
                 file,
                 client,
-                kinds,
+                kinds: P::kinds().ops,
             }),
         );
         Ok(())
@@ -295,14 +271,8 @@ where
 }
 
 impl fmt::Debug for Accounts<'_> {
-    /// Writes each account as `<provider>/<account>`.
+    /// Writes each account's provider and name.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_list()
-            .entries(
-                self.accounts
-                    .keys()
-                    .map(|(provider, account)| format!("{provider}/{account}")),
-            )
-            .finish()
+        f.debug_list().entries(self.accounts.keys()).finish()
     }
 }

@@ -8,24 +8,9 @@
 //! The engine knows no provider and no kind: it reaches each through the registry its provider
 //! lists, so a new kind is one file implementing [`Kind`] and one [`Kinds::with`] line.
 //!
-//! # What a kind supplies
-//!
-//! | Item | States |
-//! |---|---|
-//! | [`Kind::Key`] | what tells an object from its siblings |
-//! | [`Kind::State`] | the object's fields, normalised as the declaration is parsed, so `==` is agreement |
-//! | [`Kind::NAME`], [`Kind::AFTER`] | its name, and the kinds it is created after and deleted before |
-//! | [`Kind::UNDECLARED`] | what happens to a held object the declaration does not state |
-//! | [`Kind::desired`] | the objects the account's file and the locket's hosts state, by key |
-//! | [`Kind::notes`] | what the declaration leaves unmet, which [`plan`] reports |
-//! | [`Kind::replaces`] | whether a change needs a new object |
-//! | [`Kind::effect`] | what a change does beyond setting the object's fields |
-//! | [`Kind::list`], [`create`](Kind::create), [`update`](Kind::update), [`delete`](Kind::delete) | the provider's calls |
-//! | [`Kind::LIMIT`] | how long one call has to finish |
-//!
-//! `list` returns only the objects the locket may act on, with notes for what the provider says
-//! of the rest. A call returns a [`Failure`](crate::Failure): an object the provider answers
-//! does not exist is [`Failure::Absent`](crate::Failure::Absent).
+//! A kind's [`list`](Kind::list) returns only the objects the locket may act on, with notes for
+//! what the provider says of the rest. A call returns a [`Failure`](crate::Failure): an object
+//! the provider answers does not exist is [`Failure::Absent`](crate::Failure::Absent).
 //!
 //! # What the engine does
 //!
@@ -41,14 +26,12 @@
 //!   An object kept by [`Undeclared::Keep`] and each kind's [`Kind::notes`] are the plan's
 //!   [`Note`]s. Each object a failed kind declares is [`Change::Failed`], and a failed kind that
 //!   declares none is a note.
-//! - [`apply`] makes the plan's changes. Kinds are ordered by [`Kind::AFTER`]: creations,
-//!   updates and replacements in that order, then deletions and retirements in the reverse.
+//! - [`apply`] makes the plan's changes. A provider registers its kinds after those of their
+//!   [`Kind::AFTER`]: creations, updates and replacements in that order, then deletions and
+//!   retirements in the reverse.
 //!   Accounts go on together; a failed change stops its account's later changes of its kind and
 //!   of the kinds after it, and the failure is reported as its [`Outcome`], never raised. Once what a pending change waits on exists, the
 //!   pass plans again and makes the change.
-//! - [`render`] writes a plan as text.
-//!
-//! [`Accounts::add`] refuses a provider whose kinds' `AFTER` form a cycle ([`Error::Cycle`]).
 
 mod accounts;
 mod apply;
@@ -65,8 +48,10 @@ pub use kind::{
     Client, Context, Declared, Held, Kind, Known, Listing, Provider, Refused, Undeclared,
 };
 pub use observed::{Address, Observed};
-pub use plan::{Change, Difference, Entry, Failed, Note, Plan, plan, render, text};
+pub use plan::{Change, Difference, Entry, Failed, Note, Plan, plan, text};
 pub use registry::Kinds;
+#[cfg(test)]
+pub(crate) use tests::render;
 
 pub use crate::Failure;
 
@@ -98,24 +83,6 @@ pub enum Error {
         /// The account.
         account: String,
     },
-    /// A kind comes after a kind its provider does not list.
-    #[error("`{kind}` of `{provider}` comes after `{after}`, which the provider does not list")]
-    Unknown {
-        /// The provider's name.
-        provider: &'static str,
-        /// The kind.
-        kind: &'static str,
-        /// The name it comes after.
-        after: &'static str,
-    },
-    /// The provider's kinds come after one another in a cycle.
-    #[error("the kinds of `{provider}` come after one another in a cycle")]
-    Cycle {
-        /// The provider's name.
-        provider: &'static str,
-        /// The kinds that cannot be ordered: the cycle and what comes after it.
-        kinds: Vec<&'static str>,
-    },
 }
 
 impl Error {
@@ -124,11 +91,7 @@ impl Error {
     #[must_use]
     pub fn is_transient(&self) -> bool {
         match self {
-            Error::File { .. }
-            | Error::Provider { .. }
-            | Error::Duplicate { .. }
-            | Error::Unknown { .. }
-            | Error::Cycle { .. } => false,
+            Error::File { .. } | Error::Provider { .. } | Error::Duplicate { .. } => false,
         }
     }
 }

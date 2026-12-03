@@ -76,8 +76,4 @@ impl Kind for Pool {
     async fn update(c: &Client<'_, Self>, _: &Held<Self>, desired: &PoolState) -> Call<Held<Self>> {
         Ok(held(&c.set_pool(desired.disabled).await?))
     }
-
-    async fn delete(_: &Client<'_, Self>, _: &Held<Self>) -> Call<()> {
-        unreachable!("a pool is disabled, never deleted")
-    }
 }

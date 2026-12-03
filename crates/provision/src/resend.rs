@@ -123,7 +123,7 @@ impl Provider for Resend {
 }
 
 /// A sending domain of a team.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Domain;
 
 /// A sending domain's fields.

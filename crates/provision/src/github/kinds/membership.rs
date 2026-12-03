@@ -8,7 +8,7 @@ use super::{Github, Login};
 
 /// A user's membership of an organization: a member or an owner of it. A user invited and not
 /// yet a member holds the role invited with.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct Membership;
 
 impl Kind for Membership {

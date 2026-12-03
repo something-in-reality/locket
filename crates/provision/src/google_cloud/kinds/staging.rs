@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use super::{GoogleCloud, Key};
-use crate::engine::{Client, Context, Held, Kind, Known, Listing, Refused};
+use crate::engine::{Client, Held, Kind, Known, Listing};
 use crate::google_cloud::staging::staging;
 use crate::http::Call;
 
@@ -29,10 +29,6 @@ impl Kind for Staging {
     type State = StagingState;
 
     const NAME: &'static str = "staging";
-
-    fn desired(_: &Context<'_, GoogleCloud>) -> Result<Vec<(Key, Known<StagingState>)>, Refused> {
-        Ok(Vec::new())
-    }
 
     /// Lists each of the locket's images labelled with a host, and each of its staging buckets,
     /// one object per host.
@@ -64,14 +60,6 @@ impl Kind for Staging {
                 .collect(),
             ..Listing::default()
         })
-    }
-
-    async fn create(_: &Client<'_, Self>, _: &Key, _: &StagingState) -> Call<Held<Self>> {
-        unreachable!("nothing declares a staging")
-    }
-
-    async fn update(_: &Client<'_, Self>, _: &Held<Self>, _: &StagingState) -> Call<Held<Self>> {
-        unreachable!("nothing declares a staging")
     }
 
     async fn delete(c: &Client<'_, Self>, held: &Held<Self>) -> Call<()> {

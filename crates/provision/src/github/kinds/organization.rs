@@ -8,7 +8,7 @@ use super::{Github, Login, agreeing, changed, unreturned};
 
 /// An organization's settings. It exists with its owner: it is read only where the file states it,
 /// and never created or removed.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct Organization;
 
 impl Kind for Organization {

@@ -118,7 +118,7 @@ impl<'a> Accounts<'a> {
 
     /// Returns the entries of the plan of a cloud host's instance.
     fn instances(&self) -> impl Iterator<Item = &Entry> {
-        self.plan.entries().iter().filter(|entry| {
+        self.plan.entries.iter().filter(|entry| {
             entry.address.provider == provision::google_cloud::GoogleCloud::NAME
                 && entry.address.kind == "instance"
         })
@@ -130,13 +130,13 @@ impl<'a> Accounts<'a> {
     /// has no lines.
     fn accounts(&self) -> BTreeMap<String, Vec<Line>> {
         let mut accounts: BTreeMap<String, Vec<Line>> = BTreeMap::new();
-        for entry in self.plan.entries() {
+        for entry in &self.plan.entries {
             accounts
                 .entry(heading(entry.address.provider, &entry.address.account))
                 .or_default()
                 .push(planned(entry));
         }
-        for failed in self.plan.failed() {
+        for failed in &self.plan.failed {
             let line = Line::new(Mark::Failed, Name::default())
                 .with(Detail::text(failed.failure.message()));
             accounts
@@ -144,7 +144,7 @@ impl<'a> Accounts<'a> {
                 .or_default()
                 .push(line);
         }
-        for note in self.plan.notes() {
+        for note in self.plan.notes.iter() {
             let name = Name::new(note.kind.replace('_', " "), "");
             let line = Line::new(Mark::Left, name).with(Detail::text(&note.text));
             accounts
@@ -167,10 +167,10 @@ impl<'a> Accounts<'a> {
     /// Returns the section's count: the mark of each object, and a failure for each account
     /// that could not be planned.
     pub(super) fn count(&self) -> Count {
-        let entries = self.plan.entries().iter();
+        let entries = self.plan.entries.iter();
         let marks = entries.map(|entry| Mark::from(&entry.change));
-        let failed = self.plan.failed().iter().map(|_| Mark::Failed);
-        let unchanged = std::iter::repeat_n(Mark::Unchanged, self.plan.unchanged());
+        let failed = self.plan.failed.iter().map(|_| Mark::Failed);
+        let unchanged = std::iter::repeat_n(Mark::Unchanged, self.plan.unchanged);
         marks.chain(failed).chain(unchanged).collect()
     }
 
@@ -180,7 +180,7 @@ impl<'a> Accounts<'a> {
     pub(super) fn render(&self, layout: &Layout) -> String {
         let accounts = self.accounts();
         if accounts.is_empty() {
-            let unchanged = self.plan.unchanged();
+            let unchanged = self.plan.unchanged;
             if unchanged == 0 {
                 return String::new();
             }
@@ -200,8 +200,8 @@ impl<'a> Accounts<'a> {
     /// Returns whether the section printed a failed line: an account that could not be planned,
     /// or an object whose plan failed.
     pub(super) fn failed(&self) -> bool {
-        !self.plan.failed().is_empty()
-            || (self.plan.entries().iter()).any(|entry| matches!(entry.change, Change::Failed(_)))
+        !self.plan.failed.is_empty()
+            || (self.plan.entries.iter()).any(|entry| matches!(entry.change, Change::Failed(_)))
     }
 
     /// Plans again and makes the plan's changes still as shown, with a bar in `live` while it
@@ -420,7 +420,11 @@ pub(super) mod tests {
             update(setting("min_tls_version"), "1.0", "1.2"),
             update(setting("ssl"), "full", "strict"),
         ];
-        section(Plan::of(entries, Vec::new(), Vec::new(), 2))
+        section(Plan {
+            entries,
+            unchanged: 2,
+            ..Plan::default()
+        })
     }
 
     /// Accounts of one GitHub owner whose plan creates a repository and whose token does not
@@ -442,13 +446,16 @@ pub(super) mod tests {
         );
         Accounts {
             accounts,
-            plan: Plan::of(vec![created], Vec::new(), Vec::new(), 0),
+            plan: Plan {
+                entries: vec![created],
+                ..Plan::default()
+            },
         }
     }
 
     /// Accounts with no account.
     pub(in crate::deploy) fn empty() -> Accounts<'static> {
-        section(Plan::of(Vec::new(), Vec::new(), Vec::new(), 0))
+        section(Plan::default())
     }
 
     // An object is named below its account, its kind's `_` and its key's `/` as spaces, and
@@ -525,7 +532,11 @@ pub(super) mod tests {
             account: String::from("012.dev"),
             failure: Failure::Refused(String::from("secret not found")),
         };
-        let accounts = section(Plan::of(entries, vec![failed], Vec::new(), 0));
+        let accounts = section(Plan {
+            entries,
+            failed: vec![failed],
+            ..Plan::default()
+        });
         expect_test::expect![[r#"
             cloudflare · 012.dev
               ✗ secret not found
@@ -571,7 +582,10 @@ pub(super) mod tests {
                 BTreeMap::new(),
             ),
         ];
-        let accounts = section(Plan::of(entries, Vec::new(), Vec::new(), 0));
+        let accounts = section(Plan {
+            entries,
+            ..Plan::default()
+        });
         expect_test::expect![[r#"
             cloudflare · example.com
               + dns record A mail.example.com    waits on google-cloud/acme-infra/address/us-central1/mail
@@ -587,7 +601,10 @@ pub(super) mod tests {
     // prints under its heading.
     #[test]
     fn an_unchanged_section_is_one_line() {
-        let accounts = section(Plan::of(Vec::new(), Vec::new(), Vec::new(), 1));
+        let accounts = section(Plan {
+            unchanged: 1,
+            ..Plan::default()
+        });
         assert_eq!(
             plain(&accounts.render(&Layout::default())),
             "accounts  1 unchanged\n"
@@ -598,7 +615,11 @@ pub(super) mod tests {
             kind: "repository",
             text: String::from("returns unread fields: [].topics"),
         };
-        let accounts = section(Plan::of(Vec::new(), Vec::new(), vec![note], 1));
+        let accounts = section(Plan {
+            notes: vec![note],
+            unchanged: 1,
+            ..Plan::default()
+        });
         assert_eq!(
             plain(&accounts.render(&Layout::default())),
             "github · 012-dev\n  · repository  returns unread fields: [].topics\n"
@@ -612,12 +633,10 @@ pub(super) mod tests {
         let old = at("github", "012-dev", "repository", "old");
         let refused = Change::Failed(Failure::Refused(String::from("`old` is held twice")));
         assert!(!empty().failed());
-        let failing = section(Plan::of(
-            vec![Entry::shown(old, refused, None, BTreeMap::new())],
-            Vec::new(),
-            Vec::new(),
-            0,
-        ));
+        let failing = section(Plan {
+            entries: vec![Entry::shown(old, refused, None, BTreeMap::new())],
+            ..Plan::default()
+        });
         assert!(failing.failed());
     }
 
@@ -627,22 +646,20 @@ pub(super) mod tests {
     #[test]
     fn a_cloud_host_whose_instance_fails_is_refused_first() {
         let instance = at("google-cloud", "acme-infra", "instance", "forge");
-        let creating = section(Plan::of(
-            vec![Entry::shown(
+        let creating = section(Plan {
+            entries: vec![Entry::shown(
                 instance.clone(),
                 Change::Create,
                 None,
                 BTreeMap::new(),
             )],
-            Vec::new(),
-            Vec::new(),
-            0,
-        ));
+            ..Plan::default()
+        });
         let forge: identity::Name = "forge".parse().expect("a name");
         assert_eq!(creating.created(), BTreeSet::from([forge.clone()]));
         assert_eq!(creating.restarted(), BTreeSet::from([forge.clone()]));
-        let setting = section(Plan::of(
-            vec![
+        let setting = section(Plan {
+            entries: vec![
                 Entry::shown(
                     instance.clone(),
                     Change::Update(Vec::new()),
@@ -656,25 +673,21 @@ pub(super) mod tests {
                     BTreeMap::new(),
                 ),
             ],
-            Vec::new(),
-            Vec::new(),
-            0,
-        ));
+            ..Plan::default()
+        });
         assert!(setting.created().is_empty());
         assert_eq!(setting.restarted(), BTreeSet::from([forge]));
         creating.imaged().expect("nothing fails");
         let why = "cannot give the image of host `forge`";
-        let failing = section(Plan::of(
-            vec![Entry::shown(
+        let failing = section(Plan {
+            entries: vec![Entry::shown(
                 instance,
                 Change::Failed(Failure::Refused(why.to_owned())),
                 None,
                 BTreeMap::new(),
             )],
-            Vec::new(),
-            Vec::new(),
-            0,
-        ));
+            ..Plan::default()
+        });
         assert!(failing.created().is_empty());
         assert_eq!(failing.imaged().expect_err("no image").to_string(), why);
     }

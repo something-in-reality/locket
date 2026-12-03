@@ -86,7 +86,7 @@ pub mod resend;
 
 pub use engine::{
     Accounts, Address, Change, Difference, Entry, Error, Note, Outcome, Plan, apply, observe, plan,
-    render, text,
+    text,
 };
 pub use google_cloud::{BootImage, Images};
 pub use http::Failure;

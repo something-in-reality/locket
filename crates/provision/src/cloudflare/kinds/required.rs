@@ -88,6 +88,7 @@ pub(crate) fn dkim(public: &[u8; 32]) -> String {
 /// Cloudflare holds; or a Resend domain is no zone's apex.
 pub(super) fn required<'a>(cx: &Context<'a, Cloudflare>) -> Result<Vec<Required<'a>>, Conflict> {
     let zones: Vec<&str> = cx
+        .accounts
         .files::<Cloudflare>()
         .map(|(account, _)| account)
         .filter(|account| !r2::names(account))
@@ -108,7 +109,7 @@ pub(super) fn required<'a>(cx: &Context<'a, Cloudflare>) -> Result<Vec<Required<
         .accounts
         .locket()
         .map(|locket| mark::locket(&locket.owner.id));
-    for (team, file) in cx.files::<Resend>() {
+    for (team, file) in cx.accounts.files::<Resend>() {
         for (domain, sending) in &file.domains {
             let source = Source::Resend(team);
             let zone = zone(domain).ok_or_else(|| outside(source, "domain", domain))?;
@@ -367,6 +368,7 @@ fn from_resend(domain: &Domain, listed: &resend::Record) -> Result<Record, Confl
 /// no Resend account lists, in the zone `zone` of `required`.
 pub(super) fn unsent(cx: &Context<'_, Cloudflare>, required: &[Required<'_>]) -> Vec<String> {
     let listed: Vec<&Domain> = cx
+        .accounts
         .files::<Resend>()
         .flat_map(|(_, file)| file.domains.keys())
         .collect();

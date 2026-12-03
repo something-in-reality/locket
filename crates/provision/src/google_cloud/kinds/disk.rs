@@ -1,7 +1,7 @@
 //! A disk no instance uses, of no mark, which nothing declares.
 
 use super::{Found, GoogleCloud, Key, google, location, marked};
-use crate::engine::{Client, Context, Held, Kind, Known, Listing, Refused};
+use crate::engine::{Client, Held, Kind, Known, Listing};
 use crate::google_cloud::Collection;
 use crate::http::{Call, Failure};
 
@@ -15,10 +15,6 @@ impl Kind for Disk {
     type State = ();
 
     const NAME: &'static str = "disk";
-
-    fn desired(_: &Context<'_, GoogleCloud>) -> Result<Vec<(Key, Known<()>)>, Refused> {
-        Ok(Vec::new())
-    }
 
     async fn list(c: &Client<'_, Self>, _: &[(Key, Known<()>)]) -> Call<Listing<Self>> {
         let disks = c.read_disks().await?;
@@ -36,14 +32,6 @@ impl Kind for Disk {
                 name,
             }
         }))
-    }
-
-    async fn create(_: &Client<'_, Self>, _: &Key, _: &()) -> Call<Held<Self>> {
-        unreachable!("nothing declares a disk")
-    }
-
-    async fn update(_: &Client<'_, Self>, _: &Held<Self>, _: &()) -> Call<Held<Self>> {
-        unreachable!("nothing declares a disk")
     }
 
     async fn delete(c: &Client<'_, Self>, held: &Held<Self>) -> Call<()> {

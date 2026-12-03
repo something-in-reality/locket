@@ -16,7 +16,7 @@ use super::super::r2::{self, Id, Jurisdiction, R2Bucket};
 use super::Declaration;
 
 /// A bucket of the Cloudflare account.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Kind;
 
 /// A bucket's fields.

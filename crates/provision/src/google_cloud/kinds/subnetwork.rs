@@ -2,7 +2,7 @@
 //! before its network. An auto-mode network's subnets go with it.
 
 use super::{Found, GoogleCloud, Key, marked};
-use crate::engine::{Client, Context, Held, Kind, Known, Listing, Refused};
+use crate::engine::{Client, Held, Kind, Known, Listing};
 use crate::google_cloud::{Collection, last};
 use crate::http::{Call, Failure};
 
@@ -17,10 +17,6 @@ impl Kind for Subnetwork {
 
     const NAME: &'static str = "subnetwork";
     const AFTER: &[&'static str] = &["network"];
-
-    fn desired(_: &Context<'_, GoogleCloud>) -> Result<Vec<(Key, Known<()>)>, Refused> {
-        Ok(Vec::new())
-    }
 
     async fn list(c: &Client<'_, Self>, _: &[(Key, Known<()>)]) -> Call<Listing<Self>> {
         let networks = c.project_networks().await?;
@@ -46,14 +42,6 @@ impl Kind for Subnetwork {
                 name,
             }
         }))
-    }
-
-    async fn create(_: &Client<'_, Self>, _: &Key, _: &()) -> Call<Held<Self>> {
-        unreachable!("nothing declares a subnetwork")
-    }
-
-    async fn update(_: &Client<'_, Self>, _: &Held<Self>, _: &()) -> Call<Held<Self>> {
-        unreachable!("nothing declares a subnetwork")
     }
 
     async fn delete(c: &Client<'_, Self>, held: &Held<Self>) -> Call<()> {

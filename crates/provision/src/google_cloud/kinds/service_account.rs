@@ -48,10 +48,6 @@ impl Kind for ServiceAccount {
         })
     }
 
-    async fn update(_: &Client<'_, Self>, _: &Held<Self>, _: &()) -> Call<Held<Self>> {
-        unreachable!("a service account has no field")
-    }
-
     async fn delete(c: &Client<'_, Self>, held: &Held<Self>) -> Call<()> {
         c.delete_service_account(&held.id).await
     }

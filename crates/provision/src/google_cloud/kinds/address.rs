@@ -109,10 +109,6 @@ impl Kind for Address {
         })
     }
 
-    async fn update(_: &Client<'_, Self>, _: &Held<Self>, _: &AddressState) -> Call<Held<Self>> {
-        unreachable!("every field of an address is a new address's (`replaces`)")
-    }
-
     async fn delete(c: &Client<'_, Self>, held: &Held<Self>) -> Call<()> {
         let (region, name) = held
             .id

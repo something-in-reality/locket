@@ -92,10 +92,6 @@ impl Kind for Network {
         Ok(held(&c.insert_network().await?))
     }
 
-    async fn update(_: &Client<'_, Self>, _: &Held<Self>, _: &NetworkState) -> Call<Held<Self>> {
-        unreachable!("every field of a network is a new network's (`replaces`)")
-    }
-
     /// Deletes the network and, when it is the locket's, the images the locket keeps.
     async fn delete(c: &Client<'_, Self>, held: &Held<Self>) -> Call<()> {
         c.remove(Collection::Network, None, &held.id).await?;

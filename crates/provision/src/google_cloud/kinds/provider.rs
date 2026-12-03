@@ -142,8 +142,4 @@ impl Kind for PoolProvider {
         let set = c.set_provider(&held.id, &desired.settings()).await?;
         ours(c, &set)
     }
-
-    async fn delete(_: &Client<'_, Self>, _: &Held<Self>) -> Call<()> {
-        unreachable!("a provider is disabled, never deleted")
-    }
 }

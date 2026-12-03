@@ -15,7 +15,7 @@ use crate::engine::{Context, Held, Known, Listing, Refused, Undeclared};
 use crate::http::{Call, Failure};
 
 /// A setting of a zone.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Kind;
 
 /// A setting's value.
@@ -119,13 +119,5 @@ impl crate::engine::Kind for Kind {
         desired: &State,
     ) -> Call<Held<Kind>> {
         set(c, &held.key, desired).await
-    }
-
-    /// A setting exists with its zone: a deletion is refused, which [`Undeclared::Keep`] never
-    /// asks for.
-    async fn delete(_: &crate::engine::Client<'_, Self>, _: &Held<Kind>) -> Call<()> {
-        Err(Failure::Refused(String::from(
-            "a setting exists with its zone",
-        )))
     }
 }
