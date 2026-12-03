@@ -427,6 +427,8 @@ fn cloud(
         architecture,
         ports: ports.into_iter().collect(),
         store,
+        snapshots: cloud.snapshots(),
+        restore: cloud.restore().cloned(),
     })
 }
 

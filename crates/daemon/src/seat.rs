@@ -85,7 +85,8 @@ impl Seat {
     /// answers for, and decides where the process starts with the log `log`. With the log's
     /// `seed`, that is [`start`], asking the log's id, dialled with `endpoint`, the host's, when
     /// there is a store; without it, the store, created as a replica if absent, replicates the
-    /// log. The log's endpoint binds on `relay`, with `admission` as its hook.
+    /// log. The log's endpoint binds on `relay`, with `admission` as its hook. The store is on
+    /// `machine`, the machine's identity, given with the seed ([`Server::machine`]).
     ///
     /// # Errors
     ///
@@ -93,7 +94,7 @@ impl Seat {
     pub(crate) async fn open(
         state: &std::path::Path,
         log: Id<identity::Log>,
-        seed: Option<Seed<identity::Log>>,
+        (seed, machine): (Option<Seed<identity::Log>>, Option<&str>),
         endpoint: &Endpoint,
         admission: &Admission,
         relay: Relay,
@@ -105,6 +106,7 @@ impl Seat {
         }
         let (writes, follows) = (admission.clone(), admission.clone());
         let server = Server::open(&dir, move |author, topic| writes.writes(author, topic))?
+            .machine(machine)?
             .follows(move |endpoint| follows.follows(endpoint));
         let (store, start) = match &seed {
             None => (None, Start::Replicate),

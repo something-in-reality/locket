@@ -130,7 +130,12 @@ pub async fn serve(
     let seat = if seed.is_some() || process.roles.contains(&Role::Object) {
         let relay = Relay::from(credential.relay().cloned());
         let log = credential.log();
-        Some(Seat::open(&state, log, seed, &endpoint, &admission, relay).await?)
+        let machine = match seed {
+            Some(_) => platform.machine().await?,
+            None => None,
+        };
+        let held = (seed, machine.as_deref());
+        Some(Seat::open(&state, log, held, &endpoint, &admission, relay).await?)
     } else {
         None
     };

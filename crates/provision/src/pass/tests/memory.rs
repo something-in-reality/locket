@@ -607,6 +607,8 @@ fn forge() -> Declared {
         architecture: crate::google_cloud::Architecture::Arm64,
         ports: Vec::new(),
         store: false,
+        snapshots: None,
+        restore: None,
     };
     let required: crate::Requirements = serde_json::from_value(json!({
         "names": ["forge.012.dev"],

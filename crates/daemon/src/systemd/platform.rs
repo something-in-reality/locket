@@ -20,8 +20,9 @@
 
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use identity::Format as _;
 use iroh::protocol::RouterBuilder;
 use log::{Log, Record};
@@ -135,6 +136,18 @@ impl Systemd {
     }
 }
 
+/// The firmware's product name, which a Compute Engine instance reports as [`COMPUTE_ENGINE`].
+const PRODUCT: &str = "/sys/class/dmi/id/product_name";
+
+/// A Compute Engine instance's product name.
+const COMPUTE_ENGINE: &str = "Google Compute Engine";
+
+/// A Compute Engine instance's id, as its metadata server answers it.
+const INSTANCE_ID: &str = "http://169.254.169.254/computeMetadata/v1/instance/id";
+
+/// How long the metadata server has to answer.
+const METADATA: Duration = Duration::from_secs(10);
+
 /// The host's credential on its ESP, which `locket.service` loads as `locket`.
 const CREDENTIAL: &str = "/boot/locket";
 
@@ -150,6 +163,29 @@ impl Platform for Systemd {
 
     fn ready(&self) -> Result<()> {
         ready()
+    }
+
+    /// Returns a Compute Engine instance's id, which its metadata server answers and an instance
+    /// made again from a disk's snapshot does not share; none on another machine, by its
+    /// firmware's product name.
+    async fn machine(&self) -> Result<Option<String>> {
+        let product = fs_err::read_to_string(PRODUCT).unwrap_or_default();
+        if product.trim() != COMPUTE_ENGINE {
+            return Ok(None);
+        }
+        let id = async {
+            reqwest::Client::new()
+                .get(INSTANCE_ID)
+                .header("Metadata-Flavor", "Google")
+                .timeout(METADATA)
+                .send()
+                .await?
+                .error_for_status()?
+                .text()
+                .await
+        };
+        let id = id.await.context("failed to read the instance's id")?;
+        Ok(Some(id.trim().to_owned()))
     }
 
     fn diagnostics(&self, tasks: &mut JoinSet<Result<Infallible>>, log: &Log, folds: &Folds) {

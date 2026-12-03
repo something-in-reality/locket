@@ -811,6 +811,22 @@ mod tests {
         assert_eq!(cloud.zone().to_string(), "us-central1-a");
         assert_eq!(cloud.machine_type(), "c4a-standard-4");
         assert_eq!(cloud.disk(), 100);
+        assert_eq!((cloud.snapshots(), cloud.restore()), (None, None));
+        let snapshotted = instance.replace(
+            " }",
+            ", snapshots = { every = \"4h\", keep = \"14d\" }, restore = \"dev-forge-1\" }",
+        );
+        let document = parse(&host(&snapshotted)).expect("a snapshotted host");
+        let machine = document.machine(&name("forge"), &BTreeSet::from(["acme-infra".to_owned()]));
+        let Machine::Cloud(cloud) = machine.expect("a machine") else {
+            panic!("an instance");
+        };
+        let schedule = cloud.snapshots().expect("a schedule");
+        assert_eq!((schedule.hours, schedule.days), (4, 14));
+        assert_eq!(
+            cloud.restore().map(ToString::to_string).as_deref(),
+            Some("dev-forge-1")
+        );
         assert_eq!(document.platform(&name("forge")), Platform::Aarch64Linux);
         for (machine_type, platform) in [
             ("n4a-standard-2", Platform::Aarch64Linux),
@@ -857,6 +873,18 @@ mod tests {
                 "invalid zone `us-central1`",
             ),
             (instance.replace("c4a-standard-4", "C4A"), "a machine type"),
+            (
+                instance.replace(" }", ", snapshots = { every = \"5h\", keep = \"14d\" } }"),
+                "invalid snapshot interval `5h`",
+            ),
+            (
+                instance.replace(" }", ", snapshots = { every = \"4h\" } }"),
+                "missing field `keep`",
+            ),
+            (
+                instance.replace(" }", ", restore = \"Snapshot\" }"),
+                "invalid snapshot `Snapshot`",
+            ),
             (
                 format!("{instance}\nports = [\"443/tcp\"]"),
                 "unknown field `ports`",

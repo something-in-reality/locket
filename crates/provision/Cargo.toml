@@ -69,6 +69,8 @@ google-cloud-compute-v1 = { version = "4.2", default-features = false, features 
   "instances",
   "machine-types",
   "networks",
+  "resource-policies",
+  "snapshots",
   "subnetworks",
 ] }
 # BigQuery's API, which reads the billing account's cost export. Default features are off, as

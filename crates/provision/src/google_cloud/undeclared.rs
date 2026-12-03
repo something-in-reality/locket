@@ -14,6 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
+use google_cloud_compute_v1::model::Disk;
 use google_cloud_gax::paginator::Paginator as _;
 use reqwest::Url;
 use serde::Deserialize;
@@ -40,6 +41,8 @@ pub enum Collection {
     Address,
     /// A firewall rule.
     Firewall,
+    /// A snapshot schedule.
+    ResourcePolicy,
     /// A VM instance.
     Instance,
     /// A disk no instance uses.
@@ -52,13 +55,14 @@ pub enum Collection {
 
 impl Collection {
     /// Returns the step its objects are created in, whose deletion removes them: an instance's
-    /// before the firewall rules, addresses, subnets and network it uses.
+    /// before the snapshot schedules, firewall rules, addresses, subnets and network it uses.
     pub(super) fn step(self) -> Step {
         match self {
             Collection::Network => Step::Network,
             Collection::Subnetwork => Step::Subnetwork,
             Collection::Address => Step::Address,
             Collection::Firewall => Step::Firewall,
+            Collection::ResourcePolicy => Step::Snapshots,
             Collection::Instance | Collection::Disk => Step::Instance,
             Collection::Image | Collection::Bucket => Step::Staging,
         }
@@ -75,6 +79,7 @@ pub(super) fn info(collection: Collection) -> &'static Info {
     const SUBNETWORK: Info = undeclared(Step::Subnetwork);
     const ADDRESS: Info = undeclared(Step::Address);
     const FIREWALL: Info = undeclared(Step::Firewall);
+    const SNAPSHOTS: Info = undeclared(Step::Snapshots);
     const INSTANCE: Info = undeclared(Step::Instance);
     const STAGING: Info = undeclared(Step::Staging);
     match collection.step() {
@@ -82,6 +87,7 @@ pub(super) fn info(collection: Collection) -> &'static Info {
         Step::Subnetwork => &SUBNETWORK,
         Step::Address => &ADDRESS,
         Step::Firewall => &FIREWALL,
+        Step::Snapshots => &SNAPSHOTS,
         Step::Instance => &INSTANCE,
         _ => &STAGING,
     }
@@ -203,37 +209,40 @@ impl Client<'_> {
         }
     }
 
-    /// Returns each disk no instance uses that is not the locket's.
-    pub(super) async fn disks(&self) -> Call<Found> {
+    /// Returns each disk of the project, of every zone.
+    pub(super) async fn all_disks(&self) -> Call<Vec<Disk>> {
         let sdk = self.sdk().await?;
         let mut pages = sdk
             .disks
             .aggregated_list()
             .set_project(&self.project)
             .by_page();
-        let mut found = Found::default();
+        let mut disks = Vec::new();
         while let Some(page) = pages.next().await {
-            let page = called(page)?;
-            let scoped = page.items.into_iter();
-            let held = scoped.flat_map(|(scope, list)| {
-                list.disks
-                    .into_iter()
-                    .map(move |disk| (scope.clone(), disk))
-            });
-            for (scope, disk) in held {
-                if disk.users.is_empty() {
-                    let object = Object::new(
-                        Collection::Disk,
-                        Some(disk.zone.as_deref().unwrap_or(&scope)),
-                        disk.name.as_deref(),
-                        disk.description.as_deref(),
-                        &disk.labels,
-                    );
-                    self.sort(object, &mut found);
+            for (scope, list) in called(page)?.items {
+                for mut disk in list.disks {
+                    disk.zone.get_or_insert_with(|| scope.clone());
+                    disks.push(disk);
                 }
             }
         }
-        Ok(found)
+        Ok(disks)
+    }
+
+    /// Returns each disk of `disks` no instance uses that is not the locket's.
+    pub(super) fn disks(&self, disks: &[Disk]) -> Found {
+        let mut found = Found::default();
+        for disk in disks.iter().filter(|disk| disk.users.is_empty()) {
+            let object = Object::new(
+                Collection::Disk,
+                disk.zone.as_deref(),
+                disk.name.as_deref(),
+                disk.description.as_deref(),
+                &disk.labels,
+            );
+            self.sort(object, &mut found);
+        }
+        found
     }
 
     /// Returns each bucket of the project that is not a staging bucket of the locket's.
@@ -302,6 +311,15 @@ impl Client<'_> {
                     .set_project(project)
                     .set_zone(located()?)
                     .set_instance(name);
+                self.done(delete.poller()).await
+            }
+            Collection::ResourcePolicy => {
+                let delete = sdk
+                    .resource_policies
+                    .delete()
+                    .set_project(project)
+                    .set_region(located()?)
+                    .set_resource_policy(name);
                 self.done(delete.poller()).await
             }
             Collection::Disk => {

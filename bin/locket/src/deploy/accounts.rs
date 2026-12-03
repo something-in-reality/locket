@@ -674,6 +674,8 @@ pub(super) mod tests {
             architecture: google_cloud::Architecture::Arm64,
             ports: Vec::new(),
             store: false,
+            snapshots: None,
+            restore: None,
         };
         let declaration = declaration
             .with_hosts(&locket, [mail])
@@ -1117,6 +1119,8 @@ pub(super) mod tests {
                     architecture: google_cloud::Architecture::Arm64,
                     ports: vec!["23566/udp".parse().expect("a port")],
                     store: false,
+                    snapshots: None,
+                    restore: None,
                 }],
             )
             .expect("the declaration");

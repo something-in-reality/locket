@@ -56,6 +56,9 @@ pub(crate) enum Step {
     /// Google Cloud's bucket that backs the blob store of a locket's store hosts in a project.
     #[strum(to_string = "google-cloud bucket")]
     Bucket,
+    /// Google Cloud's snapshot schedules.
+    #[strum(to_string = "google-cloud snapshots")]
+    Snapshots,
     /// Google Cloud's instances.
     #[strum(to_string = "google-cloud instance")]
     Instance,
