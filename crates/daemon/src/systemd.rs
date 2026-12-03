@@ -18,11 +18,11 @@ use identity::Credential;
 use log::Log;
 use nix::{Profile, System};
 use protocol::Folds;
-use tokio::task::JoinSet;
 use tracing_subscriber::prelude::*;
 
 pub(crate) use self::platform::Systemd;
 use crate::serve::{self, SSH};
+use crate::tasks::supervisor::{Restart, Supervisor, Task};
 
 /// The host process's unit, `services.locket`'s.
 const UNIT: &str = "locket.service";
@@ -101,45 +101,58 @@ fn ready() -> Result<()> {
 }
 
 /// Spawns into `tasks` the journal's forwarder of locket's units ([`journal::Journal`]), which
-/// appends to `log`, waits on `folds` after a refusal, and keeps its cursor in `state`; and the
-/// check of what the host keeps ([`unkept`]).
-fn diagnostics(tasks: &mut JoinSet<Result<Infallible>>, log: &Log, state: &Path, folds: &Folds) {
+/// appends to `log` and keeps its cursor in `state`; and the check of what the host keeps
+/// ([`Unkept`]).
+fn tasks(tasks: &mut Supervisor, log: &Log, state: &Path) {
     let units = [UNIT, SWITCH_UNIT].into_iter().flat_map(journal::unit);
-    let journal = journal::Journal::new(units, state.join("journal-cursor"), log);
-    tasks.spawn(journal.run(folds.clone()));
-    tasks.spawn(unkept());
+    tasks.spawn(journal::Journal::new(
+        units,
+        state.join("journal-cursor"),
+        log,
+    ));
+    tasks.spawn(Unkept);
 }
 
 /// How long after the process starts it checks what the host keeps.
 const UNKEPT: std::time::Duration = std::time::Duration::from_mins(15);
 
-/// Warns, [`UNKEPT`] after the process starts, of each entry written to the root that the running
-/// system keeps no path of ([`switch::entries`]), which the next boot loses; the journal's
-/// forwarder appends the warning as a `Diagnostic`. A system that keeps no paths is not checked.
-async fn unkept() -> Result<Infallible> {
-    tokio::time::sleep(UNKEPT).await;
-    let unkept = switch::layout(Path::new(System::CURRENT)).and_then(|layout| {
-        let Some(persistence) = layout.persistence else {
-            return Ok(Vec::new());
-        };
-        Ok(persistence.unkept(switch::entries(Path::new("/"))?))
-    });
-    match unkept {
-        Ok(unkept) if unkept.is_empty() => {}
-        Ok(unkept) => {
-            let listed: Vec<String> = (unkept.iter())
-                .map(|path| format!("`{}`", path.display()))
-                .collect();
-            tracing::warn!(
-                "paths the system does not keep, which the next boot loses: {}",
-                listed.join(", ")
-            );
+/// The check of what the host keeps: [`UNKEPT`] after the process starts, it warns of each entry
+/// written to the root that the running system keeps no path of ([`switch::entries`]), which the
+/// next boot loses; the journal's forwarder appends the warning as a `Diagnostic`. A system that
+/// keeps no paths is not checked.
+#[derive(Debug)]
+struct Unkept;
+
+impl Task for Unkept {
+    const NAME: &'static str = "unkept";
+    const RESTART: Restart = Restart::No;
+
+    /// Checks once, then holds.
+    async fn run(&mut self, _: &mut Folds) -> Result<()> {
+        tokio::time::sleep(UNKEPT).await;
+        let unkept = switch::layout(Path::new(System::CURRENT)).and_then(|layout| {
+            let Some(persistence) = layout.persistence else {
+                return Ok(Vec::new());
+            };
+            Ok(persistence.unkept(switch::entries(Path::new("/"))?))
+        });
+        match unkept {
+            Ok(unkept) if unkept.is_empty() => {}
+            Ok(unkept) => {
+                let listed: Vec<String> = (unkept.iter())
+                    .map(|path| format!("`{}`", path.display()))
+                    .collect();
+                tracing::warn!(
+                    "paths the system does not keep, which the next boot loses: {}",
+                    listed.join(", ")
+                );
+            }
+            Err(error) => {
+                tracing::warn!(error = %format_args!("{error:#}"), "failed to check what the host keeps");
+            }
         }
-        Err(error) => {
-            tracing::warn!(error = %format_args!("{error:#}"), "failed to check what the host keeps");
-        }
+        std::future::pending().await
     }
-    std::future::pending().await
 }
 
 /// Replaces this process with the sshd of the server the host's process writes below `ssh` in the

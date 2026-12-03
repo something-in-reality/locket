@@ -2,12 +2,12 @@
 //! [`filter`], the events it logs.
 
 use std::collections::BTreeMap;
-use std::convert::Infallible;
 use std::net::Ipv6Addr;
 use std::path::Path;
 use std::sync::Arc;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
+use futures_util::StreamExt as _;
 use identity::{Credential, EndpointId};
 use iroh::endpoint::Connection;
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
@@ -18,18 +18,37 @@ use protocol::process::Process;
 use protocol::{Folds, Relay, Role};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
-use tokio::task::JoinSet;
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
 use crate::install::Installer;
 use crate::platform::{Bound, Platform};
-use crate::relay;
-use crate::seat::Seat;
+use crate::relay::Follow;
+use crate::seat::{Seat, Seated};
 use crate::secrets;
-use crate::tasks::backoff::Backoff;
 use crate::tasks::progress::Appender;
+use crate::tasks::supervisor::{Restart, Supervisor, Task};
 use crate::tasks::{apps, blobs, builder, converge, jobs};
+
+/// The gateway as a task of the process, with its bound ports, until it serves.
+struct Gateway(Option<(gateway::Gateway, BTreeMap<u16, TcpListener>)>);
+
+impl std::fmt::Debug for Gateway {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Gateway").finish_non_exhaustive()
+    }
+}
+
+impl Task for Gateway {
+    const NAME: &'static str = "gateway";
+    const RESTART: Restart = Restart::No;
+
+    /// Serves the gateway on its ports, without end.
+    async fn run(&mut self, _: &mut Folds) -> Result<()> {
+        let (gateway, bound) = self.0.take().context("the gateway serves once")?;
+        match gateway.serve(bound).await {}
+    }
+}
 
 /// The directory of ssh's server in the state directory.
 pub(crate) const SSH: &str = "ssh";
@@ -80,11 +99,12 @@ pub(crate) fn filter() -> EnvFilter {
 /// manager starts it again. Given `secrets`, as on a Mac, it opens the host's secrets below that
 /// link ([`secrets::open`]); a NixOS host's `locket-secrets.service` opens them instead. It
 /// tells its service manager it is ready, then folds the `declaration`, `deploy` and `status`
-/// topics, waiting for the log without bound, hands the folds to its admission, and runs the
-/// platform's diagnostics and converge, on a host with a blob store the task that keeps its tags,
-/// on a builder the builder and its jobs, and a runner of each app with inputs ([`apps::Runner`]),
-/// each a task of one set; it records the apps it runs and which failed to load
-/// ([`apps::record`]) beside them.
+/// topics, waiting for the log without bound, hands the folds to its admission, and runs its
+/// tasks under one [`Supervisor`]: the platform's own, converge, the relay's follower, the
+/// gateway, on a host with a blob store the task that keeps its tags, the record of the apps it
+/// runs and which failed to load ([`apps::Recorder`]), a runner of each app with inputs
+/// ([`apps::Runner`]), on a store host the keeper of the apps' blobs, on a builder the builder and
+/// its jobs, and on a host that seats the log its seat ([`Seated`]).
 ///
 /// # Errors
 ///
@@ -136,7 +156,9 @@ pub async fn serve(
             None => None,
         };
         let held = (seed, machine.as_deref());
-        Some(Seat::open(&state, log, held, &endpoint, &admission, relay).await?)
+        Some(Arc::new(
+            Seat::open(&state, log, held, &endpoint, &admission, relay).await?,
+        ))
     } else {
         None
     };
@@ -144,7 +166,7 @@ pub async fn serve(
         || Log::new(endpoint.clone(), credential.log()),
         |seat| seat.client(&endpoint),
     );
-    let (leads, leading) = watch::channel(seat.as_ref().is_some_and(Seat::leads));
+    let (leads, leading) = watch::channel(seat.as_ref().is_some_and(|seat| seat.leads()));
 
     let store = if process.roles.contains(&Role::Object) || process.roles.contains(&Role::Builder) {
         let bucket = process
@@ -221,12 +243,12 @@ pub async fn serve(
     let stop = platform.stop()?;
     let first = platform.backoff();
     let socket = platform.store().to_owned();
-    let mut tasks: JoinSet<Result<Infallible>> = JoinSet::new();
+    let mut supervisor = None;
     let running = async {
         if let Some(link) = secrets {
             secrets::open(&process.secrets, credential.seed(), link)?;
         }
-        let reloads = platform.reloads()?;
+        let reloads = platform.reloads()?.boxed();
         platform.ready()?;
 
         let folds = Folds::fold(&log.timeout(None)).await?;
@@ -234,81 +256,64 @@ pub async fn serve(
         let installer = Installer::new(endpoint.clone(), store.clone(), &socket);
         let progress = Appender::spawn(&log);
 
-        platform.diagnostics(&mut tasks, &log, &folds);
-        let converge = converge::Converge::new(
+        let tasks = supervisor.insert(Supervisor::new(folds.clone(), first));
+        platform.tasks(tasks, &log);
+        tasks.spawn(converge::Converge::new(
             host,
             &log,
             progress.clone(),
             installer.clone(),
             Arc::clone(&platform),
             leading,
-        );
-        tasks.spawn(converge.run(folds.clone(), reloads, Backoff::new(first)));
+            reloads,
+        ));
         if let Some(path) = platform.credential() {
             let held = Credential::try_from(credential.to_bytes().as_slice())?;
-            let path = path.to_owned();
-            let folds = folds.clone();
-            tasks.spawn(async move { relay::follow(folds, held, &path).await });
+            tasks.spawn(Follow::new(held, path.to_owned()));
         }
-        if let Some((gateway, bound)) = gateway {
-            tasks.spawn(async move { match gateway.serve(bound).await {} });
+        if let Some(gateway) = gateway {
+            tasks.spawn(Gateway(Some(gateway)));
         }
         if let Some(store) = &store {
-            let tags = blobs::Tags::new(store.clone(), host);
-            tasks.spawn(tags.run(folds.clone(), Backoff::new(first)));
+            tasks.spawn(blobs::Tags::new(store.clone(), host));
         }
-        let writer = log.clone();
-        tokio::spawn(async move {
-            if let Err(error) = apps::record(&writer, host, &load).await {
-                warn!(error = %format_args!("{error:#}"), "failed to record the apps' load");
-            }
-        });
+        tasks.spawn(apps::Recorder::new(&log, host, load));
         if let Some(blobs) = &blobs {
             for app in handlers {
                 let runner =
                     apps::Runner::new(app, &log, blobs.clone(), folds.clone(), host, first);
-                tasks.spawn(runner.await?.run());
+                tasks.spawn(Arc::new(runner.await?));
             }
         }
         if let Some(store) = &store
             && process.roles.contains(&Role::Object)
         {
-            let keeper = apps::Keeper::new(store.clone(), &log, folds.clone(), first).await?;
-            tasks.spawn(keeper.run());
+            tasks.spawn(apps::Keeper::new(store.clone(), &log).await?);
         }
         if let Some(store) = &store
             && process.roles.contains(&Role::Builder)
         {
-            let builder = builder::Builder::new(
+            tasks.spawn(builder::Builder::new(
                 host,
                 &state,
                 store.clone(),
                 &log,
                 progress,
                 installer.clone(),
-            )?;
-            tasks.spawn(builder.run(folds.clone(), Backoff::new(first)));
-            let jobs =
-                jobs::Jobs::new(host, &state, store.clone(), &log, installer.clone()).await?;
-            tasks.spawn(jobs.run(folds.clone(), Backoff::new(first)));
+            )?);
+            tasks.spawn(
+                jobs::Jobs::new(host, &state, store.clone(), &log, installer.clone()).await?,
+            );
         }
-        let seated = async {
-            let Some(seat) = &seat else {
-                return std::future::pending().await;
-            };
-            let running = seat.run(&*platform, folds, host, &leads);
-            tokio::select! {
-                ran = running => ran,
-                () = seat.closed() => bail!("log store stopped writing"),
-            }
-        };
-        tokio::select! {
-            joined = tasks.join_next() => match joined.context("no task running")? {
-                Ok(ended) => ended.map(|never| match never {}),
-                Err(panicked) => Err(panicked.into()),
-            },
-            seated = seated => seated,
+        if let Some(seat) = &seat {
+            tasks.spawn(Seated::new(
+                Arc::clone(seat),
+                Arc::clone(&platform),
+                host,
+                leads,
+            ));
         }
+        tasks.run().await
     };
     let result = tokio::select! {
         () = stop => Ok(()),
@@ -316,7 +321,9 @@ pub async fn serve(
     };
     // Every task ends before the seat and the router stop, so none is inside the blob store as
     // the router closes it.
-    tasks.shutdown().await;
+    if let Some(tasks) = &mut supervisor {
+        tasks.shutdown().await;
+    }
     let seat = match &seat {
         Some(seat) => seat.shutdown().await,
         None => Ok(()),

@@ -7,13 +7,16 @@
 //! log's endpoint as well, under the key of the log's seed, and serves admission and the log there,
 //! so the log is reached by its own id whichever host holds it; a host the newest `Declaration`
 //! names for the log follows it into its own store until its leader hands it over (`seat`). On a
-//! Mac it opens the host's secrets; on NixOS `locket-secrets.service` does. It runs its tasks in
-//! one set: converge on every host, the task that keeps the blob store's tags beside a blob
-//! store, the apps' keeper on a store host, the builder and its build jobs on a builder, the
-//! gateway on the host its configuration makes one, and on NixOS the journal's forwarder and the
-//! credential's relay follower. Each task decides from the log's folds through `protocol`'s pure
-//! decisions. The process runs until its service manager stops it or a task fails, when it exits
-//! and the service manager starts it again.
+//! Mac it opens the host's secrets; on NixOS `locket-secrets.service` does. It runs its tasks
+//! under one supervisor, each with its restart policy as systemd's `Restart=` states one:
+//! converge on every host, the task that keeps the blob store's tags beside a blob store, the
+//! record of the apps it runs, a runner of each app, the apps' keeper on a store host, the
+//! builder and its build jobs on a builder, the gateway on the host its configuration makes one,
+//! the seat on a host that holds the log, and on NixOS the journal's forwarder, the check of what
+//! the host keeps and the credential's relay follower. Each task decides from the log's folds
+//! through `protocol`'s pure decisions. A task that fails runs again after a backoff; the process
+//! runs until its service manager stops it, a task without restart ends, or a fold ends, when it
+//! exits and the service manager starts it again.
 //!
 //! [`Command`] is the command line `locket` hands the crate: `locket daemon` ([`Daemon`]); on
 //! Linux the hidden `locket switch`, the transient unit a NixOS host's converge starts to switch
@@ -22,12 +25,13 @@
 //! Linux `Command::run` runs each; on a Mac the binary derives the host's credential from the root
 //! seed and hands it to [`darwin::serve`]. The modules are `serve`, the process on any
 //! platform; `platform`, what the process does differently on each: its state directory, its
-//! notification of the service manager, its diagnostics, what it reports of the machine and its
+//! notification of the service manager, its own tasks, what it reports of the machine and its
 //! switch; `systemd`, NixOS's under systemd: the credential, the state directory, `sd_notify`,
 //! systemd's manager over D-Bus,
 //! the journal, NixOS's links, the trial and the switch; [`darwin`], a Mac's under launchd, and
-//! its switch; `tasks`, converge, the builder, its jobs and the blob store's tags, each a reconcile that one
-//! driver runs on the log's folds; and what those share: the closure installer and the secrets.
+//! its switch; `tasks`, converge, the builder, its jobs, the blob store's tags and the apps' tasks,
+//! each a task the supervisor runs on the log's folds; and what those share: the closure
+//! installer and the secrets.
 //! The crate depends on neither `declaration`, `build` nor `provision`: a running host reads no
 //! declaration.
 //!
@@ -51,7 +55,7 @@
 //! # Apps
 //!
 //! `tasks::apps` holds the apps' runner, which hands an app its inputs' records, and the keeper,
-//! which a store host runs to keep the blobs the apps' topics name. No process runs a runner yet.
+//! which a store host runs to keep the blobs the apps' topics name.
 //!
 //! # State
 //!
@@ -112,8 +116,9 @@ use anyhow::Result;
 use clap::Subcommand;
 
 /// A host's process on a platform of a test's: [`serve`](test_utils::serve) over a
-/// [`Platform`](test_utils::Platform), which reports through a [`Reporter`](test_utils::Reporter),
-/// and the events it logs unless `RUST_LOG` names others, [`EVENTS`](test_utils::EVENTS).
+/// [`Platform`](test_utils::Platform), which reports through a [`Reporter`](test_utils::Reporter)
+/// and spawns its own tasks into a [`Supervisor`](test_utils::Supervisor), and the events it logs
+/// unless `RUST_LOG` names others, [`EVENTS`](test_utils::EVENTS).
 ///
 /// The `test-utils` feature exports them, for tests of crates that run hosts in one process; a
 /// build of a program leaves the feature off.
@@ -121,6 +126,7 @@ use clap::Subcommand;
 pub mod test_utils {
     pub use crate::platform::{Bound, Platform, Reporter};
     pub use crate::serve::{EVENTS, serve};
+    pub use crate::tasks::supervisor::{Restart, Supervisor, Task};
 }
 
 #[cfg(target_os = "linux")]

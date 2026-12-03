@@ -14,11 +14,10 @@
 //! [`KEPT`] jobs it finished stay tagged `job/` on its store, a function of the `run` fold, so the
 //! submitter and anyone after it fetch the log and the outputs from the builder.
 
-use std::convert::Infallible;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use identity::{EndpointId, Host, Id, Report};
 use iroh_blobs::api::TempTag;
 use iroh_blobs::{Hash, HashAndFormat};
@@ -30,7 +29,7 @@ use protocol::{Closure, Folds};
 use tokio::sync::watch;
 use tracing::{info, warn};
 
-use super::backoff::{Backoff, Reconcile};
+use super::supervisor::{Ended, Restart, Task};
 use super::transient;
 use crate::install::Installer;
 
@@ -80,19 +79,6 @@ impl Jobs {
             runs,
             installer,
         })
-    }
-
-    /// Runs the jobs, waiting `backoff` after a failure ([`Backoff::run`]).
-    ///
-    /// # Errors
-    ///
-    /// A fold ending.
-    pub(crate) async fn run(
-        mut self,
-        mut folds: Folds,
-        mut backoff: Backoff,
-    ) -> Result<Infallible> {
-        backoff.run(&mut self, &mut folds).await
     }
 
     /// Returns the job to run next: one this builder took and has yet to finish, else the oldest
@@ -278,17 +264,19 @@ fn clear(dir: &Path) -> std::io::Result<()> {
     fs_err::create_dir_all(dir)
 }
 
-impl Reconcile for Jobs {
-    const TASK: &'static str = "jobs";
+impl Task for Jobs {
+    const NAME: &'static str = "jobs";
+    const RESTART: Restart = Restart::Always;
 
-    /// Runs each job the folds give this builder, one at a time, and waits for the next.
-    async fn reconcile(&mut self, folds: &mut Folds) -> Result<()> {
+    /// Runs each job the folds give this builder, one at a time, and waits for the next; the
+    /// newest `Declaration` of `folds` names the store hosts it installs from.
+    async fn run(&mut self, folds: &mut Folds) -> Result<()> {
         loop {
             self.keep().await?;
             let Some((record, targets)) = self.next().await? else {
                 tokio::select! {
-                    changed = self.jobs.changed() => changed.context("the job fold ended")?,
-                    changed = self.runs.changed() => changed.context("the run fold ended")?,
+                    changed = self.jobs.changed() => changed.map_err(|_| Ended)?,
+                    changed = self.runs.changed() => changed.map_err(|_| Ended)?,
                 }
                 continue;
             };
@@ -334,7 +322,7 @@ impl Reconcile for Jobs {
                         .is_some_and(|taken| taken.finished.is_some())
                 })
                 .await
-                .context("the run fold ended")?;
+                .map_err(|_| Ended)?;
             self.keep().await?;
         }
     }
@@ -354,6 +342,7 @@ mod tests {
     use protocol::{Deploys, Statuses};
 
     use super::*;
+    use crate::tasks::supervisor::Supervisor;
 
     /// The longest the test waits for the builder.
     const WAIT: Duration = Duration::from_secs(20);
@@ -439,7 +428,8 @@ mod tests {
         let (_reported, statuses) = watch::channel(Statuses::default());
         let deploys = log.fold(Deploys::insert).await.expect("the fold");
         let folds = Folds::new(declarations, deploys, statuses);
-        let running = tokio::spawn(jobs.run(folds, Backoff::new(Duration::from_millis(10))));
+        let mut running = Supervisor::new(folds, Duration::from_millis(10));
+        running.spawn(jobs);
 
         let mut runs = log
             .fold::<Run, Runs, _>(Runs::insert)
@@ -472,6 +462,6 @@ mod tests {
             finished(&runs, next)
         );
         assert_eq!(built.built(), [targets[1].derivation.out_path().clone()]);
-        running.abort();
+        running.shutdown().await;
     }
 }

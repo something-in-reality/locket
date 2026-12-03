@@ -16,7 +16,6 @@
 //! anything is built: a build runs once for its record.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -30,9 +29,9 @@ use protocol::fold::Ref;
 use protocol::{Closure, Declaration, Deploy, Folds, Stage};
 use tracing::{info, warn};
 
-use super::backoff::{Backoff, Reconcile};
 use super::folded;
 use super::progress::Appender;
+use super::supervisor::{Restart, Task, changed};
 use crate::install::{self, Installer};
 
 /// The longest a built system's closure takes to enter the blob store.
@@ -81,19 +80,6 @@ impl Builder {
             pending: BTreeMap::new(),
             installer,
         })
-    }
-
-    /// Reconciles on `folds`, waiting `backoff` after a failure ([`Backoff::run`]).
-    ///
-    /// # Errors
-    ///
-    /// A fold ending.
-    pub(crate) async fn run(
-        mut self,
-        mut folds: Folds,
-        mut backoff: Backoff,
-    ) -> Result<Infallible> {
-        backoff.run(&mut self, &mut folds).await
     }
 
     /// Builds each host [`protocol::fold::Ref::unbuilt`] names for this builder through `daemon`,
@@ -244,13 +230,18 @@ impl Builder {
     }
 }
 
-impl Reconcile for Builder {
-    const TASK: &'static str = "builder";
+impl Task for Builder {
+    const NAME: &'static str = "builder";
+    const RESTART: Restart = Restart::Always;
 
-    /// Reconciles through a new connection to the nix daemon ([`Builder::reconcile_through`]).
-    async fn reconcile(&mut self, folds: &mut Folds) -> Result<()> {
-        let mut daemon = self.installer.daemon().await?;
-        self.reconcile_through(folds, &mut daemon).await
+    /// Reconciles on `folds` through a new connection to the nix daemon
+    /// ([`Builder::reconcile_through`]), and waits for them to change.
+    async fn run(&mut self, folds: &mut Folds) -> Result<()> {
+        {
+            let mut daemon = self.installer.daemon().await?;
+            self.reconcile_through(folds, &mut daemon).await?;
+        }
+        Ok(changed(folds).await?)
     }
 }
 

@@ -9,12 +9,39 @@
 
 use std::convert::Infallible;
 use std::io::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 use identity::{Credential, RelayUrl};
 use protocol::Folds;
 use tracing::info;
+
+use crate::tasks::supervisor::{Restart, Task};
+
+/// The task that holds the host's credential, at its path, to the relay the newest `Declaration`
+/// states ([`follow`]).
+#[derive(Debug)]
+pub(crate) struct Follow {
+    credential: Credential,
+    path: PathBuf,
+}
+
+impl Follow {
+    /// Returns the task that holds `credential`, which the service manager loads from `path`.
+    pub(crate) fn new(credential: Credential, path: PathBuf) -> Self {
+        Follow { credential, path }
+    }
+}
+
+impl Task for Follow {
+    const NAME: &'static str = "relay";
+    const RESTART: Restart = Restart::No;
+
+    /// Follows the declared relay ([`follow`]), whose end ends the process.
+    async fn run(&mut self, folds: &mut Folds) -> Result<()> {
+        match follow(folds, &self.credential, &self.path).await? {}
+    }
+}
 
 /// Waits until the newest `Declaration` of `folds` states a relay other than `credential`'s,
 /// then writes at `path` the credential on the declared relay and ends with the reason the
@@ -24,8 +51,8 @@ use tracing::info;
 ///
 /// Always once it ends: the reason above, the credential failing to write, and a fold ending.
 pub(crate) async fn follow(
-    mut folds: Folds,
-    credential: Credential,
+    folds: &mut Folds,
+    credential: &Credential,
     path: &Path,
 ) -> Result<Infallible> {
     let held = credential.relay().cloned();
@@ -43,7 +70,8 @@ pub(crate) async fn follow(
         .await
         .context("declaration fold ended")?;
     let relay = declared.expect("the wait ends once the declaration states another relay");
-    let rewritten = credential.with_relay(relay.clone());
+    let rewritten = Credential::try_from(credential.to_bytes().as_slice())?;
+    let rewritten = rewritten.with_relay(relay.clone());
     identity::file::write(path, 0o600, |file| file.write_all(&rewritten.to_bytes()))
         .with_context(|| format!("failed to write the credential `{}`", path.display()))?;
     let relay = Named(relay.as_ref());
@@ -114,7 +142,7 @@ mod tests {
         let credential = || Credential::new(&root, names.clone(), None);
 
         for unchanged in [None, Some(None)] {
-            let waited = follow(folds(unchanged.clone()), credential(), &path)
+            let waited = follow(&mut folds(unchanged.clone()), &credential(), &path)
                 .await
                 .expect_err("the folds end");
             assert_eq!(
@@ -125,7 +153,7 @@ mod tests {
             assert!(!path.exists());
         }
 
-        let ended = follow(folds(Some(Some(relay.clone()))), credential(), &path)
+        let ended = follow(&mut folds(Some(Some(relay.clone()))), &credential(), &path)
             .await
             .expect_err("the process ends");
         assert_eq!(

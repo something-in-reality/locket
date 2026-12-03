@@ -28,15 +28,12 @@
 
 mod switch;
 
-use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 use identity::{Credential, Name};
-use log::Log;
 use nix::System;
-use protocol::{Folds, Status};
-use tokio::task::JoinSet;
+use protocol::Status;
 use uzers::os::unix::UserExt as _;
 
 pub use self::switch::{authorize, switch};
@@ -108,9 +105,6 @@ impl Platform for Launchd {
     fn ready(&self) -> Result<()> {
         Ok(())
     }
-
-    /// Spawns nothing: the Mac's events reach its user's log alone.
-    fn diagnostics(&self, _: &mut JoinSet<Result<Infallible>>, _: &Log, _: &Folds) {}
 
     /// Appends the `Status` of the system the Mac runs, read once no switch runs
     /// ([`switch::running`]), so a switch a process before this one started, which outlives it,

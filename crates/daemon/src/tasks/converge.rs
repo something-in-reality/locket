@@ -12,11 +12,11 @@
 //! `Status`, which stands until the next `Deploy` of its system, or for a system the host builds,
 //! the next `Declaration`.
 
-use std::convert::Infallible;
 use std::sync::Arc;
 
 use anyhow::Result;
-use futures_util::{Stream, StreamExt as _};
+use futures_util::StreamExt as _;
+use futures_util::stream::BoxStream;
 use identity::{EndpointId, Host, Id};
 use log::server::Server;
 use log::{Log, Writer};
@@ -24,17 +24,16 @@ use protocol::{Folds, Source, Stage, Status};
 use tokio::sync::watch;
 use tracing::{info, warn};
 
-use super::backoff::{Backoff, Reconcile};
 use super::progress::Appender;
 use super::report;
+use super::supervisor::{Restart, Task, changed};
 use crate::install::{self, Installer};
 use crate::platform::{Platform, Reporter};
 use crate::seat::LOG;
 
 /// The converge task: this host, its writer of `Status`, its appender of `Progress`, the log, how
-/// it installs a closure and builds a system, its platform, and whether the process leads the
-/// log.
-#[derive(Debug)]
+/// it installs a closure and builds a system, its platform, whether the process leads the log,
+/// and the process's reloads.
 pub(crate) struct Converge<P> {
     host: Id<Host>,
     writer: Writer,
@@ -43,13 +42,24 @@ pub(crate) struct Converge<P> {
     installer: Installer,
     platform: Arc<P>,
     leads: watch::Receiver<bool>,
+    /// Held apart from the task while a run borrows it whole.
+    reloads: Option<BoxStream<'static, ()>>,
+}
+
+impl<P> std::fmt::Debug for Converge<P> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Converge")
+            .field("host", &self.host)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<P: Platform> Converge<P> {
     /// Returns the converge task of `host`, appending to `log` and its `Progress` to `progress`,
-    /// installing with `installer`, reading and switching the machine through `platform`, and
+    /// installing with `installer`, reading and switching the machine through `platform`,
     /// keeping the system while `leads` holds that the process leads the log and the newest
-    /// `Declaration` names another host for it ([`protocol::fold::Ref::next`]).
+    /// `Declaration` names another host for it ([`protocol::fold::Ref::next`]), and starting
+    /// again on each of `reloads`.
     pub(crate) fn new(
         host: Id<Host>,
         log: &Log,
@@ -57,6 +67,7 @@ impl<P: Platform> Converge<P> {
         installer: Installer,
         platform: Arc<P>,
         leads: watch::Receiver<bool>,
+        reloads: BoxStream<'static, ()>,
     ) -> Self {
         Converge {
             host,
@@ -66,46 +77,62 @@ impl<P: Platform> Converge<P> {
             installer,
             platform,
             leads,
+            reloads: Some(reloads),
         }
     }
-
-    /// Reconciles on `folds`, waiting `backoff` after a failure ([`Backoff::run`]), and starts
-    /// the reconciles again on each of `reloads`, which a NixOS host's switch sends once it
-    /// activated a system, committed it, or went back from it: a reload ends the reconcile or the
-    /// wait under way, so a trial is confirmed while an installation is still running or a failed
-    /// reconcile backs off.
-    ///
-    /// # Errors
-    ///
-    /// A fold ending.
-    pub(crate) async fn run(
-        mut self,
-        mut folds: Folds,
-        mut reloads: impl Stream<Item = ()> + Unpin,
-        mut backoff: Backoff,
-    ) -> Result<Infallible> {
-        loop {
-            let reconciles = backoff.run(&mut self, &mut folds);
-            tokio::select! {
-                ended = reconciles => return ended,
-                Some(()) = reloads.next() => {}
-            }
-            info!("reloaded");
-        }
-    }
-}
-
-impl<P: Platform> Reconcile for Converge<P> {
-    const TASK: &'static str = "converge";
 
     /// Converges ([`Converge::converge`]), and hands a failure to the platform
     /// ([`Platform::failed`]), which a NixOS host records for the switch under way.
-    async fn reconcile(&mut self, folds: &mut Folds) -> Result<()> {
+    ///
+    /// # Errors
+    ///
+    /// What [`Converge::converge`] returns.
+    pub(crate) async fn reconcile(&mut self, folds: &mut Folds) -> Result<()> {
         let converged = self.converge(folds).await;
         if let Err(error) = &converged {
             self.platform.failed(error);
         }
         converged
+    }
+}
+
+impl<P: Platform> Task for Converge<P> {
+    const NAME: &'static str = "converge";
+    const RESTART: Restart = Restart::Always;
+
+    /// Reconciles on `folds` and waits for them to change, or ends at a reload of the process,
+    /// which a NixOS host's switch sends once it activated a system, committed it, or went back
+    /// from it: a reload ends the reconcile under way, so a trial is confirmed while an
+    /// installation is still running.
+    async fn run(&mut self, folds: &mut Folds) -> Result<()> {
+        let mut reloads = self
+            .reloads
+            .take()
+            .expect("the reloads are held between runs");
+        let ran = tokio::select! {
+            ran = async {
+                self.reconcile(folds).await?;
+                changed(folds).await?;
+                Ok(())
+            } => ran,
+            Some(()) = reloads.next() => {
+                info!("reloaded");
+                Ok(())
+            }
+        };
+        self.reloads = Some(reloads);
+        ran
+    }
+
+    /// Returns at the next reload of the process, which ends the wait after a failed reconcile.
+    async fn reload(&mut self) {
+        let reloads = self
+            .reloads
+            .as_mut()
+            .expect("the reloads are held between runs");
+        if reloads.next().await.is_none() {
+            std::future::pending::<()>().await;
+        }
     }
 }
 

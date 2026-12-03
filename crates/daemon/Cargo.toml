@@ -17,7 +17,7 @@ test-utils = []
 anyhow.workspace = true
 # The apps a host runs, handed the log's records.
 app.workspace = true
-# The daemon's waits after a failed reconcile.
+# The waits after a task's failed run, and before an app is handed a record again.
 backon.workspace = true
 # `locket daemon` and `locket switch`, which the binary's command line flattens.
 clap.workspace = true
@@ -45,6 +45,8 @@ ssh.workspace = true
 # A generation's directory of opened secrets, the unnamed file that tests the cursor's disk, and
 # the link a build is rooted at.
 tempfile.workspace = true
+# `Ended`, a fold's end, which the supervisor tells from a task's failure.
+thiserror.workspace = true
 tokio = { workspace = true, features = [
   "io-util",
   "macros",

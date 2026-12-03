@@ -12,7 +12,7 @@
 //! own store without end, so the leader it reaches after a move is the next one, and the store it
 //! holds when it is named makes its follow a short one.
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::{Context as _, Result, bail};
 use identity::{Id, Seed};
@@ -27,6 +27,7 @@ use tokio::sync::watch;
 use tracing::{debug, info};
 
 use crate::platform::{Bound, Platform};
+use crate::tasks::supervisor::{Restart, Task};
 
 /// The log's store in the state directory.
 pub(crate) const LOG: &str = "log";
@@ -166,7 +167,7 @@ impl Seat {
     pub(crate) async fn run(
         &self,
         platform: &impl Platform,
-        mut folds: Folds,
+        folds: &mut Folds,
         host: Id<identity::Host>,
         leads: &watch::Sender<bool>,
     ) -> Result<()> {
@@ -266,6 +267,61 @@ impl Seat {
                 .context("failed to stop the log's router")?;
         }
         Ok(())
+    }
+}
+
+/// The seat as a task of the process: the seat, the platform its log's endpoint binds through,
+/// this host, and whether the process leads the log.
+pub(crate) struct Seated<P> {
+    seat: Arc<Seat>,
+    platform: Arc<P>,
+    host: Id<identity::Host>,
+    leads: watch::Sender<bool>,
+}
+
+impl<P> std::fmt::Debug for Seated<P> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Seated")
+            .field("start", &self.seat.start)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<P> Seated<P> {
+    /// Returns the task of `seat`, `host`'s, binding through `platform` and setting `leads`.
+    pub(crate) fn new(
+        seat: Arc<Seat>,
+        platform: Arc<P>,
+        host: Id<identity::Host>,
+        leads: watch::Sender<bool>,
+    ) -> Self {
+        Seated {
+            seat,
+            platform,
+            host,
+            leads,
+        }
+    }
+}
+
+impl<P: Platform> Task for Seated<P> {
+    const NAME: &'static str = "seat";
+    const RESTART: Restart = Restart::No;
+
+    /// Runs the seat on `folds` ([`Seat::run`]) until it hands the log over or the store stops
+    /// writing.
+    ///
+    /// # Errors
+    ///
+    /// What [`Seat::run`] returns, and the store stopping writing.
+    async fn run(&mut self, folds: &mut Folds) -> Result<()> {
+        let running = self
+            .seat
+            .run(&*self.platform, folds, self.host, &self.leads);
+        tokio::select! {
+            ran = running => ran,
+            () = self.seat.closed() => bail!("log store stopped writing"),
+        }
     }
 }
 

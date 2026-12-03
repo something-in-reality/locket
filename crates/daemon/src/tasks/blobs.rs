@@ -2,7 +2,6 @@
 //! under the prefix that is this task's own, and fetches each one the store lacks.
 
 use std::collections::BTreeSet;
-use std::convert::Infallible;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
@@ -10,7 +9,7 @@ use identity::{EndpointId, Host, Id};
 use object::{Prefix, Store};
 use protocol::{Closure, Folds};
 
-use super::backoff::{Backoff, Reconcile};
+use super::supervisor::{Restart, Task, changed};
 use crate::install;
 
 /// The prefix of the tags this task keeps: a closure's tag is `closure/<hash>`. The store's other
@@ -34,19 +33,6 @@ impl Tags {
     /// Returns the task for `store` on `host`.
     pub(crate) fn new(store: Store, host: Id<Host>) -> Self {
         Tags { store, host }
-    }
-
-    /// Reconciles on `folds`, waiting `backoff` after a failure ([`Backoff::run`]).
-    ///
-    /// # Errors
-    ///
-    /// A fold ending.
-    pub(crate) async fn run(
-        mut self,
-        mut folds: Folds,
-        mut backoff: Backoff,
-    ) -> Result<Infallible> {
-        backoff.run(&mut self, &mut folds).await
     }
 
     /// Fetches each of `closures` the store lacks from `providers`, each whatever became of the
@@ -82,14 +68,14 @@ impl Tags {
             ))),
         }
     }
-}
-
-impl Reconcile for Tags {
-    const TASK: &'static str = "tags";
 
     /// Tags exactly the closures the folds name for this host
     /// ([`protocol::fold::Ref::tags`]) under [`PREFIX`], then fetches each the store lacks from
     /// the newest `Declaration`'s providers ([`install::providers`]).
+    ///
+    /// # Errors
+    ///
+    /// The store failing to tag, and the first closure that failed to fetch.
     async fn reconcile(&mut self, folds: &mut Folds) -> Result<()> {
         let (closures, providers) = {
             let folds = folds.borrow();
@@ -101,6 +87,17 @@ impl Reconcile for Tags {
             .await
             .with_context(|| format!("timed out tagging the closures after {TAG:?}"))??;
         self.fetch(&closures, &providers).await
+    }
+}
+
+impl Task for Tags {
+    const NAME: &'static str = "tags";
+    const RESTART: Restart = Restart::Always;
+
+    /// Reconciles on `folds` ([`Tags::reconcile`]) and waits for them to change.
+    async fn run(&mut self, folds: &mut Folds) -> Result<()> {
+        self.reconcile(folds).await?;
+        Ok(changed(folds).await?)
     }
 }
 

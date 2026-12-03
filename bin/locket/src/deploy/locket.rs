@@ -27,7 +27,6 @@
 //! host, and each scenario names those it causes ([`Fixture::quiet`]).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::convert::Infallible;
 use std::hash::{BuildHasher as _, Hasher as _, RandomState};
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
@@ -52,7 +51,6 @@ use protocol::process::{Process, SecretName};
 use protocol::{Counts, Progresses, Relay, Stage};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
-use tokio::task::JoinSet;
 use tracing::field::{Field, Visit};
 use tracing::{Event, Level, Subscriber, warn};
 use tracing_subscriber::layer::{Context as Layered, SubscriberExt as _};
@@ -227,8 +225,6 @@ impl Platform for Machine {
     fn ready(&self) -> Result<()> {
         Ok(())
     }
-
-    fn diagnostics(&self, _: &mut JoinSet<Result<Infallible>>, _: &Log, _: &Folds) {}
 
     /// Appends the `Status` of the system the machine runs, as a Mac's does.
     async fn report(&self, reporter: &mut Reporter<'_>) -> Result<System> {

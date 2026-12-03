@@ -18,7 +18,6 @@
 //! of the log resolves. A process that fails on the way confirms nothing: it records why beside
 //! the trial, and the switch, unconfirmed within its bound, fails with that cause and goes back.
 
-use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -27,13 +26,13 @@ use identity::Format as _;
 use iroh::protocol::RouterBuilder;
 use log::{Log, Record};
 use nix::System;
-use protocol::{Folds, Status};
-use tokio::task::JoinSet;
+use protocol::Status;
 use tracing::{info, warn};
 
 use super::switch::Launcher;
-use super::{Paths, diagnostics, journal, ready};
+use super::{Paths, journal, ready, tasks};
 use crate::platform::{Platform, Reporter};
+use crate::tasks::supervisor::Supervisor;
 use crate::trial::{self, POLL, Phase, Trial};
 
 /// A NixOS host under systemd: its state directory, which records a switch's trial, the paths it
@@ -190,8 +189,9 @@ impl Platform for Systemd {
         Ok(Some(id.trim().to_owned()))
     }
 
-    fn diagnostics(&self, tasks: &mut JoinSet<Result<Infallible>>, log: &Log, folds: &Folds) {
-        diagnostics(tasks, log, &self.state, folds);
+    /// Spawns into `tasks` the journal's forwarder and the check of what the host keeps.
+    fn tasks(&self, tasks: &mut Supervisor, log: &Log) {
+        self::tasks(tasks, log, &self.state);
     }
 
     /// Returns `router` answering queries of the system journal ([`journal::Server`]).
@@ -384,13 +384,14 @@ mod tests {
     use std::collections::BTreeMap;
     use std::os::unix::fs::symlink;
 
+    use futures_util::StreamExt as _;
     use identity::{EndpointId, Host, Id, Name, SecretKey};
     use iroh::endpoint::presets;
     use iroh::{Endpoint, RelayMode};
     use log::Batch;
     use log::server::Server;
     use nix::StorePath;
-    use protocol::{Build, Closure, Declaration, Deploy, Roles, Topology};
+    use protocol::{Build, Closure, Declaration, Deploy, Folds, Roles, Topology};
 
     use std::sync::Arc;
     use std::time::Duration;
@@ -398,7 +399,6 @@ mod tests {
     use super::*;
     use crate::install::Installer;
     use crate::systemd::{CONFIRM_UNIT, SWITCH_UNIT, manager};
-    use crate::tasks::backoff::Reconcile as _;
     use crate::tasks::converge::Converge;
     use crate::tasks::progress::Appender;
     use crate::tasks::report;
@@ -785,7 +785,15 @@ mod tests {
         let (_leads, leading) = tokio::sync::watch::channel(false);
         let platform = Arc::new(host.systemd());
         let progress = Appender::spawn(&log);
-        let mut converge = Converge::new(host.host, &log, progress, installer, platform, leading);
+        let mut converge = Converge::new(
+            host.host,
+            &log,
+            progress,
+            installer,
+            platform,
+            leading,
+            futures_util::stream::pending().boxed(),
+        );
 
         let unreached = converge.reconcile(&mut folds).await;
         let unreached = unreached.expect_err("no nix daemon");

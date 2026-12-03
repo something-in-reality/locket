@@ -2,7 +2,6 @@
 //! (`systemd::Systemd`) and on a Mac under launchd ([`crate::darwin::Launchd`]); and
 //! [`Reporter`], through which a platform appends what it reports of the machine.
 
-use std::convert::Infallible;
 use std::path::Path;
 use std::time::Duration;
 
@@ -16,10 +15,10 @@ use log::{Log, Writer};
 use nix::{Daemon, System};
 use protocol::{Build, Folds, Relay, Stage, Status};
 use tokio::signal::unix::{SignalKind, signal};
-use tokio::task::JoinSet;
 
 use crate::tasks::progress::Appender;
 use crate::tasks::report;
+use crate::tasks::supervisor::Supervisor;
 
 /// The first wait after a failed reconcile, which doubles up to an hour.
 const BACKOFF: Duration = Duration::from_secs(15);
@@ -45,9 +44,9 @@ pub trait Platform: Send + Sync + 'static {
     /// The service manager failing to take the notification.
     fn ready(&self) -> Result<()>;
 
-    /// Spawns into `tasks` what forwards the process's diagnostics to `log`, waiting on `folds`
-    /// after a refusal.
-    fn diagnostics(&self, tasks: &mut JoinSet<Result<Infallible>>, log: &Log, folds: &Folds);
+    /// Spawns into `tasks` the platform's own tasks, as what forwards the process's diagnostics
+    /// to `log`; by default none.
+    fn tasks(&self, _tasks: &mut Supervisor, _log: &Log) {}
 
     /// Returns `router` accepting queries of the machine's journal on
     /// [`protocol::journal::ALPN`], where the platform has one; by default it has none, as a

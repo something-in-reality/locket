@@ -25,7 +25,6 @@
 //! logs and nothing it causes itself.
 
 use std::collections::BTreeMap;
-use std::convert::Infallible;
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -46,6 +45,7 @@ use tokio::task::JoinSet;
 use tracing::{info, warn};
 
 use super::UNIT;
+use crate::tasks::supervisor::{Restart, Task, changed};
 
 /// The longest entry the forwarder appends, its fields' bytes together: above the 48 KiB
 /// journald's `LineMax=` gives a line of a unit's output, with the entry's other fields, and
@@ -117,15 +117,20 @@ impl Journal {
             writer: log.writer(),
         }
     }
+}
+
+impl Task for Journal {
+    const NAME: &'static str = "journal";
+    const RESTART: Restart = Restart::Always;
 
     /// Follows the journal from the saved cursor, or from its first entry ([`Read`]), and forwards
     /// its entries ([`Journal::forward`]).
     ///
     /// # Errors
     ///
-    /// The cursor's file failing to read, the journal failing to open or read, an append failing
-    /// other than by a refusal or the log's bound, and a fold ending.
-    pub(crate) async fn run(mut self, mut folds: Folds) -> Result<Infallible> {
+    /// Always once it ends: the cursor's file failing to read, the journal failing to open, read
+    /// or end, an append failing other than by a refusal or the log's bound, and [`Ended`].
+    async fn run(&mut self, folds: &mut Folds) -> Result<()> {
         let after = match fs_err::read_to_string(&self.cursor) {
             Ok(cursor) => Some(cursor.trim().to_owned()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -137,10 +142,12 @@ impl Journal {
             until: None,
             follow: true,
         };
-        self.forward(read.spawn()?, &mut folds).await?;
+        self.forward(read.spawn()?, folds).await?;
         bail!("journal reader ended")
     }
+}
 
+impl Journal {
     /// Appends the entries `journal` yields until it ends, once the cursor's directory takes a
     /// write: the entries it has yielded together go to the log together, and the cursor of the
     /// last one stored is saved once the log answers, before the next burst is appended
@@ -180,7 +187,7 @@ impl Journal {
                     Ok(_) => break,
                     Err(error) if error.is_timeout() => {}
                     Err(error) if error.is_refused() => {
-                        folds.changed().await.context("log stream ended")?;
+                        changed(folds).await?;
                     }
                     Err(error) => return Err(error.into()),
                 }
@@ -869,9 +876,9 @@ mod tests {
             String::from("SYSLOG_IDENTIFIER"),
             identifier.to_owned(),
         )]];
-        let journal = Journal::new(matches, cursor.to_owned(), log);
-        let (_senders, folds) = folds();
-        let forwarding = tokio::spawn(journal.run(folds));
+        let mut journal = Journal::new(matches, cursor.to_owned(), log);
+        let (_senders, mut folds) = folds();
+        let forwarding = tokio::spawn(async move { journal.run(&mut folds).await });
         let mut folded = log
             .fold(Vec::<Record<Diagnostic>>::push)
             .await
@@ -932,9 +939,9 @@ mod tests {
             String::from("SYSLOG_IDENTIFIER"),
             identifier.to_owned(),
         )]];
-        let journal = Journal::new(matches, state.path().join("cursor"), &log);
-        let ((declared, _deployed, _statused), folds) = folds();
-        let forwarding = tokio::spawn(journal.run(folds));
+        let mut journal = Journal::new(matches, state.path().join("cursor"), &log);
+        let ((declared, _deployed, _statused), mut folds) = folds();
+        let forwarding = tokio::spawn(async move { journal.run(&mut folds).await });
         let mut folded = log
             .fold(Vec::<Record<Diagnostic>>::push)
             .await
