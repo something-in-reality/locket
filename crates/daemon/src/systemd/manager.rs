@@ -55,17 +55,28 @@ impl Manager {
     ///
     /// # Errors
     ///
-    /// The system bus failing to connect.
+    /// The system bus failing to connect, and systemd refusing the subscription.
     pub(crate) async fn system() -> Result<Manager> {
         let connection = Connection::system()
             .await
             .context("failed to connect to the system bus")?;
-        Ok(Manager::new(connection))
+        Manager::new(connection).await
     }
 
-    /// Returns the manager answering on `connection`.
-    pub(crate) fn new(connection: Connection) -> Manager {
-        Manager { connection }
+    /// Returns the manager answering on `connection`, subscribed to its signals, which systemd
+    /// sends to subscribed clients alone. systemd takes one subscription of a connection and
+    /// refuses the next, so the connection subscribes here, once.
+    ///
+    /// # Errors
+    ///
+    /// systemd refusing the subscription, and the connection failing.
+    pub(crate) async fn new(connection: Connection) -> Result<Manager> {
+        ManagerProxy::new(&connection)
+            .await?
+            .subscribe()
+            .await
+            .context("failed to subscribe to systemd's signals")?;
+        Ok(Manager { connection })
     }
 
     /// Starts the transient service `unit` running `command` with `environment`, each
@@ -133,12 +144,9 @@ impl Manager {
             .with_context(|| format!("unknown active state `{state}` of `{unit}`"))
     }
 
-    /// Returns the proxy of the manager's interface, subscribed to its signals, which systemd
-    /// sends to subscribed clients alone.
+    /// Returns the proxy of the manager's interface.
     async fn proxy(&self) -> Result<ManagerProxy<'_>> {
-        let manager = ManagerProxy::new(&self.connection).await?;
-        manager.subscribe().await?;
-        Ok(manager)
+        Ok(ManagerProxy::new(&self.connection).await?)
     }
 
     /// Queues `unit`'s job by `queued` and waits for systemd to remove it.
@@ -183,11 +191,13 @@ fn property<'a>(
 
 #[cfg(test)]
 pub(crate) mod fake {
-    //! A systemd manager answering over a peer-to-peer connection in process: it records each
+    //! A systemd manager answering over a peer-to-peer connection in process: it takes one
+    //! subscription and refuses the next, as systemd does of one connection, records each
     //! transient unit started, removes each job `done` at once, and reports every unit
     //! inactive.
 
     use std::os::unix::net::UnixStream;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
     use zbus::object_server::SignalEmitter;
@@ -201,14 +211,22 @@ pub(crate) mod fake {
     /// The path of every job the fake queues.
     const JOB: &str = "/org/freedesktop/systemd1/job/1";
 
-    /// The fake's manager interface: the transient units started, by name.
+    /// The fake's manager interface: whether its client has subscribed, and the transient units
+    /// started, by name.
     struct Systemd {
+        subscribed: AtomicBool,
         started: Arc<Mutex<Vec<String>>>,
     }
 
     #[interface(name = "org.freedesktop.systemd1.Manager")]
     impl Systemd {
-        async fn subscribe(&self) {}
+        async fn subscribe(&self) -> zbus::fdo::Result<()> {
+            if self.subscribed.swap(true, Ordering::SeqCst) {
+                let refused = "Client is already subscribed.".to_owned();
+                return Err(zbus::fdo::Error::Failed(refused));
+            }
+            Ok(())
+        }
 
         async fn load_unit(&self, _name: String) -> OwnedObjectPath {
             OwnedObjectPath::try_from(UNIT).expect("a path")
@@ -282,6 +300,7 @@ pub(crate) mod fake {
         let (server, client) = UnixStream::pair().expect("a socket pair");
         let started = Arc::default();
         let systemd = Systemd {
+            subscribed: AtomicBool::new(false),
             started: Arc::clone(&started),
         };
         let server = connection::Builder::unix_stream(server)
@@ -296,7 +315,8 @@ pub(crate) mod fake {
             _connection: server,
             started,
         };
-        (fake, Manager::new(client))
+        let manager = Manager::new(client).await.expect("the subscription");
+        (fake, manager)
     }
 
     // The manager starts a unit and reloads one, each once its job is removed, and reads a
