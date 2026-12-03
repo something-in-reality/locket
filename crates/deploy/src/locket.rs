@@ -882,9 +882,12 @@ impl Fixture {
         self.hosts.get_mut(name).expect("a host")
     }
 
-    /// Runs `deploy` on the declaration, its four steps in order, its follow ended by
-    /// `interrupt`; returns each host's change and the exit code.
-    async fn deploy_until(&self, interrupt: impl Future<Output = std::io::Result<()>>) -> Deployed {
+    /// Plans the declaration as `diff` does, with the accounts section creating no host, and runs
+    /// `act` on the plan, or the refusal, with what acting on it takes and where it prints.
+    async fn planned<T>(
+        &self,
+        act: impl AsyncFnOnce(Result<(Plan, Context<'_>)>, &Layout, &Live) -> T,
+    ) -> T {
         let declaration = self.declaration();
         let root = self.root();
         let endpoint = loopback(&self.lookup, (Ipv4Addr::LOCALHOST, 0).into());
@@ -892,7 +895,7 @@ impl Fixture {
             .await
             .expect("the locket's reach");
         self.lookup.set_endpoint_info(reach.endpoint().addr());
-        let deployed = reach.close_after(async {
+        let acted = reach.close_after(async {
             let mut daemon = Daemon::connect(self.store.socket())
                 .await
                 .expect("the store");
@@ -903,7 +906,7 @@ impl Fixture {
             };
             let layout = Layout::default();
             let live = Live::new(&layout);
-            let (plan, context) = Context::new(
+            let observed = Context::observe(
                 &declaration,
                 &reach,
                 &evaluation,
@@ -914,29 +917,33 @@ impl Fixture {
                 &mut daemon,
                 &layout,
                 &live,
-            )
-            .await
-            .expect("the plan");
-            let newest = plan.against.newest().map(|newest| &newest.payload);
-            let changes = plan
-                .record
-                .plan(newest)
-                .into_iter()
-                .map(|(host, _, change, _)| (host.to_string(), change))
-                .collect();
-            let created = plan
-                .create(context, &layout, &live)
+            );
+            let planned = observed
                 .await
-                .expect("the machines");
-            let (code, _) = created
-                .publish(&layout, &live, interrupt, &BTreeSet::new())
-                .await
-                .expect("the publish");
-            Deployed { changes, code }
+                .and_then(|(observed, context)| Ok((context.plan(observed)?, context)));
+            act(planned, &layout, &live).await
         });
-        let deployed = deployed.await;
+        let acted = acted.await;
+        // `close_after` bounds the close by `DRAIN`; the test waits for it, so the endpoint
+        // drops closed however long a loaded machine takes.
         reach.endpoint().close().await;
-        deployed
+        acted
+    }
+
+    /// Runs `deploy` on the declaration, its steps in order, its follow ended by `interrupt`;
+    /// returns each host's change and the exit code.
+    async fn deploy_until(&self, interrupt: impl Future<Output = std::io::Result<()>>) -> Deployed {
+        self.planned(async |planned, layout, live| {
+            let (plan, context) = planned.expect("the plan");
+            let changes = changes(&plan);
+            let created = plan.create(context, layout, live).await;
+            let created = created.expect("the machines");
+            let restarted = BTreeSet::new();
+            let published = created.publish(layout, live, interrupt, &restarted);
+            let (code, _) = published.await.expect("the publish");
+            Deployed { changes, code }
+        })
+        .await
     }
 
     /// Runs `deploy` to its end.
@@ -946,63 +953,8 @@ impl Fixture {
 
     /// Plans the declaration, as `diff` does, and returns each host's change, or the refusal.
     async fn plan(&self) -> Result<BTreeMap<String, Change>> {
-        self.planned(&[]).await.map(|(changes, _)| changes)
-    }
-
-    /// Plans the declaration, as `diff` does with the accounts section creating the cloud hosts
-    /// `created`, and returns each host's change and the hosts whose credential it checked, or
-    /// the refusal.
-    async fn planned(
-        &self,
-        created: &[&str],
-    ) -> Result<(BTreeMap<String, Change>, BTreeSet<String>)> {
-        let created: BTreeSet<Name> = created
-            .iter()
-            .map(|host| host.parse().expect("a name"))
-            .collect();
-        let declaration = self.declaration();
-        let root = self.root();
-        let endpoint = loopback(&self.lookup, (Ipv4Addr::LOCALHOST, 0).into());
-        let reach = Reach::declared(&declaration, &root, endpoint)
+        self.planned(async |planned, _, _| Ok(changes(&planned?.0)))
             .await
-            .expect("the locket's reach");
-        let planned = reach.close_after(async {
-            let mut daemon = Daemon::connect(self.store.socket())
-                .await
-                .expect("the store");
-            let credentials = Credentials::held(&declaration, &root);
-            let evaluation = Evaluation {
-                declaration: &declaration,
-                store: &self.store,
-            };
-            let layout = Layout::default();
-            let live = Live::new(&layout);
-            let (plan, _) = Context::new(
-                &declaration,
-                &reach,
-                &evaluation,
-                None,
-                &credentials,
-                oneshot::channel().0,
-                std::future::ready(created),
-                &mut daemon,
-                &layout,
-                &live,
-            )
-            .await?;
-            let newest = plan.against.newest().map(|newest| &newest.payload);
-            let changes = plan.record.plan(newest).into_iter();
-            let changes = changes
-                .map(|(host, _, change, _)| (host.to_string(), change))
-                .collect();
-            let checked = plan.credentials.keys().map(Name::to_string).collect();
-            Ok((changes, checked))
-        });
-        let planned = planned.await;
-        // `close_after` bounds the close by `DRAIN`; the test waits for it, so the endpoint
-        // drops closed however long a loaded machine takes.
-        reach.endpoint().close().await;
-        planned
     }
 
     /// Returns the records of `T`'s topic.
@@ -1156,6 +1108,15 @@ impl Fixture {
         }
         assert!(loud.is_empty(), "unexpected warnings:\n{}", loud.join("\n"));
     }
+}
+
+/// Returns each host's change as `plan` plans it, by name.
+fn changes(plan: &Plan) -> BTreeMap<String, Change> {
+    let newest = plan.against.newest().map(|newest| &newest.payload);
+    let changes = plan.record.plan(newest).into_iter();
+    changes
+        .map(|(host, _, change, _)| (host.to_string(), change))
+        .collect()
 }
 
 /// Returns the base system in `store`: composed of no host, no module and the default process, so
@@ -1349,23 +1310,6 @@ async fn a_restarted_store_host_is_waited_for() {
             .collect();
         assert!(!answered.is_empty());
         reach.endpoint().close().await;
-        fixture.quiet(&[]);
-    })
-    .await;
-}
-
-// A host this `deploy` creates, as the accounts section creates a cloud host's instance, is not
-// asked for its credential, which its new image holds; every other NixOS host is.
-#[tokio::test]
-async fn created_hosts_are_not_credential_checked() {
-    scenario(|fixture| async move {
-        let (_, checked) = fixture.planned(&["b"]).await.expect("the plan");
-        assert_eq!(checked, BTreeSet::from([String::from("a")]));
-        let (_, checked) = fixture.planned(&[]).await.expect("the plan");
-        assert_eq!(
-            checked,
-            BTreeSet::from([String::from("a"), String::from("b")])
-        );
         fixture.quiet(&[]);
     })
     .await;
@@ -1984,66 +1928,6 @@ async fn follower_crashes_before_it_acknowledges_the_end() {
             ("b", "the process crashed"),
             ("b", "Endpoint dropped without calling `Endpoint::close`"),
         ]);
-    })
-    .await;
-}
-
-// A `deploy` whose own build fails changes nothing: the accounts section, whose plan holds
-// changes, does not run, and the log holds no `Declaration`.
-#[tokio::test]
-async fn a_build_here_that_fails_changes_nothing() {
-    scenario(|fixture| async move {
-        let declaration = fixture.declaration();
-        let root = fixture.root();
-        let endpoint = loopback(&fixture.lookup, (Ipv4Addr::LOCALHOST, 0).into());
-        let reach = Reach::declared(&declaration, &root, endpoint)
-            .await
-            .expect("the locket's reach");
-        fixture.lookup.set_endpoint_info(reach.endpoint().addr());
-        let (code, summary) = reach
-            .close_after(async {
-                let mut daemon = Daemon::connect(fixture.store.socket())
-                    .await
-                    .expect("the store");
-                let credentials = Credentials::held(&declaration, &root);
-                let evaluation = Evaluation {
-                    declaration: &declaration,
-                    store: &fixture.store,
-                };
-                let layout = Layout::default();
-                let live = Live::new(&layout);
-                let machines = Context::new(
-                    &declaration,
-                    &reach,
-                    &evaluation,
-                    None,
-                    &credentials,
-                    oneshot::channel().0,
-                    std::future::ready(BTreeSet::new()),
-                    &mut daemon,
-                    &layout,
-                    &live,
-                )
-                .await
-                .map(Some);
-                let accounts = accounts::tests::unopened();
-                assert_eq!(accounts.count().of(Mark::New), 1, "the accounts' plan");
-                let fails = async |_: &Plan, _: &mut Context<'_>, _: &BTreeSet<Name>| {
-                    Err(anyhow!("failed to build the system of host `m`"))
-                };
-                let verb = Verb::Deploy {
-                    ask: false,
-                    reboot: false,
-                };
-                sections(machines, Ok(accounts), fails, &None, verb, layout, &live).await
-            })
-            .await;
-        reach.endpoint().close().await;
-        assert_eq!(code, ExitCode::FAILURE);
-        assert_eq!(summary.failed, BTreeSet::from(["machines"]));
-        assert_eq!(summary.changes, Count::default());
-        assert!(fixture.records::<Declaration>().await.is_empty());
-        fixture.quiet(&[]);
     })
     .await;
 }

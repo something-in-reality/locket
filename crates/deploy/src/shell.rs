@@ -32,8 +32,10 @@ impl Help {
 fn help(error: &anyhow::Error) -> Option<&str> {
     error.chain().find_map(|cause| {
         let declared = cause.downcast_ref::<declaration::Error>();
+        let refused = cause.downcast_ref::<crate::Refusal>();
         (cause.downcast_ref::<Help>().map(|help| help.help.as_str()))
             .or_else(|| declared.and_then(declaration::Error::help))
+            .or_else(|| refused.and_then(crate::Refusal::help))
     })
 }
 

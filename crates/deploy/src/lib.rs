@@ -11,16 +11,17 @@
 //! each account holds against its declaration and makes the changes, before the machines' are
 //! published.
 //!
-//! The machines section is three steps, each a type made only from the one before.
+//! The machines section is these steps, each a type made only from the one before.
 //!
-//! - [`Context::new`] → [`Plan`] and [`Context`]: what was decided, and what acting on it
-//!   takes; nothing changed. It opens the declaration, with the locket's flake locked; evaluates
-//!   the system of every host, of either class, to its derivation and adds the closure of each
-//!   derivation the newest `Declaration` does not name to a store in memory; folds the log; and
-//!   on a Mac finds the darwin host the Mac is ([`Mac::find`]) and its guests whose disk is
-//!   absent. The plan prints one line per host against the newest `Declaration` the log holds
-//!   ([`report::planned`]), the Mac's with its host name where it names another host. `diff` ends
-//!   there.
+//! - [`Context::observe`] → [`Observed`] and [`Context`]: what was read, by I/O alone, and what
+//!   acting on the plan takes; nothing changed. It evaluates the system of every host, of either
+//!   class, to its derivation and adds the closure of each derivation the newest `Declaration`
+//!   does not name to a store in memory; folds the log; checks the hosts' credentials
+//!   ([`checked`]); and on a Mac finds its guests whose disk is absent.
+//! - [`Plan::new`] → [`Plan`]: what was decided, from what was read against the log's folds, or
+//!   a [`Refusal`]. The plan prints one line per host against the newest `Declaration` the log
+//!   holds ([`report::planned`]), the Mac's with its host name where it names another host.
+//!   `diff` ends there; `deploy` acts through a [`Publisher`].
 //! - [`Plan::realise`]: what this machine builds of the plan is built before either section
 //!   changes anything ([`create::realise`]): this Mac's system, and the image of each guest it
 //!   creates and of each cloud host whose instance the accounts section creates. A
@@ -53,7 +54,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use anstream::{eprintln, print, println};
-use anyhow::{Context as _, Result, anyhow, bail};
+use anyhow::{Context as _, Result, anyhow};
 use declaration::{Class, MEMBERSHIP, Membership, Secret};
 use futures_util::future::{join_all, select_ok, try_join_all};
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
@@ -63,6 +64,7 @@ use iroh_blobs::api::TempTag;
 use log::{Batch, Log, Record};
 use nix::{Daemon, Derivation, System};
 use object::Store;
+use protocol::fold::Ref;
 use protocol::{Build, Change, Closure, Declaration, Diagnostic, Folds, Outcome};
 use tokio::sync::oneshot;
 
@@ -75,7 +77,6 @@ use crate::live::Live;
 use crate::mac::Mac;
 use crate::reach::{Reach, warn_skipped};
 use crate::report::{Against, Diagnostics, Followed, Machines, Report, Summary};
-use crate::shell::Help;
 
 mod accounts;
 pub mod create;
@@ -187,12 +188,14 @@ pub async fn run(
         Ok(Some(opened)) => opened,
         Ok(None) => {
             let accounts = accounts(None).await;
-            let sections = sections(Ok(None), accounts, nothing, &written, verb, layout, &live);
+            let sections =
+                sections::<Publishing<'_, '_>>(Ok(None), accounts, &written, verb, layout, &live);
             return sections.await.0;
         }
         Err(error) => {
             let accounts = accounts(None).await;
-            let sections = sections(Err(error), accounts, nothing, &written, verb, layout, &live);
+            let sections =
+                sections::<Publishing<'_, '_>>(Err(error), accounts, &written, verb, layout, &live);
             return sections.await.0;
         }
     };
@@ -205,8 +208,14 @@ pub async fn run(
             Ok(flake) => flake,
             Err(error) => {
                 let accounts = accounts(None).await;
-                let sections =
-                    sections(Err(error), accounts, nothing, &written, verb, layout, &live);
+                let sections = sections::<Publishing<'_, '_>>(
+                    Err(error),
+                    accounts,
+                    &written,
+                    verb,
+                    layout,
+                    &live,
+                );
                 return sections.await.0;
             }
         };
@@ -238,8 +247,8 @@ pub async fn run(
             accounts
         };
         let created = async { created.await.unwrap_or_default() };
-        let (machines, accounts) = tokio::join!(
-            Context::new(
+        let machines = async {
+            let (observed, context) = Context::observe(
                 declaration,
                 &reach,
                 &flake,
@@ -249,23 +258,28 @@ pub async fn run(
                 created,
                 &mut daemon,
                 &layout,
-                &live
-            ),
-            accounts
-        );
-        let realise = async |plan: &Plan, context: &mut Context<'_>, created: &BTreeSet<Name>| {
-            plan.realise(context, &disks, created, &layout, &live).await
+                &live,
+            )
+            .await?;
+            Ok::<_, anyhow::Error>(Some((context.plan(observed)?, context)))
         };
-        let sections = sections(
-            machines.map(Some),
-            accounts,
-            realise,
-            &written,
-            verb,
-            layout,
-            &live,
-        );
-        sections.await.0
+        let (machines, accounts) = tokio::join!(machines, accounts);
+        let machines = machines.map(|planned| {
+            planned.map(|(plan, context)| {
+                let disks = &disks;
+                let (layout, live) = (&layout, &live);
+                let publishing = Publishing {
+                    context,
+                    disks,
+                    layout,
+                    live,
+                };
+                (plan, publishing)
+            })
+        });
+        sections(machines, accounts, &written, verb, layout, &live)
+            .await
+            .0
     });
     applied.await
 }
@@ -298,23 +312,75 @@ async fn open(
 /// Refuses `declared`, the membership the declaration gives its hosts, when `installed`, this
 /// machine's membership, is of the same locket and pins another relay: moving the relay is not
 /// built. A machine of no locket holds nothing.
-fn held(installed: Option<&Membership>, declared: &Membership) -> Result<()> {
+fn held(installed: Option<&Membership>, declared: &Membership) -> Result<(), Refusal> {
     let Some(installed) = installed.filter(|installed| installed.name() == declared.name()) else {
         return Ok(());
     };
     let (installed, declared) = (installed.locket(), declared.locket());
     if installed.relay() != declared.relay() {
-        let relay = |relay: Option<&RelayUrl>| {
-            relay.map_or(String::from("n0's"), |relay| format!("`{relay}`"))
-        };
-        bail!(
-            "relay {} differs from {}, which this machine's membership pins at `{MEMBERSHIP}`; \
-             moving the relay is not built",
-            relay(declared.relay()),
-            relay(installed.relay())
-        );
+        return Err(Refusal::Relay {
+            declared: declared.relay().cloned(),
+            installed: installed.relay().cloned(),
+        });
     }
     Ok(())
+}
+
+/// What `diff` and `deploy` refuse before they change anything.
+#[derive(Debug, thiserror::Error)]
+pub enum Refusal {
+    /// The declaration against the log's newest `Declaration`: a move of the log before both of
+    /// its hosts reported ([`protocol::Error::Unreported`]), builds assigned to a builder that
+    /// runs no system with the role ([`protocol::Error::Unbuilt`]), or builds its topology
+    /// refuses.
+    #[error(transparent)]
+    Declaration(#[from] protocol::Error),
+    /// The declaration's relay differs from the one this machine's membership of the same
+    /// locket pins; `None` is n0's.
+    #[error(
+        "relay {} differs from {}, which this machine's membership pins at `{MEMBERSHIP}`; \
+         moving the relay is not built",
+        relay(.declared.as_ref()),
+        relay(.installed.as_ref())
+    )]
+    Relay {
+        /// The declaration's relay.
+        declared: Option<RelayUrl>,
+        /// The membership's relay.
+        installed: Option<RelayUrl>,
+    },
+    /// Another `deploy` appended a `Declaration` after the one the plan read.
+    #[error("superseded by another deploy")]
+    Superseded,
+    /// The log answered once the plan was made, against nothing, holding a `Declaration`.
+    #[error(
+        "the log answered once the plan was made, holding a `Declaration` the plan did not read; \
+         deploy again"
+    )]
+    Unread,
+    /// The plans change something and standard input is no terminal to ask at.
+    #[error("standard input is not a terminal")]
+    Unasked {
+        /// The flags that deploy without the question, as help.
+        help: &'static str,
+    },
+}
+
+impl Refusal {
+    /// Returns what the refusal's reader can do, which [`shell::failed`] prints after it.
+    #[must_use]
+    pub fn help(&self) -> Option<&'static str> {
+        match self {
+            Refusal::Superseded => Some("run `locket diff` again"),
+            Refusal::Unasked { help } => Some(help),
+            Refusal::Declaration(_) | Refusal::Relay { .. } | Refusal::Unread => None,
+        }
+    }
+}
+
+/// Returns `relay` as a refusal names it: in backticks, or n0's.
+fn relay(relay: Option<&RelayUrl>) -> String {
+    relay.map_or(String::from("n0's"), |relay| format!("`{relay}`"))
 }
 
 /// Returns `result`'s value, or reports its error as `section`'s and adds `section` to `failed`.
@@ -335,15 +401,14 @@ fn reported<T>(
 /// section's or why it has none, laid out for `layout`, a blank line between them. Under
 /// [`Verb::Diff`], names the lock when it differs from `written`, the locket's lock with its
 /// bytes before the run. Under [`Verb::Deploy`], builds what this machine builds of the
-/// machines through `realise` ([`Plan::realise`]), with the cloud hosts whose instance the
-/// accounts section creates, stopping with nothing changed when that fails; then publishes
-/// the accounts, then the machines. A failure of one section is reported and the other runs on.
-/// Returns the run's exit code, the machines' when it is a failure, as an interrupt's, and
-/// otherwise a failure when either section failed, with the [`Summary`] it prints.
-async fn sections<'a>(
-    machines: Result<Option<(Plan, Context<'a>)>>,
+/// machines through its [`Publisher`], with the cloud hosts whose instance the accounts section
+/// creates, stopping with nothing changed when that fails; then publishes the accounts, then the
+/// machines. A failure of one section is reported and the other runs on. Returns the run's exit
+/// code, the machines' when it is a failure, as an interrupt's, and otherwise a failure when
+/// either section failed, with the [`Summary`] it prints.
+async fn sections<P: Publisher>(
+    machines: Result<Option<(Plan, P)>>,
     accounts: Result<Accounts<'_>>,
-    realise: impl AsyncFnOnce(&Plan, &mut Context<'a>, &BTreeSet<Name>) -> Result<()>,
     written: &Option<Written>,
     verb: Verb,
     layout: Layout,
@@ -411,9 +476,9 @@ async fn sections<'a>(
     println!();
     let mut summary = Summary::default();
     let mut machines = machines;
-    if let Some((plan, context)) = &mut machines {
+    if let Some((plan, publisher)) = &mut machines {
         let created = accounts.as_ref().map(Accounts::created).unwrap_or_default();
-        let realised = realise(plan, context, &created).await;
+        let realised = publisher.realise(plan, &created).await;
         if reported("machines", realised, &mut failed).is_none() {
             summary.failed.clone_from(&failed);
             println!("{summary}");
@@ -430,14 +495,9 @@ async fn sections<'a>(
         summary.changes = published.unwrap_or_default();
     }
     let code = match machines {
-        Some((plan, context)) => {
-            let published = async {
-                let created = plan.create(context, &layout, live).await?;
-                created
-                    .publish(&layout, live, tokio::signal::ctrl_c(), &restarted)
-                    .await
-            };
-            reported("machines", published.await, &mut failed)
+        Some((plan, publisher)) => {
+            let published = publisher.publish(plan, &restarted).await;
+            reported("machines", published, &mut failed)
         }
         None => None,
     };
@@ -477,7 +537,7 @@ async fn ask(reboots: &[&Name]) -> Result<bool> {
     let read = tokio::task::spawn_blocking(move || {
         let stdin = std::io::stdin();
         if !stdin.is_terminal() {
-            return Err(Help::new("standard input is not a terminal", help).into());
+            return Err(Refusal::Unasked { help }.into());
         }
         anstream::eprint!("{question} [y/N] ");
         let mut answer = String::new();
@@ -492,9 +552,48 @@ async fn ask(reboots: &[&Name]) -> Result<bool> {
     read.await?
 }
 
-/// Builds nothing: the machines section of a run without a locket, or whose plan failed.
-async fn nothing(_: &Plan, _: &mut Context<'_>, _: &BTreeSet<Name>) -> Result<()> {
-    Ok(())
+/// What the machines section does once `deploy` makes the changes: builds what this machine
+/// builds of the plan, then makes the absent machines and publishes the plan.
+trait Publisher {
+    /// Builds what this machine builds of `plan`, with `created`, the cloud hosts whose instance
+    /// the accounts section creates, before anything changes.
+    async fn realise(&mut self, plan: &Plan, created: &BTreeSet<Name>) -> Result<()>;
+
+    /// Makes the absent machines and publishes `plan`, waiting for a store host to answer when
+    /// the accounts section `restarted` one; returns the section's exit code and how each host
+    /// ended.
+    async fn publish(self, plan: Plan, restarted: &BTreeSet<Name>) -> Result<(ExitCode, Count)>;
+}
+
+/// The machines section's [`Publisher`] on this machine: what acting on the plan takes, the
+/// disks it writes images with, and where it prints.
+struct Publishing<'a, 'b> {
+    context: Context<'a>,
+    disks: &'b Disks<'b>,
+    layout: &'b Layout,
+    live: &'b Live,
+}
+
+impl Publisher for Publishing<'_, '_> {
+    /// Builds through the context ([`Plan::realise`]).
+    async fn realise(&mut self, plan: &Plan, created: &BTreeSet<Name>) -> Result<()> {
+        (plan.realise(
+            &mut self.context,
+            self.disks,
+            created,
+            self.layout,
+            self.live,
+        ))
+        .await
+    }
+
+    /// Makes the absent machines ([`Plan::create`]) and publishes ([`Created::publish`]) until
+    /// an interrupt.
+    async fn publish(self, plan: Plan, restarted: &BTreeSet<Name>) -> Result<(ExitCode, Count)> {
+        let created = plan.create(self.context, self.layout, self.live).await?;
+        let interrupt = tokio::signal::ctrl_c();
+        (created.publish(self.layout, self.live, interrupt, restarted)).await
+    }
 }
 
 /// What the machines section decided before it changes anything: the `Declaration` it appends
@@ -618,14 +717,15 @@ struct Context<'a> {
 }
 
 impl<'a> Context<'a> {
-    /// Evaluates every host of `locket` and the locket's own modules through `evaluate`, the
-    /// locket's flake, and folds the log, and sends the records the locket's modules state and
-    /// what each host requires of the accounts through `requires`; then adds the
-    /// closure of each host whose system the log's newest `Declaration` does not name to a store
-    /// in memory through `daemon`, finds the guests of `mac`, this Mac, whose disk is absent, and
-    /// checks the credential of each NixOS host but those and the cloud hosts `created` gives,
-    /// whose instances the accounts section creates ([`Credentials::check`]); returns the plan
-    /// decided and what acting on it takes.
+    /// Evaluates every host of `declaration` and the locket's own modules through `evaluate`,
+    /// the locket's flake, and folds the log, and sends the records the locket's modules state
+    /// and what each host requires of the accounts through `requires`; then adds the closure of
+    /// each host whose system the log's newest `Declaration` does not build ([`reuse`]) to a
+    /// store in memory through `daemon`, reads the configurations of each host whose system
+    /// changes, finds the guests of `mac`, this Mac, whose disk is absent, and checks the
+    /// credential of each host [`checked`] gives, but those and the cloud hosts `created` gives,
+    /// whose instances the accounts section creates ([`Credentials::check`]). Returns what was
+    /// read, from which [`Plan::new`] decides, and what acting on the plan takes.
     ///
     /// # Errors
     ///
@@ -635,7 +735,7 @@ impl<'a> Context<'a> {
         clippy::too_many_arguments,
         reason = "the plan's inputs, each from another part of `run`"
     )]
-    async fn new(
+    async fn observe(
         declaration: &'a declaration::Locket,
         reach: &'a Reach,
         evaluate: &impl Evaluate,
@@ -646,7 +746,7 @@ impl<'a> Context<'a> {
         daemon: &'a mut Daemon,
         layout: &Layout,
         live: &Live,
-    ) -> Result<(Plan, Context<'a>)> {
+    ) -> Result<(Observed, Context<'a>)> {
         let store = Store::memory(reach.endpoint());
         let (log, _) = reach.log();
         let log_host = declaration.topology().roles().log().clone();
@@ -702,11 +802,7 @@ impl<'a> Context<'a> {
         };
         let checking = async {
             let created: BTreeSet<Name> = guests.iter().cloned().chain(created.await).collect();
-            let hosts: Vec<Name> = (declaration.hosts().map(declaration::Host::name))
-                .filter(|host| !created.contains(*host))
-                .cloned()
-                .collect();
-            credentials.check(&hosts).await
+            credentials.check(&checked(declaration, &created)).await
         };
         let records = async {
             evaluate
@@ -726,37 +822,21 @@ impl<'a> Context<'a> {
             })
             .ok();
         let checked = checking.await;
-        let against = match &folded {
-            Some(folds) => Against::Newest(folds.borrow().declaration().cloned()),
-            None => Against::Nothing,
-        };
-        if let Some(folds) = &folded {
-            folds.borrow().kept(declaration.topology())?;
-            if let Some(newest) = folds.borrow().declaration() {
-                let assigned = declaration
-                    .hosts()
-                    .filter_map(|host| {
-                        let builder = build::builder(declaration, host)?;
-                        Some((host.name().clone(), builder.name().clone()))
-                    })
-                    .collect();
-                newest.payload.topology().building(&assigned)?;
-            }
-        }
-        let newest = against.newest().map(|newest| &newest.payload);
+        let newest = (folded.as_ref()).and_then(|folds| {
+            folds
+                .borrow()
+                .declaration()
+                .map(|newest| newest.payload.clone())
+        });
         // A host whose system the newest declaration names keeps that build, which the store
         // hosts hold; the closure of any other is added to the store, in order, through the one
         // daemon.
-        let mut builds = BTreeMap::new();
+        let mut hosts = Vec::new();
         let mut held = Vec::new();
         let mut reused = Vec::new();
-        let mut read = BTreeSet::new();
-        let mut requirements = BTreeMap::new();
+        let mut configurations = BTreeMap::new();
         for (host, id, builder, derivation, required) in evaluated {
-            let sealed = required.secrets.opened.sealed();
-            read.extend(sealed.map(|secret| secret.associated_data[0].clone()));
-            requirements.insert(host.clone(), required);
-            let named = newest.and_then(|newest| newest.builds().get(&id));
+            let named = newest.as_ref().and_then(|newest| newest.builds().get(&id));
             let build = match reuse(named, &derivation, builder) {
                 Some(build) => {
                     reused.push(build.clone());
@@ -770,47 +850,28 @@ impl<'a> Context<'a> {
                     build
                 }
             };
-            builds.insert(id, build);
-        }
-        let record = Declaration::new(declaration.topology().clone(), builds)?;
-        let mut changes = BTreeMap::new();
-        let mut reboots = BTreeSet::new();
-        for (host, id, change, _) in record.plan(newest) {
-            let held = newest.and_then(|newest| newest.builds().get(&id));
-            let build = record.builds().get(&id);
-            let (Change::Changes, Some(held), Some(build)) = (change, held, build) else {
-                continue;
-            };
             // A change whose systems do not read is shown without what it changes.
-            let held = SystemConfiguration::of_derivation(held.derivation.drv_path(), daemon);
-            let Ok(Some(held)) = held.await else { continue };
-            let declared = SystemConfiguration::of_derivation(build.derivation.drv_path(), daemon);
-            if let Ok(Some(declared)) = declared.await {
-                if held.reboots(&declared) {
-                    reboots.insert(host.clone());
+            if let Some(named) = named.filter(|named| named.system() != build.system()) {
+                let held = SystemConfiguration::of_derivation(named.derivation.drv_path(), daemon);
+                let held = held.await;
+                let declared =
+                    SystemConfiguration::of_derivation(build.derivation.drv_path(), daemon);
+                if let (Ok(Some(held)), Ok(Some(declared))) = (held, declared.await) {
+                    configurations.insert(host.clone(), (held, declared));
                 }
-                changes.insert(host, held.changes(&declared));
             }
+            hosts.push((host.clone(), id, build, required));
         }
-        let plan = Plan {
-            locket: declaration.name().clone(),
-            log: log_host,
-            against,
-            record,
+        let observed = Observed {
+            hosts,
+            configurations,
+            credentials: checked,
             mac: mac.as_ref().map(|mac| mac.host().name().clone()),
             unnamed: mac
                 .as_ref()
                 .filter(|mac| !mac.named())
                 .map(|_| nodename.clone()),
             guests,
-            changes,
-            reboots,
-            credentials: checked,
-            unread: (declaration.secrets().iter())
-                .filter(|secret| !read.contains(&secret.to_string()))
-                .cloned()
-                .collect(),
-            requirements,
             unnamed_files: declaration.unnamed()?,
         };
         let context = Context {
@@ -825,7 +886,127 @@ impl<'a> Context<'a> {
             log,
             folds: folded,
         };
-        Ok((plan, context))
+        Ok((observed, context))
+    }
+
+    /// Decides the plan from `observed` against the log's folds, when the log answered
+    /// ([`Plan::new`]).
+    ///
+    /// # Errors
+    ///
+    /// What [`Plan::new`] refuses.
+    fn plan(&self, observed: Observed) -> Result<Plan, Refusal> {
+        let folds = self.folds.as_ref().map(Folds::borrow);
+        Plan::new(self.declaration, folds.as_ref(), observed)
+    }
+}
+
+/// Returns the hosts of `declaration` whose credential `deploy` checks: each but `created`, the
+/// hosts this run creates, whose credential their image or disk holds as declared.
+fn checked(declaration: &declaration::Locket, created: &BTreeSet<Name>) -> Vec<Name> {
+    let hosts = declaration.hosts().map(declaration::Host::name);
+    hosts
+        .filter(|host| !created.contains(*host))
+        .cloned()
+        .collect()
+}
+
+/// What the machines section reads before it decides, by I/O alone ([`Context::observe`]).
+#[derive(Debug)]
+struct Observed {
+    /// Each host evaluated, with its id, its build, kept from the newest `Declaration` or added,
+    /// and what it requires of the locket.
+    hosts: Vec<(Name, Id<Host>, Build, Requirements)>,
+    /// The configurations of the system the newest `Declaration` names for each host whose
+    /// system changes and of the one declared, where both read.
+    configurations: BTreeMap<Name, (SystemConfiguration, SystemConfiguration)>,
+    /// What each host [`checked`] gives holds of its credential.
+    credentials: BTreeMap<Name, Held>,
+    /// This Mac's darwin host.
+    mac: Option<Name>,
+    /// This Mac's host name, when it names no declared host.
+    unnamed: Option<String>,
+    /// The guests of this Mac whose disk is absent.
+    guests: BTreeSet<Name>,
+    /// The entries beside the locket's file no locket of its chain names.
+    unnamed_files: Vec<PathBuf>,
+}
+
+impl Plan {
+    /// Decides the plan of `locket` from `observed`, against `folds`, the log's folds when it
+    /// answered: the `Declaration` of the observed builds, what changes on each host whose
+    /// system changes and whether its switch reboots it, and each secret no host reads.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::Declaration`]: a move of the log before both of its hosts reported
+    /// ([`Ref::kept`]), builds assigned to a builder that runs no system with the role
+    /// ([`protocol::Topology::building`]), and builds the topology refuses.
+    fn new(
+        locket: &declaration::Locket,
+        folds: Option<&Ref<'_>>,
+        observed: Observed,
+    ) -> Result<Plan, Refusal> {
+        let against = match folds {
+            Some(folds) => Against::Newest(folds.declaration().cloned()),
+            None => Against::Nothing,
+        };
+        if let Some(folds) = folds {
+            folds.kept(locket.topology())?;
+            if let Some(newest) = folds.declaration() {
+                let assigned = locket
+                    .hosts()
+                    .filter_map(|host| {
+                        let builder = build::builder(locket, host)?;
+                        Some((host.name().clone(), builder.name().clone()))
+                    })
+                    .collect();
+                newest.payload.topology().building(&assigned)?;
+            }
+        }
+        let Observed {
+            hosts,
+            configurations,
+            credentials,
+            mac,
+            unnamed,
+            guests,
+            unnamed_files,
+        } = observed;
+        let mut builds = BTreeMap::new();
+        let mut read = BTreeSet::new();
+        let mut requirements = BTreeMap::new();
+        for (host, id, build, required) in hosts {
+            let sealed = required.secrets.opened.sealed();
+            read.extend(sealed.map(|secret| secret.associated_data[0].clone()));
+            requirements.insert(host, required);
+            builds.insert(id, build);
+        }
+        let reboots = (configurations.iter())
+            .filter(|(_, (held, declared))| held.reboots(declared))
+            .map(|(host, _)| host.clone())
+            .collect();
+        let changes = (configurations.into_iter())
+            .map(|(host, (held, declared))| (host, held.changes(&declared)))
+            .collect();
+        Ok(Plan {
+            locket: locket.name().clone(),
+            log: locket.topology().roles().log().clone(),
+            against,
+            record: Declaration::new(locket.topology().clone(), builds)?,
+            mac,
+            unnamed,
+            guests,
+            changes,
+            reboots,
+            credentials,
+            unread: (locket.secrets().iter())
+                .filter(|secret| !read.contains(&secret.to_string()))
+                .cloned()
+                .collect(),
+            requirements,
+            unnamed_files,
+        })
     }
 }
 
@@ -936,10 +1117,7 @@ impl Plan {
                 // The plan read no `Declaration`: a newest one now is what the plan has not
                 // compared.
                 if folds.borrow().declaration().is_some() {
-                    bail!(
-                        "the log answered once the plan was made, holding a `Declaration` the \
-                         plan did not read; deploy again"
-                    );
+                    return Err(Refusal::Unread.into());
                 }
                 folds
             }
@@ -1054,12 +1232,7 @@ impl Created<'_> {
         let appended = committed
             .map(|offsets| offsets.start)
             .map_err(|error| match error {
-                log::Error::Conflict { .. } => {
-                    anyhow!(Help::new(
-                        "superseded by another deploy",
-                        "run `locket diff` again"
-                    ))
-                }
+                log::Error::Conflict { .. } => anyhow!(Refusal::Superseded),
                 error if error.is_timeout() => anyhow::Error::from(error).context(format!(
                     "timed out waiting for log host `{log_host}` to confirm the declaration"
                 )),
@@ -1335,6 +1508,10 @@ pub(crate) mod tests {
         assert!(held(Some(&membership("prod", B, "")), &installed).is_ok());
         assert!(held(Some(&installed), &membership("dev", B, relay)).is_ok());
         let moved = held(Some(&installed), &membership("dev", A, "")).expect_err("the relay moved");
+        assert!(
+            matches!(moved, Refusal::Relay { declared: None, .. }),
+            "{moved}"
+        );
         expect!["relay n0's differs from `https://relay.example.org/`, which this machine's membership pins at `/etc/locket/membership.toml`; moving the relay is not built"].assert_eq(&moved.to_string());
     }
 
@@ -2094,6 +2271,20 @@ pub(crate) mod tests {
         assert!(!Verb::Diff.asks(true, true));
     }
 
+    /// A publisher whose build here fails, and which publishes nothing.
+    #[derive(Debug)]
+    struct Unbuilt;
+
+    impl Publisher for Unbuilt {
+        async fn realise(&mut self, _: &Plan, _: &BTreeSet<Name>) -> Result<()> {
+            Err(anyhow!("failed to build the system of host `m`"))
+        }
+
+        async fn publish(self, _: Plan, _: &BTreeSet<Name>) -> Result<(ExitCode, Count)> {
+            panic!("a run whose build here failed publishes nothing")
+        }
+    }
+
     // A `deploy` whose plans change something asks first, and where standard input is no
     // terminal it cannot, so it is refused as a usage error with nothing changed; told not to
     // ask, it makes the changes. On a terminal the question would wait for its answer, so the
@@ -2105,39 +2296,59 @@ pub(crate) mod tests {
         }
         let layout = Layout::default();
         let live = Live::new(&layout);
+        for (ask, code, failed) in [
+            (true, ExitCode::from(USAGE), BTreeSet::new()),
+            (false, ExitCode::FAILURE, BTreeSet::from(["accounts"])),
+        ] {
+            let accounts = Ok(accounts::tests::unopened());
+            let deploy = Verb::Deploy { ask, reboot: false };
+            let sections = sections::<Unbuilt>(Ok(None), accounts, &None, deploy, layout, &live);
+            let (exited, summary) = sections.await;
+            assert_eq!((exited, summary.failed), (code, failed), "asked: {ask}");
+        }
+    }
+
+    // A `deploy` whose own build fails changes nothing: the accounts section, whose plan holds
+    // changes, does not run, and the machines are not published.
+    #[tokio::test]
+    async fn a_build_here_that_fails_changes_nothing() {
+        let layout = Layout::default();
+        let live = Live::new(&layout);
         let accounts = accounts::tests::unopened();
-        let deploy = Verb::Deploy {
-            ask: true,
-            reboot: false,
-        };
-        let (code, summary) = sections(
-            Ok(None),
-            Ok(accounts),
-            nothing,
-            &None,
-            deploy,
-            layout,
-            &live,
-        )
-        .await;
-        assert_eq!(code, ExitCode::from(USAGE));
-        assert_eq!(summary.failed, BTreeSet::new());
-        let accounts = accounts::tests::unopened();
+        assert_eq!(accounts.count().of(Mark::New), 1, "the accounts' plan");
+        let machines = Ok(Some((plan(&[("a", 1)], Against::Newest(None)), Unbuilt)));
         let deploy = Verb::Deploy {
             ask: false,
             reboot: false,
         };
-        let (code, summary) = sections(
-            Ok(None),
-            Ok(accounts),
-            nothing,
-            &None,
-            deploy,
-            layout,
-            &live,
-        )
-        .await;
+        let (code, summary) = sections(machines, Ok(accounts), &None, deploy, layout, &live).await;
         assert_eq!(code, ExitCode::FAILURE);
-        assert_eq!(summary.failed, BTreeSet::from(["accounts"]));
+        assert_eq!(summary.failed, BTreeSet::from(["machines"]));
+        assert_eq!(summary.changes, Count::default());
+    }
+
+    // A host this run creates, a guest of this Mac or a cloud host whose instance the accounts
+    // section creates, holds the declared credential from its image and is not checked; every
+    // other host is.
+    #[test]
+    fn created_hosts_are_not_credential_checked() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let file = dir.path().join("locket.toml");
+        let text = r#"
+            [locket]
+            name = "dev"
+            nixpkgs = "github:NixOS/nixpkgs/nixos-unstable"
+            [roles]
+            store = ["a"]
+            [hosts.a]
+            system = "x86_64-linux"
+            [hosts.b]
+            system = "x86_64-linux"
+        "#;
+        fs_err::write(&file, text).expect("the locket's file");
+        let root = Seed::<Root>::generate();
+        let locket = declaration::Locket::open(&file, &root).expect("the declaration");
+        assert_eq!(checked(&locket, &BTreeSet::from([name("b")])), [name("a")]);
+        assert_eq!(checked(&locket, &BTreeSet::new()), [name("a"), name("b")]);
     }
 }
