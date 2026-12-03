@@ -43,7 +43,7 @@ locket new         # writes locket.toml, and ~/.config/locket/key if there is no
 | `new [NAME]` | Start a locket, make it a chain (`new chain`), or add a locket to a chain | `locket new` |
 | `seal <PATH>` | Seal a secret into a `.secret` file at PATH; `--from OLD` seals a moved one again | `locket seal users/alice/secrets/netrc.secret` |
 | `update [INPUT]...` | Update the locket's pinned inputs; writes the lock file only | `locket update nixpkgs` |
-| `image <HOST>` | Build the disk image a machine of its own boots, written to `HOST.raw` | `locket image server` |
+| `image <HOST>` | Build the disk image a machine of its own boots, written below `~/.cache/locket/` (`$XDG_CACHE_HOME`), and print its path | `sudo dd if=$(locket image server) of=/dev/sdX` |
 
 The one option, `-C <DIR>`, runs a command as if started in DIR. A command runs on the nearest
 locket, from the current directory up: a `locket.toml`, or a `chain/` of several. In a chain,

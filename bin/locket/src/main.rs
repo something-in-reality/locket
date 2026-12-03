@@ -150,9 +150,11 @@ Examples:
 
 /// What `image` writes.
 const IMAGE: &str = "\
-Writes HOST.raw in the current directory: the disk a NixOS host on a machine
-of its own boots from. deploy creates the others: a Mac, run on it; a guest,
-run on its hypervisor; a cloud host's instance.";
+Writes the disk a NixOS host on a machine of its own boots from to
+locket/LOCKET/HOST.raw below the cache directory ($XDG_CACHE_HOME, else
+~/.cache), replacing the one written before, and prints its path. deploy
+creates the others: a Mac, run on it; a guest, run on its hypervisor; a cloud
+host's instance.";
 
 /// The topics and examples of `log`.
 const LOG: &str = "\

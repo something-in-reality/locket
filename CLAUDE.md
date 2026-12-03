@@ -95,9 +95,9 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
   the locket's key signed.
 - **Hosts.** Every host runs `locket daemon`, one process over its service manager (systemd on
   NixOS, launchd on a Mac), which follows the log, switches the host and reports what it runs.
-  Each kind of machine comes to exist one way (`bin/locket/src/create.rs`):
-  a Mac by `deploy` on it; a machine of its own from the image `locket image` writes; a guest by
-  `deploy` on its Mac, run by the hypervisor (an input of locket's flake); a cloud host by
+  Each kind of machine comes to exist one way (`bin/locket/src/create.rs`): a Mac by `deploy` on
+  it; a machine of its own from the image `locket image` writes below `~/.cache/locket/`; a guest
+  by `deploy` on its Mac, run by the hypervisor (an input of locket's flake); a cloud host by
   `deploy`'s accounts section, in the project its `system` or `[defaults] project` names. A cloud
   host holding `builder` needs about 8 GB of memory, to build locket. A Mac's system writes each
   guest's file for the hypervisor (`nix/darwin/guests.nix`, its keys in the hypervisor's

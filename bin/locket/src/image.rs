@@ -1,8 +1,11 @@
 //! `locket image [LOCKET/]HOST`: the disk a NixOS host on a machine of its own boots, the image the
-//! host boots stamped with its credential ([`Disks::write`]), at `./<host>.raw`. Every other host
-//! is created elsewhere ([`crate::create`]), and the refusal names where.
+//! host boots stamped with its credential ([`Disks::write`]), at `<locket>/<host>.raw` below
+//! locket's cache directory ([`settings::cache`]). Every other host is created elsewhere
+//! ([`crate::create`]), and the refusal names where.
 
-use std::path::PathBuf;
+use std::fs::DirBuilder;
+use std::io;
+use std::os::unix::fs::DirBuilderExt as _;
 
 use anyhow::{Context as _, Result, bail};
 use declaration::Machine;
@@ -12,13 +15,14 @@ use crate::create::Disks;
 use crate::settings::{self, HostRef, Settings};
 
 /// Builds the image the declaration gives `host`, a NixOS host on a machine of its own, through
-/// the local nix daemon and its remote builders, and writes it with the host's credential at
-/// `./<host>.raw`. Refuses a Mac, a guest and a cloud host, each naming the run that creates it,
-/// and a file already there.
+/// the local nix daemon and its remote builders, writes it with the host's credential at
+/// `<locket>/<host>.raw` below locket's cache directory, in place of the one written before, and
+/// prints its path. The image holds the host's seed, so it and its directories are the user's
+/// alone. Refuses a Mac, a guest and a cloud host, each naming the run that creates it.
 pub(crate) async fn run(settings: &Settings, host: &HostRef) -> Result<()> {
     let root = settings::root()?;
     let infrastructure = settings.top()?;
-    let (_, file) = settings.locket_of(&infrastructure, host)?;
+    let (locket, file) = settings.locket_of(&infrastructure, host)?;
     let declaration = settings::open(&file, &root)?;
     let host = &host.host;
     let declared = declaration.host(host)?;
@@ -36,9 +40,18 @@ pub(crate) async fn run(settings: &Settings, host: &HostRef) -> Result<()> {
              instance"
         ),
     }
-    let path = PathBuf::from(format!("{host}.raw"));
-    if path.exists() {
-        bail!("`{}` already exists; move it away", path.display());
+    let directory = settings::cache()?.join(locket.as_str());
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&directory)
+        .with_context(|| format!("failed to create `{}`", directory.display()))?;
+    let path = directory.join(format!("{host}.raw"));
+    // An image not written before is nothing to replace.
+    if let Err(error) = fs_err::remove_file(&path)
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        return Err(error.into());
     }
     let mut daemon = Daemon::connect(Daemon::SOCKET)
         .await
@@ -54,9 +67,7 @@ pub(crate) async fn run(settings: &Settings, host: &HostRef) -> Result<()> {
     } else {
         format!("the base {} image", declared.platform())
     };
-    println!(
-        "wrote {}: {kind}, {built}, with host `{host}`'s credential",
-        path.display()
-    );
+    eprintln!("wrote {kind}, {built}, with host `{host}`'s credential");
+    println!("{}", path.display());
     Ok(())
 }

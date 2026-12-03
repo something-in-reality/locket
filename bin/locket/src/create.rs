@@ -4,7 +4,7 @@
 //! | `Machine` | Created by | How |
 //! |---|---|---|
 //! | `Own`, a Darwin platform | `locket deploy` on the Mac | switched there while the log holds no `Status` of it ([`switch`]) |
-//! | `Own`, a Linux platform | its owner, from `locket image <host>` | [`Disks::write`] to `<host>.raw`, which the machine boots |
+//! | `Own`, a Linux platform | its owner, from `locket image <host>` | [`Disks::write`] to `<host>.raw` in locket's cache, which the machine boots |
 //! | `Guest` | `locket deploy` on its hypervisor | [`Disks::write`] to its disk ([`guest`]), which the Mac's launchd agent boots |
 //! | `Cloud` | `locket deploy`'s accounts section | [`Disks`] as [`provision::Images`]: the image its instance boots, which the project keeps once imported, and its credential as a volume ([`build::volume`]); refused before the project changes when the project keeps no such image and this machine cannot build it ([`Disks::unbuildable`]) |
 //!

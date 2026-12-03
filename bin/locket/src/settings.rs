@@ -2,7 +2,8 @@
 //! `-C` or the current directory as git finds its root: the nearest directory holding
 //! `locket.toml` or `chain/`. A command that takes a locket's name uses it; otherwise the only
 //! locket, or the one chosen at a terminal. The key is `LOCKET_KEY`, by default `locket/key`
-//! below the user's configuration directory.
+//! below the user's configuration directory; what locket writes to keep, as an image, is below
+//! `locket/` of the user's cache directory, each by the XDG Base Directory specification.
 //!
 //! A command that reads the locket's files opens it ([`Settings::declaration`]). A command that
 //! reaches the locket's hosts reads its name and pinned identity alone ([`Settings::source`]):
@@ -26,6 +27,9 @@ const KEY_VARIABLE: &str = "LOCKET_KEY";
 
 /// The key's path below the user's configuration directory.
 const KEY: &str = "locket/key";
+
+/// locket's directory below the user's cache directory.
+const CACHE: &str = "locket";
 
 /// Where `locket` runs: the directory it finds its locket from.
 #[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
@@ -281,6 +285,17 @@ pub(crate) fn key() -> Result<PathBuf> {
     .ok_or_else(|| anyhow!("key path not found: no home directory; set `{KEY_VARIABLE}`"))
 }
 
+/// Returns locket's cache directory: [`CACHE`] below the user's cache directory.
+pub(crate) fn cache() -> Result<PathBuf> {
+    base(
+        std::env::var_os("XDG_CACHE_HOME"),
+        std::env::home_dir(),
+        ".cache",
+    )
+    .map(|directory| directory.join(CACHE))
+    .ok_or_else(|| anyhow!("cache directory not found: no home directory"))
+}
+
 /// Reads the key. A key missing at its path is refused with the command that creates one: only
 /// `locket new` writes a key.
 pub(crate) fn root() -> Result<Seed<Root>> {
@@ -334,20 +349,28 @@ fn choose(several: &[Name]) -> Result<Name> {
 }
 
 /// Returns the key's path: `variable` when set, else [`KEY`] below the user's configuration
-/// directory by the XDG Base Directory specification, which locket follows on Linux and macOS
-/// alike: `xdg_config_home` when it is absolute, else `.config` below `home`.
+/// directory, `xdg_config_home` or `.config` below `home` ([`base`]).
 fn key_path(
     variable: Option<std::ffi::OsString>,
     xdg_config_home: Option<std::ffi::OsString>,
     home: Option<PathBuf>,
 ) -> Option<PathBuf> {
-    variable.map(PathBuf::from).or_else(|| {
-        xdg_config_home
-            .map(PathBuf::from)
-            .filter(|directory| directory.is_absolute())
-            .or_else(|| home.map(|home| home.join(".config")))
-            .map(|directory| directory.join(KEY))
-    })
+    variable
+        .map(PathBuf::from)
+        .or_else(|| base(xdg_config_home, home, ".config").map(|directory| directory.join(KEY)))
+}
+
+/// Returns a base directory of the XDG Base Directory specification, which locket follows on
+/// Linux and macOS alike: `variable`'s value when it is absolute, else `default` below `home`.
+fn base(
+    variable: Option<std::ffi::OsString>,
+    home: Option<PathBuf>,
+    default: &str,
+) -> Option<PathBuf> {
+    variable
+        .map(PathBuf::from)
+        .filter(|directory| directory.is_absolute())
+        .or_else(|| home.map(|home| home.join(default)))
 }
 
 #[cfg(test)]
@@ -536,7 +559,8 @@ log = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
     }
 
     // The key is `LOCKET_KEY`, else `locket/key` below the configuration directory:
-    // `XDG_CONFIG_HOME` when it is absolute, else `~/.config`, on either platform.
+    // `XDG_CONFIG_HOME` when it is absolute, else `~/.config`, on either platform; the cache
+    // directory likewise `XDG_CACHE_HOME`, else `~/.cache`.
     #[test]
     fn key_is_named_by_its_variable_or_below_the_configuration_directory() {
         let home = || Some(PathBuf::from("/home/dyl"));
@@ -557,6 +581,14 @@ log = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
             Some(PathBuf::from("/home/dyl/.config/locket/key"))
         );
         assert_eq!(key_path(None, None, None), None);
+        assert_eq!(
+            base(None, home(), ".cache"),
+            Some(PathBuf::from("/home/dyl/.cache"))
+        );
+        assert_eq!(
+            base(Some("/c".into()), home(), ".cache"),
+            Some(PathBuf::from("/c"))
+        );
     }
 
     // A key missing at its path is refused with the command that creates one, and nothing is
