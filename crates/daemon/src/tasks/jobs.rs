@@ -5,7 +5,8 @@
 //! conditional on the `run` topic's newest record: of builders racing for a job one takes it, and
 //! a conflict sends the others back to the folds. For each target it installs the `.drv` file's
 //! closure from the submitter and the store hosts and builds it, as a builder builds a host's
-//! system ([`Installer::build`]), writing each build log line to a file; then it adds the
+//! system ([`Installer::build`]), writing each build log line to a file in `builder/jobs/`,
+//! which holds the running job's files alone; then it adds the
 //! outputs' closures and the log to its blob store and appends the `Finished` run. A job
 //! withdrawn while it runs is left, its run finished with the withdrawal. The blobs of the newest
 //! [`KEPT`] jobs it finished stay tagged `job/` on its store, a function of the `run` fold, so the
@@ -147,6 +148,7 @@ impl Jobs {
         daemon: &mut Daemon,
     ) -> Result<(State, Vec<TempTag>)> {
         let offset = record.offset;
+        clear(&self.dir)?;
         let path = self.dir.join(format!("{offset}.log"));
         let mut file = std::io::BufWriter::new(fs_err::File::create(&path)?);
         let mut built = Vec::new();
@@ -247,6 +249,19 @@ impl Jobs {
     }
 }
 
+/// Empties `dir`, which holds the files of the job running: its log and its outputs' links.
+///
+/// # Errors
+///
+/// The directory failing to be removed or created.
+fn clear(dir: &Path) -> std::io::Result<()> {
+    match fs_err::remove_dir_all(dir) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    fs_err::create_dir_all(dir)
+}
+
 impl Reconcile for Jobs {
     const TASK: &'static str = "jobs";
 
@@ -294,6 +309,7 @@ impl Reconcile for Jobs {
                 .await?
                 .start;
             info!(job = %record.offset, %offset, "finished the job");
+            clear(&self.dir)?;
             self.runs
                 .wait_for(|runs| {
                     runs.get(record.offset)

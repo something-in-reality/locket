@@ -9,7 +9,7 @@
 //! names for the log follows it into its own store until its leader hands it over (`seat`). On a
 //! Mac it opens the host's secrets; on NixOS `locket-secrets.service` does. It runs its tasks in
 //! one set: converge on every host, the task that keeps the blob store's tags beside a blob
-//! store, the builder on a builder, and on NixOS the journal's forwarder. Each task decides from
+//! store, the builder and its build jobs on a builder, and on NixOS the journal's forwarder. Each task decides from
 //! the log's folds through `protocol`'s pure decisions. The process runs until its service manager
 //! stops it or a task fails, when it exits and the service manager starts it again.
 //!
@@ -23,10 +23,19 @@
 //! notification of the service manager, its diagnostics, what it reports of the machine and its
 //! switch; `systemd`, NixOS's under systemd: the credential, the state directory, `sd_notify`,
 //! the journal, NixOS's links, the trial and the switch; [`darwin`], a Mac's under launchd, and
-//! its switch; `tasks`, converge, the builder and the blob store's tags, each a reconcile that one
+//! its switch; `tasks`, converge, the builder, its jobs and the blob store's tags, each a reconcile that one
 //! driver runs on the log's folds; and what those share: the closure installer and the secrets.
 //! The crate depends on neither `declaration`, `build` nor `provision`: a running host reads no
 //! declaration.
+//!
+//! # Build jobs
+//!
+//! A builder takes the build jobs `locket build` submits for its own platform, one at a time, the
+//! oldest first ([`protocol::job`]): it installs each derivation's `.drv` closure from the
+//! submitter and the store hosts, builds it as it builds a host's system, and appends the
+//! outcome with the build log and each output's closure as blobs, which it keeps for its newest
+//! 16 finished jobs. A job withdrawn while it runs ends its build. A builder restarted while it
+//! runs a job runs it again; a host of a release before jobs leaves the `job` topic unread.
 //!
 //! # State
 //!
@@ -39,6 +48,7 @@
 //! | `log/` in the state directory | the log's server, and converge before a switch that gives the host the log's seed | nothing on the leader: it is the source; on a follower, the leader's store |
 //! | `blobs/` | the blob store | the closures the folds name for the host |
 //! | `builder/systems/<host>` | the builder | the hosts the newest `Declaration` assigns it |
+//! | `builder/jobs/` | the builder's jobs | the job it runs: its build log and its outputs' links |
 //! | `journal-cursor` | the forwarder | the journal: the last entry the log answered for |
 //! | `ssh/` | ssh's server | the host's seed and the users it carries |
 //! | `trial` | the switch and the confirming process | a switch under way |
