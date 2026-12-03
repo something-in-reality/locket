@@ -243,8 +243,11 @@ impl Store {
         Ok(kept::read(self, prefix).await?.0.0)
     }
 
-    /// Makes the store keep `content` whole, from `providers` in order with iroh-blobs'
-    /// [`Downloader`]. The endpoint's own id is skipped.
+    /// Makes the store keep `content`: for a caller that only keeps the bytes; a caller that
+    /// reads them calls [`Store::hold`].
+    ///
+    /// What the store lacks comes from `providers` in order, with iroh-blobs' [`Downloader`];
+    /// the endpoint's own id is skipped.
     ///
     /// A store without an archive holds the content on its disk. It fetches the content's
     /// verified sizes first; if the disk lacks room for the rest, the fetch stops before writing
@@ -288,10 +291,11 @@ impl Store {
         }
     }
 
-    /// Holds `content` whole on the store's disk until the returned temporary tag drops, for a
-    /// reader: what the disk lacks is restored from the archive, verified by its BLAKE3, an
-    /// archive that fails logged at `debug`, and the rest fetched from `providers` as
-    /// [`Store::fetch`] does.
+    /// Holds `content` whole on the store's disk until the returned temporary tag drops: for a
+    /// caller that reads the bytes; a caller that only keeps them calls [`Store::fetch`].
+    ///
+    /// What the disk lacks is restored from the archive, verified by its BLAKE3, an archive that
+    /// fails logged at `debug`, and the rest fetched from `providers` as [`Store::fetch`] does.
     ///
     /// # Errors
     ///
