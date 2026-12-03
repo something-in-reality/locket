@@ -1126,6 +1126,7 @@ fn a_host_runs_the_apps_it_names() {
             1,
         )
     });
+    with_gateway(dir.path());
     let declaration = open(dir.path()).expect("the declaration");
     let dev_5 = declaration.host(&name("dev-5")).expect("a host");
     assert_eq!(
@@ -1151,6 +1152,90 @@ fn a_host_runs_the_apps_it_names() {
     let refused = open(dir.path()).expect_err("an app without its file");
     assert_eq!(refused.to_string(), "unknown app `site` of host `dev-5`");
     assert_eq!(refused.help(), Some("write `apps/site.nix`"));
+}
+
+/// Adds the cloud host `edge`, in project `acme-infra`, holding `gateway`.
+fn with_gateway(dir: &Path) {
+    rewrite(dir, MANIFEST, |text| {
+        text.replacen("[roles]\n", "[roles]\ngateway = [\"edge\"]\n", 1)
+            + "\n[hosts.edge]\nsystem = { project = \"acme-infra\", zone = \"us-central1-a\", \
+             machine-type = \"c4a-standard-1\", disk = \"20GiB\" }\n"
+    });
+    let projects = dir.join("accounts/google-cloud");
+    fs::create_dir_all(&projects).expect("the provider");
+    fs::write(projects.join("acme-infra.toml"), "").expect("the project");
+}
+
+// A host that runs an app stating a `domain` needs `gateway`: without it the locket is refused,
+// naming the role and its definition. `gateway` holds one cloud host: a second host, or a host
+// that is not a cloud host, is refused with the definition.
+#[test]
+fn an_app_with_a_domain_needs_the_gateway() {
+    let dir = fixture_copy();
+    let apps = dir.path().join("apps");
+    fs::create_dir_all(&apps).expect("apps/");
+    let site = "{ source = \"github:o/site\"; domain = \"example.org\"; }\n";
+    fs::write(apps.join("site.nix"), site).expect("an app");
+    let zones = dir.path().join("accounts/cloudflare");
+    fs::create_dir_all(&zones).expect("the provider");
+    fs::write(zones.join("example.org.toml"), "").expect("the zone");
+    rewrite(dir.path(), MANIFEST, |text| {
+        text.replacen("[hosts.dev-5]\n", "[hosts.dev-5]\napps = [\"site\"]\n", 1)
+    });
+    let refused = open(dir.path()).expect_err("a domain and no gateway");
+    assert_eq!(
+        refused.to_string(),
+        "missing role `gateway` for domain `example.org` of app `site` on host `dev-5`"
+    );
+    let help = refused.help().expect("the definition");
+    assert!(help.starts_with("`gateway` terminates HTTPS"), "{help}");
+    assert!(
+        help.contains("needed when a host runs an app that states a `domain`"),
+        "{help}"
+    );
+
+    with_gateway(dir.path());
+    let declaration = open(dir.path()).expect("the declaration");
+    let gateway = declaration.gateway().expect("the gateway");
+    assert_eq!(gateway.name(), &name("edge"));
+    assert!(
+        declaration
+            .topology()
+            .roles()
+            .held(&name("edge"))
+            .next()
+            .is_none()
+    );
+
+    for (case, roles, found) in [
+        (
+            "a second host",
+            "gateway = [\"edge\", \"dev-5\"]",
+            "second host `dev-5` in role `gateway`",
+        ),
+        (
+            "no cloud host",
+            "gateway = [\"dev-5\"]",
+            "role `gateway` not permitted on host `dev-5`",
+        ),
+        (
+            "a host twice",
+            "gateway = [\"edge\", \"edge\"]",
+            "duplicate host `edge` in role `gateway`",
+        ),
+    ] {
+        let edited = tempfile::tempdir().expect("a directory");
+        copy(dir.path(), edited.path(), |_| true);
+        rewrite(edited.path(), MANIFEST, |text| {
+            text.replacen("gateway = [\"edge\"]", roles, 1)
+        });
+        let refused = open(edited.path()).expect_err(case);
+        assert!(
+            chain(&refused).contains(found),
+            "{case}: {}",
+            chain(&refused)
+        );
+    }
 }
 
 // Every entry beside the locket's file that no locket of its chain names is listed: a module, a

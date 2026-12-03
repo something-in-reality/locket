@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 
 use identity::{Name, RelayUrl};
 use nix::{FileSystemObject, FlakeRef, Platform};
-use protocol::Roles;
 use provision::{ACCOUNTS, Provider};
 use serde::de::{Error as _, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -106,6 +105,27 @@ pub(crate) struct Document {
     defaults: (),
 }
 
+/// `[roles]`, read: the roles the log's topology holds, and the gateway's hosts, which the locket's
+/// file alone holds ([`crate::Role`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Roles {
+    /// `store` and `builder`, as each `Declaration`'s topology holds them.
+    pub(crate) topology: protocol::Roles,
+    /// `gateway`'s hosts.
+    pub(crate) gateway: Vec<Name>,
+}
+
+impl Roles {
+    /// Returns each role of the locket's file with each host that holds it: the topology's, then
+    /// `gateway`'s.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (crate::Role, &Name)> {
+        let topology = self.topology.iter();
+        let topology = topology.map(|(role, host)| (crate::Role::from(role), host));
+        let gateway = self.gateway.iter().map(|host| (crate::Role::Gateway, host));
+        topology.chain(gateway)
+    }
+}
+
 /// `[roles]` as written: each role a list of hosts. `store` names the hosts of the object store,
 /// the first of them holding the log.
 #[derive(Deserialize)]
@@ -115,6 +135,8 @@ struct WrittenRoles {
     store: Vec<Name>,
     #[serde(default, deserialize_with = "role")]
     builder: Vec<Name>,
+    #[serde(default, deserialize_with = "role")]
+    gateway: Vec<Name>,
     /// `log`, refused, naming `store`.
     #[serde(default, rename = "log", deserialize_with = "refuse_split")]
     _log: (),
@@ -131,17 +153,26 @@ fn refuse_split<'de, D: Deserializer<'de>>(_: D) -> std::result::Result<(), D::E
     ))
 }
 
-/// Reads `[roles]` through [`Roles::new`]: each `store` host holds the object store and the
-/// first the log. A `store` naming no host, or a role naming one host twice, is refused in the
-/// file's words.
+/// Reads `[roles]`, the topology's through [`protocol::Roles::new`]: each `store` host holds the
+/// object store and the first the log. A `store` naming no host, or a role naming one host twice,
+/// is refused in the file's words.
 fn roles<'de, D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Roles, D::Error> {
-    let written_roles = WrittenRoles::deserialize(deserializer)?;
-    Roles::new(written_roles.store, written_roles.builder).map_err(|error| match error {
-        protocol::Error::Twice { role, found } => D::Error::custom(format!(
-            "duplicate host `{found}` in role `{}`",
-            crate::Role::from(role)
-        )),
-        error => D::Error::custom(error),
+    let written = WrittenRoles::deserialize(deserializer)?;
+    let twice = |role: crate::Role, found: &Name| {
+        D::Error::custom(format!("duplicate host `{found}` in role `{role}`"))
+    };
+    let mut seen = BTreeSet::new();
+    if let Some(found) = written.gateway.iter().find(|host| !seen.insert(*host)) {
+        return Err(twice(crate::Role::Gateway, found));
+    }
+    let topology =
+        protocol::Roles::new(written.store, written.builder).map_err(|error| match error {
+            protocol::Error::Twice { role, found } => twice(crate::Role::from(role), &found),
+            error => D::Error::custom(error),
+        })?;
+    Ok(Roles {
+        topology,
+        gateway: written.gateway,
     })
 }
 
@@ -279,8 +310,7 @@ impl Document {
             .find(|(_, host)| !self.hosts.contains_key(*host))
         {
             return Err(Error::declared(format!(
-                "unknown host `{host}` in role `{}`",
-                crate::Role::from(role)
+                "unknown host `{host}` in role `{role}`"
             )));
         }
         for (host, declared) in &self.hosts {
@@ -293,13 +323,18 @@ impl Document {
                 )));
             }
         }
-        let mut roles = self
-            .roles
-            .iter()
-            .map(|(role, host)| (crate::Role::from(role), host));
-        if let Some((role, host)) =
-            roles.find(|(role, host)| !role.admits(Class::from(self.platform(host))))
-        {
+        if let [_, second, ..] = self.roles.gateway.as_slice() {
+            let role = crate::Role::Gateway;
+            return Err(Error::declared_with_help(
+                format!("second host `{second}` in role `{role}`"),
+                format!("`{role}` {}", role.definition()),
+            ));
+        }
+        let admits = |(role, host): &(crate::Role, &Name)| {
+            let machine = &self.hosts[*host].machine;
+            role.admits(Class::from(self.platform(host)), machine)
+        };
+        if let Some((role, host)) = self.roles.iter().find(|held| !admits(held)) {
             return Err(Error::declared_with_help(
                 format!("role `{role}` not permitted on host `{host}`"),
                 format!("`{role}` {}", role.definition()),
@@ -496,7 +531,13 @@ mod tests {
                builder = ["b"]"#,
         ))
         .expect("the declaration");
-        let held = |host| document.roles.held(&name(host)).collect::<Vec<_>>();
+        let held = |host| {
+            document
+                .roles
+                .topology
+                .held(&name(host))
+                .collect::<Vec<_>>()
+        };
         assert_eq!(held("a"), [Role::Log, Role::Object]);
         assert_eq!(held("b"), [Role::Object, Role::Builder]);
         for (roles, named) in [
@@ -562,7 +603,11 @@ mod tests {
         assert_eq!(document.platform(&name("laptop")), Platform::Aarch64Darwin);
         let roles = "store = [\"laptop\"]\nbuilder = [\"a\"]";
         let document = parse(&with_darwin(roles)).expect("the log and an object host on a Mac");
-        let held = document.roles.held(&name("laptop")).collect::<Vec<_>>();
+        let held = document
+            .roles
+            .topology
+            .held(&name("laptop"))
+            .collect::<Vec<_>>();
         assert_eq!(held, [Role::Log, Role::Object]);
         let roles = "store = [\"a\"]\nbuilder = [\"a\", \"laptop\"]";
         let refusal = parse(&with_darwin(roles)).expect_err(roles);
@@ -855,7 +900,7 @@ mod tests {
     fn host_name_may_begin_with_a_digit() {
         let text = with("store = [\"012\"]").replacen("[hosts.a]", "[hosts.012]", 1);
         let document = parse(&text).expect("the declaration");
-        assert_eq!(*document.roles.log(), name("012"));
+        assert_eq!(*document.roles.topology.log(), name("012"));
         assert_eq!(document.platform(&name("012")), Platform::Aarch64Linux);
     }
 

@@ -51,6 +51,7 @@ pub struct Locket {
     nix_darwin: Option<FlakeRef>,
     topology: Topology,
     hosts: BTreeMap<Name, Host>,
+    gateway: Option<Name>,
     apps: BTreeMap<AppName, App>,
     secrets: Vec<Secret>,
     log: Sealed,
@@ -99,6 +100,10 @@ impl Locket {
             })
         })?;
         let document = &manifest.document;
+        let gateway = document.roles.gateway.first().cloned();
+        if gateway.is_none() {
+            needs_no_gateway(&hosts, &apps)?;
+        }
         let ids = document
             .hosts
             .keys()
@@ -107,14 +112,15 @@ impl Locket {
         let declared = &document.locket;
         let pinned = Pinned::derive(&locket, declared.relay.clone());
         Ok(Locket {
-            log: locket.seal_log(document.roles.log()),
+            log: locket.seal_log(document.roles.topology.log()),
             nixpkgs: declared.nixpkgs.clone(),
             nix_darwin: declared.nix_darwin.clone(),
-            topology: Topology::new(ids, document.roles.clone())?,
+            topology: Topology::new(ids, document.roles.topology.clone())?,
             name: manifest.name,
             file: manifest.file,
             locket: pinned,
             hosts,
+            gateway,
             apps,
             secrets,
             directory: manifest.directory,
@@ -174,6 +180,12 @@ impl Locket {
     #[must_use]
     pub fn apps(&self) -> &BTreeMap<AppName, App> {
         &self.apps
+    }
+
+    /// Returns the host that holds `gateway`, if one does.
+    #[must_use]
+    pub fn gateway(&self) -> Option<&Host> {
+        self.gateway.as_ref().map(|name| &self.hosts[name])
     }
 
     /// Returns the guests of `hypervisor`, in the order of their names.
@@ -260,6 +272,25 @@ fn served(apps: &BTreeMap<AppName, App>, zones: &std::collections::BTreeSet<Stri
                 ),
             ));
         }
+    }
+    Ok(())
+}
+
+/// Refuses a host of `hosts` that runs an app of `apps` stating a `domain`, in a locket with no
+/// `gateway`, naming the role.
+fn needs_no_gateway(hosts: &BTreeMap<Name, Host>, apps: &BTreeMap<AppName, App>) -> Result<()> {
+    for host in hosts.values() {
+        let mut served = host.apps().iter();
+        let Some((app, domain)) = served.find_map(|app| Some((app, apps.get(app)?.domain()?)))
+        else {
+            continue;
+        };
+        let host = host.name();
+        let role = crate::Role::Gateway;
+        return Err(Error::declared_with_help(
+            format!("missing role `{role}` for domain `{domain}` of app `{app}` on host `{host}`"),
+            format!("`{role}` {}", role.definition()),
+        ));
     }
     Ok(())
 }
