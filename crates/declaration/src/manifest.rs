@@ -7,7 +7,7 @@ use identity::{Name, RelayUrl};
 use nix::{FileSystemObject, FlakeRef, Platform};
 use protocol::Roles;
 use provision::{ACCOUNTS, Provider};
-use serde::de::Error as _;
+use serde::de::{Error as _, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
 use crate::error::{Error, Result};
@@ -97,12 +97,68 @@ pub(crate) struct Manifest {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Document {
     pub(crate) locket: Locket,
+    #[serde(deserialize_with = "roles")]
     pub(crate) roles: Roles,
     #[serde(default)]
     pub(crate) hosts: BTreeMap<Name, Declared>,
     /// `[defaults]`, refused with what states each of its keys.
     #[serde(default, deserialize_with = "refuse_defaults")]
     defaults: (),
+}
+
+/// `[roles]` as written: each role a list of hosts.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WrittenRoles {
+    #[serde(deserialize_with = "role")]
+    log: Vec<Name>,
+    #[serde(default, deserialize_with = "role")]
+    object: Vec<Name>,
+    #[serde(default, deserialize_with = "role")]
+    builder: Vec<Name>,
+}
+
+/// Reads `[roles]`, each role a list of hosts, through [`Roles::new`]; a `log` of other than one
+/// host is refused.
+fn roles<'de, D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Roles, D::Error> {
+    let written = WrittenRoles::deserialize(deserializer)?;
+    let mut log = written.log.into_iter();
+    let (Some(host), None) = (log.next(), log.next()) else {
+        return Err(D::Error::custom(
+            "invalid `log`: the log is held by one host; replicas are not built",
+        ));
+    };
+    Roles::new(host, written.object, written.builder).map_err(D::Error::custom)
+}
+
+/// Reads a role's hosts, a list; a bare host is refused, naming the list form.
+fn role<'de, D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Vec<Name>, D::Error> {
+    struct Hosts;
+    impl<'de> Visitor<'de> for Hosts {
+        type Value = Vec<Name>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a list of hosts")
+        }
+
+        fn visit_str<E: serde::de::Error>(self, host: &str) -> std::result::Result<Self::Value, E> {
+            Err(E::custom(format!(
+                "unsupported host `{host}`: a role is a list of hosts, `[\"{host}\"]`"
+            )))
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> std::result::Result<Self::Value, A::Error> {
+            let mut hosts = Vec::new();
+            while let Some(host) = seq.next_element()? {
+                hosts.push(host);
+            }
+            Ok(hosts)
+        }
+    }
+    deserializer.deserialize_any(Hosts)
 }
 
 /// Refuses `[defaults]`, naming what states each of its keys.
@@ -425,7 +481,7 @@ mod tests {
     #[test]
     fn roles_name_their_hosts_and_hold_to_their_cardinality() {
         let document = parse(&with(
-            r#"log = "a"
+            r#"log = ["a"]
                object = ["a", "b"]
                builder = ["b"]"#,
         ))
@@ -436,19 +492,31 @@ mod tests {
         for (roles, named) in [
             (
                 r#"log = ["a", "b"]"#,
-                "invalid type: sequence, expected a string",
+                "invalid `log`: the log is held by one host; replicas are not built",
+            ),
+            (
+                "log = []",
+                "invalid `log`: the log is held by one host; replicas are not built",
+            ),
+            (
+                "log = \"a\"",
+                "unsupported host `a`: a role is a list of hosts, `[\"a\"]`",
+            ),
+            (
+                "log = [\"a\"]\nbuilder = \"b\"",
+                "unsupported host `b`: a role is a list of hosts, `[\"b\"]`",
             ),
             (r#"object = ["a"]"#, "missing field `log`"),
             (
-                "log = \"a\"\nbuilder = [\"b\", \"b\"]",
+                "log = [\"a\"]\nbuilder = [\"b\", \"b\"]",
                 "duplicate host `b` in role `builder`",
             ),
             (
-                "log = \"a\"\nbuilder = [\"ghost\"]",
+                "log = [\"a\"]\nbuilder = [\"ghost\"]",
                 "unknown host `ghost` in role `builder`",
             ),
-            ("log = \"ghost\"", "unknown host `ghost` in role `log`"),
-            ("log = \"a\"\nstore = [\"a\"]", "unknown field `store`"),
+            ("log = [\"ghost\"]", "unknown host `ghost` in role `log`"),
+            ("log = [\"a\"]\nstore = [\"a\"]", "unknown field `store`"),
         ] {
             let refusal = chain(&parse(&with(roles)).expect_err(roles));
             assert!(refusal.contains(named), "{roles}: {refusal}");
@@ -469,20 +537,20 @@ mod tests {
     #[test]
     fn darwin_host_holds_no_builder() {
         let document =
-            parse(&with_darwin("log = \"a\"\nbuilder = [\"a\"]")).expect("the declaration");
+            parse(&with_darwin("log = [\"a\"]\nbuilder = [\"a\"]")).expect("the declaration");
         assert_eq!(document.platform(&name("laptop")), Platform::Aarch64Darwin);
-        let roles = "log = \"laptop\"\nobject = [\"laptop\"]\nbuilder = [\"a\"]";
+        let roles = "log = [\"laptop\"]\nobject = [\"laptop\"]\nbuilder = [\"a\"]";
         let document = parse(&with_darwin(roles)).expect("the log and an object host on a Mac");
         let held = document.roles.held(&name("laptop")).collect::<Vec<_>>();
         assert_eq!(held, [Role::Log, Role::Object]);
-        let roles = "log = \"a\"\nbuilder = [\"a\", \"laptop\"]";
+        let roles = "log = [\"a\"]\nbuilder = [\"a\", \"laptop\"]";
         let refusal = chain(&parse(&with_darwin(roles)).expect_err(roles));
         assert!(
             refusal.contains("role `builder` not permitted on Mac `laptop`"),
             "{refusal}"
         );
         let refusal = chain(
-            &parse(&with_darwin("log = \"a\"").replacen(
+            &parse(&with_darwin("log = [\"a\"]").replacen(
                 "nix-darwin = \"github:nix-darwin/nix-darwin\"\n",
                 "",
                 1,
@@ -500,7 +568,7 @@ mod tests {
     #[test]
     fn guest_takes_its_hypervisors_architecture_on_linux() {
         let guest = |system: &str| {
-            with_darwin("log = \"a\"") + &format!("[hosts.dev]\nsystem = {{ {system} }}\n")
+            with_darwin("log = [\"a\"]") + &format!("[hosts.dev]\nsystem = {{ {system} }}\n")
         };
         let document = parse(&guest(
             "hypervisor = \"laptop\", memory = \"12GiB\", disk = \"64GiB\", \
@@ -570,7 +638,7 @@ mod tests {
     // table holds none of their keys.
     #[test]
     fn system_is_a_platform_or_a_table_of_hypervisor_or_zone() {
-        let host = |keys: &str| with_darwin("log = \"a\"") + &format!("[hosts.dev]\n{keys}\n");
+        let host = |keys: &str| with_darwin("log = [\"a\"]") + &format!("[hosts.dev]\n{keys}\n");
         for (keys, named) in [
             ("users = []", "missing field `system`"),
             (
@@ -597,7 +665,7 @@ mod tests {
     // takes its place.
     #[test]
     fn a_host_states_its_own_modules_and_users() {
-        let text = with("log = \"a\"").replacen(
+        let text = with("log = [\"a\"]").replacen(
             "[hosts.b]",
             "[hosts.b]\nmodules = [\"base\", \"shell\"]\nusers = [\"dyl\", \"sam\"]",
             1,
@@ -639,7 +707,7 @@ mod tests {
     // firewall's are its system's.
     #[test]
     fn cloud_host_states_its_instance_as_its_system() {
-        let host = |keys: &str| with_darwin("log = \"a\"") + &format!("[hosts.forge]\n{keys}\n");
+        let host = |keys: &str| with_darwin("log = [\"a\"]") + &format!("[hosts.forge]\n{keys}\n");
         let instance = "system = { project = \"acme-infra\", zone = \"us-central1-a\", \
                         machine-type = \"c4a-standard-4\", disk = \"100GiB\" }";
         let document = parse(&host(instance)).expect("a cloud host");
@@ -708,7 +776,7 @@ mod tests {
     fn host_may_carry_a_description() {
         let with_description = |value: &str| {
             let host = format!("[hosts.b]\ndescription = {value}");
-            with("log = \"a\"").replacen("[hosts.b]", &host, 1)
+            with("log = [\"a\"]").replacen("[hosts.b]", &host, 1)
         };
         let document = parse(&with_description("\"  builds the others \"")).expect("a host");
         let described = |host: &str| document.hosts[&name(host)].description.clone();
@@ -720,7 +788,7 @@ mod tests {
         for value in ["\"\"", "\" \"", "\"one\\ntwo\"", "1"] {
             assert!(parse(&with_description(value)).is_err(), "{value}");
         }
-        let text = with_darwin("log = \"a\"")
+        let text = with_darwin("log = [\"a\"]")
             + "[hosts.guest]\nsystem = { hypervisor = \"laptop\", memory = \"1GiB\", disk = \"8GiB\" }\n\
                [hosts.forge]\nsystem = { project = \"p\", zone = \"us-central1-a\", \
                machine-type = \"c4a-standard-4\", disk = \"100GiB\" }\n";
@@ -736,7 +804,7 @@ mod tests {
     fn a_cloud_host_takes_the_one_declared_project() {
         let instance = "system = { zone = \"us-central1-a\", machine-type = \"c4a-standard-4\", \
                         disk = \"100GiB\" }";
-        let text = with("log = \"a\"")
+        let text = with("log = [\"a\"]")
             + &format!(
                 "[hosts.forge]\n{instance}\n[hosts.edge]\n{}\n",
                 instance.replace("{ zone", "{ project = \"other\", zone")
@@ -776,7 +844,7 @@ mod tests {
     // A host's name may begin with a digit, as a table's key and as a role's host.
     #[test]
     fn host_name_may_begin_with_a_digit() {
-        let text = with("log = \"012\"").replacen("[hosts.a]", "[hosts.012]", 1);
+        let text = with("log = [\"012\"]").replacen("[hosts.a]", "[hosts.012]", 1);
         let document = parse(&text).expect("the declaration");
         assert_eq!(*document.roles.log(), name("012"));
         assert_eq!(document.platform(&name("012")), Platform::Aarch64Linux);
@@ -784,7 +852,7 @@ mod tests {
 
     #[test]
     fn declaration_refuses_what_its_grammar_does_not_name() {
-        let base = with("log = \"a\"");
+        let base = with("log = [\"a\"]");
         for (from, to, named) in [
             (
                 "[roles]",
@@ -861,7 +929,7 @@ mod tests {
     // `[locket] relay` is a URL, and a declaration without the key declares no relay.
     #[test]
     fn relay_is_an_optional_url() {
-        let base = with("log = \"a\"");
+        let base = with("log = [\"a\"]");
         assert_eq!(parse(&base).expect("the declaration").locket.relay, None);
         let text = base.replacen(
             "[roles]",

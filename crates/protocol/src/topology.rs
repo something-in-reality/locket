@@ -30,10 +30,12 @@ pub enum Role {
     Builder,
 }
 
-/// The hosts of each role, by name, as `[roles]` declares them: one host holds the log, the
-/// object hosts are a set and the builders an ordered list, each naming a host once.
+/// The hosts of each role, by name: one host holds the log, the object hosts are a set and the
+/// builders an ordered list, each naming a host once.
 ///
-/// Deserializing goes through [`Roles::new`], `log` as a string and each other role as a list.
+/// Its encoding, which a [`Topology`] carries, holds `log` as a host and each other role as a
+/// list; deserializing goes through [`Roles::new`]. A locket's file states every role as a list,
+/// which `declaration` reads.
 ///
 /// # Examples
 ///
@@ -53,7 +55,7 @@ pub struct Roles {
     builder: Vec<Name>,
 }
 
-/// `[roles]` as written, before [`Roles::new`] checks it.
+/// The roles as encoded, before [`Roles::new`] checks them.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Declared {
@@ -355,7 +357,7 @@ mod tests {
         }
     }
 
-    // `[roles]` reads `log` as a string and the others as lists, each naming a host once.
+    // The encoding reads `log` as a host and the others as lists, each naming a host once.
     #[test]
     fn roles_hold_to_their_cardinality() {
         let roles: Roles =

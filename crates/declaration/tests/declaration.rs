@@ -366,10 +366,10 @@ fn cases() -> Vec<Case> {
         edited(
             "two hosts for the log",
             MANIFEST,
-            "log     = \"dev-3\"",
+            "log     = [\"dev-3\"]",
             "log     = [\"dev-3\", \"local-server\"]",
             toml,
-            "invalid type: sequence, expected a string",
+            "the log is held by one host; replicas are not built",
         ),
     ]
 }

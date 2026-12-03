@@ -62,12 +62,12 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
   `/etc/locket/membership.toml`. `locket new` writes `locket.toml`, `new chain` moves it to
   `chain/<name>.toml`, and nothing derived from the name changes.
 - **The locket's file.** `[locket]` names `nixpkgs`, `nix-darwin`, `relay` and the `state-version`
-  of each class of host the locket has (a host states none); the file also holds the roles (`log`
-  one host, `object` a set, `builder` a list of NixOS hosts; a Mac may hold `log` and `object`), and
-  the hosts, each stating all it takes: `system`, `description`, every module in `modules` and every
-  user in `users` (none, no accounts); there are no defaults. A host's `system` is its platform, or
-  the table of the Mac (`hypervisor`) or Google Cloud project it runs in. A module,
-  `modules/<module>/`, is a folder of parts and nothing else: each `<part>.nix`, or
+  of each class of host the locket has (a host states none); the file also holds the roles, each a
+  list of hosts (`log` of one host, `object` a set, `builder` NixOS hosts in order; a Mac may hold
+  `log` and `object`), and the hosts, each stating all it takes: `system`, `description`, every
+  module in `modules` and every user in `users` (none, no accounts); there are no defaults. A host's
+  `system` is its platform, or the table of the Mac (`hypervisor`) or Google Cloud project it runs
+  in. A module, `modules/<module>/`, is a folder of parts and nothing else: each `<part>.nix`, or
   `<part>/default.nix` beside the part's data, `home/` (plain files placed in homes),
   `secrets/<name>.secret` (its own secrets, each sealed under the key) and any file its
   `default.nix` reads. A user's folder, `users/<user>/`, is one part. Each part is `{ inputs?;
@@ -221,13 +221,14 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
   `<locket>/<host>` when a host's name is not unique on the chain). The plumbing a unit or host
   runs (`log`, `proxy`, `daemon`, `switch`, `sshd`) is hidden and listed by `locket help --all`.
 
-Not built: deploying every locket of a chain in one command; a locket key handed to someone who
-runs one locket; recovering a log whose named host is gone for good; moving the log to a host the
-same `deploy` creates; replication of the log beyond one follower during a move; trial activation
-on macOS; tunables; compaction of the `progress` topic, whose superseded records the log keeps;
-catching a record two lockets of a chain both derive; removing a Resend domain whose host's
-previous system the machine running `deploy` does not hold or whose key no longer opens; a mark
-on a Resend domain, so two lockets sharing one Resend team remove each other's domains.
+Not built: deploying every locket of a chain in one command; a locket key handed to someone who runs
+one locket; recovering a log whose named host is gone for good; moving the log to a host the same
+`deploy` creates; replication of the log beyond one follower during a move, and a `log` of more than
+one host, whose others would be permanent replicas; trial activation on macOS; tunables; compaction
+of the `progress` topic, whose superseded records the log keeps; catching a record two lockets of a
+chain both derive; removing a Resend domain whose host's previous system the machine running
+`deploy` does not hold or whose key no longer opens; a mark on a Resend domain, so two lockets
+sharing one Resend team remove each other's domains.
 Stored on purpose: a host's journal cursor and a switch's trial, and the mode of a log's store.
 
 ## Invariants

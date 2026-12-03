@@ -22,7 +22,7 @@ fn template(name: Option<&Name>) -> String {
         "[locket]\n{name}nixpkgs = \"github:NixOS/nixpkgs/nixos-unstable\"\n\
          # The release each class's first host is installed with; `deploy` tells it.\n\
          # state-version = {{ nixos = \"26.11\" }}\n\n\
-         # [roles]\n# log = \"server\"\n#\n# [hosts.server]\n# system  = \"x86_64-linux\"\n\
+         # [roles]\n# log = [\"server\"]\n#\n# [hosts.server]\n# system  = \"x86_64-linux\"\n\
          # modules = [\"base\"]\n# users   = [\"alice\"]\n"
     )
 }

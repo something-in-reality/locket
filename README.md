@@ -152,9 +152,10 @@ infrastructure/
         └── acme.toml                   # an account at a provider
 ```
 
-`locket.toml` states the locket, the roles and the hosts. A host lists all its modules and users;
-the locket states the `state-version` of each class of host it has, the release its first hosts of
-the class were installed with, and `deploy` names the one to state where it is missing.
+`locket.toml` states the locket, the roles and the hosts. Every role is a list of hosts. A host
+lists all its modules and users; the locket states the `state-version` of each class of host it has,
+the release its first hosts of the class were installed with, and `deploy` names the one to state
+where it is missing.
 
 ```toml
 [locket]
@@ -164,9 +165,9 @@ nix-darwin    = "github:nix-darwin/nix-darwin"
 state-version = { nixos = "26.11", darwin = 6 }
 
 [roles]
-log     = "dev"         # one host
+log     = ["dev"]       # one host
 object  = ["dev"]       # a set
-builder = ["dev"]       # NixOS hosts
+builder = ["dev"]       # NixOS hosts, in order
 
 [hosts.laptop]
 system  = "aarch64-darwin"

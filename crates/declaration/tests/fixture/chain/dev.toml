@@ -19,7 +19,7 @@ nix-darwin = "github:nix-darwin/nix-darwin"
 state-version = { nixos = "26.11", darwin = 6 }
 
 [roles]
-log     = "dev-3"
+log     = ["dev-3"]
 object  = ["dev-3", "local-server"]
 builder = ["dev-3", "local-server"]
 

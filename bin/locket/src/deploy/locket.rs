@@ -1184,7 +1184,7 @@ fn write(declared: &Path, log: &str, modules: &BTreeMap<String, Vec<String>>, us
          nixpkgs = \"github:NixOS/nixpkgs/nixos-unstable\"\n\
          nix-darwin = \"github:nix-darwin/nix-darwin\"\n\
          state-version = {{ nixos = \"26.11\", darwin = 6 }}\n\n\
-         [roles]\nlog = \"{log}\"\nobject = [\"a\"]\nbuilder = [\"a\"]\n",
+         [roles]\nlog = [\"{log}\"]\nobject = [\"a\"]\nbuilder = [\"a\"]\n",
     );
     for (name, system) in HOSTS {
         let modules: Vec<String> = std::iter::once("base")

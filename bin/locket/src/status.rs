@@ -448,7 +448,7 @@ mod tests {
                 nixpkgs = "github:NixOS/nixpkgs/nixos-unstable"
                 nix-darwin = "github:nix-darwin/nix-darwin"
                 [roles]
-                log = "server"
+                log = ["server"]
                 builder = ["server"]
                 [hosts.laptop]
                 system = "aarch64-darwin"
