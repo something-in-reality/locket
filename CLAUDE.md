@@ -161,6 +161,10 @@ One file per account, `accounts/<provider>/<account>.toml`; a directory there is
 the file. An account is held to its declaration, and its records and Resend domains are stated
 only by what uses each name, through the options above: the rules are `provision`'s.
 
+| File | Key | States |
+|---|---|---|
+| `accounts/google-cloud/<project>.toml` | `billing-export` | The BigQuery dataset, `<project>.<dataset>`, its billing account exports detailed usage cost to; `locket cost` reads the project's cost from it, and nothing stores it |
+
 ## Identity
 
 ```
@@ -297,7 +301,7 @@ lives in the locket's file and the gateway's closure alone (`declaration::Role`)
 
 ## Commands
 
-`deploy`, `diff`, `status`, `ssh`, `new`, `seal`, `update`, `build` and `logs`: flat, with
+`deploy`, `diff`, `status`, `ssh`, `new`, `seal`, `update`, `build`, `logs` and `cost`: flat, with
 `-C <DIR>` the one option. A command takes a locket as an argument where one is needed (`ssh` as
 `<locket>/<host>` when a host's name is not unique on the chain). The plumbing a unit or host
 runs (`log`, `daemon`, `switch`, `sshd`) is hidden and listed by `locket help --all`.

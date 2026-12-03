@@ -11,7 +11,8 @@
 //! from. A Google Cloud project is named by the locket and declares nothing of its own: the
 //! locket's cloud hosts declare its resources ([`Declared::with_hosts`]), an instance per host
 //! with its network, address and firewall rule, each marked the locket's, so a project holds
-//! several lockets.
+//! several lockets. A project's file may name its billing account's cost export, which
+//! [`Declared::cost`] reads.
 //!
 //! [`Declared`] holds the accounts and the resources they declare. [`Declared::open`] takes
 //! each provider's token, which `declaration` opens under the root seed, into [`Accounts`], with

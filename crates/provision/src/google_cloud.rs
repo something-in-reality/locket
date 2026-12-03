@@ -1,8 +1,9 @@
 //! `google_cloud`: a Compute Engine project's machines, one instance per cloud host of the
 //! locket, with the network, address and firewall rule each needs.
 //!
-//! An account is a project, `accounts/google-cloud/<project>.toml`, empty: a project declares
-//! nothing of its own. Its resources derive from the locket's hosts that name it ([`Host`],
+//! An account is a project, `accounts/google-cloud/<project>.toml`: a project declares nothing
+//! of its own, and its file names at most its billing account's cost export ([`Cost`]). Its
+//! resources derive from the locket's hosts that name it ([`Host`],
 //! given by [`Declared::with_hosts`](crate::Declared::with_hosts)); without them, as when the
 //! locket fails to read, a project is not read. The provider's token,
 //! `accounts/google-cloud/token.secret`, is a service account's key as JSON.
@@ -73,6 +74,7 @@ use crate::provider::Provider;
 use crate::resource::Kind as ResourceKind;
 
 mod address;
+mod cost;
 mod firewall;
 mod instance;
 mod network;
@@ -80,6 +82,7 @@ mod staging;
 mod undeclared;
 
 use address::{ADDRESS_TYPE, NETWORK_TIER};
+pub use cost::Cost;
 use firewall::{ALLOWED, SOURCE_RANGES, TARGET_TAGS, allowed};
 pub use firewall::{Port, Protocol};
 use instance::{ARCHITECTURE, DISK, MACHINE_TYPE, RUNNING, STARTING, STATUS, ZONE};
@@ -216,10 +219,16 @@ impl fmt::Display for Kind {
     }
 }
 
-/// A project: `<project>.toml`, empty, with the locket and its hosts in the project once [`Declared::with_hosts`](crate::Declared::with_hosts) gave them.
+/// A project: `<project>.toml`, naming its billing account's cost export when it reads its
+/// cost, with the locket and its hosts in the project once
+/// [`Declared::with_hosts`](crate::Declared::with_hosts) gave them.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Project {
+    /// `billing-export`: the BigQuery dataset its billing account exports detailed usage cost
+    /// to, `<project>.<dataset>` ([`Cost`]).
+    #[serde(default, rename = "billing-export")]
+    pub(crate) billing_export: Option<cost::Dataset>,
     /// The locket and its hosts in the project; `None` before they are given.
     #[serde(skip)]
     pub(crate) locket: Option<(Locket, Vec<Host>)>,
@@ -534,6 +543,19 @@ impl fmt::Debug for Client<'_> {
     }
 }
 
+/// Returns the credentials of the service account key `key`.
+///
+/// # Errors
+///
+/// [`google::refused`] when `key` is not a service account's key as JSON.
+fn credentials(key: &str) -> Call<Credentials> {
+    let key = google::service_account(crate::Provider::GoogleCloud, key)?;
+    service_account::Builder::new(key).build().map_err(|error| {
+        let why = crate::pass::refused(&error);
+        google::refused(crate::Provider::GoogleCloud, why.message())
+    })
+}
+
 /// Builds the SDK's client of `builder`, with `credentials`, against `endpoint`.
 macro_rules! built {
     ($client:ty, $credentials:expr, $endpoint:expr) => {
@@ -561,17 +583,10 @@ impl<'a> Client<'a> {
         key: &str,
         images: Option<&'a dyn Images>,
     ) -> Call<Client<'a>> {
-        let key = google::service_account(crate::Provider::GoogleCloud, key)?;
-        let credentials = service_account::Builder::new(key)
-            .build()
-            .map_err(|error| {
-                let why = crate::pass::refused(&error);
-                google::refused(crate::Provider::GoogleCloud, why.message())
-            })?;
         Ok(Client::at(
             project,
             locket,
-            credentials,
+            credentials(key)?,
             (COMPUTE, STORAGE),
             images,
         ))

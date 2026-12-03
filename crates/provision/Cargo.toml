@@ -71,6 +71,9 @@ google-cloud-compute-v1 = { version = "4.2", default-features = false, features 
   "networks",
   "subnetworks",
 ] }
+# BigQuery's API, which reads the billing account's cost export. Default features are off, as
+# Compute's are.
+google-cloud-bigquery-v2 = { version = "1.1", default-features = false }
 google-cloud-gax = { version = "1.15", default-features = false }
 google-cloud-lro = { version = "1.12", default-features = false }
 # A cloud host's disk as Compute Engine imports one: `disk.raw` in a gzipped tar, staged in an
