@@ -15,9 +15,10 @@ use tokio::sync::watch;
 use crate::closure::Closure;
 use crate::declaration::{Build, Declaration, Declarations};
 use crate::deploy::Deploy;
+use crate::error::{Error, Result};
 use crate::progress::{Progress, Stage};
 use crate::status::Status;
-use crate::topology::Role;
+use crate::topology::{Role, Topology};
 
 /// The `deploy` topic folded per host: for the newest declaration any of the host's `Deploy`s
 /// names, the newest `Deploy` of each author, by endpoint id.
@@ -375,6 +376,39 @@ impl Ref<'_> {
         &self.statuses
     }
 
+    /// Refuses `declared`, the topology a new `Declaration` gives the hosts, when it names another
+    /// host for the log than the newest `Declaration` and either host has no `Status`: a host that
+    /// has reported runs a process, which follows the log before it leads it and keeps it until
+    /// it is handed over. Without a `Declaration`, nothing is refused.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unreported`] naming the first host without a `Status`.
+    pub fn kept(&self, declared: &Topology) -> Result<()> {
+        let Some(newest) = self.declaration() else {
+            return Ok(());
+        };
+        let holding = newest.payload.topology();
+        let (held, named) = (holding.roles().log(), declared.roles().log());
+        if held == named {
+            return Ok(());
+        }
+        let hosts = [
+            (held, holding.hosts().get(held)),
+            (named, declared.hosts().get(named)),
+        ];
+        for (host, id) in hosts {
+            if id.and_then(|id| self.statuses().get(*id)).is_none() {
+                return Err(Error::Unreported {
+                    host: host.clone(),
+                    held: held.clone(),
+                    named: named.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Returns `host`'s newest `Deploy` for the newest `Declaration`, from its assigned builder.
     #[must_use]
     pub fn deploy(&self, host: Id<Host>) -> Option<&Record<Deploy>> {
@@ -613,6 +647,39 @@ mod tests {
     /// Returns the folds holding `declaration`, `deploys` and `statuses`.
     fn folds(declaration: &Record<Declaration>, deploys: &Deploys, statuses: &Statuses) -> Folds {
         Folds::of(Some(declaration.clone()), deploys.clone(), statuses.clone())
+    }
+
+    // A declaration that moves the log is refused while either host has no `Status`; the same
+    // log host, a log without a declaration, and a move between hosts that both reported refuse
+    // nothing.
+    #[test]
+    fn a_move_of_the_log_takes_both_hosts_reporting() {
+        let newest = declaration(4, 2);
+        let name = |text: &str| text.parse().expect("a name");
+        let roles = Roles::new(vec![name("laptop"), name("server")], vec![name("server")]);
+        let hosts = newest.payload.topology().hosts().clone();
+        let moved = Topology::new(hosts, roles.expect("the roles")).expect("a topology");
+        let deploys = Deploys::default();
+        let empty = Folds::of(None, deploys.clone(), Statuses::default());
+        assert!(empty.borrow().kept(&moved).is_ok());
+
+        let mut statuses = Statuses::default();
+        statuses.insert(status(5, 1, None));
+        let held = folds(&newest, &deploys, &statuses);
+        assert!(held.borrow().kept(newest.payload.topology()).is_ok());
+        let refusal = held.borrow().kept(&moved).expect_err("the move refused");
+        assert!(
+            matches!(&refusal, Error::Unreported { host, .. } if host.as_str() == "server"),
+            "{refusal}"
+        );
+        expect_test::expect!["host `server` has not reported to the log; deploy with `server` first in `store` first, so `server` joins, then name `laptop` first in the next deploy"].assert_eq(&refusal.to_string());
+
+        statuses.insert(Record {
+            author: EndpointId::from(host(1)),
+            ..status(6, 1, None)
+        });
+        let both = folds(&newest, &deploys, &statuses);
+        assert!(both.borrow().kept(&moved).is_ok());
     }
 
     // A host whose build no builder is assigned builds and switches to its target itself, from the

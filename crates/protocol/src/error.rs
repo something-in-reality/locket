@@ -7,6 +7,12 @@ use crate::topology::Role;
 /// The result of a `protocol` operation.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
+/// Returns `names`, each in backticks, joined by commas.
+fn quoted(names: &[Name]) -> String {
+    let quoted: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
+    quoted.join(", ")
+}
+
 /// What `protocol` refuses.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -50,6 +56,35 @@ pub enum Error {
         port: u16,
         /// What the endpoint's binding refused.
         source: iroh::endpoint::BindError,
+    },
+    /// A declaration moves the log while the host that holds it, or the host it names, has no
+    /// `Status` in the log ([`Ref::kept`](crate::fold::Ref::kept)).
+    #[error(
+        "host `{host}` has not reported to the log; deploy with `{held}` first in `store` first, \
+         so `{host}` joins, then name `{named}` first in the next deploy"
+    )]
+    Unreported {
+        /// The host with no `Status`.
+        host: Name,
+        /// The log's host in the newest `Declaration`.
+        held: Name,
+        /// The log's host the declaration names.
+        named: Name,
+    },
+    /// A declaration assigns builds to a builder that runs no system with the `builder` role
+    /// ([`Topology::building`](crate::Topology::building)).
+    #[error(
+        "host `{builder}` builds the systems of {} but runs no system with the `builder` role, so \
+         nothing would build them: deploy first with `{builder}` in `builder` after a builder of \
+         its platform that runs the role, which builds `{builder}`'s system with it, then deploy \
+         this locket",
+        quoted(.built)
+    )]
+    Unbuilt {
+        /// The builder.
+        builder: Name,
+        /// The hosts whose systems it builds.
+        built: Vec<Name>,
     },
     /// A declaration's build names a builder its topology's roles lack.
     #[error("unknown builder `{found}` for build of `{host}`")]

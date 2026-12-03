@@ -292,6 +292,29 @@ impl Topology {
         &self.roles
     }
 
+    /// Refuses `assigned`, each host with the builder a declaration assigns its system, when a
+    /// builder this topology, the newest `Declaration`'s, names holds no `builder` role: the
+    /// system it runs lacks the role, so nothing builds what it is assigned. A builder new to the
+    /// locket boots its own image, which carries the role, or the base image and then a system
+    /// with the role from another builder.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unbuilt`] for the first such builder.
+    pub fn building(&self, assigned: &BTreeMap<Name, Name>) -> Result<()> {
+        for builder in assigned.values().collect::<BTreeSet<_>>() {
+            if !self.hosts.contains_key(builder) || self.roles.builder().contains(builder) {
+                continue;
+            }
+            let built = assigned.iter().filter(|(_, assigned)| *assigned == builder);
+            return Err(Error::Unbuilt {
+                builder: builder.clone(),
+                built: built.map(|(host, _)| host.clone()).collect(),
+            });
+        }
+        Ok(())
+    }
+
     /// Returns the host whose endpoint is `endpoint`, if it is one of the topology's hosts.
     #[must_use]
     pub fn host(&self, endpoint: &EndpointId) -> Option<Id<Host>> {
@@ -365,6 +388,37 @@ mod tests {
              roles = {{ log = \"dev\", object = [], builder = [] }}\n"
         );
         toml::from_str::<Topology>(&text).expect_err("an unknown log host");
+    }
+
+    // A builder the newest declaration names without the `builder` role runs a system without
+    // it, so a declaration that assigns it builds is refused, naming what it would build; a
+    // builder that held the role, and one new to the locket, refuse nothing.
+    #[test]
+    fn a_builder_runs_the_role_before_it_builds() {
+        let hosts = BTreeMap::from([
+            (name("a"), SERVER.parse().expect("an id")),
+            (name("b"), SERVER.parse().expect("an id")),
+        ]);
+        let topology = |builders: &[&str]| {
+            let builders = builders.iter().map(|host| name(host)).collect();
+            let roles = Roles::new(vec![name("a")], builders).expect("the roles");
+            Topology::new(hosts.clone(), roles).expect("a topology")
+        };
+        let assigned = |builder: &str| -> BTreeMap<Name, Name> {
+            BTreeMap::from([(name("a"), name(builder)), (name("b"), name(builder))])
+        };
+        let refusal = topology(&["a"])
+            .building(&assigned("b"))
+            .expect_err("b holds no builder role");
+        assert!(
+            matches!(&refusal, Error::Unbuilt { builder, .. } if builder.as_str() == "b"),
+            "{refusal}"
+        );
+        expect!["host `b` builds the systems of `a`, `b` but runs no system with the `builder` role, so nothing would build them: deploy first with `b` in `builder` after a builder of its platform that runs the role, which builds `b`'s system with it, then deploy this locket"].assert_eq(&refusal.to_string());
+        assert!(topology(&["a", "b"]).building(&assigned("b")).is_ok());
+        assert!(topology(&["a"]).building(&assigned("a")).is_ok());
+        let new = BTreeMap::from([(name("a"), name("new"))]);
+        assert!(topology(&["a"]).building(&new).is_ok());
     }
 
     // `Roles::new` refuses a list that names a host twice, as serde does, and no store host.

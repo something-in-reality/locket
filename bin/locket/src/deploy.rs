@@ -59,7 +59,6 @@ use iroh_blobs::api::TempTag;
 use log::{Batch, Log, Record};
 use nix::{Daemon, Derivation, System};
 use object::Store;
-use protocol::fold::Ref;
 use protocol::{Build, Change, Closure, Declaration, Diagnostic, Folds, Outcome};
 use tokio::sync::oneshot;
 
@@ -288,61 +287,6 @@ async fn open(
     let endpoint = crate::reach::endpoint(&declaration.membership());
     let reach = Reach::declared(&declaration, root, endpoint).await?;
     Ok(Some((declaration, reach, daemon)))
-}
-
-/// Refuses `declared`, the topology the locket gives its hosts, when it names another host for
-/// the log than the newest `Declaration` of `folds`, a log that answers, and either host has no
-/// `Status` in the log: a host that has reported runs a process, which follows the log before it
-/// leads it and keeps it until it is handed over. A log without a `Declaration` refuses nothing.
-fn kept(folds: &Ref<'_>, declared: &protocol::Topology) -> Result<()> {
-    let Some(newest) = folds.declaration() else {
-        return Ok(());
-    };
-    let holding = newest.payload.topology();
-    let (held, named) = (holding.roles().log(), declared.roles().log());
-    if held == named {
-        return Ok(());
-    }
-    let hosts = [
-        (held, holding.hosts().get(held)),
-        (named, declared.hosts().get(named)),
-    ];
-    for (host, id) in hosts {
-        if id.and_then(|id| folds.statuses().get(*id)).is_none() {
-            bail!(
-                "host `{host}` has not reported to the log; deploy with `{held}` first in `store` \
-                 first, so `{host}` joins, then name `{named}` first in the next deploy"
-            );
-        }
-    }
-    Ok(())
-}
-
-/// Refuses `assigned`, each host with the builder the declaration assigns its system, when a
-/// builder held no `builder` role in `holding`, the topology of the log's newest `Declaration`,
-/// that names it: the system it runs lacks the role, so nothing builds what it is assigned. A
-/// builder new to the locket boots its own image, which carries the role, or the base image and
-/// then a system with the role from another builder (`build::boots_own_image`).
-fn building(holding: &protocol::Topology, assigned: &BTreeMap<Name, Name>) -> Result<()> {
-    let roles = holding.roles();
-    for builder in assigned.values().collect::<BTreeSet<_>>() {
-        if !holding.hosts().contains_key(builder) || roles.builder().contains(builder) {
-            continue;
-        }
-        let built: Vec<String> = assigned
-            .iter()
-            .filter(|(_, assigned)| *assigned == builder)
-            .map(|(host, _)| format!("`{host}`"))
-            .collect();
-        bail!(
-            "host `{builder}` builds the systems of {} but runs no system with the `builder` \
-             role, so nothing would build them: deploy first with `{builder}` in `builder` after \
-             a builder of its platform that runs the role, which builds `{builder}`'s system \
-             with it, then deploy this locket",
-            built.join(", ")
-        );
-    }
-    Ok(())
 }
 
 /// Refuses `declared`, the membership the declaration gives its hosts, when `installed`, this
@@ -781,7 +725,7 @@ impl<'a> Context<'a> {
             None => Against::Nothing,
         };
         if let Some(folds) = &folded {
-            kept(&folds.borrow(), declaration.topology())?;
+            folds.borrow().kept(declaration.topology())?;
             if let Some(newest) = folds.borrow().declaration() {
                 let assigned = declaration
                     .hosts()
@@ -790,7 +734,7 @@ impl<'a> Context<'a> {
                         Some((host.name().clone(), builder.name().clone()))
                     })
                     .collect();
-                building(newest.payload.topology(), &assigned)?;
+                newest.payload.topology().building(&assigned)?;
             }
         }
         let newest = against.newest().map(|newest| &newest.payload);
@@ -1345,35 +1289,6 @@ pub(crate) mod tests {
 
     use super::*;
 
-    // A builder the log's newest declaration names without the `builder` role runs a system
-    // without it, so a declaration that assigns it builds is refused, naming what it would build;
-    // a builder that held the role, and one new to the locket, refuse nothing.
-    #[test]
-    fn a_builder_runs_the_role_before_it_builds() {
-        let hosts: BTreeMap<Name, Id<Host>> = HOSTS
-            .iter()
-            .map(|(host, text)| (name(host), id(text)))
-            .collect();
-        let topology = |builders: &[&str]| {
-            let builders = builders.iter().map(|host| name(host)).collect();
-            let roles = protocol::Roles::new(vec![name("a")], builders);
-            protocol::Topology::new(hosts.clone(), roles.expect("the roles")).expect("a topology")
-        };
-        let assigned = |builder: &str| -> BTreeMap<Name, Name> {
-            HOSTS
-                .iter()
-                .map(|(host, _)| (name(host), name(builder)))
-                .collect()
-        };
-        let refusal =
-            building(&topology(&["a"]), &assigned("b")).expect_err("b holds no builder role");
-        expect!["host `b` builds the systems of `a`, `b`, `client`, `laptop`, `old` but runs no system with the `builder` role, so nothing would build them: deploy first with `b` in `builder` after a builder of its platform that runs the role, which builds `b`'s system with it, then deploy this locket"].assert_eq(&refusal.to_string());
-        assert!(building(&topology(&["a", "b"]), &assigned("b")).is_ok());
-        assert!(building(&topology(&["a"]), &assigned("a")).is_ok());
-        let new: BTreeMap<Name, Name> = BTreeMap::from([(name("a"), name("new"))]);
-        assert!(building(&topology(&["a"]), &new).is_ok());
-    }
-
     // A follow's end decides the code: every host running is success, a failure is failure,
     // hosts still on their way are unfinished, and an interrupt is 128 and `SIGINT`.
     #[test]
@@ -1395,47 +1310,6 @@ pub(crate) mod tests {
         fs_err::create_dir(dir.path().join("chain")).expect("chain/");
         fs_err::write(dir.path().join("chain/dev.lock"), "{}").expect("a lock");
         assert_eq!(written.wrote().as_deref(), Some("wrote chain/dev.lock"));
-    }
-
-    // A declaration that moves a log that answers is refused while either host has no `Status`;
-    // the same log host, a log without a declaration, and a move between hosts that both
-    // reported refuse nothing.
-    #[test]
-    fn a_move_of_the_log_takes_both_hosts_reporting() {
-        let newest = record(4, PROCESS, declaration(&[("a", 1)]));
-        let roles = |log: &str| {
-            let store = if log == "a" {
-                vec![name("a")]
-            } else {
-                vec![name(log), name("a")]
-            };
-            protocol::Roles::new(store, vec![name("a")]).expect("the roles")
-        };
-        let hosts: BTreeMap<Name, Id<Host>> = HOSTS
-            .iter()
-            .map(|(host, text)| (name(host), id(text)))
-            .collect();
-        let topology = |log: &str| protocol::Topology::new(hosts.clone(), roles(log));
-        let (kept_at_a, moved_to_b) = (
-            topology("a").expect("a topology"),
-            topology("b").expect("a topology"),
-        );
-        let reported = |reporting: &[&str]| {
-            let mut statuses = Statuses::default();
-            for (offset, host) in (5..).zip(reporting) {
-                statuses.insert(status(offset, host, 1, Ok(())));
-            }
-            Folds::of(Some(newest.clone()), Deploys::default(), statuses)
-        };
-
-        let empty = Folds::of(None, Deploys::default(), Statuses::default());
-        assert!(kept(&empty.borrow(), &moved_to_b).is_ok());
-        let unreported = reported(&[A]);
-        assert!(kept(&unreported.borrow(), &kept_at_a).is_ok());
-        let refusal = kept(&unreported.borrow(), &moved_to_b).expect_err("the move refused");
-        expect!["host `b` has not reported to the log; deploy with `a` first in `store` first, so `b` joins, then name `b` first in the next deploy"].assert_eq(&refusal.to_string());
-        let both = reported(&[A, B]);
-        assert!(kept(&both.borrow(), &moved_to_b).is_ok());
     }
 
     // A declaration whose relay differs from what this machine's membership of the same locket
