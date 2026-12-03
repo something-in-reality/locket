@@ -79,15 +79,14 @@ impl<'a> Credentials<'a> {
 
     /// Asks each NixOS host but those of `skipped` at once whether it holds the credential the
     /// declaration derives for it: `cmp` of the derived credential, on standard input, with the
-    /// one at [`PATH`].
+    /// one at [`PATH`]. A host with no file there holds a different one.
     pub(crate) async fn check(&self, skipped: &[Name]) -> BTreeMap<Name, Held> {
         let hosts = self
             .declaration
             .hosts()
             .filter(|host| host.class() == Class::Nixos && !skipped.contains(host.name()));
         let checks = hosts.map(|host| async move {
-            let argv = ["cmp", "-s", "-", &self.path].map(str::to_owned);
-            let held = match self.run(host.name(), &argv).await {
+            let held = match self.compare(host.name()).await {
                 Ok(0) => Held::Same,
                 Ok(1) => Held::Differs,
                 Ok(code) => Held::Unreached(format!("`cmp` exited {code}")),
@@ -96,6 +95,16 @@ impl<'a> Credentials<'a> {
             (host.name().clone(), held)
         });
         future::join_all(checks).await.into_iter().collect()
+    }
+
+    /// Runs `cmp` of standard input with the file at [`PATH`] on `host`. With no file there it
+    /// reads standard input to its end and exits 1.
+    async fn compare(&self, host: &Name) -> Result<i32> {
+        let path = shlex::try_quote(&self.path)?;
+        let script =
+            format!("if test -e {path}; then cmp -s - {path}; else cat > /dev/null; exit 1; fi");
+        let argv = ["sh", "-c", &script].map(str::to_owned);
+        self.run(host, &argv).await
     }
 
     /// Has `host` write the credential the declaration derives for it to [`PATH`], through a
@@ -231,13 +240,16 @@ mod tests {
             Ok(command)
         };
         let held = dir.path().join("locket");
-        fs_err::write(&held, "stale").expect("a credential");
         let credentials = Credentials {
             declaration: &declaration,
             root: &root,
             remote: Box::new(remote),
             path: held.to_str().expect("UTF-8").to_owned(),
         };
+
+        let checked = credentials.check(&[name("b")]).await;
+        assert_eq!(checked, BTreeMap::from([(name("a"), Held::Differs)]));
+        fs_err::write(&held, "stale").expect("a credential");
 
         let checked = credentials.check(&[]).await;
         let hosts: Vec<&str> = checked.keys().map(Name::as_str).collect();
