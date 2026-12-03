@@ -1,13 +1,15 @@
 # locket
 
-locket is a declarative control plane for macOS and NixOS machines. A locket is a directory, kept
-in git, that declares a set of hosts (NixOS machines, a Mac, guests on the Mac, cloud instances)
-and the provider accounts they depend on (DNS zones, repositories, cloud projects). Each host's
-system is a NixOS or nix-darwin configuration composed from the locket's modules. Every key is
-derived from one root key, hosts connect to each other by key over iroh, and they coordinate
-through one ordered log and a content-addressed object store. `locket deploy` appends the
-declaration to the log; each host then builds or fetches its system and switches to it, and each
-provider account is reconciled with its file through the provider's API.
+A declarative control plane for macOS and NixOS machines.
+
+- **Key**: the root secret. Every identity is derived from it.
+- **Locket**: a set of hosts and accounts that share one log. The unit that is declared and
+  deployed.
+- **Chain**: several lockets under one key.
+- **Host**: a machine in a locket: a Mac, a NixOS machine, a guest on a Mac, a cloud instance.
+- **Account**: a provider account a locket holds: a DNS zone, a repository owner, a cloud project.
+- **Module**: a named unit of NixOS and nix-darwin configuration that a host lists.
+- **Role**: a job a host does for its locket: `log`, `object`, `builder`.
 
 ## Features
 
