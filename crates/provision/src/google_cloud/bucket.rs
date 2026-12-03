@@ -316,10 +316,29 @@ impl Client<'_> {
             bindings.push(json!({ "role": ROLE, "members": members }));
         }
         policy["bindings"] = Json::from(bindings);
-        self.storage(self.http.put(&url).json(&policy))
-            .await
-            .map(drop)
+        let emails: Vec<String> = members
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|member| member.as_str()?.strip_prefix("serviceAccount:"))
+            .map(str::to_owned)
+            .collect();
+        http::settled(
+            |failure| unseen_account(failure, &emails),
+            || self.storage(self.http.put(&url).json(&policy)),
+        )
+        .await
+        .map(drop)
     }
+}
+
+/// Returns whether `failure` says one of the service accounts `emails` does not exist: IAM
+/// answers so for a service account made seconds before, which the other Google APIs do not yet
+/// show. Only an account the same change names counts.
+pub(super) fn unseen_account(failure: &Failure, emails: &[String]) -> bool {
+    matches!(failure, Failure::Refused(message)
+        if message.contains("does not exist")
+            && emails.iter().any(|email| message.contains(email.as_str())))
 }
 
 /// Returns the soft delete policy of `fields`, as Cloud Storage takes it: the retention in
