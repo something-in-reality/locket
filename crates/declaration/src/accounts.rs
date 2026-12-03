@@ -1,6 +1,6 @@
 //! [`accounts`], the owner's accounts in `accounts/`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use identity::{Name, Root, Seed};
@@ -37,6 +37,22 @@ pub enum Hosts<'a> {
 /// managed with, rekeyed for the host.
 pub type Previous = BTreeMap<Name, BTreeMap<Domain, RekeyedSecret>>;
 
+/// Returns the Google Cloud projects `directory` declares: the stem of each
+/// `accounts/google-cloud/<project>.toml`.
+pub(crate) fn projects(directory: &FileSystemObject) -> BTreeSet<String> {
+    let dir = Path::new(ACCOUNTS).join(Provider::GoogleCloud.to_string());
+    let Some(FileSystemObject::Directory(entries)) = tree::within(directory, &dir) else {
+        return BTreeSet::new();
+    };
+    entries
+        .iter()
+        .filter(|(_, object)| matches!(object, FileSystemObject::Regular { .. }))
+        .filter_map(|(name, _)| name.to_str()?.strip_suffix(".toml"))
+        .filter(|stem| !stem.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Reads the accounts `accounts/` declares in the declaration `infrastructure`, less what its
 /// ignore files exclude, and opens each provider's client.
 ///
@@ -45,7 +61,7 @@ pub type Previous = BTreeMap<Name, BTreeMap<Domain, RekeyedSecret>>;
 /// account. A provider whose token cannot be opened as text is held with why.
 ///
 /// The cloud hosts of `hosts`, once evaluated, declare their Google Cloud projects' resources,
-/// each project the locket or a host names read as the locket's alone, with `images`, if given,
+/// each project read as the locket's alone, with `images`, if given,
 /// as their disks, and each host's firewall rule admitting the ports its requirements name;
 /// otherwise no project is read. Its hosts' requirements derive records of the zones, each
 /// zone's client reading the records the locket marks, and the Resend domains they send from,
@@ -58,8 +74,8 @@ pub type Previous = BTreeMap<Name, BTreeMap<Domain, RekeyedSecret>>;
 ///
 /// - [`Error::Io`] or [`Error::Ignore`] if the declaration cannot be read.
 /// - [`Error::Declared`] if `accounts/` holds what its layout does not name.
-/// - [`Error::Provision`] if an account breaks its provider's grammar, or a host's requirements
-///   conflict with a zone or another host's.
+/// - [`Error::Provision`] if an account breaks its provider's grammar, a cloud host names an
+///   undeclared project, or a host's requirements conflict with a zone or another host's.
 pub fn accounts<'a>(
     infrastructure: impl AsRef<Path>,
     root: &Seed<Root>,
@@ -142,11 +158,7 @@ pub fn accounts<'a>(
                 })
                 .collect::<Result<Vec<_>>>()?;
             declaration = declaration
-                .with_hosts(
-                    &owner,
-                    declared.project().map(str::to_owned),
-                    cloud_hosts.into_iter().flatten(),
-                )?
+                .with_hosts(&owner, cloud_hosts.into_iter().flatten())?
                 .with_requirements(
                     &owner,
                     requirements,

@@ -593,6 +593,11 @@ mod tests {
             account: "example.com",
             text: "[[records]]\ntype = \"A\"\nname = \"www.example.com\"\ncontent = \"192.0.2.1\"",
         };
+        let project = Source {
+            provider: "google-cloud",
+            account: PROJECT,
+            text: "",
+        };
         let mail = google_cloud::Host {
             name: String::from("mail"),
             project: String::from(PROJECT),
@@ -602,11 +607,10 @@ mod tests {
             architecture: google_cloud::Architecture::Arm64,
             ports: Vec::new(),
         };
-        Declared::new([zone])
+        Declared::new([zone, project])
             .expect("the accounts")
             .with_hosts(
                 &dev(),
-                [],
                 [
                     mail.clone(),
                     google_cloud::Host {

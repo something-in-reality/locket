@@ -6,12 +6,13 @@ use std::path::{Path, PathBuf};
 use identity::{Name, RelayUrl};
 use nix::{FileSystemObject, FlakeRef, Platform};
 use protocol::Roles;
-use serde::Deserialize;
+use provision::{ACCOUNTS, Provider};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer};
 
 use crate::error::{Error, Result};
-use crate::host::{Class, Declared, Machine, StateVersion};
-use crate::tree::{self, Imports, ModuleName};
-use identity::UserName;
+use crate::host::{Class, Declared, Machine};
+use crate::tree::{self, Imports};
 
 /// The file of a single locket, at the top of its directory.
 pub const LOCKET: &str = "locket.toml";
@@ -90,58 +91,27 @@ pub(crate) struct Manifest {
     pub(crate) directory: FileSystemObject,
 }
 
-/// A locket's file as written: `[locket]`, `[roles]`, `[defaults]`, and `[hosts.<name>]` for
-/// each host.
+/// A locket's file as written: `[locket]`, `[roles]`, and `[hosts.<name>]` for each host, which
+/// states all it takes.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Document {
     pub(crate) locket: Locket,
     pub(crate) roles: Roles,
-    /// What every host takes, ahead of what it lists.
-    #[serde(default)]
-    pub(crate) defaults: Defaults,
     #[serde(default)]
     pub(crate) hosts: BTreeMap<Name, Declared>,
+    /// `[defaults]`, refused with what states each of its keys.
+    #[serde(default, deserialize_with = "refuse_defaults")]
+    defaults: (),
 }
 
-/// `[defaults]`: the modules and users every host takes ahead of its own, each class's state
-/// version, and the project of every cloud host that states none.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "kebab-case")]
-pub(crate) struct Defaults {
-    #[serde(default)]
-    pub(crate) modules: Vec<ModuleName>,
-    #[serde(default)]
-    pub(crate) users: Vec<UserName>,
-    /// The state version of a host that states none, by class.
-    #[serde(default)]
-    pub(crate) state_version: StateVersions,
-    /// The Google Cloud project of every cloud host that states none of its own.
-    pub(crate) project: Option<String>,
-}
-
-/// `[defaults] state-version`: the [`StateVersion`] a host of each class takes if it states none,
-/// as `{ nixos = "27.05", darwin = 6 }`.
-///
-/// A host's state version should not change after it is installed; changing a default changes it
-/// for every host of the class that does not state its own.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct StateVersions {
-    /// A NixOS host's release.
-    pub(crate) nixos: Option<String>,
-    /// A darwin host's number.
-    pub(crate) darwin: Option<u32>,
-}
-
-impl StateVersions {
-    /// Returns the state version a host of `class` takes if it states none.
-    fn of(&self, class: Class) -> Option<StateVersion> {
-        match class {
-            Class::Nixos => self.nixos.clone().map(StateVersion::Release),
-            Class::Darwin => self.darwin.map(StateVersion::Number),
-        }
-    }
+/// Refuses `[defaults]`, naming what states each of its keys.
+fn refuse_defaults<'de, D: Deserializer<'de>>(_: D) -> std::result::Result<(), D::Error> {
+    Err(D::Error::custom(
+        "unsupported `[defaults]`: each host states its own `modules`, `users` and \
+         `state-version`, and a cloud host's project is its `system`'s `project` or else the one \
+         `accounts/google-cloud/<project>.toml`",
+    ))
 }
 
 /// `[locket]`: what holds for the whole locket.
@@ -174,8 +144,8 @@ impl Document {
         }
     }
 
-    /// Returns the machine that runs host `name`, a cloud host's project its own or
-    /// `[defaults] project`.
+    /// Returns the machine that runs host `name`, a cloud host's project its own or else the one
+    /// of `projects`, the Google Cloud projects the accounts declare.
     ///
     /// # Panics
     ///
@@ -183,15 +153,27 @@ impl Document {
     ///
     /// # Errors
     ///
-    /// [`Error::Declared`] for a cloud host that states no project when `[defaults]` states none.
-    pub(crate) fn machine(&self, name: &Name) -> Result<Machine> {
-        let project = self.defaults.project.as_deref();
-        let machine = self.hosts[name].machine.clone().placed(project);
+    /// [`Error::Declared`] for a cloud host that states no project when the accounts declare
+    /// none, or more than one.
+    pub(crate) fn machine(&self, name: &Name, projects: &BTreeSet<String>) -> Result<Machine> {
+        let only = match projects.len() {
+            1 => projects.first().map(String::as_str),
+            _ => None,
+        };
+        let machine = self.hosts[name].machine.clone().placed(only);
         machine.ok_or_else(|| {
-            Error::declared(format!(
-                "missing `project` of cloud host `{name}`: state it in its `system`, or for \
-                 every cloud host as `[defaults] project`"
-            ))
+            let accounts = format!("{ACCOUNTS}/{}", Provider::GoogleCloud);
+            Error::declared(if projects.is_empty() {
+                format!(
+                    "missing project of cloud host `{name}`: declare it as \
+                     `{accounts}/<project>.toml`"
+                )
+            } else {
+                format!(
+                    "ambiguous project of cloud host `{name}`: state `project` in its `system`, \
+                     one of the files of `{accounts}/`"
+                )
+            })
         })
     }
 
@@ -214,7 +196,6 @@ impl Document {
             )));
         }
         for (host, declared) in &self.hosts {
-            self.machine(host)?;
             if let Machine::Guest(guest) = &declared.machine
                 && !self.mac(&guest.hypervisor)
             {
@@ -253,43 +234,20 @@ impl Document {
             let mut seen = BTreeSet::new();
             if let Some((key, twice)) = modules.chain(users).find(|named| !seen.insert(*named)) {
                 return Err(Error::declared(format!(
-                    "duplicate `{twice}` in `{key}` of host `{host}`, with `[defaults]`'s"
+                    "duplicate `{twice}` in `{key}` of host `{host}`"
                 )));
             }
         }
         Ok(())
     }
 
-    /// Parses `text`, the locket's file read at `path`, applies `[defaults]` to each host, and
-    /// checks its relations.
+    /// Parses `text`, the locket's file read at `path`, and checks its relations.
     fn parse(text: &str, path: &Path) -> Result<Self> {
-        let mut document: Document = toml::from_str(text).map_err(|source| Error::Toml {
+        let document: Document = toml::from_str(text).map_err(|source| Error::Toml {
             path: path.to_owned(),
             source,
         })?;
-        for declared in document.hosts.values_mut() {
-            let mut modules = document.defaults.modules.clone();
-            modules.append(&mut declared.modules);
-            declared.modules = modules;
-            let mut users = document.defaults.users.clone();
-            users.append(&mut declared.users);
-            declared.users = users;
-        }
         document.validate()?;
-        let classes: Vec<_> = document
-            .hosts
-            .keys()
-            .map(|name| (name.clone(), Class::from(document.platform(name))))
-            .collect();
-        for (name, class) in classes {
-            let declared = document
-                .hosts
-                .get_mut(&name)
-                .expect("a host of the document");
-            if declared.state_version.is_none() {
-                declared.state_version = document.defaults.state_version.of(class);
-            }
-        }
         Ok(document)
     }
 }
@@ -598,71 +556,45 @@ mod tests {
         }
     }
 
-    // `[defaults]` come before a host's own modules and users, and a name in both is refused.
+    // A host states all its modules and users, each once; `[defaults]` is refused, naming what
+    // takes its place.
     #[test]
-    fn defaults_come_before_the_hosts_own() {
-        let defaults = "[defaults]\nmodules = [\"base\"]\nusers = [\"dyl\"]\n[roles]";
-        let text = with("log = \"a\"").replacen("[roles]", defaults, 1);
-        let text = text.replacen(
+    fn a_host_states_its_own_modules_and_users() {
+        let text = with("log = \"a\"").replacen(
             "[hosts.b]",
-            "[hosts.b]\nmodules = [\"shell\"]\nusers = [\"sam\"]",
+            "[hosts.b]\nmodules = [\"base\", \"shell\"]\nusers = [\"dyl\", \"sam\"]",
             1,
         );
         let document = parse(&text).expect("the declaration");
-        let modules = |host: &str| -> Vec<&str> {
-            let host = &document.hosts[&name(host)];
-            host.modules.iter().map(ModuleName::as_str).collect()
-        };
-        assert_eq!(modules("a"), ["base"]);
-        assert_eq!(modules("b"), ["base", "shell"]);
-        let users: Vec<_> = document.hosts[&name("b")]
-            .users
-            .iter()
-            .map(UserName::as_str)
-            .collect();
+        let host = &document.hosts[&name("b")];
+        let modules: Vec<_> = host.modules.iter().map(|module| module.as_str()).collect();
+        assert_eq!(modules, ["base", "shell"]);
+        let users: Vec<_> = host.users.iter().map(|user| user.as_str()).collect();
         assert_eq!(users, ["dyl", "sam"]);
+        assert!(document.hosts[&name("a")].users.is_empty());
 
-        let twice = text.replacen("modules = [\"shell\"]", "modules = [\"base\"]", 1);
+        let twice = text.replacen("\"shell\"", "\"base\"", 1);
         let refusal = chain(&parse(&twice).expect_err("a module twice"));
         assert!(
             refusal.contains("duplicate `base` in `modules` of host `b`"),
             "{refusal}"
         );
-    }
-
-    // `[defaults] state-version` gives each class its own; a host's own overrides it, and a class
-    // with none leaves its hosts as they state themselves.
-    #[test]
-    fn defaults_state_a_version_for_each_class() {
-        let text = |defaults: &str| {
-            let text = with_darwin("log = \"a\"").replacen(
-                "[roles]",
-                &format!("[defaults]\n{defaults}\n[roles]"),
-                1,
+        for defaults in [
+            "modules = [\"base\"]",
+            "users = [\"dyl\"]",
+            "state-version = { nixos = \"26.11\" }",
+            "project = \"acme-infra\"",
+        ] {
+            let text = text.replacen("[roles]", &format!("[defaults]\n{defaults}\n[roles]"), 1);
+            let refusal = chain(&parse(&text).expect_err(defaults));
+            assert!(
+                refusal.contains(
+                    "unsupported `[defaults]`: each host states its own `modules`, `users` and \
+                     `state-version`"
+                ),
+                "{defaults}: {refusal}"
             );
-            text.replacen("[hosts.b]", "[hosts.b]\nstate-version = \"26.11\"", 1)
-        };
-        let release = |release: &str| Some(StateVersion::Release(release.to_owned()));
-        let document = parse(&text("state-version = { nixos = \"27.05\", darwin = 6 }"))
-            .expect("the declaration");
-        let version = |host: &str| document.hosts[&name(host)].state_version.clone();
-        assert_eq!(version("a"), release("27.05"));
-        assert_eq!(version("b"), release("26.11"));
-        assert_eq!(version("laptop"), Some(StateVersion::Number(6)));
-
-        let document = parse(&text("state-version = { darwin = 6 }")).expect("the declaration");
-        assert_eq!(document.hosts[&name("a")].state_version, None);
-        assert_eq!(document.hosts[&name("b")].state_version, release("26.11"));
-        assert_eq!(
-            document.hosts[&name("laptop")].state_version,
-            Some(StateVersion::Number(6))
-        );
-
-        let document = parse(&text("")).expect("the declaration");
-        assert_eq!(document.hosts[&name("laptop")].state_version, None);
-
-        let refusal = chain(&parse(&text("state-version = { freebsd = 1 }")).expect_err("a key"));
-        assert!(refusal.contains("unknown field `freebsd`"), "{refusal}");
+        }
     }
 
     // A cloud host's `system` is a table of its project, zone, machine type and disk, and it
@@ -674,7 +606,8 @@ mod tests {
         let instance = "system = { project = \"acme-infra\", zone = \"us-central1-a\", \
                         machine-type = \"c4a-standard-4\", disk = \"100GiB\" }";
         let document = parse(&host(instance)).expect("a cloud host");
-        let Machine::Cloud(cloud) = document.machine(&name("forge")).expect("a machine") else {
+        let machine = document.machine(&name("forge"), &BTreeSet::new());
+        let Machine::Cloud(cloud) = machine.expect("a machine") else {
             panic!("an instance");
         };
         assert_eq!(cloud.project(), "acme-infra");
@@ -760,33 +693,45 @@ mod tests {
         assert_eq!(kinds, ["macOS", "aarch64-linux", "laptop", "GCP"]);
     }
 
-    // A cloud host states its project, or takes `[defaults] project`; one that states neither is
-    // refused by name.
+    // A cloud host states its project, or takes the one project the accounts declare; one that
+    // states none is refused by name where they declare none or several.
     #[test]
-    fn a_cloud_host_takes_the_clusters_project() {
+    fn a_cloud_host_takes_the_one_declared_project() {
         let instance = "system = { zone = \"us-central1-a\", machine-type = \"c4a-standard-4\", \
                         disk = \"100GiB\" }";
-        let hosts = format!(
-            "[hosts.forge]\n{instance}\n[hosts.edge]\n{}\n",
-            instance.replace("{ zone", "{ project = \"other\", zone")
-        );
-        let project = |text: &str, host: &str| {
-            let document = parse(text).expect("the declaration");
-            let Machine::Cloud(cloud) = document.machine(&name(host)).expect("a machine") else {
-                panic!("an instance");
-            };
-            cloud.project().to_owned()
+        let text = with("log = \"a\"")
+            + &format!(
+                "[hosts.forge]\n{instance}\n[hosts.edge]\n{}\n",
+                instance.replace("{ zone", "{ project = \"other\", zone")
+            );
+        let document = parse(&text).expect("the declaration");
+        let project = |projects: &[&str], host: &str| {
+            let projects = projects.iter().map(|&project| project.to_owned()).collect();
+            document
+                .machine(&name(host), &projects)
+                .map(|machine| match machine {
+                    Machine::Cloud(cloud) => cloud.project().to_owned(),
+                    _ => panic!("an instance"),
+                })
+                .map_err(|refused| chain(&refused))
         };
-        let text = with("log = \"a\"").replacen(
-            "[roles]",
-            "[defaults]\n            project = \"acme-infra\"\n            [roles]",
-            1,
-        ) + &hosts;
-        assert_eq!(project(&text, "forge"), "acme-infra");
-        assert_eq!(project(&text, "edge"), "other");
-        let refusal = chain(&parse(&(with("log = \"a\"") + &hosts)).expect_err("no project"));
+        assert_eq!(
+            project(&["acme-infra"], "forge"),
+            Ok(String::from("acme-infra"))
+        );
+        assert_eq!(project(&["acme-infra"], "edge"), Ok(String::from("other")));
+        assert_eq!(project(&[], "edge"), Ok(String::from("other")));
+        let refusal = project(&[], "forge").expect_err("no project");
         assert!(
-            refusal.contains("missing `project` of cloud host `forge`"),
+            refusal.contains(
+                "missing project of cloud host `forge`: declare it as \
+                 `accounts/google-cloud/<project>.toml`"
+            ),
+            "{refusal}"
+        );
+        let refusal = project(&["acme-infra", "other"], "forge").expect_err("two projects");
+        assert!(
+            refusal.contains("ambiguous project of cloud host `forge`"),
             "{refusal}"
         );
     }

@@ -575,15 +575,18 @@ fn forge() -> Declared {
         "resend": {},
     }))
     .expect("the requirements");
-    declaration(&[("cloudflare", "012.dev", &[])])
-        .with_hosts(&fixtures::dev(), [], [host])
-        .expect("the cloud host")
-        .with_requirements(
-            &fixtures::dev(),
-            &BTreeMap::from([("forge".parse().expect("a name"), required)]),
-            &crate::Keys::default(),
-        )
-        .expect("the requirements")
+    declaration(&[
+        ("cloudflare", "012.dev", &[]),
+        ("google-cloud", fixtures::PROJECT, &[]),
+    ])
+    .with_hosts(&fixtures::dev(), [host])
+    .expect("the cloud host")
+    .with_requirements(
+        &fixtures::dev(),
+        &BTreeMap::from([("forge".parse().expect("a name"), required)]),
+        &crate::Keys::default(),
+    )
+    .expect("the requirements")
 }
 
 /// Returns each Google Cloud resource of `declaration` as Compute answers its creation, in the

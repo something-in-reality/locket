@@ -110,12 +110,10 @@ infrastructure/
 - `[locket]`: the locket's `name`, `nixpkgs`, and with a Mac `nix-darwin`;
 - the roles: `log` one host, `object` a set, `builder` a list of NixOS hosts. A Mac may hold `log`
   and `object`. Moving `log` to an existing host hands the log over to it;
-- `[defaults]`: the modules and users every host takes, the `state-version` of each class of
-  host that states none (`{ nixos = "27.05", darwin = 6 }`), and the Google Cloud `project` of
-  every cloud host that states none;
-- the hosts. A host has its `system`, an optional one-line `description`, its `modules` and
-  `users` after the defaults, and, if the defaults state none for its class, the `state-version`
-  of the release it was first installed with. Its `system` is its platform, or the table of the
+- the hosts. A host states all it takes: its `system`, an optional one-line `description`, every
+  module it lists in `modules`, every user it carries in `users` (none, no accounts), and the
+  `state-version` of the release it was first installed with (`"26.11"` on NixOS, `6` on a Mac),
+  which `deploy` names where it is missing. Its `system` is its platform, or the table of the
   Mac it runs on as a guest (`hypervisor`, `memory`, `disk`, optional `shares` and
   `nested-virtualization`) or of the Google Cloud project it runs in.
 
@@ -127,22 +125,22 @@ name       = "home"
 nixpkgs    = "github:NixOS/nixpkgs/nixos-unstable"
 nix-darwin = "github:nix-darwin/nix-darwin"
 
-[defaults]
-modules       = ["shell"]
-state-version = { nixos = "26.11", darwin = 6 }
-
 [roles]
 log     = "dev"
 object  = ["dev"]
 builder = ["dev"]
 
 [hosts.laptop]
-system = "aarch64-darwin"
-users  = ["alice"]
+system        = "aarch64-darwin"
+state-version = 6
+modules       = ["shell"]
+users         = ["alice"]
 
 [hosts.dev]
-system = { hypervisor = "laptop", memory = "8GiB", disk = "64GiB" }
-users  = ["alice"]
+system        = { hypervisor = "laptop", memory = "8GiB", disk = "64GiB" }
+state-version = "26.11"
+modules       = ["shell"]
+users         = ["alice"]
 ```
 
 A guest's devices come from its modules: its NixOS configuration sets `locket.displays`, the
@@ -231,9 +229,9 @@ has_wiki    = false
 
 A Cloudflare zone's file holds its `settings`, its `bot-management` and its `[[records]]`.
 
-A cloud host runs on a Compute Engine instance of the Google Cloud project it names, which needs
-no file: `[defaults] project` and each host's `project` name the projects the locket holds, and
-the provider's token is `accounts/google-cloud/token.secret`. `deploy` creates the
+A cloud host runs on a Compute Engine instance of a Google Cloud project, an account
+`accounts/google-cloud/<project>.toml`, empty, beside the provider's token,
+`accounts/google-cloud/token.secret`. `deploy` creates the
 instance from the base image of its platform, which the project keeps once the first instance
 imports it, with its credential on a small second disk, and an address and a firewall rule
 admitting the ports its system's `networking.firewall` admits on every interface
@@ -241,15 +239,14 @@ admitting the ports its system's `networking.firewall` admits on every interface
 admits on one interface alone stays closed. The host then joins the locket and
 receives its system. Its platform is its machine type's. Each object is named
 `<locket>-<host>` and marked as the locket's, so one project holds several lockets, each
-seeing its own objects alone. `[defaults] project` names the project of every cloud host that
-states none:
+seeing its own objects alone. A host's `system` names its `project`; where `accounts/` declares
+one project alone, a host that names none runs in it:
 
 ```toml
-[defaults]
-project = "acme-infra"
-
 [hosts.forge]
-system = { zone = "us-central1-a", machine-type = "c4a-standard-4", disk = "100GiB" }
+system        = { zone = "us-central1-a", machine-type = "c4a-standard-4", disk = "100GiB" }
+state-version = "26.11"
+modules       = ["mail"]
 ```
 
 A NixOS module also states what its host needs from the accounts, and `deploy` derives it: the

@@ -190,32 +190,31 @@ impl Declared {
         Plan::of(&declared, &unresolved, held)
     }
 
-    /// Returns the declaration with `locket`, `projects`, the projects it names beside its
-    /// hosts', and `hosts`, the locket's cloud hosts, given to each project, and their
-    /// resources: in each project the locket's network, and each host's address, firewall rule
-    /// and instance. Each project is an account, read as the locket's alone.
+    /// Returns the declaration with `locket` and `hosts`, the locket's cloud hosts, given to
+    /// each project, and their resources: in each project the locket's network, and each host's
+    /// address, firewall rule and instance. Each project is read as the locket's alone.
     ///
     /// # Errors
     ///
-    /// [`Error::Declared`] when a name of a project's objects is one Compute or Cloud Storage
-    /// refuses ([`google_cloud::Locket::refused`]).
+    /// [`Error::Declared`] when a host names a project `accounts/google-cloud/` does not declare,
+    /// or a name of its objects is one Compute or Cloud Storage refuses
+    /// ([`google_cloud::Locket::refused`]).
     pub fn with_hosts(
         mut self,
         locket: &google_cloud::Locket,
-        projects: impl IntoIterator<Item = String>,
         hosts: impl IntoIterator<Item = google_cloud::Host>,
     ) -> Result<Declared> {
-        let mut projects: BTreeMap<String, Vec<google_cloud::Host>> = projects
-            .into_iter()
-            .map(|project| (project, Vec::new()))
-            .collect();
+        let mut projects: BTreeMap<String, Vec<google_cloud::Host>> = BTreeMap::new();
         for host in hosts {
-            projects.entry(host.project.clone()).or_default().push(host);
-        }
-        for project in projects.keys() {
-            self.accounts
-                .entry((Provider::GoogleCloud, project.clone()))
-                .or_insert_with(|| File::GoogleCloud(google_cloud::Project::default()));
+            let (name, project) = (&host.name, &host.project);
+            let account = (Provider::GoogleCloud, project.clone());
+            if !self.accounts.contains_key(&account) {
+                return Err(Error::declared(format!(
+                    "unknown project `{project}` of host `{name}`: declare it as \
+                     `{ACCOUNTS}/google-cloud/{project}.toml`"
+                )));
+            }
+            projects.entry(project.clone()).or_default().push(host);
         }
         for ((_, project), file) in &mut self.accounts {
             if let File::GoogleCloud(declared) = file {

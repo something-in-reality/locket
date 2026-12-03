@@ -334,16 +334,16 @@ fn cases() -> Vec<Case> {
         edited(
             "a module no directory holds",
             MANIFEST,
-            "modules       = [\"nixos\", \"dev-3\", \"shell\"]",
-            "modules       = [\"nixos\", \"dev-3\", \"ghost\"]",
+            "modules       = [\"default\", \"nixos\", \"dev-3\", \"shell\"]",
+            "modules       = [\"default\", \"nixos\", \"dev-3\", \"ghost\"]",
             |error| matches!(error, Error::Host { source, .. } if declared(source)),
             "host `dev-3`: directory `modules/ghost` not found",
         ),
         edited(
-            "a module listed by a host and by `[defaults]`",
+            "a module a host lists twice",
             MANIFEST,
-            "modules       = [\"nixos\", \"dev-3\", \"shell\"]",
-            "modules       = [\"default\", \"dev-3\"]",
+            "modules       = [\"default\", \"nixos\", \"dev-3\", \"shell\"]",
+            "modules       = [\"default\", \"dev-3\", \"default\"]",
             declared,
             "duplicate `default` in `modules` of host `dev-3`",
         ),
@@ -569,7 +569,7 @@ fn hosts_resolve_their_roles_users_and_files() {
 }
 
 // A darwin host is a host of the topology and holds no credential. It holds what its imports
-// compose: the modules of `[defaults]` and those it lists, and its users, each file owned by the
+// compose: the modules it lists, and its users, each file owned by the
 // user that carries it.
 #[test]
 fn darwin_host_is_a_host_of_the_topology_without_a_credential() {
@@ -975,9 +975,9 @@ fn state_version_is_the_hosts_declared_one() {
     assert_eq!(version("laptop"), Some(StateVersion::Number(6)));
 
     rewrite(dir.path(), MANIFEST, |text| {
-        let stated = "state-version = \"26.11\"\nmodules       = [\"nixos\"]\n";
+        let stated = "state-version = \"26.11\"\nmodules       = [\"default\", \"nixos\"]\n";
         assert!(text.contains(stated));
-        text.replacen(stated, "modules       = [\"nixos\"]\n", 1)
+        text.replacen(stated, "modules       = [\"default\", \"nixos\"]\n", 1)
     });
     let declaration = open(dir.path()).expect("a host without a state version");
     let dev_5 = declaration.host(&name("dev-5")).expect("the host");
@@ -996,18 +996,22 @@ async fn unread_beside(dir: &Path, hosts: Hosts<'_>) -> Vec<String> {
         .collect()
 }
 
-// A cloud host resolves with its instance, and once evaluated declares its project's resources
-// beside the accounts of `accounts/`, its firewall rule admitting the ports its system's
-// firewall admits: a project its hosts or `[defaults]` name is an account with no file, read,
-// here unread for its missing token; without the locket, or with one not evaluated, it is not
-// an account; a cloud host without requirements is refused.
+// A cloud host resolves with its instance, in the one project `accounts/` declares where it
+// names none, and once evaluated declares its project's resources beside the accounts of
+// `accounts/`, its firewall rule admitting the ports its system's firewall admits: a project its
+// hosts name is read, here unread for its missing token; without the locket, or with one not
+// evaluated, it is not read; a cloud host without requirements, one naming a project `accounts/`
+// does not declare, and one naming none beside two declared projects are refused.
 #[tokio::test(flavor = "multi_thread")]
 async fn cloud_hosts_declare_their_projects_resources() {
     let dir = fixture_copy();
     rewrite(dir.path(), MANIFEST, |text| {
-        text + "\n[hosts.forge]\nsystem = { project = \"acme-infra\", zone = \"us-central1-a\", \
+        text + "\n[hosts.forge]\nsystem = { zone = \"us-central1-a\", \
                 machine-type = \"c4a-standard-4\", disk = \"100GiB\" }\n"
     });
+    let projects = dir.path().join("accounts/google-cloud");
+    fs::create_dir_all(&projects).expect("the provider");
+    fs::write(projects.join("acme-infra.toml"), "").expect("the project");
     let declaration = open(dir.path()).expect("the declaration");
     let forge = declaration.host(&name("forge")).expect("the cloud host");
     assert!(matches!(forge.machine(), Machine::Cloud(_)));
@@ -1040,7 +1044,10 @@ async fn cloud_hosts_declare_their_projects_resources() {
         ]
     );
     for locket in [Hosts::Absent, Hosts::Unevaluated] {
-        assert!(unread_beside(dir.path(), locket).await.is_empty());
+        assert_eq!(
+            unread_beside(dir.path(), locket).await,
+            ["google-cloud: not read: its resources derive from the locket's hosts"]
+        );
     }
 
     let refused = declaration::accounts(
@@ -1057,20 +1064,33 @@ async fn cloud_hosts_declare_their_projects_resources() {
     );
 
     rewrite(dir.path(), MANIFEST, |text| {
-        text.replacen(
-            "[defaults]\n",
-            "[defaults]\nproject = \"other-project\"\n",
-            1,
-        )
+        text.replace("{ zone", "{ project = \"other-project\", zone")
     });
     let declaration = open(dir.path()).expect("the declaration");
-    let accounts = declaration::accounts(
+    let refused = declaration::accounts(
         dir.path(),
         &known_root(),
         Hosts::Evaluated(&declaration, &requirements, &BTreeMap::new()),
         None,
     )
-    .expect("the accounts");
-    let projects: Vec<_> = accounts.accounts().map(|(_, name)| name).collect();
-    assert_eq!(projects, ["acme-infra", "other-project"]);
+    .expect_err("an undeclared project");
+    assert!(
+        chain(&refused).contains(
+            "unknown project `other-project` of host `forge`: declare it as \
+             `accounts/google-cloud/other-project.toml`"
+        ),
+        "{}",
+        chain(&refused)
+    );
+
+    fs::write(projects.join("other-project.toml"), "").expect("a second project");
+    rewrite(dir.path(), MANIFEST, |text| {
+        text.replace("{ project = \"other-project\", zone", "{ zone")
+    });
+    let refused = open(dir.path()).expect_err("an ambiguous project");
+    assert!(
+        chain(&refused).contains("ambiguous project of cloud host `forge`"),
+        "{}",
+        chain(&refused)
+    );
 }

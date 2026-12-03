@@ -524,8 +524,8 @@ mod tests {
 
         let text_of = fs::read_to_string(&locket).expect("the locket's file");
         let edited = text_of.replacen(
-            "modules       = [\"darwin\", \"laptop\", \"apps\", \"shell\"]",
-            "modules       = [\"darwin\", \"laptop\", \"shell\"]",
+            "modules       = [\"default\", \"darwin\", \"laptop\", \"apps\", \"shell\"]",
+            "modules       = [\"default\", \"darwin\", \"laptop\", \"shell\"]",
             1,
         );
         assert_ne!(edited, text_of);

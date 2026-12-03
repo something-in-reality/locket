@@ -3,10 +3,9 @@
 # architecture holding an object store and a builder and a host holding no role.
 #
 # Each module is a folder of parts, each a `.nix` file or a directory with its `default.nix`.
-# `[defaults]` lists the modules every host imports: `default`, whose parts state each class they
-# configure, one with a home file. A host lists `nixos` or `darwin`, modules whose parts configure
-# one class, and may list a module of its own: `laptop` and `dev-3`. A host also lists modules:
-# `apps`, holding a part that states a flake input, and `shell`, holding a `.nix` part and a
+# Every host lists `default` first, whose parts state each class they configure, one with a home
+# file; then `nixos` or `darwin`, modules whose parts configure one class, and may list a module of
+# its own: `laptop` and `dev-3`. A host also lists modules: `apps`, holding a part that states a flake input, and `shell`, holding a `.nix` part and a
 # directory part with a home file. Each user's folder is one part with a home tree; `dyl` is
 # laptop's primary user, which runs dev-3 and whose folders dev-3 shares; dev-3's own module gives
 # it one display and sound. A part of `modules/dev-3` and of `modules/shell`, and `users/dyl`,
@@ -17,9 +16,6 @@
 nixpkgs    = "github:NixOS/nixpkgs/nixos-unstable"
 nix-darwin = "github:nix-darwin/nix-darwin"
 
-[defaults]
-modules = ["default"]
-
 [roles]
 log     = "dev-3"
 object  = ["dev-3", "local-server"]
@@ -28,22 +24,22 @@ builder = ["dev-3", "local-server"]
 [hosts.laptop]
 system        = "aarch64-darwin"
 state-version = 6
-modules       = ["darwin", "laptop", "apps", "shell"]
+modules       = ["default", "darwin", "laptop", "apps", "shell"]
 users         = ["sam", "dyl"]
 
 [hosts.dev-3]
 system        = { hypervisor = "laptop", memory = "12GiB", disk = "64GiB", shares = ["code", ".config/locket"] }
 state-version = "26.11"
-modules       = ["nixos", "dev-3", "shell"]
+modules       = ["default", "nixos", "dev-3", "shell"]
 users         = ["dyl"]
 
 [hosts.dev-5]
 system        = "aarch64-linux"
 state-version = "26.11"
-modules       = ["nixos"]
+modules       = ["default", "nixos"]
 
 [hosts.local-server]
 system        = "x86_64-linux"
 state-version = "26.11"
-modules       = ["nixos"]
+modules       = ["default", "nixos"]
 users         = ["dyl"]

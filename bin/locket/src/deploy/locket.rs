@@ -732,7 +732,7 @@ impl Deployed {
 
 /// A locket in one process: its directory, which holds the declaration and each machine, the
 /// root seed's file, the lookup every endpoint is found through, the machines, the store `deploy`
-/// evaluates into, the modules each host lists beside `[defaults]`'s, the user every host
+/// evaluates into, the modules each host lists beside `base`, the user every host
 /// carries, an admitted client of the locket that reads the log, and `deploy`'s warnings.
 struct Fixture {
     hosts: BTreeMap<String, Node>,
@@ -857,7 +857,7 @@ impl Fixture {
         seal(&self.declared(), &self.root(), path, plaintext);
     }
 
-    /// Declares `modules` for `host`, beside `[defaults]`'s, and writes the locket's file.
+    /// Declares `modules` for `host`, beside `base`, and writes the locket's file.
     fn declare(&mut self, host: &str, modules: &[&str]) {
         let modules = modules.iter().map(|module| (*module).to_owned()).collect();
         self.modules.insert(host.to_owned(), modules);
@@ -1177,14 +1177,12 @@ fn seal(declared: &Path, root: &Seed<Root>, path: &str, plaintext: &str) {
 }
 
 /// Writes the locket's file into the declaration in `declared`: `log` holds the log, `a` the
-/// blob store and the builder, and every host carries `user` and lists `modules`' beside
-/// `[defaults]`'s.
+/// blob store and the builder, and every host carries `user` and lists `base` and `modules`'.
 fn write(declared: &Path, log: &str, modules: &BTreeMap<String, Vec<String>>, user: &str) {
     let mut file = format!(
         "[locket]\n\
          nixpkgs = \"github:NixOS/nixpkgs/nixos-unstable\"\n\
          nix-darwin = \"github:nix-darwin/nix-darwin\"\n\n\
-         [defaults]\nmodules = [\"base\"]\n\n\
          [roles]\nlog = \"{log}\"\nobject = [\"a\"]\nbuilder = [\"a\"]\n",
     );
     for (name, system) in HOSTS {
@@ -1193,8 +1191,8 @@ fn write(declared: &Path, log: &str, modules: &BTreeMap<String, Vec<String>>, us
         } else {
             "\"26.11\""
         };
-        let modules: Vec<String> = modules[name]
-            .iter()
+        let modules: Vec<String> = std::iter::once("base")
+            .chain(modules[name].iter().map(String::as_str))
             .map(|module| format!("\"{module}\""))
             .collect();
         file.push_str(&format!(

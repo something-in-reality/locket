@@ -9,6 +9,7 @@ use protocol::Topology;
 use protocol::process::RekeyedSecret;
 use zeroize::Zeroizing;
 
+use crate::accounts;
 use crate::error::{Error, Result};
 use crate::file;
 use crate::host::{Class, Host, Machine};
@@ -45,7 +46,6 @@ pub struct Locket {
     locket: Pinned,
     nixpkgs: FlakeRef,
     nix_darwin: Option<FlakeRef>,
-    project: Option<String>,
     topology: Topology,
     hosts: BTreeMap<Name, Host>,
     secrets: Vec<Secret>,
@@ -101,7 +101,6 @@ impl Locket {
             log: locket.seal_log(document.roles.log()),
             nixpkgs: declared.nixpkgs.clone(),
             nix_darwin: declared.nix_darwin.clone(),
-            project: document.defaults.project.clone(),
             topology: Topology::new(ids, document.roles.clone())?,
             name: manifest.name,
             file: manifest.file,
@@ -148,13 +147,6 @@ impl Locket {
     #[must_use]
     pub fn nix_darwin(&self) -> Option<&FlakeRef> {
         self.nix_darwin.as_ref()
-    }
-
-    /// Returns `[defaults] project`: the Google Cloud project of every cloud host that states
-    /// none, which the locket names whether or not a host runs in it.
-    #[must_use]
-    pub fn project(&self) -> Option<&str> {
-        self.project.as_deref()
     }
 
     /// Returns the log's seed sealed to the host that holds `log`.
@@ -252,6 +244,7 @@ impl Manifest {
         mut rekey: impl FnMut(&Name, &str, [&str; 2]) -> Result<RekeyedSecret>,
     ) -> Result<BTreeMap<Name, Host>> {
         let document = &self.document;
+        let projects = accounts::projects(&self.directory);
         let resolved = document.hosts.iter().map(|(name, declared)| {
             let platform = document.platform(name);
             let files = file::files(name, declared, imports)?;
@@ -273,7 +266,7 @@ impl Manifest {
                 files,
                 secrets,
                 state_version: declared.state_version.clone(),
-                machine: document.machine(name)?,
+                machine: document.machine(name, &projects)?,
             };
             Ok((name.clone(), host))
         });

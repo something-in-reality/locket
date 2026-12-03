@@ -611,11 +611,18 @@ pub(super) mod tests {
     // own; one losing it loses them. A new cloud host's address record waits on its address.
     #[test]
     fn a_hosts_records_are_printed_from_it_and_pending_on_its_address() {
-        let declaration = Declared::new([Source {
-            provider: "cloudflare",
-            account: "example.com",
-            text: "",
-        }])
+        let declaration = Declared::new([
+            Source {
+                provider: "cloudflare",
+                account: "example.com",
+                text: "",
+            },
+            Source {
+                provider: "google-cloud",
+                account: "acme-infra",
+                text: "",
+            },
+        ])
         .expect("the accounts");
         let locket = google_cloud::Locket {
             name: String::from("dev"),
@@ -631,7 +638,7 @@ pub(super) mod tests {
             ports: Vec::new(),
         };
         let declaration = declaration
-            .with_hosts(&locket, [], [mail])
+            .with_hosts(&locket, [mail])
             .expect("the cloud host");
         let module: provision::Requirements = serde_json::from_value(json!({
             "names": ["mail.example.com"],
@@ -1051,10 +1058,15 @@ pub(super) mod tests {
             name: String::from("home"),
             id: String::from("8ejkmcpqxot1uwisza345h769ybndrfg8ejkmcpqxot1uwisza34"),
         };
-        let declaration = Declared::default()
+        let project = Source {
+            provider: "google-cloud",
+            account: "acme-infra",
+            text: "",
+        };
+        let declaration = Declared::new([project])
+            .expect("the project")
             .with_hosts(
                 &home,
-                [],
                 [google_cloud::Host {
                     name: String::from("forge"),
                     project: String::from("acme-infra"),

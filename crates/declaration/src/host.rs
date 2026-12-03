@@ -77,16 +77,16 @@ pub struct Declared {
     pub(crate) description: Option<Description>,
     /// Its `system.stateVersion`, if stated.
     pub(crate) state_version: Option<StateVersion>,
-    /// The modules of `modules/` it lists, those every host takes first.
+    /// The modules of `modules/` it lists.
     #[serde(default)]
     pub(crate) modules: Vec<ModuleName>,
-    /// The users it carries, those every host carries first.
+    /// The users it carries, each with an account; none where it lists none.
     #[serde(default)]
     pub(crate) users: Vec<UserName>,
 }
 
 /// The machine that runs a host, as its `system` states it, with a cloud host's `Project`: its
-/// project, or as stated, `Option<String>`, before the locket's file gives it its own.
+/// project, or as stated, `Option<String>`, before the accounts give it one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Machine<Project = String> {
     /// A machine of its own, of the platform stated, as `"aarch64-darwin"`.
@@ -222,8 +222,8 @@ fn whole_gib<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error
 }
 
 /// A cloud host's Compute Engine instance, as its `system` table states it: `project`, `zone`,
-/// `machine-type`, and the boot `disk` in whole GiB. The project is `[defaults] project` where the
-/// table states none ([`Machine`]'s `Project`).
+/// `machine-type`, and the boot `disk` in whole GiB. Where the table states no project, the
+/// project is the one `accounts/google-cloud/` declares ([`Machine`]'s `Project`).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Cloud<Project = String> {
@@ -235,8 +235,8 @@ pub struct Cloud<Project = String> {
 }
 
 impl Cloud {
-    /// Returns the project: an account of `accounts/google-cloud/`, its own or
-    /// `[defaults] project`.
+    /// Returns the project: an account of `accounts/google-cloud/`, its own or else the one the
+    /// accounts declare.
     #[must_use]
     pub(crate) fn project(&self) -> &str {
         &self.project
@@ -419,8 +419,8 @@ impl Host {
         &self.users
     }
 
-    /// Returns the host's `system.stateVersion`: its `state-version`, else `[defaults]`'s for its
-    /// class, or `None` if neither is stated.
+    /// Returns the host's `system.stateVersion`, its `state-version`, or `None` if it states
+    /// none.
     #[must_use]
     pub fn state_version(&self) -> Option<&StateVersion> {
         self.state_version.as_ref()
