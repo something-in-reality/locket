@@ -26,15 +26,26 @@
       };
     in
     {
-      # The toolchain, cargo-nextest, and the inputs of the check that runs the workspace's tests.
+      # The toolchain, cargo-nextest, sccache as rustc's wrapper, its cache in `~/.cargo/build`
+      # shared by every worktree, and the inputs of the check that runs the workspace's tests.
+      # Incremental builds are off: sccache caches no incremental crate.
       devShells.default = craneLib.devShell {
         checks = {
           inherit (config.checks) tests;
         };
-        packages = [ pkgs.cargo-nextest ];
+        packages = [
+          pkgs.cargo-nextest
+          pkgs.sccache
+        ];
         env = workspace.componentEnv // {
           LOCKET_OPENSSH = openssh;
+          RUSTC_WRAPPER = lib.getExe pkgs.sccache;
+          CARGO_INCREMENTAL = "0";
+          SCCACHE_CACHE_SIZE = "20G";
         };
+        shellHook = ''
+          export SCCACHE_DIR="$HOME/.cargo/build/sccache"
+        '';
       };
 
       # `nix run .#test`: the local test run on the working tree of the flake the directory is in, in
