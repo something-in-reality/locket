@@ -497,23 +497,22 @@ impl Runner {
         self.hold(&self.produced).await
     }
 
-    /// Returns once `store`, a store host, holds `blob`: kept under [`KEPT`] where it is this
-    /// host, whose store holds what it produced, and whole as iroh-blobs observes it elsewhere,
-    /// where a store host with a bucket reads an evicted blob through from it before it answers.
+    /// Returns once `store`, a store host, holds `blob` as [`Store::await_completion`] states:
+    /// in its bucket when it has one, and whole on its disk otherwise. Where `store` is this
+    /// host, whose store holds what it produced, the blob is first kept under [`KEPT`].
     fn holds(&self, store: Id<Host>, blob: Hash) -> BoxFuture<'_, Result<()>> {
-        if store == self.host {
-            return async move {
-                let kept = HashAndFormat::raw(blob);
-                while !self.store.tagged(&KEPT).await?.contains(&kept) {
+        let content = HashAndFormat::raw(blob);
+        let peer = EndpointId::from(store);
+        async move {
+            if store == self.host {
+                while !self.store.tagged(&KEPT).await?.contains(&content) {
                     tokio::time::sleep(KEEPS).await;
                 }
-                Ok(())
             }
-            .boxed();
+            self.store.await_completion(content, peer).await?;
+            Ok(())
         }
-        let peer = EndpointId::from(store);
-        let held = self.store.await_completion(HashAndFormat::raw(blob), peer);
-        held.map(|held| held.map_err(anyhow::Error::from)).boxed()
+        .boxed()
     }
 
     /// Makes the tags under [`PRODUCED`] exactly `blobs`.

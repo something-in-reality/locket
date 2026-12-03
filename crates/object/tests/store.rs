@@ -189,6 +189,31 @@ async fn an_observation_outlives_its_peers_restart() {
     publisher_router.shutdown().await.expect("the router stops");
 }
 
+// A store observing its own endpoint answers from itself, dialling nothing: the observation
+// stays pending while the store lacks the blob and completes once it holds it whole.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_store_answers_its_own_observation() {
+    let host = endpoint(1, &MemoryLookup::new()).await;
+    let store = Store::memory(&host);
+    let blob = generate(4, 1 << 20);
+    let observed = tokio::spawn({
+        let (store, own) = (store.clone(), host.id());
+        async move { store.await_completion(Hash::new(&blob), own).await }
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!observed.is_finished(), "observed before the store held it");
+    let _held = store
+        .add_bytes(generate(4, 1 << 20))
+        .temp_tag()
+        .await
+        .expect("the blob added");
+    tokio::time::timeout(Duration::from_secs(30), observed)
+        .await
+        .expect("observed in time")
+        .expect("the observation runs")
+        .expect("the store holds the blob");
+}
+
 // Content a store lacks has no provider when the list names its own endpoint alone, and the
 // store dials nothing.
 #[tokio::test(flavor = "multi_thread")]

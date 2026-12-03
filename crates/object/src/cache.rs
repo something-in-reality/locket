@@ -369,7 +369,7 @@ impl Cache {
 #[derive(Debug, Clone)]
 pub(crate) struct Protection {
     blobs: iroh_blobs::api::Store,
-    bucket: Option<(Cache, Arc<Mutex<BTreeSet<Hash>>>)>,
+    bucket: Option<(Cache, watch::Receiver<BTreeSet<Hash>>)>,
     /// Each pass, counted.
     #[cfg(test)]
     pub(crate) passes: watch::Sender<u64>,
@@ -379,7 +379,7 @@ impl Protection {
     /// Returns the protection of `blobs`, evicting from `cache` what the bucket holds.
     pub(crate) fn new(
         blobs: &iroh_blobs::api::Store,
-        bucket: Option<(Cache, Arc<Mutex<BTreeSet<Hash>>>)>,
+        bucket: Option<(Cache, watch::Receiver<BTreeSet<Hash>>)>,
     ) -> Protection {
         Protection {
             blobs: blobs.clone(),
@@ -404,10 +404,7 @@ impl Protection {
             .filter(|content| content.format.is_hash_seq())
             .map(|content| content.hash)
             .collect();
-        let uploaded = uploaded
-            .lock()
-            .expect("no thread panics holding the bucket's set")
-            .clone();
+        let uploaded = uploaded.borrow().clone();
         let evicted = cache
             .evicted(&self.blobs, &reached, &roots, &marked, &uploaded)
             .await?;

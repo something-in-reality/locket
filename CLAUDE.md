@@ -291,15 +291,17 @@ removes it: without the key the plan removes the service account, and the projec
 bucket. Any other host, and every host of a locket that declares no bucket, has none: its disk is
 the backing store.
 
-- Writes are write-behind: a store host holds a blob on its disk before it uploads it, so a peer
-  waiting for it to hold the blob, as `deploy` waits for its closures, sees it held then, and the
-  upload follows, retried after a wait doubling from a second to an hour.
+- Writes are write-behind: a store host holds a blob on its disk before it uploads it, retried
+  after a wait doubling from a second to an hour.
+- A peer waiting for a store host to hold a blob (`object::Store::await_completion`), as
+  `deploy` waits for its closures and an app's producer for the blobs its outputs name, sees it
+  held once the store host's bucket holds it, and on a store host without one once its disk
+  does; a store host waiting on itself answers by the same rule. A producer therefore releases a
+  blob only once it is in the system of record.
 - A read of a blob the disk has evicted is a read-through: the store host waits for room on its
-  disk, restores the blob from the bucket and only then answers; nothing bounds the wait but
-  Cloud Storage's client, 15 seconds to connect and 60 to each read.
-- A blob the store host's disk loses before its upload ends is lost unless another store host or
-  its producer still holds it. Nothing waits for the upload: neither `deploy` nor a producer
-  that releases a blob once a store host holds it.
+  disk, restores the blob from the bucket and only then answers. One that takes longer than 5
+  minutes and a second for every MiB of the blob fails (`object::Error::Timeout`) and leaves
+  the disk no entry of the blob; a peer's request is then served what the disk holds.
 
 ### SSH
 
@@ -340,8 +342,7 @@ runs (`log`, `daemon`, `switch`, `sshd`) is hidden and listed by `locket help --
 |---|---|
 | Chain | Deploying every locket of a chain in one command; a locket key handed to someone who runs one locket; catching a record two lockets of a chain both derive |
 | Log | Recovering a log whose named host is gone for good, as promoting a replica without the holder's hand-over; reads served by a replica; moving the log to a host the same `deploy` creates; recovering the log from the bucket; compaction of the `progress` topic, whose superseded records the log keeps |
-| Hosts | Trial activation on macOS; tunables; removing objects no tag reaches from the bucket, which only grows; a single blob larger than the room above `min_free` flowing through a store host's disk, which streaming its ranges into a multipart upload lifts; an overall bound on a read-through of an evicted blob, whose wait for disk room and download only Cloud Storage's client bounds, per connect and per read |
-| Bucket | A producer keeping a blob until it is in the system of record, which a backup needs: a snapshot reuses an unchanged file's blob, so one lost between a store host's disk and its bucket is a hole no later snapshot repairs. The one change: on a store with a bucket, `object`'s observe admission waits until the bucket holds each blob asked for (the set of uploaded blobs a `watch` the wait is woken by), then restores and admits as now, so `Store::await_completion` returns once a store host with a bucket holds the content there, and one without holds it on disk; `await_completion` of this endpoint's own id answers from this store by the same rule; the own-host branch of `daemon::tasks::holds` calls it after the `KEPT` tag. The Taker's `TAKEN` release already follows `tasks::stored`; no record or store is added. `deploy` and an app's producer then wait for the bucket too |
+| Hosts | Trial activation on macOS; tunables; removing objects no tag reaches from the bucket, which only grows; a single blob larger than the room above `min_free` flowing through a store host's disk, which streaming its ranges into a multipart upload lifts |
 | Accounts | Removing a Resend domain whose host's previous system the machine running `deploy` does not hold or whose key no longer opens; a mark on a Resend domain, so two lockets sharing one Resend team remove each other's domains |
 | Apps | Apps handling records: an app's inputs are to be read from its component's WIT imports (a producing app's `<app>:topics/<topic>` interface); until then a host runs an app's HTTP handler only. Authority over the apps' topics: any host writes `position` and `<app>/<name>` until the `Declaration`'s next version lists each host's apps. One host per app, which a conditional commit on the app's position would hold. An app's outbound HTTP through the gateway, the host's `wasi:http` outgoing hook dialling the gateway over iroh |
 | Gateway | `status`'s roles column, read from the topology, which does not hold `gateway`. Once the relay or outbound traffic need the role in the log, it enters the `Topology` over two releases |

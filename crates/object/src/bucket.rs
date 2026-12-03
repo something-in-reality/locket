@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
 use std::str::FromStr as _;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use backon::{BackoffBuilder as _, ExponentialBackoff, ExponentialBuilder};
@@ -22,6 +22,7 @@ use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreExt as _, ObjectStoreScheme, PutMode, WriteMultipart};
 use tokio::io::AsyncReadExt as _;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::watch;
 use tokio::time::Instant;
 use tracing::{debug, warn};
 use url::Url;
@@ -55,6 +56,14 @@ const LONGEST: Duration = Duration::from_hours(1);
 /// has no bound as a whole, so a blob of any size streams.
 const CONNECT: Duration = Duration::from_secs(15);
 const READ: Duration = Duration::from_secs(60);
+
+/// How long a restore may take beyond its transfer: the bucket's answer, the wait for room on
+/// the disk, and the import's first bytes.
+const RESTORE: Duration = Duration::from_mins(5);
+
+/// The slowest a restore's transfer may run, in bytes a second: a restore of a blob fails once
+/// it has taken [`RESTORE`] and a second for every `RATE` bytes of the blob.
+const RATE: u64 = 1 << 20;
 
 /// Cloud Storage's HTTP client, and the metadata server's: rustls on ring with the Mozilla roots,
 /// bounded per connection and per read.
@@ -150,7 +159,7 @@ pub(crate) struct Backing {
     /// The store's disk, on which a restore waits for room.
     cache: Cache,
     /// The blobs the bucket holds, as its listing and the uploads since show them.
-    present: Arc<Mutex<BTreeSet<Hash>>>,
+    present: watch::Sender<BTreeSet<Hash>>,
     /// The content to upload, tagged or fetched whole.
     kept: UnboundedSender<HashAndFormat>,
 }
@@ -175,7 +184,7 @@ impl Backing {
             bucket: bucket.store,
             blobs: blobs.clone(),
             cache: Cache::new(disk, bucket.min_free),
-            present: Arc::default(),
+            present: watch::Sender::default(),
             kept: sender,
         };
         let uploader = Uploader {
@@ -199,14 +208,26 @@ impl Backing {
 
     /// Returns the cache and the set of the blobs the bucket holds, which the collector's
     /// protection reads.
-    pub(crate) fn protection(&self) -> (Cache, Arc<Mutex<BTreeSet<Hash>>>) {
-        (self.cache.clone(), self.present.clone())
+    pub(crate) fn protection(&self) -> (Cache, watch::Receiver<BTreeSet<Hash>>) {
+        (self.cache.clone(), self.present.subscribe())
     }
 
     /// Returns whether the bucket is known to hold the blob `hash`: listed at the store's start,
     /// or uploaded or restored since.
     pub(crate) fn uploaded(&self, hash: Hash) -> bool {
-        self.present().contains(&hash)
+        self.present.borrow().contains(&hash)
+    }
+
+    /// Returns once the bucket is known to hold each of `hashes`, as [`Backing::uploaded`]
+    /// states.
+    pub(crate) async fn stored(&self, hashes: impl IntoIterator<Item = Hash>) {
+        let mut present = self.present.subscribe();
+        for hash in hashes {
+            present
+                .wait_for(|present| present.contains(&hash))
+                .await
+                .expect("the backing holds the sender of its set");
+        }
     }
 
     /// Holds the blob `hash` by a temporary tag, restored from the bucket when the store lacks
@@ -279,11 +300,15 @@ impl Backing {
     /// holds it, once the disk has room for it.
     ///
     /// The object streams into the store, which hashes it as it imports it; the import is held
-    /// only if its BLAKE3 is `hash`, and otherwise left to the collector.
+    /// only if its BLAKE3 is `hash`, and otherwise left to the collector. A restore of an object
+    /// of `size` bytes is bounded as a whole by [`RESTORE`] and a second for every [`RATE`]
+    /// bytes; one that fails or passes its bound ends its import, which leaves the store no
+    /// entry of the blob.
     ///
     /// # Errors
     ///
     /// - [`Error::Bucket`] if the bucket fails.
+    /// - [`Error::Timeout`] if the restore passes its bound.
     /// - [`Error::Full`] if the object cannot fit on the disk.
     /// - [`Error::Mismatch`] if the object's BLAKE3 is not `hash`.
     /// - [`Error::Store`] or [`Error::Disk`] if the store or its disk fails.
@@ -291,23 +316,34 @@ impl Backing {
         if self.complete(hash).await? {
             return Ok(());
         }
-        let got = match self.bucket.get(&key(hash)).await {
-            Ok(got) => got,
-            Err(object_store::Error::NotFound { .. }) => return Ok(()),
-            Err(error) => return Err(error.into()),
+        let started = Instant::now();
+        let timeout = |limit| Error::Timeout { hash, limit };
+        let got = match tokio::time::timeout(RESTORE, self.bucket.get(&key(hash))).await {
+            Err(_) => return Err(timeout(RESTORE)),
+            Ok(Ok(got)) => got,
+            Ok(Err(object_store::Error::NotFound { .. })) => return Ok(()),
+            Ok(Err(error)) => return Err(error.into()),
         };
         let needed = got.meta.size;
-        let _room = self.cache.room(hash, needed).await?;
-        let stream = got.into_stream().map_err(io::Error::other);
-        let imported = self.blobs.add_stream(stream).await.temp_tag().await?;
-        if imported.hash() != hash {
-            return Err(Error::Mismatch {
-                hash,
-                found: imported.hash(),
-            });
-        }
+        let limit = RESTORE + Duration::from_secs(needed / RATE);
+        let restored = async {
+            let _room = self.cache.room(hash, needed).await?;
+            let stream = got.into_stream().map_err(io::Error::other);
+            let imported = self.blobs.add_stream(stream).await.temp_tag().await?;
+            if imported.hash() != hash {
+                return Err(Error::Mismatch {
+                    hash,
+                    found: imported.hash(),
+                });
+            }
+            Ok(())
+        };
+        let restored = tokio::time::timeout_at(started + limit, restored).await;
+        restored.map_err(|_| timeout(limit))??;
         debug!(%hash, bytes = needed, "restored");
-        self.present().insert(hash);
+        self.present.send_modify(|present| {
+            present.insert(hash);
+        });
         Ok(())
     }
 
@@ -324,7 +360,7 @@ impl Backing {
     /// a time.
     async fn upload_all(&self, hashes: impl IntoIterator<Item = Hash>) -> Result<()> {
         let absent: Vec<Hash> = {
-            let present = self.present();
+            let present = self.present.borrow();
             let hashes = hashes.into_iter();
             hashes.filter(|hash| !present.contains(hash)).collect()
         };
@@ -366,7 +402,9 @@ impl Backing {
         } else {
             match self.bucket.head(&key).await {
                 Ok(_) => {
-                    self.present().insert(hash);
+                    self.present.send_modify(|present| {
+                        present.insert(hash);
+                    });
                     return Ok(());
                 }
                 Err(object_store::Error::NotFound { .. }) => {}
@@ -395,7 +433,9 @@ impl Backing {
             }
         }
         debug!(%hash, "uploaded");
-        self.present().insert(hash);
+        self.present.send_modify(|present| {
+            present.insert(hash);
+        });
         Ok(())
     }
 
@@ -412,7 +452,7 @@ impl Backing {
             .try_filter_map(|hash| async move { Ok(hash) })
             .try_collect()
             .await?;
-        self.present().extend(listed);
+        self.present.send_modify(|present| present.extend(listed));
         let contents = kept::contents(&self.blobs).await?;
         let reached = kept::reach(&self.blobs, &contents).await?;
         self.upload_all(reached).await
@@ -426,13 +466,6 @@ impl Backing {
     /// Returns the hash sequence the store holds at `hash`.
     async fn sequence(&self, hash: Hash) -> Result<HashSeq> {
         kept::sequence(&self.blobs, hash).await
-    }
-
-    /// Returns the set of the blobs the bucket holds.
-    fn present(&self) -> std::sync::MutexGuard<'_, BTreeSet<Hash>> {
-        self.present
-            .lock()
-            .expect("no thread panics holding the bucket's set")
     }
 }
 
@@ -554,16 +587,24 @@ async fn part(reader: &mut (impl tokio::io::AsyncRead + Unpin)) -> Result<Bytes>
 
 #[cfg(test)]
 mod tests {
+    use futures_util::stream::BoxStream;
+    use iroh_blobs::api::blobs::BlobStatus;
     use iroh_blobs::store::mem::MemStore;
     use object_store::memory::InMemory;
+    use object_store::{
+        CopyOptions, GetOptions, GetResult, GetResultPayload, ListResult, MultipartUpload,
+        ObjectMeta, PutMultipartOptions, PutOptions, PutPayload, PutResult,
+    };
 
     use super::*;
 
-    /// Returns `bucket` backing a store in memory, measuring the disk of `dir`.
-    fn backing(bucket: &Arc<InMemory>, dir: &tempfile::TempDir) -> (Backing, MemStore) {
+    /// Returns `bucket` backing a store in memory, measuring the disk of `dir` and keeping
+    /// nothing free on it.
+    fn backing(bucket: Arc<dyn ObjectStore>, dir: &tempfile::TempDir) -> (Backing, MemStore) {
         let blobs = MemStore::new();
         let disk = Disk::Fs(dir.path().to_owned());
-        let (backing, _) = Backing::new(Bucket::new(bucket.clone()), &blobs, disk);
+        let bucket = Bucket::new(bucket).with_min_free(0);
+        let (backing, _) = Backing::new(bucket, &blobs, disk);
         (backing, blobs)
     }
 
@@ -594,7 +635,7 @@ mod tests {
             Arc::new(InMemory::new()),
             tempfile::tempdir().expect("a dir"),
         );
-        let (backing, blobs) = backing(&bucket, &dir);
+        let (backing, blobs) = backing(bucket.clone(), &dir);
         let (tagged, unreached) = (
             put(&bucket, b"tagged").await,
             put(&bucket, b"unreached").await,
@@ -617,5 +658,133 @@ mod tests {
             .await,
             [true; 5]
         );
+    }
+
+    /// How a [`Slow`] bucket answers a read.
+    #[derive(Debug, Clone, Copy)]
+    enum Stall {
+        /// It never answers.
+        Answer,
+        /// It answers with the object's first bytes, and sends no more.
+        Body,
+    }
+
+    /// A bucket in memory whose reads stall while it is given a [`Stall`].
+    #[derive(Debug)]
+    struct Slow {
+        inner: InMemory,
+        stall: std::sync::Mutex<Option<Stall>>,
+    }
+
+    impl fmt::Display for Slow {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("Slow")
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl ObjectStore for Slow {
+        async fn put_opts(
+            &self,
+            location: &Path,
+            payload: PutPayload,
+            opts: PutOptions,
+        ) -> object_store::Result<PutResult> {
+            self.inner.put_opts(location, payload, opts).await
+        }
+
+        async fn put_multipart_opts(
+            &self,
+            location: &Path,
+            opts: PutMultipartOptions,
+        ) -> object_store::Result<Box<dyn MultipartUpload>> {
+            self.inner.put_multipart_opts(location, opts).await
+        }
+
+        async fn get_opts(
+            &self,
+            location: &Path,
+            options: GetOptions,
+        ) -> object_store::Result<GetResult> {
+            let stall = *self.stall.lock().expect("the stall");
+            match stall {
+                None => self.inner.get_opts(location, options).await,
+                Some(Stall::Answer) => std::future::pending().await,
+                Some(Stall::Body) => {
+                    let mut body = self.inner.get(location).await?.bytes().await?;
+                    let first = body.split_to(body.len() / 2);
+                    let stream = stream::once(async move { Ok(first) }).chain(stream::pending());
+                    let mut got = self.inner.get_opts(location, options).await?;
+                    got.payload = GetResultPayload::Stream(stream.boxed());
+                    Ok(got)
+                }
+            }
+        }
+
+        fn delete_stream(
+            &self,
+            locations: BoxStream<'static, object_store::Result<Path>>,
+        ) -> BoxStream<'static, object_store::Result<Path>> {
+            self.inner.delete_stream(locations)
+        }
+
+        fn list(
+            &self,
+            prefix: Option<&Path>,
+        ) -> BoxStream<'static, object_store::Result<ObjectMeta>> {
+            self.inner.list(prefix)
+        }
+
+        async fn list_with_delimiter(
+            &self,
+            prefix: Option<&Path>,
+        ) -> object_store::Result<ListResult> {
+            self.inner.list_with_delimiter(prefix).await
+        }
+
+        async fn copy_opts(
+            &self,
+            from: &Path,
+            to: &Path,
+            options: CopyOptions,
+        ) -> object_store::Result<()> {
+            self.inner.copy_opts(from, to, options).await
+        }
+    }
+
+    // A read through to a bucket that does not answer, and to one that sends part of the object
+    // and no more, fails once the restore passes its bound, and leaves the store no entry of the
+    // blob; the next read, the bucket answering, restores it whole.
+    #[tokio::test(start_paused = true)]
+    async fn a_restore_the_bucket_does_not_deliver_fails_and_leaves_no_entry() {
+        let bucket = Arc::new(Slow {
+            inner: InMemory::new(),
+            stall: std::sync::Mutex::default(),
+        });
+        let dir = tempfile::tempdir().expect("a dir");
+        let (backing, blobs) = backing(bucket.clone(), &dir);
+        let bytes = vec![7; 64 << 10];
+        let hash = Hash::new(&bytes);
+        bucket
+            .put(&key(hash), bytes.clone().into())
+            .await
+            .expect("uploaded");
+        for stall in [Stall::Answer, Stall::Body] {
+            *bucket.stall.lock().expect("the stall") = Some(stall);
+            let held = backing.hold(hash).await;
+            assert!(
+                matches!(held, Err(Error::Timeout { hash: named, limit }) if named == hash && limit == RESTORE),
+                "{stall:?}: {held:?}"
+            );
+            let status = blobs.blobs().status(hash).await.expect("the blob's status");
+            assert!(
+                matches!(status, BlobStatus::NotFound),
+                "{stall:?}: {status:?}"
+            );
+        }
+        *bucket.stall.lock().expect("the stall") = None;
+        let _held = backing.hold(hash).await.expect("the blob");
+        let read = blobs.get_bytes(hash).await.expect("its bytes");
+        assert_eq!(read.as_ref(), bytes.as_slice());
     }
 }
