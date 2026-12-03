@@ -42,7 +42,8 @@ macro_rules! template_file {
     };
 }
 
-/// The files of a new app's repository, by path, with [`PLACEHOLDER`] standing for its name.
+/// The files of a new app's repository, by path, with [`PLACEHOLDER`] standing for its name, and
+/// with its hyphens as underscores in a Rust path.
 const APP: [(&str, &str); 9] = [
     template_file!(".gitignore"),
     template_file!("Cargo.lock"),
@@ -185,7 +186,10 @@ fn write_app(start: &Path, name: &Name) -> Result<PathBuf> {
     for (path, contents) in APP {
         write(
             &dir.join(path),
-            &contents.replace(PLACEHOLDER, name.as_str()),
+            &contents.replace(PLACEHOLDER, name.as_str()).replace(
+                &PLACEHOLDER.replace('-', "_"),
+                &name.as_str().replace('-', "_"),
+            ),
         )?;
     }
     Ok(dir)
@@ -346,6 +350,7 @@ mod tests {
         for (path, _) in APP {
             let contents = fs_err::read_to_string(dir.join(path)).expect("a file");
             assert!(!contents.contains(PLACEHOLDER), "{path}");
+            assert!(!contents.contains("app_template"), "{path}");
         }
         assert!(write_app(home.path(), &name("site")).is_err());
         assert!(write_app(home.path(), &name("dev-3")).is_err());
