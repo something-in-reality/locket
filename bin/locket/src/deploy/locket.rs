@@ -1920,7 +1920,7 @@ async fn follower_crashes_before_it_acknowledges_the_end() {
         fixture.deploy().await;
         fixture.converged().await;
         let before = Held::read(&fixture).await;
-        fixture.hosts["b"].crash_at("the log ends on its leader here; leading from it");
+        fixture.hosts["b"].crash_at("leading from end of log");
         fixture.move_log("b");
         let deployed = fixture.deploy().await;
         assert_eq!(deployed.code, ExitCode::SUCCESS);

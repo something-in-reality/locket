@@ -214,7 +214,7 @@ impl Log {
             tokio::select! {
                 () = sender.closed() => {}
                 Err(error) = live(&mut subscription, &sender, f) => {
-                    warn!(topic = %subscription.topic, error = %Report::new(&error), "the fold ends");
+                    warn!(topic = %subscription.topic, error = %Report::new(&error), "fold ended");
                 }
             }
         });
@@ -281,7 +281,7 @@ impl Outage {
                  appends fail until it answers",
                 self.log
             ),
-            Reachability::Answering => info!("the log at {} answers again", self.log),
+            Reachability::Answering => info!(log = %self.log, "log answers again"),
         }
     }
 }
@@ -446,7 +446,7 @@ impl Writer {
             Some(dialled) => dialled
                 .newest()
                 .await
-                .inspect_err(|error| debug!(error = %Report::new(error), "dialling the log"))
+                .inspect_err(|error| debug!(error = %Report::new(error), "failed to dial log"))
                 .ok()?,
         };
         let committed = match (newest, batch.puts.as_slice()) {
@@ -454,12 +454,12 @@ impl Writer {
                 let puts = puts.iter().map(Put::sent).collect();
                 let committed = self.client.rpc(Commit { puts }).await;
                 committed
-                    .inspect_err(|error| debug!(error = %Report::new(error), "committing a batch"))
+                    .inspect_err(|error| debug!(error = %Report::new(error), "failed to commit batch"))
                     .ok()?
             }
             (false, [put]) => self.append(put).await?,
             (false, _) => Committed::Refused(String::from(
-                "the log's host runs the previous release, which takes one record at a time",
+                "log host takes one record at a time",
             )),
         };
         self.outage.answered();
@@ -611,7 +611,7 @@ impl Subscription {
                 }
                 Ok(Some(Item::Refused(reason))) => return Err(Error::Refused { reason }),
                 Ok(None) | Err(_) => {
-                    debug!(topic = %self.topic, "the subscription's stream ended");
+                    debug!(topic = %self.topic, "subscription stream ended");
                     self.items = None;
                     self.lost().await;
                 }
@@ -678,11 +678,11 @@ fn decode<T: Format>(topic: &str, record: Record<Vec<u8>>) -> Option<Record<T>> 
     match record.decode::<T>() {
         Ok(record) => Some(record),
         Err(error @ identity::Error::Version { .. }) => {
-            warn!(topic, %offset, error = %Report::new(&error), "skipping a record of another version");
+            warn!(topic, %offset, error = %Report::new(&error), "skipped record of another version");
             None
         }
         Err(error) => {
-            error!(topic, %offset, error = %Report::new(&error), "skipping a record that fails to decode");
+            error!(topic, %offset, error = %Report::new(&error), "skipped undecodable record");
             None
         }
     }

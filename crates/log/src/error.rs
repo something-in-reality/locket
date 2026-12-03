@@ -12,7 +12,7 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// The log refused an append or a subscription.
-    #[error("the log refused the request: {reason}")]
+    #[error("log refused request: {reason}")]
     Refused {
         /// The log's reason.
         reason: String,
@@ -30,7 +30,7 @@ pub enum Error {
     },
     /// The log did not answer within its bound. An append that ends so may still be stored.
     #[error(
-        "no answer from the log on topic `{topic}` within {}",
+        "no answer from log on topic `{topic}` within {}",
         jiff::fmt::friendly::SpanPrinter::new().unsigned_duration_to_string(.bound)
     )]
     TimedOut {
@@ -55,14 +55,14 @@ pub enum Error {
     },
     /// The store's mode does not take the write.
     #[cfg(feature = "server")]
-    #[error("the store refuses the write: {reason}")]
+    #[error("store refused write: {reason}")]
     Unwritable {
         /// Why.
         reason: String,
     },
     /// A stored entry fails to decode.
     #[cfg(feature = "server")]
-    #[error("failed to decode the stored record at offset {offset}")]
+    #[error("failed to decode stored record at offset {offset}")]
     Entry {
         /// The record's offset.
         offset: Offset,

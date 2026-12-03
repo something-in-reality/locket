@@ -624,7 +624,7 @@ impl Writer {
                 }
             }
             if let Err(error) = batch.commit() {
-                error!(error = %Report::new(&error), "committing a batch; the store stops writing");
+                error!(error = %Report::new(&error), "failed to commit batch");
                 let error = Arc::new(error);
                 for answered in answers {
                     let failed = || Error::Store(error.clone());

@@ -190,7 +190,7 @@ impl Server {
             let (acknowledge, mut followed) = match opened {
                 Ok(opened) => opened,
                 Err(error) => {
-                    debug!(error = %Report::new(&error), "following the log");
+                    debug!(error = %Report::new(&error), "failed to follow log");
                     tokio::time::sleep(backoff.next().expect("the backoff has no limit")).await;
                     continue;
                 }
@@ -223,12 +223,12 @@ impl Server {
                 stored.await?;
             }
             let Some(end) = ended else {
-                debug!("the followed stream ended");
+                debug!("followed stream ended");
                 tokio::time::sleep(backoff.next().expect("the backoff has no limit")).await;
                 continue;
             };
             self.store.lead(end).await?;
-            info!(%end, "the log ends on its leader here; leading from it");
+            info!(%end, "leading from end of log");
             return Ok(Ended {
                 end,
                 acknowledge,
@@ -258,14 +258,14 @@ impl Server {
                 self.store.end_log().await?
             }
         };
-        info!(%end, "the log ends here; waiting for the successor to acknowledge it");
+        info!(%end, "awaiting successor to acknowledge end of log");
         let mut acknowledged = self.acknowledged.subscribe();
         let acked = acknowledged.wait_for(|acked| *acked == Some(end));
         if tokio::time::timeout(bound, acked).await.is_err() {
             return Ok(false);
         }
         self.store.follow().await?;
-        info!(%end, "the successor acknowledged the end; this store follows it");
+        info!(%end, "following successor after end of log");
         Ok(true)
     }
 
@@ -320,7 +320,7 @@ impl Server {
             ..
         } = follow;
         let Some(follower) = (self.follows)(&author) else {
-            let reason = format!("{author} not permitted to follow the log");
+            let reason = format!("`{author}` not permitted to follow log");
             tx.send(Followed::Refused(reason)).await.ok();
             return;
         };
@@ -336,7 +336,7 @@ impl Server {
             let records = match self.store.read_all(next, last).await {
                 Ok(records) => records,
                 Err(error) => {
-                    warn!(%author, error = %Report::new(&error), "reading the store");
+                    warn!(%author, error = %Report::new(&error), "failed to read store");
                     return;
                 }
             };
@@ -391,9 +391,9 @@ impl Server {
         match self.submit(author, puts).await.await {
             Ok(answer) => drop(tx.send(answer).await),
             Err(Error::Unwritable { reason }) => {
-                debug!(%author, reason, "the store takes no batch");
+                debug!(%author, reason, "batch refused");
             }
-            Err(error) => warn!(%author, error = %Report::new(&error), "storing a batch"),
+            Err(error) => warn!(%author, error = %Report::new(&error), "failed to store batch"),
         }
     }
 
@@ -428,11 +428,11 @@ impl Server {
                     Ok(Committed::Conflict { newest, .. }) => Answer::Conflict(newest),
                     Ok(Committed::Refused(reason)) => Answer::Refused(reason),
                     Err(Error::Unwritable { reason }) => {
-                        debug!(%author, topic, reason, "the store takes no append");
+                        debug!(%author, topic, reason, "append refused");
                         return;
                     }
                     Err(error) => {
-                        warn!(%author, topic, error = %Report::new(&error), "storing an append");
+                        warn!(%author, topic, error = %Report::new(&error), "failed to store append");
                         return;
                     }
                 };
@@ -459,7 +459,7 @@ impl Server {
             puts.iter().find_map(|Put { topic, .. }| {
                 refusal(topic).or_else(|| {
                     let writes = (self.writes)(&author, topic);
-                    (!writes).then(|| format!("{author} not permitted to write `{topic}`"))
+                    (!writes).then(|| format!("`{author}` not permitted to write `{topic}`"))
                 })
             })
         };
@@ -513,7 +513,7 @@ impl Server {
             let records = match self.store.read(&topic, next, history).await {
                 Ok(records) => records,
                 Err(error) => {
-                    warn!(%author, topic, error = %Report::new(&error), "reading the store");
+                    warn!(%author, topic, error = %Report::new(&error), "failed to read store");
                     return;
                 }
             };
@@ -635,7 +635,7 @@ impl ProtocolHandler for Server {
     /// logged and ends it.
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
         let author = connection.remote_id();
-        debug!(%author, "accepted a connection");
+        debug!(%author, "accepted connection");
         let mut handlers = JoinSet::new();
         loop {
             while handlers.try_join_next().is_some() {}
@@ -643,11 +643,11 @@ impl ProtocolHandler for Server {
                 Ok(Some(message)) => drop(handlers.spawn(self.clone().handle(author, message))),
                 Ok(None) => return Ok(()),
                 Err(error) if connection.close_reason().is_some() => {
-                    debug!(%author, error = %Report::new(&error), "the connection ended");
+                    debug!(%author, error = %Report::new(&error), "connection ended");
                     return Ok(());
                 }
                 Err(error) => {
-                    warn!(%author, error = %Report::new(&error), "reading a request");
+                    warn!(%author, error = %Report::new(&error), "failed to read request");
                     return Err(error.into());
                 }
             }
