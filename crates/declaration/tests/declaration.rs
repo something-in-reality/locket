@@ -128,6 +128,25 @@ fn open(dir: &Path) -> declaration::Result<Locket> {
     Locket::open(dir.join(MANIFEST), &known_root())
 }
 
+/// Makes the fixture's authored files exactly `written`, as other tests copy it: each file is
+/// replaced by a rename from beside the fixture, and a file authoring no longer writes is removed,
+/// so a concurrent copy reads every file whole and finds every listed file.
+fn bless(written: &[(PathBuf, Vec<u8>)]) {
+    for (relative, bytes) in written {
+        let target = fixture().join(relative);
+        fs::create_dir_all(target.parent().expect("a directory")).expect("directories");
+        let mut staged = tempfile::NamedTempFile::new_in(tests()).expect("a staged file");
+        std::io::Write::write_all(&mut staged, bytes).expect("the staged bytes");
+        staged.persist(&target).expect("the authored file");
+    }
+    let kept: BTreeSet<&PathBuf> = written.iter().map(|(relative, _)| relative).collect();
+    for (relative, _) in authored_files(&fixture()) {
+        if !kept.contains(&relative) {
+            fs::remove_file(fixture().join(relative)).expect("a stale authored file");
+        }
+    }
+}
+
 // The committed secrets are what authoring writes from the tree under the known-answer root, byte
 // for byte.
 #[test]
@@ -142,13 +161,10 @@ fn committed_fixture_is_what_authoring_writes() {
             .write(&root, dir.path(), plaintext)
             .expect("a secret");
     }
-    if std::env::var_os("BLESS").is_some() {
-        for (relative, _) in authored_files(&fixture()) {
-            fs::remove_file(fixture().join(relative)).expect("a stale authored file");
-        }
-        copy(dir.path(), &fixture(), authored);
-    }
     let written = authored_files(dir.path());
+    if std::env::var_os("BLESS").is_some() {
+        bless(&written);
+    }
     let committed = authored_files(&fixture());
     let paths = |files: &[(PathBuf, Vec<u8>)]| {
         files
@@ -1022,7 +1038,7 @@ fn cloud_hosts_name_their_projects() {
     });
     let projects = dir.path().join("accounts/google-cloud");
     fs::create_dir_all(&projects).expect("the provider");
-    fs::write(projects.join("acme-infra.toml"), "").expect("the project");
+    fs::write(projects.join("acme-infra.toml"), "number = 123456789012\n").expect("the project");
     let declaration = open(dir.path()).expect("the declaration");
     let forge = declaration.host(&name("forge")).expect("the cloud host");
     assert!(matches!(forge.machine(), Machine::Cloud(_)));
@@ -1099,7 +1115,7 @@ fn with_gateway(dir: &Path) {
     });
     let projects = dir.join("accounts/google-cloud");
     fs::create_dir_all(&projects).expect("the provider");
-    fs::write(projects.join("acme-infra.toml"), "").expect("the project");
+    fs::write(projects.join("acme-infra.toml"), "number = 123456789012\n").expect("the project");
 }
 
 // A host that runs an app stating a `domain` needs `gateway`: without it the locket is refused,
@@ -1187,7 +1203,7 @@ fn entries_nothing_names_are_listed() {
     .expect("an app");
     let projects = dir.path().join("accounts/google-cloud");
     fs::create_dir_all(&projects).expect("the provider");
-    fs::write(projects.join("spare.toml"), "").expect("a project");
+    fs::write(projects.join("spare.toml"), "number = 123456789012\n").expect("a project");
     fs::write(projects.join("token.secret"), "").expect("the provider's token");
     let declaration = open(dir.path()).expect("the declaration");
     assert_eq!(
@@ -1206,7 +1222,7 @@ fn entries_nothing_names_are_listed() {
         text + "\n[hosts.edge]\nsystem = { project = \"acme-infra\", zone = \"us-central1-a\", \
                 machine-type = \"c4a-standard-1\", disk = \"20GiB\" }\n"
     });
-    fs::write(projects.join("acme-infra.toml"), "").expect("the project");
+    fs::write(projects.join("acme-infra.toml"), "number = 123456789012\n").expect("the project");
     let declaration = open(dir.path()).expect("the declaration");
     assert_eq!(
         declaration.unnamed().expect("the chain's files"),

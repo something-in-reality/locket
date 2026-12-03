@@ -31,6 +31,8 @@ pub(super) enum Collection {
     Image,
     /// Cloud Storage buckets.
     Bucket,
+    /// Snapshot schedules, resource policies.
+    ResourcePolicy,
 }
 
 /// One version of an object of a bucket.
@@ -43,6 +45,14 @@ struct Stored {
 impl Answer for Stored {}
 
 impl Client<'_> {
+    /// Returns each disk of the project, of every zone, with the scope that holds it, as the
+    /// current observe read it.
+    pub(super) async fn read_disks(&self) -> Call<Vec<(String, Disk)>> {
+        let read = self.read();
+        let disks = read.disks.get_or_try_init(|| self.project_disks());
+        Ok(disks.await?.clone())
+    }
+
     /// Returns each disk of the project, of every zone, with the scope that holds it.
     pub(super) async fn project_disks(&self) -> Call<Vec<(String, Disk)>> {
         let sdk = self.sdk().await?;
@@ -126,6 +136,15 @@ impl Client<'_> {
             }
             Collection::Image => {
                 let delete = sdk.images.delete().set_project(project).set_image(name);
+                self.done(delete.poller()).await
+            }
+            Collection::ResourcePolicy => {
+                let delete = sdk
+                    .resource_policies
+                    .delete()
+                    .set_project(project)
+                    .set_region(located()?)
+                    .set_resource_policy(name);
                 self.done(delete.poller()).await
             }
             Collection::Bucket => self.empty_and_delete(name).await,

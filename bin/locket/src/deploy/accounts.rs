@@ -77,8 +77,24 @@ impl<'a> Accounts<'a> {
 
     /// Returns the cloud hosts whose instance the plan creates.
     pub(super) fn created(&self) -> BTreeSet<identity::Name> {
+        self.hosts(|change| *change == Change::Create)
+    }
+
+    /// Returns the cloud hosts whose instance the plan creates, replaces or sets: each may be
+    /// down or booting while its change is made, and answers once it runs.
+    pub(super) fn restarted(&self) -> BTreeSet<identity::Name> {
+        self.hosts(|change| {
+            matches!(
+                change,
+                Change::Create | Change::Update(_) | Change::Replace(_)
+            )
+        })
+    }
+
+    /// Returns the cloud hosts whose instance's change `of` holds.
+    fn hosts(&self, of: impl Fn(&Change) -> bool) -> BTreeSet<identity::Name> {
         self.instances()
-            .filter(|entry| entry.change == Change::Create)
+            .filter(|entry| of(&entry.change))
             .filter_map(|entry| entry.address.key.parse().ok())
             .collect()
     }
@@ -605,8 +621,9 @@ pub(super) mod tests {
         assert!(failing.failed());
     }
 
-    // The cloud hosts whose instance the plan creates are those it creates; an instance the plan
-    // fails, as one whose image this machine cannot give, refuses the plan with why.
+    // The cloud hosts whose instance the plan creates are those it creates, and those it
+    // restarts are those it creates, replaces or sets; an instance the plan fails, as one whose
+    // image this machine cannot give, refuses the plan with why.
     #[test]
     fn a_cloud_host_whose_instance_fails_is_refused_first() {
         let instance = at("google-cloud", "acme-infra", "instance", "forge");
@@ -622,7 +639,29 @@ pub(super) mod tests {
             0,
         ));
         let forge: identity::Name = "forge".parse().expect("a name");
-        assert_eq!(creating.created(), BTreeSet::from([forge]));
+        assert_eq!(creating.created(), BTreeSet::from([forge.clone()]));
+        assert_eq!(creating.restarted(), BTreeSet::from([forge.clone()]));
+        let setting = section(Plan::of(
+            vec![
+                Entry::shown(
+                    instance.clone(),
+                    Change::Update(Vec::new()),
+                    None,
+                    BTreeMap::new(),
+                ),
+                Entry::shown(
+                    at("google-cloud", "acme-infra", "instance", "old"),
+                    Change::Delete,
+                    None,
+                    BTreeMap::new(),
+                ),
+            ],
+            Vec::new(),
+            Vec::new(),
+            0,
+        ));
+        assert!(setting.created().is_empty());
+        assert_eq!(setting.restarted(), BTreeSet::from([forge]));
         creating.imaged().expect("nothing fails");
         let why = "cannot give the image of host `forge`";
         let failing = section(Plan::of(

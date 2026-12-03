@@ -18,11 +18,13 @@
 //! `locket build` takes no job: the command withdraws a job none takes within a minute and says
 //! so (`job`).
 
+mod cost;
 mod create;
 mod credentials;
 mod darwin;
 mod deploy;
 mod job;
+mod key;
 mod layout;
 mod live;
 mod logs;
@@ -35,6 +37,7 @@ mod settings;
 mod ssh;
 mod status;
 mod terminal;
+mod token;
 mod update;
 
 use std::io;
@@ -138,6 +141,7 @@ and they do not name is removed.
 Examples:
   locket deploy
   locket deploy --yes                  without the question
+  locket deploy --yes --reboot         without the question, rebooting hosts
   locket deploy work                   one locket of a chain
   locket -C ~/infrastructure deploy    from another directory
 
@@ -212,6 +216,18 @@ Examples:
   locket seal modules/mail/stalwart/secrets/resend-key.secret < key.txt  from a file
   locket seal users/dyl/secrets/netrc.secret --from users/dyl/home/.netrc.secret";
 
+/// What `key` prints and reads.
+const KEY: &str = "\
+The key is 32 bytes; its words are the 24 of the BIP-39 English list that spell
+them, the last a checksum. `export` prints them, numbered, at the terminal and
+nowhere else, for a copy on paper. `import` asks for them at the terminal
+without echoing them and writes the key where there is none, ~/.config/locket/key
+or the file LOCKET_KEY names; it never replaces a key.
+
+Examples:
+  locket key export
+  locket key import";
+
 /// The examples of `update`.
 const UPDATE: &str = "\
 Writes the lock file only; deploy changes the hosts.
@@ -249,6 +265,19 @@ Examples:
   locket logs exeter stalwart --since 1h     one unit, the last hour
   locket logs exeter locket --follow         and each new entry";
 
+/// What `cost` reads and prints.
+const COST: &str = "\
+Reads what each Google Cloud project the locket's hosts run in is charged, and
+each project whose file names its billing account's cost export,
+`billing-export = \"<project>.<dataset>\"` in accounts/google-cloud/<project>.toml:
+the current and the previous invoice month, after credits, by service, and each
+month's total across the projects. Reads the locket's file, accounts/ and the
+provider's token only; nothing is stored.
+
+Examples:
+  locket cost
+  locket cost work   one locket of a chain";
+
 /// The topics and examples of `log`.
 const LOG: &str = "\
 Prints one record per line: offset, time, author, payload.
@@ -278,6 +307,15 @@ struct Arguments {
     settings: Settings,
     #[command(subcommand)]
     command: Command,
+}
+
+/// What `locket key` does.
+#[derive(Debug, Subcommand)]
+enum KeyAction {
+    /// Print the key's 24 words at the terminal
+    Export,
+    /// Write the key from 24 words typed at the terminal
+    Import,
 }
 
 /// What `locket new` starts besides a locket.
@@ -311,6 +349,9 @@ enum Command {
         /// Make the changes without asking
         #[arg(short, long)]
         yes: bool,
+        /// Reboot the hosts whose new system changes their mounts without asking
+        #[arg(long)]
+        reboot: bool,
     },
     /// Show what would change
     #[command(after_help = DIFF)]
@@ -357,6 +398,12 @@ enum Command {
         #[arg(long, value_name = "OLD")]
         from: Option<PathBuf>,
     },
+    /// Print or restore the key as words
+    #[command(after_help = KEY, subcommand_required = true)]
+    Key {
+        #[command(subcommand)]
+        action: KeyAction,
+    },
     /// Update pinned inputs
     #[command(after_help = UPDATE)]
     Update {
@@ -393,6 +440,12 @@ enum Command {
         #[arg(short, long)]
         follow: bool,
     },
+    /// Print what the cloud projects cost
+    #[command(after_help = COST)]
+    Cost {
+        /// Locket whose projects to read [default: the only one]
+        locket: Option<Name>,
+    },
     /// Print the locket's log
     #[command(hide = true, after_help = LOG)]
     Log {
@@ -402,6 +455,19 @@ enum Command {
         /// Keep printing records as they arrive
         #[arg(long)]
         follow: bool,
+    },
+    /// Print a signed token of one of the host's buckets
+    #[command(hide = true)]
+    Token {
+        /// The host's P-256 key of the bucket, a PKCS#8 PEM private key
+        #[arg(long, value_name = "PATH")]
+        key: PathBuf,
+        /// The token's subject, `<host>-<name>`
+        #[arg(long)]
+        subject: String,
+        /// The token's audience, the full name of the bucket's provider
+        #[arg(long)]
+        audience: String,
     },
     /// Print the help of locket or of a command
     #[command(hide = true)]
@@ -484,8 +550,12 @@ async fn main() -> ExitCode {
 async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
     let settings = &arguments.settings;
     match arguments.command {
-        Command::Deploy { locket, yes } => {
-            let verb = Verb::Deploy { ask: !yes };
+        Command::Deploy {
+            locket,
+            yes,
+            reboot,
+        } => {
+            let verb = Verb::Deploy { ask: !yes, reboot };
             return deploy::run(settings, &settings::key()?, locket, verb).await;
         }
         Command::Diff { locket } => {
@@ -503,6 +573,12 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
         } => new::app(settings, &name)?,
         Command::New { name, app: None } => new::run(settings, name)?,
         Command::Seal { path, from } => seal::run(settings, &path, from.as_deref())?,
+        Command::Key {
+            action: KeyAction::Export,
+        } => key::export()?,
+        Command::Key {
+            action: KeyAction::Import,
+        } => key::import()?,
         Command::Update { input } => update::run(settings, input).await?,
         Command::Build {
             image: Some(BuildImage::Image { host }),
@@ -519,7 +595,13 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
             until,
             follow,
         } => logs::run(settings, &host, unit, since, until, follow).await?,
+        Command::Cost { locket } => return cost::run(settings, locket.as_ref()).await,
         Command::Log { topic, follow } => read::run(settings, topic, follow).await?,
+        Command::Token {
+            key,
+            subject,
+            audience,
+        } => token::run(&key, &subject, &audience)?,
         Command::Help { all: true, .. } => every_command().print_help()?,
         Command::Help {
             command: Some(name),
@@ -592,7 +674,8 @@ mod tests {
         assert_eq!(
             listed,
             [
-                "deploy", "diff", "status", "ssh", "new", "seal", "update", "build", "logs"
+                "deploy", "diff", "status", "ssh", "new", "seal", "key", "update", "build", "logs",
+                "cost"
             ]
         );
         assert!(help.trim_end().ends_with(PLUMBING), "{help}");
@@ -610,9 +693,11 @@ mod tests {
               ssh     Connect to a host
               new     Start a locket, a chain or an app
               seal    Seal a secret
+              key     Print or restore the key as words
               update  Update pinned inputs
               build   Build flake outputs or a host's image on a builder
               logs    Print a host's journal
+              cost    Print what the cloud projects cost
 
             Options:
               -C <DIR>       Run in DIR
@@ -634,10 +719,13 @@ mod tests {
               ssh      Connect to a host
               new      Start a locket, a chain or an app
               seal     Seal a secret
+              key      Print or restore the key as words
               update   Update pinned inputs
               build    Build flake outputs or a host's image on a builder
               logs     Print a host's journal
+              cost     Print what the cloud projects cost
               log      Print the locket's log
+              token    Print a signed token of one of the host's buckets
               help     Print the help of locket or of a command
               daemon   Run a host's process, as its service manager does
               switch   Switch the host to a system, and back on failure
@@ -726,15 +814,25 @@ mod tests {
             command(&["deploy"]),
             Command::Deploy {
                 locket: None,
-                yes: false
+                yes: false,
+                reboot: false,
             }
         ));
         for yes in ["-y", "--yes"] {
             assert!(matches!(
                 command(&["deploy", yes, "work"]),
-                Command::Deploy { locket: Some(locket), yes: true } if locket.as_str() == "work"
+                Command::Deploy { locket: Some(locket), yes: true, reboot: false }
+                    if locket.as_str() == "work"
             ));
         }
+        assert!(matches!(
+            command(&["deploy", "--yes", "--reboot"]),
+            Command::Deploy {
+                yes: true,
+                reboot: true,
+                ..
+            }
+        ));
         assert!(matches!(
             command(&["diff", "work"]),
             Command::Diff { locket: Some(locket) } if locket.as_str() == "work"

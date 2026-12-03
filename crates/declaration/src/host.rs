@@ -1,6 +1,6 @@
 //! A host as declared, its [`Class`] and [`Machine`], and [`Host`], what it resolves to.
 
-use crate::google_cloud::Zone;
+use crate::google_cloud::{Schedule, SnapshotName, Zone};
 use bytesize::ByteSize;
 use identity::{Name, UserName};
 use nix::Platform;
@@ -217,8 +217,9 @@ fn whole_gib<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error
 }
 
 /// A cloud host's Compute Engine instance, as its `system` table states it: `project`, an
-/// account `accounts/google-cloud/<project>.toml` declares, `zone`, `machine-type`, and the boot
-/// `disk` in whole GiB.
+/// account `accounts/google-cloud/<project>.toml` declares, `zone`, `machine-type`, the boot
+/// `disk` in whole GiB, and optionally its disk's `snapshots = { every, keep }` and the snapshot
+/// a new instance's disk is restored from, `restore`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Cloud {
@@ -227,6 +228,8 @@ pub struct Cloud {
     pub(crate) machine_type: MachineType,
     #[serde(deserialize_with = "whole_gib")]
     pub(crate) disk: u64,
+    pub(crate) snapshots: Option<Schedule>,
+    pub(crate) restore: Option<SnapshotName>,
 }
 
 impl Cloud {
@@ -252,6 +255,18 @@ impl Cloud {
     #[must_use]
     pub fn disk(&self) -> u64 {
         self.disk
+    }
+
+    /// Returns the boot disk's snapshot schedule; none when it is not snapshotted.
+    #[must_use]
+    pub fn snapshots(&self) -> Option<Schedule> {
+        self.snapshots
+    }
+
+    /// Returns the snapshot a new instance's boot disk is restored from; none for its image.
+    #[must_use]
+    pub fn restore(&self) -> Option<&SnapshotName> {
+        self.restore.as_ref()
     }
 }
 

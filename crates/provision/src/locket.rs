@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use declaration::Requirements;
 use declaration::dns::Records;
 use identity::Name;
+use p256::ecdsa::VerifyingKey;
 use protocol::process::SecretName;
 
 use crate::google_cloud;
@@ -31,6 +32,9 @@ pub struct Host {
     pub cloud: Option<google_cloud::Host>,
     /// The public key of each signing key its DKIM records name, by the key's name.
     pub dkim: BTreeMap<SecretName, [u8; 32]>,
+    /// The public key of its P-256 key of each bucket it writes to, by the bucket's name, which
+    /// the bucket's provider verifies its tokens with.
+    pub buckets: BTreeMap<Name, VerifyingKey>,
 }
 
 impl Locket {

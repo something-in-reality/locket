@@ -1,33 +1,43 @@
-//! The bucket of a project's store hosts and its service account: the project's buckets, the
-//! bucket `<project>-<locket>` that backs the blob store of the locket's store hosts in the
-//! project, and the service account `<locket>-store` its instances run as, the one member of the
-//! bucket's role [`ROLE`].
+//! The project's buckets and the store hosts' service account: the bucket `<project>-<locket>`
+//! that backs the blob store of the locket's store hosts in the project, the service account
+//! `<locket>-store` its instances run as, the one member of the bucket's role [`ROLE`], and the
+//! bucket `<project>-<locket>-<host>-<name>` a host writes to, whose one member is its federated
+//! principal ([`federation`](super::federation)).
 //!
-//! The service account is marked as the locket's by its description. The bucket is marked by its
-//! label `locket-cluster`, as a staging bucket is, without a host's; it is created with uniform
-//! bucket-level access, public access prevented, soft delete, and a lifecycle rule that aborts a
-//! multipart upload left incomplete for a day.
+//! The service account is marked as the locket's by its description. A bucket is marked by its
+//! label `locket-cluster`, as a staging bucket is; a host's bucket by its host's, `locket-host`,
+//! and its name's, `locket-bucket`, too. Each is created with uniform bucket-level access, public
+//! access prevented, soft delete, and a lifecycle rule that aborts a multipart upload left
+//! incomplete for a day.
+//!
+//! A host's bucket holds a restic repository, as rustic writes one, with a file per snapshot
+//! under `snapshots/`: a read of it reads when its newest snapshot was written.
 
 use std::collections::BTreeMap;
 
+use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
 
 use crate::google;
-use crate::http::{self, Answer, Api, Call};
+use crate::http::{self, Answer, Call, Failure};
 use crate::mark;
 
+use super::federation::Iam;
 use super::staging::Storage;
 use super::{Client, Locket};
 
-/// How long Cloud Storage keeps an object deleted from the bucket, or the bucket, restorable: 90
-/// days, the longest it takes. Nothing deletes from the bucket in its use, so the retention
-/// costs only after a mistake, and the longest gives the most time to notice it.
+/// How long Cloud Storage keeps an object deleted from a bucket, or the bucket, restorable: 90
+/// days, the longest it takes, which gives the most time to notice a mistake and keeps what a
+/// host's own pruning deletes.
 pub(super) const RETENTION: u64 = 90 * 24 * 60 * 60;
 
-/// The role on the bucket its service account holds: reading, writing, listing and deleting
-/// its objects, and nothing of the bucket's own settings.
+/// The role on a bucket its one member holds: reading, writing, listing and deleting its
+/// objects, and nothing of the bucket's own settings.
 const ROLE: &str = "roles/storage.objectUser";
+
+/// The prefix of a restic repository's snapshot files.
+const SNAPSHOTS: &str = "snapshots/";
 
 /// The scope of an instance's service account's tokens: Cloud Storage, read and write.
 pub(super) const SCOPE: &str = "https://www.googleapis.com/auth/devstorage.read_write";
@@ -35,15 +45,6 @@ pub(super) const SCOPE: &str = "https://www.googleapis.com/auth/devstorage.read_
 /// The longest account id of a service account IAM takes: `accountId` of
 /// `projects.serviceAccounts.create` is 6 to 30 characters, and `<locket>-store` is never under 6.
 const LONGEST_ACCOUNT: usize = 30;
-
-/// IAM's API: an error answer's message is Google's ([`google::message`]).
-struct Iam;
-
-impl Api for Iam {
-    fn message(body: &[u8]) -> Option<String> {
-        google::message(body)
-    }
-}
 
 impl Locket {
     /// Returns the account id of the service account its store hosts run as: `<locket>-store`.
@@ -111,7 +112,27 @@ struct Binding {
     members: Vec<String>,
 }
 
-impl Answer for Binding {}
+impl Answer for Binding {
+    const IGNORED: &'static [&'static str] = &["condition"];
+}
+
+/// An object of a bucket as a list of it answers, with only its creation time.
+#[derive(Debug, Deserialize)]
+struct Created {
+    #[serde(rename = "timeCreated")]
+    created: Timestamp,
+}
+
+impl Answer for Created {}
+
+/// Returns whether `failure` says one of the service accounts `emails` does not exist: IAM
+/// answers so for a service account made seconds before, which the other Google APIs do not yet
+/// show. Only an account the same change names counts.
+pub(super) fn unseen_account(failure: &Failure, emails: &[String]) -> bool {
+    matches!(failure, Failure::Refused(message)
+        if message.contains("does not exist")
+            && emails.iter().any(|email| message.contains(email.as_str())))
+}
 
 /// A bucket of the project, by its name, with its labels, location and soft delete policy.
 #[derive(Debug, Clone, Deserialize)]
@@ -156,11 +177,6 @@ fn soft_delete(retention: Option<u64>) -> Json {
 }
 
 impl Client<'_> {
-    /// Returns `path` of IAM's API.
-    fn iam(&self, path: &str) -> String {
-        format!("{}{path}", self.iam)
-    }
-
     /// Returns the email of the locket's service account, when the project holds it marked the
     /// locket's.
     pub(super) async fn service_account(&self) -> Call<Option<String>> {
@@ -214,20 +230,38 @@ impl Client<'_> {
         Ok(members)
     }
 
+    /// Returns when the newest snapshot of the bucket `name` was written, when it holds one.
+    pub(super) async fn newest(&self, name: &str) -> Call<Option<Timestamp>> {
+        let query = [
+            ("prefix", SNAPSHOTS),
+            ("fields", "items(timeCreated),nextPageToken"),
+        ];
+        let request = self.http.get(self.url(&format!("storage/v1/b/{name}/o")));
+        let request = self.authorized(request.query(&query)).await?;
+        let (objects, _): (Vec<Created>, _) = google::list::<Storage, _>(request).await?;
+        Ok(objects.into_iter().map(|object| object.created).max())
+    }
+
     /// Creates the locket's bucket `name` at `location`, with soft delete of `retention` seconds,
-    /// marked the locket's, sets `members` as the members of its [`ROLE`], and returns it as the
-    /// project holds it.
+    /// marked the locket's and, for a host's bucket, `host`'s as its bucket `(host, bucket)`,
+    /// sets `members` as the members of its [`ROLE`], and returns it as the project holds it.
     pub(super) async fn insert_bucket(
         &self,
         name: &str,
+        host: Option<(&str, &str)>,
         location: &str,
         retention: Option<u64>,
         members: &[String],
     ) -> Call<Bucket> {
+        let mut labels = json!({ mark::LABEL: self.locket.id });
+        if let Some((host, bucket)) = host {
+            labels[super::HOST_LABEL] = Json::from(host);
+            labels[super::BUCKET_LABEL] = Json::from(bucket);
+        }
         let body = json!({
             "name": name,
             "location": location,
-            "labels": { mark::LABEL: self.locket.id },
+            "labels": labels,
             "storageClass": "STANDARD",
             "iamConfiguration": {
                 "uniformBucketLevelAccess": { "enabled": true },
@@ -269,7 +303,8 @@ impl Client<'_> {
     }
 
     /// Sets the members of [`ROLE`] on the bucket `name` to `members`, keeping its policy's other
-    /// bindings.
+    /// bindings; sent again while IAM does not yet show a service account it names
+    /// ([`http::settled`]).
     pub(super) async fn set_members(&self, name: &str, members: &[String]) -> Call<()> {
         let url = self.url(&format!("storage/v1/b/{name}/iam"));
         let mut policy = self.storage(self.http.get(&url)).await?;
@@ -282,8 +317,15 @@ impl Client<'_> {
             bindings.push(json!({ "role": ROLE, "members": members }));
         }
         policy["bindings"] = Json::from(bindings);
-        self.storage(self.http.put(&url).json(&policy))
-            .await
-            .map(drop)
+        let emails: Vec<String> = (members.iter())
+            .filter_map(|member| member.strip_prefix("serviceAccount:"))
+            .map(str::to_owned)
+            .collect();
+        http::settled(
+            |failure| unseen_account(failure, &emails),
+            || self.storage(self.http.put(&url).json(&policy)),
+        )
+        .await
+        .map(drop)
     }
 }

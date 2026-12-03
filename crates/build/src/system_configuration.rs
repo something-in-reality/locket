@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use nix::{Daemon, StorePath};
+use protocol::persistence::Layout;
 use protocol::process::SecretKind;
 use serde::Deserialize;
 
@@ -24,12 +25,15 @@ const HYPERVISOR: &str = "hypervisor";
 
 /// What a system was composed from: the host's configuration as `lib.compose` read it, each
 /// input of the locket's flake by its short revision, locket by its version, and the store
-/// path of each module and managed file by its path in the declaration.
+/// path of each module and managed file by its path in the declaration; and on NixOS what it
+/// mounts and keeps ([`Layout`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct SystemConfiguration {
     configuration: Host,
     inputs: BTreeMap<String, String>,
     sources: BTreeMap<String, String>,
+    #[serde(flatten)]
+    layout: Layout,
 }
 
 /// The parts of a host's configuration a change names.
@@ -102,7 +106,16 @@ impl SystemConfiguration {
         Ok(Some(configuration))
     }
 
-    /// Returns what differs from `self` to `to`, each as a few words: each input that moved,
+    /// Returns whether the host reaches the system of `to` from that of `self` only by a reboot
+    /// ([`Layout::reboots`]), which its switch then performs.
+    #[must_use]
+    pub fn reboots(&self, to: &SystemConfiguration) -> bool {
+        self.layout.reboots(&to.layout)
+    }
+
+    /// Returns what differs from `self` to `to`, each as a few words: first `reboots: mounts
+    /// change` where the host reboots into `to` ([`SystemConfiguration::reboots`]), and each path
+    /// it keeps added or removed, `kept /var/lib/stalwart added`; each input that moved,
     /// `nixpkgs e713fda → 1b2c3d4`; the modules added, changed, moved and removed, a module
     /// removed under one path and added under another with the same source in the store being
     /// moved, `module modules/zsh → modules/shell/zsh`; each user added or removed; the managed
@@ -119,6 +132,18 @@ impl SystemConfiguration {
     pub fn changes(&self, to: &SystemConfiguration) -> Vec<String> {
         let (old, new) = (&self.configuration, &to.configuration);
         let mut changes = Vec::new();
+        if self.reboots(to) {
+            changes.push(String::from("reboots: mounts change"));
+        }
+        let kept = |layout: &Layout| -> BTreeMap<String, ()> {
+            let kept = layout
+                .persistence
+                .iter()
+                .flat_map(|persistence| &persistence.kept);
+            kept.map(|path| (path.display().to_string(), ())).collect()
+        };
+        let kept = (kept(&self.layout), kept(&to.layout));
+        changes.extend(set("kept", paired(&kept.0, &kept.1)));
         for (input, (before, after)) in paired(&self.inputs, &to.inputs) {
             match (before, after) {
                 (Some(before), Some(after)) if before != after => {
@@ -396,6 +421,50 @@ mod tests {
         );
         assert!(new.changes(&new).is_empty());
         assert_eq!(gib(GIB * 3 / 2), "1.5");
+    }
+
+    // A system that drops or changes a mount reboots, said first, and each path it keeps added
+    // or removed is named; one that adds a mount alone, or a system before mounts were stated,
+    // does not reboot.
+    #[test]
+    fn a_dropped_mount_reboots_and_kept_paths_are_named() {
+        let system = |mounts: serde_json::Value, kept: &[&str]| {
+            let persistence = (!kept.is_empty()).then(|| json!({ "root": "/pool", "kept": kept }));
+            configuration(json!({
+                "configuration": {}, "inputs": {}, "sources": {},
+                "mounts": mounts, "persistence": persistence,
+            }))
+        };
+        let bind = |what: &str| json!({ "what": what, "type": "none", "options": "bind" });
+        let binds = system(
+            json!({ "/nix": bind("/pool/nix"), "/var": bind("/pool/var") }),
+            &[],
+        );
+        let kept = system(
+            json!({ "/nix": bind("/pool/nix"), "/var/lib/nixos": bind("/pool/var/lib/nixos") }),
+            &["/var/lib/nixos", "/var/lib/stalwart"],
+        );
+        let fewer = system(
+            json!({ "/nix": bind("/pool/nix"), "/var/lib/nixos": bind("/pool/var/lib/nixos") }),
+            &["/var/lib/nixos", "/var/log"],
+        );
+        assert!(binds.reboots(&kept));
+        assert_eq!(
+            binds.changes(&kept),
+            [
+                "reboots: mounts change",
+                "kept /var/lib/nixos added",
+                "kept /var/lib/stalwart added",
+            ]
+        );
+        assert!(!kept.reboots(&fewer));
+        assert_eq!(
+            kept.changes(&fewer),
+            ["kept /var/lib/stalwart removed", "kept /var/log added"]
+        );
+        let earlier = configuration(json!({ "configuration": {}, "inputs": {}, "sources": {} }));
+        assert!(!earlier.reboots(&kept));
+        assert!(!kept.reboots(&earlier));
     }
 
     // Forty modules moved from one directory to another, each with its source, are one counted

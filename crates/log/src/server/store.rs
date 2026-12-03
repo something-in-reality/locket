@@ -36,6 +36,9 @@ const ID: &[u8] = b"id";
 /// The key in [`META`] of a replica: a store that ingests a leader's records and takes no append.
 const REPLICA: &[u8] = b"replica";
 
+/// The key in [`META`] of the machine the store runs on.
+const MACHINE: &[u8] = b"machine";
+
 /// The key in [`META`] of the offset a log ended at on this store.
 const ENDED: &[u8] = b"ended";
 
@@ -121,6 +124,9 @@ enum Change {
     Lead(Offset),
     /// An ended log becomes a replica of the log's next leader.
     Follow,
+    /// The store takes the leader's id: an empty store as it is, a replica after discarding its
+    /// records.
+    Adopt(u128),
 }
 
 /// A topic's newest record, as the writer thread holds it: its offset, author and payload.
@@ -135,20 +141,6 @@ pub(crate) struct Store {
     end: watch::Receiver<Offset>,
     mode: watch::Receiver<Mode>,
     writes: mpsc::Sender<Write>,
-    /// Declared last: the last clone's drop waits for the writer thread, which holds the database
-    /// until its queue closes, so a dropped store has released its directory.
-    _writer: Arc<Joined>,
-}
-
-/// The writer thread of a store, joined when the last handle to it drops.
-struct Joined(Option<thread::JoinHandle<()>>);
-
-impl Drop for Joined {
-    fn drop(&mut self) {
-        if let Some(writer) = self.0.take() {
-            writer.join().ok();
-        }
-    }
 }
 
 impl Store {
@@ -200,7 +192,7 @@ impl Store {
             clock,
             topics: HashMap::new(),
         };
-        let writer = thread::Builder::new()
+        thread::Builder::new()
             .name("locket-log-writer".to_owned())
             .spawn(move || writer.run(queued))
             .expect("the operating system starts the writer thread");
@@ -211,7 +203,6 @@ impl Store {
             end: watched,
             mode,
             writes,
-            _writer: Arc::new(Joined(Some(writer))),
         })
     }
 
@@ -220,28 +211,55 @@ impl Store {
         *self.id.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Takes the leader's `id` as the log's: a store without records adopts it, and one with
-    /// records must hold that log.
+    /// Records `machine` as the machine the store runs on; a store recorded on another machine
+    /// takes a new id. Called before the store takes any write.
     ///
     /// # Errors
     ///
-    /// [`Error::Layout`] if the store holds another log's records, and [`Error::Store`] if the id
-    /// cannot be stored.
-    pub(crate) fn adopt(&self, id: u128) -> Result<()> {
-        let mut held = self.id.lock().unwrap_or_else(PoisonError::into_inner);
-        if *held == id {
+    /// [`Error::Store`] if the machine or the id cannot be stored.
+    pub(crate) fn place(&self, machine: &str) -> Result<()> {
+        let recorded = self.meta.get(MACHINE)?;
+        if recorded.as_deref() == Some(machine.as_bytes()) {
             return Ok(());
         }
-        if *self.end.borrow() != Offset::default() {
+        let mut held = self.id.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut batch = self.db.batch().durability(Some(PersistMode::SyncAll));
+        let renewed = recorded.is_some().then(minted);
+        if let Some(bytes) = renewed {
+            batch.insert(&self.meta, ID, bytes);
+        }
+        batch.insert(&self.meta, MACHINE, machine.as_bytes());
+        batch.commit()?;
+        if let Some(bytes) = renewed {
+            *held = u128::from_be_bytes(bytes);
+        }
+        Ok(())
+    }
+
+    /// Takes the leader's `id` as the log's, and returns whether the store discarded records to
+    /// take it: a store without records adopts it, a replica holding another id's records, as a
+    /// leader restored from a snapshot leaves it, discards them, and any other store must hold
+    /// that log.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Layout`] if the store, not a replica, holds another log's records, and
+    /// [`Error::Store`] if the change cannot be stored.
+    pub(crate) async fn adopt(&self, id: u128) -> Result<bool> {
+        let held = self.id();
+        if held == id {
+            return Ok(false);
+        }
+        let discards = *self.end.borrow() != Offset::default();
+        if discards && *self.mode.borrow() != Mode::Replica {
             return Err(Error::Layout {
                 expected: "the records of the log it follows",
-                found: format!("the records of another log, {:032x}", *held),
+                found: format!("the records of another log, {held:032x}"),
             });
         }
-        self.meta.insert(ID, id.to_be_bytes())?;
-        self.db.persist(PersistMode::SyncAll)?;
-        *held = id;
-        Ok(())
+        self.change(Change::Adopt(id)).await?;
+        *self.id.lock().unwrap_or_else(PoisonError::into_inner) = id;
+        Ok(discards)
     }
 
     /// Returns the store's mode.
@@ -767,7 +785,7 @@ impl Writer {
 
     /// Adds `change` of the store, in `mode`, to `batch`, and returns the mode it leaves.
     fn change(
-        &self,
+        &mut self,
         batch: &mut fjall::OwnedWriteBatch,
         mode: Mode,
         change: Change,
@@ -791,6 +809,24 @@ impl Writer {
                 batch.insert(&self.meta, REPLICA, []);
                 Ok(Mode::Replica)
             }
+            // Each topic is cleared before the batch stores the id: a store stopped between them
+            // still holds the previous id, and discards again when it next follows.
+            (Change::Adopt(id), mode)
+                if mode == Mode::Replica || self.next == Offset::default() =>
+            {
+                for name in self.db.list_keyspace_names().iter() {
+                    if name.starts_with(TOPIC) {
+                        self.db
+                            .keyspace(name, KeyspaceCreateOptions::default)?
+                            .clear()?;
+                    }
+                }
+                batch.insert(&self.meta, ID, id.to_be_bytes());
+                self.next = Offset::default();
+                self.clock = Timestamp::UNIX_EPOCH;
+                self.topics.clear();
+                Ok(mode)
+            }
             _ => refused(),
         }
     }
@@ -799,17 +835,6 @@ impl Writer {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // A store dropped has released its directory: another opens it at once, as a process that
-    // starts again in the same process does.
-    #[test]
-    fn a_dropped_store_has_released_its_directory() {
-        let dir = tempfile::tempdir().expect("a directory");
-        for _ in 0..50 {
-            let store = Store::open(dir.path()).expect("the store");
-            drop(store);
-        }
-    }
 
     // A conditional append is stored while its topic holds no record at or after its end; past it,
     // it is a conflict naming the newest record, unless that record is its own, delivered again.
@@ -880,6 +905,24 @@ mod tests {
             .keyspace(META, KeyspaceCreateOptions::default)
             .expect("the meta keyspace");
         assert_eq!(id(&db, &meta).expect("the id"), minted);
+    }
+
+    // A store keeps its id on the machine it first records, and takes a new one once on each
+    // other machine.
+    #[test]
+    fn a_store_on_another_machine_takes_a_new_id() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let placed = |machine| {
+            let store = Store::open(dir.path()).expect("the store");
+            store.place(machine).expect("the machine");
+            store.id()
+        };
+        let created = Store::open(dir.path()).expect("the store").id();
+        assert_eq!(placed("first"), created);
+        assert_eq!(placed("first"), created);
+        let second = placed("second");
+        assert_ne!(second, created);
+        assert_eq!(placed("second"), second);
     }
 
     /// A record of `topic`'s keyspace at `offset`, appended by the key of 2.

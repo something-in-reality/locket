@@ -1,8 +1,8 @@
 # What a NixOS host requires of the locket's accounts, set by its modules and merged by the module
-# system: the names it answers to and the records its zones hold. They and the ports
-# networking.firewall admits on every interface, each as `<port>[-<port>]/<protocol>`, are
-# locket.requirements.accounts, from which `deploy` derives the accounts' objects; `provision`
-# validates the records. A darwin host has none of these options.
+# system: the names it answers to, the records its zones hold, and the Cloud Storage buckets it
+# writes to. They and the ports networking.firewall admits on every interface, each as
+# `<port>[-<port>]/<protocol>`, are locket.requirements.accounts, from which `deploy` derives the
+# accounts' objects; `provision` validates the records. A darwin host has none of these options.
 { config, lib, ... }:
 let
   inherit (lib) mkOption types;
@@ -17,6 +17,13 @@ let
       throw "DKIM key `${record.dkim}` of record `${record.type}` of `locket.dns.\"${base}\"` is no signing key a service reads\nhelp: read it as `systemd.services.<unit>.secrets.${record.dkim} = \"ed25519\"`"
     else
       record;
+
+  # The number of `project`, the project of bucket `bucket`, as its account file states it, else
+  # evaluation fails.
+  number =
+    bucket: project:
+    cfg.google-cloud.${project}.number
+      or (throw "unknown project `${project}` of bucket `${bucket}` of host `${toString cfg.name}`\nhelp: declare it as `accounts/google-cloud/${project}.toml`, with its `number`");
 
   ports =
     protocol: ports: ranges:
@@ -103,11 +110,79 @@ in
             the record.
           '';
         };
+        buckets = mkOption {
+          type = types.attrsOf (
+            types.submodule (
+              { name, config, ... }:
+              {
+                options = {
+                  project = mkOption {
+                    type = types.str;
+                    example = "acme-infra";
+                    description = "The Google Cloud project that holds the bucket, declared as `accounts/google-cloud/<project>.toml`.";
+                  };
+                  every = mkOption {
+                    type = types.str;
+                    example = "1d";
+                    description = "How often the host writes a snapshot to the bucket, a span in jiff's friendly format with days of 24 hours. `locket diff` notes a bucket whose newest snapshot is older than twice this.";
+                  };
+                  bucket = mkOption {
+                    type = types.str;
+                    readOnly = true;
+                    default = "${config.project}-${cfg.membership.name}-${cfg.name}-${name}";
+                    defaultText = "<project>-<locket>-<host>-<name>";
+                    description = "The bucket's name in Cloud Storage.";
+                  };
+                  subject = mkOption {
+                    type = types.str;
+                    readOnly = true;
+                    default = "${cfg.name}-${name}";
+                    defaultText = "<host>-<name>";
+                    description = "The subject of the host's tokens of the bucket, and the id of the bucket's provider.";
+                  };
+                  audience = mkOption {
+                    type = types.str;
+                    readOnly = true;
+                    default = "//iam.googleapis.com/projects/${toString (number name config.project)}/locations/global/workloadIdentityPools/locket-${cfg.membership.name}/providers/${config.subject}";
+                    defaultText = "//iam.googleapis.com/projects/<number>/locations/global/workloadIdentityPools/locket-<locket>/providers/<subject>";
+                    description = "The audience of the host's tokens of the bucket: the full name of its provider, as Google's Security Token Service takes it, which names the project by the number its account file states.";
+                  };
+                };
+              }
+            )
+          );
+          default = { };
+          example = {
+            backup = {
+              project = "acme-infra";
+              every = "1d";
+            };
+          };
+          description = ''
+            The Cloud Storage buckets the host writes to, by a name of the host's own: lower-case
+            letters, digits and dashes. `deploy` holds each in its project, with uniform
+            access, public access prevented and deleted objects restorable for 90 days, in the
+            host's region when it is a cloud host of the project and otherwise in the region of
+            the project's first cloud host; a project with neither fails `deploy`. A bucket is
+            the host's alone, and `deploy` never removes one: a bucket no host states any longer
+            stays, and `locket diff` notes it.
+
+            The bucket's one member is the federated principal of `subject` in the locket's
+            workload identity pool `locket-<locket>`, whose provider `subject` admits a token of
+            that subject signed by the host's P-256 key of the bucket's name: what writes to the
+            bucket reads that key as its secret `"p256"` of the bucket's name, and signs a token
+            for `audience` with `locket token`, valid for an hour, which Google's Security Token
+            Service exchanges for an access token.
+
+            The bucket holds a restic repository, its snapshots under `snapshots/`: `locket diff`
+            notes a bucket with no snapshot, or whose newest is older than twice `every`.
+          '';
+        };
         requirements = mkOption {
           type = types.submodule {
             options.accounts = import ../configured.nix (mkOption {
               type = types.attrsOf types.anything;
-              description = "What the host requires of the accounts: the names it answers to, the records its zones hold, and each port its firewall admits.";
+              description = "What the host requires of the accounts: the names it answers to, the records its zones hold, each port its firewall admits, and the buckets it writes to.";
             });
           };
         };
@@ -117,6 +192,7 @@ in
 
   config.locket.requirements.accounts = {
     inherit (cfg) names;
+    buckets = lib.mapAttrs (_: bucket: { inherit (bucket) project every; }) cfg.buckets;
     dns = lib.mapAttrs (base: map (signed base)) cfg.dns;
     ports =
       ports "tcp" firewall.allowedTCPPorts firewall.allowedTCPPortRanges

@@ -670,6 +670,7 @@ mod tests {
         let (deploys, statuses) = log();
         let mut loads = Loads::default();
         let failed = protocol::app::Load {
+            apps: std::collections::BTreeSet::from([name("site")]),
             failed: BTreeMap::from([(name("site"), "exports no `wasi:http/handler`".to_owned())]),
         };
         loads.insert(record(10, 8, SERVER, failed));

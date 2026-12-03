@@ -210,7 +210,7 @@ mod secret;
 mod tree;
 mod unnamed;
 
-pub use accounts::{ACCOUNTS, Accounts, accounts, public};
+pub use accounts::{ACCOUNTS, Accounts, accounts, public, unknown_project};
 pub use app::{APPS, App, AppName};
 pub use error::{Error, Result};
 pub use host::{Class, Cloud, Declared, Guest, Host, Machine, StateVersion};

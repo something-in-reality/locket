@@ -34,7 +34,8 @@ pub fn disk(name: &Name) -> PathBuf {
 /// with what that class alone reads, and its locket's membership. The locket's inputs reach `lib.compose` from the locket's flake.
 ///
 /// The configuration holds what this host is and nothing of the rest of the locket but its
-/// guests, the hypervisor it runs on, and the locket's name and pinned identity. The base
+/// guests, the hypervisor it runs on, the locket's name and pinned identity, and on NixOS the
+/// numbers of the locket's Google Cloud projects. The base
 /// system's configuration names no host and no membership, which TOML omits, and holds no role.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -86,11 +87,13 @@ struct App {
 enum Class {
     /// A NixOS host: the platforms it builds for under emulation, the UDP port its endpoint binds
     /// ([`protocol::Relay::PORT`]), which its firewall admits so a peer's first packet reaches it
-    /// with no relay, the hypervisor it runs on when it is a guest, and [`Process`], what its
-    /// process reads.
+    /// with no relay, the locket's Google Cloud projects by id, whose numbers the audiences of
+    /// its buckets' tokens name, the hypervisor it runs on when it is a guest, and [`Process`],
+    /// what its process reads.
     Nixos {
         emulated_systems: BTreeSet<Platform>,
         port: u16,
+        google_cloud: BTreeMap<String, Project>,
         #[serde(skip_serializing_if = "Option::is_none")]
         hypervisor: Option<Hypervisor>,
         process: Process,
@@ -120,6 +123,13 @@ struct Guest {
     shares: Vec<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     nested_virtualization: bool,
+}
+
+/// A Google Cloud project as a NixOS host's configuration holds it: the number its account file
+/// states.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct Project {
+    number: u64,
 }
 
 /// A guest's hypervisor as the guest's configuration holds it: the users both hosts carry, and
@@ -215,6 +225,9 @@ impl Configuration {
             declaration::Class::Nixos => Class::Nixos {
                 emulated_systems: builder::emulated_systems(declaration, host),
                 port: protocol::Relay::PORT,
+                google_cloud: (declaration.projects().iter())
+                    .map(|(id, &number)| (id.clone(), Project { number }))
+                    .collect(),
                 hypervisor: match (host.machine(), declaration.hypervisor(host)) {
                     (Machine::Guest(guest), Some(hypervisor)) => Some(Hypervisor {
                         users: shared(host, hypervisor),
@@ -275,6 +288,7 @@ impl Configuration {
             class: Class::Nixos {
                 emulated_systems: BTreeSet::new(),
                 port: protocol::Relay::PORT,
+                google_cloud: BTreeMap::new(),
                 hypervisor: None,
                 process: Process::default(),
             },
@@ -405,7 +419,11 @@ mod tests {
         fs::create_dir_all(accounts.join("cloudflare")).expect("the provider");
         fs::write(accounts.join("cloudflare/example.org.toml"), "").expect("the zone");
         fs::create_dir_all(accounts.join("google-cloud")).expect("the provider");
-        fs::write(accounts.join("google-cloud/acme-infra.toml"), "").expect("the project");
+        fs::write(
+            accounts.join("google-cloud/acme-infra.toml"),
+            "number = 123456789012\n",
+        )
+        .expect("the project");
         let file = declaration.path().join("chain/dev.toml");
         let manifest = fs::read_to_string(&file).expect("the locket's file");
         let manifest = manifest
@@ -459,7 +477,8 @@ mod tests {
         copy(&fixture(), declaration.path());
         let accounts = declaration.path().join("accounts/google-cloud");
         fs::create_dir_all(&accounts).expect("the provider");
-        fs::write(accounts.join("acme-infra.toml"), "").expect("the project");
+        fs::write(accounts.join("acme-infra.toml"), "number = 123456789012\n")
+            .expect("the project");
         let file = declaration.path().join("chain/dev.toml");
         let manifest = fs::read_to_string(&file).expect("the locket's file");
         let cloud = "system = { project = \"acme-infra\", zone = \"us-central1-a\", \

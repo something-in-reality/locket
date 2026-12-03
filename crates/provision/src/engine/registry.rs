@@ -123,6 +123,37 @@ pub(super) trait Ops<P: Provider> {
     ) -> LocalBoxFuture<'a, (Vec<Effect>, Outcome)>;
 }
 
+/// Returns the plan of kind `K`, whose objects failed to read with `failure`: each object
+/// `desired` states fails, and with none stated, a note says the kind was not read.
+fn unread<K: Kind>(
+    desired: &[(K::Key, Known<K::State>)],
+    failure: &Failure,
+    address: impl Fn(&K::Key) -> Address,
+    note: impl Fn(String) -> Note,
+) -> Planned {
+    let forward: Vec<Entry> = (desired.iter())
+        .map(|(key, _)| {
+            let item = Item::<K> {
+                key: key.clone(),
+                held: None,
+                desired: None,
+            };
+            let change = Change::Failed(failure.clone());
+            Entry::new(address(key), change, None, BTreeMap::new(), item)
+        })
+        .collect();
+    let notes = match forward.is_empty() {
+        true => vec![note(format!("not read: {failure}"))],
+        false => Vec::new(),
+    };
+    Planned {
+        forward,
+        backward: Vec::new(),
+        notes,
+        unchanged: 0,
+    }
+}
+
 /// [`Ops`] of kind `K`.
 struct Op<K>(PhantomData<fn() -> K>);
 
@@ -168,9 +199,6 @@ impl<K: Kind> Ops<K::Provider> for Op<K> {
     }
 
     fn plan(&self, cx: &Context<'_, K::Provider>, held: &AccountHeld) -> Result<Planned, Failure> {
-        let stored = held
-            .stored::<K>()
-            .ok_or_else(|| Failure::Unknown(format!("`{}` was not read", K::NAME)))?;
         let desired = K::desired(cx)
             .map_err(|refused| Failure::Refused(identity::Report::new(&refused).to_string()))?;
         let address = |key: &K::Key| Address::of::<K>(cx.account, key);
@@ -179,6 +207,10 @@ impl<K: Kind> Ops<K::Provider> for Op<K> {
             account: cx.account.to_owned(),
             kind: K::NAME,
             text,
+        };
+        let stored = match held.stored::<K>() {
+            Ok(stored) => stored,
+            Err(failure) => return Ok(unread::<K>(&desired, &failure, address, note)),
         };
         let entry = |key: &K::Key, change, held: Option<&Held<K>>, desired: Option<K::State>| {
             let effect = match (&change, held) {

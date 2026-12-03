@@ -58,6 +58,7 @@ async-trait = "0.1"
 # The file the integration test publishes, generated and compared by its hash.
 blake3.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["fs", "macros", "rt-multi-thread", "sync", "time"] }
+# `test-util`: paused time, under which a stalled restore passes its bound at once.
+tokio = { workspace = true, features = ["fs", "macros", "rt-multi-thread", "sync", "test-util", "time"] }
 # The events a store emits as it opens, collected.
 tracing-subscriber.workspace = true

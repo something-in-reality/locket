@@ -80,8 +80,9 @@ impl Manager {
     }
 
     /// Starts the transient service `unit` running `command` with `environment`, each
-    /// `NAME=value`, as `systemd-run --service-type=exec --collect` does, and returns once its
-    /// start job is done. systemd holds one unit of the name, so a unit of it refuses the start.
+    /// `NAME=value`, ordered before each unit of `before`, as `systemd-run --service-type=exec
+    /// --collect --property=Before=...` does, and returns once its start job is done. systemd holds
+    /// one unit of the name, so a unit of it refuses the start.
     ///
     /// # Errors
     ///
@@ -91,12 +92,14 @@ impl Manager {
         unit: &str,
         command: Vec<String>,
         environment: Vec<String>,
+        before: Vec<String>,
     ) -> Result<()> {
         let program = command.first().context("no program to run")?.clone();
         let properties = vec![
             property("Type", "exec")?,
             property("CollectMode", "inactive-or-failed")?,
             property("Environment", environment)?,
+            property("Before", before)?,
             property("ExecStart", vec![(program, command, false)])?,
         ];
         let manager = self.proxy().await?;
@@ -426,6 +429,7 @@ pub(crate) mod fake {
                 "locket-switch.service",
                 command,
                 vec!["PATH=/bin".to_owned()],
+                vec!["locket.service".to_owned()],
             )
             .await
             .expect("the start");

@@ -15,6 +15,7 @@
 //! and then takes the log's folds ([`folds`]), waiting for a log whose host it has just
 //! created.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fs::{DirBuilder, File};
 use std::io;
@@ -44,12 +45,24 @@ use crate::reach::warn_skipped;
 pub(crate) struct Disks<'a> {
     flake: &'a build::Flake<'a>,
     root: &'a Seed<Root>,
+    /// The cloud hosts whose project keeps no image their new instance boots.
+    imports: RefCell<BTreeSet<String>>,
 }
 
 impl<'a> Disks<'a> {
     /// Returns the disks of the hosts of `flake`, under `root`.
     pub(crate) fn new(flake: &'a build::Flake<'a>, root: &'a Seed<Root>) -> Self {
-        Disks { flake, root }
+        Disks {
+            flake,
+            root,
+            imports: RefCell::default(),
+        }
+    }
+
+    /// Returns whether the project of the cloud host `host` keeps no image its new instance
+    /// boots, as an observation found ([`provision::Images::imports`]).
+    pub(crate) fn imports(&self, host: &Name) -> bool {
+        self.imports.borrow().contains(host.as_str())
     }
 
     /// Returns the locket's declaration.
@@ -182,6 +195,10 @@ impl provision::Images for Disks<'_> {
         })
     }
 
+    fn imports(&self, host: &str) {
+        self.imports.borrow_mut().insert(host.to_owned());
+    }
+
     /// Returns the disk of the image a new machine for `host` boots, built through a connection
     /// of its own to the local nix daemon, open for reading in the store.
     fn disk<'b>(&'b self, host: &'b str) -> LocalBoxFuture<'b, Result<File, Failure>> {
@@ -260,8 +277,8 @@ pub(crate) async fn switch(
 /// changes, each as a bar of `live` in `table`: `mac`, this Mac's host with its system, which it
 /// builds itself; the image of each of `guests`, the Mac's guests it creates, refusing one the
 /// store lacks where nix on this Mac builds no Linux; and the image of each of `created`, the
-/// cloud hosts whose instance the accounts section creates, of a platform this machine builds:
-/// the plan has refused a created instance whose project keeps no image this machine can give.
+/// cloud hosts whose instance the accounts section creates, whose project keeps no image it
+/// boots ([`Disks::imports`]): the plan has refused one whose image this machine cannot give.
 /// Every output stays a temporary root of `daemon`'s connection, so the store keeps it while
 /// `deploy` runs.
 ///
@@ -299,12 +316,7 @@ pub(crate) async fn realise(
             .into());
         }
     }
-    let mut cloud = Vec::new();
-    for name in created {
-        if disks.unbuildable(name).await?.is_none() {
-            cloud.push(name);
-        }
-    }
+    let cloud = created.iter().filter(|name| disks.imports(name));
     for name in guests.iter().chain(cloud) {
         let _bar = live.bar(table, &name.as_str().into(), "building");
         let host = disks.declaration().host(name)?;

@@ -23,6 +23,8 @@ source = "users/dyl/home/.config/git/config"
 sealed = "AC8FseQXyYcZnZ/IH+cKQrQC9wbVucs8CV17KeCZ6My2GDgGcdY+dGWmjCoCps5IAQ=="
 associated-data = ["users/dyl/secrets/git-credentials.secret", "dyl/git-credentials"]
 
+[google-cloud]
+
 [process]
 users = ["dyl"]
 roles = ["object", "builder"]

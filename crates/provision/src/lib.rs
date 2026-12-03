@@ -8,9 +8,11 @@
 //! Cloudflare zone's settings and bot management, and a Cloudflare account's R2 buckets
 //! ([`cloudflare`]); a GitHub owner's settings, members and shared repository settings, and its
 //! repositories with their deploy keys ([`github`]); a Resend team's sending domains
-//! ([`resend`]). A Google Cloud project declares nothing of its own: the locket's cloud hosts
-//! declare its objects, an instance per host with its network, address and firewall rule, each
-//! marked the locket's, so a project holds several lockets ([`google_cloud`]).
+//! ([`resend`]). A Google Cloud project's file states its number and at most its billing
+//! export, which `locket cost` reads ([`google_cloud::cost`]): the locket's hosts declare its
+//! objects, an instance per cloud host with its network, address, firewall rule and snapshot
+//! schedule, and each bucket a host writes to with its provider in the locket's pool, each marked
+//! the locket's, so a project holds several lockets ([`google_cloud`]).
 //!
 //! [`open`] reads each file as its provider's grammar and opens the provider's client with its
 //! token, which `declaration` opens under the root seed, into [`Accounts`], with the [`Locket`]
@@ -19,6 +21,7 @@
 //! [`observe`] reads what each account holds, [`plan`] decides each object's [`Change`], and
 //! [`apply`] makes the changes still as planned ([`engine`]). An account is held to its
 //! declaration: an object held and not declared is deleted, retired or kept as its kind says.
+//! A kind whose list fails fails with the kinds after it, and the rest of its account plans.
 //! An object is keyed by what the declaration states of it, so planning again after a failed or
 //! interrupted apply finds what the apply made. A deletion is seen in `diff` before `deploy`
 //! makes it.

@@ -56,7 +56,8 @@ pub(super) fn open<'a>(
 /// Returns the locket of `evaluated` as its accounts read it: its name, its id under `root` and
 /// its chain's other lockets' ids, which mark what it makes; the records its modules state; and
 /// each host's requirements, its instance when it is a cloud host, and the public key of each
-/// signing key its DKIM records name, derived from the host's seed.
+/// signing key its DKIM records name and of its P-256 key of each bucket it writes to, derived
+/// from the host's seed.
 ///
 /// # Errors
 ///
@@ -106,10 +107,17 @@ fn locket(
                 (key, public)
             })
             .collect();
+        let buckets = (required.buckets.keys())
+            .map(|bucket| {
+                let public = *seed.p256_key(bucket.as_str()).verifying_key();
+                (bucket.clone(), public)
+            })
+            .collect();
         let host = provision::Host {
             requirements: required,
             cloud,
             dkim,
+            buckets,
         };
         hosts.insert(name.clone(), host);
     }
@@ -121,8 +129,8 @@ fn locket(
 }
 
 /// Returns `host` of `locket` as its Google Cloud project's objects derive it, if it is a cloud
-/// host: its firewall admits the ports `required` names, and it is a store host when the
-/// locket's bucket backs its blob store.
+/// host: its firewall admits the ports `required` names, it is a store host when the locket's
+/// bucket backs its blob store, and its disk is snapshotted and restored as it states.
 fn cloud(locket: &Locket, host: &Host, required: &Requirements) -> Option<google_cloud::Host> {
     let Machine::Cloud(cloud) = host.machine() else {
         return None;
@@ -140,6 +148,8 @@ fn cloud(locket: &Locket, host: &Host, required: &Requirements) -> Option<google
         architecture,
         ports: required.ports.iter().copied().collect(),
         store: locket.bucket(host).is_some(),
+        snapshots: cloud.snapshots(),
+        restore: cloud.restore().cloned(),
     })
 }
 
@@ -160,7 +170,8 @@ mod tests {
         fs_err::write(dir.join("chain/dev.toml"), manifest).expect("the locket's file");
         let projects = dir.join("accounts/google-cloud");
         fs_err::create_dir_all(&projects).expect("the provider");
-        fs_err::write(projects.join("acme-infra.toml"), "").expect("the project");
+        fs_err::write(projects.join("acme-infra.toml"), "number = 123456789012")
+            .expect("the project");
     }
 
     /// The cloud host `forge`, in project `acme-infra`.
@@ -196,7 +207,9 @@ mod tests {
     }
 
     // Once evaluated, a cloud host is its project's, its firewall admitting the ports its
-    // system's firewall admits; a cloud host without requirements is refused.
+    // system's firewall admits, and a bucket it writes to is verified by the public key of the
+    // P-256 key its seed derives of the bucket's name; a cloud host without requirements is
+    // refused.
     #[test]
     fn a_cloud_host_is_its_projects() {
         let dir = tempfile::tempdir().expect("a directory");
@@ -206,6 +219,13 @@ mod tests {
             name("forge"),
             Requirements {
                 ports: BTreeSet::from(["443/tcp".parse().expect("a port")]),
+                buckets: BTreeMap::from([(
+                    name("backup"),
+                    serde_json::from_value(
+                        serde_json::json!({ "project": "acme-infra", "every": "1d" }),
+                    )
+                    .expect("a bucket"),
+                )]),
                 ..Requirements::default()
             },
         )]);
@@ -216,6 +236,11 @@ mod tests {
             .expect("a cloud host");
         assert_eq!(cloud.project, "acme-infra");
         assert_eq!(cloud.ports, ["443/tcp".parse().expect("a port")]);
+        let seed = root.child(&name("dev")).child(&name("forge"));
+        assert_eq!(
+            locket.hosts[&name("forge")].buckets,
+            BTreeMap::from([(name("backup"), *seed.p256_key("backup").verifying_key())])
+        );
         let refused = read(dir.path(), &root, &BTreeMap::new()).expect_err("no requirements");
         assert!(
             refused.to_string().contains("no requirements"),

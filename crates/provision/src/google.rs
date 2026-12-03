@@ -36,7 +36,9 @@ pub(crate) struct Page<T> {
         alias = "groups",
         alias = "members",
         alias = "sendAs",
-        alias = "accounts"
+        alias = "accounts",
+        alias = "workloadIdentityPools",
+        alias = "workloadIdentityPoolProviders"
     )]
     pub(crate) items: Vec<T>,
     /// The next page's token; none on the last.
@@ -49,7 +51,16 @@ impl<T: Answer> Answer for Page<T> {
 
     fn ignore(value: &mut Json) {
         http::without(value, Self::IGNORED);
-        for items in ["items", "users", "groups", "members", "sendAs", "accounts"] {
+        for items in [
+            "items",
+            "users",
+            "groups",
+            "members",
+            "sendAs",
+            "accounts",
+            "workloadIdentityPools",
+            "workloadIdentityPoolProviders",
+        ] {
             if let Some(items) = value.get_mut(items) {
                 <Vec<T>>::ignore(items);
             }

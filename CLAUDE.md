@@ -49,8 +49,8 @@ crates/declaration/   the locket's file, the tree walk, secrets, accounts/ as TO
 crates/provision/     each provider's grammar read from those tables, the plan, each provider, cloud hosts
 crates/build/         the locket's flake, evaluation, each host's configuration, images and disks
 crates/build/nix/     lib.compose, lib.locket, lib.outputs, options.locket, the NixOS and darwin modules
-crates/app/           the runtime apps run in: wasmtime, `wasi:http/service`, `locket:app`'s handler
-crates/app/template/  the repository `locket new app` writes: `app-template`, `wit/app.wit`
+crates/app/           the runtime apps run in: wasmtime, `wasi:http/service`, an app's topics as WIT
+crates/app/template/  the repository `locket new app` writes: `app-template`, its `wit/`
 crates/gateway/       the public edge: HTTPS by ACME and TCP to listeners, over iroh to their hosts
 crates/daemon/        `locket daemon`: one process over a platform, systemd's or launchd's, and its switch
 bin/locket/           the commands: deploy's pipeline, discovery, how a machine is created, settings
@@ -142,6 +142,7 @@ input `app-<app>`, and a domain a zone holds (`declaration`).
 | `locket.secrets.<name>` | A user's secret, `true` or `{ path; }` | See "Secrets" |
 | `locket.names` | Names the host answers to | Address records |
 | `locket.dns` | Records; in a `locket` module, those that use no host's name | Records in the zone that contains each |
+| `locket.buckets.<name>` | A Cloud Storage bucket the host writes to | The bucket, and its provider in the locket's workload identity pool (`provision::google_cloud::federation`) |
 | `networking.firewall` ports | The ports the host admits | A cloud host's firewall rule |
 | `locket.listeners` | TCP services behind the gateway | See "Gateway" |
 | `locket.displays`, `locket.sound` | A guest's devices | Its hypervisor's file for it |
@@ -165,6 +166,11 @@ from the tables and opens its client, and its engine plans and applies every pro
 (`provision::engine`); `bin/locket`'s accounts section gives it the evaluated locket. An account
 is held to its declaration, and its records are stated only by what uses each name, through the
 options above and the Resend domains `accounts/resend/` lists: the rules are `provision`'s.
+
+| File | Key | States |
+|---|---|---|
+| `accounts/google-cloud/<project>.toml` | `number` | The project's number, which every NixOS host's configuration carries as `locket.google-cloud.<project>.number` |
+| `accounts/google-cloud/<project>.toml` | `billing-export` | The BigQuery dataset, `<project>.<dataset>`, its billing account exports detailed usage cost to; `locket cost` reads the project's cost from it, and nothing stores it |
 
 ## Identity
 
@@ -194,6 +200,19 @@ it is the bootstrap; images and guests are `build`'s.
 A project holds a chain's lockets: each object is named after its locket and marked with its id,
 and everything else of a managed kind is removed (`provision`'s `google_cloud`).
 
+A cloud host's `system` table may state `snapshots = { every, keep }`: a snapshot schedule, a
+Compute Engine resource policy attached to its boot disk, whose retention deletes each snapshot,
+also once the disk is gone. A schedule no host declares is kept until its last snapshot expires,
+since a deleted schedule's snapshots stay for good. `restore = "<snapshot>"` makes the host's
+instance from that snapshot: an instance whose disk was not made from it is replaced, and one
+whose disk was is unchanged, so the key may stay or go once the host runs.
+
+A snapshot is crash-consistent: the disk as a power cut would leave it (Hyperdisk takes no
+guest flush). Each store on it recovers as from a crash: the log holds every batch it
+acknowledged (each commit syncs); the blob store is consistent and may lack recent blobs, which
+the log's tags fetch again from other holders or the bucket; Stalwart's RocksDB recovers a
+consistent prefix that may lack mail accepted in the seconds before.
+
 ## The log
 
 One totally ordered store of records, each under a topic.
@@ -215,8 +234,8 @@ way, `log::Log::fold`; batches are stored at least once, so every fold is idempo
 | `Diagnostic` | A journal entry |
 | `Progress` | A stage of a host's way to its system (build, fetch, switch, confirm) with its counts: derivations built, as nix's `Builds` activity reports them, and bytes of the closure held |
 | `Entry` | An app's key and value on its own topic `<app>/<name>`, the newest entry of a key as a Kafka Streams changelog topic holds it, and the blobs it names |
-| `Position` | The newest record of one input an app's host has handled, committed in the batch of its entries, and the topics they wrote |
-| `Load` | Each app a host runs that failed to load, with why, appended as its process starts when it differs from the host's newest |
+| `Position` | An app's acknowledgement of one record of an input, on its topic `<app>/position` in the batch of the entries handling it wrote: the record, the input's committed offset, and the topics written |
+| `Load` | Every app a host runs and each that failed to load, with why, appended as its process starts when it differs from the host's newest |
 | `Job` | Derivations `locket build` submits, or its withdrawal |
 | `Run` | A builder's take of a job, then its outcome |
 
@@ -226,15 +245,30 @@ Naming another host first in `store` moves the log: the log's id is `Seed<Log>`'
 and the store hands the log over to the named host. The modes and the hand-over are `log`'s; where
 a process holding the seed starts is `daemon`'s `seat`.
 
+### Restoring the log
+
+Restoring the log's host from a snapshot takes the log back to the snapshot: the records appended
+after it, a later `Declaration` and every host's statuses since, are gone. The store records the
+machine it runs on, a Compute Engine instance's id, and opened on another machine it takes a new
+log id before it serves (`log::server::Server::machine`), so every replica discards its copy and
+every fold refolds from the first offset, as of a log found empty again. Each host then reconciles
+to the newest `Declaration` the restored log holds, which may be an older system than the one it
+runs; the next `deploy` brings them forward.
+
 ## Deploy
 
 ### By pull
 
 1. `deploy` plans and prints what `diff` prints. It asks once on the terminal when something
-   changes; `-y` skips the question, and with no terminal and no `-y` it is refused.
+   changes; `-y` skips the question, and with no terminal and no `-y` it is refused. A plan that
+   reboots a host asks under `-y` too, unless `--reboot` is given.
 2. It builds what the machine running it builds, before anything changes: its Mac's system, and
    the images of the machines it creates.
-3. It creates absent machines.
+3. It creates absent machines. A request naming a service account it has just made is sent
+   again, for up to a minute, while Google's other APIs refuse the account as nonexistent
+   (`provision::http::SETTLING`). A
+   store host whose instance it created, replaced or set is asked again every 2 seconds, for up
+   to `deploy::QUIET`, while it does not answer.
 4. It publishes: appends the `Declaration` and serves each derivation's closure until a store
    host holds it.
 5. A builder installs the derivation closure, builds, and appends a `Deploy`. A Mac has no
@@ -264,7 +298,9 @@ A NixOS host switches through a transient unit with a trial. The target's proces
 its reconcile's own switch, reached as the next deploy reaches it: the log folded, the nix daemon
 answering, systemd's manager starting a transient unit over the connection it keeps. A process
 that cannot confirms nothing; it records why, and the switch fails with that cause and goes back.
-A Mac runs `darwin-rebuild`'s commands with no trial (`daemon`).
+A Mac runs `darwin-rebuild`'s commands with no trial (`daemon`). A system that drops or changes a
+filesystem of the running one is committed and booted into, and one is refused while `/pool`
+holds an entry no path it keeps holds, naming each (`protocol::persistence`).
 
 ### Build jobs
 
@@ -295,15 +331,17 @@ removes it: without the key the plan removes the service account, and the projec
 bucket. Any other host, and every host of a locket that declares no bucket, has none: its disk is
 the backing store.
 
-- Writes are write-behind: a store host holds a blob on its disk before it uploads it, so a peer
-  waiting for it to hold the blob, as `deploy` waits for its closures, sees it held then, and the
-  upload follows, retried after a wait doubling from a second to an hour.
+- Writes are write-behind: a store host holds a blob on its disk before it uploads it, retried
+  after a wait doubling from a second to an hour.
+- A peer waiting for a store host to hold a blob (`object::Store::await_completion`), as
+  `deploy` waits for its closures and an app's producer for the blobs its outputs name, sees it
+  held once the store host's bucket holds it, and on a store host without one once its disk
+  does; a store host waiting on itself answers by the same rule. A producer therefore releases a
+  blob only once it is in the system of record.
 - A read of a blob the disk has evicted is a read-through: the store host waits for room on its
-  disk, restores the blob from the bucket and only then answers; nothing bounds the wait but
-  Cloud Storage's client, 15 seconds to connect and 60 to each read.
-- A blob the store host's disk loses before its upload ends is lost unless another store host or
-  its producer still holds it. Nothing waits for the upload: neither `deploy` nor a producer
-  that releases a blob once a store host holds it.
+  disk, restores the blob from the bucket and only then answers. One that takes longer than 5
+  minutes and a second for every MiB of the blob fails (`object::Error::Timeout`) and leaves
+  the disk no entry of the blob; a peer's request is then served what the disk holds.
 
 ### SSH
 
@@ -317,13 +355,33 @@ the backing store.
 
 ### Apps
 
-An app is a WebAssembly component that serves HTTP, handles the log's records into its own topics,
-or both: the runtime is `app`'s, and the tasks that run it and keep its blobs are `daemon`'s. The
-component is `component.wasm` of the package `packages.<system>.default` the app's flake builds,
-part of each running host's system and so built with it; the host's process configuration names
-it with the app's domain (`apps.nix`). The process serves each app at its domain
-through the host's origin, a failed app answering `503` and named in the host's `Load`, which
-`status` prints beneath the host.
+An app is a WebAssembly component that serves HTTP, is a function from a record of the log to
+records of its own topics, or both: the runtime is `app`'s, and the tasks that run it and keep its
+blobs are `daemon`'s. The component is `component.wasm` of the package `packages.<system>.default`
+the app's flake builds, part of each running host's system and so built with it; the host's
+process configuration names it with the app's domain (`apps.nix`). The process serves each app at
+its domain through the host's origin, a failed app answering `503` and named in the host's
+`Load`, which `status` prints beneath the host.
+
+An app's topics are WIT: each is an interface of the app's package `<app>:topics` holding the type
+of its values and `handle: async func(key: list<u8>, value: option<T>, blobs: list<blob>) ->
+result<_, refusal>`, as `wasi:http/handler` is for requests. An app imports its own topics and
+calls `handle` to append; it exports each topic it reads, of any app, and is handed each record
+there. Its inputs and outputs are read from the component at load, its world otherwise the
+`locket:app` world of `template/wit/deps/locket-app/app.wit`, which gives it the locket's blobs. A
+value crosses into and out of an instance as its WIT type, checked by the canonical ABI, and is
+stored as its WAVE text, parsed as the type the handing app takes; a value that does not parse is
+acknowledged unhandled. An app is refused that imports another app's topic, or a topic while its
+name is no WIT namespace.
+
+An app holds no state between records: a record and the blobs it names are all it is handed, and
+an app that needs memory reads it as an input, its own topic fed back. Records are therefore
+independent, and the hosts that run an app, each with a pool of workers, take its records as
+builders take jobs: a worker hands an unacknowledged record to a new instance and commits what it
+appended with the record's `Position` in one batch on `<app>/position`, conditional on that
+topic's newest record; a conflict refolds, dropping the answer if the record is acknowledged then
+and committing again otherwise. A record is handed at least once and its records are committed
+once, in no order across records.
 
 ### Gateway
 
@@ -333,10 +391,11 @@ lives in the locket's file and the gateway's closure alone (`declaration::Role`)
 
 ## Commands
 
-`deploy`, `diff`, `status`, `ssh`, `new`, `seal`, `update`, `build` and `logs`: flat, with
-`-C <DIR>` the one option. A command takes a locket as an argument where one is needed (`ssh` as
-`<locket>/<host>` when a host's name is not unique on the chain). The plumbing a unit or host
-runs (`log`, `daemon`, `switch`, `sshd`) is hidden and listed by `locket help --all`.
+`deploy`, `diff`, `status`, `ssh`, `new`, `seal`, `key`, `update`, `build`, `logs` and `cost`:
+flat, with `-C <DIR>` the one option. A command takes a locket as an argument where one is
+needed (`ssh` as `<locket>/<host>` when a host's name is not unique on the chain). The plumbing a
+unit or host runs (`log`, `daemon`, `switch`, `sshd`, `token`) is hidden and listed by
+`locket help --all`.
 
 ## Not built
 
@@ -344,15 +403,16 @@ runs (`log`, `daemon`, `switch`, `sshd`) is hidden and listed by `locket help --
 |---|---|
 | Chain | Deploying every locket of a chain in one command; a locket key handed to someone who runs one locket; catching a record two lockets of a chain both derive |
 | Log | Recovering a log whose named host is gone for good, as promoting a replica without the holder's hand-over; reads served by a replica; moving the log to a host the same `deploy` creates; recovering the log from the bucket; compaction of the `progress` topic, whose superseded records the log keeps |
-| Hosts | Trial activation on macOS; tunables; removing objects no tag reaches from the bucket, which only grows; a single blob larger than the room above `min_free` flowing through a store host's disk, which streaming its ranges into a multipart upload lifts; an overall bound on a read-through of an evicted blob, whose wait for disk room and download only Cloud Storage's client bounds, per connect and per read |
-| Bucket | A producer keeping a blob until it is in the system of record, which a backup needs: a snapshot reuses an unchanged file's blob, so one lost between a store host's disk and its bucket is a hole no later snapshot repairs. The one change: on a store with a bucket, `object`'s observe admission waits until the bucket holds each blob asked for (the set of uploaded blobs a `watch` the wait is woken by), then restores and admits as now, so `Store::await_completion` returns once a store host with a bucket holds the content there, and one without holds it on disk; `await_completion` of this endpoint's own id answers from this store by the same rule; the own-host branch of `daemon::tasks::holds` calls it after the `KEPT` tag. The Taker's `TAKEN` release already follows `tasks::stored`; no record or store is added. `deploy` and an app's producer then wait for the bucket too |
-| Apps | Apps handling records: an app's inputs are to be read from its component's WIT imports (a producing app's `<app>:topics/<topic>` interface); until then a host runs an app's HTTP handler only. Authority over the apps' topics: any host writes `position` and `<app>/<name>` until the `Declaration`'s next version lists each host's apps. One host per app, which a conditional commit on the app's position would hold. An app's outbound HTTP through the gateway, the host's `wasi:http` outgoing hook dialling the gateway over iroh |
+| Hosts | Trial activation on macOS; tunables; removing objects no tag reaches from the bucket, which only grows; a single blob larger than the room above `min_free` flowing through a store host's disk, which streaming its ranges into a multipart upload lifts; moving a host with `snapshots` to another region, whose schedule is replaced while its disk still holds it |
+| Mail | Stalwart (`stalwart_1`, RocksDB) acknowledges mail before its write-ahead log is synced (default `WriteOptions`, `wal_bytes_per_sync` 1 MiB, and no setting to sync), so a snapshot or a power cut can lose mail accepted in the seconds before it; synced commits in Stalwart's store, or a store that syncs each commit (PostgreSQL), would close it |
+| Apps | Authority over the apps' topics: any host writes `<app>/position` and `<app>/<name>` until the `Declaration`'s next version lists each host's apps. Ordered handling per key, absent because a stateless app's records are independent: an app that needs it, such as one folding its own topic fed back, would need a partition of each input by key with one worker per partition. An HTTP handler appending to a topic: its instance has no call to append to. A topic's type defined outside its interface or `locket:app/types`, whose interface a consumer imports with no instance to link. Refusing at load a consumer whose topic's WIT differs from its producer's, which needs the producer's type where the consumer loads, as a record of it in the log: a record that does not parse as the consumer's type is acknowledged unhandled, and one parses when the two types differ only in option fields it leaves out. An app's outbound HTTP through the gateway, the host's `wasi:http` outgoing hook dialling the gateway over iroh |
 | Gateway | `status`'s roles column, read from the topology, which does not hold `gateway`. Once the relay or outbound traffic need the role in the log, it enters the `Topology` over two releases |
 
 A third-party service's own outbound connections are not routed by locket: they are its module's
 concern.
 
-Stored on purpose: a host's journal cursor, a switch's trial, and the mode of a log's store.
+Stored on purpose: a host's journal cursor, a switch's trial, and the mode of a log's store and
+the machine it runs on.
 
 ## Invariants
 
@@ -376,7 +436,7 @@ Stored on purpose: a host's journal cursor, a switch's trial, and the mode of a 
 | Record | A `log::Payload` with its topic, its writers in `protocol`'s `Writers::of`, and its decisions on `protocol::fold::Ref`, or, for a topic folded apart as `job` and `run` are, pure functions beside its fold |
 | Provider | A module of `provision` implementing `engine::Provider`, a file per `engine::Kind`, and its arm in `provision::open` |
 | Kind of object a provider holds | A file implementing `engine::Kind` and its `Kinds::with` line in its provider's `kinds()` |
-| Secret a NixOS unit reads | `modules/<module>/<part>/secrets/<name>.secret` and `systemd.services.<unit>.secrets.<name> = "sealed"`, or `"derived"` or `"ed25519"` with no file (`crates/build/nix/modules/nixos/secrets.nix`) |
+| Secret a NixOS unit reads | `modules/<module>/<part>/secrets/<name>.secret` and `systemd.services.<unit>.secrets.<name> = "sealed"`, or `"derived"`, `"ed25519"` or `"p256"` with no file (`crates/build/nix/modules/nixos/secrets.nix`) |
 | Device a guest's hypervisor gives it | An option of `crates/build/nix/modules/devices.nix`, its key in `crates/build/nix/modules/darwin/guests.nix`, and its words in `SystemConfiguration::changes` |
 | Kind of value a host derives by name | A context label beside `DERIVED_SECRET` in `identity::seed`, through `Seed<Host>::derived` |
 | Thing a host's configuration requires of the locket | A field of `build::Requirements`, read by `diff` |
@@ -386,8 +446,8 @@ Stored on purpose: a host's journal cursor, a switch's trial, and the mode of a 
 ### Build and test
 
 ```sh
-cargo check -p <crate>      # while writing; the workspace's log crate is `-p log@0.0.0`
-cargo test -p <crate>
+nix/cg check -p <crate>     # while writing; the workspace's log crate is `-p log@0.0.0`
+nix/cg test -p <crate>
 
 # The rapid gate, before every merge, on a builder of the locket.
 locket build .#checks.aarch64-linux.{treefmt,clippy,tests}
@@ -401,6 +461,11 @@ locket ssh laptop -- sh -c 'cd <clone> && nix develop -c cargo check -p daemon -
 ```
 
 - Tools load through direnv.
+- Agents and the owner run cargo through `nix/cg`: in the worktree's dev shell, one run at a time
+  on the machine, a build directory per worktree, `~/.cargo/build/locket-<worktree>`, given as
+  `--config build.build-dir`, and dependencies shared between worktrees through the dev shell's
+  sccache, which hashes the `CARGO_*` environment. Plain `cargo` in the dev shell shares sccache
+  and neither the lock nor the build directory.
 - Tests are in-process Rust. Design them so the suite runs in seconds; test behaviour that will
   stay, not code likely to be replaced. No VM tests.
 - A locket is tested in one process, on Linux and macOS and in the build sandbox:
@@ -411,6 +476,14 @@ locket ssh laptop -- sh -c 'cd <clone> && nix develop -c cargo check -p daemon -
   switch, `locket ssh` sessions, relays and direct paths across networks, a booted image, and the
   journal's forwarding.
 
+### Tests
+
+- An error is asserted by its type or variant, never by its text.
+- Contract text, what a person reads, is an `expect![[...]]` inline snapshot, one rendering test
+  per family of messages.
+- A test lives with the module whose interface it exercises.
+- A message a test finds wrong is fixed; no variant is added for a test.
+
 ### Rules
 
 - Never run a locally built `locket deploy` in `~/code/infrastructure`; measure in a scratch
@@ -420,7 +493,8 @@ locket ssh laptop -- sh -c 'cd <clone> && nix develop -c cargo check -p daemon -
   `secrets/<name>.secret` that the host's configuration names, or a derived one: sealed in the
   repository, opened by that host's key, placed at its path, and found there by the tool that
   needs it. Nothing reads a secret out for a caller, and no token is passed by hand or per
-  command.
+  command. What writes to a host's bucket reads the host's `"p256"` secret of the bucket's name
+  and signs its own tokens with `locket token`; Google holds only the derived public key.
 - A provider account changes only through its files under `accounts/` and `deploy`; `diff` reads
   its state. No provider CLI, dashboard or one-off API call changes or inspects what the locket
   holds.
@@ -436,7 +510,7 @@ locket ssh laptop -- sh -c 'cd <clone> && nix develop -c cargo check -p daemon -
 |---|---|
 | Writing | Rust RFC and std rustdoc idioms. Comments state what the code does: concise, technical, affirmative; never history or alternatives |
 | Types | Parse, don't validate. Standard traits (`FromStr`, `Display`, `From`, `TryFrom`) over bespoke methods |
-| Formats | TOML for configuration, postcard on the wire and at rest, JSON where nix speaks it |
+| Formats | TOML for configuration, postcard on the wire and at rest, JSON where nix speaks it; an app's value as its WAVE text, wasmtime's `wave` |
 | Versions | The release version is one line in `nix/package.nix`; the crates are `0.0.0`. A persisted form that changes bumps its `identity::Format` version |
 | Commits | Conventional commits; a breaking change carries `!`. No attribution trailers |
 
@@ -489,8 +563,8 @@ change to a record or to the log's wire reaches the hosts in two releases:
 - `protocol/tests/golden.rs`'s `previous_release_reads_what_this_build_appends` holds the records
   on that path to the last tagged release's bytes, and is updated at each release.
 - A new topic is off that path: a previous release's daemon never folds it, and its log host
-  takes it from a signed process alone. So the apps' `position` and `<app>/<name>` topics are
-  written once the log's host runs a release that admits hosts to them; likewise a builder's
+  takes it from a signed process alone. So the apps' `<app>/position` and `<app>/<name>` topics
+  are written once the log's host runs a release that admits hosts to them; likewise a builder's
   `run` records, so `locket build` refuses a job no builder took until the log's host and a
   builder run a release with jobs.
 

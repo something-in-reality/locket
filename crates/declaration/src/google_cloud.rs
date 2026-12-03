@@ -1,11 +1,14 @@
-//! [`Zone`], [`Port`], [`Protocol`] and [`Architecture`]: what a cloud host's `system` and its
-//! firewall state of a Google Cloud instance, and the bucket that backs a locket's store.
+//! What the declaration states of Google Cloud: a project's file ([`Project`]); what a cloud
+//! host's `system` and its firewall state of its instance ([`Zone`], [`Port`], [`Protocol`],
+//! [`Architecture`], [`Schedule`], [`SnapshotName`]); the buckets a host writes to ([`Bucket`]);
+//! and the bucket that backs a locket's store.
 
 use std::fmt;
 use std::ops::RangeInclusive;
 use std::str::FromStr;
 
-use serde::Deserialize;
+use jiff::{SignedDuration, Span, SpanRelativeTo};
+use serde::{Deserialize, Deserializer};
 
 use crate::error::Error;
 
@@ -14,6 +17,196 @@ use crate::error::Error;
 #[must_use]
 pub fn bucket(project: &str, locket: &str) -> String {
     format!("{project}-{locket}")
+}
+
+/// The longest name Compute Engine and Cloud Storage take.
+pub const LONGEST: usize = 63;
+
+/// A project's file, `accounts/google-cloud/<project>.toml`: the project's number and, when its
+/// cost is read, its billing account's cost export. A project declares nothing else of its own:
+/// the locket's hosts that run in it declare its objects.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Project {
+    /// The project's number, which Google names it by beside its id: the audience of a host's
+    /// tokens and the principal a bucket grants its role name it.
+    pub number: u64,
+    /// `billing-export`: the BigQuery dataset its billing account exports detailed usage cost
+    /// to.
+    #[serde(default, rename = "billing-export")]
+    pub billing_export: Option<Dataset>,
+}
+
+/// The BigQuery dataset a billing account exports its cost to, `<project>.<dataset>`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct Dataset {
+    /// The project that holds the dataset, in which a query of it runs.
+    pub project: String,
+    /// The dataset's name.
+    pub dataset: String,
+}
+
+impl FromStr for Dataset {
+    type Err = Error;
+
+    /// Reads `<project>.<dataset>`: a project's id, which may hold a dot of its domain, and the
+    /// dataset's name, which holds none.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Declared`] for any other text.
+    fn from_str(text: &str) -> Result<Dataset, Error> {
+        match text.rsplit_once('.') {
+            Some((project, dataset)) if !project.is_empty() && !dataset.is_empty() => Ok(Dataset {
+                project: project.to_owned(),
+                dataset: dataset.to_owned(),
+            }),
+            _ => Err(Error::declared(format!(
+                "invalid billing export `{text}`: expected `<project>.<dataset>`"
+            ))),
+        }
+    }
+}
+
+impl TryFrom<String> for Dataset {
+    type Error = Error;
+
+    fn try_from(text: String) -> Result<Dataset, Error> {
+        text.parse()
+    }
+}
+
+impl fmt::Display for Dataset {
+    /// Writes `<project>.<dataset>`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}", self.project, self.dataset)
+    }
+}
+
+/// The hours in a day, the cycle of a daily schedule.
+const DAY: u32 = 24;
+
+/// A host's snapshot schedule: its boot disk is snapshotted every `hours` from midnight UTC, a
+/// divisor of a day, and each snapshot is kept `days`.
+///
+/// The `system` table states it as `snapshots = { every, keep }`: `every` is `1h` to `12h`
+/// dividing a day, or `1d`; `keep` is whole days, as `14d`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "StatedSchedule")]
+pub struct Schedule {
+    /// The hours between snapshots.
+    pub hours: u32,
+    /// The days each snapshot is kept.
+    pub days: u32,
+}
+
+/// A schedule as the `system` table states it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StatedSchedule {
+    every: String,
+    keep: String,
+}
+
+impl TryFrom<StatedSchedule> for Schedule {
+    type Error = Error;
+
+    fn try_from(StatedSchedule { every, keep }: StatedSchedule) -> Result<Schedule, Error> {
+        let hours = match every.strip_suffix('h').map(str::parse::<u32>) {
+            Some(Ok(hours)) if hours > 0 && hours < DAY && DAY.is_multiple_of(hours) => hours,
+            _ if every == "1d" => DAY,
+            _ => {
+                return Err(Error::declared(format!(
+                    "invalid snapshot interval `{every}`: expected `1h` to `12h` dividing a day, \
+                     or `1d`"
+                )));
+            }
+        };
+        let days = match keep.strip_suffix('d').map(str::parse::<u32>) {
+            Some(Ok(days)) if days > 0 => days,
+            _ => {
+                return Err(Error::declared(format!(
+                    "invalid snapshot retention `{keep}`: expected whole days, as `14d`"
+                )));
+            }
+        };
+        Ok(Schedule { hours, days })
+    }
+}
+
+/// The name of a snapshot of a project, as Compute Engine names one: a lower-case letter, then
+/// lower-case letters, digits and `-`, ending in no `-`, at most [`LONGEST`] characters.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct SnapshotName(String);
+
+impl FromStr for SnapshotName {
+    type Err = Error;
+
+    /// # Errors
+    ///
+    /// [`Error::Declared`] for any other text.
+    fn from_str(text: &str) -> Result<SnapshotName, Error> {
+        let valid = text.len() <= LONGEST
+            && text.starts_with(|c: char| c.is_ascii_lowercase())
+            && !text.ends_with('-')
+            && text
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        if valid {
+            Ok(SnapshotName(text.to_owned()))
+        } else {
+            Err(Error::declared(format!(
+                "invalid snapshot `{text}`: expected a Compute Engine name, a lower-case letter \
+                 then lower-case letters, digits and `-`"
+            )))
+        }
+    }
+}
+
+impl TryFrom<String> for SnapshotName {
+    type Error = Error;
+
+    fn try_from(text: String) -> Result<SnapshotName, Error> {
+        text.parse()
+    }
+}
+
+impl fmt::Display for SnapshotName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// A bucket a host writes to, `locket.buckets.<name>`: the project that holds it, and how often
+/// the host writes a snapshot to it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bucket {
+    /// The project that holds it, declared as `accounts/google-cloud/<project>.toml`.
+    pub project: String,
+    /// How often the host writes a snapshot, a positive span in jiff's friendly format, days of
+    /// 24 hours, as `1d`.
+    #[serde(deserialize_with = "interval")]
+    pub every: SignedDuration,
+}
+
+/// Reads a positive span in jiff's friendly format, days of 24 hours.
+fn interval<'de, D: Deserializer<'de>>(deserializer: D) -> Result<SignedDuration, D::Error> {
+    use serde::de::Error as _;
+    let text = String::deserialize(deserializer)?;
+    let invalid =
+        |why: &dyn fmt::Display| D::Error::custom(format!("invalid interval `{text}`: {why}"));
+    let span: Span = text.parse().map_err(|error| invalid(&error))?;
+    let every = span
+        .to_duration(SpanRelativeTo::days_are_24_hours())
+        .map_err(|error| invalid(&error))?;
+    if every.is_positive() {
+        Ok(every)
+    } else {
+        Err(invalid(&"not positive"))
+    }
 }
 
 /// A zone of Compute Engine, `<region>-<letter>`, as `us-central1-a`.
@@ -236,5 +429,32 @@ mod tests {
         for invalid in ["443", "443/sctp", "0/tcp", "2-1/tcp", "70000/tcp", "a/tcp"] {
             assert!(invalid.parse::<Port>().is_err(), "{invalid}");
         }
+    }
+
+    /// Returns the schedule `every` and `keep` state, or why it is refused.
+    fn schedule(every: &str, keep: &str) -> Result<Schedule, String> {
+        let table = format!("every = \"{every}\"\nkeep = \"{keep}\"");
+        toml::from_str(&table).map_err(|error: toml::de::Error| error.message().to_owned())
+    }
+
+    // A schedule is hours dividing a day, or a day, and whole days kept; a snapshot is a Compute
+    // name; a billing export is `<project>.<dataset>`.
+    #[test]
+    fn schedules_snapshots_and_exports_read_as_google_takes_them() {
+        assert_eq!(schedule("4h", "14d"), Ok(Schedule { hours: 4, days: 14 }));
+        assert_eq!(schedule("1d", "1d"), Ok(Schedule { hours: 24, days: 1 }));
+        for (every, keep) in [("5h", "14d"), ("24h", "14d"), ("0h", "1d"), ("4h", "2w")] {
+            assert!(schedule(every, keep).is_err(), "{every} {keep}");
+        }
+        assert!("forge-2026-12-01".parse::<SnapshotName>().is_ok());
+        for invalid in ["Forge", "1forge", "forge-", &"a".repeat(64)] {
+            assert!(invalid.parse::<SnapshotName>().is_err(), "{invalid}");
+        }
+        let export: Dataset = "acme.example:infra.billing".parse().expect("an export");
+        assert_eq!(
+            (export.project.as_str(), export.dataset.as_str()),
+            ("acme.example:infra", "billing")
+        );
+        assert!("billing".parse::<Dataset>().is_err());
     }
 }

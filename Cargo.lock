@@ -190,6 +190,7 @@ name = "app"
 version = "0.0.0"
 dependencies = [
  "bytes",
+ "expect-test",
  "futures-util",
  "http",
  "http-body",
@@ -212,6 +213,8 @@ dependencies = [
  "wasmtime-wasi",
  "wasmtime-wasi-http",
  "wat",
+ "wit-component",
+ "wit-parser",
 ]
 
 [[package]]
@@ -501,6 +504,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "597bb81c80a54b6a4381b23faba8d7774b144c94cbd1d6fe3f1329bd776554ab"
 
 [[package]]
+name = "bip39"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4559bb9225f8401dcea601cf8dc9ed81ea0dadd9cf7755fdefdd93ef7961e19e"
+dependencies = [
+ "bitcoin_hashes",
+ "serde",
+ "unicode-normalization",
+ "zeroize",
+]
+
+[[package]]
 name = "bit-set"
 version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -526,6 +541,15 @@ checksum = "72503af1e72be411d74ca45cd6b309878fcb35354e252fc2a3a8bda3a97082a0"
 dependencies = [
  "borsh",
  "serde",
+]
+
+[[package]]
+name = "bitcoin_hashes"
+version = "0.14.101"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bca4c7abb40c8817d77403c880988cfd484f23ab2365726afb2f798363e2c4a2"
+dependencies = [
+ "hex-conservative",
 ]
 
 [[package]]
@@ -1417,10 +1441,13 @@ dependencies = [
  "log 0.0.0",
  "nix 0.0.0",
  "object 0.0.0",
+ "p256",
  "protocol",
+ "reqwest",
  "rustls",
  "sd-notify",
  "serde",
+ "serde_json",
  "ssh",
  "strum",
  "systemd",
@@ -1547,6 +1574,7 @@ dependencies = [
  "identity",
  "idna",
  "ignore",
+ "jiff 1.0.1",
  "nix 0.0.0",
  "proptest",
  "protocol",
@@ -2409,6 +2437,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "google-cloud-bigquery-v2"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f18fee7e5c3802602ab71c10da5e9ffdedc1f4fcc49b4f9bdaac99c807769442"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "google-cloud-gax",
+ "google-cloud-gax-internal",
+ "google-cloud-lro",
+ "google-cloud-type",
+ "google-cloud-wkt",
+ "serde",
+ "serde_json",
+ "serde_with",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "google-cloud-compute-v1"
 version = "4.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2526,6 +2576,19 @@ name = "google-cloud-rpc"
 version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2162c08a89118130979ba261080e960e44cdcb2d6e2ab8ca9b1da245285d353"
+dependencies = [
+ "bytes",
+ "google-cloud-wkt",
+ "serde",
+ "serde_json",
+ "serde_with",
+]
+
+[[package]]
+name = "google-cloud-type"
+version = "1.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "63acc3a92a85f96bab021c3a3e29b53bbacc97651e1b524d4c2991960a63eb82"
 dependencies = [
  "bytes",
  "google-cloud-wkt",
@@ -2677,6 +2740,15 @@ name = "hex"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
+
+[[package]]
+name = "hex-conservative"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "db3fef046dca3ca91ee1408a8c1b80ab777e80a4d308d1bf4e7adb3fcb047e08"
+dependencies = [
+ "arrayvec",
+]
 
 [[package]]
 name = "hex-literal"
@@ -2987,6 +3059,7 @@ dependencies = [
  "aes 0.9.4",
  "aes-siv",
  "base64 0.23.1",
+ "bip39",
  "blake3",
  "cmac",
  "ed25519-dalek",
@@ -2994,6 +3067,7 @@ dependencies = [
  "getrandom 0.4.3",
  "hex",
  "iroh-base",
+ "p256",
  "postcard",
  "proptest",
  "reflink-copy",
@@ -3812,6 +3886,7 @@ dependencies = [
  "log 0.0.0",
  "nix 0.0.0",
  "object 0.0.0",
+ "p256",
  "protocol",
  "provision",
  "rpassword",
@@ -3858,6 +3933,38 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
+name = "logos"
+version = "0.16.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eb2c55a318a87600ea870ff8c2012148b44bf18b74fad48d0f835c38c7d07c5f"
+dependencies = [
+ "logos-derive",
+]
+
+[[package]]
+name = "logos-codegen"
+version = "0.16.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "58b3ffaa284e1350d017a57d04ada118c4583cf260c8fb01e0fe28a2e9cf8970"
+dependencies = [
+ "fnv",
+ "proc-macro2",
+ "quote",
+ "regex-automata",
+ "regex-syntax",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "logos-derive"
+version = "0.16.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "52d3a9855747c17eaf4383823f135220716ab49bea5fbea7dd42cc9a92f8aa31"
+dependencies = [
+ "logos-codegen",
+]
 
 [[package]]
 name = "loom"
@@ -5371,6 +5478,7 @@ dependencies = [
  "nix 0.0.0",
  "semver",
  "serde",
+ "serde_json",
  "strum",
  "tempfile",
  "thiserror 2.0.21",
@@ -5393,6 +5501,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "google-cloud-auth",
+ "google-cloud-bigquery-v2",
  "google-cloud-compute-v1",
  "google-cloud-gax",
  "google-cloud-lro",
@@ -5401,6 +5510,7 @@ dependencies = [
  "idna",
  "jiff 1.0.1",
  "octocrab",
+ "p256",
  "protocol",
  "reqwest",
  "resend-rs",
@@ -7612,6 +7722,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
+name = "unicode-normalization"
+version = "0.1.26"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75cd3fb03d5288b3ba9a1ee103ac7e9cbb59f0b03d64f8ddfcc04dd42758a85d"
+dependencies = [
+ "tinyvec",
+]
+
+[[package]]
 name = "unicode-segmentation"
 version = "1.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7890,6 +8009,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasm-wave"
+version = "0.263.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ee6d8d3340761c0f41fe624a1e88be7ae81c17a2c086a2286ada584d3c475188"
+dependencies = [
+ "anyhow",
+ "logos",
+ "thiserror 2.0.21",
+ "wit-parser",
+]
+
+[[package]]
 name = "wasmparser"
 version = "0.263.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7954,6 +8085,7 @@ dependencies = [
  "serde_derive",
  "smallvec",
  "target-lexicon",
+ "wasm-wave",
  "wasmparser 0.263.0",
  "wasmtime-environ",
  "wasmtime-internal-component-macro",
@@ -8667,6 +8799,7 @@ dependencies = [
  "wasm-encoder 0.263.0",
  "wasm-metadata",
  "wasmparser 0.263.0",
+ "wat",
  "wit-parser",
 ]
 

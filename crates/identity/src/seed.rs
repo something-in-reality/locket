@@ -10,7 +10,7 @@ use fs_err::os::unix::fs::OpenOptionsExt as _;
 use iroh_base::{EndpointId, SecretKey, Signature};
 use zeroize::Zeroizing;
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, Words};
 use crate::id::{self, Id};
 use crate::level::{Host, Level, Locket, Log, Parent, Root};
 use crate::name::Name;
@@ -280,6 +280,9 @@ const DERIVED_SECRET: &str = "locket 2026-12-03 derived secret";
 /// The BLAKE3 `derive_key` context of an Ed25519 signing key a host derives by name.
 const ED25519_KEY: &str = "locket 2026-12-03 ed25519 key";
 
+/// The BLAKE3 `derive_key` context of a P-256 ECDSA signing key a host derives by name.
+const P256_KEY: &str = "locket 2026-12-04 p256 key";
+
 /// The BLAKE3 `derive_key` context of a host's SSH host key.
 const SSH_HOST_KEY: &str = "belmont 2026-11-30 ssh host key";
 
@@ -344,6 +347,25 @@ impl Seed<Host> {
     #[must_use]
     pub fn ed25519_key(&self, name: &str) -> SigningKey {
         SigningKey::from_bytes(&self.derived(ED25519_KEY, name))
+    }
+
+    /// Returns the P-256 ECDSA signing key the host derives by `name`: its secret scalar is the
+    /// first of BLAKE3 `derive_key` under its own context of the seed's bytes followed by the name
+    /// and a round byte, from 0, that is a scalar of the curve, nonzero and below its order.
+    ///
+    /// The host derives it from its own seed, `deploy`, which publishes its public key, from the
+    /// root seed.
+    #[must_use]
+    pub fn p256_key(&self, name: &str) -> p256::ecdsa::SigningKey {
+        (0..=u8::MAX)
+            .find_map(|round| {
+                let bytes: Zeroizing<[u8; 32]> = derive(
+                    P256_KEY,
+                    &[self.bytes.as_slice(), name.as_bytes(), &[round]],
+                );
+                p256::ecdsa::SigningKey::from_slice(bytes.as_slice()).ok()
+            })
+            .expect("one of 256 derivations is a scalar of the curve")
     }
 
     /// Returns the 32 bytes the host derives by `name` under `context`, one context per kind of
@@ -423,10 +445,36 @@ impl Seed<Root> {
     ///
     /// Panics when the operating system's random source fails.
     pub fn create_new(path: impl AsRef<Path>) -> Result<Self> {
-        let path = path.as_ref();
         let seed = Self::generate();
+        seed.write_new(path)?;
+        Ok(seed)
+    }
+
+    /// Writes the seed to a new file at `path`, as [`Seed::create_new`] does.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::{Root, Seed};
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let path = dir.path().join("root.seed");
+    ///
+    /// let root = Seed::<Root>::generate();
+    /// root.write_new(&path)?;
+    /// assert_eq!(Seed::<Root>::read(&path)?.id(), root.id());
+    /// assert!(root.write_new(&path).is_err());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] if the file cannot be written, of kind
+    /// [`AlreadyExists`](std::io::ErrorKind::AlreadyExists) if a file exists at `path`.
+    pub fn write_new(&self, path: impl AsRef<Path>) -> Result<()> {
+        let path = path.as_ref();
         let mut text = Zeroizing::new([b'\n'; 65]);
-        hex::encode_to_slice(seed.as_bytes(), &mut text[..64])
+        hex::encode_to_slice(self.as_bytes(), &mut text[..64])
             .expect("32 bytes encode to 64 hex characters");
         let mut file = fs_err::OpenOptions::new()
             .write(true)
@@ -440,7 +488,89 @@ impl Seed<Root> {
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
         fs_err::File::open(directory)?.sync_all()?;
-        Ok(seed)
+        Ok(())
+    }
+
+    /// Returns the seed as 24 BIP-39 English words, separated by spaces: its 32 bytes as the
+    /// mnemonic's entropy, followed by the checksum.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::{Root, Seed};
+    ///
+    /// let root = Seed::<Root>::generate();
+    /// let words = root.words();
+    /// assert_eq!(words.split(' ').count(), 24);
+    /// assert_eq!(Seed::<Root>::from_words(&words)?.id(), root.id());
+    /// # Ok::<(), identity::Error>(())
+    /// ```
+    #[must_use]
+    pub fn words(&self) -> Zeroizing<String> {
+        let mnemonic = Zeroizing::new(
+            bip39::Mnemonic::from_entropy(self.as_bytes())
+                .expect("32 bytes are a BIP-39 entropy of 24 words"),
+        );
+        let mut words = Zeroizing::new(String::new());
+        for (index, word) in mnemonic.words().enumerate() {
+            if index > 0 {
+                words.push(' ');
+            }
+            words.push_str(word);
+        }
+        words
+    }
+
+    /// Returns the seed of the 24 BIP-39 English `words` [`Seed::words`] writes, separated by
+    /// ASCII whitespace.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::{Root, Seed, Words};
+    ///
+    /// let zero = ["abandon"; 23].join(" ") + " art";
+    /// let root = Seed::<Root>::from_words(&zero)?;
+    /// assert_eq!(root.words().as_str(), zero);
+    /// assert!(matches!(
+    ///     Seed::<Root>::from_words("abandon abandon"),
+    ///     Err(identity::Error::Words(Words::Count { found: 2 }))
+    /// ));
+    /// # Ok::<(), identity::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Words`]: [`Words::Count`] for a number of words other than 24, whether or not
+    /// they are a shorter BIP-39 phrase, [`Words::Unknown`] for a word the list lacks and
+    /// [`Words::Checksum`] for words whose checksum fails.
+    pub fn from_words(words: &str) -> Result<Self> {
+        let found = words.split_ascii_whitespace().count();
+        if found != 24 {
+            return Err(Words::Count { found }.into());
+        }
+        let normalized =
+            Zeroizing::new(words.split_ascii_whitespace().collect::<Vec<_>>().join(" "));
+        let mnemonic = Zeroizing::new(
+            bip39::Mnemonic::parse_in_normalized(bip39::Language::English, &normalized).map_err(
+                |error| match error {
+                    bip39::Error::UnknownWord(index) => Words::Unknown {
+                        position: index + 1,
+                    },
+                    bip39::Error::InvalidChecksum => Words::Checksum,
+                    bip39::Error::BadWordCount(_)
+                    | bip39::Error::BadEntropyBitCount(_)
+                    | bip39::Error::AmbiguousLanguages(_) => {
+                        unreachable!("24 words of one language make 32 bytes of entropy")
+                    }
+                },
+            )?,
+        );
+        let (entropy, length) = mnemonic.to_entropy_array();
+        let entropy = Zeroizing::new(entropy);
+        let mut bytes = Zeroizing::new([0; 32]);
+        bytes.copy_from_slice(&entropy[..length]);
+        Ok(Seed::new(bytes))
     }
 
     /// Reads the root seed in the file at `path`: 64 hex characters, surrounding ASCII whitespace
@@ -563,6 +693,22 @@ mod tests {
             "557507896c0bf8eff3f2ab3eb048bc6dc44eaf24c51c3d8baab055e187d70a77"
         );
         assert_ne!(key.to_bytes(), host.ed25519_key("other").to_bytes());
+    }
+
+    // A P-256 key derives alike from one seed and name, and apart by name and from the Ed25519
+    // key of the name.
+    #[test]
+    fn p256_key_derives_by_name() {
+        let host = fixture::known_root()
+            .child(&name("dev"))
+            .child(&name("dev-3"));
+        let key = host.p256_key("backup");
+        assert_eq!(key.to_bytes(), host.p256_key("backup").to_bytes());
+        assert_ne!(key.to_bytes(), host.p256_key("other").to_bytes());
+        assert_ne!(
+            key.to_bytes().as_slice(),
+            host.ed25519_key("backup").to_bytes().as_slice()
+        );
     }
 
     #[test]
@@ -726,6 +872,102 @@ mod tests {
                 fixture::seed::<Locket>(parent).child(&name).endpoint_key().public(),
             ];
             prop_assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), ids.len());
+        }
+    }
+
+    /// Returns the root seed of `bytes`.
+    fn root_of(bytes: [u8; 32]) -> Seed<Root> {
+        Seed::new(Zeroizing::new(bytes))
+    }
+
+    // The words of 32 bytes are the BIP-39 English mnemonic of that entropy, the checksum word
+    // last: the published vectors for 256 bits read both ways.
+    #[test]
+    fn words_are_the_published_bip39_vectors() {
+        let repeated = |word: &str, last: &str| format!("{} {last}", [word; 23].join(" "));
+        let vectors = [
+            ([0x00; 32], repeated("abandon", "art")),
+            (
+                [0x7f; 32],
+                "legal winner thank year wave sausage worth useful legal winner thank year wave \
+                 sausage worth useful legal winner thank year wave sausage worth title"
+                    .to_owned(),
+            ),
+            (
+                [0x80; 32],
+                "letter advice cage absurd amount doctor acoustic avoid letter advice cage absurd \
+                 amount doctor acoustic avoid letter advice cage absurd amount doctor acoustic \
+                 bless"
+                    .to_owned(),
+            ),
+            ([0xff; 32], repeated("zoo", "vote")),
+        ];
+        for (bytes, words) in vectors {
+            assert_eq!(root_of(bytes).words().as_str(), words);
+            let read = Seed::<Root>::from_words(&words).expect("the vector's words");
+            assert_eq!(read.as_bytes(), &bytes);
+        }
+    }
+
+    // Words are separated by any ASCII whitespace, and a key typed with line breaks reads as
+    // the key.
+    #[test]
+    fn words_read_across_whitespace() {
+        let root = root_of([0x42; 32]);
+        let broken = root.words().replace(' ', "\n  ");
+        let read = Seed::<Root>::from_words(&format!("\t{broken}\n")).expect("the words");
+        assert_eq!(read.as_bytes(), root.as_bytes());
+    }
+
+    // A phrase that is not 24 words, a word off the list and a checksum that fails are each the
+    // refusal of their own kind; a shorter phrase that is valid BIP-39 is still no key.
+    #[test]
+    fn words_refuse_what_is_not_a_key() {
+        let valid = root_of([0x42; 32]).words();
+        let words: Vec<&str> = valid.split(' ').collect();
+        let refused = |text: &str| match Seed::<Root>::from_words(text) {
+            Err(Error::Words(refusal)) => refusal,
+            other => panic!("expected a refusal of the words, found {other:?}"),
+        };
+        assert_eq!(refused(""), Words::Count { found: 0 });
+        assert_eq!(refused(&words[..23].join(" ")), Words::Count { found: 23 });
+        assert_eq!(
+            refused(&format!("{} abandon", valid.as_str())),
+            Words::Count { found: 25 }
+        );
+        let twelve = format!("{} about", ["abandon"; 11].join(" "));
+        assert_eq!(refused(&twelve), Words::Count { found: 12 });
+
+        let mut mistyped = words.clone();
+        mistyped[6] = "locket";
+        assert_eq!(refused(&mistyped.join(" ")), Words::Unknown { position: 7 });
+
+        let swapped = format!("{} abandon", words[..23].join(" "));
+        assert_eq!(refused(&swapped), Words::Checksum);
+    }
+
+    // A secret sealed under a key opens under the key read from its words, and one sealed under
+    // another key does not.
+    #[test]
+    fn a_secret_opens_under_the_key_read_from_its_words() {
+        let root = Seed::<Root>::generate();
+        let sealed = root.seal(&[b"secrets/token"], b"hunter2");
+        let restored = Seed::<Root>::from_words(&root.words()).expect("the words");
+        let opened = restored
+            .open(&[b"secrets/token"], &sealed)
+            .expect("the secret");
+        assert_eq!(opened.as_slice(), b"hunter2");
+        let other = Seed::<Root>::generate();
+        assert!(other.open(&[b"secrets/token"], &sealed).is_err());
+    }
+
+    proptest! {
+        // Any 32 bytes are 24 words and read back as the bytes.
+        #[test]
+        fn words_round_trip(bytes in any::<[u8; 32]>()) {
+            let root = root_of(bytes);
+            let read = Seed::<Root>::from_words(&root.words()).expect("the words");
+            prop_assert_eq!(read.as_bytes(), &bytes);
         }
     }
 }

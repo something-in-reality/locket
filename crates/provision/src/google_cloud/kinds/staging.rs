@@ -37,9 +37,12 @@ impl Kind for Staging {
     /// Lists each of the locket's images labelled with a host, and each of its staging buckets,
     /// one object per host.
     async fn list(c: &Client<'_, Self>, _: &[(Key, Known<StagingState>)]) -> Call<Listing<Self>> {
-        let (images, buckets) = futures_util::try_join!(c.images(), c.project_buckets())?;
+        let (images, buckets) = futures_util::try_join!(c.read_images(), c.read_buckets())?;
+        let images = images
+            .iter()
+            .filter(|image| c.locket.owns(image.description.as_deref()));
         let mut staged: BTreeMap<String, StagingState> = BTreeMap::new();
-        for image in &images {
+        for image in images {
             if let Some(host) = staging(image) {
                 staged
                     .entry(host.to_owned())

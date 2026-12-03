@@ -31,18 +31,31 @@ pub async fn observe(accounts: &Accounts<'_>) -> Observed {
 /// An account of a provider, by name.
 type Key = (&'static str, String);
 
-/// Why a change of a failed account is not made.
-const STOPPED: &str = "an earlier change of the account failed";
+/// The kinds of each account a change of failed.
+type Stopped = BTreeMap<Key, BTreeSet<&'static str>>;
+
+/// Returns whether the change of `address` waits on a change that failed: one of its account,
+/// of its kind or a kind it comes after.
+fn stops(accounts: &Accounts<'_>, stopped: &Stopped, address: &Address) -> bool {
+    let key = (address.provider, address.account.clone());
+    let account = accounts.find(address.provider, &address.account);
+    (stopped.get(&key).into_iter().flatten())
+        .any(|failed| account.is_none_or(|account| account.follows(address.kind, failed)))
+}
+
+/// Why a change that waits on a failed one is not made.
+const STOPPED: &str = "an earlier change it waits on failed";
 
 /// Makes the changes of `shown`, a plan the owner saw, and returns what the accounts then hold.
 ///
 /// The accounts are read and planned again, and only a change that is the one `shown` holds for
-/// its object is made: any other is reported [`Outcome::Left`] as changed since the plan, and a
-/// change the new plan no longer holds as agreeing since, or failed with its account's read. An
-/// account whose plan holds a [`Change::Failed`] makes no change. The accounts go on together,
-/// each making its changes in order. An account stops at its first change that fails: the
-/// failure is that change's [`Outcome`], the account's later changes are reported
-/// [`Outcome::Left`], and the other accounts are not affected. A change made is checked against
+/// its object is made: one the new plan fails is reported failed, any other [`Outcome::Left`] as
+/// changed since the plan, and a change the new plan no longer holds as agreeing since, or
+/// failed with its account's read. The
+/// accounts go on together, each making its changes in order. A change that fails, or that the
+/// plan holds [`Change::Failed`], stops the account's later changes of its kind and of each kind
+/// that comes after it ([`Kind::AFTER`](super::Kind::AFTER)), reported [`Outcome::Left`]; the
+/// account's other changes and the other accounts go on. A change made is checked against
 /// a plan of what its account then holds: a difference left fails it as [`Failure::Kept`]. A
 /// [`Change::Pending`] is made once a later plan no longer shows it waiting. Each change is
 /// reported as it finishes.
@@ -53,7 +66,7 @@ pub async fn apply(
 ) -> Observed {
     let plan = super::plan(accounts, &observe(accounts).await);
     let mut observed = plan.observed.clone();
-    let mut stopped = BTreeSet::new();
+    let mut stopped = Stopped::new();
     let mut waiting = BTreeMap::new();
     let mut ready = Vec::new();
     for entry in &plan.entries {
@@ -61,14 +74,14 @@ pub async fn apply(
         let seen = (shown.entries.iter())
             .any(|shown| shown.address == entry.address && shown.change == entry.change);
         match &entry.change {
+            Change::Failed(failure) => {
+                report(&entry.address, &Outcome::Failed(failure.clone()));
+                stopped.entry(key).or_default().insert(entry.address.kind);
+            }
             _ if !seen => report(
                 &entry.address,
                 &Outcome::Left(String::from("changed since the plan")),
             ),
-            Change::Failed(failure) => {
-                report(&entry.address, &Outcome::Failed(failure.clone()));
-                stopped.insert(key);
-            }
             Change::Pending(awaited) => {
                 waiting.insert(entry.address.clone(), awaited.clone());
             }
@@ -97,8 +110,7 @@ pub async fn apply(
         let later = super::plan(accounts, &observed);
         let mut ready = Vec::new();
         waiting.retain(|address, awaited| {
-            let account = (address.provider, address.account.clone());
-            if stopped.contains(&account) {
+            if stops(accounts, &stopped, address) {
                 report(address, &Outcome::Left(String::from(STOPPED)));
                 return false;
             }
@@ -132,12 +144,12 @@ pub async fn apply(
 type Done<'a> = (Key, &'a Entry, Vec<Effect>, Outcome);
 
 /// Makes `entries`, each account's in order and the accounts together, and records what they
-/// changed in `observed`. An account that fails is added to `stopped`.
+/// changed in `observed`. The kind of each change that fails is added to `stopped`.
 async fn execute<'a>(
     accounts: &'a Accounts<'_>,
     entries: Vec<&'a Entry>,
     observed: &mut Observed,
-    stopped: &mut BTreeSet<Key>,
+    stopped: &mut Stopped,
     report: &mut impl FnMut(&Address, &Outcome),
 ) {
     let mut queues: BTreeMap<Key, VecDeque<&'a Entry>> = BTreeMap::new();
@@ -161,11 +173,7 @@ async fn execute<'a>(
             }));
         };
     for (key, queue) in &mut queues {
-        if stopped.contains(key) {
-            for entry in queue.drain(..) {
-                report(&entry.address, &Outcome::Left(String::from(STOPPED)));
-            }
-        } else if let Some(entry) = queue.pop_front() {
+        if let Some(entry) = next(accounts, queue, stopped, report) {
             start(&running, key.clone(), entry);
         }
     }
@@ -184,14 +192,32 @@ async fn execute<'a>(
             .get_mut(&key)
             .expect("a running change has its account's queue");
         if matches!(outcome, Outcome::Failed(_)) {
-            stopped.insert(key);
-            for entry in queue.drain(..) {
-                report(&entry.address, &Outcome::Left(String::from(STOPPED)));
-            }
-        } else if let Some(next) = queue.pop_front() {
-            start(&running, key, next);
+            stopped
+                .entry(key.clone())
+                .or_default()
+                .insert(entry.address.kind);
+        }
+        if let Some(entry) = next(accounts, queue, stopped, report) {
+            start(&running, key, entry);
         }
     }
+}
+
+/// Returns the first change of `queue` that waits on no failed change of `stopped`, reporting
+/// each it passes [`Outcome::Left`].
+fn next<'a>(
+    accounts: &Accounts<'_>,
+    queue: &mut VecDeque<&'a Entry>,
+    stopped: &Stopped,
+    report: &mut impl FnMut(&Address, &Outcome),
+) -> Option<&'a Entry> {
+    while let Some(entry) = queue.pop_front() {
+        if !stops(accounts, stopped, &entry.address) {
+            return Some(entry);
+        }
+        report(&entry.address, &Outcome::Left(String::from(STOPPED)));
+    }
+    None
 }
 
 /// What the apply did with one object, as it reports it.

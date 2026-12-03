@@ -89,6 +89,8 @@ hex = "0.4"
 getrandom = "0.4"
 # `.gitignore` semantics over a directory walk: the infrastructure directory as `locket` reads it.
 ignore = "0.4"
+# The root key as words: BIP-39 English, 24 words with the checksum.
+bip39 = { version = "3", features = ["zeroize"] }
 base64 = "0.23"
 # The ESP's FAT filesystem, read and written in place. `chrono` off: every entry carries the DOS
 # epoch, so equal inputs write equal bytes.
@@ -100,6 +102,9 @@ reflink-copy = "0.1.33"
 blake3 = "1"
 # A signing key a host derives by name, written as PKCS#8 PEM (RFC 8410).
 ed25519-dalek = { version = "3.0.0", default-features = false, features = ["pem", "zeroize"] }
+# A P-256 ECDSA key a host derives by name, written as PKCS#8 PEM, and the ES256 tokens it
+# signs.
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pem", "std"] }
 # The SHA-256 a NAR's hash is, which nix records of every store path.
 sha2 = "0.11"
 # nix's own base32, alphabet and bit order both: the digest of a store path and
@@ -206,6 +211,9 @@ http-body-util = "0.1"
 pin-project-lite = "0.2"
 # A component written as text, compiled for a test.
 wat = "1.263"
+# A component encoded from a WIT world, for a test.
+wit-component = { version = "0.263", features = ["dummy-module"] }
+wit-parser = "0.263"
 tokio-util = { version = "0.7", features = ["io", "io-util"] }
 bytes = "1"
 url = { version = "2", features = ["serde"] }

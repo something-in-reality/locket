@@ -15,8 +15,9 @@ use crate::resend::{self, Resend};
 
 /// Returns the accounts of `files`, each by its provider's name and its own, as TOML tables, of
 /// `locket`, none when its hosts did not evaluate. Each provider's client is opened with the
-/// token `token` gives of it: a Google Cloud project's with `images` as its hosts' disks, and a
-/// zone's reading the records the locket marks. A project and a zone, whose objects derive from
+/// token `token` gives of it: a Google Cloud project's with `images` as its hosts' disks, its
+/// file's number and the buckets the locket's hosts state in it, and a zone's reading the records
+/// the locket marks. A project and a zone, whose objects derive from
 /// the locket's hosts, are not read without the locket.
 ///
 /// # Errors
@@ -30,6 +31,13 @@ pub fn open<'c>(
     images: Option<&'c dyn Images>,
 ) -> Result<Accounts<'c>, Error> {
     let owner = locket.as_ref().map(|locket| locket.owner.clone());
+    let mut stated: BTreeMap<String, google_cloud::Stated> = BTreeMap::new();
+    for (host, declared) in locket.iter().flat_map(|locket| &locket.hosts) {
+        for (name, bucket) in &declared.requirements.buckets {
+            (stated.entry(bucket.project.clone()).or_default())
+                .insert((host.to_string(), name.to_string()), bucket.every);
+        }
+    }
     let mut accounts = Accounts::new(locket);
     for ((provider, account), table) in files {
         match provider.as_str() {
@@ -53,7 +61,10 @@ pub fn open<'c>(
                 let file = read::<GoogleCloud>(account, table)?;
                 let client = match &owner {
                     Some(owner) => token(provider).and_then(|token| {
-                        google_cloud::Client::new(account, owner.clone(), &token, images)
+                        let client =
+                            google_cloud::Client::new(account, owner.clone(), &token, images)?;
+                        let stated = stated.get(account).cloned().unwrap_or_default();
+                        Ok(client.with_buckets(file.number, stated))
                     }),
                     None => Err(unevaluated()),
                 };

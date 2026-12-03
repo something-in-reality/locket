@@ -57,6 +57,7 @@ pub struct Locket {
     apps: BTreeMap<AppName, App>,
     secrets: Vec<Secret>,
     log: Sealed,
+    projects: BTreeMap<String, u64>,
     directory: FileSystemObject,
 }
 
@@ -86,18 +87,25 @@ impl Locket {
         let secrets = secret::secrets(&manifest.directory)?;
         let apps = app::apps(&manifest.directory)?;
         served(&apps, &accounts::declared(&manifest.directory, CLOUDFLARE))?;
+        let projects = accounts::projects(&manifest.directory)?;
         let mut plaintexts: BTreeMap<String, Zeroizing<Vec<u8>>> = BTreeMap::new();
-        let hosts = manifest.hosts(imports, &secrets, &apps, |host, source, associated_data| {
-            if !plaintexts.contains_key(source) {
-                let opened = source.parse::<Secret>()?.open(root, &manifest.directory)?;
-                plaintexts.insert(source.to_owned(), opened);
-            }
-            let seed = locket.child(host);
-            Ok(RekeyedSecret {
-                sealed: seed.seal(&associated_data.map(str::as_bytes), &plaintexts[source]),
-                associated_data: associated_data.map(str::to_owned),
-            })
-        })?;
+        let hosts = manifest.hosts(
+            imports,
+            &secrets,
+            &apps,
+            &projects,
+            |host, source, associated_data| {
+                if !plaintexts.contains_key(source) {
+                    let opened = source.parse::<Secret>()?.open(root, &manifest.directory)?;
+                    plaintexts.insert(source.to_owned(), opened);
+                }
+                let seed = locket.child(host);
+                Ok(RekeyedSecret {
+                    sealed: seed.seal(&associated_data.map(str::as_bytes), &plaintexts[source]),
+                    associated_data: associated_data.map(str::to_owned),
+                })
+            },
+        )?;
         let document = &manifest.document;
         let gateway = document.roles.gateway.first().cloned();
         if gateway.is_none() {
@@ -131,6 +139,7 @@ impl Locket {
                 .map(|bucket| bucket.project.clone()),
             apps,
             secrets,
+            projects,
             directory: manifest.directory,
         })
     }
@@ -139,6 +148,13 @@ impl Locket {
     #[must_use]
     pub fn name(&self) -> &Name {
         &self.name
+    }
+
+    /// Returns the Google Cloud projects the accounts declare, each by its id with the number
+    /// its file states.
+    #[must_use]
+    pub fn projects(&self) -> &BTreeMap<String, u64> {
+        &self.projects
     }
 
     /// Returns the locket's file, `locket.toml` or `chain/<name>.toml`, relative to the top of
@@ -337,18 +353,18 @@ impl Manifest {
         Locket::new(self, root, &imports)
     }
 
-    /// Resolves every host from the walked `imports`, with each of `secrets` it may read
-    /// ([`secret::readable`]) rekeyed for it by `rekey`, given its source and where the host
-    /// places it.
+    /// Resolves every host from the walked `imports`, a cloud host in one of `projects`, with
+    /// each of `secrets` it may read ([`secret::readable`]) rekeyed for it by `rekey`, given its
+    /// source and where the host places it.
     fn hosts(
         &self,
         imports: &Imports,
         secrets: &[Secret],
         apps: &BTreeMap<AppName, App>,
+        projects: &BTreeMap<String, u64>,
         mut rekey: impl FnMut(&Name, &str, [&str; 2]) -> Result<RekeyedSecret>,
     ) -> Result<BTreeMap<Name, Host>> {
         let document = &self.document;
-        let projects = accounts::projects(&self.directory);
         let resolved = document.hosts.iter().map(|(name, declared)| {
             let platform = document.platform(name);
             let files = file::files(name, declared, imports)?;
@@ -377,7 +393,7 @@ impl Manifest {
                 files,
                 secrets,
                 state_version: document.locket.state_version.of(Class::from(platform)),
-                machine: document.machine(name, &projects)?,
+                machine: document.machine(name, projects)?,
             };
             Ok((name.clone(), host))
         });

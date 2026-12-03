@@ -12,12 +12,17 @@ use bytes::Bytes;
 use http::header::{FORWARDED, HeaderName, HeaderValue};
 use http_body_util::BodyExt as _;
 use http_body_util::combinators::UnsyncBoxBody;
+use std::collections::BTreeMap;
+
 use identity::Name;
 use iroh_base::EndpointId;
 use log::Record;
 use protocol::app::Entry;
 use tokio::time::Sleep;
-use wasmtime::component::{Component, HasSelf, Linker, ResourceTable, TaskGroupId};
+use wasmtime::component::types::Type;
+use wasmtime::component::{
+    Component, ComponentExportIndex, HasSelf, InstancePre, Linker, ResourceTable, TaskGroupId, Val,
+};
 use wasmtime::{
     Config, Engine, InstanceAllocationStrategy, PoolingAllocationConfig, Store, StoreContextMut,
 };
@@ -36,6 +41,7 @@ use crate::body::{Bounded, Side};
 use crate::error::{Error, Result, Source};
 use crate::handler::{self, Call, Handled, bindings};
 use crate::stdio::Output;
+use crate::topic::{self, Topics};
 use crate::world::World;
 use crate::{EPOCH, HANDLE, MEMORY, REQUESTS_PER_INSTANCE, RESPONSE};
 
@@ -122,12 +128,14 @@ impl Apps {
         })
     }
 
-    /// Compiles the component at `path` as app `name` and links it.
+    /// Compiles the component at `path` as app `name` and links it, each topic it imports
+    /// appending to the call's records.
     ///
     /// # Errors
     ///
-    /// [`Error::Compile`] if the file is no component, and [`Error::Link`] if it imports what the
-    /// linker lacks or exports neither `wasi:http/handler` nor `locket:app/handler`.
+    /// [`Error::Compile`] if the file is no component, and [`Error::Link`] if its topics are
+    /// refused, it imports what the linker lacks, or it exports neither `wasi:http/handler` nor a
+    /// topic.
     pub fn load(&self, name: Name, path: &Path) -> Result<App> {
         let component =
             Component::from_file(&self.engine, path).map_err(|source| Error::Compile {
@@ -138,15 +146,35 @@ impl Apps {
             app: name.clone(),
             source,
         };
-        let pre = self
-            .linker
+        let topics = Topics::of(&name, &self.engine, &component.component_type());
+        let topics = topics.map_err(|refused| link(refused.into()))?;
+        let mut linker = Linker::clone(&self.linker);
+        for (output, interface) in &topics.outputs {
+            let mut instance = linker
+                .instance(interface)
+                .map_err(|source| link(source.into()))?;
+            let appender = handler::appender(output.clone());
+            let defined = instance.func_new_concurrent(topic::HANDLE, appender);
+            defined.map_err(|source| link(source.into()))?;
+        }
+        let pre = linker
             .instantiate_pre(&component)
             .map_err(|source| link(source.into()))?;
         let service = ServicePre::new(pre.clone()).ok();
-        let records = bindings::AppPre::new(pre).ok();
-        if service.is_none() && records.is_none() {
+        let handler = |interface: &String| {
+            let instance = component.get_export_index(None, interface.as_str());
+            let instance = instance.expect("an export the component's type names");
+            let handle = component.get_export_index(Some(&instance), topic::HANDLE);
+            handle.expect("a topic's `handle`, checked by its shape")
+        };
+        let inputs: BTreeMap<String, ComponentExportIndex> = topics
+            .inputs
+            .iter()
+            .map(|(input, interface)| (input.clone(), handler(interface)))
+            .collect();
+        if service.is_none() && inputs.is_empty() {
             return Err(link(
-                "exports neither `wasi:http/handler` nor `locket:app/handler`".into(),
+                "exports neither `wasi:http/handler` nor a topic".into(),
             ));
         }
         Ok(App {
@@ -160,22 +188,23 @@ impl Apps {
                     pre,
                 })
             }),
-            records,
+            pre,
+            inputs,
         })
     }
 }
 
-/// A loaded app: its world, the instances that answer its requests, and those that handle its
-/// records.
+/// A loaded app: its world, the instances that answer its requests, and those handed the records
+/// of its inputs.
 #[derive(Clone)]
 pub struct App {
     name: Name,
     engine: Engine,
     world: World,
     service: Option<ProxyHandler<Instances>>,
-    records: Option<bindings::AppPre<Host>>,
+    pre: InstancePre<Host>,
+    inputs: BTreeMap<String, ComponentExportIndex>,
 }
-
 impl fmt::Debug for App {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("App")
@@ -224,7 +253,7 @@ impl App {
     {
         let service = self.service.as_ref().ok_or_else(|| Error::Unexported {
             app: self.name.clone(),
-            export: "wasi:http/handler",
+            export: "wasi:http/handler".to_owned(),
         })?;
         let headers = request.headers_mut();
         for name in &CLIENT_HEADERS {
@@ -278,19 +307,26 @@ impl App {
 }
 
 impl App {
-    /// Hands `record` of `topic` to the app's `locket:app/handler` in a new instance, which
-    /// reaches the app's state and the blobs through `context`, and returns what the app
-    /// answered.
+    /// Returns the app's inputs: each topic, `<producer>/<topic>`, whose records it is handed.
+    pub fn inputs(&self) -> impl Iterator<Item = &str> {
+        self.inputs.keys().map(String::as_str)
+    }
+
+    /// Hands `record` of `topic`, one of the app's inputs, to its `handle` in a new instance,
+    /// which reaches the blobs through `context`, and returns what the app answered and appended.
     ///
-    /// The instance may read the blobs `record` names, those of the entries `state.get` returns
-    /// and those it adds; each output may name only those.
+    /// The record's value is parsed as the type the app's `handle` takes, and each record the app
+    /// appends is written as the WAVE text of the value its import of the topic took. The
+    /// instance may read the blobs `record` names and those it adds; each record it appends may
+    /// name only those.
     ///
     /// # Errors
     ///
-    /// [`Error::Unexported`] if the app exports no `locket:app/handler`, [`Error::Instantiate`]
-    /// if no instance can be created, [`Error::Expired`] if the app answers nothing within
-    /// [`HANDLE`], and [`Error::Failed`] if it traps, the host fails a call of its, or it answers
-    /// with an output the host refuses.
+    /// [`Error::Unexported`] if `topic` is none of the app's inputs, [`Error::Invalid`] if the
+    /// record's value is no value of the type the app takes, [`Error::Instantiate`] if no
+    /// instance can be created, [`Error::Expired`] if the app answers nothing within
+    /// [`HANDLE`], and [`Error::Failed`] if it traps, the host fails a call of its, or it appends
+    /// a record the host refuses.
     pub async fn handle_record(
         &self,
         topic: &str,
@@ -298,46 +334,61 @@ impl App {
         context: handler::Context,
     ) -> Result<Handled> {
         let app = self.name.clone();
-        let records = self.records.as_ref().ok_or_else(|| Error::Unexported {
+        let handle = *self.inputs.get(topic).ok_or_else(|| Error::Unexported {
             app: app.clone(),
-            export: "locket:app/handler",
+            export: topic.to_owned(),
         })?;
         let mut host = Host::new(&app);
-        host.call = Some(Call::new(app.clone(), context, &record.payload));
+        host.call = Some(Call::new(context, &record.payload));
         let mut store = Store::new(&self.engine, host);
         store.epoch_deadline_async_yield_and_update(1);
-        let instance = records
+        let instance = self
+            .pre
             .instantiate_async(&mut store)
             .await
             .map_err(|source| Error::Instantiate {
                 app: app.clone(),
                 source: source.into(),
             })?;
-        let handed = handler::handed(topic, record);
+        let handle = instance
+            .get_func(&mut store, handle)
+            .expect("the export the component's type names");
+        let value = match handle.ty(&store).params().nth(1) {
+            Some((_, Type::Option(value))) => value.ty(),
+            _ => unreachable!("a topic's shape is checked at load"),
+        };
+        let params = handler::params(&record.payload, &value).map_err(|source| Error::Invalid {
+            app: app.clone(),
+            topic: topic.to_owned(),
+            source,
+        })?;
         let failed = |source: Source| Error::Failed {
             app: app.clone(),
             source,
         };
         let call = store.run_concurrent(async move |accessor| {
-            instance
-                .locket_app_handler()
-                .call_handle(accessor, handed)
-                .await
+            let mut results = [Val::Bool(false)];
+            handle
+                .call_concurrent(accessor, &params, &mut results)
+                .await?;
+            wasmtime::Result::Ok(results)
         });
-        let handled = tokio::time::timeout(HANDLE, call)
+        let [result] = tokio::time::timeout(HANDLE, call)
             .await
             .map_err(|_| Error::Expired {
                 app: app.clone(),
                 bound: HANDLE,
             })?
-            .and_then(|handled| handled)
+            .and_then(|results| results)
             .map_err(|source| failed(source.into()))?;
         let call = store
             .data_mut()
             .call
             .take()
             .expect("the call is the store's until it ends");
-        call.answer(handled).map_err(|answer| failed(answer.into()))
+        Ok(call
+            .answer(&result)
+            .expect("a topic's result, its shape checked at load"))
     }
 }
 

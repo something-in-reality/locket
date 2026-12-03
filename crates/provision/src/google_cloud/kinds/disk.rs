@@ -21,7 +21,7 @@ impl Kind for Disk {
     }
 
     async fn list(c: &Client<'_, Self>, _: &[(Key, Known<()>)]) -> Call<Listing<Self>> {
-        let disks = c.project_disks().await?;
+        let disks = c.read_disks().await?;
         let unused = disks.into_iter().filter(|(_, disk)| disk.users.is_empty());
         c.sorted(unused.map(|(scope, disk)| {
             let zone = location(disk.zone.as_deref(), &scope);

@@ -116,6 +116,16 @@ pub trait Platform: Send + Sync + 'static {
         None
     }
 
+    /// Returns an identity of the machine that no disk of it holds, so a machine made again from
+    /// a disk's snapshot has another; none by default.
+    ///
+    /// # Errors
+    ///
+    /// The identity failing to read.
+    fn machine(&self) -> impl Future<Output = Result<Option<String>>> + Send {
+        async { Ok(None) }
+    }
+
     /// Returns the socket of the nix daemon that holds the machine's store, [`Daemon::SOCKET`].
     fn store(&self) -> &Path {
         Path::new(Daemon::SOCKET)

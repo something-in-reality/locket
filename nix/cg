@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Runs cargo with the given arguments in the dev shell of the worktree it is called from: one run
+# at a time on this machine, a build directory per worktree, and dependencies shared between
+# worktrees through the dev shell's sccache. The build directory is given as `--config`: sccache
+# hashes the `CARGO_*` environment, so one given as `CARGO_BUILD_BUILD_DIR` never hits.
+set -euo pipefail
+top=$(git rev-parse --show-toplevel)
+builds="$HOME/.cargo/build"
+mkdir -p "$builds"
+exec flock "$builds/cargo.lock" nice -n 19 direnv exec "$top" \
+  cargo --config "build.build-dir='$builds/locket-$(basename "$top")'" "$@"

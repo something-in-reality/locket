@@ -260,7 +260,7 @@ fn name(text: &str) -> Name {
 
 /// A host stating `dns` and answering to `names`, a cloud host of `acme-infra` where `cloud`.
 fn host(dns: Json, names: &[&str], cloud: bool) -> Host {
-    let requirements = json!({ "names": names, "dns": dns, "ports": [] });
+    let requirements = json!({ "names": names, "dns": dns, "ports": [], "buckets": {} });
     Host {
         requirements: serde_json::from_value(requirements).expect("requirements"),
         cloud: cloud.then(|| google_cloud::Host {
@@ -272,8 +272,11 @@ fn host(dns: Json, names: &[&str], cloud: bool) -> Host {
             architecture: declaration::google_cloud::Architecture::Arm64,
             ports: Vec::new(),
             store: false,
+            snapshots: None,
+            restore: None,
         }),
         dkim: BTreeMap::new(),
+        buckets: BTreeMap::new(),
     }
 }
 

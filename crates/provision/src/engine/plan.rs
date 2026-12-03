@@ -28,8 +28,8 @@ pub enum Change {
     Retire,
     /// Declared with a state known once the object at the address exists: made after it.
     Pending(Address),
-    /// Failed to read, cannot be made, or waits on an account that failed to read: its account
-    /// makes no change.
+    /// Failed to read, cannot be made, or waits on what failed to read: nothing of its kind or a
+    /// kind after it in its account is changed once it fails.
     Failed(Failure),
 }
 

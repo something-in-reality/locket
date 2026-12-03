@@ -4,18 +4,19 @@
 use std::fs::File;
 use std::time::Duration;
 
-use declaration::google_cloud::{Architecture, Port, Zone};
+use declaration::google_cloud::{Architecture, Port, Schedule, SnapshotName, Zone};
 use futures_util::future::LocalBoxFuture;
 use google_cloud_compute_v1::model::{
-    self, AccessConfig, AttachedDisk, AttachedDiskInitializeParams, DisksResizeRequest, Instance,
-    InstancesSetMachineTypeRequest, InstancesSetServiceAccountRequest, NetworkInterface,
+    self, AccessConfig, AttachedDisk, AttachedDiskInitializeParams, Disk,
+    DisksAddResourcePoliciesRequest, DisksRemoveResourcePoliciesRequest, DisksResizeRequest,
+    Instance, InstancesSetMachineTypeRequest, InstancesSetServiceAccountRequest, NetworkInterface,
     ServiceAccount, ShieldedInstanceConfig, Tags,
 };
 use google_cloud_gax::paginator::Paginator as _;
 
-use crate::http::{Call, Failure};
+use crate::http::{self, Call, Failure};
 
-use super::bucket::SCOPE;
+use super::bucket::{SCOPE, unseen_account};
 use super::{Client, VOLUME, called, region};
 
 /// How long an instance's creation has to finish: its image built, uploaded and imported, when the
@@ -31,9 +32,10 @@ pub(super) const STARTING: [&str; 3] = [RUNNING, "PROVISIONING", "STAGING"];
 /// The machine series whose boot disk is Hyperdisk, which take no Persistent Disk.
 pub(super) const HYPERDISK: [&str; 9] = ["c4", "c4a", "c4d", "n4", "n4a", "n4d", "m4", "x4", "h4d"];
 
-/// A cloud host as its project's resources derive from it: its name, the project and zone its
+/// A cloud host as its project's objects derive from it: its name, the project and zone its
 /// instance is in, its machine type, the size of its disk in GiB, its architecture, the ports
-/// its firewall rule admits, and whether it is a store host, which the project's bucket backs.
+/// its firewall rule admits, whether it is a store host, which the project's bucket backs, its
+/// disk's snapshot schedule, and the snapshot a new instance's disk is restored from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Host {
     /// The host's name.
@@ -53,6 +55,11 @@ pub struct Host {
     /// Whether it holds the locket's store, backed by the project's bucket, and so runs as the
     /// bucket's service account.
     pub store: bool,
+    /// Its boot disk's snapshot schedule; none when it is not snapshotted.
+    pub snapshots: Option<Schedule>,
+    /// The snapshot its instance's boot disk is made from instead of its image; a held instance
+    /// whose disk was not is replaced.
+    pub restore: Option<SnapshotName>,
 }
 
 /// The image a new instance of a host boots, as [`Images::image`] evaluates it.
@@ -72,6 +79,10 @@ pub struct BootImage {
 pub trait Images {
     /// Evaluates the image a new instance of the host `host` boots.
     fn image<'a>(&'a self, host: &'a str) -> LocalBoxFuture<'a, Result<BootImage, Failure>>;
+
+    /// Notes that the project of `host`, whose instance a plan creates, keeps no image it boots:
+    /// the creation imports the image, its disk built here ([`Images::disk`]).
+    fn imports(&self, host: &str);
 
     /// Returns the disk of that image, built: a raw GPT disk, open for reading.
     fn disk<'a>(&'a self, host: &'a str) -> LocalBoxFuture<'a, Result<File, Failure>>;
@@ -102,6 +113,10 @@ pub(super) struct Spec<'a> {
     pub(super) disk: u64,
     /// The service account the instance runs as, none for no account.
     pub(super) account: Option<&'a str>,
+    /// The snapshot schedules its boot disk is under, by name.
+    pub(super) policies: &'a [String],
+    /// The snapshot its boot disk is made from, instead of its image.
+    pub(super) snapshot: Option<&'a str>,
 }
 
 /// What is set of a held instance.
@@ -113,6 +128,10 @@ pub(super) struct Edit<'a> {
     pub(super) machine_type: Option<&'a str>,
     /// The service account, set with the instance stopped; `Some(None)` removes it.
     pub(super) account: Option<Option<&'a str>>,
+    /// The snapshot schedules attached to its boot disk, by name.
+    pub(super) attach: Vec<&'a str>,
+    /// The snapshot schedules detached from its boot disk, by name.
+    pub(super) detach: Vec<&'a str>,
     /// Whether the instance is started when neither of the above stopped it.
     pub(super) start: bool,
 }
@@ -120,6 +139,13 @@ pub(super) struct Edit<'a> {
 /// Returns the service account `email`, with Cloud Storage's read-write scope.
 fn account(email: &str) -> ServiceAccount {
     ServiceAccount::new().set_email(email).set_scopes([SCOPE])
+}
+
+/// Returns the links of the snapshot schedules `names` in `region`.
+fn policies<'a>(region: &str, names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    (names.into_iter())
+        .map(|name| format!("regions/{region}/resourcePolicies/{name}"))
+        .collect()
 }
 
 impl Client<'_> {
@@ -140,11 +166,11 @@ impl Client<'_> {
         Ok(instances)
     }
 
-    /// Returns the instance `name` in `zone` as the project holds it.
-    pub(super) async fn get_instance(&self, zone: &str, name: &str) -> Call<Instance> {
-        let held = self
-            .sdk()
-            .await?
+    /// Returns the instance `name` in `zone` as the project holds it, with its boot disk, of its
+    /// name.
+    pub(super) async fn get_instance(&self, zone: &str, name: &str) -> Call<(Instance, Disk)> {
+        let sdk = self.sdk().await?;
+        let held = sdk
             .instances
             .get()
             .set_project(&self.project)
@@ -152,15 +178,28 @@ impl Client<'_> {
             .set_instance(name)
             .send()
             .await;
-        called(held)
+        let disk = sdk
+            .disks
+            .get()
+            .set_project(&self.project)
+            .set_zone(zone)
+            .set_disk(name)
+            .send()
+            .await;
+        Ok((called(held)?, called(disk)?))
     }
 
     /// Creates the instance of `host` as `spec`: checks its machine type's architecture,
     /// reads its address, clears a leftover staging, takes the image its host boots from the
-    /// project or imports it ([`Client::boot_image`]), stages its host's credential volume,
-    /// creates it from both, and deletes what was staged, also when the creation fails. Returns
-    /// it as the project holds it.
-    pub(super) async fn insert_instance(&self, host: &str, spec: &Spec<'_>) -> Call<Instance> {
+    /// project or imports it ([`Client::boot_image`]), or the snapshot `spec` names, stages its
+    /// host's credential volume, creates it from both, its boot disk under the schedules `spec`
+    /// names, and deletes what was staged, also when the creation fails. Returns it as the
+    /// project holds it.
+    pub(super) async fn insert_instance(
+        &self,
+        host: &str,
+        spec: &Spec<'_>,
+    ) -> Call<(Instance, Disk)> {
         let name = &self.locket.named(host);
         let Spec {
             zone,
@@ -168,6 +207,8 @@ impl Client<'_> {
             architecture,
             disk,
             account: email,
+            policies: schedules,
+            snapshot,
         } = *spec;
         let sdk = self.sdk().await?;
         let held = sdk
@@ -203,9 +244,17 @@ impl Client<'_> {
             let images = self
                 .images
                 .ok_or_else(|| Failure::Refused(format!("no image of host `{host}` is given")))?;
-            let boot = self
-                .boot_image(images, host, region(zone), architecture, disk)
-                .await?;
+            let boot = AttachedDiskInitializeParams::new().set_resource_policies(policies(
+                region(zone),
+                schedules.iter().map(String::as_str),
+            ));
+            let boot = match snapshot {
+                Some(snapshot) => boot.set_source_snapshot(format!("global/snapshots/{snapshot}")),
+                None => boot.set_source_image(
+                    self.boot_image(images, host, region(zone), architecture, disk)
+                        .await?,
+                ),
+            };
             let volume = images.volume(host).await?;
             let (disk_type, smallest) = disk_type(machine_type);
             let volume = self
@@ -223,12 +272,10 @@ impl Client<'_> {
                         .set_boot(true)
                         .set_auto_delete(true)
                         .set_initialize_params(
-                            AttachedDiskInitializeParams::new()
-                                .set_disk_name(name)
+                            boot.set_disk_name(name)
                                 .set_description(&mark)
                                 .set_disk_size_gb(size(disk))
-                                .set_disk_type(&disk_type)
-                                .set_source_image(boot),
+                                .set_disk_type(&disk_type),
                         ),
                     AttachedDisk::new()
                         .set_auto_delete(true)
@@ -255,13 +302,20 @@ impl Client<'_> {
                 .set_shielded_instance_config(
                     ShieldedInstanceConfig::new().set_enable_secure_boot(false),
                 );
-            let insert = sdk
-                .instances
-                .insert()
-                .set_project(&self.project)
-                .set_zone(zone)
-                .set_body(body);
-            self.done(insert.poller()).await
+            let emails: Vec<String> = email.map(str::to_owned).into_iter().collect();
+            http::settled(
+                |failure| unseen_account(failure, &emails),
+                || {
+                    let insert = sdk
+                        .instances
+                        .insert()
+                        .set_project(&self.project)
+                        .set_zone(zone)
+                        .set_body(body.clone());
+                    self.done(insert.poller())
+                },
+            )
+            .await
         }
         .await;
         let unstaged = self.unstage(host).await;
@@ -270,15 +324,16 @@ impl Client<'_> {
         self.get_instance(zone, name).await
     }
 
-    /// Applies `edit` to the instance `name` in `zone`: grows its disk, sets its machine type and
-    /// its service account with it stopped and starts it, and starts it when `edit` says it is
-    /// not running. Returns it as the project holds it.
+    /// Applies `edit` to the instance `name` in `zone`: grows its disk, detaches and attaches
+    /// its disk's schedules, sets its machine type and its service account with it stopped and
+    /// starts it, and starts it when `edit` says it is not running. Returns it as the project
+    /// holds it.
     pub(super) async fn modify_instance(
         &self,
         zone: &str,
         name: &str,
         edit: &Edit<'_>,
-    ) -> Call<Instance> {
+    ) -> Call<(Instance, Disk)> {
         let sdk = self.sdk().await?;
         if let Some(size) = edit.disk {
             let resize = sdk
@@ -289,6 +344,32 @@ impl Client<'_> {
                 .set_disk(name)
                 .set_body(DisksResizeRequest::new().set_size_gb(size));
             self.done(resize.poller()).await?;
+        }
+        if !edit.detach.is_empty() {
+            let detach = sdk
+                .disks
+                .remove_resource_policies()
+                .set_project(&self.project)
+                .set_zone(zone)
+                .set_disk(name)
+                .set_body(
+                    DisksRemoveResourcePoliciesRequest::new()
+                        .set_resource_policies(policies(region(zone), edit.detach.iter().copied())),
+                );
+            self.done(detach.poller()).await?;
+        }
+        if !edit.attach.is_empty() {
+            let attach = sdk
+                .disks
+                .add_resource_policies()
+                .set_project(&self.project)
+                .set_zone(zone)
+                .set_disk(name)
+                .set_body(
+                    DisksAddResourcePoliciesRequest::new()
+                        .set_resource_policies(policies(region(zone), edit.attach.iter().copied())),
+                );
+            self.done(attach.poller()).await?;
         }
         let stopped = edit.machine_type.is_some() || edit.account.is_some();
         if stopped {
@@ -302,20 +383,24 @@ impl Client<'_> {
         }
         if let Some(email) = edit.account {
             let account = email.map(account);
-            let set = sdk
-                .instances
-                .set_service_account()
-                .set_project(&self.project)
-                .set_zone(zone)
-                .set_instance(name)
-                .set_body(
-                    InstancesSetServiceAccountRequest::new()
-                        .set_or_clear_email(
-                            account.as_ref().and_then(|account| account.email.clone()),
-                        )
-                        .set_scopes(account.map(|account| account.scopes).unwrap_or_default()),
-                );
-            self.done(set.poller()).await?;
+            let body = InstancesSetServiceAccountRequest::new()
+                .set_or_clear_email(account.as_ref().and_then(|account| account.email.clone()))
+                .set_scopes(account.map(|account| account.scopes).unwrap_or_default());
+            let emails: Vec<String> = email.map(str::to_owned).into_iter().collect();
+            http::settled(
+                |failure| unseen_account(failure, &emails),
+                || {
+                    let set = sdk
+                        .instances
+                        .set_service_account()
+                        .set_project(&self.project)
+                        .set_zone(zone)
+                        .set_instance(name)
+                        .set_body(body.clone());
+                    self.done(set.poller())
+                },
+            )
+            .await?;
         }
         if let Some(machine_type) = edit.machine_type {
             let set = sdk

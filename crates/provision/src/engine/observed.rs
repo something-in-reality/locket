@@ -104,19 +104,27 @@ impl<K: Kind> Listed for Stored<K> {
     }
 }
 
-/// What one account held: each kind's objects.
+/// What one account held: each kind's objects, or why the kind was not read.
 #[derive(Clone)]
 pub(super) struct AccountHeld {
-    pub(super) kinds: BTreeMap<&'static str, Box<dyn Listed>>,
+    pub(super) kinds: BTreeMap<&'static str, Result<Box<dyn Listed>, Failure>>,
 }
 
 impl AccountHeld {
     /// Returns what the account holds of `K`.
-    pub(super) fn stored<K: Kind>(&self) -> Option<&Stored<K>> {
-        self.kinds
-            .get(K::NAME)?
+    ///
+    /// # Errors
+    ///
+    /// Why `K` was not read: its list failed, or that of a kind it comes after.
+    pub(super) fn stored<K: Kind>(&self) -> Result<&Stored<K>, Failure> {
+        let listed = (self.kinds.get(K::NAME))
+            .ok_or_else(|| Failure::Unknown(format!("`{}` was not read", K::NAME)))?
+            .as_ref()
+            .map_err(Clone::clone)?;
+        Ok(listed
             .as_any()
             .downcast_ref::<Stored<K>>()
+            .expect("a kind's objects are stored as its own"))
     }
 }
 
@@ -157,12 +165,15 @@ impl Observed {
         self.accounts.get(provider)?.get(account)
     }
 
-    /// Returns why the account of `address` holds nothing known: its read failed, or it is no
-    /// account. `None` when it was read.
+    /// Returns why the account of `address` holds nothing known of its kind: the account's read
+    /// failed, or the kind's, or it is no account. `None` when it was read.
     pub(super) fn unread(&self, address: &Address) -> Option<Failure> {
         let account = format!("{}/{}", address.provider, address.account);
         match self.account(address.provider, &address.account) {
-            Some(Ok(_)) => None,
+            Some(Ok(held)) => match held.kinds.get(address.kind) {
+                Some(Err(failure)) => Some(failure.clone().context(&account)),
+                _ => None,
+            },
             Some(Err(failure)) => Some(failure.clone().context(&account)),
             None => Some(Failure::Refused(format!(
                 "waits on `{address}`, of `{account}`, which is no account"
@@ -177,7 +188,7 @@ impl Observed {
             .get_mut(address.provider)
             .and_then(|accounts| accounts.get_mut(&address.account));
         let Some(Ok(held)) = held else { return };
-        let Some(listed) = held.kinds.get_mut(address.kind) else {
+        let Some(Ok(listed)) = held.kinds.get_mut(address.kind) else {
             return;
         };
         match effect {
@@ -209,7 +220,7 @@ impl Observed {
                 })
             });
         if let Ok(account) = entry {
-            account.kinds.insert(K::NAME, Box::new(stored));
+            account.kinds.insert(K::NAME, Ok(Box::new(stored)));
         }
         self
     }
@@ -227,7 +238,7 @@ impl Observed {
             .account(<K::Provider as Provider>::NAME, account)?
             .as_ref()
             .ok()?;
-        Some(&held.stored::<K>()?.held)
+        Some(&held.stored::<K>().ok()?.held)
     }
 }
 
@@ -240,7 +251,9 @@ impl fmt::Debug for Observed {
                 let counts = held.as_ref().map(|held| {
                     held.kinds
                         .iter()
-                        .map(|(kind, listed)| (*kind, listed.len()))
+                        .map(|(kind, listed)| {
+                            (*kind, listed.as_ref().map(|listed| listed.len()).ok())
+                        })
                         .collect::<BTreeMap<_, _>>()
                 });
                 map.entry(&format_args!("{provider}/{account}"), &counts);

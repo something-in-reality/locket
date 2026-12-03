@@ -31,7 +31,9 @@ pub(super) trait Account {
     /// Returns the account's file, a `P::Account`.
     fn file(&self) -> &dyn Any;
 
-    /// Lists each kind, in order, stopping at the first failure; `accounts` holds this one.
+    /// Lists each kind, in order; `accounts` holds this one. A kind whose list fails holds the
+    /// failure, and so does each kind it comes before, which is not listed. Fails when the
+    /// account's client did not open.
     fn observe<'a>(
         &'a self,
         accounts: &'a Accounts<'a>,
@@ -42,6 +44,10 @@ pub(super) trait Account {
 
     /// Makes the change of `entry`, which this account planned.
     fn run<'a>(&'a self, entry: &'a Entry) -> LocalBoxFuture<'a, (Vec<Effect>, Outcome)>;
+
+    /// Returns whether a change of `kind` waits on `failed`, a kind of the account: it is that
+    /// kind or comes after it.
+    fn follows(&self, kind: &str, failed: &str) -> bool;
 
     /// Returns the failure of the change of `entry` once made: what the account then holds,
     /// `observed`, still differs from what it declares.
@@ -106,10 +112,17 @@ impl<P: Provider> Account for Bound<'_, P> {
     ) -> LocalBoxFuture<'a, Result<AccountHeld, Failure>> {
         Box::pin(async move {
             let client = self.client.as_ref().map_err(Clone::clone)?;
+            P::reread(client);
             let mut held = AccountHeld {
                 kinds: BTreeMap::new(),
             };
             for ops in &self.kinds {
+                let failed = (ops.after().iter())
+                    .find_map(|after| held.kinds.get(after)?.as_ref().err().cloned());
+                if let Some(failure) = failed {
+                    held.kinds.insert(ops.name(), Err(failure));
+                    continue;
+                }
                 let mut observed = Observed::default();
                 observed.insert(P::NAME, self.name.clone(), Ok(held.clone()));
                 let cx = Context {
@@ -121,7 +134,7 @@ impl<P: Provider> Account for Bound<'_, P> {
                 let listed = ops
                     .list(client, &cx)
                     .await
-                    .map_err(|failure| failure.context(ops.name()))?;
+                    .map_err(|failure| failure.context(ops.name()));
                 held.kinds.insert(ops.name(), listed);
             }
             Ok(held)
@@ -172,6 +185,13 @@ impl<P: Provider> Account for Bound<'_, P> {
                 .expect("an entry names a kind of the account that planned it");
             ops.run(client, entry).await
         })
+    }
+
+    fn follows(&self, kind: &str, failed: &str) -> bool {
+        kind == failed
+            || (self.kinds.iter())
+                .find(|ops| ops.name() == kind)
+                .is_some_and(|ops| ops.after().iter().any(|after| self.follows(after, failed)))
     }
 }
 

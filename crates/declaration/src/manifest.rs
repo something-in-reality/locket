@@ -8,7 +8,6 @@ use nix::{FileSystemObject, FlakeRef, Platform};
 use serde::de::{Error as _, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
-use crate::accounts::{ACCOUNTS, GOOGLE_CLOUD};
 use crate::error::{Error, Result};
 use crate::host::{Class, Declared, Machine, StateVersion};
 use crate::tree::{self, Import, Imports, ModuleName};
@@ -294,16 +293,12 @@ impl Document {
     /// # Errors
     ///
     /// [`Error::Declared`] for a cloud host whose project the accounts do not declare.
-    pub(crate) fn machine(&self, name: &Name, projects: &BTreeSet<String>) -> Result<Machine> {
+    pub(crate) fn machine(&self, name: &Name, projects: &BTreeMap<String, u64>) -> Result<Machine> {
         let machine = &self.hosts[name].machine;
         if let Machine::Cloud(cloud) = machine
-            && !projects.contains(cloud.project())
+            && !projects.contains_key(cloud.project())
         {
-            let project = cloud.project();
-            return Err(Error::declared_with_help(
-                format!("unknown project `{project}` of host `{name}`"),
-                format!("declare it as `{ACCOUNTS}/{}/{project}.toml`", GOOGLE_CLOUD),
-            ));
+            return Err(crate::accounts::unknown_project(cloud.project(), name));
         }
         Ok(machine.clone())
     }
@@ -808,7 +803,10 @@ mod tests {
         let instance = "system = { project = \"acme-infra\", zone = \"us-central1-a\", \
                         machine-type = \"c4a-standard-4\", disk = \"100GiB\" }";
         let document = parse(&host(instance)).expect("a cloud host");
-        let machine = document.machine(&name("forge"), &BTreeSet::from(["acme-infra".to_owned()]));
+        let machine = document.machine(
+            &name("forge"),
+            &BTreeMap::from([("acme-infra".to_owned(), 1)]),
+        );
         let Machine::Cloud(cloud) = machine.expect("a machine") else {
             panic!("an instance");
         };
@@ -816,6 +814,25 @@ mod tests {
         assert_eq!(cloud.zone().to_string(), "us-central1-a");
         assert_eq!(cloud.machine_type(), "c4a-standard-4");
         assert_eq!(cloud.disk(), 100);
+        assert_eq!((cloud.snapshots(), cloud.restore()), (None, None));
+        let snapshotted = instance.replace(
+            " }",
+            ", snapshots = { every = \"4h\", keep = \"14d\" }, restore = \"dev-forge-1\" }",
+        );
+        let document = parse(&host(&snapshotted)).expect("a snapshotted host");
+        let machine = document.machine(
+            &name("forge"),
+            &BTreeMap::from([("acme-infra".to_owned(), 1)]),
+        );
+        let Machine::Cloud(cloud) = machine.expect("a machine") else {
+            panic!("an instance");
+        };
+        let schedule = cloud.snapshots().expect("a schedule");
+        assert_eq!((schedule.hours, schedule.days), (4, 14));
+        assert_eq!(
+            cloud.restore().map(ToString::to_string).as_deref(),
+            Some("dev-forge-1")
+        );
         assert_eq!(document.platform(&name("forge")), Platform::Aarch64Linux);
         for (machine_type, platform) in [
             ("n4a-standard-2", Platform::Aarch64Linux),
@@ -862,6 +879,18 @@ mod tests {
                 "invalid zone `us-central1`",
             ),
             (instance.replace("c4a-standard-4", "C4A"), "a machine type"),
+            (
+                instance.replace(" }", ", snapshots = { every = \"5h\", keep = \"14d\" } }"),
+                "invalid snapshot interval `5h`",
+            ),
+            (
+                instance.replace(" }", ", snapshots = { every = \"4h\" } }"),
+                "missing field `keep`",
+            ),
+            (
+                instance.replace(" }", ", restore = \"Snapshot\" }"),
+                "invalid snapshot `Snapshot`",
+            ),
             (
                 format!("{instance}\nports = [\"443/tcp\"]"),
                 "unknown field `ports`",
@@ -948,7 +977,7 @@ mod tests {
             + "[hosts.forge]\nsystem = { project = \"acme-infra\", zone = \"us-central1-a\", \
                machine-type = \"c4a-standard-4\", disk = \"100GiB\" }\n";
         let document = parse(&text).expect("the declaration");
-        let projects = |projects: &[&str]| projects.iter().map(|&p| p.to_owned()).collect();
+        let projects = |projects: &[&str]| projects.iter().map(|&p| (p.to_owned(), 1)).collect();
         let machine = document.machine(&name("forge"), &projects(&["acme-infra", "other"]));
         assert!(matches!(machine, Ok(Machine::Cloud(cloud)) if cloud.project() == "acme-infra"));
         let refusal = document

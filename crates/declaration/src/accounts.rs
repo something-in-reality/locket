@@ -9,7 +9,7 @@ use nix::FileSystemObject;
 use secrecy::SecretString;
 
 use crate::error::{Error, Result};
-use crate::google_cloud::{Port, Protocol};
+use crate::google_cloud::{Port, Project, Protocol};
 use crate::host::Machine;
 use crate::locket::Locket;
 use crate::requirements::Requirements;
@@ -25,10 +25,44 @@ pub(crate) const CLOUDFLARE: &str = "cloudflare";
 /// The directory of the Google Cloud accounts, under [`ACCOUNTS`].
 pub(crate) const GOOGLE_CLOUD: &str = "google-cloud";
 
-/// Returns the Google Cloud projects `directory` declares: the stem of each
-/// `accounts/google-cloud/<project>.toml`.
-pub(crate) fn projects(directory: &FileSystemObject) -> BTreeSet<String> {
-    declared(directory, GOOGLE_CLOUD)
+/// Returns the Google Cloud projects `directory` declares, each
+/// `accounts/google-cloud/<project>.toml` by its stem, with the number its file states.
+///
+/// # Errors
+///
+/// - [`Error::Toml`] if a project's file is not a project's ([`Project`]).
+/// - [`Error::Declared`] if a project's file is not UTF-8.
+pub(crate) fn projects(directory: &FileSystemObject) -> Result<BTreeMap<String, u64>> {
+    let dir = Path::new(ACCOUNTS).join(GOOGLE_CLOUD);
+    let Some(FileSystemObject::Directory(entries)) = tree::within(directory, &dir) else {
+        return Ok(BTreeMap::new());
+    };
+    let files = entries.iter().filter_map(|(name, object)| {
+        let FileSystemObject::Regular { contents, .. } = object else {
+            return None;
+        };
+        let project = name.to_str()?.strip_suffix(".toml")?;
+        (!project.is_empty()).then_some((project, contents))
+    });
+    files
+        .map(|(project, contents)| {
+            let path = dir.join(format!("{project}.toml"));
+            let text = std::str::from_utf8(contents)
+                .map_err(|_| Error::declared(format!("invalid `{}`: not UTF-8", path.display())))?;
+            let file: Project =
+                toml::from_str(text).map_err(|source| Error::Toml { path, source })?;
+            Ok((project.to_owned(), file.number))
+        })
+        .collect()
+}
+
+/// Returns the refusal of `host` running in `project`, which `accounts/` does not declare.
+#[must_use]
+pub fn unknown_project(project: &str, host: &Name) -> Error {
+    Error::declared_with_help(
+        format!("unknown project `{project}` of host `{host}`"),
+        format!("declare it as `{ACCOUNTS}/{GOOGLE_CLOUD}/{project}.toml`"),
+    )
 }
 
 /// Returns the accounts of `provider` that `directory` declares: the stem of each

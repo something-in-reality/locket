@@ -2,10 +2,12 @@
 //! project, and each kind of object a project holds is an [`engine::Kind`](crate::engine::Kind)
 //! of its own file here.
 //!
-//! A project's file states nothing ([`Project`]): what each kind declares derives from the
-//! locket's hosts that run in it. The network, address, firewall, service account, bucket and
-//! instance kinds declare the locket's objects; the subnetwork, disk, image and staging kinds
-//! declare nothing, so the plan deletes each object they hold.
+//! A project's file states its number and at most its cost export
+//! ([`Project`](declaration::google_cloud::Project)): what each kind declares derives from the
+//! locket's hosts that run in it, and the buckets its hosts state in it. The network, address,
+//! firewall, service account, pool, provider, store bucket, host bucket, snapshot schedule and
+//! instance kinds declare the locket's objects; the subnetwork, bucket, disk, image and staging
+//! kinds declare nothing, so the plan deletes each object they hold.
 //!
 //! An object belongs to the locket its mark names. Each kind's `list` returns only the objects
 //! the locket may act on: [`Key::Marked`] by the part of its name the locket derives, and
@@ -19,9 +21,10 @@
 
 use std::fmt;
 
-use super::{Client, Host, Locket};
-use serde::Deserialize;
+use declaration::google_cloud::{Bucket as Stated, Project};
+use p256::ecdsa::VerifyingKey;
 
+use super::{Client, Host, Locket, federation};
 use crate::engine::{Context, Held, Kind, Kinds, Listing, Provider, Refused};
 use crate::http::{Call, Failure};
 use crate::mark;
@@ -30,39 +33,42 @@ mod address;
 mod bucket;
 mod disk;
 mod firewall;
+mod host_bucket;
 mod image;
 mod instance;
 mod network;
+mod pool;
+mod provider;
+mod schedule;
 mod service_account;
 mod staging;
+mod store_bucket;
 mod subnetwork;
 #[cfg(test)]
 mod tests;
 
 pub(crate) use address::key as address_key;
 pub use address::{Address, AddressState};
-pub use bucket::{Bucket, BucketState};
+pub use bucket::Bucket;
 pub use disk::Disk;
 pub use firewall::{Firewall, FirewallState};
+pub use host_bucket::HostBucket;
 pub use image::Image;
 pub use instance::{Instance, InstanceState};
 pub use network::{Network, NetworkState};
+pub use pool::{Pool, PoolState};
+pub use provider::{PoolProvider, ProviderState};
+pub use schedule::{ScheduleState, SnapshotSchedule};
 pub use service_account::ServiceAccount;
 pub use staging::{Staging, StagingState};
+pub use store_bucket::{BucketState, StoreBucket};
 pub use subnetwork::Subnetwork;
 
-/// Google Cloud: a project's network, each of the locket's hosts' address, firewall rule and
-/// instance, its store hosts' bucket and service account, and what nothing declares.
+/// Google Cloud: a project's network, each of the locket's hosts' address, firewall rule,
+/// snapshot schedule and instance, its store hosts' bucket and service account, the buckets its
+/// hosts write to with the locket's pool and their providers, and what nothing declares.
 #[derive(Debug, Clone, Copy)]
 pub struct GoogleCloud;
-
-/// A project's file, `accounts/google-cloud/<project>.toml`, which states nothing: what the
-/// project holds derives from the locket's hosts that run in it. The provider's token,
-/// `accounts/google-cloud/token.secret`, is a service account's key as JSON, which opens the
-/// project's [`Client`].
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Project {}
 
 /// Returns the locket whose objects the project of `cx` holds, and its hosts that run there,
 /// whose names Compute and Cloud Storage take.
@@ -101,12 +107,113 @@ impl Provider for GoogleCloud {
             .with::<Address>()
             .with::<Firewall>()
             .with::<ServiceAccount>()
+            .with::<Pool>()
+            .with::<PoolProvider>()
+            .with::<StoreBucket>()
+            .with::<HostBucket>()
             .with::<Bucket>()
+            .with::<SnapshotSchedule>()
             .with::<Instance>()
             .with::<Disk>()
             .with::<Image>()
             .with::<Staging>()
     }
+
+    fn reread(client: &Client<'_>) {
+        client.reread();
+    }
+}
+
+/// A bucket a host of the locket states in a project: its host, its name, the public key of the
+/// host's key of its name, and the region it is created in.
+struct Written<'a> {
+    host: &'a str,
+    name: &'a str,
+    key: &'a VerifyingKey,
+    region: String,
+}
+
+impl Written<'_> {
+    /// Returns its key, `<host>/<name>`, which its provider and itself share.
+    fn key(&self) -> Key {
+        Key::Marked(format!("{}/{}", self.host, self.name))
+    }
+
+    /// Returns its subject, the id of its provider: `<host>-<name>`.
+    fn subject(&self) -> String {
+        federation::subject(self.host, self.name)
+    }
+}
+
+/// Returns the buckets the locket's hosts state in the project of `cx`, each in its host's
+/// region where the host is a cloud host of the project, and otherwise in that of the project's
+/// first cloud host.
+///
+/// # Errors
+///
+/// [`Refused`] when the locket's hosts did not evaluate; the project holds no cloud host to place
+/// a bucket of a host outside it; or a bucket's name is longer than Cloud Storage takes, the name
+/// of a cloud host's staging bucket or of another bucket, or its provider's id or the pool's is
+/// one IAM refuses.
+fn written<'a>(cx: &Context<'a, GoogleCloud>) -> Result<Vec<Written<'a>>, Refused> {
+    let (owner, hosts) = declared(cx)?;
+    let locket = cx.locket()?;
+    let mut names: std::collections::BTreeSet<String> = hosts
+        .iter()
+        .map(|host| owner.bucket(cx.account, &host.name))
+        .collect();
+    let mut written = Vec::new();
+    for (host, declared) in &locket.hosts {
+        let stated = (declared.requirements.buckets.iter())
+            .filter(|(_, Stated { project, .. })| project == cx.account);
+        for (name, _) in stated {
+            let (host, name) = (host.as_str(), name.as_str());
+            let key = declared.buckets.get(name);
+            let refused = |why: String| {
+                Refused::new(format!(
+                    "invalid bucket `{name}` of host `{host}` in project `{}`: {why}",
+                    cx.account
+                ))
+            };
+            let stored = owner.stored(cx.account, host, name);
+            if stored.len() > super::LONGEST {
+                return Err(refused(format!(
+                    "its name `{stored}` is longer than {} characters",
+                    super::LONGEST
+                )));
+            }
+            let subject = federation::subject(host, name);
+            if let Some(why) = federation::refused("provider", &subject)
+                .or_else(|| federation::refused("pool", &owner.pool()))
+            {
+                return Err(refused(why));
+            }
+            if !names.insert(stored.clone()) {
+                return Err(refused(format!(
+                    "its name `{stored}` is another bucket's of the locket"
+                )));
+            }
+            let region = (hosts.iter())
+                .find(|cloud| cloud.name == host)
+                .or_else(|| hosts.first())
+                .map(|cloud| cloud.zone.region().to_owned())
+                .ok_or_else(|| {
+                    refused(String::from(
+                        "the project holds no cloud host whose region it takes",
+                    ))
+                })?;
+            let key = key.ok_or_else(|| {
+                refused(String::from("the host's key of its name is not derived"))
+            })?;
+            written.push(Written {
+                host,
+                name,
+                key,
+                region,
+            });
+        }
+    }
+    Ok(written)
 }
 
 /// What tells an object of a project from its siblings.

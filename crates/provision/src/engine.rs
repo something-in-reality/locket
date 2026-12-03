@@ -29,8 +29,9 @@
 //!
 //! # What the engine does
 //!
-//! - [`observe`] lists each account, its kinds in order, an account stopping at its first failed
-//!   list. The result is an [`Observed`].
+//! - [`observe`] lists each account, its kinds in order. A kind whose list fails holds the
+//!   failure, and so does each kind after it, unlisted; the account's other kinds are listed. The
+//!   result is an [`Observed`].
 //! - [`plan`] is pure. It calls each kind's `desired` with a [`Context`]: the account's file, the
 //!   locket ([`Context::locket`]), every account's file and the [`Observed`]. It compares each
 //!   state with the held one through its serialisation, and decides each object's [`Change`]: a
@@ -38,11 +39,12 @@
 //!   and not declared follows [`Kind::UNDECLARED`]. A declaration that waits on an object not yet
 //!   held is [`Known::After`] that object's [`Address`], and its change is [`Change::Pending`].
 //!   An object kept by [`Undeclared::Keep`] and each kind's [`Kind::notes`] are the plan's
-//!   [`Note`]s.
+//!   [`Note`]s. Each object a failed kind declares is [`Change::Failed`], and a failed kind that
+//!   declares none is a note.
 //! - [`apply`] makes the plan's changes. Kinds are ordered by [`Kind::AFTER`]: creations,
 //!   updates and replacements in that order, then deletions and retirements in the reverse.
-//!   Accounts go on together; an account stops at its first failed change, and the failure is
-//!   reported as its [`Outcome`], never raised. Once what a pending change waits on exists, the
+//!   Accounts go on together; a failed change stops its account's later changes of its kind and
+//!   of the kinds after it, and the failure is reported as its [`Outcome`], never raised. Once what a pending change waits on exists, the
 //!   pass plans again and makes the change.
 //! - [`render`] writes a plan as text.
 //!

@@ -701,6 +701,8 @@ async fn run(
             .unwrap_or_else(|_| Err(anyhow!("the process crashed")));
         address.hold().await;
         log.hold().await;
+        released(&dir.join("state/log/lock")).await;
+        released(&dir.join("state/blobs/blobs.db")).await;
         // Each endpoint the process bound is found no more, unless another process bound its
         // key since, as the log's when the log moved.
         for found in lock(&bound).drain(..) {
@@ -931,7 +933,7 @@ impl Fixture {
                 .await
                 .expect("the machines");
             let (code, _) = created
-                .publish(&layout, &live, interrupt)
+                .publish(&layout, &live, interrupt, &BTreeSet::new())
                 .await
                 .expect("the publish");
             Deployed { changes, code }
@@ -1234,6 +1236,21 @@ async fn eventually(what: &str, mut holds: impl FnMut() -> bool) {
         .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
 }
 
+/// Returns once no handle holds the lock of `lock`, a store's file: the log's store and the blob
+/// store close on threads of their own, which hold the lock after the process that dropped the
+/// store has ended.
+async fn released(lock: &Path) {
+    let what = format!("`{}` to be released", lock.display());
+    eventually(&what, || {
+        std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(lock)
+            .map_or(true, |file| file.try_lock().is_ok())
+    })
+    .await;
+}
+
 /// Lets the locket run for twenty reconciles' first waits, the time in which a decision that
 /// the log should not change would have changed it.
 async fn settle() {
@@ -1299,6 +1316,43 @@ async fn created_from_the_base_image() {
         assert!(fixture.hosts["b"].store.built().is_empty());
         let reported = fixture.statuses("b").await;
         assert!(reported.iter().any(|status| status.system == declared));
+        fixture.quiet(&[]);
+    })
+    .await;
+}
+
+// A store host the accounts section restarted is asked again until it answers: with every store
+// host down, `reachable` refuses at once when none was restarted, and returns the hosts once they
+// are up when they were.
+#[tokio::test]
+async fn a_restarted_store_host_is_waited_for() {
+    scenario(|fixture| async move {
+        let declaration = fixture.declaration();
+        let root = fixture.root();
+        let endpoint = loopback(&fixture.lookup, (Ipv4Addr::LOCALHOST, 0).into());
+        let reach = Reach::declared(&declaration, &root, endpoint)
+            .await
+            .expect("the locket's reach");
+        let stores: BTreeSet<Name> = declaration.topology().roles().store().cloned().collect();
+        for host in &stores {
+            fixture.hosts[host.as_str()].stop().await;
+        }
+        let refused = reachable(&declaration, &reach, &BTreeSet::new()).await;
+        assert!(refused.is_err(), "no store host answers");
+        let starting = async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            for host in &stores {
+                fixture.hosts[host.as_str()].start().await;
+            }
+        };
+        let (answered, ()) = tokio::join!(reachable(&declaration, &reach, &stores), starting);
+        let answered: BTreeSet<Name> = answered
+            .expect("the store hosts answer once restarted")
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert!(!answered.is_empty());
+        reach.endpoint().close().await;
         fixture.quiet(&[]);
     })
     .await;
@@ -1981,7 +2035,10 @@ async fn a_build_here_that_fails_changes_nothing() {
                 let fails = async |_: &Plan, _: &mut Context<'_>, _: &BTreeSet<Name>| {
                     Err(anyhow!("failed to build the system of host `m`"))
                 };
-                let verb = Verb::Deploy { ask: false };
+                let verb = Verb::Deploy {
+                    ask: false,
+                    reboot: false,
+                };
                 sections(machines, Ok(accounts), fails, &None, verb, layout, &live).await
             })
             .await;

@@ -1,14 +1,17 @@
 //! Google Cloud: a project's Compute Engine instances, one per cloud host of the locket, with
-//! the network, address and firewall rule each needs, and the bucket and service account of its
-//! store hosts.
+//! the network, address, firewall rule and snapshot schedule each needs, the bucket and service
+//! account of its store hosts, and the buckets hosts write to.
 //!
-//! An account is a project, `accounts/google-cloud/<project>.toml`, which states nothing: the
-//! locket's hosts that run in it declare its objects ([`Host`]). The provider's token,
+//! An account is a project, `accounts/google-cloud/<project>.toml`, which states the project's
+//! number and at most its billing account's cost export
+//! ([`Project`](declaration::google_cloud::Project)), read by [`cost()`]; the locket's hosts that
+//! run in it declare its objects ([`Host`]). The provider's token,
 //! `accounts/google-cloud/token.secret`, is a service account's key as JSON, which opens the
 //! project's [`Client`] ([`Client::new`]). [`GoogleCloud`] is the provider, and each kind of
 //! object a project holds an [`engine::Kind`](crate::engine::Kind) of its own: [`Network`],
-//! [`Subnetwork`], [`Address`], [`Firewall`], [`ServiceAccount`], [`Bucket`], [`Instance`],
-//! [`Disk`], [`Image`] and [`Staging`].
+//! [`Subnetwork`], [`Address`], [`Firewall`], [`ServiceAccount`], [`Pool`], [`PoolProvider`],
+//! [`StoreBucket`], [`HostBucket`], [`Bucket`], [`SnapshotSchedule`], [`Instance`], [`Disk`],
+//! [`Image`] and [`Staging`].
 //!
 //! Every object the locket makes in a project is marked as its own ([`Locket`]): a Compute
 //! object's and a service account's `description` is `locket <id>`, the locket's id in iroh's
@@ -32,6 +35,15 @@
 //! `deploy`'s service account needs, beside Compute's roles, Storage Admin, Service Account
 //! Admin and Service Account User in the project, and IAM's API enabled.
 //!
+//! A host of the locket, a cloud host or not, may state buckets it writes to in a project
+//! ([`Bucket`](declaration::google_cloud::Bucket)): each is `<project>-<locket>-<host>-<name>`,
+//! which `deploy` never removes, written with a token the host signs with a key it derives,
+//! which the bucket's own provider of the locket's workload identity pool admits
+//! ([`federation`]). `deploy`'s service account needs IAM Workload Identity Pool Admin in the
+//! project too; a project whose pools it cannot list fails its pool, providers and host buckets
+//! alone. The bucket of store hosts and a host's bucket share their settings and the rules of
+//! their role's one member.
+//!
 //! An instance boots the image [`Images`] gives for its host, shared by the locket's instances
 //! of one store path: the project keeps it as `<locket>-<digest>`, imported by the first creation
 //! that needs it and deleted when the locket imports another of its architecture, or with the
@@ -43,26 +55,35 @@
 //! is made. What an interrupted creation leaves is the host's `staging`, deleted by the plan and
 //! by the next creation of the instance first.
 //!
+//! A host's disk may be snapshotted on a schedule, the resource policy `<locket>-<host>` in its
+//! region ([`SnapshotSchedule`]), and a new instance's disk made from a snapshot its host names
+//! instead of its image.
+//!
 //! An instance's machine type and service account are set with it stopped; its disk grows in
-//! place, its pool at the next boot; a smaller disk, another zone or another architecture needs a
-//! new instance. A held instance not running is started. Compute's calls go through its SDK, its
+//! place, its pool at the next boot, and its schedule is attached and detached in place; a
+//! smaller disk, another zone, another architecture or a disk not made from the snapshot its host
+//! names needs a new instance. A held instance not running is started. Compute's calls go through its SDK, its
 //! operations waited on to their end; Cloud Storage's and IAM's through their JSON APIs over
 //! locket's client.
 //!
 //! ```toml
 //! # locket.toml
 //! [hosts.forge]
-//! system = { project = "acme-infra", zone = "us-central1-a", machine-type = "c4a-standard-4", disk = "100GiB" }
+//! system = { project = "acme-infra", zone = "us-central1-a", machine-type = "c4a-standard-4", disk = "100GiB",
+//!            snapshots = { every = "4h", keep = "14d" } }
 //! ```
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::rc::Rc;
 
 use google_cloud_auth::credentials::{Credentials, service_account};
 use google_cloud_compute_v1::client;
 use google_cloud_compute_v1::model;
 use google_cloud_gax::error::Error as SdkError;
 use google_cloud_gax::error::rpc::Code;
+use jiff::SignedDuration;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::sync::OnceCell;
 
@@ -73,30 +94,38 @@ use crate::mark;
 mod address;
 mod bucket;
 mod collection;
+mod cost;
+pub mod federation;
 mod firewall;
 mod instance;
 mod kinds;
 mod network;
+mod snapshots;
 mod staging;
 
 use collection::Collection;
+pub use cost::{Cost, cost};
 pub use instance::{BootImage, Host, Images};
 pub(crate) use kinds::address_key;
 pub use kinds::{
-    Address, AddressState, Bucket, BucketState, Disk, Firewall, FirewallState, GoogleCloud, Image,
-    Instance, InstanceState, Key, Network, NetworkState, Project, ServiceAccount, Staging,
-    StagingState, Subnetwork,
+    Address, AddressState, Bucket, BucketState, Disk, Firewall, FirewallState, GoogleCloud,
+    HostBucket, Image, Instance, InstanceState, Key, Network, NetworkState, Pool, PoolProvider,
+    PoolState, ProviderState, ScheduleState, ServiceAccount, SnapshotSchedule, Staging,
+    StagingState, StoreBucket, Subnetwork,
 };
 
-/// The label of a staging bucket naming the host it stages, beside the locket's
+/// The label of a staging bucket, and of a host's bucket, naming its host, beside the locket's
 /// ([`mark::LABEL`]).
 const HOST_LABEL: &str = "locket-host";
+
+/// The label of a host's bucket naming the bucket, beside its host's ([`HOST_LABEL`]).
+const BUCKET_LABEL: &str = "locket-bucket";
 
 /// The device name of an instance's volume, and the label of the volume's filesystem.
 const VOLUME: &str = "locket";
 
 /// The longest name Compute Engine and Cloud Storage take.
-const LONGEST: usize = 63;
+const LONGEST: usize = declaration::google_cloud::LONGEST;
 
 /// Compute Engine's API.
 const COMPUTE: &str = "https://compute.googleapis.com";
@@ -156,6 +185,18 @@ impl Locket {
     /// `<project>-<locket>-<host>`.
     fn bucket(&self, project: &str, host: &str) -> String {
         format!("{project}-{}-{host}", self.name)
+    }
+
+    /// Returns the name of `host`'s bucket `name` in `project`:
+    /// `<project>-<locket>-<host>-<name>`.
+    fn stored(&self, project: &str, host: &str, name: &str) -> String {
+        format!("{}-{name}", self.bucket(project, host))
+    }
+
+    /// Returns the id of the locket's workload identity pool in a project: `locket-<name>`.
+    #[must_use]
+    pub fn pool(&self) -> String {
+        format!("locket-{}", self.name)
     }
 
     /// Returns the host an object of the locket named `name` is of: `name` without
@@ -257,6 +298,18 @@ fn ended(operation: &model::Operation) -> Option<Failure> {
     })
 }
 
+/// Returns the credentials of the service account key `key`.
+///
+/// # Errors
+///
+/// [`Failure::Refused`] when `key` is not a service account's key as JSON.
+fn credentials(key: &SecretString) -> Call<Credentials> {
+    let key = google::service_account(key.expose_secret())?;
+    service_account::Builder::new(key)
+        .build()
+        .map_err(|error| google::refused(&identity::Report::new(&error).to_string()))
+}
+
 /// Returns the SDK call's outcome as a [`Call`].
 fn called<T>(outcome: Result<T, SdkError>) -> Call<T> {
     outcome.map_err(|error| failure(&error))
@@ -270,14 +323,30 @@ struct Sdk {
     firewalls: client::Firewalls,
     instances: client::Instances,
     disks: client::Disks,
+    resource_policies: client::ResourcePolicies,
+    snapshots: client::Snapshots,
     images: client::Images,
     subnetworks: client::Subnetworks,
     machine_types: client::MachineTypes,
 }
 
+/// What one observe read of a project that several kinds' lists share, each read once.
+#[derive(Default)]
+struct Read {
+    images: OnceCell<Vec<model::Image>>,
+    disks: OnceCell<Vec<(String, model::Disk)>>,
+    buckets: OnceCell<Vec<bucket::Bucket>>,
+    pool: OnceCell<Option<federation::Held>>,
+}
+
+/// The buckets hosts state in a project, by host and name, with how often each host writes a
+/// snapshot to its bucket.
+pub type Stated = BTreeMap<(String, String), SignedDuration>;
+
 /// One project's client, of one locket: the project's name, the locket, the service account's
 /// credentials, Compute's, Cloud Storage's and IAM's endpoints, the SDK's clients once built,
-/// locket's HTTP client, and the source of its hosts' disks, when given.
+/// locket's HTTP client, the source of its hosts' disks, when given, what the current observe
+/// read, the project's number its file states, and the buckets hosts state in it.
 pub struct Client<'a> {
     project: String,
     locket: Locket,
@@ -288,6 +357,9 @@ pub struct Client<'a> {
     sdk: OnceCell<Sdk>,
     http: reqwest::Client,
     images: Option<&'a dyn Images>,
+    read: RefCell<Rc<Read>>,
+    number: Option<u64>,
+    stated: Stated,
 }
 
 impl fmt::Debug for Client<'_> {
@@ -326,17 +398,24 @@ impl<'a> Client<'a> {
         key: &SecretString,
         images: Option<&'a dyn Images>,
     ) -> Call<Client<'a>> {
-        let key = google::service_account(key.expose_secret())?;
-        let credentials = service_account::Builder::new(key)
-            .build()
-            .map_err(|error| google::refused(&identity::Report::new(&error).to_string()))?;
         Ok(Client::at(
             project,
             locket,
-            credentials,
+            credentials(key)?,
             (COMPUTE, STORAGE, IAM),
             images,
         ))
+    }
+
+    /// Returns the client, whose project's file states `number`, and in whose project hosts
+    /// state the buckets `stated`, each checked for its newest snapshot against its interval.
+    #[must_use]
+    pub fn with_buckets(self, number: u64, stated: Stated) -> Client<'a> {
+        Client {
+            number: Some(number),
+            stated,
+            ..self
+        }
     }
 
     /// Returns the client of `locket`'s objects in `project` with `credentials`, against Compute
@@ -361,7 +440,20 @@ impl<'a> Client<'a> {
             sdk: OnceCell::new(),
             http: http::client(),
             images,
+            read: RefCell::default(),
+            number: None,
+            stated: Stated::new(),
         }
+    }
+
+    /// Drops what the current observe read: the next list reads the project again.
+    fn reread(&self) {
+        *self.read.borrow_mut() = Rc::default();
+    }
+
+    /// Returns what the current observe read.
+    fn read(&self) -> Rc<Read> {
+        Rc::clone(&self.read.borrow())
     }
 
     /// Returns the SDK's clients, built on first use.
@@ -375,6 +467,8 @@ impl<'a> Client<'a> {
                     firewalls: built!(client::Firewalls, credentials, endpoint),
                     instances: built!(client::Instances, credentials, endpoint),
                     disks: built!(client::Disks, credentials, endpoint),
+                    resource_policies: built!(client::ResourcePolicies, credentials, endpoint),
+                    snapshots: built!(client::Snapshots, credentials, endpoint),
                     images: built!(client::Images, credentials, endpoint),
                     subnetworks: built!(client::Subnetworks, credentials, endpoint),
                     machine_types: built!(client::MachineTypes, credentials, endpoint),

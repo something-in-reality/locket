@@ -30,6 +30,10 @@ pub trait Provider: Sized + 'static {
 
     /// Returns the kinds the provider holds.
     fn kinds() -> Kinds<Self>;
+
+    /// Drops what `client` kept of the account's last read: an observe calls it before it lists
+    /// the account's kinds, so what several kinds' lists read is read once per observe.
+    fn reread(_client: &Self::Client<'_>) {}
 }
 
 /// The client of the provider of kind `K`.

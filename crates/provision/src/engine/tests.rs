@@ -450,8 +450,10 @@ ttl = 300
     assert!(planned(&accounts).await.entries().is_empty());
 }
 
+// A change that fails stops the later changes of its kind and of the kinds after it in its
+// account; a kind not after it, and the other accounts, go on.
 #[tokio::test]
-async fn an_account_stops_at_its_first_failure_and_the_others_go_on() {
+async fn a_failure_stops_what_waits_on_it_and_the_rest_goes_on() {
     let files = ["stops", "goes"].map(|account| {
         world(account)
             .borrow_mut()
@@ -470,6 +472,8 @@ ttl = 2
 zone = "a"
 value = "v"
 ttl = 3
+[settings]
+s = "on"
 "#;
         (account, file)
     });
@@ -487,25 +491,32 @@ ttl = 3
             "mem/goes/record/r1 created 2",
             "mem/goes/record/r2 created 3",
             "mem/goes/record/r3 created 4",
+            "mem/goes/setting/s created 5",
             "mem/stops/record/r1 created 2",
             "mem/stops/record/r2 failed refused: create record/r2",
-            "mem/stops/record/r3 left an earlier change of the account failed",
+            "mem/stops/record/r3 left an earlier change it waits on failed",
+            "mem/stops/setting/s created 3",
         ]
     );
     assert!(observed.get::<Record>("stops", &"r3".to_owned()).is_none());
     assert!(observed.get::<Record>("goes", &"r3".to_owned()).is_some());
 }
 
+// A list that fails, or outlasts its limit, fails its kind and each kind after it: each object
+// they declare fails, and a kind that declares none is noted unread; the other kinds and
+// accounts plan.
 #[tokio::test(start_paused = true)]
-async fn a_list_that_outlasts_its_limit_leaves_its_account_unread() {
+async fn a_list_that_outlasts_its_limit_fails_its_kind() {
     world("slow").borrow_mut().hang = true;
-    let accounts = accounts(&[("slow", ""), ("quick", "")]);
+    let accounts = accounts(&[("slow", "zones = [\"a\"]"), ("quick", "zones = [\"a\"]")]);
     let plan = planned(&accounts).await;
-    let [failed] = plan.failed() else {
-        panic!("one account is unread")
-    };
-    assert_eq!(failed.account, "slow");
-    assert!(matches!(failed.failure, Failure::Unknown(_)));
+    expect![[r#"
+        mem/quick/zone/a create
+        mem/slow/zone/a failed unknown: zone: hung
+        note mem/slow record: not read: unknown: zone: hung
+        note mem/slow setting: not read: unknown: setting: timed out after 1s
+    "#]]
+    .assert_eq(&render(&plan));
 }
 
 mod cycle {
@@ -589,7 +600,7 @@ fn a_file_the_provider_does_not_read_is_refused() {
 }
 
 #[tokio::test]
-async fn an_object_that_fails_to_read_stops_its_account_and_is_shown() {
+async fn an_object_that_fails_to_read_stops_its_kind_and_is_shown() {
     world("unread")
         .borrow_mut()
         .fail
@@ -606,7 +617,7 @@ async fn an_object_that_fails_to_read_stops_its_account_and_is_shown() {
         reports,
         [
             "mem/unread/zone/b failed refused: list b",
-            "mem/unread/zone/a left an earlier change of the account failed",
+            "mem/unread/zone/a left an earlier change it waits on failed",
         ]
     );
 }

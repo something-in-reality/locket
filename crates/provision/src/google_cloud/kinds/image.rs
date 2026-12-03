@@ -23,7 +23,7 @@ impl Kind for Image {
     }
 
     async fn list(c: &Client<'_, Self>, _: &[(Key, Known<()>)]) -> Call<Listing<Self>> {
-        let images = c.project_images().await?;
+        let images = c.read_images().await?;
         c.sorted(images.into_iter().map(|image| {
             let name = image.name.clone().unwrap_or_default();
             Found {

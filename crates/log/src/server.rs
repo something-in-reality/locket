@@ -131,6 +131,22 @@ impl Server {
         }
     }
 
+    /// Returns the server with its store on `machine`, an identity of the machine that holds no
+    /// disk of it, before it serves: a store first records it; a store recorded on another
+    /// machine, as one restored from a disk's snapshot onto a new machine, takes a new log id, so
+    /// the log is as the snapshot holds it and every fold and replica of it starts again from the
+    /// first offset. `None` changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Store`](crate::Error::Store) if the machine or the id cannot be stored.
+    pub fn machine(self, machine: Option<&str>) -> Result<Server> {
+        if let Some(machine) = machine {
+            self.store.place(machine)?;
+        }
+        Ok(self)
+    }
+
     /// Creates the store in `dir` as a replica, unless a store is there, so a process that opens
     /// it follows the log and never leads an empty one.
     ///
@@ -165,8 +181,9 @@ impl Server {
     /// Follows the log at `log`, dialled with `endpoint`, into this store from its end, until the
     /// leader's end marker; then leads from it.
     ///
-    /// Each record is stored at its offset; an empty store adopts the log's id, and a store the
-    /// log ended on first becomes a replica. Returns the marker for the caller to acknowledge
+    /// Each record is stored at its offset; an empty store adopts the log's id, a replica
+    /// holding another id's records discards them and follows from the first offset, and a store
+    /// the log ended on first becomes a replica. Returns the marker for the caller to acknowledge
     /// ([`Ended::acknowledge`]) once it serves the log; a store already leading at the marker's
     /// offset takes it again. While the log does not answer, the stream is reopened after the
     /// backoff; records stored before a stream ends stay stored.
@@ -174,7 +191,8 @@ impl Server {
     /// # Errors
     ///
     /// - [`Error::Refused`](crate::Error::Refused) if the log refuses this follower.
-    /// - [`Error::Layout`](crate::Error::Layout) if the store holds another log's records.
+    /// - [`Error::Layout`](crate::Error::Layout) if the store, not a replica, holds another log's
+    ///   records.
     /// - [`Error::Unwritable`](crate::Error::Unwritable) or [`Error::Store`](crate::Error::Store)
     ///   if a record or the lead cannot be stored.
     pub async fn follow(&self, endpoint: &Endpoint, log: Id<identity::Log>) -> Result<Ended> {
@@ -184,7 +202,7 @@ impl Server {
         let client = dial(endpoint, log).client();
         let mut backoff = BACKOFF.build();
         let mut keyspaces = HashMap::new();
-        loop {
+        'follow: loop {
             let from = *self.store.end().borrow();
             let opened = client.bidi_streaming(Follow { from }, BUFFER, BUFFER).await;
             let (acknowledge, mut followed) = match opened {
@@ -201,7 +219,12 @@ impl Server {
                     break None;
                 };
                 match item {
-                    Followed::Opened(id) => self.store.adopt(id)?,
+                    Followed::Opened(id) => {
+                        if self.store.adopt(id).await? {
+                            info!("discarded the records of the log's previous id");
+                            continue 'follow;
+                        }
+                    }
                     Followed::Refused(reason) => return Err(Error::Refused { reason }),
                     Followed::Record(topic, record) => {
                         backoff = BACKOFF.build();
@@ -485,7 +508,9 @@ impl Server {
     }
 
     /// Sends the topic's records from the offset asked for: those stored when the subscription
-    /// opens, the catch-up marker, then each as it is stored.
+    /// opens, the catch-up marker, then each as it is stored. Once the store takes another id, as
+    /// a replica does after its leader's restore, it sends the reset and the new log's records
+    /// from the first offset in the same way.
     ///
     /// A subscription never creates storage. A store failure ends the stream unanswered, and the
     /// subscriber subscribes again.
@@ -499,7 +524,7 @@ impl Server {
             tx.send(Item::Refused(reason)).await.ok();
             return;
         }
-        let id = self.store.id();
+        let mut id = self.store.id();
         let (opened, mut next) = match log {
             Some(followed) if followed != id => (Item::Reset(id), Offset::default()),
             _ => (Item::Opened(id), from),
@@ -510,6 +535,15 @@ impl Server {
             return;
         }
         loop {
+            let held = self.store.id();
+            if held != id {
+                id = held;
+                next = Offset::default();
+                history = Some(*end.borrow_and_update());
+                if tx.send(Item::Reset(id)).await.is_err() {
+                    return;
+                }
+            }
             let records = match self.store.read(&topic, next, history).await {
                 Ok(records) => records,
                 Err(error) => {
@@ -662,7 +696,7 @@ mod tests {
     use irpc::channel::mpsc;
 
     use super::*;
-    use crate::Batch;
+    use crate::{Batch, Record};
 
     /// A payload of the test's topic.
     #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -925,6 +959,151 @@ mod tests {
         holds(&copy, 4).await;
         assert!(!following.is_finished(), "the replica follows the log");
         router.shutdown().await.expect("the router stops");
+    }
+
+    // A log's store restored from a snapshot onto another machine takes a new id: the replica
+    // discards the records it copied and copies the restored log, and a process's fold folds it
+    // again from the first offset; each holds the snapshot's records and those stored after.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_restored_log_is_followed_again_from_its_first_offset() {
+        let lookup = iroh::address_lookup::memory::MemoryLookup::new();
+        let (store, snapshot, replica_dir) = (
+            tempfile::tempdir().expect("a directory"),
+            tempfile::tempdir().expect("a directory"),
+            tempfile::tempdir().expect("a directory"),
+        );
+        let log = log_id();
+        let (process, replica) = (bound(3, &lookup).await, bound(4, &lookup).await);
+        let copying = replica.id();
+        let follows =
+            move |endpoint: &EndpointId| (*endpoint == copying).then_some(Follower::Replica);
+        let leader = |dir: &Path, machine| {
+            Server::open(dir, |_, _| true)
+                .expect("the store")
+                .machine(Some(machine))
+                .expect("the machine")
+                .follows(follows)
+        };
+        let notes = |fold: &watch::Receiver<Vec<Record<Note>>>| {
+            fold.borrow()
+                .iter()
+                .map(|note| note.payload.0)
+                .collect::<Vec<_>>()
+        };
+        let reached = |mut fold: watch::Receiver<Vec<Record<Note>>>, expected: Vec<u32>| async move {
+            let reached = fold.wait_for(|folded| {
+                folded
+                    .iter()
+                    .map(|note| note.payload.0)
+                    .eq(expected.iter().copied())
+            });
+            let reached = tokio::time::timeout(Duration::from_secs(30), reached)
+                .await
+                .map(|folded| folded.map(drop));
+            let folded = notes(&fold);
+            assert!(
+                matches!(reached, Ok(Ok(()))),
+                "the fold reaches {expected:?}: {folded:?}"
+            );
+        };
+
+        let first = leader(store.path(), "first");
+        let router = serve(&first, bound(1, &lookup).await, &ALPNS);
+        let path = replica_dir.path().join("log");
+        Server::create_replica(&path).expect("the replica");
+        let copy = Server::open(&path, |_, _| true)
+            .expect("the replica's store")
+            .follows(follows);
+        let following = tokio::spawn({
+            let copy = copy.clone();
+            async move { copy.follow(&replica, log).await }
+        });
+        let client = Log::new(process, log);
+        let writer = client.writer();
+        writer
+            .commit(Batch::new().put(&Note(0)))
+            .await
+            .expect("a batch");
+        router.shutdown().await.expect("the router stops");
+        drop((router, first));
+        copied(store.path(), snapshot.path()).await;
+
+        let first = leader(store.path(), "first");
+        let router = serve(&first, bound(1, &lookup).await, &ALPNS);
+        writer
+            .commit(Batch::new().put(&Note(1)))
+            .await
+            .expect("a batch");
+        let fold = client
+            .fold(Vec::<Record<Note>>::push)
+            .await
+            .expect("the fold");
+        assert_eq!(notes(&fold), [0, 1]);
+        let copied_fold = copy
+            .client(&bound(5, &lookup).await)
+            .fold(Vec::<Record<Note>>::push)
+            .await
+            .expect("the replica's fold");
+        reached(copied_fold.clone(), vec![0, 1]).await;
+        router.shutdown().await.expect("the router stops");
+        drop((router, first));
+        released(store.path()).await;
+
+        let restored = leader(snapshot.path(), "second");
+        let router = serve(&restored, bound(1, &lookup).await, &ALPNS);
+        writer
+            .commit(Batch::new().put(&Note(2)))
+            .await
+            .expect("a batch");
+        reached(fold, vec![0, 2]).await;
+        reached(copied_fold, vec![0, 2]).await;
+        assert!(
+            !following.is_finished(),
+            "the replica follows the restored log"
+        );
+        router.shutdown().await.expect("the router stops");
+    }
+
+    /// Waits until no store holds the lock of the store in `dir`: a dropped store's writer
+    /// thread holds it until it exits.
+    async fn released(dir: &Path) {
+        let lock = dir.join("lock");
+        let held = || {
+            std::fs::File::options()
+                .read(true)
+                .write(true)
+                .open(&lock)
+                .is_ok_and(|file| file.try_lock().is_err())
+        };
+        while held() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Copies the store in `from`, once released, into `to`, as a snapshot of its disk holds it.
+    async fn copied(from: &Path, to: &Path) {
+        released(from).await;
+        for entry in walk(from) {
+            let target = to.join(entry.strip_prefix(from).expect("below the store"));
+            if entry.is_dir() {
+                std::fs::create_dir_all(&target).expect("a directory");
+            } else {
+                std::fs::copy(&entry, &target).expect("a copy");
+            }
+        }
+    }
+
+    /// Returns every path below `dir`, each directory before its entries.
+    fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
+        let mut paths = Vec::new();
+        for entry in std::fs::read_dir(dir).expect("a directory") {
+            let path = entry.expect("an entry").path();
+            paths.push(path.clone());
+            if path.is_dir() {
+                paths.extend(walk(&path));
+            }
+        }
+        paths
     }
 
     // The end marker is taken again: a follower that leads from the marker and stops before it

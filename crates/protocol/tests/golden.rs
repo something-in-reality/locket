@@ -1,7 +1,7 @@
 //! The records are known answers: each one's bytes are the version, then postcard's encoding of
 //! its fields, framed by hand below.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use identity::{Format, Host, Id, Name};
 use log::Offset;
@@ -298,21 +298,21 @@ fn progress_is_the_known_answer() {
     }
 }
 
-// Version 1, the key and the value as an option, each bytes with their length, then the blobs:
-// their count and each hash's 32 bytes. A deleted key's value is `None`.
+// Version 2, the key as bytes with their length, the value as an option of its WAVE text, then
+// the blobs: their count and each hash's 32 bytes. A deleted key's value is `None`.
 #[test]
 fn entry_is_the_known_answer() {
     let entry = app::Entry {
         key: b"page".to_vec(),
-        value: Some(b"two".to_vec()),
+        value: Some("\"two\"".to_owned()),
         blobs: vec![iroh_blobs::Hash::from_bytes([0x0b; 32])],
     };
     known(
         &entry,
         &format!(
-            "00{}01{}01{}",
+            "01{}01{}01{}",
             string("page"),
-            string("two"),
+            string("\"two\""),
             "0b".repeat(32)
         ),
     );
@@ -321,40 +321,46 @@ fn entry_is_the_known_answer() {
         blobs: Vec::new(),
         ..entry
     };
-    known(&deleted, &format!("00{}0000", string("page")));
+    known(&deleted, &format!("01{}0000", string("page")));
 }
 
-// Version 1, the app's name, the input, the handled offset as a varint, then the topics: their
+// Version 2, the input, the handled and the committed offsets as varints, then the topics: their
 // count and each as its text.
 #[test]
 fn position_is_the_known_answer() {
     let position = app::Position {
-        app: name("site"),
         input: "feed/items".to_owned(),
         handled: Offset::from(300),
+        committed: Offset::from(200),
         topics: ["site/pages".to_owned()].into(),
     };
     known(
         &position,
         &format!(
-            "00{}{}ac0201{}",
-            string("site"),
+            "01{}ac02c80101{}",
             string("feed/items"),
             string("site/pages")
         ),
     );
 }
 
-// Version 1, then the failed apps: their count, and each app's name and why.
+// Version 1, then the apps: their count and each name; then the failed apps: their count, and
+// each app's name and why.
 #[test]
 fn load_is_the_known_answer() {
-    known(&app::Load::default(), "0000");
+    known(&app::Load::default(), "000000");
     let failed = app::Load {
+        apps: BTreeSet::from([name("site")]),
         failed: BTreeMap::from([(name("site"), "no component".to_owned())]),
     };
     known(
         &failed,
-        &format!("0001{}{}", string("site"), string("no component")),
+        &format!(
+            "0001{}01{}{}",
+            string("site"),
+            string("site"),
+            string("no component")
+        ),
     );
 }
 
