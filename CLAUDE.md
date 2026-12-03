@@ -103,6 +103,7 @@ accounts/<provider>/token.secret    the provider's one sealed token
 | | `nixpkgs`, `nix-darwin`, `relay` | The inputs and the relay |
 | | `state-version` | One per class of host the locket has; a host states none |
 | | `modules` | Modules whose parts' `locket` module states what the locket holds beside its hosts; none when absent |
+| | `archive` | Where the store keeps every blob besides its hosts' disks: `{ project = "<project>" }`, a Cloud Storage bucket in that Google Cloud project, used by the store hosts running in it; none when absent |
 | `[roles]` | `store` | Hosts that hold the object store; the first holds the log. A Mac may be one |
 | | `builder` | NixOS hosts, in order |
 | | `gateway` | The public edge: one Google Cloud host at most |
@@ -276,11 +277,14 @@ builds them. A host's system is not a job.
 
 ### Archive
 
-A cloud store host keeps its blobs in its project's bucket, `<project>-<locket>`, which `deploy`
-declares with the host's service account (`provision`'s `google_cloud`); its disk is a cache of
-the bucket. The store uploads what it keeps, drops archived blobs while free space is under
-`object::Archive`'s `min_free`, and restores a blob its disk lacks from there (`object`). Any
-other host has none, and its disk holds all its store keeps.
+`[locket] archive` names the project of a store host; each store host running in it keeps its
+blobs in the bucket `<project>-<locket>`, which `deploy` declares with the hosts' service account
+(`provision`'s `google_cloud`), and its disk is a cache of the bucket. The store uploads what it
+keeps, drops archived blobs while free space is under `object::Archive`'s `min_free`, and
+restores a blob its disk lacks from there (`object`). Any other host, and every host of a locket
+that states no archive, has none, and its disk holds all its store keeps. `deploy` never removes
+the bucket: without the key the plan removes the service account, and the project's read notes
+the bucket.
 
 ### SSH
 

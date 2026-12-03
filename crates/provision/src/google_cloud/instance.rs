@@ -89,7 +89,8 @@ pub struct Host {
     pub architecture: Architecture,
     /// What its firewall rule admits from anywhere.
     pub ports: Vec<Port>,
-    /// Whether it holds the locket's store, and so runs as the archive's service account.
+    /// Whether it holds the locket's store and archives in the project, and so runs as the
+    /// archive's service account.
     pub store: bool,
 }
 

@@ -54,6 +54,7 @@ pub struct Locket {
     modules: Vec<String>,
     hosts: BTreeMap<Name, Host>,
     gateway: Option<Name>,
+    archive: Option<String>,
     apps: BTreeMap<AppName, App>,
     secrets: Vec<Secret>,
     log: Sealed,
@@ -128,6 +129,10 @@ impl Locket {
             locket: pinned,
             hosts,
             gateway,
+            archive: declared
+                .archive
+                .as_ref()
+                .map(|archive| archive.project.clone()),
             apps,
             secrets,
             directory: manifest.directory,
@@ -202,14 +207,18 @@ impl Locket {
         self.gateway.as_ref().map(|name| &self.hosts[name])
     }
 
-    /// Returns the bucket the blob store of `host` archives in: on a store host of a Google Cloud
-    /// project, `gs://<bucket>`, the bucket every store host of the project shares
-    /// ([`google_cloud::archive`]); `None` on any other host.
+    /// Returns the bucket the blob store of `host` archives in: on a store host running in the
+    /// project of `[locket] archive`, `gs://<bucket>`, the bucket of the locket in that project
+    /// ([`google_cloud::archive`]); `None` on any other host, and on every host of a locket that
+    /// states no archive.
     #[must_use]
     pub fn archive(&self, host: &Host) -> Option<Url> {
         let Machine::Cloud(cloud) = host.machine() else {
             return None;
         };
+        if self.archive.as_deref() != Some(cloud.project()) {
+            return None;
+        }
         let mut store = self.topology.roles().store();
         if !store.any(|name| name == host.name()) {
             return None;

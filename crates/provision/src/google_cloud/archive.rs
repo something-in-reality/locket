@@ -8,16 +8,17 @@
 //! without a host's; it is created in the region of the project's first store host, which it
 //! keeps, with uniform bucket-level access, public access prevented, soft delete of
 //! [`RETENTION`], and a lifecycle rule that aborts a multipart upload left incomplete for a day.
-//! Its removal deletes every object in it and the bucket, each restorable for the retention.
+//! `deploy` never removes it: the project's read lists it only when the locket declares it, and
+//! notes it otherwise.
 
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
 
 use crate::google;
 use crate::http::{self, Answer, Api, Call, Failure};
-use crate::kind::{Effects, Info, Step};
+use crate::kind::{Info, Step};
 use crate::mark;
-use crate::plan::{Fields, Listed};
+use crate::plan::{Fields, Listed, Note};
 use crate::resource::Kind as ResourceKind;
 
 use super::staging::Storage;
@@ -27,15 +28,9 @@ use super::{Client, Kind, Locket};
 /// What the plan knows of the locket's service account in a project.
 pub(super) const ACCOUNT: Info = Info::new(Step::ServiceAccount);
 
-/// What the plan knows of the locket's archive in a project: its removal deletes its objects.
-pub(super) const ARCHIVE: Info = Info {
-    effects: Effects {
-        update: None,
-        replace: "replace, deleting its objects, restorable for 90 days",
-        remove: "deleting its objects, restorable for 90 days",
-    },
-    ..Info::new(Step::Archive)
-};
+/// What the plan knows of the locket's archive in a project: changed in place, and never
+/// replaced or removed.
+pub(super) const ARCHIVE: Info = Info::new(Step::Archive);
 
 /// The archive's fields: its location, which only its creation reads, its soft delete's
 /// retention in seconds, and the members of [`ROLE`].
@@ -45,8 +40,7 @@ pub(super) const MEMBERS: &str = "members";
 
 /// How long Cloud Storage keeps an object or the bucket deleted from the archive restorable: 90
 /// days, the longest it takes. Nothing deletes from the archive in its use, so the retention
-/// costs only after a mistake, a removed archive among them, and the longest gives the most
-/// time to notice it.
+/// costs only after a mistake, and the longest gives the most time to notice it.
 pub(super) const RETENTION: u64 = 90 * 24 * 60 * 60;
 
 /// The role on the archive its service account holds: reading, writing, listing and deleting
@@ -186,16 +180,28 @@ impl Client<'_> {
         http::call::<Iam, Json>(request).await.map(drop)
     }
 
-    /// Returns the locket's archive among `buckets`, the project's, with the members of its
-    /// [`ROLE`], when the project holds it.
-    pub(super) async fn archive(&self, buckets: &[Bucket]) -> Call<Option<Listed>> {
+    /// Returns the locket's archive among `buckets`, the project's, when the project holds it:
+    /// listed with the members of its [`ROLE`] when `declared`, and otherwise a note, so no plan
+    /// removes it.
+    pub(super) async fn archive(
+        &self,
+        buckets: &[Bucket],
+        declared: bool,
+    ) -> Call<(Option<Listed>, Option<Note>)> {
         let name = super::archive(&self.project, &self.locket.name);
         let bucket = buckets
             .iter()
             .find(|bucket| bucket.name == name && self.locket.labels(&bucket.labels));
         match bucket {
-            Some(bucket) => self.archive_listed(bucket).await.map(Some),
-            None => Ok(None),
+            Some(bucket) if declared => Ok((Some(self.archive_listed(bucket).await?), None)),
+            Some(bucket) => {
+                let text = format!(
+                    "project `{}` holds archive `{}`, which deploy never removes",
+                    self.project, bucket.name
+                );
+                Ok((None, Some(Note { kind: None, text })))
+            }
+            None => Ok((None, None)),
         }
     }
 

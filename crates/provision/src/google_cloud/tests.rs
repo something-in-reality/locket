@@ -521,11 +521,11 @@ async fn serve_lists(server: &MockServer) {
 
 /// Returns the lines of what `locket`'s read of the project lists, each listed object's kind,
 /// id and fields, and its notes.
-async fn listed_by(locket: Locket) -> (Vec<String>, Vec<String>) {
+async fn listed_by(locket: Locket, scope: &[&Kind]) -> (Vec<String>, Vec<String>) {
     let server = MockServer::start().await;
     serve_lists(&server).await;
     let listing = client_of(&server, locket, None)
-        .read(&[])
+        .read(scope)
         .await
         .expect("a read");
     let listed = listing
@@ -566,7 +566,7 @@ async fn each_locket_reads_its_own_objects() {
         "undeclared image debian-custom debian-custom {}",
         "undeclared bucket acme-infra-locket-mail acme-infra-locket-mail {}",
     ];
-    let (listed, notes) = listed_by(dev()).await;
+    let (listed, notes) = listed_by(dev(), &[]).await;
     let (own, rest): (Vec<String>, Vec<String>) = listed
         .into_iter()
         .partition(|line| !line.starts_with("undeclared "));
@@ -596,7 +596,7 @@ async fn each_locket_reads_its_own_objects() {
              Google",
         ]
     );
-    let (listed, _) = listed_by(ops()).await;
+    let (listed, _) = listed_by(ops(), &[&Kind::Archive]).await;
     let (theirs, rest): (Vec<String>, Vec<String>) = listed
         .into_iter()
         .partition(|line| !line.starts_with("undeclared "));
@@ -1590,9 +1590,10 @@ async fn serve_empty(server: &MockServer, buckets: Json) {
         .await;
 }
 
-// A read lists the locket's service account by its mark and its archive by its label, with
-// the members of the archive's role; another locket's archive and an unmarked service account
-// are left.
+// A read lists the locket's service account by its mark and, when the locket declares it, its
+// archive by its label, with the members of the archive's role; another locket's archive and an
+// unmarked service account are left. An archive the locket does not declare is a note, so no
+// plan removes it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_read_lists_the_archive_and_its_service_account() {
     let server = MockServer::start().await;
@@ -1616,7 +1617,7 @@ async fn a_read_lists_the_archive_and_its_service_account() {
                 { "email": format!("deploy@{PROJECT}.iam.gserviceaccount.com") },
             ],
         })))
-        .expect(1)
+        .expect(2)
         .mount(&server)
         .await;
     Mock::given(method("GET"))
@@ -1633,7 +1634,9 @@ async fn a_read_lists_the_archive_and_its_service_account() {
         .expect(1)
         .mount(&server)
         .await;
-    let listing = client(&server, None).read(&[]).await.expect("a read");
+    let client = client(&server, None);
+    let listing = client.read(&[&Kind::Archive]).await.expect("a read");
+    assert!(listing.notes.is_empty(), "{:?}", listing.notes);
     let lines: Vec<String> = listing
         .listed
         .iter()
@@ -1652,6 +1655,14 @@ async fn a_read_lists_the_archive_and_its_service_account() {
                 store_email()
             ),
         ]
+    );
+    let listing = client.read(&[]).await.expect("a read");
+    let kinds: Vec<String> = listing.listed.iter().map(kind_of).collect();
+    assert_eq!(kinds, ["service_account"]);
+    let notes: Vec<String> = listing.notes.into_iter().map(|note| note.text).collect();
+    assert_eq!(
+        notes,
+        ["project `acme-infra` holds archive `acme-infra-dev`, which deploy never removes"]
     );
 }
 

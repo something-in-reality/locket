@@ -120,7 +120,8 @@ struct Hypervisor {
 
 /// Returns what the process of `host`, a host of `declaration`, reads of it but its secrets, which
 /// `lib.compose` adds: its users, the roles it holds, on the log's host the log's credential, on
-/// the gateway's host what it serves, and on a store host of a Google Cloud project its archive.
+/// the gateway's host what it serves, and on a store host running in the project of `[locket]
+/// archive` its archive.
 #[must_use]
 pub fn process(declaration: &Locket, host: &Host) -> Process {
     let roles = declaration.topology().roles();
@@ -415,11 +416,11 @@ mod tests {
         assert_eq!(hosts.as_array().map(Vec::len), Some(2), "{rendered}");
     }
 
-    // A store host of a Google Cloud project renders the bucket of its project and locket as its
-    // archive; a cloud host that holds no store and a store host that is no cloud host render
-    // none.
+    // A store host running in the project of `[locket] archive` renders the bucket of that
+    // project and the locket as its archive; a cloud host that holds no store and a store host
+    // that is no cloud host render none, and with no `archive` stated no host renders one.
     #[test]
-    fn a_cloud_store_host_renders_its_archive() {
+    fn a_store_host_in_the_archives_project_renders_it() {
         let declaration = tempfile::tempdir().expect("a directory");
         copy(&fixture(), declaration.path());
         let accounts = declaration.path().join("accounts/google-cloud");
@@ -434,17 +435,26 @@ mod tests {
             "store   = [\"dev-3\", \"local-server\", \"vault\"]",
             1,
         ) + &format!("\n[hosts.vault]\n{cloud}\n[hosts.edge]\n{cloud}");
-        fs::write(&file, manifest).expect("the file");
-        let declaration = Locket::open(&file, &known_root()).expect("the edited fixture");
-        let archive = |name: &str| {
-            let host = declaration
-                .host(&name.parse().expect("a name"))
-                .expect("a host");
-            process(&declaration, host).archive.map(String::from)
+        let archives = |manifest: &str| {
+            fs::write(&file, manifest).expect("the file");
+            let declaration = Locket::open(&file, &known_root()).expect("the edited fixture");
+            ["vault", "edge", "dev-3"].map(|name| {
+                let host = declaration
+                    .host(&name.parse().expect("a name"))
+                    .expect("a host");
+                process(&declaration, host).archive.map(String::from)
+            })
         };
-        assert_eq!(archive("vault").as_deref(), Some("gs://acme-infra-dev"));
-        assert_eq!(archive("edge"), None);
-        assert_eq!(archive("dev-3"), None);
+        assert_eq!(archives(&manifest), [None, None, None]);
+        let stated = manifest.replacen(
+            "[locket]\n",
+            "[locket]\narchive = { project = \"acme-infra\" }\n",
+            1,
+        );
+        assert_eq!(
+            archives(&stated),
+            [Some(String::from("gs://acme-infra-dev")), None, None]
+        );
     }
 
     // A guest with nested virtualization renders it among its hypervisor's guests; one without

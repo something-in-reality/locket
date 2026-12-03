@@ -1106,6 +1106,65 @@ async fn cloud_hosts_declare_their_projects_resources() {
     .assert_eq(&render(&refused));
 }
 
+// A store host on Google Cloud declares the archive and its service account only when `[locket]
+// archive` names its project; without the key its project holds neither, and its instance runs
+// as no service account.
+#[test]
+fn the_archive_is_declared_by_the_lockets_file() {
+    let dir = fixture_copy();
+    rewrite(dir.path(), MANIFEST, |text| {
+        text.replace(
+            r#"store   = ["dev-3", "local-server"]"#,
+            r#"store   = ["dev-3", "local-server", "forge"]"#,
+        ) + "\n[hosts.forge]\nsystem = { project = \"acme-infra\", zone = \"us-central1-a\", \
+               machine-type = \"c4a-standard-4\", disk = \"100GiB\" }\n"
+    });
+    let projects = dir.path().join("accounts/google-cloud");
+    fs::create_dir_all(&projects).expect("the provider");
+    fs::write(projects.join("acme-infra.toml"), "").expect("the project");
+    let requirements = BTreeMap::from([(name("forge"), Requirements::default())]);
+    let (records, previous) = (Records::new(), BTreeMap::new());
+    let declared = |dir: &Path| {
+        let declaration = open(dir).expect("the declaration");
+        let evaluated = Hosts::Evaluated {
+            locket: &declaration,
+            records: &records,
+            requirements: &requirements,
+            previous: &previous,
+        };
+        let accounts =
+            declaration::accounts(dir, &known_root(), evaluated, None).expect("the accounts");
+        let resources = accounts.declared().resources().clone();
+        let archive = ["archive", "service_account"].map(|kind| {
+            resources
+                .keys()
+                .any(|resource| resource.to_string() == format!("google-cloud/acme-infra/{kind}"))
+        });
+        let (_, instance) = resources
+            .iter()
+            .find(|(resource, _)| resource.to_string() == "google-cloud/acme-infra/instance/forge")
+            .expect("the instance");
+        let account = instance
+            .get("serviceAccount")
+            .and_then(serde_json::Value::as_str);
+        (archive, account.map(str::to_owned))
+    };
+    assert_eq!(declared(dir.path()), ([false, false], None));
+    rewrite(dir.path(), MANIFEST, |text| {
+        text.replacen(
+            "[locket]\n",
+            "[locket]\narchive = { project = \"acme-infra\" }\n",
+            1,
+        )
+    });
+    let (archive, account) = declared(dir.path());
+    assert_eq!(archive, [true, true]);
+    assert_eq!(
+        account.as_deref(),
+        Some("dev-store@acme-infra.iam.gserviceaccount.com")
+    );
+}
+
 // A host runs the apps its `apps` names, each `apps/<app>.nix`; an app no host names is still
 // read. An app a host names without its file is refused naming the file to write, and an app
 // whose domain no zone of `accounts/cloudflare/` holds is refused.

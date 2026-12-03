@@ -18,10 +18,11 @@
 //! # The archive
 //!
 //! An on-disk store may have an [`Archive`]: a bucket, any [`object_store::ObjectStore`], that
-//! holds every blob the store keeps, of which the store's disk is a cache. A store host of a
-//! Google Cloud project archives in its project's bucket, which [`bucket`] opens from its URL,
-//! `gs://<bucket>`, authenticated as the instance's service account through the metadata server;
-//! every other store has none, and its disk holds all it keeps. Only a store with an archive
+//! holds every blob the store keeps, of which the store's disk is a cache. A store host running
+//! in the Google Cloud project the locket's `[locket] archive` names archives in the locket's
+//! bucket there, which [`bucket`] opens from its URL, `gs://<bucket>`, authenticated as the
+//! instance's service account through the metadata server; every other store has none, and its
+//! disk holds all it keeps. Only a store with an archive
 //! reaches the bucket: other hosts fetch from store hosts over iroh as before.
 //!
 //! - **Keys.** Each blob is the object `blobs/<hash>`, its BLAKE3 in hex. Writes are

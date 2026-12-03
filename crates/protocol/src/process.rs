@@ -49,8 +49,8 @@ pub struct Process {
     /// The host's services the gateway reaches over TCP, `locket.listeners`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub listeners: Vec<Listener>,
-    /// On a store host of a Google Cloud project alone, the bucket it archives its blobs in,
-    /// `gs://<bucket>`, which `object::bucket` opens.
+    /// On a store host running in the project the locket's `archive` names alone, the bucket it
+    /// archives its blobs in, `gs://<bucket>`, which `object::bucket` opens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive: Option<url::Url>,
 }

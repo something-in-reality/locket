@@ -253,6 +253,17 @@ pub(crate) struct Locket {
     /// The modules whose parts' `locket` module states what the locket holds beside its hosts.
     #[serde(default)]
     pub(crate) modules: Vec<ModuleName>,
+    /// Where the object store keeps every blob beside its hosts' disks, or nowhere if absent.
+    pub(crate) archive: Option<Archive>,
+}
+
+/// `[locket] archive`, `{ project = "<project>" }`: a Cloud Storage bucket in the Google Cloud
+/// project `project`, which the store hosts running in it archive their blobs in.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Archive {
+    /// The project, one a store host runs in.
+    pub(crate) project: String,
 }
 
 impl Document {
@@ -324,6 +335,17 @@ impl Document {
                     "invalid hypervisor `{}` of host `{host}`: not a declared Mac",
                     guest.hypervisor
                 )));
+            }
+        }
+        if let Some(archive) = &self.locket.archive {
+            let project = archive.project.as_str();
+            let runs_in = |host: &Name| matches!(&self.hosts[host].machine, Machine::Cloud(cloud) if cloud.project() == project);
+            if !self.roles.topology.store().any(runs_in) {
+                return Err(Error::declared_with_help(
+                    format!("invalid archive project `{project}`: no store host runs in it"),
+                    "a store host reaches its archive as its instance's service account, so the \
+                     archive is in a store host's project",
+                ));
             }
         }
         if let [_, second, ..] = self.roles.gateway.as_slice() {
@@ -876,6 +898,54 @@ mod tests {
         let kind = |host: &str| document.hosts[&name(host)].machine.to_string();
         let kinds = ["laptop", "a", "guest", "forge"].map(kind);
         assert_eq!(kinds, ["macOS", "aarch64-linux", "laptop", "GCP"]);
+    }
+
+    // `[locket] archive` names the project of a store host; a project no store host runs in is
+    // refused, naming why, and a locket that states none has none.
+    #[test]
+    fn the_archive_is_in_a_store_hosts_project() {
+        let cloud = |project: &str| {
+            format!(
+                "system = {{ project = \"{project}\", zone = \"us-central1-a\", \
+                 machine-type = \"c4a-standard-4\", disk = \"100GiB\" }}\n"
+            )
+        };
+        let text = |archive: &str| {
+            with("store = [\"a\", \"vault\"]").replacen(
+                "[locket]\n",
+                &format!("[locket]\n{archive}"),
+                1,
+            ) + "[hosts.vault]\n"
+                + &cloud("acme-infra")
+                + "[hosts.edge]\n"
+                + &cloud("acme-edge")
+        };
+        let none = parse(&text("")).expect("no archive");
+        assert_eq!(none.locket.archive, None);
+        let stated = parse(&text("archive = { project = \"acme-infra\" }\n")).expect("an archive");
+        let project = stated.locket.archive.map(|archive| archive.project);
+        assert_eq!(project.as_deref(), Some("acme-infra"));
+        for project in ["acme-edge", "acme-other"] {
+            let refusal = parse(&text(&format!("archive = {{ project = \"{project}\" }}\n")))
+                .expect_err(project);
+            assert_eq!(
+                refusal.to_string(),
+                format!("invalid archive project `{project}`: no store host runs in it")
+            );
+            assert_eq!(
+                refusal.help(),
+                Some(
+                    "a store host reaches its archive as its instance's service account, so the \
+                     archive is in a store host's project"
+                )
+            );
+        }
+        let unknown = parse(&text("archive = { bucket = \"b\" }\n")).expect_err("a bucket");
+        assert!(
+            chain(&unknown).contains("unknown field `bucket`"),
+            "{}",
+            chain(&unknown)
+        );
     }
 
     // A cloud host's project is one the accounts declare; another is refused, naming the file

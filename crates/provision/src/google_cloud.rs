@@ -19,9 +19,10 @@
 //! `<locket>`, with a subnet in each region, MTU 1500; and per host `<locket>-<host>`: an
 //! external premium address in the host's region, a firewall rule that admits from anywhere the
 //! host's [`Port`]s, those its system's firewall admits, and the instance, on that network and
-//! address, tagged by its name, with no metadata. A project with a store host of the locket
-//! holds its archive ([`archive`]): the bucket `<project>-<locket>` the store hosts keep their
-//! blobs in, deleted objects restorable for 90 days, and the service account `<locket>-store` they run as, with Cloud Storage's
+//! address, tagged by its name, with no metadata. A project a store host archives in
+//! ([`Host::store`]) holds its archive ([`archive`]): the bucket `<project>-<locket>` the store
+//! hosts keep their blobs in, deleted objects restorable for 90 days, which `deploy` never
+//! removes, and the service account `<locket>-store` they run as, with Cloud Storage's
 //! read-write scope, the bucket's one member; any other instance runs as no service account. A
 //! locket whose names Compute, Cloud Storage or IAM would refuse is refused when its hosts are
 //! given ([`Locket::refused`]).
@@ -420,8 +421,8 @@ fn region(zone: &str) -> &str {
 
 /// Returns the resources `hosts`, of `locket`, declare in `project`, with their fields: the
 /// locket's network, when one names it, each host's address, firewall rule and instance, and,
-/// when a store host is among them, the archive and its service account, the archive in the
-/// first store host's region.
+/// when a host that archives in the project is among them, the archive and its service account,
+/// the archive in the first such host's region.
 ///
 /// # Errors
 ///
@@ -702,9 +703,9 @@ impl Provider for Client<'_> {
         }
     }
 
-    /// Lists the locket's network, addresses, firewall rules, instances, service account and
-    /// archive, and what its interrupted creations staged; nothing of another locket's or of
-    /// none. Of each instance of
+    /// Lists the locket's network, addresses, firewall rules, instances, service account, the
+    /// archive when `scope` holds it and a note of it otherwise, and what its interrupted
+    /// creations staged; nothing of another locket's or of none. Of each instance of
     /// `scope` the project does not hold whose image the locket does not keep, imports the
     /// instance when this machine gives the image, and fails it when the image fails to evaluate
     /// or this machine cannot give it ([`BootImage::unavailable`]), so nothing is made for it.
@@ -719,7 +720,8 @@ impl Provider for Client<'_> {
             self.project_buckets(),
             self.service_account(),
         )?;
-        let archive = self.archive(&buckets).await?;
+        let declared = scope.contains(&&Kind::Archive);
+        let (archive, kept) = self.archive(&buckets, declared).await?;
         let (images, others): (Vec<_>, Vec<_>) = held_images
             .into_iter()
             .partition(|image| self.locket.owns(image.description.as_deref()));
@@ -799,10 +801,12 @@ impl Provider for Client<'_> {
             .chain(archive)
             .chain(staged)
             .collect::<Vec<_>>();
+        let mut notes = found.notes;
+        notes.extend(kept);
         Ok(Listing {
             failed,
             imports,
-            notes: found.notes,
+            notes,
             ..Listing::from(listed)
         })
     }
@@ -853,7 +857,7 @@ impl Provider for Client<'_> {
             }
             Kind::Firewall { .. } => self.remove(Collection::Firewall, None, id).await,
             Kind::ServiceAccount => self.delete_service_account(id).await,
-            Kind::Archive => self.empty_and_delete(id).await,
+            Kind::Archive => unreachable!("a read lists the archive only when it is declared"),
             Kind::Instance { .. } => {
                 let (zone, name) = scoped()?;
                 self.remove(Collection::Instance, Some(zone), name).await
