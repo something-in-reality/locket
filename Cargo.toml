@@ -100,6 +100,9 @@ reflink-copy = "0.1.33"
 blake3 = "1"
 # A signing key a host derives by name, written as PKCS#8 PEM (RFC 8410).
 ed25519-dalek = { version = "3.0.0", default-features = false, features = ["pem", "zeroize"] }
+# A P-256 ECDSA key a host derives by name, written as PKCS#8 PEM, and the ES256 tokens it
+# signs.
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pem", "std"] }
 # The SHA-256 a NAR's hash is, which nix records of every store path.
 sha2 = "0.11"
 # nix's own base32, alphabet and bit order both: the digest of a store path and

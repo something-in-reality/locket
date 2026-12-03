@@ -162,6 +162,7 @@ in
                 "sealed"
                 "derived"
                 "ed25519"
+                "p256"
               ]
             );
             default = { };
@@ -178,8 +179,11 @@ in
               the host's services and across recreating the host, which no listed module may hold
               a file of; or `ed25519`, an Ed25519 signing key the host derives from its seed and
               the name in the same way, as an unencrypted PKCS#8 v1 PEM private key (RFC 8410),
-              whose public key `locket.dns` publishes as a DKIM record (`dkim = "<name>"`). A name
-              has one kind on a host, and is no user's name.
+              whose public key `locket.dns` publishes as a DKIM record (`dkim = "<name>"`); or
+              `p256`, a P-256 ECDSA signing key the host derives in the same way, as an
+              unencrypted PKCS#8 PEM private key, whose public key is the one a bucket of
+              `locket.buckets.<name>` admits a token signed by (`locket token`). A name has one
+              kind on a host, and is no user's name.
 
               The host opens each at `/run/locket/<name>`, root's. The service starts after
               `locket-secrets.service` has opened them, takes each through

@@ -149,6 +149,13 @@ fn fill(secrets: &Read, seed: &Seed<Host>, directory: &Path) -> Result<()> {
                     .with_context(|| format!("failed to encode signing key `{name}`"))?;
                 write(&path, pem.as_bytes(), None)?;
             }
+            Secret::P256 => {
+                let key = p256::SecretKey::from(seed.p256_key(name.as_str()));
+                let pem = key
+                    .to_pkcs8_pem(LineEnding::LF)
+                    .with_context(|| format!("failed to encode signing key `{name}`"))?;
+                write(&path, pem.as_bytes(), None)?;
+            }
         }
     }
     for (user, secrets) in &secrets.users {

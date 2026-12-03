@@ -120,7 +120,7 @@ impl Secrets {
     pub fn sealed(&self) -> impl Iterator<Item = &RekeyedSecret> {
         let services = self.services.values().filter_map(|secret| match secret {
             Secret::Sealed(secret) => Some(secret),
-            Secret::Derived | Secret::Ed25519 => None,
+            Secret::Derived | Secret::Ed25519 | Secret::P256 => None,
         });
         services.chain(self.users.values().flat_map(BTreeMap::values))
     }
@@ -129,7 +129,7 @@ impl Secrets {
 /// A secret a host's services read, by where the host has it from.
 ///
 /// serde writes a sealed secret as the table `{ sealed = <secret> }` and a derived one as its
-/// kind, `"derived"` or `"ed25519"`.
+/// kind, `"derived"`, `"ed25519"` or `"p256"`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Secret {
@@ -139,11 +139,13 @@ pub enum Secret {
     Derived,
     /// An Ed25519 signing key the host derives from its seed ([`identity::Seed::ed25519_key`]).
     Ed25519,
+    /// A P-256 ECDSA signing key the host derives from its seed ([`identity::Seed::p256_key`]).
+    P256,
 }
 
 /// The kind of a secret a host's services read, as `systemd.services.<unit>.secrets` states it.
 ///
-/// serde writes it as `sealed`, `derived` or `ed25519`.
+/// serde writes it as `sealed`, `derived`, `ed25519` or `p256`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SecretKind {
@@ -153,6 +155,8 @@ pub enum SecretKind {
     Derived,
     /// An Ed25519 signing key derived from the host's seed.
     Ed25519,
+    /// A P-256 ECDSA signing key derived from the host's seed.
+    P256,
 }
 
 impl FromStr for Process {
