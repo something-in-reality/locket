@@ -3,9 +3,9 @@
 use google_cloud_compute_v1::model;
 use serde::Serialize;
 
-use super::{Found, GoogleCloud, Key, location};
+use super::{Found, GoogleCloud, Key, declared, google, location, marked};
 use crate::engine::{Client, Context, Held, Kind, Known, Listing, Refused};
-use crate::google_cloud::undeclared::Collection;
+use crate::google_cloud::Collection;
 use crate::http::{Call, Failure};
 
 /// The external address of a host, `<locket>-<host>`, keyed `<region>/<host>`.
@@ -37,7 +37,7 @@ impl AddressState {
 }
 
 /// Returns the key of the address of `host` in `region`.
-fn key(region: &str, host: &str) -> Key {
+pub(crate) fn key(region: &str, host: &str) -> Key {
     Key::Marked(format!("{region}/{host}"))
 }
 
@@ -51,10 +51,9 @@ impl Kind for Address {
 
     /// An address for each host, which carries the IP address Compute reserved once it holds one.
     fn desired(cx: &Context<'_, GoogleCloud>) -> Result<Vec<(Key, Known<AddressState>)>, Refused> {
-        Ok(cx
-            .file
-            .declared(cx.account)?
-            .iter()
+        let (_, hosts) = declared(cx)?;
+        Ok(hosts
+            .into_iter()
             .map(|host| {
                 let key = key(host.zone.region(), &host.name);
                 let address = (cx.observed.get::<Address>(cx.account, &key))
@@ -73,6 +72,11 @@ impl Kind for Address {
         true
     }
 
+    /// A replacement reserves another IP address.
+    fn effect(_: &Key, _: &AddressState, desired: Option<&AddressState>) -> Option<&'static str> {
+        desired.map(|_| "a new IP address")
+    }
+
     async fn list(c: &Client<'_, Self>, _: &[(Key, Known<AddressState>)]) -> Call<Listing<Self>> {
         let addresses = c.project_addresses().await?;
         c.sorted(addresses.into_iter().map(|(scope, address)| {
@@ -83,11 +87,8 @@ impl Kind for Address {
                 id: format!("{region}/{name}"),
                 state: AddressState::of(&address),
                 location: Some(region),
-                description: address.description.clone(),
-                google: address
-                    .labels
-                    .keys()
-                    .any(|label| label.starts_with("goog-")),
+                mark: marked(address.description.as_deref()),
+                google: google(address.labels.keys()),
                 name,
             }
         }))

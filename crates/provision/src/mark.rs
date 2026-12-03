@@ -29,7 +29,8 @@ pub(crate) fn id(text: &str) -> Option<&str> {
 
 /// Returns the locket id `text` marks an object of, and the host it names, none where it names
 /// no host, when it is a mark.
-pub(crate) fn marked(text: &str) -> Option<(&str, Option<&str>)> {
+#[must_use]
+pub fn marked(text: &str) -> Option<(&str, Option<&str>)> {
     let marked = id(text)?;
     match marked.split_once(' ') {
         Some((id, host)) => Some((id, Some(host))),

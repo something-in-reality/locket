@@ -9,6 +9,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# `test-utils`: plans and entries a caller's test states.
+test-utils = []
+
 [dependencies]
 # An account's name, as DNS labels.
 # A DKIM record's public key.

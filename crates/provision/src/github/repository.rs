@@ -9,25 +9,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json, json};
 
 use crate::http::{self, Answer};
-use crate::kind::{Effects, Exists, Info, Removal};
-use crate::plan::{Listed, fields};
-use crate::resource::Kind as ResourceKind;
 
 use super::deploy_key::DeployKey;
-use super::{Client, Kind, Refusal, Rejected, Reply};
-
-/// What the plan knows of a repository: it is archived, never deleted.
-pub(super) const INFO: Info = Info {
-    exists: Exists::OnRequest(Removal::Archive {
-        field: ARCHIVED,
-        past: "archived",
-    }),
-    effects: Effects {
-        remove: "archive",
-        ..Effects::PLAIN
-    },
-    ..Info::new(super::step(crate::forge::Step::Repository))
-};
+use super::{Client, Refusal, Rejected, Reply};
 
 /// A repository's visibility: `public`, `private` or `internal`.
 pub(super) const VISIBILITY: &str = "visibility";
@@ -150,15 +134,6 @@ impl RepositoryAnswer {
             has_projects: self.has_projects,
             has_wiki: self.has_wiki,
             archived: self.archived,
-        }
-    }
-
-    /// Returns the repository as listed.
-    pub(super) fn listed(self) -> Listed {
-        Listed {
-            fields: fields(&self.state()),
-            id: self.id.to_string(),
-            kind: ResourceKind::Forge(Kind::Repository { name: self.name }),
         }
     }
 }

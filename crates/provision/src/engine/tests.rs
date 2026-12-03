@@ -315,12 +315,12 @@ impl Kind for Setting {
 }
 
 fn accounts(files: &[(&str, &str)]) -> Accounts<'static> {
-    let mut accounts = Accounts::new();
+    let mut accounts = Accounts::new(None);
     for (account, file) in files {
         let client = Mock {
             world: world(account),
         };
-        let file = read::<Mem>(account, file).unwrap();
+        let file = read::<Mem>(account, &file.parse().unwrap()).unwrap();
         accounts.add::<Mem>(account, file, Ok(client)).unwrap();
     }
     accounts
@@ -386,21 +386,22 @@ async fn a_dependent_waits_for_what_it_follows_and_is_made_by_the_same_apply() {
 #[tokio::test]
 async fn each_undeclared_rule_and_each_change_of_a_declared_object() {
     let rules = world("rules");
-    let mut zones = rules.borrow_mut();
-    let a = zones.seed("zone", "a", &ZoneState { active: true });
-    zones.seed("zone", "old", &ZoneState { active: true });
-    zones.seed("zone", "retired", &ZoneState { active: false });
-    let record = |zone: &str, ttl| RecordState {
-        zone_id: zone.into(),
-        value: "v".into(),
-        ttl,
-    };
-    zones.seed("record", "www", &record(&a, 60));
-    zones.seed("record", "moved", &record("elsewhere", 300));
-    zones.seed("record", "gone", &record(&a, 300));
-    zones.seed("record", "same", &record(&a, 300));
-    zones.seed("setting", "mine", &SettingState { value: "x".into() });
-    drop(zones);
+    {
+        let mut zones = rules.borrow_mut();
+        let a = zones.seed("zone", "a", &ZoneState { active: true });
+        zones.seed("zone", "old", &ZoneState { active: true });
+        zones.seed("zone", "retired", &ZoneState { active: false });
+        let record = |zone: &str, ttl| RecordState {
+            zone_id: zone.into(),
+            value: "v".into(),
+            ttl,
+        };
+        zones.seed("record", "www", &record(&a, 60));
+        zones.seed("record", "moved", &record("elsewhere", 300));
+        zones.seed("record", "gone", &record(&a, 300));
+        zones.seed("record", "same", &record(&a, 300));
+        zones.seed("setting", "mine", &SettingState { value: "x".into() });
+    }
     let file = r#"
 zones = ["a"]
 [records.www]
@@ -432,7 +433,7 @@ ttl = 300
         mem/rules/record/www update ttl: 60 -> 300
         mem/rules/record/gone delete
         mem/rules/zone/old retire
-        note mem/rules/setting/mine is held and not declared, and kept
+        note mem/rules setting: `mine` is held and not declared, and kept
     "#]]
     .assert_eq(&render(&plan));
 
@@ -568,7 +569,9 @@ mod cycle {
 
     #[test]
     fn kinds_that_come_after_each_other_are_refused() {
-        let error = Accounts::new().add::<Loop>("x", (), Ok(())).unwrap_err();
+        let error = Accounts::new(None)
+            .add::<Loop>("x", (), Ok(()))
+            .unwrap_err();
         assert!(matches!(
             error,
             Error::Cycle {
@@ -581,7 +584,7 @@ mod cycle {
 
 #[test]
 fn a_file_the_provider_does_not_read_is_refused() {
-    let error = read::<Mem>("x", "zones = 3").unwrap_err();
+    let error = read::<Mem>("x", &"zones = 3".parse().unwrap()).unwrap_err();
     assert!(matches!(error, Error::File { .. }));
 }
 
@@ -626,5 +629,28 @@ async fn a_change_not_shown_is_left_and_one_the_provider_keeps_otherwise_fails()
         [
             "mem/shown/zone/a failed the provider accepted the change and holds active: false -> true"
         ]
+    );
+}
+
+// A shown change the new plan no longer holds is left where its object agrees since the plan,
+// and fails with its account's read where the account can no longer be read.
+#[tokio::test]
+async fn a_shown_change_no_longer_planned_is_left_or_fails_with_its_read() {
+    let accounts = accounts(&[("gone", "zones = [\"a\"]")]);
+    let shown = planned(&accounts).await;
+    world("gone")
+        .borrow_mut()
+        .seed("zone", "a", &ZoneState { active: true });
+    let (reports, _) = applied(&accounts, &shown).await;
+    assert_eq!(reports, ["mem/gone/zone/a left agrees since the plan"]);
+
+    let accounts = self::accounts(&[("unread", "zones = [\"a\"]")]);
+    let shown = planned(&accounts).await;
+    world("unread").borrow_mut().hang = true;
+    let (reports, _) = applied(&accounts, &shown).await;
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    assert!(
+        reports[0].starts_with("mem/unread/zone/a failed "),
+        "{reports:?}"
     );
 }

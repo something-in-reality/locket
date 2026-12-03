@@ -30,7 +30,7 @@ the log's folds.
 | locket | Hosts that share one log, and the file that states them. | `declaration::Locket`, resolved onto its hosts; `Declaration`, the log's record of one |
 | host | A machine in a locket. | `Seed<Host>` |
 | chain | Several lockets under one key, one file each in `chain/`. | `Seed<Locket>` per locket |
-| account | A provider account the lockets hold: a DNS zone, a cloud project. | `provision::Declared`, from `declaration::accounts` |
+| account | A provider account the lockets hold: a DNS zone, a cloud project. | `provision::Accounts`, opened by `provision::open` from `declaration::accounts` |
 | key | The one secret a person holds, `~/.config/locket/key` or `LOCKET_KEY`. | `Seed<Root>` |
 
 ## Layout
@@ -142,13 +142,12 @@ input `app-<app>`, and a domain a zone holds (`declaration`).
 | `locket.secrets.<name>` | A user's secret, `true` or `{ path; }` | See "Secrets" |
 | `locket.names` | Names the host answers to | Address records |
 | `locket.dns` | Records; in a `locket` module, those that use no host's name | Records in the zone that contains each |
-| `locket.resend` | Each Resend domain the host sends from | A Resend domain, managed with the sealed key its `key` names |
 | `networking.firewall` ports | The ports the host admits | A cloud host's firewall rule |
 | `locket.listeners` | TCP services behind the gateway | See "Gateway" |
 | `locket.displays`, `locket.sound` | A guest's devices | Its hypervisor's file for it |
 
 `crates/build/nix/modules/nixos/accounts.nix` reads a host's into `locket.requirements.accounts`;
-`Declared::with_requirements` derives the resources.
+each kind's `desired` in `provision` derives the objects from it, through `provision::Locket`.
 
 ### Secrets
 
@@ -161,10 +160,11 @@ and the host's opener places them (`declaration`).
 One file per account, `accounts/<provider>/<account>.toml`; a directory there is refused, naming
 the file. `declaration` holds each as a TOML table by provider and account, with the provider's
 sealed token, and each host's requirements (`declaration::Requirements`); it knows no provider's
-grammar. `provision` depends on `declaration`: it reads each provider's grammar from the tables
-and acts on the requirements; `bin/locket`'s accounts section joins them and opens the clients.
-An account is held to its declaration, and its records and Resend domains are stated only by what
-uses each name, through the options above: the rules are `provision`'s.
+grammar. `provision` depends on `declaration`: `provision::open` reads each provider's grammar
+from the tables and opens its client, and its engine plans and applies every provider's kinds
+(`provision::engine`); `bin/locket`'s accounts section gives it the evaluated locket. An account
+is held to its declaration, and its records are stated only by what uses each name, through the
+options above and the Resend domains `accounts/resend/` lists: the rules are `provision`'s.
 
 ## Identity
 
@@ -346,7 +346,6 @@ runs (`log`, `daemon`, `switch`, `sshd`) is hidden and listed by `locket help --
 | Log | Recovering a log whose named host is gone for good, as promoting a replica without the holder's hand-over; reads served by a replica; moving the log to a host the same `deploy` creates; recovering the log from the bucket; compaction of the `progress` topic, whose superseded records the log keeps |
 | Hosts | Trial activation on macOS; tunables; removing objects no tag reaches from the bucket, which only grows; a single blob larger than the room above `min_free` flowing through a store host's disk, which streaming its ranges into a multipart upload lifts; an overall bound on a read-through of an evicted blob, whose wait for disk room and download only Cloud Storage's client bounds, per connect and per read |
 | Bucket | A producer keeping a blob until it is in the system of record, which a backup needs: a snapshot reuses an unchanged file's blob, so one lost between a store host's disk and its bucket is a hole no later snapshot repairs. The one change: on a store with a bucket, `object`'s observe admission waits until the bucket holds each blob asked for (the set of uploaded blobs a `watch` the wait is woken by), then restores and admits as now, so `Store::await_completion` returns once a store host with a bucket holds the content there, and one without holds it on disk; `await_completion` of this endpoint's own id answers from this store by the same rule; the own-host branch of `daemon::tasks::holds` calls it after the `KEPT` tag. The Taker's `TAKEN` release already follows `tasks::stored`; no record or store is added. `deploy` and an app's producer then wait for the bucket too |
-| Accounts | Removing a Resend domain whose host's previous system the machine running `deploy` does not hold or whose key no longer opens; a mark on a Resend domain, so two lockets sharing one Resend team remove each other's domains |
 | Apps | Apps handling records: an app's inputs are to be read from its component's WIT imports (a producing app's `<app>:topics/<topic>` interface); until then a host runs an app's HTTP handler only. Authority over the apps' topics: any host writes `position` and `<app>/<name>` until the `Declaration`'s next version lists each host's apps. One host per app, which a conditional commit on the app's position would hold. An app's outbound HTTP through the gateway, the host's `wasi:http` outgoing hook dialling the gateway over iroh |
 | Gateway | `status`'s roles column, read from the topology, which does not hold `gateway`. Once the relay or outbound traffic need the role in the log, it enters the `Topology` over two releases |
 
@@ -375,8 +374,8 @@ Stored on purpose: a host's journal cursor, a switch's trial, and the mode of a 
 | Kind of host | A class in `crates/build/nix/compose.nix` with its `modules/<class>/`, and a `Platform` in `daemon` |
 | Role | A variant of `declaration::Role`, its `Definition` (what it does, what it requires of a host and of the locket, what it enables, when it is needed) and the hosts it admits; a refused host prints that definition |
 | Record | A `log::Payload` with its topic, its writers in `protocol`'s `Writers::of`, and its decisions on `protocol::fold::Ref`, or, for a topic folded apart as `job` and `run` are, pure functions beside its fold |
-| Provider | A module of `provision` implementing `Provider`, each kind with its `Info` |
-| Forge | A variant of `provision::forge::Forge`, with its module's owner file, kinds and client |
+| Provider | A module of `provision` implementing `engine::Provider`, a file per `engine::Kind`, and its arm in `provision::open` |
+| Kind of object a provider holds | A file implementing `engine::Kind` and its `Kinds::with` line in its provider's `kinds()` |
 | Secret a NixOS unit reads | `modules/<module>/<part>/secrets/<name>.secret` and `systemd.services.<unit>.secrets.<name> = "sealed"`, or `"derived"` or `"ed25519"` with no file (`crates/build/nix/modules/nixos/secrets.nix`) |
 | Device a guest's hypervisor gives it | An option of `crates/build/nix/modules/devices.nix`, its key in `crates/build/nix/modules/darwin/guests.nix`, and its words in `SystemConfiguration::changes` |
 | Kind of value a host derives by name | A context label beside `DERIVED_SECRET` in `identity::seed`, through `Seed<Host>::derived` |
@@ -425,8 +424,7 @@ locket ssh laptop -- sh -c 'cd <clone> && nix develop -c cargo check -p daemon -
 - A provider account changes only through its files under `accounts/` and `deploy`; `diff` reads
   its state. No provider CLI, dashboard or one-off API call changes or inspects what the locket
   holds.
-- An account's token under `accounts/` is never placed on a host. A module's own sealed secret
-  may also be what `deploy` uses for a provider resource the module declares (Resend).
+- An account's token under `accounts/` is never placed on a host.
 - A value one account requires of another, such as the DNS records a mail provider asks of a
   zone, is derived by the tool, not copied by a person; where that is not built, `diff` prints
   the value in full.

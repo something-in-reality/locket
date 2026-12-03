@@ -1,5 +1,5 @@
-//! A cloud host's instance: its declaration, the image it boots, how it is created and updated,
-//! and how a held one is read.
+//! A cloud host's instance: the host as its project's objects derive from it, the source of the
+//! image it boots, and the project's instances, their creation and their changes.
 
 use std::fs::File;
 use std::time::Duration;
@@ -12,42 +12,15 @@ use google_cloud_compute_v1::model::{
     ServiceAccount, ShieldedInstanceConfig, Tags,
 };
 use google_cloud_gax::paginator::Paginator as _;
-use serde_json::Value as Json;
 
 use crate::http::{Call, Failure};
-use crate::kind::{Effects, Info, Step};
-use crate::plan::{Fields, Listed};
-use crate::resource::Kind as ResourceKind;
 
 use super::bucket::SCOPE;
-use super::undeclared::{Collection, Found, Object};
-use super::{Client, Kind, VOLUME, called, last, region};
+use super::{Client, VOLUME, called, region};
 
 /// How long an instance's creation has to finish: its image built, uploaded and imported, when the
 /// project holds none.
 pub(super) const CREATION: Duration = Duration::from_secs(2 * 60 * 60);
-
-/// What the plan knows of a host's instance.
-pub(super) const INFO: Info = Info {
-    replaced_by: &[ZONE, ARCHITECTURE],
-    effects: Effects {
-        update: Some(
-            "restart for a machine type or a service account, grow at next boot for a disk",
-        ),
-        replace: "replace, deleting its disks",
-        remove: "deleting its disks",
-    },
-    limit: CREATION,
-    ..Info::new(Step::Instance)
-};
-
-/// An instance's fields.
-pub(super) const ZONE: &str = "zone";
-pub(super) const MACHINE_TYPE: &str = "machineType";
-pub(super) const DISK: &str = "diskSizeGb";
-pub(super) const ARCHITECTURE: &str = "architecture";
-pub(super) const STATUS: &str = "status";
-pub(super) const SERVICE_ACCOUNT: &str = "serviceAccount";
 
 /// The status a declared instance is held in.
 pub(super) const RUNNING: &str = "RUNNING";
@@ -80,16 +53,6 @@ pub struct Host {
     /// Whether it holds the locket's store, backed by the project's bucket, and so runs as the
     /// bucket's service account.
     pub store: bool,
-}
-
-impl Host {
-    /// Returns the host's external address, in its zone's region.
-    pub(crate) fn address(&self) -> Kind {
-        Kind::Address {
-            region: self.zone.region().to_owned(),
-            host: self.name.clone(),
-        }
-    }
 }
 
 /// The image a new instance of a host boots, as [`Images::image`] evaluates it.
@@ -159,7 +122,7 @@ fn account(email: &str) -> ServiceAccount {
     ServiceAccount::new().set_email(email).set_scopes([SCOPE])
 }
 
-impl<'a> Client<'a> {
+impl Client<'_> {
     /// Returns each instance of the project, of every zone, with the scope that holds it.
     pub(super) async fn project_instances(&self) -> Call<Vec<(String, Instance)>> {
         let sdk = self.sdk().await?;
@@ -177,29 +140,6 @@ impl<'a> Client<'a> {
         Ok(instances)
     }
 
-    /// Returns each instance of the locket's, of every zone.
-    pub(super) async fn instances(&self) -> Call<Found> {
-        let mut found = Found::default();
-        for (scope, held) in self.project_instances().await? {
-            let grouped = held.metadata.as_ref().is_some_and(|metadata| {
-                (metadata.items.iter()).any(|item| item.key.as_deref() == Some("created-by"))
-            });
-            let object = Object::new(
-                Collection::Instance,
-                Some(held.zone.as_deref().unwrap_or(&scope)),
-                held.name.as_deref(),
-                held.description.as_deref(),
-                &held.labels,
-            )
-            .google(grouped);
-            match self.instance_listed(held.clone()) {
-                Some(listed) => found.listed.push(listed),
-                None => self.sort(object, &mut found),
-            }
-        }
-        Ok(found)
-    }
-
     /// Returns the instance `name` in `zone` as the project holds it.
     pub(super) async fn get_instance(&self, zone: &str, name: &str) -> Call<Instance> {
         let held = self
@@ -213,34 +153,6 @@ impl<'a> Client<'a> {
             .send()
             .await;
         called(held)
-    }
-
-    /// Creates the instance of `host` with `fields`, running as the service account they name,
-    /// as [`Client::insert_instance`] does.
-    pub(super) async fn create_instance(&self, host: &str, fields: &Fields<Json>) -> Call<Listed> {
-        let name = &self.locket.named(host);
-        let text = |field: &str| {
-            fields
-                .get(field)
-                .and_then(Json::as_str)
-                .ok_or_else(|| Failure::Refused(format!("`{field}` of instance `{name}` missing")))
-        };
-        let (zone, machine_type, architecture) =
-            (text(ZONE)?, text(MACHINE_TYPE)?, text(ARCHITECTURE)?);
-        let disk = fields
-            .get(DISK)
-            .and_then(Json::as_u64)
-            .ok_or_else(|| Failure::Refused(format!("`{DISK}` of instance `{name}` missing")))?;
-        let spec = Spec {
-            zone,
-            machine_type,
-            architecture,
-            disk,
-            account: fields.get(SERVICE_ACCOUNT).and_then(Json::as_str),
-        };
-        let held = self.insert_instance(host, &spec).await?;
-        self.instance_listed(held)
-            .ok_or_else(|| Failure::Unknown(format!("instance `{name}` is not the locket's")))
     }
 
     /// Creates the instance of `host` as `spec`: checks its machine type's architecture,
@@ -358,29 +270,6 @@ impl<'a> Client<'a> {
         self.get_instance(zone, name).await
     }
 
-    /// Sets the instance held as `held` to `fields`, as [`Client::modify_instance`] does.
-    pub(super) async fn update_instance(
-        &self,
-        held: &Listed,
-        fields: &Fields<Json>,
-    ) -> Call<Listed> {
-        let (zone, name) = held
-            .id
-            .split_once('/')
-            .ok_or_else(|| Failure::Refused(format!("instance `{}` has no zone", held.id)))?;
-        let edit = Edit {
-            disk: fields.get(DISK).and_then(Json::as_i64),
-            machine_type: fields.get(MACHINE_TYPE).and_then(Json::as_str),
-            account: fields
-                .contains_key(SERVICE_ACCOUNT)
-                .then(|| fields.get(SERVICE_ACCOUNT).and_then(Json::as_str)),
-            start: fields.contains_key(STATUS),
-        };
-        let held = self.modify_instance(zone, name, &edit).await?;
-        self.instance_listed(held)
-            .ok_or_else(|| Failure::Unknown(format!("instance `{name}` is not the locket's")))
-    }
-
     /// Applies `edit` to the instance `name` in `zone`: grows its disk, sets its machine type and
     /// its service account with it stopped and starts it, and starts it when `edit` says it is
     /// not running. Returns it as the project holds it.
@@ -451,50 +340,5 @@ impl<'a> Client<'a> {
             self.done(start.poller()).await?;
         }
         self.get_instance(zone, name).await
-    }
-}
-
-impl Client<'_> {
-    /// Returns the instance as the plan holds it, when it is the locket's: its zone, machine
-    /// type, boot disk's size and architecture, status, and service account, null for none.
-    pub(super) fn instance_listed(&self, instance: Instance) -> Option<Listed> {
-        let host = self.owned(instance.name.as_deref(), instance.description.as_deref())?;
-        let name = instance.name.unwrap_or_default();
-        let zone = last(instance.zone.as_deref().unwrap_or_default()).to_owned();
-        let boot = instance.disks.iter().find(|disk| disk.boot == Some(true));
-        let mut fields = Fields::from([
-            (String::from(ZONE), Json::from(zone.clone())),
-            (
-                String::from(MACHINE_TYPE),
-                Json::from(last(instance.machine_type.as_deref().unwrap_or_default())),
-            ),
-            (
-                String::from(STATUS),
-                Json::from(
-                    instance
-                        .status
-                        .as_ref()
-                        .and_then(|status| status.name())
-                        .unwrap_or_default(),
-                ),
-            ),
-        ]);
-        let account = instance.service_accounts.first();
-        let account = account.and_then(|account| account.email.clone());
-        fields.insert(String::from(SERVICE_ACCOUNT), Json::from(account));
-        if let Some(size) = boot.and_then(|disk| disk.disk_size_gb) {
-            fields.insert(String::from(DISK), Json::from(size));
-        }
-        if let Some(architecture) = boot
-            .and_then(|disk| disk.architecture.as_ref())
-            .and_then(|architecture| architecture.name())
-        {
-            fields.insert(String::from(ARCHITECTURE), Json::from(architecture));
-        }
-        Some(Listed {
-            id: format!("{zone}/{name}"),
-            kind: ResourceKind::GoogleCloud(Kind::Instance { host }),
-            fields,
-        })
     }
 }

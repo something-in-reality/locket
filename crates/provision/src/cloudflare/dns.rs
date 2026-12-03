@@ -2,7 +2,6 @@
 //! client's calls on them.
 
 use std::borrow::Cow;
-use std::net::Ipv6Addr;
 use std::ops::RangeInclusive;
 
 use declaration::dns::Type;
@@ -11,16 +10,14 @@ use serde_json::Value as Json;
 
 use crate::http::{self, Call, Failure};
 use crate::mark;
-use crate::plan::{Fields, Listed, Listing};
-use crate::resource::Kind as ResourceKind;
 
-use super::{Client, Kind};
+use super::Client;
+
+/// A record's fields as a write sends them, by Cloudflare's name.
+pub(super) type Fields = std::collections::BTreeMap<String, Json>;
 
 /// The field a record holds its content in.
 pub(crate) const CONTENT: &str = "content";
-
-/// The field that says whether Cloudflare proxies a record's name.
-pub(super) const PROXIED: &str = "proxied";
 
 /// The field a record's comment is held in, which marks the record as a locket's.
 pub(crate) const COMMENT: &str = "comment";
@@ -41,7 +38,7 @@ pub(super) const PRIORITY: RangeInclusive<i64> = 0..=65_535;
 /// A record, in Cloudflare's fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(test, derive(Deserialize), serde(deny_unknown_fields))]
-pub(crate) struct Record {
+pub struct Record {
     /// The type.
     pub(crate) r#type: Type,
     /// The name, in full, lower case, without a trailing dot; its labels may be Unicode.
@@ -86,32 +83,6 @@ impl Record {
             proxied: None,
             priority: priority.map(i64::from),
         }
-    }
-
-    /// Returns the resource the record declares, with its declared fields: its content written
-    /// as compared, a host name as [`host`] writes it.
-    pub(crate) fn resource(&self) -> (Kind, Fields<Json>) {
-        let r#type = self.r#type.to_string();
-        let written = if hostname(&r#type) {
-            host(&self.content)
-        } else {
-            self.content.clone()
-        };
-        let optional = [
-            ("ttl", self.ttl.map(Json::from)),
-            (PROXIED, self.proxied.map(Json::from)),
-            ("priority", self.priority.map(Json::from)),
-        ];
-        let fields = optional
-            .into_iter()
-            .filter_map(|(field, value)| Some((String::from(field), value?)))
-            .collect();
-        let kind = Kind::DnsRecord {
-            r#type,
-            name: normal(&self.name),
-            content: Some(written),
-        };
-        (kind, fields)
     }
 
     /// Returns why the record, declared in the zone `zone`, is invalid: its name is not lower
@@ -168,14 +139,14 @@ impl Record {
 /// holds the value of a CAA, SRV or HTTPS record, is not ignored and is named unread.
 #[derive(Debug, Deserialize)]
 pub(super) struct CloudflareRecord {
-    id: String,
-    r#type: String,
-    name: String,
-    content: String,
-    ttl: Option<u32>,
-    proxied: Option<bool>,
-    priority: Option<u16>,
-    comment: Option<String>,
+    pub(super) id: String,
+    pub(super) r#type: String,
+    pub(super) name: String,
+    pub(super) content: String,
+    pub(super) ttl: Option<u32>,
+    pub(super) proxied: Option<bool>,
+    pub(super) priority: Option<u16>,
+    pub(super) comment: Option<String>,
 }
 
 impl http::Answer for CloudflareRecord {
@@ -260,21 +231,6 @@ pub(super) fn text(content: &str) -> String {
     unquoted(content).unwrap_or_else(|| content.to_owned())
 }
 
-/// Returns whether `held` and `declared` are the same content of a record of `type`: host names
-/// ignore case and one trailing dot, TXT contents compare as text whatever their quoting and
-/// splitting, AAAA addresses compare as addresses, and any other content compares as written.
-pub(super) fn same_content(r#type: &str, held: &str, declared: &str) -> bool {
-    match r#type {
-        r#type if hostname(r#type) => host(held) == host(declared),
-        "TXT" => text(held) == text(declared),
-        "AAAA" => match (held.parse::<Ipv6Addr>(), declared.parse::<Ipv6Addr>()) {
-            (Ok(held), Ok(declared)) => held == declared,
-            _ => held == declared,
-        },
-        _ => held == declared,
-    }
-}
-
 /// Sets a proxied record's TTL to automatic: Cloudflare controls a proxied record's TTL.
 pub(super) fn automatic_when_proxied(body: &mut Json) {
     if body["proxied"] == Json::Bool(true) {
@@ -299,7 +255,7 @@ pub(super) const ASSIGNED: [&str; 9] = [
 /// field it holds but those Cloudflare assigns and those held null, so its comment and tags are
 /// kept, then each field `fields` holds that is not null. A null comment leaves out a held mark,
 /// so the overwrite clears it, and keeps any other comment.
-pub(super) fn overwrite(current: Json, fields: &Fields<Json>) -> Call<Json> {
+pub(super) fn overwrite(current: Json, fields: &Fields) -> Call<Json> {
     let Json::Object(mut held) = current else {
         return Err(Failure::Unknown(String::from(
             "record read is not an object",
@@ -328,56 +284,18 @@ impl Client {
         }
     }
 
-    /// Returns `record` as listed: its name in full, and its content, TTL, proxying, priority
-    /// and mark, null for a comment that is none, so a record's mark is compared.
-    pub(super) fn record(&self, record: CloudflareRecord) -> Listed {
-        let name = qualified(&self.zone, &record.name);
-        let content = record.content;
-        let mut fields = Fields::from([
-            (String::from(CONTENT), Json::from(content.clone())),
-            (
-                String::from(COMMENT),
-                Json::from(
-                    record
-                        .comment
-                        .filter(|comment| mark::marked(comment).is_some()),
-                ),
-            ),
-        ]);
-        let optional = [
-            ("ttl", record.ttl.map(Json::from)),
-            (PROXIED, record.proxied.map(Json::from)),
-            ("priority", record.priority.map(Json::from)),
-        ];
-        fields.extend(
-            optional
-                .into_iter()
-                .filter_map(|(field, value)| Some((String::from(field), value?))),
-        );
-        Listed {
-            kind: ResourceKind::Cloudflare(Kind::DnsRecord {
-                content: Some(content),
-                r#type: record.r#type,
-                name,
-            }),
-            id: record.id,
-            fields,
-        }
-    }
-
-    /// Returns the records of the zone, held as `id`, that the client reads, as listed.
-    pub(super) async fn records(&self, id: &str) -> Call<Listing> {
+    /// Returns the records of the zone, held as `id`, that the client reads, with the paths of
+    /// the members locket does not read.
+    pub(super) async fn read_records(
+        &self,
+        id: &str,
+    ) -> Call<(Vec<CloudflareRecord>, http::Unseen)> {
         let (records, unseen): (Vec<CloudflareRecord>, _) =
             self.list(&format!("zones/{id}/dns_records")).await?;
-        let listed = records
+        let read = records
             .into_iter()
             .filter(|record| self.reads(record))
-            .map(|record| self.record(record))
             .collect();
-        Ok(Listing {
-            listed,
-            unseen,
-            ..Listing::default()
-        })
+        Ok((read, unseen))
     }
 }

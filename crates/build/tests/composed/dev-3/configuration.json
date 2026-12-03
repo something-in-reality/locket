@@ -51,7 +51,6 @@
     "name": "dev-3",
     "platform": "aarch64-linux",
     "port": 23566,
-    "resend": {},
     "secrets": {
       "admin-password": "derived",
       "api-token": "sealed",

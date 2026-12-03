@@ -1,22 +1,25 @@
 //! [`Accounts`]: the accounts of every provider, each with its file and its opened client.
 
+use std::any::Any;
 use std::collections::BTreeMap;
 use std::fmt;
 
 use futures_util::future::LocalBoxFuture;
 
 use super::Error;
+use super::apply::Outcome;
 use super::kind::{Context, Provider};
 use super::observed::{AccountHeld, Effect, Observed};
-use super::plan::{Change, Entry};
+use super::plan::{Change, Entry, Note};
 use super::registry::Ops;
-use crate::Outcome;
 use crate::http::{Call, Failure};
+use crate::locket::Locket;
 
 /// What one account's plan decides.
 pub(super) struct Planned {
     pub(super) entries: Vec<Entry>,
-    pub(super) notes: Vec<String>,
+    pub(super) notes: Vec<Note>,
+    pub(super) unchanged: usize,
 }
 
 /// One account, erased over its provider.
@@ -25,19 +28,30 @@ pub(super) trait Account {
 
     fn name(&self) -> &str;
 
-    /// Lists each kind, in order, stopping at the first failure.
-    fn observe(&self) -> LocalBoxFuture<'_, Result<AccountHeld, Failure>>;
+    /// Returns the account's file, a `P::Account`.
+    fn file(&self) -> &dyn Any;
 
-    /// Decides the account's changes against `observed`.
-    fn plan(&self, observed: &Observed) -> Result<Planned, Failure>;
+    /// Lists each kind, in order, stopping at the first failure; `accounts` holds this one.
+    fn observe<'a>(
+        &'a self,
+        accounts: &'a Accounts<'a>,
+    ) -> LocalBoxFuture<'a, Result<AccountHeld, Failure>>;
+
+    /// Decides the account's changes against `observed`; `accounts` holds this one.
+    fn plan(&self, accounts: &Accounts<'_>, observed: &Observed) -> Result<Planned, Failure>;
 
     /// Makes the change of `entry`, which this account planned.
     fn run<'a>(&'a self, entry: &'a Entry) -> LocalBoxFuture<'a, (Vec<Effect>, Outcome)>;
 
     /// Returns the failure of the change of `entry` once made: what the account then holds,
     /// `observed`, still differs from what it declares.
-    fn check(&self, entry: &Entry, observed: &Observed) -> Option<Failure> {
-        let planned = match self.plan(observed) {
+    fn check(
+        &self,
+        accounts: &Accounts<'_>,
+        entry: &Entry,
+        observed: &Observed,
+    ) -> Option<Failure> {
+        let planned = match self.plan(accounts, observed) {
             Ok(planned) => planned,
             Err(failure) => return Some(failure),
         };
@@ -82,7 +96,14 @@ impl<P: Provider> Account for Bound<'_, P> {
         &self.name
     }
 
-    fn observe(&self) -> LocalBoxFuture<'_, Result<AccountHeld, Failure>> {
+    fn file(&self) -> &dyn Any {
+        &self.file
+    }
+
+    fn observe<'a>(
+        &'a self,
+        accounts: &'a Accounts<'a>,
+    ) -> LocalBoxFuture<'a, Result<AccountHeld, Failure>> {
         Box::pin(async move {
             let client = self.client.as_ref().map_err(Clone::clone)?;
             let mut held = AccountHeld {
@@ -94,6 +115,7 @@ impl<P: Provider> Account for Bound<'_, P> {
                 let cx = Context {
                     account: &self.name,
                     file: &self.file,
+                    accounts,
                     observed: &observed,
                 };
                 let listed = ops
@@ -106,7 +128,7 @@ impl<P: Provider> Account for Bound<'_, P> {
         })
     }
 
-    fn plan(&self, observed: &Observed) -> Result<Planned, Failure> {
+    fn plan(&self, accounts: &Accounts<'_>, observed: &Observed) -> Result<Planned, Failure> {
         let held = match observed.account(P::NAME, &self.name) {
             Some(Ok(held)) => held,
             Some(Err(failure)) => return Err(failure.clone()),
@@ -115,19 +137,26 @@ impl<P: Provider> Account for Bound<'_, P> {
         let cx = Context {
             account: &self.name,
             file: &self.file,
+            accounts,
             observed,
         };
         let mut entries = Vec::new();
         let mut backward = Vec::new();
         let mut notes = Vec::new();
+        let mut unchanged = 0;
         for ops in &self.kinds {
             let planned = ops.plan(&cx, held)?;
             entries.extend(planned.forward);
             backward.push(planned.backward);
             notes.extend(planned.notes);
+            unchanged += planned.unchanged;
         }
         entries.extend(backward.into_iter().rev().flatten());
-        Ok(Planned { entries, notes })
+        Ok(Planned {
+            entries,
+            notes,
+            unchanged,
+        })
     }
 
     fn run<'a>(&'a self, entry: &'a Entry) -> LocalBoxFuture<'a, (Vec<Effect>, Outcome)> {
@@ -146,19 +175,39 @@ impl<P: Provider> Account for Bound<'_, P> {
     }
 }
 
-/// The accounts of every provider, each with its file and its client, which borrow for `'c`.
+/// The accounts of every provider, each with its file and its client, which borrow for `'c`,
+/// and the locket whose hosts declare objects of them.
 #[derive(Default)]
 pub struct Accounts<'c> {
+    locket: Option<Locket>,
     accounts: BTreeMap<(&'static str, String), Box<dyn Account + 'c>>,
 }
 
 impl<'c> Accounts<'c> {
-    /// Returns no accounts.
+    /// Returns no accounts, of `locket`, none when its hosts did not evaluate.
     #[must_use]
-    pub fn new() -> Self {
+    pub fn new(locket: Option<Locket>) -> Self {
         Accounts {
+            locket,
             accounts: BTreeMap::new(),
         }
+    }
+
+    /// Returns the locket, none when its hosts did not evaluate.
+    #[must_use]
+    pub fn locket(&self) -> Option<&Locket> {
+        self.locket.as_ref()
+    }
+
+    /// Returns each account of provider `P`, by name, with its file.
+    pub fn files<P: Provider>(&self) -> impl Iterator<Item = (&str, &P::Account)> {
+        self.accounts
+            .iter()
+            .filter(|((provider, _), _)| *provider == P::NAME)
+            .filter_map(|((_, name), account)| {
+                let file = account.file().downcast_ref::<P::Account>()?;
+                Some((name.as_str(), file))
+            })
     }
 
     /// Adds `account` of provider `P`, whose file is `file`, reached through `client`. An account
@@ -209,19 +258,19 @@ impl<'c> Accounts<'c> {
     }
 }
 
-/// Returns `text`, the file of `account` of provider `P`, read as `P`'s grammar.
+/// Returns `table`, the file of `account` of provider `P`, read as `P`'s grammar.
 ///
 /// # Errors
 ///
-/// [`Error::File`] if `text` does not read as `P`'s grammar.
-pub fn read<P: Provider>(account: &str, text: &str) -> Result<P::Account, Error>
+/// [`Error::File`] if `table` does not read as `P`'s grammar.
+pub fn read<P: Provider>(account: &str, table: &toml::Table) -> Result<P::Account, Error>
 where
     P::Account: serde::de::DeserializeOwned,
 {
-    toml::from_str(text).map_err(|source| Error::File {
+    table.clone().try_into().map_err(|source| Error::File {
         provider: P::NAME,
         account: account.to_owned(),
-        source,
+        source: Box::new(source),
     })
 }
 

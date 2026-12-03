@@ -1,16 +1,15 @@
 //! [`Requirements`]: what a host of the locket requires of the accounts, as its system states it.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use serde::Deserialize;
 
 use crate::dns::{Domain, Records};
 use crate::google_cloud::Port;
-use crate::resend::Sender;
 
 /// What a NixOS host requires of the accounts, as its system's `locket.requirements.accounts`
-/// holds it: the names it answers to, the records the zones hold for it, the ports its firewall
-/// admits, and the Resend domains it sends from. A darwin host requires none.
+/// holds it: the names it answers to, the records the zones hold for it, and the ports its
+/// firewall admits. A darwin host requires none.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Requirements {
@@ -21,8 +20,6 @@ pub struct Requirements {
     pub dns: Records,
     /// The ports `networking.firewall` admits, which a cloud host's firewall rule admits.
     pub ports: BTreeSet<Port>,
-    /// The Resend domains the host sends from, `locket.resend`.
-    pub resend: BTreeMap<Domain, Sender>,
 }
 
 #[cfg(test)]
@@ -46,7 +43,6 @@ mod tests {
                   "priority": null },
             ] },
             "ports": ["25/tcp", "443/tcp", "443-443/tcp", "23566/udp", "60000-61000/udp"],
-            "resend": { "example.com": { "region": "ap-northeast-1", "key": "resend-key" } },
         });
         let read: Requirements = serde_json::from_value(evaluated).expect("requirements");
         let ports: Vec<String> = read.ports.iter().map(ToString::to_string).collect();
@@ -57,14 +53,13 @@ mod tests {
             read.dns[&zone][1].name.as_ref().map(Domain::as_str),
             Some("_dmarc")
         );
-        assert_eq!(read.resend[&zone].key.as_str(), "resend-key");
         assert!(
             serde_json::from_value::<Requirements>(json!({ "names": [], "dns": {},
-            "ports": ["443"], "resend": {} }))
+            "ports": ["443"] }))
             .is_err()
         );
         let zero = serde_json::from_value::<Requirements>(json!({ "names": [], "dns": {},
-            "ports": ["0-80/tcp"], "resend": {} }))
+            "ports": ["0-80/tcp"] }))
         .expect_err("port 0");
         expect!["invalid port `0-80/tcp`: port 0 is no port a firewall admits"]
             .assert_eq(&zero.to_string());

@@ -7,7 +7,7 @@ use crate::engine::{Address, Client, Context, Held, Kind, Known, Listing, Refuse
 use crate::github::DeployKey as Settings;
 use crate::http::{Attempt as _, Call};
 
-use super::{Github, Login, Repository, notes};
+use super::{Github, Login, Repository};
 
 /// A deploy key's repository and title.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -88,7 +88,7 @@ impl Kind for DeployKey {
                 Err(rejected) if rejected.is_absent() => continue,
                 Err(rejected) => return Err(rejected.into()),
             };
-            listing.notes.extend(notes(unseen));
+            listing.notes.extend(crate::http::unread(unseen));
             listing.held.extend(keys.into_iter().map(|key| Held {
                 state: key.state(),
                 id: key.id.to_string(),

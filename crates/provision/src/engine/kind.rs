@@ -5,10 +5,16 @@ use std::time::Duration;
 
 use serde::Serialize;
 
+use super::accounts::Accounts;
 use super::observed::{Address, Observed};
 use super::registry::Kinds;
 use crate::http::{Call, Failure};
-use crate::kind::LIMIT;
+use crate::locket::Locket;
+
+/// How long an account's list, and one change of a kind that states no other limit, has to
+/// finish: longer than a request waits out its rate limits
+/// ([`http::LIMITED`](crate::http::LIMITED)).
+pub(crate) const LIMIT: Duration = Duration::from_secs(300);
 
 /// A provider: the company whose API holds the owner's accounts.
 pub trait Provider: Sized + 'static {
@@ -16,7 +22,7 @@ pub trait Provider: Sized + 'static {
     const NAME: &'static str;
 
     /// An account's file, `accounts/<provider>/<account>.toml`, as its provider reads it.
-    type Account;
+    type Account: 'static;
 
     /// An account's access to the provider, opened by the caller with its token: what the calls
     /// are made through, and what they may borrow for `'a`.
@@ -28,6 +34,9 @@ pub trait Provider: Sized + 'static {
 
 /// The client of the provider of kind `K`.
 pub type Client<'a, K> = <<K as Kind>::Provider as Provider>::Client<'a>;
+
+/// The objects of kind `K` a declaration states, by key, each known now or after another object.
+pub type Declared<K> = Vec<(<K as Kind>::Key, Known<<K as Kind>::State>)>;
 
 /// A kind of object a provider's account holds.
 #[allow(async_fn_in_trait)]
@@ -59,18 +68,26 @@ pub trait Kind: Sized + 'static {
     /// # Errors
     ///
     /// [`Refused`] if the file states what the provider cannot hold.
-    fn desired(
-        cx: &Context<'_, Self::Provider>,
-    ) -> Result<Vec<(Self::Key, Known<Self::State>)>, Refused>;
+    fn desired(cx: &Context<'_, Self::Provider>) -> Result<Declared<Self>, Refused>;
+
+    /// Returns what the plan notes of the declaration of the account in `cx`: a declaration it
+    /// holds that another account leaves unmet. None.
+    fn notes(_cx: &Context<'_, Self::Provider>) -> Vec<String> {
+        Vec::new()
+    }
 
     /// Returns whether a change of `held` to `desired` needs a new object.
     fn replaces(_held: &Self::State, _desired: &Self::State) -> bool {
         false
     }
 
-    /// Returns what a change of `held` does beyond setting its fields, as the plan prints it:
-    /// to `desired`, or its deletion where `desired` is `None`. None.
-    fn effect(_held: &Self::State, _desired: Option<&Self::State>) -> Option<&'static str> {
+    /// Returns what a change of `held`, the object at `key`, does beyond setting its fields, as
+    /// the plan prints it: to `desired`, or its deletion where `desired` is `None`. None.
+    fn effect(
+        _key: &Self::Key,
+        _held: &Self::State,
+        _desired: Option<&Self::State>,
+    ) -> Option<&'static str> {
         None
     }
 
@@ -201,16 +218,42 @@ where
     }
 }
 
-/// What [`Kind::desired`] reads: the account, its file, and what the accounts hold.
+/// What [`Kind::desired`] reads: the account, its file, the locket, every other account's file,
+/// and what the accounts hold.
 pub struct Context<'a, P: Provider> {
     /// The account's name.
     pub account: &'a str,
     /// The account's file.
     pub file: &'a P::Account,
+    /// The accounts, which hold the locket and every account's file.
+    pub accounts: &'a Accounts<'a>,
     /// What the accounts held when the plan was made: an object another kind's state waits on is
     /// read here.
     pub observed: &'a Observed,
 }
+
+impl<'a, P: Provider> Context<'a, P> {
+    /// Returns the locket whose hosts declare objects of the accounts.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`] when the locket's hosts did not evaluate.
+    pub fn locket(&self) -> Result<&'a Locket, Refused> {
+        self.accounts
+            .locket()
+            .ok_or_else(|| Refused::new(Unevaluated))
+    }
+
+    /// Returns each account of provider `Q`, by name, with its file.
+    pub fn files<Q: Provider>(&self) -> impl Iterator<Item = (&'a str, &'a Q::Account)> {
+        self.accounts.files::<Q>()
+    }
+}
+
+/// The locket's hosts did not evaluate, so what they declare is unknown.
+#[derive(Debug, thiserror::Error)]
+#[error("the locket's hosts are not evaluated")]
+struct Unevaluated;
 
 impl<P: Provider> fmt::Debug for Context<'_, P> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

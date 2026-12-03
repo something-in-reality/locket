@@ -3,9 +3,9 @@
 use google_cloud_compute_v1::model;
 use serde::Serialize;
 
-use super::{Account, Found, GoogleCloud, Key};
+use super::{Found, GoogleCloud, Key, declared, marked};
 use crate::engine::{Client, Context, Held, Kind, Known, Listing, Refused};
-use crate::google_cloud::undeclared::Collection;
+use crate::google_cloud::Collection;
 use crate::http::Call;
 
 /// The locket's network, `<locket>`.
@@ -50,14 +50,12 @@ impl Kind for Network {
     const NAME: &'static str = "network";
 
     fn desired(cx: &Context<'_, GoogleCloud>) -> Result<Vec<(Key, Known<NetworkState>)>, Refused> {
-        let Account { locket, .. } = cx.file;
+        let (locket, hosts) = declared(cx)?;
         let state = NetworkState {
             auto_create_subnetworks: true,
             mtu: 1500,
         };
-        Ok(cx
-            .file
-            .declared(cx.account)?
+        Ok(hosts
             .first()
             .map(|_| (Key::Marked(locket.name.clone()), Known::Now(state)))
             .into_iter()
@@ -69,6 +67,11 @@ impl Kind for Network {
         true
     }
 
+    /// A deletion or a replacement of the locket's network deletes the images the locket keeps.
+    fn effect(key: &Key, _: &NetworkState, _: Option<&NetworkState>) -> Option<&'static str> {
+        matches!(key, Key::Marked(_)).then_some("deletes its images")
+    }
+
     async fn list(c: &Client<'_, Self>, _: &[(Key, Known<NetworkState>)]) -> Call<Listing<Self>> {
         let networks = c.project_networks().await?;
         c.sorted(networks.into_iter().map(|network| {
@@ -78,7 +81,7 @@ impl Kind for Network {
                 id: name.clone(),
                 state: NetworkState::of(&network),
                 location: None,
-                description: network.description.clone(),
+                mark: marked(network.description.as_deref()),
                 google: false,
                 name,
             }

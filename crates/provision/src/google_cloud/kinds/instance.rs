@@ -10,20 +10,17 @@ use std::collections::BTreeSet;
 use google_cloud_compute_v1::model;
 use serde::Serialize;
 
-use super::{Found, GoogleCloud, Key, location};
+use super::{Found, GoogleCloud, Key, declared, google, location, marked};
 use crate::engine::{Client, Context, Held, Kind, Known, Listing, Refused};
-use crate::google_cloud::instance::{CREATION, Edit, STARTING, Spec};
+use crate::google_cloud::Collection;
+use crate::google_cloud::instance::{CREATION, Edit, RUNNING, STARTING, Spec};
 use crate::google_cloud::last;
-use crate::google_cloud::undeclared::Collection;
 use crate::http::{Call, Failure};
 use declaration::google_cloud::Architecture;
 
 /// The instance of a host, `<locket>-<host>`.
 #[derive(Debug, Clone, Copy)]
 pub struct Instance;
-
-/// The status a declared instance is held in.
-const RUNNING: &str = "RUNNING";
 
 /// An instance's fields.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -97,15 +94,14 @@ impl Kind for Instance {
     type State = InstanceState;
 
     const NAME: &'static str = "instance";
-    const AFTER: &[&'static str] = &["network", "address", "firewall"];
+    const AFTER: &[&'static str] = &["network", "address", "firewall", "service_account"];
     const LIMIT: std::time::Duration = CREATION;
 
     fn desired(cx: &Context<'_, GoogleCloud>) -> Result<Vec<(Key, Known<InstanceState>)>, Refused> {
-        let email = cx.file.locket.email(cx.account);
-        Ok(cx
-            .file
-            .declared(cx.account)?
-            .iter()
+        let (locket, hosts) = declared(cx)?;
+        let email = locket.email(cx.account);
+        Ok(hosts
+            .into_iter()
             .map(|host| {
                 let state = InstanceState {
                     zone: host.zone.to_string(),
@@ -146,12 +142,8 @@ impl Kind for Instance {
                 id: format!("{zone}/{name}"),
                 state: InstanceState::of(&instance),
                 location: Some(zone),
-                description: instance.description.clone(),
-                google: grouped
-                    || instance
-                        .labels
-                        .keys()
-                        .any(|label| label.starts_with("goog-")),
+                mark: marked(instance.description.as_deref()),
+                google: grouped || google(instance.labels.keys()),
                 name,
             }
         }))?;
@@ -188,12 +180,27 @@ impl Kind for Instance {
         Ok(listing)
     }
 
-    /// A machine type or a service account is set with the instance stopped.
-    fn effect(held: &InstanceState, desired: Option<&InstanceState>) -> Option<&'static str> {
-        let desired = desired?;
-        (held.machine_type != desired.machine_type
-            || held.service_account != desired.service_account)
-            .then_some("stops and starts the instance")
+    /// A deletion or a replacement deletes the instance's disks; a machine type or a service
+    /// account is set with the instance stopped; a larger disk grows its pool at the next boot.
+    fn effect(
+        _: &Key,
+        held: &InstanceState,
+        desired: Option<&InstanceState>,
+    ) -> Option<&'static str> {
+        match desired {
+            None => Some("deletes its disks"),
+            Some(desired) if Self::replaces(held, desired) => Some("deletes its disks"),
+            Some(desired)
+                if held.machine_type != desired.machine_type
+                    || held.service_account != desired.service_account =>
+            {
+                Some("stops and starts the instance")
+            }
+            Some(desired) if held.disk_gb != desired.disk_gb => {
+                Some("grows its pool at the next boot")
+            }
+            Some(_) => None,
+        }
     }
 
     async fn create(c: &Client<'_, Self>, key: &Key, desired: &InstanceState) -> Call<Held<Self>> {

@@ -21,19 +21,11 @@ use reqwest::{Method, RequestBuilder, StatusCode};
 use serde_json::{Value as Json, json};
 use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
 
-use super::undeclared::Bucket;
-use super::{BootImage, Client, HOST_LABEL, Images, Kind, called};
+use super::bucket::Bucket;
+use super::{BootImage, Client, HOST_LABEL, Images, called};
 use crate::google;
 use crate::http::{self, Api, Call, Failed, Failure, Pace};
-use crate::kind::{Info, Step};
 use crate::mark;
-use crate::plan::{Fields, Listed};
-use crate::resource::Kind as ResourceKind;
-
-/// What the plan knows of a host's staging.
-pub(super) const INFO: Info = Info {
-    ..Info::new(Step::Staging)
-};
 
 /// The object a bucket holds the disk in.
 const OBJECT: &str = "disk.tar.gz";
@@ -60,7 +52,7 @@ impl Api for Storage {
 /// Returns the host whose creation staged `image`, one of the locket's: the label
 /// [`HOST_LABEL`] a volume's image carries; `None` for an image the locket keeps for new
 /// instances, which carries none.
-fn staging(image: &Image) -> Option<&str> {
+pub(super) fn staging(image: &Image) -> Option<&str> {
     image.labels.get(HOST_LABEL).map(String::as_str)
 }
 
@@ -146,35 +138,6 @@ impl Client<'_> {
             .into_iter()
             .filter(|bucket| self.locket.labels(&bucket.labels))
             .filter_map(|bucket| Some((bucket.labels.get(HOST_LABEL)?.clone(), bucket.name)))
-            .collect()
-    }
-
-    /// Lists what the locket's interrupted creations staged, among `images`, the locket's
-    /// images: each image of a volume, and each staging bucket, one entry per host.
-    pub(super) fn staged(
-        &self,
-        images: &[Image],
-        buckets: BTreeMap<String, String>,
-    ) -> Vec<Listed> {
-        let mut staged: BTreeMap<String, (Option<String>, Option<String>)> = BTreeMap::new();
-        for image in images {
-            if let Some(host) = staging(image) {
-                staged.entry(host.to_owned()).or_default().0 = image.name.clone();
-            }
-        }
-        for (host, bucket) in buckets {
-            staged.entry(host).or_default().1 = Some(bucket);
-        }
-        staged
-            .into_iter()
-            .map(|(host, (image, bucket))| Listed {
-                kind: ResourceKind::GoogleCloud(Kind::Staging { host: host.clone() }),
-                id: host,
-                fields: Fields::from([
-                    (String::from("image"), Json::from(image)),
-                    (String::from("bucket"), Json::from(bucket)),
-                ]),
-            })
             .collect()
     }
 

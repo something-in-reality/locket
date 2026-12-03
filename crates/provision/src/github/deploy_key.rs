@@ -6,17 +6,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value as Json, json};
 
 use crate::http::{Answer, Unseen};
-use crate::kind::Info;
-use crate::plan::{Listed, fields};
-use crate::resource::Kind as ResourceKind;
 
-use super::{Client, Kind, Rejected, Reply, read};
-
-/// What the plan knows of a deploy key: GitHub changes none of its fields.
-pub(super) const INFO: Info = Info {
-    replaced_by: &["key", "read_only"],
-    ..Info::new(super::step(crate::forge::Step::DeployKey))
-};
+use super::{Client, Rejected, Reply, read};
 
 /// `[deploy-keys."<title>"]`: a deploy key, in GitHub's fields.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,18 +50,6 @@ impl KeyAnswer {
         DeployKey {
             key: normalise(&self.key),
             read_only: self.read_only,
-        }
-    }
-
-    /// Returns the key of the repository `repository` as listed.
-    pub(super) fn listed(self, repository: &str) -> Listed {
-        Listed {
-            kind: ResourceKind::Forge(Kind::DeployKey {
-                repository: repository.to_owned(),
-                title: self.title.clone(),
-            }),
-            id: self.id.to_string(),
-            fields: fields(&self.state()),
         }
     }
 }

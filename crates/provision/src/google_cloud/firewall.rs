@@ -1,31 +1,15 @@
-//! A host's firewall rule, admitting the ports its system admits: their declaration, how a rule
-//! is written, and how a held one is read.
+//! A host's firewall rule, admitting the ports its system admits: how its ports are written, the
+//! project's rules, and a rule's creation and patch.
 
 use std::collections::BTreeMap;
-use std::collections::HashMap;
 
 use declaration::google_cloud::Port;
 use google_cloud_compute_v1::model::{self, Firewall};
 use google_cloud_gax::paginator::Paginator as _;
-use serde_json::Value as Json;
 
 use crate::http::{Call, Failure};
-use crate::kind::{Info, Step};
-use crate::plan::{Fields, Listed};
-use crate::resource::Kind as ResourceKind;
 
-use super::undeclared::{Collection, Found, Object};
-use super::{Client, Kind, called};
-
-/// What the plan knows of a host's firewall rule.
-pub(super) const INFO: Info = Info {
-    ..Info::new(Step::Firewall)
-};
-
-/// A firewall rule's fields.
-pub(super) const ALLOWED: &str = "allowed";
-pub(super) const SOURCE_RANGES: &str = "sourceRanges";
-pub(super) const TARGET_TAGS: &str = "targetTags";
+use super::{Client, called};
 
 /// Returns `ports` as a firewall rule's `allowed` is compared: each `<protocol>:<ports>`,
 /// sorted.
@@ -39,61 +23,35 @@ pub(super) fn allowed<'a>(ports: impl IntoIterator<Item = &'a Port>) -> Vec<Stri
     allowed
 }
 
-/// Returns the firewall rule that sets `fields`, each of `allowed`, `sourceRanges` and
-/// `targetTags` they hold.
-pub(super) fn rule(fields: &Fields<Json>) -> Call<Firewall> {
-    let strings = |field: &str| -> Call<Option<Vec<String>>> {
-        fields
-            .get(field)
-            .map(|value| {
-                serde_json::from_value(value.clone()).map_err(|_| {
-                    Failure::Refused(format!("invalid `{field}`: not a list of strings"))
-                })
-            })
-            .transpose()
-    };
-    rule_of(
-        strings(ALLOWED)?,
-        strings(SOURCE_RANGES)?,
-        strings(TARGET_TAGS)?,
-    )
-}
-
-/// Returns the firewall rule that sets each of `allowed` (`<protocol>:<ports>` entries),
-/// `source_ranges` and `target_tags` that is given.
-pub(super) fn rule_of(
-    allowed: Option<Vec<String>>,
-    source_ranges: Option<Vec<String>>,
-    target_tags: Option<Vec<String>>,
+/// Returns the firewall rule that admits `allowed`, each `<protocol>:<ports>`, from
+/// `source_ranges` to `target_tags`.
+///
+/// # Errors
+///
+/// [`Failure::Refused`] for an entry of `allowed` of no protocol.
+pub(super) fn rule(
+    allowed: &[String],
+    source_ranges: &[String],
+    target_tags: &[String],
 ) -> Call<Firewall> {
-    let mut rule = Firewall::new();
-    if let Some(allowed) = allowed {
-        let mut by_protocol: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for entry in allowed {
-            let (protocol, ports) = entry
-                .split_once(':')
-                .ok_or_else(|| Failure::Refused(format!("invalid `{ALLOWED}` entry `{entry}`")))?;
-            by_protocol
-                .entry(protocol.to_owned())
-                .or_default()
-                .push(ports.to_owned());
-        }
-        rule = rule.set_allowed(by_protocol.into_iter().map(|(protocol, ports)| {
+    let mut by_protocol: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for entry in allowed {
+        let (protocol, ports) = entry
+            .split_once(':')
+            .ok_or_else(|| Failure::Refused(format!("invalid `allowed` entry `{entry}`")))?;
+        by_protocol.entry(protocol).or_default().push(ports);
+    }
+    Ok(Firewall::new()
+        .set_allowed(by_protocol.into_iter().map(|(protocol, ports)| {
             model::firewall::Allowed::new()
                 .set_ip_protocol(protocol)
                 .set_ports(ports)
-        }));
-    }
-    if let Some(ranges) = source_ranges {
-        rule = rule.set_source_ranges(ranges);
-    }
-    if let Some(tags) = target_tags {
-        rule = rule.set_target_tags(tags);
-    }
-    Ok(rule)
+        }))
+        .set_source_ranges(source_ranges)
+        .set_target_tags(target_tags))
 }
 
-impl<'a> Client<'a> {
+impl Client<'_> {
     /// Returns each firewall rule of the project.
     pub(super) async fn project_firewalls(&self) -> Call<Vec<Firewall>> {
         let mut pages = self
@@ -108,72 +66,6 @@ impl<'a> Client<'a> {
             rules.extend(called(page)?.items);
         }
         Ok(rules)
-    }
-
-    /// Returns each firewall rule of the locket's.
-    pub(super) async fn firewalls(&self) -> Call<Found> {
-        let mut found = Found::default();
-        for held in self.project_firewalls().await? {
-            let name = held.name.as_deref().unwrap_or_default();
-            let kubernetes = name.starts_with("gke-") || name.starts_with("k8s-");
-            let object = Object::new(
-                Collection::Firewall,
-                None,
-                held.name.as_deref(),
-                held.description.as_deref(),
-                &HashMap::new(),
-            )
-            .google(kubernetes);
-            match self.firewall_listed(held.clone()) {
-                Some(listed) => found.listed.push(listed),
-                None => self.sort(object, &mut found),
-            }
-        }
-        Ok(found)
-    }
-}
-
-impl Client<'_> {
-    /// Returns the firewall rule as the plan holds it, when it is the locket's.
-    pub(super) fn firewall_listed(&self, firewall: Firewall) -> Option<Listed> {
-        let host = self.owned(firewall.name.as_deref(), firewall.description.as_deref())?;
-        let name = firewall.name.unwrap_or_default();
-        let entries = firewall.allowed.iter().flat_map(|allowed| {
-            let protocol = allowed.ip_protocol.clone().unwrap_or_default();
-            let ports = if allowed.ports.is_empty() {
-                vec![String::from("all")]
-            } else {
-                allowed.ports.clone()
-            };
-            ports
-                .into_iter()
-                .map(move |ports| format!("{protocol}:{ports}"))
-        });
-        let mut entries: Vec<String> = entries.collect();
-        entries.sort();
-        let sorted = |mut values: Vec<String>| {
-            values.sort();
-            Json::from(values)
-        };
-        Some(Listed {
-            id: name,
-            kind: ResourceKind::GoogleCloud(Kind::Firewall { host }),
-            fields: Fields::from([
-                (String::from(ALLOWED), Json::from(entries)),
-                (String::from(SOURCE_RANGES), sorted(firewall.source_ranges)),
-                (String::from(TARGET_TAGS), sorted(firewall.target_tags)),
-            ]),
-        })
-    }
-}
-
-impl Client<'_> {
-    /// Creates the firewall rule of `host` with `fields`, on the locket's network, and returns
-    /// it as held.
-    pub(super) async fn create_firewall(&self, host: &str, fields: &Fields<Json>) -> Call<Listed> {
-        let held = self.insert_firewall(host, rule(fields)?).await?;
-        self.firewall_listed(held)
-            .ok_or_else(|| Failure::Unknown(format!("firewall of `{host}` is not the locket's")))
     }
 
     /// Creates the firewall rule of `host` as `rule`, on the locket's network, and returns it as
@@ -193,13 +85,6 @@ impl Client<'_> {
             .set_body(body);
         self.done(insert.poller()).await?;
         self.get_firewall(name).await
-    }
-
-    /// Sets `fields` of the firewall rule `name`, and returns it as held.
-    pub(super) async fn update_firewall(&self, name: &str, fields: &Fields<Json>) -> Call<Listed> {
-        let held = self.patch_firewall(name, rule(fields)?).await?;
-        self.firewall_listed(held)
-            .ok_or_else(|| Failure::Unknown(format!("firewall `{name}` is not the locket's")))
     }
 
     /// Sets the firewall rule `name` to `rule`, and returns it as held.

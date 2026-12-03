@@ -4,10 +4,10 @@
 use google_cloud_compute_v1::model;
 use serde::Serialize;
 
-use super::{Found, GoogleCloud, Key};
+use super::{Found, GoogleCloud, Key, declared, marked};
 use crate::engine::{Client, Context, Held, Kind, Known, Listing, Refused};
-use crate::google_cloud::firewall::{allowed, rule_of};
-use crate::google_cloud::undeclared::Collection;
+use crate::google_cloud::Collection;
+use crate::google_cloud::firewall::{allowed, rule};
 use crate::http::Call;
 
 /// The firewall rule of a host, `<locket>-<host>`.
@@ -53,11 +53,7 @@ impl FirewallState {
 
     /// Returns the rule that sets each field.
     fn rule(&self) -> Call<model::Firewall> {
-        rule_of(
-            Some(self.allowed.clone()),
-            Some(self.source_ranges.clone()),
-            Some(self.target_tags.clone()),
-        )
+        rule(&self.allowed, &self.source_ranges, &self.target_tags)
     }
 }
 
@@ -70,15 +66,14 @@ impl Kind for Firewall {
     const AFTER: &[&'static str] = &["network"];
 
     fn desired(cx: &Context<'_, GoogleCloud>) -> Result<Vec<(Key, Known<FirewallState>)>, Refused> {
-        Ok(cx
-            .file
-            .declared(cx.account)?
-            .iter()
+        let (locket, hosts) = declared(cx)?;
+        Ok(hosts
+            .into_iter()
             .map(|host| {
                 let state = FirewallState {
                     allowed: allowed(&host.ports),
                     source_ranges: vec![String::from("0.0.0.0/0")],
-                    target_tags: vec![cx.file.locket.named(&host.name)],
+                    target_tags: vec![locket.named(&host.name)],
                 };
                 (Key::Marked(host.name.clone()), Known::Now(state))
             })
@@ -94,7 +89,7 @@ impl Kind for Firewall {
                 id: name.clone(),
                 state: FirewallState::of(&rule),
                 location: None,
-                description: rule.description.clone(),
+                mark: marked(rule.description.as_deref()),
                 google: name.starts_with("gke-") || name.starts_with("k8s-"),
                 name,
             }

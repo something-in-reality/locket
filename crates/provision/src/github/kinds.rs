@@ -23,7 +23,6 @@ use serde_json::{Map, Value as Json};
 
 use super::{Client, Owner};
 use crate::engine::{self, Held, Kind, Kinds, Known};
-use crate::http::Unseen;
 
 mod deploy_key;
 mod membership;
@@ -39,7 +38,7 @@ pub(crate) use repository::Repository;
 
 /// GitHub: the owners whose organizations and repositories the locket holds.
 #[derive(Debug)]
-pub(crate) struct Github;
+pub struct Github;
 
 impl engine::Provider for Github {
     const NAME: &'static str = "github";
@@ -148,14 +147,4 @@ fn unreturned<K: Kind>(declared: &[(K::Key, Known<K::State>)], held: &[Held<K>])
         }
     }
     notes
-}
-
-/// Returns the notes of the members of GitHub's answers that locket does not read.
-fn notes(unseen: Unseen) -> Vec<String> {
-    if unseen.is_empty() {
-        Vec::new()
-    } else {
-        let paths: Vec<String> = unseen.into_iter().collect();
-        vec![format!("returns unread fields: {}", paths.join(", "))]
-    }
 }

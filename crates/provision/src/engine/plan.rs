@@ -2,13 +2,15 @@
 //! they hold, of each object's [`Change`]; and [`render`], the plan as text.
 
 use std::any::Any;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fmt::Write as _;
 
 use super::accounts::Accounts;
 use super::observed::{Address, Observed};
+use serde_json::Value as Json;
+
 use crate::http::Failure;
-use crate::plan::Difference;
 
 /// What the apply does with one object.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,6 +57,8 @@ pub struct Entry {
     pub change: Change,
     /// What the change does beyond setting the object's fields, as its kind says.
     pub effect: Option<&'static str>,
+    /// The object's fields: those it is deleted with, or those the change sets.
+    pub fields: BTreeMap<String, Json>,
     /// The kind's item that makes the change.
     pub(super) work: Box<dyn Any>,
 }
@@ -64,12 +68,14 @@ impl Entry {
         address: Address,
         change: Change,
         effect: Option<&'static str>,
+        fields: BTreeMap<String, Json>,
         work: impl Any,
     ) -> Entry {
         Entry {
             address,
             change,
             effect,
+            fields,
             work: Box::new(work),
         }
     }
@@ -82,6 +88,30 @@ impl fmt::Debug for Entry {
             .field("change", &self.change)
             .field("effect", &self.effect)
             .finish_non_exhaustive()
+    }
+}
+
+/// What a provider says of an account's objects, or of what its declaration leaves unmet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    /// The provider's name.
+    pub provider: &'static str,
+    /// The account.
+    pub account: String,
+    /// The kind it is of.
+    pub kind: &'static str,
+    /// What it says.
+    pub text: String,
+}
+
+impl fmt::Display for Note {
+    /// Writes `<provider>/<account> <kind>: <text>`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}/{} {}: {}",
+            self.provider, self.account, self.kind, self.text
+        )
     }
 }
 
@@ -101,7 +131,8 @@ pub struct Failed {
 pub struct Plan {
     pub(super) entries: Vec<Entry>,
     pub(super) failed: Vec<Failed>,
-    pub(super) notes: Vec<String>,
+    pub(super) notes: Vec<Note>,
+    pub(super) unchanged: usize,
     pub(super) observed: Observed,
 }
 
@@ -119,10 +150,52 @@ impl Plan {
         &self.failed
     }
 
-    /// Returns what the providers say, and the objects kept.
+    /// Returns what the providers say, the objects kept, and what a declaration leaves unmet.
     #[must_use]
-    pub fn notes(&self) -> &[String] {
+    pub fn notes(&self) -> &[Note] {
         &self.notes
+    }
+
+    /// Returns how many objects are declared and agree.
+    #[must_use]
+    pub fn unchanged(&self) -> usize {
+        self.unchanged
+    }
+}
+
+#[cfg(any(test, feature = "test-utils"))]
+impl Plan {
+    /// Returns the plan of `entries`, the accounts `failed`, `notes` and `unchanged` objects
+    /// agreeing, as a caller's test states it. Its entries make no change.
+    #[must_use]
+    pub fn of(
+        entries: Vec<Entry>,
+        failed: Vec<Failed>,
+        notes: Vec<Note>,
+        unchanged: usize,
+    ) -> Plan {
+        Plan {
+            entries,
+            failed,
+            notes,
+            unchanged,
+            observed: Observed::default(),
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-utils"))]
+impl Entry {
+    /// Returns the entry of `change` of the object at `address`, with `effect` and `fields`, as a
+    /// caller's test states it.
+    #[must_use]
+    pub fn shown(
+        address: Address,
+        change: Change,
+        effect: Option<&'static str>,
+        fields: BTreeMap<String, Json>,
+    ) -> Entry {
+        Entry::new(address, change, effect, fields, ())
     }
 }
 
@@ -137,13 +210,15 @@ pub fn plan(accounts: &Accounts<'_>, observed: &Observed) -> Plan {
         entries: Vec::new(),
         failed: Vec::new(),
         notes: Vec::new(),
+        unchanged: 0,
         observed: observed.clone(),
     };
     for account in accounts.iter() {
-        match account.plan(observed) {
+        match account.plan(accounts, observed) {
             Ok(planned) => {
                 plan.entries.extend(planned.entries);
                 plan.notes.extend(planned.notes);
+                plan.unchanged += planned.unchanged;
             }
             Err(failure) => plan.failed.push(Failed {
                 provider: account.provider(),
@@ -191,4 +266,39 @@ pub fn render(plan: &Plan) -> String {
         let _ = writeln!(text, "note {note}");
     }
     text
+}
+
+/// Returns `value` as a line shows it: a string as itself, null as `none`, any other value as
+/// JSON.
+#[must_use]
+pub fn text(value: &Json) -> String {
+    match value {
+        Json::String(text) => text.clone(),
+        Json::Null => String::from("none"),
+        value => value.to_string(),
+    }
+}
+
+/// A declared field whose held value differs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Difference {
+    /// The field.
+    pub field: String,
+    /// What the account holds; null when it holds none.
+    pub held: Json,
+    /// What the declaration states.
+    pub declared: Json,
+}
+
+impl fmt::Display for Difference {
+    /// Writes `<field>: <held> -> <declared>`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}: {} -> {}",
+            self.field,
+            text(&self.held),
+            text(&self.declared)
+        )
+    }
 }

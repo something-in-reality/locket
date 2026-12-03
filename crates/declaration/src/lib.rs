@@ -17,8 +17,8 @@
 //! - [`accounts`] reads `accounts/`, which the lockets of a chain share, as TOML tables by
 //!   provider and account, and opens each provider's token; [`Requirements`] is what a host
 //!   requires of them, and [`public`] holds a locket's gateway to its edge. The names a
-//!   requirement states are [`dns`], [`google_cloud`] and [`resend`]'s: `provision` reads
-//!   each provider's grammar from the tables and acts on the requirements.
+//!   requirement states are [`dns`]'s and [`google_cloud`]'s: `provision` reads each provider's
+//!   grammar from the tables and acts on the requirements.
 //!
 //! # Files
 //!
@@ -205,7 +205,6 @@ mod locket;
 mod manifest;
 mod membership;
 mod requirements;
-pub mod resend;
 mod role;
 mod secret;
 mod tree;

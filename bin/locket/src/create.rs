@@ -259,9 +259,11 @@ pub(crate) async fn switch(
 /// Builds through `daemon` what this machine builds of a deploy's machines, before anything
 /// changes, each as a bar of `live` in `table`: `mac`, this Mac's host with its system, which it
 /// builds itself; the image of each of `guests`, the Mac's guests it creates, refusing one the
-/// store lacks where nix on this Mac builds no Linux; and the image of each of `imports`, the
-/// cloud hosts whose instance imports the image this machine gives. Every output stays a
-/// temporary root of `daemon`'s connection, so the store keeps it while `deploy` runs.
+/// store lacks where nix on this Mac builds no Linux; and the image of each of `created`, the
+/// cloud hosts whose instance the accounts section creates, of a platform this machine builds:
+/// the plan has refused a created instance whose project keeps no image this machine can give.
+/// Every output stays a temporary root of `daemon`'s connection, so the store keeps it while
+/// `deploy` runs.
 ///
 /// # Errors
 ///
@@ -271,7 +273,7 @@ pub(crate) async fn realise(
     disks: &Disks<'_>,
     mac: Option<(&Host, &Derivation<System>)>,
     guests: &BTreeSet<Name>,
-    imports: &BTreeSet<Name>,
+    created: &BTreeSet<Name>,
     daemon: &mut Daemon,
     live: &Live,
     table: Table,
@@ -297,7 +299,13 @@ pub(crate) async fn realise(
             .into());
         }
     }
-    for name in guests.iter().chain(imports) {
+    let mut cloud = Vec::new();
+    for name in created {
+        if disks.unbuildable(name).await?.is_none() {
+            cloud.push(name);
+        }
+    }
+    for name in guests.iter().chain(cloud) {
         let _bar = live.bar(table, &name.as_str().into(), "building");
         let host = disks.declaration().host(name)?;
         disks.build(host, daemon, link.path()).await?;

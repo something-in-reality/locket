@@ -290,6 +290,16 @@ pub(crate) type Call<T> = Result<T, Failure>;
 /// `result[].comment`: a list's element is `[]`.
 pub(crate) type Unseen = BTreeSet<String>;
 
+/// Returns the note of `unseen`, the members of a provider's answers locket does not read; none
+/// when it is empty.
+pub(crate) fn unread(unseen: Unseen) -> Vec<String> {
+    if unseen.is_empty() {
+        return Vec::new();
+    }
+    let paths: Vec<String> = unseen.into_iter().collect();
+    vec![format!("returns unread fields: {}", paths.join(", "))]
+}
+
 /// A provider's answer, read as the members locket reads of it.
 pub(crate) trait Answer: DeserializeOwned {
     /// The members the provider documents of the answer that locket reads nothing of: none of

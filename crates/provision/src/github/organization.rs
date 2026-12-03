@@ -5,17 +5,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
 
 use crate::http::Answer;
-use crate::kind::{Exists, Info};
-use crate::plan::{Listed, fields};
-use crate::resource::Kind as ResourceKind;
 
-use super::{Client, Kind, Reply, or_default, read};
-
-/// What the plan knows of the organization: it exists with its owner.
-pub(super) const INFO: Info = Info {
-    exists: Exists::WithParent,
-    ..Info::new(super::step(crate::forge::Step::Organization))
-};
+use super::{Client, Reply, or_default, read};
 
 /// The fields of an organization locket sets: GitHub's names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,7 +36,7 @@ pub(crate) struct Organization {
 
 /// An organization as GitHub answers it, in the members locket reads.
 #[derive(Debug, Deserialize)]
-pub(super) struct OrganizationAnswer {
+pub(crate) struct OrganizationAnswer {
     pub(super) id: u64,
     #[serde(default, deserialize_with = "or_default")]
     name: String,
@@ -98,15 +89,6 @@ impl OrganizationAnswer {
             members_can_create_internal_repositories: self
                 .is_enterprise()
                 .then_some(self.members_can_create_internal_repositories),
-        }
-    }
-
-    /// Returns the organization as listed, held as `id`.
-    pub(super) fn listed(&self, id: String) -> Listed {
-        Listed {
-            kind: ResourceKind::Forge(Kind::Organization),
-            id,
-            fields: fields(&self.state()),
         }
     }
 }

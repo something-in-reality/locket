@@ -4,10 +4,11 @@ use crate::engine::{Client, Context, Held, Kind, Known, Listing, Refused, Undecl
 use crate::github::Repository as Settings;
 use crate::http::{self, Call, Failure};
 
-use super::{Github, Login, agreeing, changed, members, notes, unreturned};
+use super::{Github, Login, agreeing, changed, members, unreturned};
 
 /// A repository: archived where the file no longer states it, never deleted. An archived
-/// repository is frozen, so only its `archived` is compared.
+/// repository is frozen, so only its `archived` is compared, unless the file states it
+/// unarchived: it is then unarchived first and set as the file states in the same update.
 #[derive(Debug)]
 pub(crate) struct Repository;
 
@@ -23,7 +24,7 @@ impl Kind for Repository {
     });
 
     /// An undeclared repository is archived: GitHub then holds it read-only.
-    fn effect(_: &Settings, desired: Option<&Settings>) -> Option<&'static str> {
+    fn effect(_: &Login, _: &Settings, desired: Option<&Settings>) -> Option<&'static str> {
         desired
             .is_some_and(|desired| desired.archived == Some(true))
             .then_some("read-only once archived")
@@ -39,7 +40,10 @@ impl Kind for Repository {
                 let key = Login::new(name);
                 let declared = table.settings.over(&cx.file.repository);
                 let state = match cx.observed.get::<Repository>(cx.account, &key) {
-                    Some(held) if held.state.archived == Some(true) => {
+                    Some(held)
+                        if held.state.archived == Some(true)
+                            && declared.archived != Some(false) =>
+                    {
                         let archived = Settings {
                             archived: declared.archived,
                             ..Settings::default()
@@ -69,7 +73,7 @@ impl Kind for Repository {
                 key: Login::new(&repository.name),
             })
             .collect();
-        let mut notes = notes(unseen);
+        let mut notes = http::unread(unseen);
         notes.extend(unreturned(declared, &held));
         Ok(Listing {
             held,

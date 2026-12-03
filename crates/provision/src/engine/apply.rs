@@ -1,6 +1,7 @@
 //! [`observe`] and [`apply`]: the calls the engine makes of the providers.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fmt;
 
 use futures_util::future::{LocalBoxFuture, join_all};
 use futures_util::stream::{FuturesUnordered, StreamExt as _};
@@ -8,7 +9,6 @@ use futures_util::stream::{FuturesUnordered, StreamExt as _};
 use super::accounts::Accounts;
 use super::observed::{Address, Effect, Observed};
 use super::plan::{Change, Entry, Plan};
-use crate::Outcome;
 use crate::http::Failure;
 
 /// Reads what every account holds: the accounts together, each account's kinds in order.
@@ -17,7 +17,7 @@ pub async fn observe(accounts: &Accounts<'_>) -> Observed {
         (
             account.provider(),
             account.name().to_owned(),
-            account.observe().await,
+            account.observe(accounts).await,
         )
     }))
     .await;
@@ -37,7 +37,8 @@ const STOPPED: &str = "an earlier change of the account failed";
 /// Makes the changes of `shown`, a plan the owner saw, and returns what the accounts then hold.
 ///
 /// The accounts are read and planned again, and only a change that is the one `shown` holds for
-/// its object is made: any other is reported [`Outcome::Left`] as changed since the plan. An
+/// its object is made: any other is reported [`Outcome::Left`] as changed since the plan, and a
+/// change the new plan no longer holds as agreeing since, or failed with its account's read. An
 /// account whose plan holds a [`Change::Failed`] makes no change. The accounts go on together,
 /// each making its changes in order. An account stops at its first change that fails: the
 /// failure is that change's [`Outcome`], the account's later changes are reported
@@ -73,6 +74,22 @@ pub async fn apply(
             }
             _ => ready.push(entry),
         }
+    }
+    for gone in (shown.entries.iter()).filter(|shown| {
+        !plan
+            .entries
+            .iter()
+            .any(|entry| entry.address == shown.address)
+    }) {
+        let address = &gone.address;
+        let unread = (plan.failed.iter()).find(|failed| {
+            failed.provider == address.provider && failed.account == address.account
+        });
+        let outcome = match unread {
+            Some(failed) => Outcome::Failed(failed.failure.clone()),
+            None => Outcome::Left(String::from("agrees since the plan")),
+        };
+        report(address, &outcome);
     }
     execute(accounts, ready, &mut observed, &mut stopped, &mut report).await;
 
@@ -158,7 +175,7 @@ async fn execute<'a>(
         }
         if let Outcome::Made(..) = outcome
             && let Some(account) = accounts.find(entry.address.provider, &entry.address.account)
-            && let Some(failure) = account.check(entry, observed)
+            && let Some(failure) = account.check(accounts, entry, observed)
         {
             outcome = Outcome::Failed(failure);
         }
@@ -173,6 +190,33 @@ async fn execute<'a>(
             }
         } else if let Some(next) = queue.pop_front() {
             start(&running, key, next);
+        }
+    }
+}
+
+/// What the apply did with one object, as it reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// Made: `created`, `updated`, `replaced`, `deleted` or `retired`, with the provider's id of
+    /// the object.
+    Made(&'static str, String),
+    /// Left as held, with why.
+    Left(String),
+    /// Found absent, its deletion already made, with what says so.
+    Absent(String),
+    /// Failed, with why.
+    Failed(Failure),
+}
+
+impl fmt::Display for Outcome {
+    /// Writes its word, then its detail: `created <id>`, `left <why>`, `absent <why>`,
+    /// `failed <failure>`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Outcome::Made(word, detail) => write!(f, "{word} {detail}"),
+            Outcome::Left(why) => write!(f, "left {why}"),
+            Outcome::Absent(why) => write!(f, "absent {why}"),
+            Outcome::Failed(failure) => write!(f, "failed {failure}"),
         }
     }
 }

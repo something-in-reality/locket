@@ -3816,7 +3816,6 @@ dependencies = [
  "provision",
  "rpassword",
  "rustix",
- "secrecy",
  "serde",
  "serde_json",
  "shlex",

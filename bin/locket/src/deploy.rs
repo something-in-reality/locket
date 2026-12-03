@@ -19,7 +19,7 @@
 //!   there.
 //! - [`Plan::realise`]: what this machine builds of the plan is built before either section
 //!   changes anything ([`create::realise`]): this Mac's system, and the image of each guest it
-//!   creates and of each cloud host whose instance imports the image this machine gives. A
+//!   creates and of each cloud host whose instance the accounts section creates. A
 //!   failure stops the run with nothing changed. A system a builder host builds is built after
 //!   the `Declaration` is appended; the plan has evaluated it and refused a builder that runs no
 //!   system with the role, and its build's failure is a record.
@@ -166,12 +166,12 @@ pub(crate) async fn run(
     let (declaration, reach, mut daemon) = match open(declared.as_ref(), &root).await {
         Ok(Some(opened)) => opened,
         Ok(None) => {
-            let accounts = accounts(accounts::Hosts::Absent).await;
+            let accounts = accounts(None).await;
             let sections = sections(Ok(None), accounts, nothing, &written, verb, layout, &live);
             return Ok(sections.await.0);
         }
         Err(error) => {
-            let accounts = accounts(accounts::Hosts::Unevaluated).await;
+            let accounts = accounts(None).await;
             let sections = sections(Err(error), accounts, nothing, &written, verb, layout, &live);
             return Ok(sections.await.0);
         }
@@ -184,7 +184,7 @@ pub(crate) async fn run(
         let flake = match flake {
             Ok(flake) => flake,
             Err(error) => {
-                let accounts = accounts(accounts::Hosts::Unevaluated).await;
+                let accounts = accounts(None).await;
                 let sections =
                     sections(Err(error), accounts, nothing, &written, verb, layout, &live);
                 return sections.await.0;
@@ -206,23 +206,11 @@ pub(crate) async fn run(
         let (creates, created) = oneshot::channel();
         let accounts = async {
             let required = required.await;
-            if let Ok(required) = &required {
-                for (host, domain) in accounts::unopened(&root, declaration, &required.previous) {
-                    eprintln!(
-                        "Resend domain `{domain}` of host `{host}`'s previous system not seen: its \
-                         key does not open"
-                    );
-                }
-            }
-            let hosts = match &required {
-                Ok(required) => accounts::Hosts::Evaluated {
-                    locket: declaration,
-                    records: &required.records,
-                    requirements: &required.requirements,
-                    previous: &required.previous,
-                },
-                Err(_) => accounts::Hosts::Unevaluated,
-            };
+            let hosts = required.as_ref().ok().map(|required| accounts::Evaluated {
+                locket: declaration,
+                records: &required.records,
+                requirements: &required.requirements,
+            });
             let accounts =
                 Accounts::plan(&infrastructure, &root, hosts, Some(&disks), &layout, &live).await;
             let cloud = accounts.as_ref().map(Accounts::created);
@@ -245,8 +233,8 @@ pub(crate) async fn run(
             ),
             accounts
         );
-        let realise = async |plan: &Plan, context: &mut Context<'_>, imports: &BTreeSet<Name>| {
-            plan.realise(context, &disks, imports, &layout, &live).await
+        let realise = async |plan: &Plan, context: &mut Context<'_>, created: &BTreeSet<Name>| {
+            plan.realise(context, &disks, created, &layout, &live).await
         };
         let sections = sections(
             machines.map(Some),
@@ -381,8 +369,8 @@ fn reported<T>(
 /// section's or why it has none, laid out for `layout`, a blank line between them. Under
 /// [`Verb::Diff`], names the lock when it differs from `written`, the locket's lock with its
 /// bytes before the run. Under [`Verb::Deploy`], builds what this machine builds of the
-/// machines through `realise` ([`Plan::realise`]), with the cloud hosts whose instance imports
-/// the image this machine gives, stopping with nothing changed when that fails; then publishes
+/// machines through `realise` ([`Plan::realise`]), with the cloud hosts whose instance the
+/// accounts section creates, stopping with nothing changed when that fails; then publishes
 /// the accounts, then the machines. A failure of one section is reported and the other runs on.
 /// Returns the run's exit code, the machines' when it is a failure, as an interrupt's, and
 /// otherwise a failure when either section failed, with the [`Summary`] it prints.
@@ -455,36 +443,19 @@ async fn sections<'a>(
     let mut summary = Summary::default();
     let mut machines = machines;
     if let Some((plan, context)) = &mut machines {
-        let imports = accounts.as_ref().map(Accounts::imports).unwrap_or_default();
-        let realised = realise(plan, context, &imports).await;
+        let created = accounts.as_ref().map(Accounts::created).unwrap_or_default();
+        let realised = realise(plan, context, &created).await;
         if reported("machines", realised, &mut failed).is_none() {
             summary.failed.clone_from(&failed);
             println!("{summary}");
             return (ExitCode::FAILURE, summary);
         }
     }
-    let mut unmade = Vec::new();
     if let Some(accounts) = accounts {
-        let (published, removals) = accounts.publish(&layout, live).await;
+        let published = accounts.publish(&layout, live).await;
         let published = reported("accounts", published, &mut failed);
         summary.changes = published.unwrap_or_default();
-        unmade = removals;
     }
-    // A Resend domain whose removal is unmade is removed with the key of the system the log's
-    // newest `Declaration` names, so the machines keep that `Declaration` until it is made.
-    let machines = machines.filter(|_| {
-        for resource in &unmade {
-            eprintln!(
-                "the machines are not published: `{resource}`'s removal is unmade, and the next \
-                 deploy removes it with the key of the system its host runs"
-            );
-        }
-        if unmade.is_empty() {
-            return true;
-        }
-        failed.insert("machines");
-        false
-    });
     let code = match machines {
         Some((plan, context)) => {
             let published = async {
@@ -757,37 +728,11 @@ impl<'a> Context<'a> {
         let requirements = evaluated
             .iter()
             .map(|(host, .., requirements)| ((*host).clone(), requirements.accounts.clone()));
-        let mut previous = accounts::Previous::new();
-        if let Some(newest) = folded
-            .as_ref()
-            .and_then(|folds| folds.borrow().declaration().cloned())
-        {
-            let newest = &newest.payload;
-            for (id, build) in newest.builds() {
-                let Some(host) = newest.topology().name(*id) else {
-                    continue;
-                };
-                let system =
-                    SystemConfiguration::of_derivation(build.derivation.drv_path(), daemon);
-                match system.await {
-                    Ok(Some(system)) => {
-                        previous.insert(host.clone(), system.resend());
-                    }
-                    // A system this machine's store lacks is not seen, as `locket.resend` says.
-                    Ok(None) => {}
-                    Err(error) => eprintln!(
-                        "host `{host}`'s previous system not read, so the Resend domains it \
-                         sends from are not seen: {error:#}"
-                    ),
-                }
-            }
-        }
         // The accounts section, which waits for these, has ended when it no longer receives.
         requires
             .send(accounts::Required {
                 records,
                 requirements: requirements.collect(),
-                previous,
             })
             .ok();
         let checked = checking.await;
@@ -892,8 +837,7 @@ impl<'a> Context<'a> {
 impl Plan {
     /// Builds through `context` what this machine builds of the plan, before anything changes
     /// ([`create::realise`]): this Mac's system, and the images of the guests it creates and of
-    /// `imports`, the cloud hosts whose instance imports the image this machine gives, with
-    /// `disks`.
+    /// `created`, the cloud hosts whose instance the accounts section creates, with `disks`.
     ///
     /// # Errors
     ///
@@ -902,7 +846,7 @@ impl Plan {
         &self,
         context: &mut Context<'_>,
         disks: &Disks<'_>,
-        imports: &BTreeSet<Name>,
+        created: &BTreeSet<Name>,
         layout: &Layout,
         live: &Live,
     ) -> Result<()> {
@@ -915,7 +859,7 @@ impl Plan {
             disks,
             mac,
             &self.guests,
-            imports,
+            created,
             context.daemon,
             live,
             table,
@@ -994,9 +938,8 @@ impl Plan {
             Some(folds) => folds,
             None => {
                 let folds = create::folds(&log, &plan.log, mac.as_ref()).await?;
-                // The plan read no `Declaration`, and with none no host's previous system: a
-                // newest one now is what the plan has not compared, nor the Resend domains its
-                // systems send from.
+                // The plan read no `Declaration`: a newest one now is what the plan has not
+                // compared.
                 if folds.borrow().declaration().is_some() {
                     bail!(
                         "the log answered once the plan was made, holding a `Declaration` the \
@@ -1880,7 +1823,7 @@ pub(crate) mod tests {
     /// [`accounts::tests::esther`]; then each change's outcome, one failing, `b` switching from
     /// the system it ran at 09:00 and running, and the summary.
     fn applied(layout: Layout) -> String {
-        use accounts::tests::{setting, verification, zone};
+        use accounts::tests::{bot, setting, verification};
         let newest = record(9, PROCESS, declaration(&[("a", 1), ("b", 1)]));
         let changes = [
             "locket 0.63.0 → 0.64.0",
@@ -1909,7 +1852,7 @@ pub(crate) mod tests {
             (setting("min_tls_version"), limited),
             (setting("ssl"), made("updated", "value: strict")),
             (
-                zone(provision::cloudflare::Kind::BotManagement),
+                bot(),
                 made(
                     "updated",
                     "ai_training: disallow, ai_user: only_on_ad_pages",
@@ -1917,8 +1860,8 @@ pub(crate) mod tests {
             ),
         ];
         let mut changes = Vec::new();
-        for (resource, outcome) in outcomes {
-            let line = accounts::outcome(&resource, outcome);
+        for (address, outcome) in outcomes {
+            let line = accounts::outcome(&address, outcome);
             changes.push(line.mark);
             printed += &(table.line(&line) + "\n");
         }

@@ -1,9 +1,8 @@
 # What a NixOS host requires of the locket's accounts, set by its modules and merged by the module
-# system: the names it answers to, the records its zones hold, and the Resend domains it sends
-# from. They and the ports networking.firewall admits on every interface, each as
-# `<port>[-<port>]/<protocol>`, are locket.requirements.accounts, from which `deploy` derives the
-# accounts' resources; `provision` validates the records. A darwin host has none of these
-# options.
+# system: the names it answers to and the records its zones hold. They and the ports
+# networking.firewall admits on every interface, each as `<port>[-<port>]/<protocol>`, are
+# locket.requirements.accounts, from which `deploy` derives the accounts' objects; `provision`
+# validates the records. A darwin host has none of these options.
 { config, lib, ... }:
 let
   inherit (lib) mkOption types;
@@ -18,15 +17,6 @@ let
       throw "DKIM key `${record.dkim}` of record `${record.type}` of `locket.dns.\"${base}\"` is no signing key a service reads\nhelp: read it as `systemd.services.<unit>.secrets.${record.dkim} = \"ed25519\"`"
     else
       record;
-
-  # A domain's sender as stated, its key the own sealed secret of a module the host lists, else
-  # evaluation fails.
-  sender =
-    domain: sender:
-    if cfg.readable.services ? ${sender.key} then
-      sender
-    else
-      throw "Resend key `${sender.key}` of `locket.resend.\"${domain}\"` not found in any module of the host\nhelp: seal it with `locket seal modules/<module>/<part>/secrets/${sender.key}.secret`";
 
   ports =
     protocol: ports: ranges:
@@ -113,57 +103,11 @@ in
             the record.
           '';
         };
-        resend = mkOption {
-          type = types.attrsOf (
-            types.submodule {
-              options = {
-                region = mkOption {
-                  type = types.enum [
-                    "us-east-1"
-                    "eu-west-1"
-                    "sa-east-1"
-                    "ap-northeast-1"
-                  ];
-                  description = "The region Resend sends the domain's mail from; a change of it replaces the domain, whose DKIM key is then new.";
-                };
-                key = mkOption {
-                  type = secret;
-                  example = "resend-key";
-                  description = "The name of the sealed secret that holds the Resend API key, with full access: the own `modules/<module>/<part>/secrets/<key>.secret` of one module the host lists. A service of the host that sends through Resend reads it as `systemd.services.<unit>.secrets.<key> = \"sealed\"`.";
-                };
-              };
-            }
-          );
-          default = { };
-          example = {
-            "example.com" = {
-              region = "ap-northeast-1";
-              key = "resend-key";
-            };
-          };
-          description = ''
-            The Resend domains the host sends from. `deploy` opens each domain's key with the
-            locket's key and holds the domain at Resend, verified, in its region, and the records
-            Resend requires of it in the Cloudflare zone that contains it, marked as the host's
-            as `locket.dns` records are; a domain in no declared zone fails `deploy`, and so do
-            one two hosts declare and one below its zone's apex, whose record names Resend's
-            documentation leaves unstated. A new domain's records exist once Resend creates it:
-            `locket diff` lists them pending, and the same `deploy` makes them.
-
-            A domain a host no longer declares is removed with its records. `deploy` finds it
-            in the system the log's newest declaration names for the host, whose closure holds
-            the key rekeyed for the host: where the machine running `deploy` holds no such
-            system, or the key does not open, the domain is not seen and stays at Resend.
-
-            A Resend domain carries no mark of the locket that declares it, so two lockets that
-            share one Resend team remove each other's domains.
-          '';
-        };
         requirements = mkOption {
           type = types.submodule {
             options.accounts = import ../configured.nix (mkOption {
               type = types.attrsOf types.anything;
-              description = "What the host requires of the accounts: the names it answers to, the records its zones hold, each port its firewall admits, and the Resend domains it sends from.";
+              description = "What the host requires of the accounts: the names it answers to, the records its zones hold, and each port its firewall admits.";
             });
           };
         };
@@ -173,7 +117,6 @@ in
 
   config.locket.requirements.accounts = {
     inherit (cfg) names;
-    resend = lib.mapAttrs sender cfg.resend;
     dns = lib.mapAttrs (base: map (signed base)) cfg.dns;
     ports =
       ports "tcp" firewall.allowedTCPPorts firewall.allowedTCPPortRanges

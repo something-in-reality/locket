@@ -4,7 +4,7 @@ use crate::engine::{Client, Context, Held, Kind, Known, Listing, Refused, Undecl
 use crate::github::{Organization as Settings, OrganizationAnswer};
 use crate::http::{Call, Failure};
 
-use super::{Github, Login, agreeing, changed, notes, unreturned};
+use super::{Github, Login, agreeing, changed, unreturned};
 
 /// An organization's settings. It exists with its owner: it is read only where the file states it,
 /// and never created or removed.
@@ -51,7 +51,7 @@ impl Kind for Organization {
             id: organization.id.to_string(),
             state: organization.state(),
         }];
-        let mut notes = notes(unseen);
+        let mut notes = crate::http::unread(unseen);
         notes.extend(unreturned(declared, &held));
         Ok(Listing {
             held,

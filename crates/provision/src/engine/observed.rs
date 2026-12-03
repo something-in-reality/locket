@@ -20,6 +20,19 @@ pub struct Address {
     pub key: String,
 }
 
+impl Address {
+    /// Returns the address of the object of kind `K` at `key` in `account`.
+    #[must_use]
+    pub fn of<K: Kind>(account: &str, key: &K::Key) -> Address {
+        Address {
+            provider: <K::Provider as Provider>::NAME,
+            account: account.to_owned(),
+            kind: K::NAME,
+            key: key.to_string(),
+        }
+    }
+}
+
 impl fmt::Display for Address {
     /// Writes `<provider>/<account>/<kind>/<key>`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -171,6 +184,34 @@ impl Observed {
             Effect::Put(object) => listed.put(object),
             Effect::Remove(key) => listed.remove(&key),
         }
+    }
+
+    /// Holds `held` as the objects of kind `K` that `account` held, beside what it holds of other
+    /// kinds, as a test states them.
+    #[cfg(test)]
+    pub(crate) fn with<K: Kind>(mut self, account: &str, held: Vec<Held<K>>) -> Observed {
+        let stored = Stored::<K> {
+            held: held
+                .into_iter()
+                .map(|held| (held.key.clone(), held))
+                .collect(),
+            notes: Vec::new(),
+            failed: BTreeMap::new(),
+        };
+        let entry = self
+            .accounts
+            .entry(<K::Provider as Provider>::NAME)
+            .or_default()
+            .entry(account.to_owned())
+            .or_insert_with(|| {
+                Ok(AccountHeld {
+                    kinds: BTreeMap::new(),
+                })
+            });
+        if let Ok(account) = entry {
+            account.kinds.insert(K::NAME, Box::new(stored));
+        }
+        self
     }
 
     /// Returns the object `key` of kind `K` that `account` held, if it held one.

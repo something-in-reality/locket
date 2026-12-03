@@ -7,13 +7,12 @@ use futures_util::future::LocalBoxFuture;
 use serde::Serialize;
 use serde_json::Value as Json;
 
+use super::apply::Outcome;
 use super::kind::{Client, Context, Held, Kind, Known, Provider, Undeclared};
 use super::observed::{AccountHeld, Address, Effect, Listed, Stored};
-use super::plan::{Change, Entry};
+use super::plan::{Change, Difference, Entry, Note};
 use super::{Error, bounded};
-use crate::Outcome;
 use crate::http::{Call, Failure};
-use crate::plan::Difference;
 
 /// A provider's kinds, in the order they are registered.
 pub struct Kinds<P: Provider> {
@@ -95,7 +94,9 @@ pub(super) struct Planned {
     pub(super) forward: Vec<Entry>,
     /// Deletions and retirements.
     pub(super) backward: Vec<Entry>,
-    pub(super) notes: Vec<String>,
+    pub(super) notes: Vec<Note>,
+    /// How many objects are declared and agree.
+    pub(super) unchanged: usize,
 }
 
 /// One kind, erased: what the plan and the apply call of it.
@@ -172,24 +173,31 @@ impl<K: Kind> Ops<K::Provider> for Op<K> {
             .ok_or_else(|| Failure::Unknown(format!("`{}` was not read", K::NAME)))?;
         let desired = K::desired(cx)
             .map_err(|refused| Failure::Refused(identity::Report::new(&refused).to_string()))?;
-        let address = |key: &K::Key| Address {
+        let address = |key: &K::Key| Address::of::<K>(cx.account, key);
+        let note = |text: String| Note {
             provider: <K::Provider as Provider>::NAME,
             account: cx.account.to_owned(),
             kind: K::NAME,
-            key: key.to_string(),
+            text,
         };
         let entry = |key: &K::Key, change, held: Option<&Held<K>>, desired: Option<K::State>| {
             let effect = match (&change, held) {
                 (Change::Update(_) | Change::Replace(_) | Change::Retire, Some(held)) => {
-                    K::effect(&held.state, desired.as_ref())
+                    K::effect(key, &held.state, desired.as_ref())
                 }
-                (Change::Delete, Some(held)) => K::effect(&held.state, None),
+                (Change::Delete, Some(held)) => K::effect(key, &held.state, None),
                 _ => None,
+            };
+            let shown = match (&change, held, &desired) {
+                (Change::Delete, Some(held), _) => fields(&held.state),
+                (_, _, Some(desired)) => fields(desired),
+                _ => BTreeMap::new(),
             };
             Entry::new(
                 address(key),
                 change,
                 effect,
+                shown,
                 Item::<K> {
                     key: key.clone(),
                     held: held.cloned(),
@@ -200,18 +208,11 @@ impl<K: Kind> Ops<K::Provider> for Op<K> {
         let mut planned = Planned {
             forward: Vec::new(),
             backward: Vec::new(),
-            notes: stored
-                .notes
-                .iter()
-                .map(|note| {
-                    format!(
-                        "{}/{} {}: {note}",
-                        <K::Provider as Provider>::NAME,
-                        cx.account,
-                        K::NAME
-                    )
-                })
+            notes: (stored.notes.iter().cloned())
+                .chain(K::notes(cx))
+                .map(&note)
                 .collect(),
+            unchanged: 0,
         };
         for (key, failure) in &stored.failed {
             planned
@@ -237,7 +238,10 @@ impl<K: Kind> Ops<K::Provider> for Op<K> {
                     None => (Change::Pending(awaited), None),
                 },
                 (Known::Now(state), None) => (Change::Create, Some(state)),
-                (Known::Now(state), Some(held)) if held.state == state => continue,
+                (Known::Now(state), Some(held)) if held.state == state => {
+                    planned.unchanged += 1;
+                    continue;
+                }
                 (Known::Now(state), Some(held)) => {
                     let differences = differences(&held.state, &state);
                     if K::replaces(&held.state, &state) {
@@ -264,10 +268,9 @@ impl<K: Kind> Ops<K::Provider> for Op<K> {
                     (Change::Retire, Some(retired))
                 }
                 Undeclared::Keep => {
-                    planned.notes.push(format!(
-                        "{} is held and not declared, and kept",
-                        address(key)
-                    ));
+                    planned
+                        .notes
+                        .push(note(format!("`{key}` is held and not declared, and kept")));
                     continue;
                 }
             };
@@ -363,6 +366,14 @@ async fn remove<K: Kind>(
         Ok(()) => (gone, Outcome::Made(word, held.id.clone())),
         Err(Failure::Absent(why)) => (gone, Outcome::Absent(why)),
         Err(failure) => (Vec::new(), Outcome::Failed(failure)),
+    }
+}
+
+/// Returns `state`'s fields, as it serialises: each member of an object, or `value`.
+fn fields(state: &impl Serialize) -> BTreeMap<String, Json> {
+    match serde_json::to_value(state).unwrap_or_default() {
+        Json::Object(members) => members.into_iter().collect(),
+        value => BTreeMap::from([(String::from("value"), value)]),
     }
 }
 
