@@ -13,7 +13,7 @@ use irpc::channel::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use crate::archive::Archive;
+use crate::archive::Bucket;
 
 /// The store's event mask: iroh-blobs' defaults, which refuse a push, with every get, get-many
 /// and observe request put to [`Serving`] to admit. Observe requests are those
@@ -28,9 +28,11 @@ const EVENTS: EventMask = EventMask {
 /// The requests a store serves.
 ///
 /// iroh-blobs serves each request on a task of its own, reading the store until the request
-/// ends, once the request is admitted. A get or get-many request of a store with an archive is
-/// admitted once the store has restored from the archive what it lacks of the blobs asked for,
-/// which it holds until the request ends; iroh-blobs waits on the admission before it serves. A
+/// ends, once the request is admitted. A get, get-many or observe request of a store with an
+/// archive is admitted once the store holds the blobs asked for, restored from the archive
+/// where it lacks them, and it holds them until the request ends, so the collector drops none
+/// of them while they are served; iroh-blobs waits on the admission before it serves, and the
+/// requester's connection is kept alive meanwhile by iroh's QUIC keep-alive. A
 /// request is admitted while the store is open and tracked until it ends; [`close`] refuses new
 /// ones, closes every connection being served, and returns once each admitted request has ended,
 /// so the store then closes under no reader. The archive's own task is tracked and ended the
@@ -46,11 +48,11 @@ pub(crate) struct Serving {
 }
 
 impl Serving {
-    /// Returns the protocol serving `blobs`, restoring what a request asks of `archive`, with
-    /// each request put to a new `Serving`.
+    /// Returns the protocol serving `blobs`, holding what a request asks for of a store with
+    /// `archive`, with each request put to a new `Serving`.
     pub(crate) fn protocol(
         blobs: &iroh_blobs::api::Store,
-        archive: Option<Archive>,
+        archive: Option<Bucket>,
     ) -> (BlobsProtocol, Serving) {
         let (events, mut messages) = EventSender::channel(32, EVENTS);
         let serving = Serving {
@@ -73,7 +75,7 @@ impl Serving {
                         let (archive, get) = (archive.clone(), request.inner.request.clone());
                         let restored = async move {
                             match archive {
-                                Some(archive) => archive.restore_requested(&get).await,
+                                Some(archive) => archive.hold_requested(&get).await,
                                 None => Vec::new(),
                             }
                         };
@@ -83,14 +85,23 @@ impl Serving {
                         let (archive, get) = (archive.clone(), request.inner.request.clone());
                         let restored = async move {
                             match archive {
-                                Some(archive) => archive.restore_many(&get).await,
+                                Some(archive) => {
+                                    archive.hold_many(get.hashes.iter().copied()).await
+                                }
                                 None => Vec::new(),
                             }
                         };
                         admitting.admit(restored, request.tx, request.rx);
                     }
                     Some(ProviderMessage::ObserveRequestReceived(request)) => {
-                        admitting.admit(async { Vec::new() }, request.tx, request.rx);
+                        let (archive, hash) = (archive.clone(), request.inner.request.hash);
+                        let held = async move {
+                            match archive {
+                                Some(archive) => archive.hold_many([hash]).await,
+                                None => Vec::new(),
+                            }
+                        };
+                        admitting.admit(held, request.tx, request.rx);
                     }
                     // EVENTS asks for no other message.
                     Some(_) => {}
@@ -100,7 +111,7 @@ impl Serving {
         (BlobsProtocol::new(blobs, Some(events)), serving)
     }
 
-    /// Admits a request once `restored` has restored what it asks for, holding that and tracking
+    /// Admits a request once `restored` holds what it asks for, holding that and tracking
     /// the request until `updates` ends, which it does as the request ends. A request still
     /// restoring when the store closes is refused.
     fn admit(

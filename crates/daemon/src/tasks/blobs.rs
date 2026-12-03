@@ -106,12 +106,10 @@ impl Reconcile for Tags {
 
 #[cfg(test)]
 mod tests {
-    use futures_util::StreamExt as _;
     use iroh::address_lookup::memory::MemoryLookup;
     use iroh::endpoint::presets;
     use iroh::protocol::Router;
     use iroh::{Endpoint, RelayMode, SecretKey};
-    use iroh_blobs::api::Tag;
     use iroh_blobs::hashseq::HashSeq;
     use iroh_blobs::{BlobFormat, Hash, HashAndFormat};
     use protocol::{Deploys, Statuses};
@@ -184,10 +182,10 @@ mod tests {
         assert!(failures >= 2);
     }
 
-    // The store holds a closure the folds no longer name and a blob another consumer tagged under
-    // its own prefix. A reconcile removes the closure's tag and leaves the other consumer's.
+    // The store keeps a closure the folds no longer name and a blob another consumer tagged under
+    // its own prefix. A reconcile releases the closure and leaves the other consumer's blob.
     #[tokio::test]
-    async fn reconcile_removes_only_the_tags_of_its_prefix() {
+    async fn reconcile_releases_only_what_its_prefix_keeps() {
         let endpoint = Endpoint::builder(presets::Minimal)
             .relay_mode(RelayMode::Disabled)
             .bind()
@@ -211,11 +209,12 @@ mod tests {
         let mut folds = Folds::new(declarations, deploys, statuses);
         tags.reconcile(&mut folds).await.expect("the reconcile");
 
-        let mut names = Vec::new();
-        let mut listed = store.tags().list().await.expect("the tags");
-        while let Some(tag) = listed.next().await {
-            names.push(tag.expect("a tag").name);
-        }
-        assert_eq!(names, [Tag::from(format!("model/{}", model.hash()))]);
+        let closures = store.tagged(&PREFIX).await.expect("the closures");
+        assert_eq!(closures, BTreeSet::new());
+        let models = store
+            .tagged(&Prefix::from_static("model"))
+            .await
+            .expect("the models");
+        assert_eq!(models, BTreeSet::from([HashAndFormat::raw(model.hash())]));
     }
 }

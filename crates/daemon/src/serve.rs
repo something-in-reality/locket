@@ -141,6 +141,7 @@ pub async fn serve(
     let store = if process.roles.contains(&Role::Object) || process.roles.contains(&Role::Builder) {
         let archive = process.archive.as_ref().map(object::bucket).transpose();
         let archive = archive.context("failed to open the archive")?;
+        let archive = archive.map(object::Archive::new);
         let store = Store::open(state.join("blobs"), &endpoint, archive).await?;
         router = router.accept(object::ALPN, store.clone());
         Some(store)

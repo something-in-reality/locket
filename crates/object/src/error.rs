@@ -50,20 +50,24 @@ pub enum Error {
         /// The content.
         content: HashAndFormat,
     },
-    /// The disk lacks room for the content.
+    /// The disk lacks room for the content: of a store with an archive, room for a blob above
+    /// [`Archive::min_free`](crate::Archive) that dropping every archived blob would not make.
     #[error(
         "not enough space for `{}`: {needed} bytes needed, {available} free; free space on the \
          blob store's disk",
         content.hash
     )]
     Full {
-        /// The content.
+        /// The content, or the blob.
         content: HashAndFormat,
         /// The bytes the fetch writes.
         needed: u64,
-        /// The bytes free on the disk.
+        /// The bytes free on the disk, above `min_free` for a store with an archive.
         available: u64,
     },
+    /// A consumer's record of what it keeps is not one.
+    #[error("failed to read a kept record")]
+    Record(#[source] identity::Error),
     /// The archive's bucket failed, or refused a request.
     #[error("archive failed")]
     Archive(#[from] object_store::Error),
@@ -114,6 +118,7 @@ impl Error {
             | Error::Full { .. }
             | Error::Disk { .. }
             | Error::Mismatch { .. }
+            | Error::Record(_)
             | Error::Scheme { .. } => false,
         }
     }

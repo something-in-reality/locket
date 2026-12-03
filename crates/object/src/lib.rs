@@ -1,17 +1,27 @@
 //! A blob store over iroh-blobs, on a host's endpoint.
 //!
 //! [`Store`] is an iroh-blobs store served on [`ALPN`], with what a host adds: a fetch bounded by
-//! the disk, per-consumer tags under a [`Prefix`], and a wait for a peer to hold content. Blobs
-//! move by pull alone. What a blob means is its consumer's: a nix closure's layout is the
-//! `closure` crate's.
+//! the disk, what each consumer keeps under its [`Prefix`], and a wait for a peer to hold
+//! content. Blobs move by pull alone. What a blob means is its consumer's: a nix closure's layout
+//! is the `closure` crate's.
+//!
+//! # What a store keeps
+//!
+//! Each consumer's record lists the contents it keeps: a blob of the store under the tag
+//! `<prefix>/`, which [`Store::tag`] replaces and [`Store::tagged`] reads. Kept content is held
+//! whole on the store's disk, or, with an archive, on its disk or in its archive. The record's
+//! tag holds the record alone; iroh-blobs' collector, which deletes every blob no tag or
+//! temporary tag holds, asks the store for the rest, and the store answers with every blob the
+//! records reach. A reader holds what it reads by [`Store::hold`], a temporary tag the collector
+//! also spares.
 //!
 //! # The archive
 //!
-//! An on-disk store may have an archive: a bucket, any [`object_store::ObjectStore`], that holds
-//! every blob the store keeps, so the store's disk is a copy that can be lost. A store host of a
+//! An on-disk store may have an [`Archive`]: a bucket, any [`object_store::ObjectStore`], that
+//! holds every blob the store keeps, of which the store's disk is a cache. A store host of a
 //! Google Cloud project archives in its project's bucket, which [`bucket`] opens from its URL,
 //! `gs://<bucket>`, authenticated as the instance's service account through the metadata server;
-//! every other store has none, and its store is the same with none. Only a store with an archive
+//! every other store has none, and its disk holds all it keeps. Only a store with an archive
 //! reaches the bucket: other hosts fetch from store hosts over iroh as before.
 //!
 //! - **Keys.** Each blob is the object `blobs/<hash>`, its BLAKE3 in hex. Writes are
@@ -19,31 +29,44 @@
 //!   written by one request; a larger one streams up in parts, and since object_store's
 //!   multipart upload has no create-only mode, it is written only when the bucket answers it
 //!   absent. Objects stream down. No blob is held whole in memory, and no size is bounded.
-//! - **Uploads.** What the store keeps is what its tags reach, each hash sequence with every
-//!   blob it lists. No record of what is uploaded is kept: the store lists `blobs/` at its start
-//!   and uploads what its tags reach and the listing lacks; after it, it uploads content as
-//!   [`Store::tag`] newly tags it and as [`Store::fetch`] completes it. A transient failure is
-//!   tried again after a wait doubling from a second to an hour, held in memory alone, and
-//!   logged at `warn`, naming the content, once the wait is an hour.
+//! - **Uploads.** What the store keeps, each hash sequence with every blob it lists, is uploaded.
+//!   No record of what is uploaded is kept: the store lists `blobs/` at its start and uploads
+//!   what it keeps and the listing lacks; after it, it uploads content as [`Store::tag`] newly
+//!   keeps it, and each blob as [`Store::fetch`] writes it. A transient failure is tried again
+//!   after a wait doubling from a second to an hour, held in memory alone, and logged at
+//!   `warn`, naming the content, once the wait is an hour.
 //! - **Restores.** A blob the store lacks is restored from the bucket: streamed into the store,
-//!   which hashes it as it imports it, and kept only if its BLAKE3 is its key. [`Store::fetch`]
-//!   restores what the bucket holds of its content before it asks the providers for the rest.
-//!   A peer's get or get-many request is admitted through iroh-blobs' provider events, whose
-//!   intercepted request iroh-blobs serves only once answered: the store restores what it lacks
-//!   of the blobs asked for, holds them until the request ends, and then admits it.
-//! - **Deletion.** None: the bucket only grows. A store's tags are its disk's, which a store host
-//!   that lost its disk, restarted or lags the log does not yet hold, so no store deletes by
+//!   which hashes it as it imports it, and kept only if its BLAKE3 is its key. [`Store::hold`]
+//!   restores what the bucket holds of its content before it asks the providers for the rest;
+//!   [`Store::fetch`] leaves in the bucket what it holds there.
+//!   A peer's get, get-many or observe request is admitted through iroh-blobs' provider events,
+//!   whose intercepted request iroh-blobs serves only once answered: the store restores what it
+//!   lacks of the blobs asked for, holds them until the request ends, and then admits it. So a
+//!   peer that waits for a store host to hold content whole sees it whole once it is archived.
+//! - **The disk.** A blob leaves the disk only once the bucket is known to hold it: listed at
+//!   the store's start, or uploaded or restored since. Every 5 seconds the collector passes;
+//!   while free space is under [`Archive::min_free`] and the bytes being written or waited for,
+//!   it drops archived blobs no reader holds, least recently read first, and no record's hash
+//!   sequence, until free space would be that and `min_free` again. The order of reads is the
+//!   process's: after a restart every blob is as old as the others. A blob is written once the
+//!   disk has room for it above `min_free`, so content larger than the disk flows through it
+//!   blob by blob; a blob that cannot fit is refused.
+//! - **Deletion.** None: the bucket only grows. A store's records are its disk's, which a store
+//!   host that lost its disk, restarted or lags the log does not yet hold, so no store deletes by
 //!   them. The bucket's soft delete keeps an object deleted by other means restorable.
-//! - **Disk.** A restore is bounded by the disk as a fetch is. Every kept blob stays on the
-//!   disk: dropping kept blobs under disk pressure is not built.
+//!
+//! A blob is written whole to the disk before it is uploaded, so a single blob larger than the
+//! room above `min_free` cannot flow through.
 
 mod archive;
+mod cache;
 mod error;
+mod kept;
 mod prefix;
 mod serving;
 mod store;
 
-pub use archive::bucket;
+pub use archive::{Archive, bucket};
 pub use error::{Error, Result};
 /// The ALPN the store is served on: iroh-blobs' own protocol.
 pub use iroh_blobs::ALPN;

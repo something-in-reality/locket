@@ -16,7 +16,7 @@ use iroh::{Endpoint, RelayMode, SecretKey};
 use iroh_blobs::api::TempTag;
 use iroh_blobs::hashseq::HashSeq;
 use iroh_blobs::{BlobFormat, Hash, HashAndFormat};
-use object::{Error, Prefix, Store};
+use object::{Archive, Error, Prefix, Store};
 use object_store::memory::InMemory;
 use object_store::path::Path;
 use object_store::{
@@ -38,6 +38,11 @@ fn generate(seed: u8, size: usize) -> Vec<u8> {
         .finalize_xof()
         .fill(&mut bytes);
     bytes
+}
+
+/// Returns the archive in `bucket`, keeping no space free: these tests' disks are the host's.
+fn archive(bucket: &Arc<impl ObjectStore>) -> Archive {
+    Archive::new(bucket.clone()).with_min_free(0)
 }
 
 /// Returns a new directory and its canonical path.
@@ -130,7 +135,7 @@ async fn a_store_whose_disk_was_lost_restores_from_its_archive() {
 
     let (lost, lost_root) = directory();
     let first = endpoint(1, &lookup).await;
-    let store = Store::open(&lost_root, &first, Some(bucket.clone()))
+    let store = Store::open(&lost_root, &first, Some(archive(&bucket)))
         .await
         .expect("a store");
     let held = add(&store, &blobs, content.hash).await;
@@ -143,12 +148,12 @@ async fn a_store_whose_disk_was_lost_restores_from_its_archive() {
 
     let (_dir, root) = directory();
     let second = endpoint(2, &lookup).await;
-    let store = Store::open(&root, &second, Some(bucket.clone()))
+    let store = Store::open(&root, &second, Some(archive(&bucket)))
         .await
         .expect("a store");
     store.tag(&KEPT, [content]).await.expect("tagged");
-    store
-        .fetch(content, [])
+    let _held = store
+        .hold(content, [])
         .await
         .expect("the archive serves the content");
     for (hash, bytes) in &blobs {
@@ -175,7 +180,7 @@ async fn a_peers_request_waits_on_the_restore() {
 
     let (_dir, root) = directory();
     let host = endpoint(1, &lookup).await;
-    let store = Store::open(&root, &host, Some(bucket.clone()))
+    let store = Store::open(&root, &host, Some(archive(&bucket)))
         .await
         .expect("a store");
     let router = Router::builder(host.clone())
@@ -204,14 +209,11 @@ async fn an_object_of_other_content_is_not_kept() {
         .await
         .expect("archived");
     let (_dir, root) = directory();
-    let store = Store::open(&root, &endpoint(1, &lookup).await, Some(bucket))
+    let store = Store::open(&root, &endpoint(1, &lookup).await, Some(archive(&bucket)))
         .await
         .expect("a store");
-    let fetched = store.fetch(hash, []).await;
-    assert!(
-        matches!(fetched, Err(Error::NoProvider { .. })),
-        "{fetched:?}"
-    );
+    let held = store.hold(hash, []).await;
+    assert!(matches!(held, Err(Error::NoProvider { .. })), "{held:?}");
     assert!(!store.has(hash).await.expect("the blob's status"));
     ProtocolHandler::shutdown(&store).await;
 }
@@ -232,13 +234,9 @@ async fn a_store_uploads_at_its_start_what_the_bucket_lacks() {
     drop(store);
 
     let bucket = Arc::new(InMemory::new());
-    let store = Store::open(
-        &root,
-        &endpoint,
-        Some(bucket.clone() as Arc<dyn ObjectStore>),
-    )
-    .await
-    .expect("the store again");
+    let store = Store::open(&root, &endpoint, Some(archive(&bucket)))
+        .await
+        .expect("the store again");
     archived(&bucket, blobs.iter().map(|(hash, _)| *hash)).await;
     ProtocolHandler::shutdown(&store).await;
 }
@@ -336,7 +334,7 @@ async fn a_failed_upload_is_tried_again() {
         failures: AtomicU32::new(2),
     });
     let (_dir, root) = directory();
-    let store = Store::open(&root, &endpoint(1, &lookup).await, Some(bucket))
+    let store = Store::open(&root, &endpoint(1, &lookup).await, Some(archive(&bucket)))
         .await
         .expect("a store");
     let held = store.add_slice(b"kept").temp_tag().await.expect("a blob");

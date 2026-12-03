@@ -1,9 +1,9 @@
-//! [`Archive`], a bucket that holds every blob a store keeps, under its hash.
+//! [`Archive`], a bucket that holds every blob a store keeps, under its hash, and [`Bucket`],
+//! the store's uploads to it and restores from it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
-use std::path::PathBuf;
 use std::str::FromStr as _;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -13,9 +13,8 @@ use bytes::Bytes;
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use identity::Report;
 use iroh_blobs::api::TempTag;
-use iroh_blobs::api::blobs::BlobStatus;
 use iroh_blobs::hashseq::HashSeq;
-use iroh_blobs::protocol::{GetManyRequest, GetRequest};
+use iroh_blobs::protocol::GetRequest;
 use iroh_blobs::{Hash, HashAndFormat};
 use object_store::client::{ClientOptions, HttpClient, HttpConnector};
 use object_store::gcp::GoogleCloudStorageBuilder;
@@ -27,7 +26,9 @@ use tokio::time::Instant;
 use tracing::{debug, warn};
 use url::Url;
 
+use crate::cache::{Cache, Disk};
 use crate::error::{Error, Result};
+use crate::kept;
 
 /// The prefix of a blob's key: `blobs/<hash>`, the hash in hex.
 const BLOBS: &str = "blobs";
@@ -105,45 +106,74 @@ impl HttpConnector for Connector {
     }
 }
 
+/// The archive of an on-disk store: the bucket that holds every blob the store keeps, and the
+/// free space the store keeps on its disk, under which it drops archived blobs.
+#[derive(Debug, Clone)]
+pub struct Archive {
+    bucket: Arc<dyn ObjectStore>,
+    min_free: u64,
+}
+
+impl Archive {
+    /// The free space a store keeps by default: 5 GiB.
+    pub const MIN_FREE: u64 = 5 << 30;
+
+    /// Returns the archive in `bucket`, keeping [`Archive::MIN_FREE`] free.
+    #[must_use]
+    pub fn new(bucket: Arc<dyn ObjectStore>) -> Archive {
+        Archive {
+            bucket,
+            min_free: Archive::MIN_FREE,
+        }
+    }
+
+    /// Returns the archive keeping `min_free` bytes free on the store's disk, as nix.conf's
+    /// `min-free` does.
+    #[must_use]
+    pub fn with_min_free(self, min_free: u64) -> Archive {
+        Archive { min_free, ..self }
+    }
+}
+
 /// A bucket that holds every blob a store keeps, each under `blobs/<hash>`.
 ///
-/// What the store's tags reach, each hash sequence with every blob it lists, is uploaded: all of
-/// it the bucket lacks at the store's start ([`Archiver`]), and each content as it is tagged or
-/// fetched whole. A blob the store lacks is restored from the bucket, and kept only if its
-/// BLAKE3 is its key. Nothing is deleted: the bucket only grows. Writes are create-only; an
-/// object already there is written.
+/// What the store keeps, each hash sequence with every blob it lists, is uploaded: all of it the
+/// bucket lacks at the store's start ([`Archiver`]), each content as it is tagged, and each blob
+/// as a fetch writes it. A blob the store lacks is restored from the bucket, once the disk has
+/// room for it, and kept only if its BLAKE3 is its key. Nothing is deleted: the bucket only
+/// grows. Writes are create-only; an object already there is written.
 #[derive(Debug, Clone)]
-pub(crate) struct Archive {
+pub(crate) struct Bucket {
     bucket: Arc<dyn ObjectStore>,
     blobs: iroh_blobs::api::Store,
-    /// The store's directory, whose disk bounds what a restore writes.
-    dir: PathBuf,
+    /// The store's disk, on which a restore waits for room.
+    cache: Cache,
     /// The blobs the bucket holds, as its listing and the uploads since show them.
     present: Arc<Mutex<BTreeSet<Hash>>>,
     /// The content to upload, tagged or fetched whole.
     kept: UnboundedSender<HashAndFormat>,
 }
 
-/// The task that reconciles the bucket at the store's start and uploads what [`Archive::keep`]
+/// The task that reconciles the bucket at the store's start and uploads what [`Bucket::keep`]
 /// is given.
 #[derive(Debug)]
 pub(crate) struct Archiver {
-    archive: Archive,
+    archive: Bucket,
     kept: UnboundedReceiver<HashAndFormat>,
 }
 
-impl Archive {
-    /// Returns the archive of `blobs`, the store in `dir`, in `bucket`, and its task.
+impl Bucket {
+    /// Returns the bucket of `archive` for `blobs`, the store on `disk`, and its task.
     pub(crate) fn new(
-        bucket: Arc<dyn ObjectStore>,
+        archive: Archive,
         blobs: &iroh_blobs::api::Store,
-        dir: PathBuf,
-    ) -> (Archive, Archiver) {
+        disk: Disk,
+    ) -> (Bucket, Archiver) {
         let (sender, kept) = unbounded_channel();
-        let archive = Archive {
-            bucket,
+        let archive = Bucket {
+            bucket: archive.bucket,
             blobs: blobs.clone(),
-            dir,
+            cache: Cache::new(disk, archive.min_free),
             present: Arc::default(),
             kept: sender,
         };
@@ -160,28 +190,43 @@ impl Archive {
         self.kept.send(content).ok();
     }
 
-    /// Restores from the bucket what the store lacks of `content` and the bucket holds, a hash
-    /// sequence first, then each blob it lists.
+    /// Returns the store's disk.
+    pub(crate) fn cache(&self) -> &Cache {
+        &self.cache
+    }
+
+    /// Returns the cache and the set of the blobs the bucket holds, which the collector's
+    /// protection reads.
+    pub(crate) fn protection(&self) -> (Cache, Arc<Mutex<BTreeSet<Hash>>>) {
+        (self.cache.clone(), self.present.clone())
+    }
+
+    /// Returns whether the bucket is known to hold the blob `hash`: listed at the store's start,
+    /// or uploaded or restored since.
+    pub(crate) fn archived(&self, hash: Hash) -> bool {
+        self.present().contains(&hash)
+    }
+
+    /// Holds the blob `hash` by a temporary tag, restored from the bucket when the store lacks
+    /// it whole and the bucket holds it, and records its read.
     ///
     /// # Errors
     ///
-    /// As [`Archive::restore`].
-    pub(crate) async fn restore_content(&self, content: HashAndFormat) -> Result<Vec<TempTag>> {
-        let mut held = Vec::from_iter(self.restore(content.hash).await?);
-        if content.format.is_hash_seq() && self.complete(content.hash).await? {
-            let sequence = self.sequence(content.hash).await?;
-            held.extend(self.restore_all(sequence.iter()).await?);
-        }
+    /// As [`Bucket::restore`].
+    pub(crate) async fn hold(&self, hash: Hash) -> Result<TempTag> {
+        let held = self.blobs.tags().temp_tag(HashAndFormat::raw(hash)).await?;
+        self.restore(hash).await?;
+        self.cache.read(hash);
         Ok(held)
     }
 
-    /// Restores from the bucket what the store lacks of the blobs `request` asks for, and returns
-    /// the temporary tags that hold them; a failure is logged at `warn`, and the request is served
-    /// what the store holds.
-    pub(crate) async fn restore_requested(&self, request: &GetRequest) -> Vec<TempTag> {
+    /// Holds the blobs `request` asks for, as [`Bucket::hold`] does, and returns the temporary
+    /// tags that hold them; a failure is logged at `warn`, and the request is served what the
+    /// store holds.
+    pub(crate) async fn hold_requested(&self, request: &GetRequest) -> Vec<TempTag> {
         let mut held = Vec::new();
         let restored = async {
-            held.extend(self.restore(request.hash).await?);
+            held.push(self.hold(request.hash).await?);
             if request.ranges.is_blob() || !self.complete(request.hash).await? {
                 return Ok(());
             }
@@ -199,7 +244,7 @@ impl Archive {
                 };
                 listed.push(blob);
             }
-            held.extend(self.restore_all(listed).await?);
+            held.extend(self.hold_all(listed).await?);
             Ok::<_, Error>(())
         };
         if let Err(error) = restored.await {
@@ -208,10 +253,9 @@ impl Archive {
         held
     }
 
-    /// Restores from the bucket what the store lacks of the blobs `request` asks for, as
-    /// [`Archive::restore_requested`] does.
-    pub(crate) async fn restore_many(&self, request: &GetManyRequest) -> Vec<TempTag> {
-        match self.restore_all(request.hashes.iter().copied()).await {
+    /// Holds each of `hashes` as [`Bucket::hold_requested`] does.
+    pub(crate) async fn hold_many(&self, hashes: impl IntoIterator<Item = Hash>) -> Vec<TempTag> {
+        match self.hold_all(hashes).await {
             Ok(held) => held,
             Err(error) => {
                 warn!(error = %Report::new(&error), "failed to restore");
@@ -220,18 +264,17 @@ impl Archive {
         }
     }
 
-    /// Restores each of `hashes` the store lacks, [`BLOBS_AT_ONCE`] at a time.
-    async fn restore_all(&self, hashes: impl IntoIterator<Item = Hash>) -> Result<Vec<TempTag>> {
+    /// Holds each of `hashes` as [`Bucket::hold`] does, [`BLOBS_AT_ONCE`] at a time.
+    async fn hold_all(&self, hashes: impl IntoIterator<Item = Hash>) -> Result<Vec<TempTag>> {
         stream::iter(hashes)
-            .map(|hash| self.restore(hash))
+            .map(|hash| self.hold(hash))
             .buffer_unordered(BLOBS_AT_ONCE)
-            .try_filter_map(|held| async move { Ok(held) })
             .try_collect()
             .await
     }
 
     /// Restores the blob `hash` from the bucket when the store lacks it whole and the bucket
-    /// holds it, and returns the temporary tag that holds it.
+    /// holds it, once the disk has room for it.
     ///
     /// The object streams into the store, which hashes it as it imports it; the import is held
     /// only if its BLAKE3 is `hash`, and otherwise left to the collector.
@@ -239,37 +282,31 @@ impl Archive {
     /// # Errors
     ///
     /// - [`Error::Archive`] if the bucket fails.
-    /// - [`Error::Full`] if the disk lacks room for the object.
+    /// - [`Error::Full`] if the object cannot fit on the disk.
     /// - [`Error::Mismatch`] if the object's BLAKE3 is not `hash`.
     /// - [`Error::Store`] or [`Error::Disk`] if the store or its disk fails.
-    async fn restore(&self, hash: Hash) -> Result<Option<TempTag>> {
+    pub(crate) async fn restore(&self, hash: Hash) -> Result<()> {
         if self.complete(hash).await? {
-            return Ok(None);
+            return Ok(());
         }
         let got = match self.bucket.get(&key(hash)).await {
             Ok(got) => got,
-            Err(object_store::Error::NotFound { .. }) => return Ok(None),
+            Err(object_store::Error::NotFound { .. }) => return Ok(()),
             Err(error) => return Err(error.into()),
         };
-        let (needed, available) = (got.meta.size, crate::store::available(Some(&self.dir))?);
-        if needed > available {
-            return Err(Error::Full {
-                content: HashAndFormat::raw(hash),
-                needed,
-                available,
-            });
-        }
+        let needed = got.meta.size;
+        let _room = self.cache.room(hash, needed).await?;
         let stream = got.into_stream().map_err(io::Error::other);
-        let held = self.blobs.add_stream(stream).await.temp_tag().await?;
-        if held.hash() != hash {
+        let imported = self.blobs.add_stream(stream).await.temp_tag().await?;
+        if imported.hash() != hash {
             return Err(Error::Mismatch {
                 hash,
-                found: held.hash(),
+                found: imported.hash(),
             });
         }
         debug!(%hash, bytes = needed, "restored");
         self.present().insert(hash);
-        Ok(Some(held))
+        Ok(())
     }
 
     /// Uploads what the bucket lacks of `content` that the store holds whole.
@@ -296,15 +333,22 @@ impl Archive {
             .await
     }
 
-    /// Uploads the blob `hash` if the store holds it whole: in one create-only request when it
-    /// fits one [`PART`], and otherwise, unless the bucket holds it, in parts, [`PARTS`] at once.
+    /// Uploads the blob `hash` if the store holds it whole and the bucket is not known to: in
+    /// one create-only request when it fits one [`PART`], and otherwise, unless the bucket holds
+    /// it, in parts, [`PARTS`] at once. The collector may drop the blob once it is uploaded.
     ///
     /// object_store's multipart upload has no create-only mode, so a blob of more than one part
     /// that another store host uploads at once is written twice, with the same bytes.
-    async fn upload(&self, hash: Hash) -> Result<()> {
-        if !self.complete(hash).await? {
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Archive`] if the bucket fails.
+    /// - [`Error::Store`] if the store fails.
+    pub(crate) async fn upload(&self, hash: Hash) -> Result<()> {
+        if self.archived(hash) || !self.complete(hash).await? {
             return Ok(());
         }
+        let _uploading = self.cache.uploading();
         let key = key(hash);
         let mut reader = self.blobs.reader(hash);
         let first = part(&mut reader).await?;
@@ -353,8 +397,8 @@ impl Archive {
         Ok(())
     }
 
-    /// Lists the bucket's blobs as the set of what it holds, and uploads what the store's tags
-    /// reach and the bucket lacks. Nothing is deleted.
+    /// Lists the bucket's blobs as the set of what it holds, and uploads what the store keeps
+    /// and the bucket lacks. Nothing is deleted.
     async fn reconcile(&self) -> Result<()> {
         let listed: BTreeSet<Hash> = self
             .bucket
@@ -366,36 +410,20 @@ impl Archive {
             .try_filter_map(|hash| async move { Ok(hash) })
             .try_collect()
             .await?;
-        *self.present() = listed;
-        let reached = self.reached().await?;
+        self.present().extend(listed);
+        let contents = kept::contents(&self.blobs).await?;
+        let reached = kept::reach(&self.blobs, &contents).await?;
         self.upload_all(reached).await
-    }
-
-    /// Returns every blob the store's tags reach that it holds: each tagged blob, and each blob a
-    /// tagged hash sequence the store holds lists.
-    async fn reached(&self) -> Result<BTreeSet<Hash>> {
-        let mut reached = BTreeSet::new();
-        let mut tags = self.blobs.tags().list().await?;
-        while let Some(tag) = tags.next().await {
-            let tag = tag?;
-            reached.insert(tag.hash);
-            if tag.format.is_hash_seq() && self.complete(tag.hash).await? {
-                reached.extend(self.sequence(tag.hash).await?);
-            }
-        }
-        Ok(reached)
     }
 
     /// Returns whether the store holds the blob `hash` whole.
     async fn complete(&self, hash: Hash) -> Result<bool> {
-        let status = self.blobs.blobs().status(hash).await?;
-        Ok(matches!(status, BlobStatus::Complete { .. }))
+        kept::complete(&self.blobs, hash).await
     }
 
     /// Returns the hash sequence the store holds at `hash`.
     async fn sequence(&self, hash: Hash) -> Result<HashSeq> {
-        let sequence = HashSeq::try_from(self.blobs.get_bytes(hash).await?);
-        Ok(sequence.map_err(iroh_blobs::api::Error::other)?)
+        kept::sequence(&self.blobs, hash).await
     }
 
     /// Returns the set of the blobs the bucket holds.
@@ -433,7 +461,7 @@ struct Retry {
 }
 
 impl Archiver {
-    /// Reconciles the bucket, then uploads each content [`Archive::keep`] is given, until the
+    /// Reconciles the bucket, then uploads each content [`Bucket::keep`] is given, until the
     /// store closes.
     ///
     /// A transient failure is tried again after a wait from [`FIRST`], doubling up to
@@ -530,9 +558,10 @@ mod tests {
     use super::*;
 
     /// Returns an archive of a store in memory over `bucket`, measuring the disk of `dir`.
-    fn archive(bucket: &Arc<InMemory>, dir: &tempfile::TempDir) -> (Archive, MemStore) {
+    fn archive(bucket: &Arc<InMemory>, dir: &tempfile::TempDir) -> (Bucket, MemStore) {
         let blobs = MemStore::new();
-        let (archive, _) = Archive::new(bucket.clone(), &blobs, dir.path().to_owned());
+        let disk = Disk::Fs(dir.path().to_owned());
+        let (archive, _) = Bucket::new(Archive::new(bucket.clone()), &blobs, disk);
         (archive, blobs)
     }
 

@@ -17,7 +17,6 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use app::{App, Context, Entry, Handled, Output, State};
 use backon::{BackoffBuilder as _, ExponentialBackoff, ExponentialBuilder};
-use futures_util::StreamExt as _;
 use futures_util::future::{BoxFuture, FutureExt as _, select_ok};
 use identity::{EndpointId, Host, Id};
 use iroh_blobs::{Hash, HashAndFormat};
@@ -203,11 +202,10 @@ impl Runner {
     /// still names, setting the tags to them: those a crash left held before or after their
     /// commit.
     async fn pending(&self) -> Result<BTreeSet<Hash>> {
-        let mut held = BTreeSet::new();
-        let mut tags = self.store.tags().list_prefix(PRODUCED.to_string()).await?;
-        while let Some(tag) = tags.next().await {
-            held.insert(tag?.hash);
-        }
+        let held: BTreeSet<Hash> = (self.store.tagged(&PRODUCED).await?)
+            .into_iter()
+            .map(|content| content.hash)
+            .collect();
         let named: BTreeSet<Hash> = {
             let changelogs = self.state.value.borrow();
             let blobs = changelogs.values().flat_map(Changelog::blobs);
@@ -435,12 +433,13 @@ impl Runner {
     }
 
     /// Returns once `store`, a store host, holds `blob`: kept under [`KEPT`] where it is this
-    /// host, and whole as iroh-blobs observes it elsewhere.
+    /// host, whose store holds what it produced, and whole as iroh-blobs observes it elsewhere,
+    /// where a store host with an archive restores a blob it dropped before it answers.
     fn holds(&self, store: Id<Host>, blob: Hash) -> BoxFuture<'_, Result<()>> {
         if store == self.host {
             return async move {
-                let tag = format!("{KEPT}{blob}");
-                while self.store.tags().get(tag.as_str()).await?.is_none() {
+                let kept = HashAndFormat::raw(blob);
+                while !self.store.tagged(&KEPT).await?.contains(&kept) {
                     tokio::time::sleep(KEEPS).await;
                 }
                 Ok(())
@@ -720,18 +719,10 @@ mod tests {
         seen.get(key.as_bytes())?.payload.value.clone()
     }
 
-    /// Returns the hashes `store` tags under `prefix`.
+    /// Returns the hashes `store` keeps under `prefix`.
     async fn tagged(store: &Store, prefix: &Prefix) -> BTreeSet<Hash> {
-        let mut tags = store
-            .tags()
-            .list_prefix(prefix.to_string())
-            .await
-            .expect("the tags");
-        let mut hashes = BTreeSet::new();
-        while let Some(tag) = tags.next().await {
-            hashes.insert(tag.expect("a tag").hash);
-        }
-        hashes
+        let kept = store.tagged(prefix).await.expect("the record");
+        kept.into_iter().map(|content| content.hash).collect()
     }
 
     /// Returns once `store` tags exactly `expected` under `prefix`; panics naming `what` if

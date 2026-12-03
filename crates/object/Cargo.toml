@@ -41,6 +41,8 @@ webpki-roots = "1"
 url.workspace = true
 # The free space of the disk a fetch writes onto.
 rustix.workspace = true
+# A consumer's record of what it keeps, a blob of the store.
+serde.workspace = true
 thiserror.workspace = true
 # The wait between dials of a peer whose connection was lost, and the task admitting requests.
 tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "time"] }

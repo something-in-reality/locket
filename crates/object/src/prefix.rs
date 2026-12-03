@@ -4,16 +4,15 @@ use std::borrow::Cow;
 use std::fmt;
 use std::str::FromStr;
 
-use iroh_blobs::Hash;
 use iroh_blobs::api::Tag;
 
 use crate::error::{Error, Result};
 
 /// What ends a prefix, between a consumer's segment and a hash.
-const SEPARATOR: char = '/';
+pub(crate) const SEPARATOR: char = '/';
 
 /// The prefix of one consumer's tags in a blob store: one segment, such as `closure`, ended by
-/// `/`. The consumer's tag of a hash is `closure/<hash>`.
+/// `/`. The consumer's record of what it keeps is tagged `closure/`.
 ///
 /// A segment is non-empty and holds no `/`, so no prefix starts with another, and the tags
 /// [`Store::tag`](crate::Store::tag) manages under a prefix are that consumer's alone.
@@ -48,9 +47,9 @@ impl Prefix {
         Prefix(Cow::Borrowed(segment))
     }
 
-    /// Returns the tag of `hash`: the prefix, then the hash.
-    pub(crate) fn tag(&self, hash: Hash) -> Tag {
-        Tag::from(format!("{self}{hash}"))
+    /// Returns the tag of the consumer's record: the prefix alone.
+    pub(crate) fn record(&self) -> Tag {
+        Tag::from(self.to_string())
     }
 }
 
@@ -112,12 +111,11 @@ mod tests {
         assert_eq!(closure.to_string(), "closure/");
     }
 
-    // A tag's name is the prefix, its separator, then the hash's hex.
+    // A record's tag is the prefix and its separator alone.
     #[test]
-    fn tag_is_the_prefix_then_the_hash() {
-        let hash = Hash::from_bytes([0xab; 32]);
-        let tag = Prefix::from_static("closure").tag(hash);
-        assert_eq!(tag, Tag::from(format!("closure/{}", "ab".repeat(32))));
+    fn record_is_tagged_by_the_prefix() {
+        let tag = Prefix::from_static("closure").record();
+        assert_eq!(tag, Tag::from("closure/"));
     }
 
     // A constant prefix of other than one segment fails where it is made.

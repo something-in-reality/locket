@@ -232,7 +232,7 @@ impl blobs::Host for Host {}
 
 impl<U> blobs::HostWithStore<U> for HasSelf<Host> {
     /// Returns a stream of the bytes of a blob the call names, fetched first from the context's
-    /// providers where the store lacks it.
+    /// providers where the store lacks it, and held until the stream drops.
     async fn read(
         accessor: &Accessor<U, Self>,
         blob: types::Blob,
@@ -248,14 +248,14 @@ impl<U> blobs::HostWithStore<U> for HasSelf<Host> {
         if !named {
             return Ok(Err(blobs::Refused::Unnamed));
         }
-        let fetch = context
+        let held = context
             .store
-            .fetch(HashAndFormat::raw(hash), context.providers);
-        if fetch.await.is_err() {
+            .hold(HashAndFormat::raw(hash), context.providers);
+        let Ok(held) = held.await else {
             return Ok(Err(blobs::Refused::Unavailable));
-        }
-        let reader = context.store.blobs().reader(hash);
-        let stream = accessor.with(|mut access| StreamReader::new(&mut access, Reader(reader)))?;
+        };
+        let reader = Reader(context.store.blobs().reader(hash), held);
+        let stream = accessor.with(|mut access| StreamReader::new(&mut access, reader))?;
         Ok(Ok(stream))
     }
 
@@ -290,8 +290,12 @@ impl<U> blobs::HostWithStore<U> for HasSelf<Host> {
     }
 }
 
-/// A blob's bytes, as an app reads them: each read fills what the app's buffer holds.
-struct Reader(BlobReader);
+/// A blob's bytes, as an app reads them: each read fills what the app's buffer holds; the blob is
+/// held while it is read.
+struct Reader(
+    BlobReader,
+    #[expect(dead_code, reason = "held until the reader drops")] TempTag,
+);
 
 impl<D> StreamProducer<D> for Reader {
     type Item = u8;

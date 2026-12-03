@@ -150,10 +150,8 @@ pub async fn install(
     let providers: Vec<EndpointId> = providers.collect();
     if let Some(store) = store {
         let installed = async {
-            let held = store.tags().temp_tag(content(closure)).await;
-            let _held = held.map_err(object::Error::from)?;
-            store
-                .fetch(content(closure), providers.iter().copied())
+            let _held = store
+                .hold(content(closure), providers.iter().copied())
                 .await?;
             install_from(closure, store, daemon, &mut progress).await
         };
