@@ -31,22 +31,25 @@
 //!   multipart upload has no create-only mode, it is written only when the bucket answers it
 //!   absent. Objects stream down. No blob is held whole in memory, and no size is bounded.
 //! - **Uploads.** Writes are write-behind: a blob is uploaded after the store holds it on its
-//!   disk, which is what a peer observing the store sees. What the store keeps, each hash
-//!   sequence with every blob it lists, is uploaded. No record of what is uploaded is kept: the
-//!   store lists `blobs/` at its start and uploads what it keeps and the listing lacks; after it,
-//!   it uploads content as [`Store::tag`] newly keeps it, and each blob as [`Store::fetch`]
-//!   writes it. A transient failure is tried again after a wait doubling from a second to an
-//!   hour, held in memory alone, and logged at `warn`, naming the content, once the wait is an
-//!   hour.
+//!   disk. What the store keeps, each hash sequence with every blob it lists, is uploaded. No
+//!   record of what is uploaded is kept: the store lists `blobs/` at its start and uploads what
+//!   it keeps and the listing lacks; after it, it uploads content as [`Store::tag`] newly keeps
+//!   it, and each blob as [`Store::fetch`] writes it. A transient failure is tried again after a
+//!   wait doubling from a second to an hour, held in memory alone, and logged at `warn`, naming
+//!   the content, once the wait is an hour.
 //! - **Reads.** A blob the store lacks is read through from the bucket: streamed into the store,
 //!   which hashes it as it imports it, and kept only if its BLAKE3 is its key. [`Store::hold`]
 //!   restores what the bucket holds of its content before it asks the providers for the rest;
 //!   [`Store::fetch`] leaves in the bucket what it holds there. A peer's get, get-many or
 //!   observe request is admitted through iroh-blobs' provider events, whose intercepted request
 //!   iroh-blobs serves only once answered: the store restores what it lacks of the blobs asked
-//!   for, holds them until the request ends, and then admits it. So a peer that waits for a
-//!   store host to hold content whole sees it whole once the store's disk or its bucket holds
-//!   it.
+//!   for, holds them until the request ends, and then admits it. A restore is bounded as a
+//!   whole, by 5 minutes and a second for every MiB of the blob; one that fails or passes its
+//!   bound ends its import, leaving the store no entry of the blob.
+//! - **Completion.** An observe request is admitted once the bucket holds its blob, so
+//!   [`Store::await_completion`] of a peer with a bucket returns once the content is in the
+//!   bucket, the system of record, and of a peer without one once it is whole on its disk. Of
+//!   the store's own endpoint, it answers from the store by the same rule.
 //! - **The disk.** A blob is evicted from the disk only once the bucket is known to hold it:
 //!   listed at the store's start, or uploaded or restored since. Every 5 seconds the collector
 //!   passes; while free space is under [`Bucket::min_free`] and the bytes being written or

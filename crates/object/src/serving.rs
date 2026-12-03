@@ -31,12 +31,15 @@ const EVENTS: EventMask = EventMask {
 /// ends, once the request is admitted. A get, get-many or observe request of a store with a
 /// bucket is admitted once the store holds the blobs asked for, read through from the bucket
 /// where it lacks them, and it holds them until the request ends, so the collector evicts none
-/// of them while they are served; iroh-blobs waits on the admission before it serves, and the
-/// requester's connection is kept alive meanwhile by iroh's QUIC keep-alive. A
-/// request is admitted while the store is open and tracked until it ends; [`close`] refuses new
-/// ones, closes every connection being served, and returns once each admitted request has ended,
-/// so the store then closes under no reader. The uploader's own task is tracked and ended the
-/// same way.
+/// of them while they are served; an observe request first waits until the bucket holds its
+/// blob, so a peer observing the store sees a blob whole once it is in the bucket, which
+/// [`Store::await_completion`](crate::Store::await_completion) waits for. A read through that
+/// fails is logged and the request served what the store holds. iroh-blobs waits on the
+/// admission before it serves, and the requester's connection is kept alive meanwhile by iroh's
+/// QUIC keep-alive. A request is admitted while the store is open and tracked until it ends;
+/// [`close`] refuses new ones, closes every connection being served, and returns once each
+/// admitted request has ended, so the store then closes under no reader. The uploader's own task
+/// is tracked and ended the same way.
 ///
 /// [`close`]: Serving::close
 #[derive(Debug, Clone)]
@@ -97,7 +100,10 @@ impl Serving {
                         let (backing, hash) = (backing.clone(), request.inner.request.hash);
                         let held = async move {
                             match backing {
-                                Some(backing) => backing.hold_many([hash]).await,
+                                Some(backing) => {
+                                    backing.stored([hash]).await;
+                                    backing.hold_many([hash]).await
+                                }
                                 None => Vec::new(),
                             }
                         };

@@ -272,6 +272,8 @@ impl Store {
     /// - [`Error::Unserved`] if no provider serves any of it.
     /// - [`Error::Fetch`] if no provider serves the rest of a fetch begun.
     /// - [`Error::Bucket`] if the bucket fails.
+    /// - [`Error::Timeout`] or [`Error::Mismatch`] if a read through to the bucket fails and
+    ///   `providers` names none but this endpoint.
     /// - [`Error::Store`] if the store fails.
     pub async fn fetch(
         &self,
@@ -386,10 +388,10 @@ impl Store {
     }
 
     /// Holds the blob `blob` of `content` on the disk or in the bucket of `backing`: held where
-    /// the disk holds it, left in the bucket where it holds it unless `restore`, which restores it and
-    /// records its read, and otherwise fetched from `providers` once the disk has room for it,
-    /// and uploaded on `uploads`, which holds it until it is uploaded. Returns the temporary tag
-    /// that holds it.
+    /// the disk holds it, left in the bucket where it holds it unless `restore`, which restores
+    /// it and records its read, and otherwise fetched from `providers` once the disk has room for
+    /// it, and uploaded on `uploads`, which holds it until it is uploaded. Returns the temporary
+    /// tag that holds it; with no provider, a restore's failure is the error.
     async fn through(
         &self,
         backing: &Backing,
@@ -403,17 +405,21 @@ impl Store {
         if !here && !restore && backing.uploaded(blob) {
             return Ok(held);
         }
-        match backing.restore(blob).await {
-            Ok(()) if restore => backing.cache().read(blob),
-            Ok(()) => {}
+        let unrestored = match backing.restore(blob).await {
+            Ok(()) if restore => {
+                backing.cache().read(blob);
+                None
+            }
+            Ok(()) => None,
             Err(error @ Error::Full { .. }) => return Err(error),
             Err(error) => {
-                debug!(%blob, error = %identity::Report::new(&error), "failed to restore")
+                debug!(%blob, error = %identity::Report::new(&error), "failed to restore");
+                Some(error)
             }
-        }
+        };
         if !here && !kept::complete(self, blob).await? {
             if providers.is_empty() {
-                return Err(Error::NoProvider { content });
+                return Err(unrestored.unwrap_or(Error::NoProvider { content }));
             }
             let raw = HashAndFormat::raw(blob);
             self.download(content, sizes(raw), providers).await?;
@@ -520,7 +526,10 @@ impl Store {
         Ok(sequence.map_err(iroh_blobs::api::Error::other)?)
     }
 
-    /// Returns once `peer` holds `content` whole, as iroh-blobs' observe request reports it.
+    /// Returns once `peer` holds `content` whole, as iroh-blobs' observe request reports it: a
+    /// store with a bucket answers an observe request once its bucket holds the blob, so a peer
+    /// with a bucket holds the content there, and one without on its disk. `peer` may be this
+    /// endpoint's own id, which this store answers by the same rule.
     ///
     /// A hash sequence's hashes are read from this store. The future stays pending while `peer`
     /// lacks a blob; an observation that fails, as one whose connection is lost or whose peer
@@ -529,7 +538,7 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// - [`Error::Store`] if this store does not hold `content`'s hash sequence.
+    /// - [`Error::Store`] if this store does not hold `content`'s hash sequence, or fails.
     /// - [`Error::Connect`] if `peer` is unreachable at the first dial.
     pub async fn await_completion(
         &self,
@@ -540,6 +549,9 @@ impl Store {
         let mut blobs = BTreeSet::from([content.hash]);
         if content.format.is_hash_seq() {
             blobs.extend(self.sequence(content.hash).await?);
+        }
+        if peer == self.endpoint.id() {
+            return self.completed(blobs).await;
         }
         let mut connection =
             self.endpoint
@@ -561,6 +573,20 @@ impl Store {
             connection.close(0u32.into(), b"observation failed");
             connection = self.redial(peer).await;
         }
+    }
+
+    /// Returns once this store holds each of `blobs` as a peer observing it sees it: in its
+    /// bucket when it has one, and whole on its disk otherwise.
+    async fn completed(&self, blobs: BTreeSet<Hash>) -> Result<()> {
+        match &self.backing {
+            Some(backing) => backing.stored(blobs).await,
+            None => {
+                for blob in blobs {
+                    self.blobs().observe(blob).await_completion().await?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Returns a connection to `peer`, dialled every [`REDIAL`] until it answers.

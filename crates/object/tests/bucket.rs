@@ -198,8 +198,8 @@ async fn a_peers_request_waits_on_the_restore() {
     router.shutdown().await.expect("the router stops");
 }
 
-// An object whose bytes hash to other than its key is not kept: a fetch with no provider is
-// refused, and the store lacks the blob.
+// An object whose bytes hash to other than its key is not kept: a hold with no provider is
+// refused as the mismatch, and the store lacks the blob.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_object_of_other_content_is_not_kept() {
     let lookup = MemoryLookup::new();
@@ -214,7 +214,10 @@ async fn an_object_of_other_content_is_not_kept() {
         .await
         .expect("a store");
     let held = store.hold(hash, []).await;
-    assert!(matches!(held, Err(Error::NoProvider { .. })), "{held:?}");
+    assert!(
+        matches!(held, Err(Error::Mismatch { hash: named, .. }) if named == hash),
+        "{held:?}"
+    );
     assert!(!store.has(hash).await.expect("the blob's status"));
     ProtocolHandler::shutdown(&store).await;
 }
@@ -342,4 +345,43 @@ async fn a_failed_upload_is_tried_again() {
     store.tag(&KEPT, [held.hash()]).await.expect("tagged");
     uploaded(&inner, [held.hash()]).await;
     ProtocolHandler::shutdown(&store).await;
+}
+
+// A store whose bucket refuses its first upload answers an observation of a blob it holds, a
+// peer's and its own, only once the bucket holds the blob.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_blob_is_seen_held_once_the_bucket_holds_it() {
+    let lookup = MemoryLookup::new();
+    let inner = Arc::new(InMemory::new());
+    let bucket = Arc::new(Flaky {
+        inner: inner.clone(),
+        failures: AtomicU32::new(1),
+    });
+    let (_dir, root) = directory();
+    let host = endpoint(1, &lookup).await;
+    let store = Store::open(&root, &host, Some(backed_by(&bucket)))
+        .await
+        .expect("a store");
+    let router = Router::builder(host.clone())
+        .accept(object::ALPN, store.clone())
+        .spawn();
+    let peer = Store::memory(&endpoint(2, &lookup).await);
+    let held = store.add_slice(b"kept").temp_tag().await.expect("a blob");
+    let hash = held.hash();
+    store.tag(&KEPT, [hash]).await.expect("tagged");
+    let in_bucket = async |observed: object::Result<()>| {
+        observed.expect("the observation");
+        inner.head(&key(hash)).await.is_ok()
+    };
+    let seen = async {
+        tokio::join!(
+            async { in_bucket(peer.await_completion(hash, host.id()).await).await },
+            async { in_bucket(store.await_completion(hash, host.id()).await).await },
+        )
+    };
+    let seen = tokio::time::timeout(Duration::from_secs(30), seen)
+        .await
+        .expect("the bucket holds the blob");
+    assert_eq!(seen, (true, true));
+    router.shutdown().await.expect("the router stops");
 }

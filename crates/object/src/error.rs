@@ -1,6 +1,7 @@
 //! The crate's [`Error`].
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use iroh::EndpointId;
 use iroh::endpoint::ConnectError;
@@ -72,6 +73,14 @@ pub enum Error {
     /// The bucket failed, or refused a request.
     #[error("bucket failed")]
     Bucket(#[from] object_store::Error),
+    /// A read through to the bucket did not end within its bound.
+    #[error("timed out restoring `{hash}` from the bucket after {limit:?}")]
+    Timeout {
+        /// The blob.
+        hash: Hash,
+        /// The restore's bound.
+        limit: Duration,
+    },
     /// An object of the bucket holds other content than its key names.
     #[error("bucket object `{hash}` holds `{found}`")]
     Mismatch {
@@ -100,16 +109,18 @@ impl Error {
     /// Returns whether the operation may succeed if retried as it is.
     ///
     /// A provider not reached, or not serving the content yet, is transient: the content may be
-    /// served later; so is a bucket's failure other than a refusal of the request itself. A
-    /// failure of this host's own store or disk, a disk without room, a bad prefix or bucket,
-    /// and a bucket object of other content stand until someone changes them.
+    /// served later; so is a bucket's failure other than a refusal of the request itself, and a
+    /// read through to it that passed its bound. A failure of this host's own store or disk, a
+    /// disk without room, a bad prefix or bucket, and a bucket object of other content stand
+    /// until someone changes them.
     #[must_use]
     pub fn is_transient(&self) -> bool {
         match self {
             Error::Connect { .. }
             | Error::Unserved { .. }
             | Error::Fetch { .. }
-            | Error::NoProvider { .. } => true,
+            | Error::NoProvider { .. }
+            | Error::Timeout { .. } => true,
             Error::Bucket(source) => matches!(
                 source,
                 object_store::Error::Generic { .. } | object_store::Error::JoinError { .. }
