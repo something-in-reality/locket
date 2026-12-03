@@ -66,7 +66,7 @@ use google_cloud_compute_v1::client;
 use google_cloud_compute_v1::model;
 use google_cloud_gax::error::Error as SdkError;
 use google_cloud_gax::error::rpc::Code;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use tokio::sync::OnceCell;
 
@@ -83,6 +83,7 @@ mod address;
 mod bucket;
 mod firewall;
 mod instance;
+mod kinds;
 mod network;
 mod staging;
 mod undeclared;
@@ -95,6 +96,10 @@ use instance::{
     ARCHITECTURE, DISK, MACHINE_TYPE, RUNNING, SERVICE_ACCOUNT, STARTING, STATUS, ZONE,
 };
 pub use instance::{Architecture, BootImage, Host, Images};
+pub use kinds::{
+    Account, Address, AddressState, Endpoints, Firewall, FirewallState, GoogleCloud, Instance,
+    InstanceState, Key, Network, NetworkState,
+};
 use network::{AUTO_SUBNETS, MTU};
 pub use undeclared::Collection;
 use undeclared::{Found, Object};
@@ -251,7 +256,8 @@ pub(crate) struct Project {
 
 /// The locket a project's objects belong to: its name, which names them, and its id in iroh's
 /// z-base-32 form, which marks them.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Locket {
     /// The locket's name.
     pub name: String,
@@ -349,8 +355,8 @@ pub fn bucket(project: &str, locket: &str) -> String {
 }
 
 /// A zone of Compute Engine, `<region>-<letter>`, as `us-central1-a`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
-#[serde(try_from = "String")]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct Zone(String);
 
 impl Zone {
@@ -392,6 +398,12 @@ impl FromStr for Zone {
         } else {
             Err(refused())
         }
+    }
+}
+
+impl From<Zone> for String {
+    fn from(zone: Zone) -> String {
+        zone.0
     }
 }
 
@@ -563,7 +575,7 @@ struct Sdk {
 /// One project's client, of one locket: the project's name, the locket, the service account's
 /// credentials, Compute's, Cloud Storage's and IAM's endpoints, the SDK's clients once built,
 /// locket's HTTP client, and the source of its hosts' disks, when given.
-pub(crate) struct Client<'a> {
+pub struct Client<'a> {
     project: String,
     locket: Locket,
     credentials: Credentials,
@@ -611,6 +623,23 @@ impl<'a> Client<'a> {
         key: &str,
         images: Option<&'a dyn Images>,
     ) -> Call<Client<'a>> {
+        Client::with_endpoints(project, locket, key, (COMPUTE, STORAGE, IAM), images)
+    }
+
+    /// Returns the client of `locket`'s objects in `project`, authenticated by the service
+    /// account key `key`, against Compute at `compute`, Cloud Storage at `storage` and IAM at
+    /// `iam`.
+    ///
+    /// # Errors
+    ///
+    /// [`google::refused`] when `key` is not a service account's key as JSON.
+    pub(crate) fn with_endpoints(
+        project: &str,
+        locket: Locket,
+        key: &str,
+        endpoints: (&str, &str, &str),
+        images: Option<&'a dyn Images>,
+    ) -> Call<Client<'a>> {
         let key = google::service_account(crate::Provider::GoogleCloud, key)?;
         let credentials = service_account::Builder::new(key)
             .build()
@@ -618,13 +647,7 @@ impl<'a> Client<'a> {
                 let why = crate::pass::refused(&error);
                 google::refused(crate::Provider::GoogleCloud, why.message())
             })?;
-        Ok(Client::at(
-            project,
-            locket,
-            credentials,
-            (COMPUTE, STORAGE, IAM),
-            images,
-        ))
+        Ok(Client::at(project, locket, credentials, endpoints, images))
     }
 
     /// Returns the client of `locket`'s objects in `project` with `credentials`, against Compute

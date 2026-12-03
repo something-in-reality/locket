@@ -11,6 +11,7 @@ use google_cloud_compute_v1::model::{
     ServiceAccount, ShieldedInstanceConfig, Tags,
 };
 use google_cloud_gax::paginator::Paginator as _;
+use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
 use crate::http::{Call, Failure};
@@ -25,7 +26,7 @@ use super::{Client, Kind, VOLUME, Zone, called, last, region};
 
 /// How long an instance's creation has to finish: its image built, uploaded and imported, when the
 /// project holds none.
-const CREATION: Duration = Duration::from_secs(2 * 60 * 60);
+pub(super) const CREATION: Duration = Duration::from_secs(2 * 60 * 60);
 
 /// What the plan knows of a host's instance.
 pub(super) const INFO: Info = Info {
@@ -59,20 +60,36 @@ pub(super) const STARTING: [&str; 3] = [RUNNING, "PROVISIONING", "STAGING"];
 pub(super) const HYPERDISK: [&str; 9] = ["c4", "c4a", "c4d", "n4", "n4a", "n4d", "m4", "x4", "h4d"];
 
 /// A machine's architecture, as Compute names it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, strum::Display)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, strum::Display, Serialize, Deserialize,
+)]
 pub enum Architecture {
     /// 64-bit ARM.
     #[strum(serialize = "ARM64")]
+    #[serde(rename = "ARM64")]
     Arm64,
     /// 64-bit x86.
     #[strum(serialize = "X86_64")]
+    #[serde(rename = "X86_64")]
     X86_64,
+}
+
+impl Architecture {
+    /// Returns the architecture Compute names `name`, when it is one locket builds for.
+    pub(super) fn named(name: &str) -> Option<Architecture> {
+        match name {
+            "ARM64" => Some(Architecture::Arm64),
+            "X86_64" => Some(Architecture::X86_64),
+            _ => None,
+        }
+    }
 }
 
 /// A cloud host as its project's resources derive from it: its name, the project and zone its
 /// instance is in, its machine type, the size of its disk in GiB, its architecture, the ports
 /// its firewall rule admits, and whether it is a store host, which the project's bucket backs.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Host {
     /// The host's name.
     pub name: String,
@@ -141,54 +158,78 @@ pub(super) fn disk_type(machine_type: &str) -> (&'static str, u64) {
     }
 }
 
-/// Returns the service account `fields` name an instance runs as, with Cloud Storage's
-/// read-write scope; none when they name null.
-fn service_account(fields: &Fields<Json>) -> Option<ServiceAccount> {
-    let email = fields.get(SERVICE_ACCOUNT).and_then(Json::as_str)?;
-    Some(ServiceAccount::new().set_email(email).set_scopes([SCOPE]))
+/// What an instance is made as.
+pub(super) struct Spec<'a> {
+    pub(super) zone: &'a str,
+    pub(super) machine_type: &'a str,
+    pub(super) architecture: &'a str,
+    /// The boot disk's size in GiB.
+    pub(super) disk: u64,
+    /// The service account the instance runs as, none for no account.
+    pub(super) account: Option<&'a str>,
+}
+
+/// What is set of a held instance.
+#[derive(Default)]
+pub(super) struct Edit<'a> {
+    /// The boot disk's size in GiB, grown in place.
+    pub(super) disk: Option<i64>,
+    /// The machine type, set with the instance stopped.
+    pub(super) machine_type: Option<&'a str>,
+    /// The service account, set with the instance stopped; `Some(None)` removes it.
+    pub(super) account: Option<Option<&'a str>>,
+    /// Whether the instance is started when neither of the above stopped it.
+    pub(super) start: bool,
+}
+
+/// Returns the service account `email`, with Cloud Storage's read-write scope.
+fn account(email: &str) -> ServiceAccount {
+    ServiceAccount::new().set_email(email).set_scopes([SCOPE])
 }
 
 impl<'a> Client<'a> {
-    /// Returns each instance of the locket's, of every zone.
-    pub(super) async fn instances(&self) -> Call<Found> {
+    /// Returns each instance of the project, of every zone, with the scope that holds it.
+    pub(super) async fn project_instances(&self) -> Call<Vec<(String, Instance)>> {
         let sdk = self.sdk().await?;
         let mut pages = sdk
             .instances
             .aggregated_list()
             .set_project(&self.project)
             .by_page();
-        let mut found = Found::default();
+        let mut instances = Vec::new();
         while let Some(page) = pages.next().await {
-            let page = called(page)?;
-            let scoped = page.items.into_iter();
-            let held = scoped.flat_map(|(scope, list)| {
-                list.instances
-                    .into_iter()
-                    .map(move |held| (scope.clone(), held))
+            for (scope, list) in called(page)?.items {
+                instances.extend(list.instances.into_iter().map(|held| (scope.clone(), held)));
+            }
+        }
+        Ok(instances)
+    }
+
+    /// Returns each instance of the locket's, of every zone.
+    pub(super) async fn instances(&self) -> Call<Found> {
+        let mut found = Found::default();
+        for (scope, held) in self.project_instances().await? {
+            let grouped = held.metadata.as_ref().is_some_and(|metadata| {
+                (metadata.items.iter()).any(|item| item.key.as_deref() == Some("created-by"))
             });
-            for (scope, held) in held {
-                let grouped = held.metadata.as_ref().is_some_and(|metadata| {
-                    (metadata.items.iter()).any(|item| item.key.as_deref() == Some("created-by"))
-                });
-                let object = Object::new(
-                    Collection::Instance,
-                    Some(held.zone.as_deref().unwrap_or(&scope)),
-                    held.name.as_deref(),
-                    held.description.as_deref(),
-                    &held.labels,
-                )
-                .google(grouped);
-                match self.instance_listed(held.clone()) {
-                    Some(listed) => found.listed.push(listed),
-                    None => self.sort(object, &mut found),
-                }
+            let object = Object::new(
+                Collection::Instance,
+                Some(held.zone.as_deref().unwrap_or(&scope)),
+                held.name.as_deref(),
+                held.description.as_deref(),
+                &held.labels,
+            )
+            .google(grouped);
+            match self.instance_listed(held.clone()) {
+                Some(listed) => found.listed.push(listed),
+                None => self.sort(object, &mut found),
             }
         }
         Ok(found)
     }
 
-    /// Returns the instance `name` in `zone` as held.
-    pub(super) async fn instance(&self, zone: &str, name: &str) -> Call<Listed> {
+    /// Returns the instance `name` in `zone` as the project holds it.
+    pub(super) async fn get_instance(&self, zone: &str, name: &str) -> Call<Instance> {
         let held = self
             .sdk()
             .await?
@@ -199,15 +240,11 @@ impl<'a> Client<'a> {
             .set_instance(name)
             .send()
             .await;
-        self.instance_listed(called(held)?)
-            .ok_or_else(|| Failure::Unknown(format!("instance `{name}` is not the locket's")))
+        called(held)
     }
 
-    /// Creates the instance of `host` with `fields`, running as the service account they name:
-    /// checks its machine type's architecture,
-    /// reads its address, clears a leftover staging, takes the image its host boots from the
-    /// project or imports it ([`Client::boot_image`]), stages its host's credential volume,
-    /// creates it from both, and deletes what was staged, also when the creation fails.
+    /// Creates the instance of `host` with `fields`, running as the service account they name,
+    /// as [`Client::insert_instance`] does.
     pub(super) async fn create_instance(&self, host: &str, fields: &Fields<Json>) -> Call<Listed> {
         let name = &self.locket.named(host);
         let text = |field: &str| {
@@ -222,6 +259,32 @@ impl<'a> Client<'a> {
             .get(DISK)
             .and_then(Json::as_u64)
             .ok_or_else(|| Failure::Refused(format!("`{DISK}` of instance `{name}` missing")))?;
+        let spec = Spec {
+            zone,
+            machine_type,
+            architecture,
+            disk,
+            account: fields.get(SERVICE_ACCOUNT).and_then(Json::as_str),
+        };
+        let held = self.insert_instance(host, &spec).await?;
+        self.instance_listed(held)
+            .ok_or_else(|| Failure::Unknown(format!("instance `{name}` is not the locket's")))
+    }
+
+    /// Creates the instance of `host` as `spec`: checks its machine type's architecture,
+    /// reads its address, clears a leftover staging, takes the image its host boots from the
+    /// project or imports it ([`Client::boot_image`]), stages its host's credential volume,
+    /// creates it from both, and deletes what was staged, also when the creation fails. Returns
+    /// it as the project holds it.
+    pub(super) async fn insert_instance(&self, host: &str, spec: &Spec<'_>) -> Call<Instance> {
+        let name = &self.locket.named(host);
+        let Spec {
+            zone,
+            machine_type,
+            architecture,
+            disk,
+            account: email,
+        } = *spec;
         let sdk = self.sdk().await?;
         let held = sdk
             .machine_types
@@ -304,7 +367,7 @@ impl<'a> Client<'a> {
                         .set_nat_ip(ip)
                         .set_network_tier(model::access_config::NetworkTier::Premium)])])
                 .set_tags(Tags::new().set_items([name]))
-                .set_service_accounts(service_account(fields))
+                .set_service_accounts(email.map(account))
                 .set_shielded_instance_config(
                     ShieldedInstanceConfig::new().set_enable_secure_boot(false),
                 );
@@ -320,11 +383,10 @@ impl<'a> Client<'a> {
         let unstaged = self.unstage(host).await;
         created?;
         unstaged?;
-        self.instance(zone, name).await
+        self.get_instance(zone, name).await
     }
 
-    /// Sets the instance held as `held` to `fields`: grows its disk, sets its machine type and
-    /// its service account with it stopped and starts it, and starts it when it is not running.
+    /// Sets the instance held as `held` to `fields`, as [`Client::modify_instance`] does.
     pub(super) async fn update_instance(
         &self,
         held: &Listed,
@@ -334,8 +396,30 @@ impl<'a> Client<'a> {
             .id
             .split_once('/')
             .ok_or_else(|| Failure::Refused(format!("instance `{}` has no zone", held.id)))?;
+        let edit = Edit {
+            disk: fields.get(DISK).and_then(Json::as_i64),
+            machine_type: fields.get(MACHINE_TYPE).and_then(Json::as_str),
+            account: fields
+                .contains_key(SERVICE_ACCOUNT)
+                .then(|| fields.get(SERVICE_ACCOUNT).and_then(Json::as_str)),
+            start: fields.contains_key(STATUS),
+        };
+        let held = self.modify_instance(zone, name, &edit).await?;
+        self.instance_listed(held)
+            .ok_or_else(|| Failure::Unknown(format!("instance `{name}` is not the locket's")))
+    }
+
+    /// Applies `edit` to the instance `name` in `zone`: grows its disk, sets its machine type and
+    /// its service account with it stopped and starts it, and starts it when `edit` says it is
+    /// not running. Returns it as the project holds it.
+    pub(super) async fn modify_instance(
+        &self,
+        zone: &str,
+        name: &str,
+        edit: &Edit<'_>,
+    ) -> Call<Instance> {
         let sdk = self.sdk().await?;
-        if let Some(size) = fields.get(DISK).and_then(Json::as_i64) {
+        if let Some(size) = edit.disk {
             let resize = sdk
                 .disks
                 .resize()
@@ -345,9 +429,8 @@ impl<'a> Client<'a> {
                 .set_body(DisksResizeRequest::new().set_size_gb(size));
             self.done(resize.poller()).await?;
         }
-        let machine_type = fields.get(MACHINE_TYPE).and_then(Json::as_str);
-        let account = fields.contains_key(SERVICE_ACCOUNT);
-        if machine_type.is_some() || account {
+        let stopped = edit.machine_type.is_some() || edit.account.is_some();
+        if stopped {
             let stop = sdk
                 .instances
                 .stop()
@@ -356,8 +439,8 @@ impl<'a> Client<'a> {
                 .set_instance(name);
             self.done(stop.poller()).await?;
         }
-        if account {
-            let account = service_account(fields).into_iter().next();
+        if let Some(email) = edit.account {
+            let account = email.map(account);
             let set = sdk
                 .instances
                 .set_service_account()
@@ -373,7 +456,7 @@ impl<'a> Client<'a> {
                 );
             self.done(set.poller()).await?;
         }
-        if let Some(machine_type) = machine_type {
+        if let Some(machine_type) = edit.machine_type {
             let set = sdk
                 .instances
                 .set_machine_type()
@@ -386,7 +469,7 @@ impl<'a> Client<'a> {
                 );
             self.done(set.poller()).await?;
         }
-        if machine_type.is_some() || account || fields.contains_key(STATUS) {
+        if stopped || edit.start {
             let start = sdk
                 .instances
                 .start()
@@ -395,7 +478,7 @@ impl<'a> Client<'a> {
                 .set_instance(name);
             self.done(start.poller()).await?;
         }
-        self.instance(zone, name).await
+        self.get_instance(zone, name).await
     }
 }
 

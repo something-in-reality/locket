@@ -28,35 +28,37 @@ pub(super) const ADDRESS_TYPE: &str = "addressType";
 pub(super) const NETWORK_TIER: &str = "networkTier";
 
 impl<'a> Client<'a> {
-    /// Returns each address of the locket's, of every region.
-    pub(super) async fn addresses(&self) -> Call<Found> {
+    /// Returns each address of the project, of every region, with the scope that holds it.
+    pub(super) async fn project_addresses(&self) -> Call<Vec<(String, Address)>> {
         let sdk = self.sdk().await?;
         let mut pages = sdk
             .addresses
             .aggregated_list()
             .set_project(&self.project)
             .by_page();
-        let mut found = Found::default();
+        let mut addresses = Vec::new();
         while let Some(page) = pages.next().await {
-            let page = called(page)?;
-            let scoped = page.items.into_iter();
-            let held = scoped.flat_map(|(scope, list)| {
-                list.addresses
-                    .into_iter()
-                    .map(move |held| (scope.clone(), held))
-            });
-            for (scope, held) in held {
-                let object = Object::new(
-                    Collection::Address,
-                    Some(held.region.as_deref().unwrap_or(&scope)),
-                    held.name.as_deref(),
-                    held.description.as_deref(),
-                    &held.labels,
-                );
-                match self.address(held.clone()) {
-                    Some(listed) => found.listed.push(listed),
-                    None => self.sort(object, &mut found),
-                }
+            for (scope, list) in called(page)?.items {
+                addresses.extend(list.addresses.into_iter().map(|held| (scope.clone(), held)));
+            }
+        }
+        Ok(addresses)
+    }
+
+    /// Returns each address of the locket's, of every region.
+    pub(super) async fn addresses(&self) -> Call<Found> {
+        let mut found = Found::default();
+        for (scope, held) in self.project_addresses().await? {
+            let object = Object::new(
+                Collection::Address,
+                Some(held.region.as_deref().unwrap_or(&scope)),
+                held.name.as_deref(),
+                held.description.as_deref(),
+                &held.labels,
+            );
+            match self.address(held.clone()) {
+                Some(listed) => found.listed.push(listed),
+                None => self.sort(object, &mut found),
             }
         }
         Ok(found)
@@ -91,6 +93,14 @@ impl Client<'_> {
 impl Client<'_> {
     /// Reserves the external address of `host` in `region`, and returns it as held.
     pub(super) async fn create_address(&self, region: &str, host: &str) -> Call<Listed> {
+        let name = self.locket.named(host);
+        self.address(self.insert_address(region, host).await?)
+            .ok_or_else(|| Failure::Unknown(format!("address `{name}` is not the locket's")))
+    }
+
+    /// Reserves the external address of `host` in `region`, and returns it as the project holds
+    /// it.
+    pub(super) async fn insert_address(&self, region: &str, host: &str) -> Call<Address> {
         let sdk = self.sdk().await?;
         let (project, name) = (&self.project, &self.locket.named(host));
         let body = Address::new()
@@ -111,7 +121,6 @@ impl Client<'_> {
             .set_project(project)
             .set_region(region)
             .set_address(name);
-        self.address(called(held.send().await)?)
-            .ok_or_else(|| Failure::Unknown(format!("address `{name}` is not the locket's")))
+        called(held.send().await)
     }
 }

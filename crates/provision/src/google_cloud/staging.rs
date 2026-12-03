@@ -190,7 +190,10 @@ impl Client<'_> {
         architecture: &str,
         gib: u64,
     ) -> Call<String> {
-        let BootImage { digest, .. } = images.image(host).await?;
+        let BootImage {
+            digest,
+            unavailable,
+        } = images.image(host).await?;
         let image = self.locket.kept(&digest);
         let link = format!("projects/{}/global/images/{image}", self.project);
         let held = self.images().await?;
@@ -203,6 +206,13 @@ impl Client<'_> {
             Some(held) if ready(held) => return Ok(link),
             Some(_) => self.delete_image(&image).await?,
             None => {}
+        }
+        if let Some(why) = unavailable {
+            return Err(Failure::Refused(format!(
+                "cannot give the image of host `{host}`: project `{}` keeps no `{image}` of \
+                 locket `{}`, and {why}",
+                self.project, self.locket.name
+            )));
         }
         let disk = images.disk(host).await?;
         let imported = self

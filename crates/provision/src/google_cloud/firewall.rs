@@ -9,7 +9,7 @@ use std::str::FromStr;
 
 use google_cloud_compute_v1::model::{self, Firewall};
 use google_cloud_gax::paginator::Paginator as _;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
 use crate::Error;
@@ -45,8 +45,8 @@ pub enum Protocol {
 
 /// A port, or a range of ports, a host serves to the internet on: `<port>[-<port>]/<tcp|udp>`, as
 /// `443/tcp` or `60000-61000/udp`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
-#[serde(try_from = "String")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct Port {
     protocol: Protocol,
     first: u16,
@@ -128,6 +128,12 @@ impl FromStr for Port {
     }
 }
 
+impl From<Port> for String {
+    fn from(port: Port) -> String {
+        port.to_string()
+    }
+}
+
 impl TryFrom<String> for Port {
     type Error = Error;
 
@@ -145,11 +151,11 @@ impl fmt::Display for Port {
 
 /// Returns `ports` as a firewall rule's `allowed` is compared: each `<protocol>:<ports>`,
 /// sorted.
-pub(super) fn allowed<'a>(ports: impl IntoIterator<Item = &'a Port>) -> Json {
+pub(super) fn allowed<'a>(ports: impl IntoIterator<Item = &'a Port>) -> Vec<String> {
     let mut allowed: Vec<String> = ports.into_iter().map(Port::allowed).collect();
     allowed.sort();
     allowed.dedup();
-    Json::from(allowed)
+    allowed
 }
 
 /// Returns the firewall rule that sets `fields`, each of `allowed`, `sourceRanges` and
@@ -165,8 +171,22 @@ pub(super) fn rule(fields: &Fields<Json>) -> Call<Firewall> {
             })
             .transpose()
     };
+    rule_of(
+        strings(ALLOWED)?,
+        strings(SOURCE_RANGES)?,
+        strings(TARGET_TAGS)?,
+    )
+}
+
+/// Returns the firewall rule that sets each of `allowed` (`<protocol>:<ports>` entries),
+/// `source_ranges` and `target_tags` that is given.
+pub(super) fn rule_of(
+    allowed: Option<Vec<String>>,
+    source_ranges: Option<Vec<String>>,
+    target_tags: Option<Vec<String>>,
+) -> Call<Firewall> {
     let mut rule = Firewall::new();
-    if let Some(allowed) = strings(ALLOWED)? {
+    if let Some(allowed) = allowed {
         let mut by_protocol: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for entry in allowed {
             let (protocol, ports) = entry
@@ -183,18 +203,18 @@ pub(super) fn rule(fields: &Fields<Json>) -> Call<Firewall> {
                 .set_ports(ports)
         }));
     }
-    if let Some(ranges) = strings(SOURCE_RANGES)? {
+    if let Some(ranges) = source_ranges {
         rule = rule.set_source_ranges(ranges);
     }
-    if let Some(tags) = strings(TARGET_TAGS)? {
+    if let Some(tags) = target_tags {
         rule = rule.set_target_tags(tags);
     }
     Ok(rule)
 }
 
 impl<'a> Client<'a> {
-    /// Returns each firewall rule of the locket's.
-    pub(super) async fn firewalls(&self) -> Call<Found> {
+    /// Returns each firewall rule of the project.
+    pub(super) async fn project_firewalls(&self) -> Call<Vec<Firewall>> {
         let mut pages = self
             .sdk()
             .await?
@@ -202,23 +222,30 @@ impl<'a> Client<'a> {
             .list()
             .set_project(&self.project)
             .by_page();
-        let mut found = Found::default();
+        let mut rules = Vec::new();
         while let Some(page) = pages.next().await {
-            for held in called(page)?.items {
-                let name = held.name.as_deref().unwrap_or_default();
-                let kubernetes = name.starts_with("gke-") || name.starts_with("k8s-");
-                let object = Object::new(
-                    Collection::Firewall,
-                    None,
-                    held.name.as_deref(),
-                    held.description.as_deref(),
-                    &HashMap::new(),
-                )
-                .google(kubernetes);
-                match self.firewall_listed(held.clone()) {
-                    Some(listed) => found.listed.push(listed),
-                    None => self.sort(object, &mut found),
-                }
+            rules.extend(called(page)?.items);
+        }
+        Ok(rules)
+    }
+
+    /// Returns each firewall rule of the locket's.
+    pub(super) async fn firewalls(&self) -> Call<Found> {
+        let mut found = Found::default();
+        for held in self.project_firewalls().await? {
+            let name = held.name.as_deref().unwrap_or_default();
+            let kubernetes = name.starts_with("gke-") || name.starts_with("k8s-");
+            let object = Object::new(
+                Collection::Firewall,
+                None,
+                held.name.as_deref(),
+                held.description.as_deref(),
+                &HashMap::new(),
+            )
+            .google(kubernetes);
+            match self.firewall_listed(held.clone()) {
+                Some(listed) => found.listed.push(listed),
+                None => self.sort(object, &mut found),
             }
         }
         Ok(found)
@@ -263,8 +290,16 @@ impl Client<'_> {
     /// Creates the firewall rule of `host` with `fields`, on the locket's network, and returns
     /// it as held.
     pub(super) async fn create_firewall(&self, host: &str, fields: &Fields<Json>) -> Call<Listed> {
+        let held = self.insert_firewall(host, rule(fields)?).await?;
+        self.firewall_listed(held)
+            .ok_or_else(|| Failure::Unknown(format!("firewall of `{host}` is not the locket's")))
+    }
+
+    /// Creates the firewall rule of `host` as `rule`, on the locket's network, and returns it as
+    /// held.
+    pub(super) async fn insert_firewall(&self, host: &str, rule: Firewall) -> Call<Firewall> {
         let name = &self.locket.named(host);
-        let body = rule(fields)?
+        let body = rule
             .set_name(name)
             .set_description(self.locket.mark())
             .set_network(format!("global/networks/{}", self.locket.name))
@@ -276,24 +311,31 @@ impl Client<'_> {
             .set_project(&self.project)
             .set_body(body);
         self.done(insert.poller()).await?;
-        self.firewall(name).await
+        self.get_firewall(name).await
     }
 
     /// Sets `fields` of the firewall rule `name`, and returns it as held.
     pub(super) async fn update_firewall(&self, name: &str, fields: &Fields<Json>) -> Call<Listed> {
+        let held = self.patch_firewall(name, rule(fields)?).await?;
+        self.firewall_listed(held)
+            .ok_or_else(|| Failure::Unknown(format!("firewall `{name}` is not the locket's")))
+    }
+
+    /// Sets the firewall rule `name` to `rule`, and returns it as held.
+    pub(super) async fn patch_firewall(&self, name: &str, rule: Firewall) -> Call<Firewall> {
         let sdk = self.sdk().await?;
         let patch = sdk
             .firewalls
             .patch()
             .set_project(&self.project)
             .set_firewall(name)
-            .set_body(rule(fields)?);
+            .set_body(rule);
         self.done(patch.poller()).await?;
-        self.firewall(name).await
+        self.get_firewall(name).await
     }
 
     /// Returns the firewall rule `name` as held.
-    async fn firewall(&self, name: &str) -> Call<Listed> {
+    async fn get_firewall(&self, name: &str) -> Call<Firewall> {
         let held = self
             .sdk()
             .await?
@@ -303,7 +345,6 @@ impl Client<'_> {
             .set_firewall(name)
             .send()
             .await;
-        self.firewall_listed(called(held)?)
-            .ok_or_else(|| Failure::Unknown(format!("firewall `{name}` is not the locket's")))
+        called(held)
     }
 }
