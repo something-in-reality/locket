@@ -405,12 +405,12 @@ fn run_is_the_known_answer() {
     use protocol::job::{Run, State};
 
     let taken = Run {
-        job: log::Offset::from(3),
+        job: Offset::from(3),
         state: State::Taken,
     };
     known(&taken, "000300");
     let finished = Run {
-        job: log::Offset::from(3),
+        job: Offset::from(3),
         state: State::Finished {
             log: iroh_blobs::Hash::from_bytes([0x0e; 32]),
             result: Ok(Vec::new()),
