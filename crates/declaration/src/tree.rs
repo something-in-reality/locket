@@ -103,6 +103,19 @@ impl<'a> Import<'a> {
         Path::new(<&str>::from(root)).join(below)
     }
 
+    /// Returns the refusal of the import where its directory is absent, naming the directory to
+    /// create.
+    fn unknown(&self) -> Error {
+        let (kind, name, holds) = match self {
+            Import::Module(name) => ("module", name.as_str(), "a folder of parts"),
+            Import::User(user) => ("user", user.as_str(), "one part"),
+        };
+        Error::declared_with_help(
+            format!("unknown {kind} `{name}`"),
+            format!("create `{}/`, {holds}", self.path().display()),
+        )
+    }
+
     /// Returns the users, of the host's `users`, that carry the directory's `home/` files: a
     /// user's own directory its user, a module every user.
     pub(crate) fn users(&self, users: &'a [UserName]) -> &'a [UserName] {
@@ -138,9 +151,7 @@ impl Imports {
             }
             let walked = match within(declaration, &path) {
                 Some(FileSystemObject::Directory(entries)) => contents(import, &path, entries)?,
-                _ => {
-                    return Err(Error::declared(format!("directory `{import}` not found")));
-                }
+                _ => return Err(import.unknown()),
             };
             self.0.insert(path, walked);
         }
@@ -531,14 +542,13 @@ mod tests {
         let ghost = module("ghost");
         let refusal = walked(infrastructure.path(), &[Import::Module(&ghost)]).expect_err("absent");
         assert!(
-            refusal
-                .to_string()
-                .contains("directory `modules/ghost` not found"),
+            refusal.to_string().contains("unknown module `ghost`"),
             "{refusal}"
         );
         let user: UserName = "sam".parse().expect("a user's name");
         let refusal = walked(infrastructure.path(), &[Import::User(&user)]).expect_err("absent");
-        assert!(refusal.to_string().contains("`users/sam`"), "{refusal}");
+        assert_eq!(refusal.to_string(), "unknown user `sam`");
+        assert_eq!(refusal.help(), Some("create `users/sam/`, one part"));
     }
 
     // A module's name is one directory of modules/.

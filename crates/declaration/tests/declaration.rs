@@ -339,7 +339,7 @@ fn cases() -> Vec<Case> {
             "modules       = [\"default\", \"nixos\", \"dev-3\", \"shell\"]",
             "modules       = [\"default\", \"nixos\", \"dev-3\", \"ghost\"]",
             |error| matches!(error, Error::Host { source, .. } if declared(source)),
-            "host `dev-3`: directory `modules/ghost` not found",
+            "host `dev-3`: unknown module `ghost`",
         ),
         edited(
             "a module a host lists twice",
