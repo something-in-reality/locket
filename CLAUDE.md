@@ -152,12 +152,16 @@ The declaration keeps five rules:
   own can take its credential the same way from a USB stick formatted FAT, labelled `locket`,
   holding the credential as `locket`.
 - **The log.** One totally ordered store of records, each under a topic, written one way
-  (`Writer::append`, conditional on the topic's newest when asked) and read one way
-  (`Log::fold`). Appends are at least once, so every fold is idempotent. Records: `Declaration`
-  (topology, each host's derivation, closure and builder), `Deploy` (a build's result), `Status`
-  (what a host runs or failed to switch to), `Diagnostic` (a journal entry), `Progress` (a stage
-  of a host's way to its system, build, fetch, switch or confirm, with its counts: derivations
-  built as nix's `Builds` activity reports them, bytes of the closure held). Every decision is a
+  (`Writer::commit` of a `log::Batch`: records of any topics stored whole or not at all, each
+  conditional on its topic's newest when asked, held to the log as it stood before the batch, as
+  etcd's `Txn` compares) and read one way (`Log::fold`). A batch is one fjall write batch in one
+  journal entry, so no crash stores part of one; a replica, which may hold part of a batch, leads
+  only from the end marker. Batches are stored at least once, so every fold is idempotent.
+  Records: `Declaration` (topology, each host's derivation, closure and builder), `Deploy` (a
+  build's result), `Status` (what a host runs or failed to switch to), `Diagnostic` (a journal
+  entry), `Progress` (a stage of a host's way to its system, build, fetch, switch or confirm, with
+  its counts: derivations built as nix's `Builds` activity reports them, bytes of the closure
+  held). Every decision is a
   method of `protocol::fold::Ref` and reads time only from records, so a log replays to the same
   decisions. Every persisted value is an `identity::Format`: a version, then postcard.
 - **Moving the log.** The log's host binds a second endpoint under `Seed<Log>`'s key, serving
@@ -360,9 +364,11 @@ Hosts upgrade through the log: a host on release N-1 reads release N's `Declarat
 N, its `Deploy` for the closure, and on a move a holder reads its successor's `Status`. So every
 change to a record or to the log's wire reaches the hosts in two releases: release N reads
 version K+1 and still writes K, and N+1 writes K+1. Release N serves and reads N-1's records and
-wire, and N-1's daemon reads enough of N's records to switch to N.
-`protocol/tests/golden.rs`'s `previous_release_reads_what_this_build_appends` holds the records on
-that path to the last tagged release's bytes, and is updated at each release.
+wire, and N-1's daemon reads enough of N's records to switch to N. On the wire, `log::ALPNS` lists
+this release's ALPN and the previous one's: a server accepts both and a client offers both, and
+the previous one's requests (`locket/log/3`'s `Append`, one record at a time) go one release
+later. `protocol/tests/golden.rs`'s `previous_release_reads_what_this_build_appends` holds the
+records on that path to the last tagged release's bytes, and is updated at each release.
 
 ## Release
 

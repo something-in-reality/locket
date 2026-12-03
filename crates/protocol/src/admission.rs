@@ -301,7 +301,7 @@ impl Drop for Guard {
 /// # async fn reach(locket: &Seed<Locket>, hosts: BTreeSet<EndpointId>, host: EndpointId)
 /// # -> Result<(), Box<dyn std::error::Error>> {
 /// let client = Client::bind(Endpoint::builder(Relay::default()), locket, hosts).await?;
-/// let connection = client.endpoint().connect(host, log::ALPN).await?;
+/// let connection = client.endpoint().connect(host, log::ALPNS[0]).await?;
 /// # Ok(())
 /// # }
 /// ```

@@ -12,7 +12,7 @@ use iroh::endpoint::presets;
 use iroh::protocol::Router;
 use iroh::{Endpoint, RelayMode};
 use log::server::Server;
-use log::{Error, Log, Offset, Payload, Record};
+use log::{Batch, Error, Log, Offset, Payload, Record, Writer};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
@@ -102,9 +102,7 @@ async fn serve(
     let host = endpoint(key, lookup).await;
     lookup.add_endpoint_info(host.addr());
     let server = Server::open(dir, writes).expect("the store");
-    let router = Router::builder(host)
-        .accept(log::ALPN, server.clone())
-        .spawn();
+    let router = server.route(Router::builder(host)).spawn();
     (router, server)
 }
 
@@ -123,6 +121,12 @@ async fn reached<S: Clone>(
         .unwrap_or_else(|_| panic!("{what} within {WAIT:?}"))
         .unwrap_or_else(|_| panic!("the fold ends before {what}"))
         .clone()
+}
+
+/// Commits `payload` alone through `writer` and returns its offset.
+async fn put<T: Payload>(writer: &Writer, payload: &T) -> log::Result<Offset> {
+    let committed = writer.commit(Batch::new().put(payload)).await;
+    committed.map(|offsets| offsets.start)
 }
 
 /// Returns the notes' texts.
@@ -148,14 +152,13 @@ async fn fold_resolves_after_the_history_and_follows_appends() {
     .await;
 
     let appending = Log::new(endpoint(writer, &lookup).await, log_host(1));
-    let mut notes = appending.writer::<Note>();
-    let mut newer = appending.writer::<Newer>();
-    let one = notes.append(&Note("one".into())).await.expect("an append");
-    newer
-        .append(&Newer("from a newer build".into(), 1))
+    let notes = appending.writer();
+    let newer = appending.writer();
+    let one = put(&notes, &Note("one".into())).await.expect("an append");
+    put(&newer, &Newer("from a newer build".into(), 1))
         .await
         .expect("an append");
-    let two = notes.append(&Note("two".into())).await.expect("an append");
+    let two = put(&notes, &Note("two".into())).await.expect("an append");
     assert!(one < two, "{one} then {two}");
 
     let reading = Log::new(endpoint(reader, &lookup).await, log_host(1));
@@ -164,14 +167,10 @@ async fn fold_resolves_after_the_history_and_follows_appends() {
         .await
         .expect("the fold");
     assert_eq!(texts(&folded.borrow()), ["one", "two"]);
-    newer
-        .append(&Newer("live, from a newer build".into(), 1))
+    put(&newer, &Newer("live, from a newer build".into(), 1))
         .await
         .expect("an append");
-    let three = notes
-        .append(&Note("three".into()))
-        .await
-        .expect("an append");
+    let three = put(&notes, &Note("three".into())).await.expect("an append");
     let live = reached(&mut folded, "a live record", |notes| notes.len() == 3).await;
     assert_eq!(texts(&live), ["one", "two", "three"]);
     assert_eq!(
@@ -181,12 +180,12 @@ async fn fold_resolves_after_the_history_and_follows_appends() {
     assert!(live.iter().all(|note| note.author == writer_id));
     assert!(live.is_sorted_by_key(|note| note.time));
 
-    let dropped = notes.append(&Note("dropped".into())).now_or_never();
+    let dropped = put(&notes, &Note("dropped".into())).now_or_never();
     assert!(
         dropped.is_none(),
         "an append answered within its first poll: {dropped:?}"
     );
-    let four = notes.append(&Note("four".into())).await.expect("an append");
+    let four = put(&notes, &Note("four".into())).await.expect("an append");
     let stored = reached(&mut folded, "the fourth note", |notes| {
         notes.iter().any(|note| note.offset == four)
     })
@@ -208,12 +207,12 @@ async fn fold_resolves_after_the_history_and_follows_appends() {
     assert_eq!(texts(&later), texts(&after));
     assert_eq!(later.first().map(|note| note.offset), Some(three));
 
-    let local = server
-        .client(router.endpoint())
-        .writer::<Note>()
-        .append(&Note("local".into()))
-        .await
-        .expect("an append in process");
+    let local = put(
+        &server.client(router.endpoint()).writer(),
+        &Note("local".into()),
+    )
+    .await
+    .expect("an append in process");
     let stored = reached(&mut folded, "the local note", |notes| {
         notes.iter().any(|note| note.offset == local)
     })
@@ -227,82 +226,76 @@ async fn fold_resolves_after_the_history_and_follows_appends() {
     router.shutdown().await.expect("the router stops");
 }
 
-// Two writers plan against the same newest record: the first conditional append is stored, the
-// second is refused naming the record that moved the topic, and stores nothing; a writer that
-// names the new newest record is stored, and so is its next append, which expects its own. A
-// conditional append to an empty topic expects none, and an unconditional writer appends past
-// every condition.
+// Two writers plan against the same newest record: the first conditional record is stored,
+// the second is refused naming the record that moved the topic, and stores nothing; a record that
+// names the new newest record is stored. A conditional record of an empty topic expects none, and
+// an unconditional record is stored past every condition. A batch whose second record's condition
+// fails stores nothing, its first record included.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_stale_conditional_append_is_refused() {
+async fn a_stale_conditional_record_is_refused() {
     let lookup = MemoryLookup::new();
     let store = tempfile::tempdir().expect("a directory");
     let (router, _server) = serve(key(1), &lookup, store.path(), |_, _| true).await;
     let (one, two) = (
-        Log::new(endpoint(key(2), &lookup).await, log_host(1)),
-        Log::new(endpoint(key(3), &lookup).await, log_host(1)),
+        Log::new(endpoint(key(2), &lookup).await, log_host(1)).writer(),
+        Log::new(endpoint(key(3), &lookup).await, log_host(1)).writer(),
     );
+    let after = |note: &str, newest| Batch::new().put_after(&Note(note.into()), newest).clone();
 
-    let first = one
-        .writer::<Note>()
-        .after(None)
-        .append(&Note("first".into()))
-        .await
-        .expect("an append to an empty topic");
-    let refused = two
-        .writer::<Note>()
-        .after(None)
-        .append(&Note("also first".into()))
-        .await
-        .expect_err("a stale append");
+    let first = one.commit(&after("first", None)).await;
+    let first = first.expect("a record of an empty topic").start;
+    let refused = two.commit(&after("also first", None)).await;
+    let refused = refused.expect_err("a stale record");
     assert!(
         matches!(refused, Error::Conflict { expected: None, found } if found == first),
         "{refused}"
     );
 
-    let mut planned = one.writer::<Note>().after(Some(first));
-    let mut stale = two.writer::<Note>().after(Some(first));
-    let second = planned
-        .append(&Note("second".into()))
-        .await
-        .expect("a fresh append");
-    let refused = stale
-        .append(&Note("from a stale plan".into()))
-        .await
-        .expect_err("a stale append");
+    let second = one.commit(&after("second", Some(first))).await;
+    let second = second.expect("a fresh record").start;
+    let refused = two.commit(&after("from a stale plan", Some(first))).await;
     assert_eq!(
-        refused.to_string(),
+        refused.expect_err("a stale record").to_string(),
         format!("mismatched newest record: expected offset {first}, found offset {second}")
     );
-    let third = planned
-        .append(&Note("third".into()))
-        .await
-        .expect("the writer expects its own append");
-    let fourth = two
-        .writer::<Note>()
-        .append(&Note("unconditional".into()))
-        .await
-        .expect("an unconditional append");
-    let fifth = two
-        .writer::<Note>()
-        .after(Some(fourth))
-        .append(&Note("fresh again".into()))
-        .await
-        .expect("a fresh append");
-    assert!(first < second && second < third && third < fourth && fourth < fifth);
+    let third = put(&two, &Note("unconditional".into())).await;
+    let third = third.expect("an unconditional record");
+    let mut batch = Batch::new();
+    batch
+        .put(&Mark(1))
+        .put_after(&Note("from a stale plan".into()), Some(second));
+    let refused = two.commit(&batch).await.expect_err("a stale batch");
+    assert!(
+        matches!(refused, Error::Conflict { expected: Some(expected), found } if expected == second && found == third),
+        "{refused}"
+    );
+    let fourth = one.commit(&after("fresh again", Some(third))).await;
+    let fourth = fourth.expect("a fresh record").start;
+    assert!(first < second && second < third && third < fourth);
 
-    let notes = two.fold(Vec::<Record<Note>>::push).await.expect("the fold");
+    let notes = Log::new(endpoint(key(4), &lookup).await, log_host(1));
+    let marks = notes
+        .fold(Vec::<Record<Mark>>::push)
+        .await
+        .expect("the fold");
+    assert!(marks.borrow().is_empty(), "the stale batch stored its mark");
+    let notes = notes
+        .fold(Vec::<Record<Note>>::push)
+        .await
+        .expect("the fold");
     assert_eq!(
         texts(&notes.borrow()),
-        ["first", "second", "third", "unconditional", "fresh again"]
+        ["first", "second", "unconditional", "fresh again"]
     );
     router.shutdown().await.expect("the router stops");
 }
 
-// An append is refused while the log's function says no, and accepted on the same writer the
-// moment it says yes; neither a read nor a refused append creates storage, and the first stored
-// append creates the topic's keyspace, which a waiting fold then holds.
+// A record is refused while the log's function says no, and accepted on the same writer the
+// moment it says yes; a batch holding a record the function refuses is refused whole. Neither a
+// read nor a refused batch creates storage, and the first stored record creates the topic's
+// keyspace, which a waiting fold then holds.
 #[tokio::test(flavor = "multi_thread")]
-async fn append_is_authorized_as_it_arrives() {
+async fn record_is_authorized_as_it_arrives() {
     let lookup = MemoryLookup::new();
     let store = tempfile::tempdir().expect("a directory");
     let allowed = Arc::new(AtomicBool::new(false));
@@ -328,18 +321,22 @@ async fn append_is_authorized_as_it_arrives() {
         .expect("the fold of a topic nobody wrote");
     assert!(unwritten.borrow().is_empty());
 
-    let mut writer = log.writer::<Unwritten>();
-    let refusal = writer
-        .append(&Unwritten)
+    let writer = log.writer();
+    let refusal = put(&writer, &Unwritten)
         .await
         .expect_err("a refused append");
     assert!(matches!(refusal, Error::Refused { .. }), "{refusal}");
-    let refusal = log
-        .writer::<Note>()
-        .append(&Note("elsewhere".into()))
+    let refusal = put(&writer, &Note("elsewhere".into()))
         .await
         .expect_err("a topic the function refuses");
     assert!(matches!(refusal, Error::Refused { .. }), "{refusal}");
+    allowed.store(true, Ordering::SeqCst);
+    let mixed = writer
+        .commit(Batch::new().put(&Unwritten).put(&Note("elsewhere".into())))
+        .await;
+    let refusal = mixed.expect_err("a batch holding a topic the function refuses");
+    assert!(matches!(refusal, Error::Refused { .. }), "{refusal}");
+    allowed.store(false, Ordering::SeqCst);
     assert_eq!(
         keyspaces(),
         before,
@@ -347,8 +344,7 @@ async fn append_is_authorized_as_it_arrives() {
     );
 
     allowed.store(true, Ordering::SeqCst);
-    let first = writer
-        .append(&Unwritten)
+    let first = put(&writer, &Unwritten)
         .await
         .expect("the same writer, now authorized");
     assert_eq!(
@@ -363,8 +359,7 @@ async fn append_is_authorized_as_it_arrives() {
     assert_eq!(live[0].offset, first);
 
     allowed.store(false, Ordering::SeqCst);
-    let refusal = writer
-        .append(&Unwritten)
+    let refusal = put(&writer, &Unwritten)
         .await
         .expect_err("refused again on the same writer");
     assert!(matches!(refusal, Error::Refused { .. }), "{refusal}");
@@ -383,16 +378,15 @@ async fn fold_restarts_when_the_log_is_found_empty_again() {
     );
     let (router, _server) = serve(key(1), &lookup, first.path(), |_, _| true).await;
     let log = Log::new(endpoint(key(2), &lookup).await, log_host(1));
-    let mut writer = log.writer::<Note>();
-    writer.append(&Note("one".into())).await.expect("an append");
-    writer.append(&Note("two".into())).await.expect("an append");
+    let writer = log.writer();
+    put(&writer, &Note("one".into())).await.expect("an append");
+    put(&writer, &Note("two".into())).await.expect("an append");
     let mut folded = log.fold(Vec::<Record<Note>>::push).await.expect("the fold");
     assert_eq!(texts(&folded.borrow_and_update()), ["one", "two"]);
 
     router.shutdown().await.expect("the router stops");
     let (router, _server) = serve(key(1), &lookup, second.path(), |_, _| true).await;
-    let again = writer
-        .append(&Note("again".into()))
+    let again = put(&writer, &Note("again".into()))
         .await
         .expect("an append to the new log");
     let refolded = reached(&mut folded, "the new log's records alone", |notes| {
@@ -404,51 +398,30 @@ async fn fold_restarts_when_the_log_is_found_empty_again() {
     router.shutdown().await.expect("the router stops");
 }
 
-// A writer appends more payloads together than its stream buffers, over a connection: each is
-// answered in its place, the log holds them in the order given, and a conditional writer's
-// payloads each follow the one before.
+// A batch of more records than a stream buffers, over a connection, is stored in its order at
+// consecutive offsets, records of several topics interleaved.
 #[tokio::test(flavor = "multi_thread")]
-async fn payloads_appended_together_are_stored_in_order() {
+async fn batch_is_stored_in_order() {
     let lookup = MemoryLookup::new();
     let store = tempfile::tempdir().expect("a directory");
     let (router, _server) = serve(key(1), &lookup, store.path(), |_, _| true).await;
     let log = Log::new(endpoint(key(2), &lookup).await, log_host(1));
 
-    let notes: Vec<Note> = (0..200).map(|index| Note(index.to_string())).collect();
-    let appended = log.writer::<Note>().append_all(&notes).await;
-    let offsets: Vec<Offset> = appended
-        .into_iter()
-        .map(|offset| offset.expect("an offset"))
-        .collect();
-    assert_eq!(offsets.len(), notes.len());
-    assert!(offsets.is_sorted());
+    let mut batch = Batch::new();
+    for index in 0..200 {
+        batch.put(&Note(index.to_string())).put(&Mark(index));
+    }
+    let offsets = log.writer().commit(&batch).await.expect("the batch");
+    assert_eq!(offsets.start, Offset::default());
+    assert_eq!(offsets.end, Offset::from(400));
 
-    let last = offsets.last().copied();
-    let conditional = [Note("first".into()), Note("second".into())];
-    let appended = log
-        .writer::<Note>()
-        .after(last)
-        .append_all(&conditional)
-        .await;
-    assert!(appended.iter().all(Result::is_ok), "{appended:?}");
-    let stale = log
-        .writer::<Note>()
-        .after(last)
-        .append_all(&[Note("third".into()), Note("fourth".into())])
-        .await;
-    assert!(
-        stale
-            .iter()
-            .all(|refusal| matches!(refusal, Err(Error::Conflict { .. }))),
-        "{stale:?}"
-    );
-
-    let folded = log.fold(Vec::<Record<Note>>::push).await.expect("the fold");
-    let expected: Vec<String> = (0..200)
-        .map(|index| index.to_string())
-        .chain(["first".into(), "second".into()])
-        .collect();
-    assert_eq!(texts(&folded.borrow()), expected);
+    let notes = log.fold(Vec::<Record<Note>>::push).await.expect("the fold");
+    let expected: Vec<String> = (0..200).map(|index| index.to_string()).collect();
+    assert_eq!(texts(&notes.borrow()), expected);
+    let marks = log.fold(Vec::<Record<Mark>>::push).await.expect("the fold");
+    let marks = marks.borrow();
+    let mark_offsets = marks.iter().map(|mark| u64::from(mark.offset));
+    assert!(mark_offsets.eq((0..200).map(|index| 2 * index + 1)));
     router.shutdown().await.expect("the router stops");
 }
 
@@ -478,22 +451,17 @@ async fn fold_skips_a_record_that_fails_to_decode() {
     let store = tempfile::tempdir().expect("a directory");
     let server = Server::open(store.path(), |_, _| true).expect("the store");
     let log = server.client(&host);
-    let mut notes = log.writer::<Note>();
-    notes
-        .append(&Note("before".into()))
+    let notes = log.writer();
+    put(&notes, &Note("before".into()))
         .await
         .expect("an append");
     let mut live = log.fold(Vec::<Record<Note>>::push).await.expect("the fold");
     assert_eq!(texts(&live.borrow()), ["before"]);
 
-    log.writer::<Undecodable>()
-        .append(&Undecodable(u64::MAX))
+    put(&log.writer(), &Undecodable(u64::MAX))
         .await
         .expect("an append");
-    notes
-        .append(&Note("after".into()))
-        .await
-        .expect("an append");
+    put(&notes, &Note("after".into())).await.expect("an append");
     reached(&mut live, "the record after", |notes| notes.len() == 2).await;
     assert_eq!(texts(&live.borrow()), ["before", "after"]);
     assert_eq!(errors.load(Ordering::SeqCst), 1, "the live fold logs it");
@@ -523,23 +491,19 @@ async fn appends_emit_no_event_the_journal_receives() {
     let (router, server) = serve(key(1), &lookup, store.path(), |_, _| true).await;
     let remote = Log::new(endpoint(key(2), &lookup).await, log_host(1));
     let own = server.client(router.endpoint());
-    let mut writers = [remote.writer::<Note>(), own.writer::<Note>()];
+    let writers = [remote.writer(), own.writer()];
     let mut notes = remote
         .fold(Vec::<Record<Note>>::push)
         .await
         .expect("a fold");
-    for writer in &mut writers {
-        writer
-            .append(&Note("open".into()))
-            .await
-            .expect("an append");
+    for writer in &writers {
+        put(writer, &Note("open".into())).await.expect("an append");
     }
 
     let before = events.load(Ordering::SeqCst);
     for index in 0..50 {
-        for writer in &mut writers {
-            writer
-                .append(&Note(index.to_string()))
+        for writer in &writers {
+            put(writer, &Note(index.to_string()))
                 .await
                 .expect("an append");
         }
@@ -613,19 +577,16 @@ async fn log_moves_to_its_follower_with_every_record_at_its_offset() {
         .follows(move |endpoint| (*endpoint == follower_id).then_some(log::Follower::Successor));
     let host = endpoint(key(1), &lookup).await;
     lookup.add_endpoint_info(host.addr());
-    let router = Router::builder(host)
-        .accept(log::ALPN, leader.clone())
-        .spawn();
+    let router = leader.route(Router::builder(host)).spawn();
     let log = Log::new(endpoint(writer_key, &lookup).await, log_host(1));
-    let mut notes = log.writer::<Note>();
-    let mut marks = log.writer::<Mark>();
+    let notes = log.writer();
+    let marks = log.writer();
     for index in 0..300 {
-        notes
-            .append(&Note(index.to_string()))
+        put(&notes, &Note(index.to_string()))
             .await
             .expect("an append");
         if index % 3 == 0 {
-            marks.append(&Mark(index)).await.expect("an append");
+            put(&marks, &Mark(index)).await.expect("an append");
         }
     }
     let mut folded = log.fold(Vec::<Record<Note>>::push).await.expect("the fold");
@@ -654,7 +615,7 @@ async fn log_moves_to_its_follower_with_every_record_at_its_offset() {
     };
     let replica = Log::new(follower_endpoint.clone(), log_host(1))
         .reading_from(&follower.client(&follower_endpoint));
-    let live = notes.append(&Note("live".into())).await.expect("an append");
+    let live = put(&notes, &Note("live".into())).await.expect("an append");
     let mut copied = replica
         .fold(Vec::<Record<Note>>::push)
         .await
@@ -674,10 +635,7 @@ async fn log_moves_to_its_follower_with_every_record_at_its_offset() {
     assert_eq!(follower.mode(), log::server::Mode::Leader);
     let refused = tokio::time::timeout(
         Duration::from_millis(500),
-        leader
-            .client(&outsider)
-            .writer::<Note>()
-            .append(&Note("late".into())),
+        put(&leader.client(&outsider).writer(), &Note("late".into())),
     )
     .await;
     assert!(!matches!(refused, Ok(Ok(_))), "{refused:?}");
@@ -688,13 +646,8 @@ async fn log_moves_to_its_follower_with_every_record_at_its_offset() {
     router.shutdown().await.expect("the router stops");
     let moved = endpoint(key(1), &lookup).await;
     lookup.add_endpoint_info(moved.addr());
-    let router = Router::builder(moved)
-        .accept(log::ALPN, follower.clone())
-        .spawn();
-    let after = notes
-        .append(&Note("after".into()))
-        .await
-        .expect("an append");
+    let router = follower.route(Router::builder(moved)).spawn();
+    let after = put(&notes, &Note("after".into())).await.expect("an append");
     assert_eq!(
         u64::from(after),
         u64::try_from(held.len()).expect("a count")

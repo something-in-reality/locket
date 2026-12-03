@@ -37,7 +37,7 @@ use crate::seat::LOG;
 #[derive(Debug)]
 pub(crate) struct Converge<P> {
     host: Id<Host>,
-    writer: Writer<Status>,
+    writer: Writer,
     progress: Appender,
     log: Log,
     installer: Installer,
@@ -115,7 +115,7 @@ impl<P: Platform> Reconcile for Converge<P> {
         loop {
             let mut reporter = Reporter {
                 host: self.host,
-                writer: &mut self.writer,
+                writer: &self.writer,
                 folds,
                 log: &self.log,
                 progress: &self.progress,
@@ -183,7 +183,7 @@ impl<P: Platform> Reconcile for Converge<P> {
             if let Err(error) = switched {
                 warn!(%system, %error, "failed to switch");
                 let failed = Status::new(system, Err(error));
-                report(self.host, &mut self.writer, folds, &failed).await?;
+                report(self.host, &self.writer, folds, &failed).await?;
             }
         }
     }

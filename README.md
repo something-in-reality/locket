@@ -105,8 +105,9 @@ host of the locket, plain `ssh <host>` works too.
 ## Log
 
 The first `store` host holds the log: one totally ordered store of records, each under a topic. It is written
-one way (an append, conditional on the topic's newest record when asked) and read one way (a fold
-from the first record). Appends are at least once, so every fold is idempotent.
+one way (a batch of records stored whole or not at all, each conditional on its topic's newest
+record when asked) and read one way (a fold from the first record). A batch is stored at least
+once, so every fold is idempotent.
 
 | Record | Says |
 |---|---|

@@ -56,7 +56,7 @@ use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use identity::{EndpointId, Host, Id, Name, RelayUrl, Root, Seed};
 use iroh::protocol::Router;
 use iroh_blobs::api::TempTag;
-use log::{Log, Record};
+use log::{Batch, Log, Record};
 use nix::{Daemon, Derivation, System};
 use object::Store;
 use protocol::fold::Ref;
@@ -1127,17 +1127,22 @@ impl Created<'_> {
             .spawn();
         let closures = added(record, &reused);
         let planned = newest.map(|newest| newest.offset);
-        let mut writer = log.writer().after(planned);
-        let appended = writer.append(record).await.map_err(|error| match error {
-            log::Error::Conflict { .. } => {
-                anyhow!("superseded by another deploy; run `locket diff` again")
-            }
-            error if error.is_timeout() => anyhow::Error::from(error).context(format!(
-                "timed out waiting for log host `{log_host}` to confirm the declaration; check \
+        let committed = log
+            .writer()
+            .commit(Batch::new().put_after(record, planned))
+            .await;
+        let appended = committed
+            .map(|offsets| offsets.start)
+            .map_err(|error| match error {
+                log::Error::Conflict { .. } => {
+                    anyhow!("superseded by another deploy; run `locket diff` again")
+                }
+                error if error.is_timeout() => anyhow::Error::from(error).context(format!(
+                    "timed out waiting for log host `{log_host}` to confirm the declaration; check \
                  with `locket log declaration`"
-            )),
-            error => anyhow::Error::from(error),
-        })?;
+                )),
+                error => anyhow::Error::from(error),
+            })?;
         tracing::info!(%appended, "appended the declaration");
 
         // A delivery not seen is no failure: the hosts fetch from this process's store while the

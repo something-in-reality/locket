@@ -23,7 +23,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use identity::{Host, Id, Report};
 use iroh_blobs::api::TempTag;
-use log::{Log, Record, Writer};
+use log::{Batch, Log, Record, Writer};
 use nix::{Daemon, System};
 use object::Store;
 use protocol::fold::Ref;
@@ -46,7 +46,7 @@ pub(crate) struct Builder {
     host: Id<Host>,
     dir: PathBuf,
     store: Store,
-    writer: Writer<Deploy>,
+    writer: Writer,
     progress: Appender,
     tags: BTreeMap<Id<Host>, TempTag>,
     pending: BTreeMap<Id<Host>, Deploy>,
@@ -185,7 +185,7 @@ impl Builder {
         folds: &mut Folds,
     ) -> Result<()> {
         while let Some((&host, deploy)) = self.pending.first_key_value() {
-            let offset = self.writer.append(deploy).await?;
+            let offset = self.writer.commit(Batch::new().put(deploy)).await?.start;
             info!(%host, %offset, result = ?deploy.result, "deployed");
             let holds = |folds: &Ref<'_>| {
                 let held = folds.deploys().get(declaration, host);
@@ -260,7 +260,7 @@ mod tests {
     use iroh::protocol::Router;
     use iroh::{Endpoint, RelayMode};
     use log::server::Server;
-    use log::{Log, Offset, Payload as _, Record};
+    use log::{Batch, Log, Offset, Payload as _, Record};
     use nix::{Derivation, StorePath};
     use protocol::{Build, Deploys, Progress, Roles, Statuses, Topology};
     use tokio::sync::watch;
@@ -443,10 +443,10 @@ mod tests {
         let appended = server
             .client(&builder_endpoint)
             .writer()
-            .append(&payload)
+            .commit(Batch::new().put(&payload))
             .await;
         let declaration = Record {
-            offset: appended.expect("the declaration"),
+            offset: appended.expect("the declaration").start,
             time: "2026-11-01T09:00:00Z".parse().expect("a time"),
             author: builder.into(),
             payload,
@@ -687,15 +687,16 @@ mod tests {
         };
         let server = Server::open(state.path().join("log"), writes).expect("a log");
         let builder_endpoint = endpoint(1, &lookup).await;
-        let _log_router = Router::builder(endpoint(10, &lookup).await)
-            .accept(log::ALPN, server.clone())
+        let _log_router = server
+            .route(Router::builder(endpoint(10, &lookup).await))
             .spawn();
         let log_id = key(10).public().to_string().parse().expect("the log's id");
         declaration.offset = Log::new(process_endpoint.clone(), log_id)
             .writer()
-            .append(&declaration.payload)
+            .commit(Batch::new().put(&declaration.payload))
             .await
-            .expect("the declaration");
+            .expect("the declaration")
+            .start;
         let declared = declaration.offset;
         let (_declared, declarations) = watch::channel(Some(declaration));
         let log = server.client(&builder_endpoint);
@@ -763,13 +764,16 @@ mod tests {
         task.reconcile_through(&mut folds, &mut builder_store.daemon)
             .await
             .expect("the second reconcile");
-        let mut writer = log.writer::<Deploy>();
+        let writer = log.writer();
         let sentinel = Deploy {
             host: builder,
             declaration: declared,
             result: Err("a sentinel".to_owned()),
         };
-        writer.append(&sentinel).await.expect("the sentinel");
+        writer
+            .commit(Batch::new().put(&sentinel))
+            .await
+            .expect("the sentinel");
         records
             .wait_for(|records| records.len() >= 4)
             .await

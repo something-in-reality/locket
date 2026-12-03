@@ -2,12 +2,14 @@
 //!
 //! One keyspace per topic holds its records, keyed by big-endian offset; a meta keyspace holds the
 //! log's id and the store's [`Mode`]. One writer thread assigns offsets, stamps times, checks
-//! conditional appends, ingests a leader's records, changes the mode, and writes each group of
-//! queued writes in one batch, synced once. A failed commit stops the thread, as fjall refuses
-//! every later write.
+//! conditional records, ingests a leader's records, changes the mode, and writes each group of
+//! queued writes in one fjall write batch, synced once. A batch a writer commits sits whole in one
+//! group, and fjall writes the group to its journal as one entry, recovered whole or not at all:
+//! no crash stores part of a batch. A failed commit stops the thread, as fjall refuses every
+//! later write.
 
 use std::collections::HashMap;
-use std::ops::Bound;
+use std::ops::{Bound, Range};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
@@ -22,7 +24,7 @@ use tracing::error;
 use crate::MAX_TOPIC;
 use crate::error::{Error, Result};
 use crate::offset::Offset;
-use crate::protocol::Answer;
+use crate::protocol::Committed;
 use crate::record::Record;
 
 /// The keyspace that holds the log's id.
@@ -46,7 +48,7 @@ const _: () = assert!(TOPIC.len() + MAX_TOPIC == 255);
 /// How many appends wait for the writer thread.
 const QUEUE: usize = 1024;
 
-/// The most appends one batch writes.
+/// The most writes one fjall batch holds.
 const GROUP: usize = 256;
 
 /// The most records one read returns.
@@ -76,13 +78,19 @@ pub enum Mode {
     Ended(Offset),
 }
 
-/// An append waiting for the writer thread.
-struct Append {
-    keyspace: Keyspace,
+/// A writer's batch waiting for the writer thread: its author and records.
+struct Commit {
     author: EndpointId,
-    payload: Vec<u8>,
-    end: Option<Offset>,
-    stored: oneshot::Sender<Result<Answer>>,
+    puts: Vec<Put>,
+    stored: oneshot::Sender<Result<Committed>>,
+}
+
+/// One record of a batch: its topic's keyspace, its payload, and, for a conditional record, the
+/// offset its topic's records must end before.
+pub(crate) struct Put {
+    pub(crate) keyspace: Keyspace,
+    pub(crate) payload: Vec<u8>,
+    pub(crate) end: Option<Offset>,
 }
 
 /// A leader's record waiting for the writer thread.
@@ -94,8 +102,8 @@ struct Ingest {
 
 /// What the writer thread takes, in order.
 enum Write {
-    /// An append, stored while the store leads.
-    Append(Append),
+    /// A batch, stored while the store leads.
+    Commit(Commit),
     /// A leader's record, stored at its offset while the store is a replica.
     Ingest(Ingest),
     /// A change of mode, stored with the writes queued before it, answered with the store's
@@ -360,14 +368,15 @@ impl Store {
         .unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()))
     }
 
-    /// Queues `payload` to be stored in `keyspace` as `author`'s, and returns the future of its
-    /// answer: its offset once synced.
+    /// Queues `puts`, a batch, to be stored as `author`'s, and returns the future of its answer:
+    /// its offsets once synced.
     ///
-    /// Appends are stored in queue order; those the writer thread finds queued together commit as
-    /// one batch. With `end`, the append is conditional: if the topic holds a record at or after
-    /// `end`, nothing is stored and the answer is [`Answer::Conflict`] with that record's offset,
-    /// unless the record is this author's with this payload, delivered again, which is answered
-    /// with its offset.
+    /// Batches are stored in queue order, each at consecutive offsets, whole or not at all;
+    /// those the writer thread finds queued together commit in one fjall batch. A conditional
+    /// record is held to its topic as the log stood before the batch, as etcd's `Txn` compares
+    /// before it writes: if the topic holds a record at or after the record's end, nothing is
+    /// stored and the answer is [`Committed::Conflict`], unless that record is this author's with
+    /// this payload, the batch delivered again, which is answered with its offsets.
     ///
     /// # Errors
     ///
@@ -375,20 +384,16 @@ impl Store {
     /// `Poisoned` once the writer thread has stopped.
     pub(crate) async fn submit(
         &self,
-        keyspace: &Keyspace,
         author: EndpointId,
-        payload: Vec<u8>,
-        end: Option<Offset>,
-    ) -> Result<impl Future<Output = Result<Answer>> + use<>> {
+        puts: Vec<Put>,
+    ) -> Result<impl Future<Output = Result<Committed>> + use<>> {
         let (stored, answer) = oneshot::channel();
-        let append = Append {
-            keyspace: keyspace.clone(),
+        let commit = Commit {
             author,
-            payload,
-            end,
+            puts,
             stored,
         };
-        self.queue(Write::Append(append)).await?;
+        self.queue(Write::Commit(commit)).await?;
         Ok(async move {
             answer
                 .await
@@ -436,15 +441,6 @@ impl std::fmt::Debug for Store {
         f.debug_struct("Store")
             .field("id", &self.id)
             .field("end", &*self.end.borrow())
-            .finish_non_exhaustive()
-    }
-}
-
-impl std::fmt::Debug for Append {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Append")
-            .field("author", &self.author)
-            .field("payload", &self.payload.len())
             .finish_non_exhaustive()
     }
 }
@@ -542,17 +538,23 @@ fn newest_in<'a>(held: &'a mut HashMap<String, Newest>, keyspace: &Keyspace) -> 
     Ok(&held[name])
 }
 
-/// Returns the answer to a conditional append without a write, or `None` if it is stored.
+/// Returns how a conditional record finds its topic's newest record, `newest`, or `None` if it
+/// is stored.
 ///
-/// If `newest` is at or after `end`, the answer is its offset when it is `author`'s `payload`
-/// delivered again, else a conflict.
-fn conditional(newest: &Newest, end: Offset, author: EndpointId, payload: &[u8]) -> Option<Answer> {
+/// If `newest` is at or after `end`, it is `Ok` with its offset when it is `author`'s `payload`
+/// delivered again, else `Err` with its offset, a conflict.
+fn conditional(
+    newest: &Newest,
+    end: Offset,
+    author: EndpointId,
+    payload: &[u8],
+) -> Option<Result<Offset, Offset>> {
     let (offset, newest_author, newest_payload) = newest.as_ref()?;
     (*offset >= end).then(|| {
         if *newest_author == author && newest_payload == payload {
-            Answer::Appended(*offset)
+            Ok(*offset)
         } else {
-            Answer::Conflict(*offset)
+            Err(*offset)
         }
     })
 }
@@ -572,8 +574,8 @@ struct Writer {
 
 /// Where a write in a batch is answered once the batch commits.
 enum Answered {
-    /// An append, stored at this offset.
-    Append(oneshot::Sender<Result<Answer>>, Offset),
+    /// A batch, stored at these offsets.
+    Commit(oneshot::Sender<Result<Committed>>, Range<Offset>),
     /// An ingested record.
     Ingest(oneshot::Sender<Result<()>>),
     /// A change of mode, answered with the end.
@@ -582,9 +584,9 @@ enum Answered {
 
 impl Writer {
     /// Writes each group of queued writes in one batch, synced once, moves the log's end past
-    /// the batch and publishes the mode it leaves, and answers each write: an append with its
-    /// offset, or, for a conditional append its topic has moved past, as [`conditional`] answers
-    /// it; a write the mode refuses with [`Error::Unwritable`].
+    /// the batch and publishes the mode it leaves, and answers each write: a writer's batch with
+    /// its offsets, or, for a conditional record its topic has moved past, as [`conditional`]
+    /// finds it; a write the mode refuses with [`Error::Unwritable`].
     ///
     /// A failed commit answers its writes with the failure and ends the thread: fjall poisons
     /// its database when a commit fails, and refuses every write after. The thread also ends
@@ -602,8 +604,8 @@ impl Writer {
             let mut answers = Vec::with_capacity(group.len());
             for write in group {
                 match write {
-                    Write::Append(append) => {
-                        if let Some(answered) = self.append(&mut batch, mode, append) {
+                    Write::Commit(commit) => {
+                        if let Some(answered) = self.commit(&mut batch, mode, commit) {
                             answers.push(answered);
                         }
                     }
@@ -627,7 +629,7 @@ impl Writer {
                 for answered in answers {
                     let failed = || Error::Store(error.clone());
                     match answered {
-                        Answered::Append(stored, _) => drop(stored.send(Err(failed()))),
+                        Answered::Commit(stored, _) => drop(stored.send(Err(failed()))),
                         Answered::Ingest(stored) => drop(stored.send(Err(failed()))),
                         Answered::Mode(changed) => drop(changed.send(Err(failed()))),
                     }
@@ -638,8 +640,8 @@ impl Writer {
             self.mode.send_replace(mode);
             for answered in answers {
                 match answered {
-                    Answered::Append(stored, offset) => {
-                        drop(stored.send(Ok(Answer::Appended(offset))));
+                    Answered::Commit(stored, offsets) => {
+                        drop(stored.send(Ok(Committed::Stored(offsets))));
                     }
                     Answered::Ingest(stored) => drop(stored.send(Ok(()))),
                     Answered::Mode(changed) => drop(changed.send(Ok(self.next))),
@@ -648,39 +650,56 @@ impl Writer {
         }
     }
 
-    /// Adds `append` to `batch` while the store, in `mode`, leads, and returns where it is
-    /// answered once the batch commits; answers it at once when it is refused or conditional on
-    /// a topic that has moved past it.
-    fn append(
+    /// Adds `commit`'s records to `batch` at consecutive offsets while the store, in `mode`,
+    /// leads, and returns where it is answered once the batch commits; answers it at once when it
+    /// is refused, a conditional record conflicts, or the batch was stored before.
+    ///
+    /// Every condition is checked before any record is added, so the batch is added whole or not
+    /// at all. A batch delivered again is found by its conditional record at `index`, stored at
+    /// the offset `index` past the batch's first.
+    fn commit(
         &mut self,
         batch: &mut fjall::OwnedWriteBatch,
         mode: Mode,
-        append: Append,
+        commit: Commit,
     ) -> Option<Answered> {
         if mode != Mode::Leader {
-            let reason = format!("the store takes no append as {mode:?}");
-            append.stored.send(Err(Error::Unwritable { reason })).ok();
+            let reason = format!("the store takes no batch as {mode:?}");
+            commit.stored.send(Err(Error::Unwritable { reason })).ok();
             return None;
         }
-        if let Some(end) = append.end {
-            let answer = match newest_in(&mut self.topics, &append.keyspace) {
-                Ok(newest) => conditional(newest, end, append.author, &append.payload).map(Ok),
-                Err(error) => Some(Err(error)),
+        let count = commit.puts.len() as u64;
+        let held = commit.puts.iter().enumerate().find_map(|(index, put)| {
+            let end = put.end?;
+            let newest = match newest_in(&mut self.topics, &put.keyspace) {
+                Ok(newest) => newest,
+                Err(error) => return Some(Err(error)),
             };
-            if let Some(answer) = answer {
-                append.stored.send(answer).ok();
-                return None;
-            }
+            let found = conditional(newest, end, commit.author, &put.payload)?;
+            let first = found
+                .ok()
+                .and_then(|offset| u64::from(offset).checked_sub(index as u64));
+            Some(Ok(match (first, found) {
+                (Some(first), _) => Committed::Stored(first.into()..(first + count).into()),
+                (None, Ok(newest) | Err(newest)) => Committed::Conflict { index, newest },
+            }))
+        });
+        if let Some(answer) = held {
+            commit.stored.send(answer).ok();
+            return None;
         }
-        self.clock = self.clock.max(Timestamp::now());
-        let record = Record {
-            offset: self.next,
-            time: self.clock,
-            author: append.author,
-            payload: append.payload,
-        };
-        let offset = self.insert(batch, &append.keyspace, record);
-        Some(Answered::Append(append.stored, offset))
+        let first = self.next;
+        for put in commit.puts {
+            self.clock = self.clock.max(Timestamp::now());
+            let record = Record {
+                offset: self.next,
+                time: self.clock,
+                author: commit.author,
+                payload: put.payload,
+            };
+            self.insert(batch, &put.keyspace, record);
+        }
+        Some(Answered::Commit(commit.stored, first..self.next))
     }
 
     /// Adds `ingest`'s record to `batch` at its own offset while the store, in `mode`, is a
@@ -779,15 +798,15 @@ mod tests {
         assert_eq!(conditional(&newest, Offset::from(8), author, b"mine"), None);
         assert_eq!(
             conditional(&newest, Offset::from(7), other, b"mine"),
-            Some(Answer::Conflict(Offset::from(7)))
+            Some(Err(Offset::from(7)))
         );
         assert_eq!(
             conditional(&newest, Offset::from(3), author, b"other"),
-            Some(Answer::Conflict(Offset::from(7)))
+            Some(Err(Offset::from(7)))
         );
         assert_eq!(
             conditional(&newest, Offset::from(7), author, b"mine"),
-            Some(Answer::Appended(Offset::from(7)))
+            Some(Ok(Offset::from(7)))
         );
     }
 
@@ -847,6 +866,55 @@ mod tests {
         }
     }
 
+    /// An unconditional record of `keyspace` with an empty payload.
+    fn put(keyspace: &Keyspace) -> Put {
+        Put {
+            keyspace: keyspace.clone(),
+            payload: Vec::new(),
+            end: None,
+        }
+    }
+
+    // A batch whose second record's condition fails stores nothing, its first record included,
+    // and names that record; a batch whose conditions hold stores every record at consecutive
+    // offsets, and the same batch delivered again is answered with those offsets.
+    #[tokio::test]
+    async fn batch_commits_whole_or_not_at_all() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let author = identity::SecretKey::from_bytes(&[2; 32]).public();
+        let store = Store::open(dir.path()).expect("the store");
+        let note = store.keyspace("note").expect("the topic");
+        let mark = store.keyspace("mark").expect("the topic");
+        let commit = |puts| {
+            let store = store.clone();
+            async move { store.submit(author, puts).await?.await }
+        };
+        let after = |payload: &[u8], end| Put {
+            keyspace: note.clone(),
+            payload: payload.to_vec(),
+            end: Some(Offset::from(end)),
+        };
+        let at = |first: u64, end: u64| Committed::Stored(first.into()..end.into());
+
+        assert_eq!(commit(vec![put(&note)]).await.expect("a batch"), at(0, 1));
+        let stale = vec![put(&mark), after(b"stale", 0)];
+        assert_eq!(
+            commit(stale).await.expect("an answer"),
+            Committed::Conflict {
+                index: 1,
+                newest: Offset::from(0)
+            }
+        );
+        assert_eq!(*store.end().borrow(), Offset::from(1));
+        let marks = store.read("mark", Offset::default(), None).await;
+        assert!(marks.expect("the records").is_empty());
+
+        let fresh = || vec![put(&mark), after(b"fresh", 1)];
+        assert_eq!(commit(fresh()).await.expect("a batch"), at(1, 3));
+        assert_eq!(commit(fresh()).await.expect("the batch again"), at(1, 3));
+        assert_eq!(*store.end().borrow(), Offset::from(3));
+    }
+
     // A replica ingests a leader's records in order at their offsets and takes no append; it
     // leads from its end alone; a leader ends the log at its end and takes no append after; an
     // ended log becomes a replica; and each mode holds across a reopen.
@@ -864,12 +932,7 @@ mod tests {
             let keyspace = keyspace.clone();
             async move { store.ingest(&keyspace, record(offset)).await?.await }
         };
-        let append = || async {
-            store
-                .submit(&keyspace, author, Vec::new(), None)
-                .await?
-                .await
-        };
+        let append = || async { store.submit(author, vec![put(&keyspace)]).await?.await };
         assert!(matches!(ingest(1).await, Err(Error::Unwritable { .. })));
         ingest(0).await.expect("the first record");
         ingest(1).await.expect("the second record");
@@ -895,7 +958,7 @@ mod tests {
         assert!(matches!(ingest(2).await, Err(Error::Unwritable { .. })));
         assert_eq!(
             append().await.expect("an append"),
-            Answer::Appended(Offset::from(2))
+            Committed::Stored(Offset::from(2)..Offset::from(3))
         );
         assert_eq!(store.end_log().await.expect("the end"), Offset::from(3));
         assert_eq!(

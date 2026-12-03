@@ -11,7 +11,7 @@
 use std::time::Duration;
 
 use identity::{Host, Id, Report};
-use log::{Log, Offset, Writer};
+use log::{Batch, Log, Offset, Writer};
 use nix::Builds;
 use protocol::{Counts, Progress, Stage};
 use tokio::sync::mpsc;
@@ -119,17 +119,20 @@ impl Reports {
 }
 
 /// Appends each `Progress` `received` sends, with `writer`, until every sender is dropped.
-async fn append(mut writer: Writer<Progress>, mut received: mpsc::UnboundedReceiver<Progress>) {
+async fn append(writer: Writer, mut received: mpsc::UnboundedReceiver<Progress>) {
     let mut queued = Vec::new();
     while received.recv_many(&mut queued, usize::MAX).await > 0 {
-        let batch = latest(std::mem::take(&mut queued));
-        let appended = writer.append_all(&batch).await;
-        // A `Progress` decides nothing, and a later one supersedes it: one the log fails to take,
-        // or leaves unanswered for the log's bound, is dropped, and `status` shows the host's last
-        // stage the log holds.
-        for (progress, result) in batch.iter().zip(appended) {
-            if let Err(error) = result {
-                let (host, stage, error) = (progress.host, progress.stage, Report::new(&error));
+        let latest = latest(std::mem::take(&mut queued));
+        let mut batch = Batch::new();
+        for progress in &latest {
+            batch.put(progress);
+        }
+        // A `Progress` decides nothing, and a later one supersedes it: a batch the log fails to
+        // take, or leaves unanswered for the log's bound, is dropped, and `status` shows the
+        // host's last stage the log holds.
+        if let Err(error) = writer.commit(&batch).await {
+            let error = Report::new(&error);
+            for Progress { host, stage, .. } in &latest {
                 info!(%host, %stage, %error, "dropped a progress the log did not take");
             }
         }

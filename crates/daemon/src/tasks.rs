@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use identity::{Host, Id};
-use log::Writer;
+use log::{Batch, Writer};
 use nix::Daemon;
 use protocol::fold::Ref;
 use protocol::{Folds, Status};
@@ -68,7 +68,7 @@ pub(crate) fn transient(error: &anyhow::Error) -> bool {
 /// The log refusing or failing to answer the append, and the fold failing to hold it.
 pub(crate) async fn report(
     host: Id<Host>,
-    writer: &mut Writer<Status>,
+    writer: &Writer,
     folds: &mut Folds,
     status: &Status,
 ) -> Result<()> {
@@ -76,7 +76,7 @@ pub(crate) async fn report(
     if !missing {
         return Ok(());
     }
-    let offset = writer.append(status).await?;
+    let offset = writer.commit(Batch::new().put(status)).await?.start;
     info!(system = %status.system, result = ?status.result, %offset, "reported");
     folded(folds, |folds| {
         let newest = folds.statuses().get(host);

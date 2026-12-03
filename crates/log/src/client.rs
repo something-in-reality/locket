@@ -2,7 +2,7 @@
 
 use std::convert::Infallible;
 use std::future::Future;
-use std::marker::PhantomData;
+use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -14,10 +14,12 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 use tracing::{debug, error, info, warn};
 
-use crate::ALPN;
+use crate::dial::{Dialled, dial};
 use crate::error::{Error, Result};
 use crate::offset::Offset;
-use crate::protocol::{Answer, Append, Item, Payload as Appended, Protocol, Subscribe};
+use crate::protocol::{
+    self, Answer, Append, Commit, Committed, Item, Payload as Appended, Protocol, Subscribe,
+};
 use crate::record::{Payload, Record};
 
 /// How many items a stream buffers between the log and its reader.
@@ -36,10 +38,10 @@ pub(crate) const BACKOFF: ExponentialBuilder = ExponentialBuilder::new()
     .with_max_delay(Duration::from_secs(30))
     .without_max_times();
 
-/// A log server's client, dialled with this endpoint on the log's ALPN.
+/// A log server's client, dialled with this endpoint on the log's ALPNs.
 ///
 /// The client reconnects on its own, on an exponential backoff: a writer sends its unanswered
-/// payloads again on a new stream, and a fold resumes after the last record it folded. Each wait
+/// batch again, and a fold resumes after the last record it folded. Each wait
 /// for the log is bounded by [`Log::timeout`], [`ANSWER`] by default. Each change of the client's
 /// [`Reachability`] is logged, at `warn` naming the log's host or at `info`.
 ///
@@ -50,7 +52,7 @@ pub(crate) const BACKOFF: ExponentialBuilder = ExponentialBuilder::new()
 /// ```no_run
 /// use identity::{Format, Id};
 /// use iroh::Endpoint;
-/// use log::{Log, Payload, Record};
+/// use log::{Batch, Log, Payload, Record};
 /// use serde::{Deserialize, Serialize};
 ///
 /// #[derive(Debug, Serialize, Deserialize)]
@@ -66,9 +68,9 @@ pub(crate) const BACKOFF: ExponentialBuilder = ExponentialBuilder::new()
 ///
 /// # async fn run(endpoint: Endpoint, id: Id<identity::Log>) -> log::Result<()> {
 /// let log = Log::new(endpoint, id);
-/// let offset = log.writer::<Note>().append(&Note("hello".into())).await?;
+/// let offsets = log.writer().commit(Batch::new().put(&Note("hello".into()))).await?;
 /// let mut notes = log.fold(Vec::<Record<Note>>::push).await?;
-/// assert!(notes.borrow().iter().any(|note| note.offset == offset));
+/// assert!(notes.borrow().iter().any(|note| note.offset == offsets.start));
 /// notes.changed().await.ok();
 /// # Ok(())
 /// # }
@@ -76,6 +78,7 @@ pub(crate) const BACKOFF: ExponentialBuilder = ExponentialBuilder::new()
 #[derive(Debug, Clone)]
 pub struct Log {
     client: irpc::Client<Protocol>,
+    dialled: Option<Dialled>,
     reads: irpc::Client<Protocol>,
     from: Offset,
     timeout: Option<Duration>,
@@ -95,16 +98,20 @@ impl Log {
     /// Returns the client of log `log`, dialled with `endpoint`.
     #[must_use]
     pub fn new(endpoint: Endpoint, log: Id<identity::Log>) -> Log {
-        let log = EndpointId::from(log);
-        Log::from_client(irpc::Client::iroh(endpoint, log, ALPN), log)
+        let dialled = dial(&endpoint, log);
+        Log {
+            dialled: Some(dialled.clone()),
+            ..Log::from_client(dialled.client(), EndpointId::from(log))
+        }
     }
 
-    /// Returns the client of the log at endpoint `log` through `client`, read from its first
-    /// record, bounded by [`ANSWER`].
+    /// Returns the client of the log at endpoint `log` through `client`, of this release, read
+    /// from its first record, bounded by [`ANSWER`].
     pub(crate) fn from_client(client: irpc::Client<Protocol>, log: EndpointId) -> Log {
         Log {
             reads: client.clone(),
             client,
+            dialled: None,
             from: Offset::default(),
             timeout: Some(ANSWER),
             outage: Arc::new(Outage::new(log)),
@@ -123,7 +130,7 @@ impl Log {
     /// Returns the log with each wait for its answer bounded by `timeout`, or unbounded if `None`,
     /// as [`std::net::TcpStream::set_read_timeout`] takes it.
     ///
-    /// An append, and a fold until it holds the topic's history, ends with [`Error::TimedOut`]
+    /// A commit, and a fold until it holds the topic's history, ends with [`Error::TimedOut`]
     /// once the log has answered nothing for `timeout`.
     #[must_use]
     pub fn timeout(&self, timeout: Option<Duration>) -> Log {
@@ -133,7 +140,7 @@ impl Log {
         }
     }
 
-    /// Returns the log that appends as this one does and folds through `replica`, a client of a
+    /// Returns the log that commits as this one does and folds through `replica`, a client of a
     /// store that follows this log.
     #[must_use]
     pub fn reading_from(&self, replica: &Log) -> Log {
@@ -149,16 +156,14 @@ impl Log {
         self.outage.reachability.subscribe()
     }
 
-    /// Returns a writer of `T`'s topic.
+    /// Returns a writer of batches to the log.
     #[must_use]
-    pub fn writer<T: Payload>(&self) -> Writer<T> {
+    pub fn writer(&self) -> Writer {
         Writer {
             client: self.client.clone(),
+            dialled: self.dialled.clone(),
             timeout: self.timeout,
             outage: Arc::clone(&self.outage),
-            opened: None,
-            end: None,
-            payload: PhantomData,
         }
     }
 
@@ -262,163 +267,190 @@ impl Outage {
     }
 }
 
-/// A writer of `T`'s topic, created by [`Log::writer`].
-#[derive(Debug)]
-pub struct Writer<T> {
-    client: irpc::Client<Protocol>,
-    timeout: Option<Duration>,
-    outage: Arc<Outage>,
-    opened: Option<Opened>,
+/// An atomic batch of records for [`Writer::commit`], as RocksDB's `WriteBatch`: records of any
+/// topics, in order, each optionally conditional on its topic's newest record, which the log's
+/// host commits whole or not at all.
+///
+/// # Examples
+///
+/// ```
+/// use identity::Format;
+/// use log::{Batch, Payload};
+/// # #[derive(serde::Serialize, serde::Deserialize)]
+/// # struct Note(String);
+/// # impl Format for Note { const NAME: &'static str = "a note"; }
+/// # impl Payload for Note { const TOPIC: &'static str = "note"; }
+///
+/// let mut batch = Batch::new();
+/// batch.put(&Note("one".into())).put_after(&Note("two".into()), None);
+/// assert_eq!(batch.len(), 2);
+/// ```
+#[derive(Debug, Clone, Default)]
+pub struct Batch {
+    puts: Vec<Put>,
+}
+
+/// One record of a [`Batch`]: its topic, its payload encoded, and, for a conditional record, the
+/// offset its topic's records must end before.
+#[derive(Debug, Clone)]
+struct Put {
+    topic: &'static str,
+    bytes: Vec<u8>,
     end: Option<Offset>,
-    payload: PhantomData<fn(&T)>,
 }
 
-/// An open stream of appends and the log's answers.
-#[derive(Debug)]
-struct Opened {
-    payloads: mpsc::Sender<Appended>,
-    answers: mpsc::Receiver<Answer>,
-}
-
-impl<T: Payload> Writer<T> {
-    /// Makes the writer conditional: the log stores its next append only if the topic's newest
-    /// record is `newest`, or the topic is empty for `None`, as Kubernetes stores an update only
-    /// at the `resourceVersion` it names. Each stored append becomes the newest the next expects.
+impl Batch {
+    /// Returns an empty batch.
     #[must_use]
-    pub fn after(self, newest: Option<Offset>) -> Writer<T> {
-        Writer {
-            end: Some(newest.map_or_else(Offset::default, Offset::next)),
-            ..self
-        }
+    pub fn new() -> Batch {
+        Batch::default()
     }
 
-    /// Appends `payload` and returns its offset, as [`Writer::append_all`] does.
+    /// Adds `payload` to the batch, on its topic.
+    pub fn put<T: Payload>(&mut self, payload: &T) -> &mut Batch {
+        self.add(payload, None)
+    }
+
+    /// Adds `payload` to the batch, on its topic, conditional on the topic's newest record being
+    /// `newest`, or the topic being empty for `None`, as Kubernetes stores an update only at the
+    /// `resourceVersion` it names. The condition is held to the log as it stood before the batch.
+    pub fn put_after<T: Payload>(&mut self, payload: &T, newest: Option<Offset>) -> &mut Batch {
+        self.add(
+            payload,
+            Some(newest.map_or_else(Offset::default, Offset::next)),
+        )
+    }
+
+    /// Returns how many records the batch holds.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.puts.len()
+    }
+
+    /// Returns whether the batch holds no record.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.puts.is_empty()
+    }
+
+    /// Adds `payload` with `end`, its condition if any.
+    fn add<T: Payload>(&mut self, payload: &T, end: Option<Offset>) -> &mut Batch {
+        self.puts.push(Put {
+            topic: T::TOPIC,
+            bytes: payload.encode(),
+            end,
+        });
+        self
+    }
+}
+
+/// A writer of batches to the log, created by [`Log::writer`].
+#[derive(Debug, Clone)]
+pub struct Writer {
+    client: irpc::Client<Protocol>,
+    dialled: Option<Dialled>,
+    timeout: Option<Duration>,
+    outage: Arc<Outage>,
+}
+
+impl Writer {
+    /// Commits `batch`, every record or none, and returns its records' offsets, consecutive and in
+    /// the batch's order, as RocksDB's `DB::write` takes a `WriteBatch`.
+    ///
+    /// A batch whose answer is lost is sent again after the backoff, so it is stored at least
+    /// once; a batch with a conditional record delivered again is answered with its offsets. A
+    /// log's host on the previous release ([`crate::ALPNS`]) takes a batch of one record alone.
     ///
     /// # Errors
     ///
-    /// - [`Error::Refused`] if the log refuses the append.
-    /// - [`Error::Conflict`] if the writer is conditional and the topic's newest record is
-    ///   another.
-    /// - [`Error::TimedOut`] if the log answers nothing within the client's timeout; the payload
-    ///   may be stored all the same.
-    ///
-    /// The writer stays usable after each.
-    pub async fn append(&mut self, payload: &T) -> Result<Offset> {
-        let mut appended = self.append_all([payload]).await;
-        appended.pop().expect("one result for each payload")
-    }
-
-    /// Appends each of `payloads` in order and returns each result, as [`Writer::append`] does.
-    ///
-    /// The payloads go together on the writer's stream and the log commits those that arrive
-    /// together as one group, so a burst costs one round trip; a conditional writer sends each
-    /// once the one before is answered. The log authorizes each append as it arrives.
-    ///
-    /// Payloads whose answers are lost are sent again on a new stream, so each is stored at least
-    /// once; a conditional append delivered again is answered with its offset. Once the log has
-    /// answered none for the client's timeout, each payload still unanswered ends as
-    /// [`Error::TimedOut`]. A dropped call leaves the writer to open a new stream.
-    pub async fn append_all<'a>(
-        &mut self,
-        payloads: impl IntoIterator<Item = &'a T>,
-    ) -> Vec<Result<Offset>>
-    where
-        T: 'a,
-    {
-        let encoded: Vec<Vec<u8>> = payloads.into_iter().map(T::encode).collect();
-        let mut appended = Vec::with_capacity(encoded.len());
+    /// - [`Error::Refused`] if the log refuses the batch: it is empty, its author does not write a
+    ///   record's topic, or it holds more than one record and the log's host runs the previous
+    ///   release.
+    /// - [`Error::Conflict`] if a conditional record's topic's newest record is another.
+    /// - [`Error::TimedOut`] if the log answers nothing within the client's timeout, naming the
+    ///   batch's first topic; the batch may be stored all the same.
+    pub async fn commit(&self, batch: &Batch) -> Result<Range<Offset>> {
+        let topic = batch.puts.first().map_or("", |put| put.topic);
         let mut backoff = BACKOFF.build();
-        let mut answered = Instant::now();
-        while appended.len() < encoded.len() {
-            let rest = &encoded[appended.len()..];
-            let window = if self.end.is_some() { 1 } else { BUFFER };
-            let burst = &rest[..rest.len().min(window)];
-            let timeout = self.timeout;
-            let sent = self.send(burst, &mut backoff);
-            let answers = match within(answered, timeout, sent).await {
-                Ok(answers) => answers,
-                Err(bound) => {
-                    appended.extend(rest.iter().map(|_| Err(timed_out(T::TOPIC, bound))));
-                    break;
+        let committed = async {
+            loop {
+                if let Some(committed) = self.send(batch).await {
+                    return committed;
                 }
-            };
-            if !answers.is_empty() {
-                answered = Instant::now();
+                wait(&mut backoff, self.outage.lost()).await;
             }
-            for answer in answers {
-                appended.push(match answer {
-                    Answer::Appended(offset) => {
-                        self.end = self.end.map(|_| offset.next());
-                        Ok(offset)
-                    }
-                    Answer::Conflict(newest) => Err(Error::Conflict {
-                        expected: self.end.and_then(Offset::previous),
-                        found: newest,
-                    }),
-                    Answer::Refused(reason) => Err(Error::Refused { reason }),
-                });
-            }
+        };
+        let committed = within(Instant::now(), self.timeout, committed)
+            .await
+            .map_err(|bound| timed_out(topic, bound))?;
+        match committed {
+            Committed::Stored(offsets) => Ok(offsets),
+            Committed::Conflict { index, newest } => Err(Error::Conflict {
+                expected: batch.puts.get(index).and_then(|put| put.end?.previous()),
+                found: newest,
+            }),
+            Committed::Refused(reason) => Err(Error::Refused { reason }),
         }
-        appended
     }
 
-    /// Sends `burst` on the writer's stream and returns the log's answers in order.
-    ///
-    /// If the stream fails to open or ends first, returns fewer, after `backoff`'s next wait. A
-    /// stream that answered every payload stays the writer's.
-    async fn send(&mut self, burst: &[Vec<u8>], backoff: &mut ExponentialBackoff) -> Vec<Answer> {
-        let Some(Opened {
-            payloads,
-            mut answers,
-        }) = self.open().await
-        else {
-            wait(backoff, self.outage.lost()).await;
-            return Vec::new();
+    /// Sends `batch` once and returns the log's answer, or `None` if the log is not reached or
+    /// leaves the request unanswered.
+    async fn send(&self, batch: &Batch) -> Option<Committed> {
+        let newest = match &self.dialled {
+            None => true,
+            Some(dialled) => dialled
+                .newest()
+                .await
+                .inspect_err(|error| debug!(error = %Report::new(error), "dialling the log"))
+                .ok()?,
         };
-        let end = self.end;
-        let send = async {
-            for bytes in burst {
-                let bytes = bytes.clone();
-                payloads.send(Appended { bytes, end }).await.ok()?;
+        let committed = match (newest, batch.puts.as_slice()) {
+            (true, puts) => {
+                let puts = puts.iter().map(Put::sent).collect();
+                let committed = self.client.rpc(Commit { puts }).await;
+                committed
+                    .inspect_err(|error| debug!(error = %Report::new(error), "committing a batch"))
+                    .ok()?
             }
-            Some(())
+            (false, [put]) => self.append(put).await?,
+            (false, _) => Committed::Refused(String::from(
+                "the log's host runs the previous release, which takes one record at a time",
+            )),
         };
-        let receive = async {
-            let mut received = Vec::with_capacity(burst.len());
-            while received.len() < burst.len()
-                && let Ok(Some(answer)) = answers.recv().await
-            {
-                received.push(answer);
-            }
-            received
-        };
-        let (sent, received) = tokio::join!(send, receive);
-        if !received.is_empty() {
-            self.outage.answered();
-        }
-        if sent.is_some() && received.len() == burst.len() {
-            self.opened = Some(Opened { payloads, answers });
-        } else {
-            debug!(topic = T::TOPIC, "the stream of appends ended unanswered");
-            wait(backoff, self.outage.lost()).await;
-        }
-        received
+        self.outage.answered();
+        Some(committed)
     }
 
-    /// Takes the writer's open stream, or opens one.
-    async fn open(&mut self) -> Option<Opened> {
-        if let Some(opened) = self.opened.take() {
-            return Some(opened);
-        }
+    /// Appends `put` on the previous release's stream of appends and returns the answer as a
+    /// batch of one's, or `None` if the stream ends unanswered.
+    async fn append(&self, put: &Put) -> Option<Committed> {
         let request = Append {
-            topic: T::TOPIC.to_owned(),
+            topic: put.topic.to_owned(),
         };
-        match self.client.bidi_streaming(request, BUFFER, BUFFER).await {
-            Ok((payloads, answers)) => Some(Opened { payloads, answers }),
-            Err(error) => {
-                debug!(topic = T::TOPIC, error = %Report::new(&error), "opening a stream of appends");
-                None
-            }
+        let (payloads, mut answers) = self.client.bidi_streaming(request, 1, 1).await.ok()?;
+        let bytes = put.bytes.clone();
+        payloads
+            .send(Appended {
+                bytes,
+                end: put.end,
+            })
+            .await
+            .ok()?;
+        Some(match answers.recv().await.ok().flatten()? {
+            Answer::Appended(offset) => Committed::Stored(offset..offset.next()),
+            Answer::Conflict(newest) => Committed::Conflict { index: 0, newest },
+            Answer::Refused(reason) => Committed::Refused(reason),
+        })
+    }
+}
+
+impl Put {
+    /// Returns the record as the wire carries it.
+    fn sent(&self) -> protocol::Put {
+        protocol::Put {
+            topic: self.topic.to_owned(),
+            bytes: self.bytes.clone(),
+            end: self.end,
         }
     }
 }
@@ -690,26 +722,25 @@ mod tests {
         recorded.lock().expect("the values").clone()
     }
 
-    // An append to a log that takes the request and answers nothing, as one whose store has
-    // stopped writing, and to a log that is unreachable, ends at the bound with `TimedOut` for
-    // each payload, and the writer appends again afterwards.
+    // A commit to a log that takes the request and answers nothing, as one whose store has
+    // stopped writing, and to a log that is unreachable, ends at the bound with `TimedOut`
+    // naming the batch's first topic, and the writer commits again afterwards.
     #[tokio::test(start_paused = true)]
-    async fn append_to_a_log_that_does_not_answer_times_out() {
+    async fn commit_to_a_log_that_does_not_answer_times_out() {
         for reachable in [true, false] {
             let (log, queued) = log();
             let _held = reachable.then_some(queued);
-            let mut writer = log.writer::<Note>();
+            let writer = log.writer();
             let started = Instant::now();
-            let appended = writer.append_all(&[Note(1), Note(2)]).await;
+            let committed = writer
+                .commit(Batch::new().put(&Note(1)).put(&Note(2)))
+                .await;
             assert_eq!(started.elapsed(), ANSWER, "reachable: {reachable}");
-            assert_eq!(appended.len(), 2);
-            for appended in appended {
-                assert!(
-                    matches!(appended, Err(Error::TimedOut { topic: "note", bound }) if bound == ANSWER),
-                    "{appended:?}"
-                );
-            }
-            let again = writer.append(&Note(3)).await;
+            assert!(
+                matches!(committed, Err(Error::TimedOut { topic: "note", bound }) if bound == ANSWER),
+                "{committed:?}"
+            );
+            let again = writer.commit(Batch::new().put(&Note(3))).await;
             assert!(matches!(again, Err(Error::TimedOut { .. })), "{again:?}");
         }
     }
@@ -812,10 +843,10 @@ mod tests {
         tokio::time::sleep(ANSWER + Duration::from_secs(3)).await;
         let away = [Reachability::Answering, Reachability::Away];
         assert_eq!(values(&reachability), away);
-        let appended = log.writer::<Note>().append(&Note(1)).await;
+        let committed = log.writer().commit(Batch::new().put(&Note(1))).await;
         assert!(
-            matches!(appended, Err(Error::TimedOut { .. })),
-            "{appended:?}"
+            matches!(committed, Err(Error::TimedOut { .. })),
+            "{committed:?}"
         );
         tokio::time::sleep(ANSWER * 10).await;
         assert_eq!(values(&reachability), away);

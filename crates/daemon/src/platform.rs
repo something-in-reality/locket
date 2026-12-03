@@ -147,7 +147,7 @@ pub struct Reporter<'a> {
     /// The host.
     pub(crate) host: Id<Host>,
     /// The host's writer of `Status`.
-    pub(crate) writer: &'a mut Writer<Status>,
+    pub(crate) writer: &'a Writer,
     /// The folds the `Status` is held by once appended.
     pub(crate) folds: &'a mut Folds,
     /// The log, which a NixOS host folds to confirm a switch.

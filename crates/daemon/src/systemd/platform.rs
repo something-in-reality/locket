@@ -258,6 +258,7 @@ mod tests {
     use identity::{EndpointId, Host, Id, Name, SecretKey};
     use iroh::endpoint::presets;
     use iroh::{Endpoint, RelayMode};
+    use log::Batch;
     use log::server::Server;
     use nix::StorePath;
     use protocol::{Build, Closure, Declaration, Deploy, Roles, Topology};
@@ -456,10 +457,10 @@ mod tests {
         /// host has committed.
         async fn report(&self, systemd: &mut Systemd, folds: &mut Folds) -> System {
             let log = self.log();
-            let mut writer = log.writer();
+            let writer = log.writer();
             let mut reporter = Reporter {
                 host: self.host,
-                writer: &mut writer,
+                writer: &writer,
                 folds,
                 log: &log,
                 progress: &Appender::spawn(&log),
@@ -493,10 +494,10 @@ mod tests {
                 .server
                 .client(&self.process)
                 .writer()
-                .append(&payload)
+                .commit(Batch::new().put(&payload))
                 .await;
             let record = Record {
-                offset: appended.expect("the declaration"),
+                offset: appended.expect("the declaration").start,
                 time: "2026-11-18T09:00:00Z".parse().expect("a time"),
                 author,
                 payload,
@@ -512,7 +513,7 @@ mod tests {
                 declaration: declaration.offset,
                 result: Ok(Closure::from(*iroh_blobs::Hash::new(b"system").as_bytes())),
             };
-            let appended = self.log().writer().append(&deploy).await;
+            let appended = self.log().writer().commit(Batch::new().put(&deploy)).await;
             appended.expect("the deploy");
         }
 
@@ -591,8 +592,8 @@ mod tests {
         assert_eq!(host.target(&folds, &committed), Some(running.clone()));
 
         let failed = Status::new(running.clone(), Err("exit 1".to_owned()));
-        let mut writer = host.log().writer();
-        let appended = report(host.host, &mut writer, &mut folds, &failed);
+        let writer = host.log().writer();
+        let appended = report(host.host, &writer, &mut folds, &failed);
         appended.await.expect("the failure");
         assert_eq!(host.target(&folds, &committed), None);
         host.deploy(&declaration).await;

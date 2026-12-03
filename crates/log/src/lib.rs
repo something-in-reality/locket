@@ -4,11 +4,11 @@
 //! stamps each [`Record`] with its author, the endpoint that appended it, and the log's time,
 //! which never decreases from one offset to the next. A topic's records are one [`Payload`] type.
 //!
-//! A topic is written one way and read one way:
+//! The log is written one way and a topic read one way:
 //!
-//! - [`Writer::append`] stores a payload at least once and returns its offset; the log
-//!   authorizes each append as it arrives. [`Writer::after`] makes appends conditional on the
-//!   topic's newest record.
+//! - [`Writer::commit`] stores a [`Batch`] of records of any topics at least once, every record or
+//!   none, at consecutive offsets it returns; each record may be conditional on its topic's newest
+//!   record ([`Batch::put_after`]). The log authorizes each record's topic.
 //! - [`Log::fold`] folds a topic's records into a value from its first record and keeps the value
 //!   current. A fold skips and logs a record this build cannot read, so one record ends no reader;
 //!   a fold of [`Undecoded`] payloads holds every record.
@@ -22,6 +22,7 @@
 //! and makes its successor the leader, while each replica keeps following.
 
 mod client;
+mod dial;
 mod error;
 mod offset;
 mod protocol;
@@ -29,7 +30,8 @@ mod record;
 #[cfg(feature = "server")]
 pub mod server;
 
-pub use client::{ANSWER, Log, Reachability, Writer};
+pub use client::{ANSWER, Batch, Log, Reachability, Writer};
+pub(crate) use dial::dial;
 pub use error::{Error, Result};
 pub use offset::Offset;
 pub use record::{Payload, Record, Undecoded};
@@ -45,8 +47,10 @@ pub enum Follower {
     Replica,
 }
 
-/// The ALPN the log's protocol runs on.
-pub const ALPN: &[u8] = b"locket/log/3";
+/// The ALPNs the log's protocol runs on, newest first: a server accepts each, and a client offers
+/// each and commits batches of more than one record where the newest is served. The second is the
+/// previous release's, whose clients append one record at a time.
+pub const ALPNS: [&[u8]; 2] = [b"locket/log/4", b"locket/log/3"];
 
 /// The longest topic the log takes, in bytes. A topic is 1 to this many bytes.
 pub const MAX_TOPIC: usize = 249;

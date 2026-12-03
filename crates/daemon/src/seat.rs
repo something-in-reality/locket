@@ -233,10 +233,8 @@ impl Seat {
             })
             .await
             .context("failed to bind the log's endpoint")?;
-        let router = Router::builder(endpoint)
-            .accept(admission::ALPN, self.admission.clone())
-            .accept(log::ALPN, self.server.clone())
-            .spawn();
+        let router = Router::builder(endpoint).accept(admission::ALPN, self.admission.clone());
+        let router = self.server.route(router).spawn();
         *self.router.lock().unwrap_or_else(PoisonError::into_inner) = Some(router);
         leads.send_replace(true);
         info!(mode = ?self.server.mode(), "serving the log");

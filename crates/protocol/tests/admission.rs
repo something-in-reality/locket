@@ -13,7 +13,7 @@ use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::{Endpoint, RelayMode};
 use log::Follower;
 use log::server::Server;
-use log::{Log, Offset, Payload, Record};
+use log::{Batch, Log, Offset, Payload, Record};
 use protocol::admission::{self, Admission, Client};
 use protocol::{
     Declaration, Declarations, Deploy, Deploys, Diagnostic, Folds, Progress, Roles, Status,
@@ -475,10 +475,8 @@ async fn signed_process_writes_through_a_log_that_has_read_no_declaration() {
         .await
         .expect("the host's endpoint");
     lookup.add_endpoint_info(endpoint.addr());
-    let router = Router::builder(endpoint.clone())
-        .accept(admission::ALPN, admission.clone())
-        .accept(log::ALPN, served)
-        .spawn();
+    let router = Router::builder(endpoint.clone()).accept(admission::ALPN, admission.clone());
+    let router = served.route(router).spawn();
 
     let client = Client::bind(builder(&lookup, LOOPBACK), &locket, [endpoint.id()])
         .await
@@ -489,8 +487,8 @@ async fn signed_process_writes_through_a_log_that_has_read_no_declaration() {
         name: "weights".into(),
         blob: [7; 32],
     };
-    log.writer::<Model>()
-        .append(&model)
+    log.writer()
+        .commit(Batch::new().put(&model))
         .await
         .expect("a signed process writes the topic");
     let system = "/nix/store/7dcp118s2w5k5h55n3a8w8vyxyj1yyli-nixos-system-dev-3-26.11";
@@ -498,7 +496,7 @@ async fn signed_process_writes_through_a_log_that_has_read_no_declaration() {
         nix::test_utils::system(system.parse().expect("a store path")),
         Ok(()),
     );
-    let refused = log.writer::<Status>().append(&status).await;
+    let refused = log.writer().commit(Batch::new().put(&status)).await;
     let refused = refused.expect_err("a host's own record");
     assert!(matches!(refused, log::Error::Refused { .. }), "{refused}");
 

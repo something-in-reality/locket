@@ -33,7 +33,7 @@ use anyhow::{Context as _, Result, bail};
 use backon::{BackoffBuilder as _, ExponentialBuilder};
 use futures_util::StreamExt as _;
 use jiff::Timestamp;
-use log::{Log, Writer};
+use log::{Batch, Log, Writer};
 use protocol::{Diagnostic, Folds, Priority};
 use serde::Deserialize;
 use serde_json::Value;
@@ -68,7 +68,7 @@ const STOPPED: &str = "failed to save the journal cursor; forwarding stopped";
 pub(crate) struct Journal {
     matches: Vec<String>,
     cursor: PathBuf,
-    writer: Writer<Diagnostic>,
+    writer: Writer,
 }
 
 impl Journal {
@@ -144,24 +144,24 @@ impl Journal {
                     .with_context(|| format!("invalid journal entry `{line}`"))?;
                 entries.push(entry.diagnostic()?);
             }
-            let mut pending = entries.as_slice();
-            while !pending.is_empty() {
-                let diagnostics = pending.iter().map(|(_, diagnostic)| diagnostic);
-                let appended = self.writer.append_all(diagnostics).await;
-                let stored = appended.iter().take_while(|stored| stored.is_ok()).count();
-                if let Some((cursor, _)) = stored.checked_sub(1).map(|at| &pending[at]) {
-                    self.save(Some(cursor)).await;
-                }
-                pending = &pending[stored..];
-                match appended.into_iter().nth(stored) {
-                    None | Some(Ok(_)) => {}
-                    Some(Err(error)) if error.is_timeout() => {}
-                    Some(Err(error)) if error.is_refused() => {
+            let Some((cursor, _)) = entries.last() else {
+                continue;
+            };
+            let mut batch = Batch::new();
+            for (_, diagnostic) in &entries {
+                batch.put(diagnostic);
+            }
+            loop {
+                match self.writer.commit(&batch).await {
+                    Ok(_) => break,
+                    Err(error) if error.is_timeout() => {}
+                    Err(error) if error.is_refused() => {
                         folds.changed().await.context("log stream ended")?;
                     }
-                    Some(Err(error)) => return Err(error.into()),
+                    Err(error) => return Err(error.into()),
                 }
             }
+            self.save(Some(cursor)).await;
         }
         Ok(())
     }
@@ -183,7 +183,7 @@ impl Journal {
                     time: Timestamp::now(),
                     message: format!("{STOPPED} error={error}"),
                 };
-                self.writer.append(&said).await.ok();
+                self.writer.commit(Batch::new().put(&said)).await.ok();
                 stopped = true;
             }
             tokio::time::sleep(waits.next().expect("the backoff has no limit")).await;
@@ -473,15 +473,18 @@ mod tests {
         };
         // Appends a diagnostic reading `waited`: the store commits in the order appends arrive,
         // so once the log holds it, it holds every append the forwarder sent before.
-        let mut marks = log.writer::<Diagnostic>();
-        let mut waited = async || {
+        let marks = log.writer();
+        let waited = async || {
             let mark = Diagnostic {
                 unit: "test".to_owned(),
                 priority: Priority::Informational,
                 time: Timestamp::now(),
                 message: "waited".to_owned(),
             };
-            marks.append(&mark).await.expect("an append");
+            marks
+                .commit(Batch::new().put(&mark))
+                .await
+                .expect("an append");
         };
 
         journal
