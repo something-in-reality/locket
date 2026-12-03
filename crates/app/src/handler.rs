@@ -1,27 +1,28 @@
-//! The `locket:app` world: an app handed the log's records, reading its state and the locket's
-//! blobs, and answering with the entries to append.
+//! An app handed a record of one of its inputs: the values of its call, the blobs it reads and
+//! adds, and the records it appends to its own topics, which the host takes as WIT values and
+//! writes as their WAVE text.
 
 use std::collections::BTreeSet;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::task::{self, Poll};
 use std::{fmt, io};
 
 use bytes::{Bytes, BytesMut};
-use identity::{EndpointId, Name};
+use identity::EndpointId;
 use iroh_blobs::api::TempTag;
 use iroh_blobs::api::blobs::BlobReader;
 use iroh_blobs::{Hash, HashAndFormat};
-use log::Record;
 use protocol::app::Entry;
 use tokio::io::{AsyncRead, ReadBuf};
 use tokio::sync::mpsc;
 use tokio_util::sync::PollSender;
 use wasmtime::AsContextMut as _;
 use wasmtime::StoreContextMut;
+use wasmtime::component::types::Type;
+use wasmtime::component::wasm_wave;
 use wasmtime::component::{
     Accessor, Destination, HasSelf, Source, StreamConsumer, StreamProducer, StreamReader,
-    StreamResult,
+    StreamResult, Val,
 };
 
 use crate::runtime::Host;
@@ -29,35 +30,26 @@ use crate::runtime::Host;
 /// The most bytes a read of a blob moves into an app's buffer at once.
 const CHUNK: usize = 64 * 1024;
 
-/// The bindings of `wit/app.wit`.
+/// The bindings of `locket:app`.
 pub(crate) mod bindings {
     wasmtime::component::bindgen!({
-        path: "template/wit",
+        path: "template/wit/deps/locket-app",
         world: "locket:app/app",
         imports: {
             "locket:app/blobs.read": store | trappable,
             "locket:app/blobs.add": store | trappable,
             default: trappable,
         },
-        exports: { default: async | store },
         require_store_data_send: true,
     });
 }
 
-use bindings::locket::app::{blobs, state, types};
+use bindings::locket::app::{blobs, types};
 
-/// The newest entry of each key of an app's own topics, as the host has folded them.
-pub trait State: Send + Sync {
-    /// Returns the newest entry of `key` on `topic`, unless it deletes the key.
-    fn get(&self, topic: &str, key: &[u8]) -> Option<Record<Entry>>;
-}
-
-/// What a call reaches beyond the handed record: the app's state, the host's blob store, and the
-/// hosts that serve a blob the store lacks.
+/// What a call reaches beyond the handed record: the host's blob store, and the hosts that serve a
+/// blob the store lacks.
 #[derive(Clone)]
 pub struct Context {
-    /// The app's state.
-    pub state: Arc<dyn State>,
     /// The host's blob store, which a blob the app adds goes to.
     pub store: object::Store,
     /// The hosts a blob the store lacks is fetched from, in order.
@@ -72,7 +64,7 @@ impl fmt::Debug for Context {
     }
 }
 
-/// An entry an app answers with, for its own topic `name`, the log's `<app>/<name>`.
+/// A record an app appends to its own topic `name`, the log's `<app>/<name>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Output {
     /// The topic's name under the app.
@@ -84,10 +76,11 @@ pub struct Output {
 /// What became of a handed record.
 #[derive(Debug)]
 pub enum Handled {
-    /// Handled: the entries to append, each naming only blobs the call's records named or the app
-    /// added, and the blobs the app added, held in the store until the tags are dropped.
+    /// Handled: the records the app appended, in its order, each naming only blobs the handed
+    /// record named or the app added, and the blobs the app added, held in the store until the
+    /// tags are dropped.
     Done {
-        /// The entries, in the app's order.
+        /// The records.
         outputs: Vec<Output>,
         /// The blobs the app added.
         added: Vec<TempTag>,
@@ -98,106 +91,185 @@ pub enum Handled {
     Reject(String),
 }
 
-/// What an app answered that the host refuses.
+/// A record an app appends that the host refuses.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Answer {
-    /// An output's name is empty or holds a `/`.
-    #[error("answered with unknown topic `{name}`")]
-    Topic {
-        /// The name.
-        name: String,
-    },
-    /// An output names a blob no record of the call named and the app did not add.
-    #[error("answered with blob `{blob}` not named by the call")]
+    /// A record names a blob the handed record did not name and the app did not add.
+    #[error("appended a record naming blob `{blob}`, not named by the call")]
     Blob {
         /// The blob.
         blob: Hash,
     },
-    /// A blob of an output is not 32 bytes.
-    #[error("answered with a blob of {length} bytes, not a hash")]
+    /// A blob of a record is not 32 bytes.
+    #[error("appended a record naming a blob of {length} bytes, not a hash")]
     Hash {
         /// Its length.
         length: usize,
     },
+    /// A record's value holds what WAVE does not write: a resource, a stream or a future.
+    #[error("appended a record to `{name}` whose value WAVE does not write")]
+    Value {
+        /// The topic's name.
+        name: String,
+        /// Why WAVE refused it.
+        #[source]
+        source: wasm_wave::writer::WriterError,
+    },
 }
 
-/// One call of an app's handler: its context and the blobs it may read.
+/// One call of an app's handler: its context, the blobs it may read, those it added, and the
+/// records it appended.
 pub(crate) struct Call {
-    app: Name,
     context: Context,
     named: BTreeSet<Hash>,
     added: Vec<TempTag>,
+    outputs: Vec<Output>,
 }
 
 impl Call {
-    /// Returns the call of `app` handed `entry`, which names the blobs it may read first.
-    pub(crate) fn new(app: Name, context: Context, entry: &Entry) -> Call {
+    /// Returns the call handed `entry`, which names the blobs it may read first.
+    pub(crate) fn new(context: Context, entry: &Entry) -> Call {
         Call {
-            app,
             context,
             named: entry.blobs.iter().copied().collect(),
             added: Vec::new(),
+            outputs: Vec::new(),
         }
     }
 
-    /// Returns what the app answered as the host takes it, and the blobs it added.
-    pub(crate) fn answer(self, handled: types::Handled) -> Result<Handled, Answer> {
-        Ok(match handled {
-            types::Handled::Done(outputs) => Handled::Done {
-                outputs: checked(&self.named, outputs)?,
-                added: self.added,
+    /// Returns what the app answered, `result` of its `handle`, as the host takes it.
+    pub(crate) fn answer(self, result: &Val) -> Option<Handled> {
+        let Val::Result(result) = result else {
+            return None;
+        };
+        let refusal = match result {
+            Ok(None) => {
+                return Some(Handled::Done {
+                    outputs: self.outputs,
+                    added: self.added,
+                });
+            }
+            Err(Some(refusal)) => refusal,
+            Ok(Some(_)) | Err(None) => return None,
+        };
+        match &**refusal {
+            Val::Variant(case, Some(why)) => match (case.as_str(), &**why) {
+                ("retry", Val::String(why)) => Some(Handled::Retry(why.clone())),
+                ("reject", Val::String(why)) => Some(Handled::Reject(why.clone())),
+                _ => None,
             },
-            types::Handled::Retry(why) => Handled::Retry(why),
-            types::Handled::Reject(why) => Handled::Reject(why),
-        })
+            _ => None,
+        }
+    }
+
+    /// Appends the record `params` of `handle` hold to the app's topic `name`, unless it names a
+    /// blob outside the call.
+    fn append(&mut self, name: &str, params: &[Val]) -> Result<(), Answer> {
+        self.outputs.push(output(&self.named, name, params)?);
+        Ok(())
     }
 }
 
-/// Returns `outputs` as the host appends them, unless one names a topic that is no name or a blob
-/// outside `named`.
-fn checked(named: &BTreeSet<Hash>, outputs: Vec<types::Output>) -> Result<Vec<Output>, Answer> {
-    let output = |output: types::Output| {
-        let entry = entry(output.entry)?;
-        if output.name.is_empty() || protocol::app::is_app_topic(&output.name) {
-            return Err(Answer::Topic { name: output.name });
-        }
-        if let Some(blob) = entry.blobs.iter().find(|blob| !named.contains(*blob)) {
-            return Err(Answer::Blob { blob: *blob });
-        }
-        Ok(Output {
-            name: output.name,
-            entry,
-        })
+/// Returns the record `params` of `handle` hold for the app's topic `name`, unless it names a
+/// blob outside `named`.
+fn output(named: &BTreeSet<Hash>, name: &str, params: &[Val]) -> Result<Output, Answer> {
+    let entry = entry(name, params)?;
+    if let Some(blob) = entry.blobs.iter().find(|blob| !named.contains(*blob)) {
+        return Err(Answer::Blob { blob: *blob });
+    }
+    Ok(Output {
+        name: name.to_owned(),
+        entry,
+    })
+}
+
+/// Returns the entry of a topic's `handle` called with `params`, `name`'s: its key, its value's
+/// WAVE text, and its blobs.
+fn entry(name: &str, params: &[Val]) -> Result<Entry, Answer> {
+    let [Val::List(key), Val::Option(value), Val::List(blobs)] = params else {
+        unreachable!("the topic's shape is checked at load");
     };
-    outputs.into_iter().map(output).collect()
-}
-
-/// Returns `entry` as the app's bindings carry it.
-pub(crate) fn handed(topic: &str, record: &Record<Entry>) -> types::Handed {
-    let entry = &record.payload;
-    types::Handed {
-        topic: topic.to_owned(),
-        offset: u64::from(record.offset),
-        entry: types::Entry {
-            key: entry.key.clone(),
-            value: entry.value.clone(),
-            blobs: entry.blobs.iter().map(|blob| blob_of(*blob)).collect(),
-        },
-    }
-}
-
-/// Returns the entry the app's bindings carry.
-fn entry(entry: types::Entry) -> Result<Entry, Answer> {
-    let blobs = entry.blobs.into_iter().map(|blob| {
-        let length = blob.hash.len();
-        let bytes = <[u8; 32]>::try_from(blob.hash).map_err(|_| Answer::Hash { length })?;
+    let value = value.as_deref().map(wasm_wave::to_string).transpose();
+    let value = value.map_err(|source| Answer::Value {
+        name: name.to_owned(),
+        source,
+    })?;
+    let blobs = blobs.iter().map(|blob| {
+        let bytes = match blob {
+            Val::Record(fields) => match fields.as_slice() {
+                [(_, Val::List(hash))] => bytes(hash),
+                _ => unreachable!("the topic's shape is checked at load"),
+            },
+            _ => unreachable!("the topic's shape is checked at load"),
+        };
+        let length = bytes.len();
+        let bytes = <[u8; 32]>::try_from(bytes).map_err(|_| Answer::Hash { length })?;
         Ok(Hash::from_bytes(bytes))
     });
     Ok(Entry {
-        key: entry.key,
-        value: entry.value,
+        key: bytes(key),
+        value,
         blobs: blobs.collect::<Result<_, _>>()?,
     })
+}
+
+/// Returns the bytes of `list`, a `list<u8>`.
+fn bytes(list: &[Val]) -> Vec<u8> {
+    let byte = |value: &Val| match value {
+        Val::U8(byte) => *byte,
+        _ => unreachable!("the topic's shape is checked at load"),
+    };
+    list.iter().map(byte).collect()
+}
+
+/// Returns the values `handle` is called with for `entry`, its value parsed from WAVE text as
+/// `value`, the type of the topic's values the app takes.
+///
+/// # Errors
+///
+/// The value's text not being a value of `value`.
+pub(crate) fn params(
+    entry: &Entry,
+    value: &Type,
+) -> Result<[Val; 3], wasm_wave::parser::ParserError> {
+    let parsed = entry
+        .value
+        .as_deref()
+        .map(|text| wasm_wave::from_str::<Val>(value, text));
+    let parsed = parsed.transpose()?.map(Box::new);
+    let list = |bytes: &[u8]| Val::List(bytes.iter().copied().map(Val::U8).collect());
+    let blob = |hash: &Hash| Val::Record(vec![("hash".to_owned(), list(hash.as_bytes()))]);
+    Ok([
+        list(&entry.key),
+        Val::Option(parsed),
+        Val::List(entry.blobs.iter().map(blob).collect()),
+    ])
+}
+
+/// Returns a host function appending the record its call holds to the app's topic `name`.
+pub(crate) fn appender(
+    name: String,
+) -> impl for<'a> Fn(
+    &'a Accessor<Host>,
+    wasmtime::component::types::ComponentFunc,
+    &'a [Val],
+    &'a mut [Val],
+) -> Pin<Box<dyn Future<Output = wasmtime::Result<()>> + Send + 'a>>
++ Send
++ Sync
++ 'static {
+    move |accessor, _, params, results| {
+        let name = name.clone();
+        Box::pin(async move {
+            accessor.with(|mut access| -> wasmtime::Result<()> {
+                let call = access.get().call.as_mut().ok_or_else(outside)?;
+                call.append(&name, params)?;
+                Ok(())
+            })?;
+            results[0] = Val::Result(Ok(None));
+            Ok(())
+        })
+    }
 }
 
 /// Returns `hash` as the app's bindings carry it.
@@ -207,26 +279,12 @@ fn blob_of(hash: Hash) -> types::Blob {
     }
 }
 
-/// The trap of an instance importing `locket:app` outside a call of its handler.
+/// The trap of an instance importing `locket:app` or a topic outside a call of its handler.
 fn outside() -> wasmtime::Error {
     wasmtime::Error::msg("`locket:app` unavailable outside a record")
 }
 
 impl types::Host for Host {}
-
-impl state::Host for Host {
-    /// Returns the newest entry of `key` on the app's topic `name`, and lets the call read its
-    /// blobs.
-    fn get(&mut self, name: String, key: Vec<u8>) -> wasmtime::Result<Option<types::Handed>> {
-        let call = self.call.as_mut().ok_or_else(outside)?;
-        let topic = protocol::app::topic(&call.app, &name);
-        let Some(record) = call.context.state.get(&topic, &key) else {
-            return Ok(None);
-        };
-        call.named.extend(record.payload.blobs.iter().copied());
-        Ok(Some(handed(&topic, &record)))
-    }
-}
 
 impl blobs::Host for Host {}
 
@@ -374,40 +432,38 @@ impl<D> StreamConsumer<D> for Writer {
 mod tests {
     use super::*;
 
-    /// Returns the output of `name` naming the blobs of `blobs`' bytes.
-    fn output(name: &str, blobs: &[Vec<u8>]) -> types::Output {
-        types::Output {
-            name: name.to_owned(),
-            entry: types::Entry {
-                key: b"key".to_vec(),
-                value: Some(b"value".to_vec()),
-                blobs: blobs
-                    .iter()
-                    .map(|hash| types::Blob { hash: hash.clone() })
-                    .collect(),
-            },
-        }
+    /// Returns the values of a topic's `handle` of `key`, holding the string `value` and naming
+    /// the blobs of `blobs`' bytes.
+    fn call(key: &[u8], value: Option<&str>, blobs: &[Vec<u8>]) -> [Val; 3] {
+        let list = |bytes: &[u8]| Val::List(bytes.iter().copied().map(Val::U8).collect());
+        let blob = |hash: &Vec<u8>| Val::Record(vec![("hash".to_owned(), list(hash))]);
+        [
+            list(key),
+            Val::Option(value.map(|value| Box::new(Val::String(value.to_owned())))),
+            Val::List(blobs.iter().map(blob).collect()),
+        ]
     }
 
-    // An output may name a blob the call named and nothing else, and only a topic's name: not
-    // empty, and no `/`, which would name another app's topic.
+    // A record's value is its WAVE text, and it may name a blob the call named and nothing else.
     #[test]
-    fn outputs_name_only_what_the_call_named() {
+    fn records_name_only_what_the_call_named() {
         let named = Hash::from_bytes([1; 32]);
-        let call = BTreeSet::from([named]);
-        let kept = checked(&call, vec![output("pages", &[named.as_bytes().to_vec()])]);
-        let kept = kept.expect("a named blob");
-        assert_eq!(kept[0].name, "pages");
-        assert_eq!(kept[0].entry.blobs, [named]);
+        let call_named = BTreeSet::from([named]);
+        let page = call(b"page", Some("a \"page\""), &[named.as_bytes().to_vec()]);
+        let kept = output(&call_named, "pages", &page).expect("a named blob");
+        assert_eq!(kept.name, "pages");
+        assert_eq!(kept.entry.key, b"page");
+        assert_eq!(kept.entry.value.as_deref(), Some(r#""a \"page\"""#));
+        assert_eq!(kept.entry.blobs, [named]);
 
         let forged = Hash::from_bytes([2; 32]);
-        let refused = checked(&call, vec![output("pages", &[forged.as_bytes().to_vec()])]);
+        let refused = output(
+            &call_named,
+            "pages",
+            &call(b"page", None, &[forged.as_bytes().to_vec()]),
+        );
         assert!(matches!(refused, Err(Answer::Blob { blob }) if blob == forged));
-        let refused = checked(&call, vec![output("pages", &[vec![1; 31]])]);
+        let refused = output(&call_named, "pages", &call(b"page", None, &[vec![1; 31]]));
         assert!(matches!(refused, Err(Answer::Hash { length: 31 })));
-        for name in ["", "other/pages"] {
-            let refused = checked(&call, vec![output(name, &[])]);
-            assert!(matches!(refused, Err(Answer::Topic { .. })), "{name}");
-        }
     }
 }

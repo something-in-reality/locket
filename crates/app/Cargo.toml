@@ -34,15 +34,19 @@ tokio = { workspace = true, features = ["io-util", "sync", "time"] }
 tokio-util.workspace = true
 # An app's standard output and error, at `info` and `warn` with field `app`.
 tracing.workspace = true
-wasmtime.workspace = true
+wasmtime = { workspace = true, features = ["wave"] }
 wasmtime-wasi.workspace = true
 wasmtime-wasi-http.workspace = true
 
 [dev-dependencies]
+expect-test.workspace = true
 # The endpoint a test's blob store is served on.
 iroh.workspace = true
 # A test record's time.
 jiff.workspace = true
 tempfile.workspace = true
 wat.workspace = true
+# A test component encoded from its WIT world.
+wit-component.workspace = true
+wit-parser.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }

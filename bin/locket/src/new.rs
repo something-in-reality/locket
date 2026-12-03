@@ -43,7 +43,7 @@ macro_rules! template_file {
 }
 
 /// The files of a new app's repository, by path, with [`PLACEHOLDER`] standing for its name.
-const APP: [(&str, &str); 8] = [
+const APP: [(&str, &str); 9] = [
     template_file!(".gitignore"),
     template_file!("Cargo.lock"),
     template_file!("Cargo.toml"),
@@ -51,7 +51,8 @@ const APP: [(&str, &str); 8] = [
     template_file!("rust-toolchain.toml"),
     template_file!("src/index.html"),
     template_file!("src/lib.rs"),
-    template_file!("wit/app.wit"),
+    template_file!("wit/deps/locket-app/app.wit"),
+    template_file!("wit/topics.wit"),
 ];
 
 /// The name of the app `crates/app/template/` is.
@@ -168,8 +169,14 @@ pub(crate) fn app(settings: &Settings, name: &Name) -> Result<()> {
 ///
 /// # Errors
 ///
-/// `start` in a locket, and a file at `<start>/<name>`.
+/// `name` no WIT namespace, which its package `<name>:topics` needs, `start` in a locket, and a
+/// file at `<start>/<name>`.
 fn write_app(start: &Path, name: &Name) -> Result<PathBuf> {
+    ensure!(
+        protocol::app::is_namespace(name),
+        "app `{name}` is no WIT namespace, which its package `{name}:topics` needs: each word \
+         between `-` starts with a letter"
+    );
     if let Some(top) = settings::nearest(start) {
         bail!("`{}` is a locket's, not an app's repository", top.display());
     }
@@ -341,6 +348,7 @@ mod tests {
             assert!(!contents.contains(PLACEHOLDER), "{path}");
         }
         assert!(write_app(home.path(), &name("site")).is_err());
+        assert!(write_app(home.path(), &name("dev-3")).is_err());
 
         fs_err::write(home.path().join(LOCKET), locket(Some("home"), "a")).expect("locket.toml");
         write_app(home.path(), &name("other")).expect_err("in a locket");

@@ -1,9 +1,8 @@
-//! app-template: a page, built into the component, answered at `/`; and each record it is
-//! handed counted under its key, with an upper-cased copy of each blob the record names, on its
-//! own topic `seen`.
+//! app-template: a page, built into the component, answered at `/`; and each record of its topic
+//! `notes` handed on to its topic `shouted` with its text and each blob it names upper-cased.
 //!
 //! The logic is plain functions, which `cargo test` tests on this machine's own target; the
-//! exports are shims that move bytes between them and the host.
+//! exports are shims that move values between them and the host.
 
 use futures::join;
 use http::header::{ALLOW, CONTENT_TYPE};
@@ -11,23 +10,22 @@ use http::{Method, Response, StatusCode};
 use wasip3::http::types::{ErrorCode, Request};
 use wasip3::http_compat::{http_from_wasi_request, http_into_wasi_response};
 
-use records::locket::app::types::{Blob, Entry, Handed, Handled, Output};
-use records::locket::app::{blobs, state};
+use topics::app_template::topics::shouted::{self, Shout};
+use topics::exports::app_template::topics::notes::{self, Note};
+use topics::locket::app::blobs;
+use topics::locket::app::types::{Blob, Refusal};
 
 wasip3::http::service::export!(Site);
 
-/// The bindings of `wit/app.wit`.
-mod records {
-    wit_bindgen::generate!({ path: "wit", world: "locket:app/app" });
+/// The bindings of `wit/topics.wit`'s world.
+mod topics {
+    wit_bindgen::generate!({ path: "wit", world: "app-template:topics/app", generate_all });
 }
 
-records::export!(Site with_types_in records);
+topics::export!(Site with_types_in topics);
 
 /// The page.
 const PAGE: &str = include_str!("index.html");
-
-/// The topic this app keeps what it has seen on.
-const SEEN: &str = "seen";
 
 /// The bytes a blob is copied in at a time.
 const CHUNK: usize = 64 * 1024;
@@ -41,18 +39,16 @@ impl wasip3::exports::http::handler::Guest for Site {
     }
 }
 
-impl records::exports::locket::app::handler::Guest for Site {
-    async fn handle(handed: Handed) -> Handled {
-        let Entry { key, value, blobs } = handed.entry;
-        let held = state::get(SEEN, &key).and_then(|held| held.entry.value);
+impl notes::Guest for Site {
+    async fn handle(key: Vec<u8>, value: Option<Note>, blobs: Vec<Blob>) -> Result<(), Refusal> {
         let mut copies = Vec::new();
         for blob in blobs {
-            match copy(blob).await {
-                Ok(copy) => copies.push(copy),
-                Err(why) => return Handled::Retry(why),
-            }
+            copies.push(copy(blob).await.map_err(Refusal::Retry)?);
         }
-        seen(key, value.as_deref(), held.as_deref(), copies)
+        let shout = value.map(|note| Shout {
+            text: shouted(&note.text),
+        });
+        shouted::handle(key, shout, copies).await
     }
 }
 
@@ -72,26 +68,9 @@ fn answer(method: &Method, path: &str) -> Response<String> {
     response.expect("a response of constant parts")
 }
 
-/// Returns the answer to a record of `key` holding `value`, where `held` is the count `seen`
-/// holds for the key: the count one more, naming `copies`. A record that deletes its key is
-/// refused.
-fn seen(key: Vec<u8>, value: Option<&[u8]>, held: Option<&[u8]>, copies: Vec<Blob>) -> Handled {
-    if value.is_none() {
-        return Handled::Reject("a record with no value".to_owned());
-    }
-    let held = held.map_or(Ok(0), |held| String::from_utf8_lossy(held).parse::<u64>());
-    let Ok(held) = held else {
-        return Handled::Reject("a count that is no number".to_owned());
-    };
-    let entry = Entry {
-        key,
-        value: Some((held + 1).to_string().into_bytes()),
-        blobs: copies,
-    };
-    Handled::Done(vec![Output {
-        name: SEEN.to_owned(),
-        entry,
-    }])
+/// Returns `text` shouted: its ASCII letters upper-cased.
+fn shouted(text: &str) -> String {
+    text.to_ascii_uppercase()
 }
 
 /// Upper-cases the ASCII letters of `chunk`, a piece of a blob.
@@ -105,7 +84,7 @@ async fn copy(blob: Blob) -> Result<Blob, String> {
     let mut reader = blobs::read(blob)
         .await
         .map_err(|refused| format!("a blob is not read: {refused:?}"))?;
-    let (mut writer, data) = records::wit_stream::new();
+    let (mut writer, data) = topics::wit_stream::new();
     let pipe = async move {
         loop {
             let (_, mut chunk) = reader.read(Vec::with_capacity(CHUNK)).await;
@@ -124,14 +103,6 @@ async fn copy(blob: Blob) -> Result<Blob, String> {
 mod tests {
     use super::*;
 
-    /// Returns the outputs of `handled`, which is done.
-    fn outputs(handled: Handled) -> Vec<Output> {
-        match handled {
-            Handled::Done(outputs) => outputs,
-            other => panic!("not done: {other:?}"),
-        }
-    }
-
     // `/` is the page, read by `GET` or `HEAD`; another method is refused and another path is
     // not found.
     #[test]
@@ -147,29 +118,9 @@ mod tests {
         );
     }
 
-    // A key seen first counts one, and each record after one more, naming the copies.
-    #[test]
-    fn counts_each_record_of_a_key() {
-        let copies = vec![Blob { hash: vec![1; 32] }];
-        let first = outputs(seen(b"page".to_vec(), Some(b"a"), None, Vec::new()));
-        assert_eq!(first[0].name, SEEN);
-        assert_eq!(first[0].entry.value.as_deref(), Some(&b"1"[..]));
-        let next = outputs(seen(b"page".to_vec(), Some(b"b"), Some(b"41"), copies));
-        assert_eq!(next[0].entry.value.as_deref(), Some(&b"42"[..]));
-        assert_eq!(next[0].entry.blobs.len(), 1);
-    }
-
-    // A record that deletes its key, or a count that is no number, is refused.
-    #[test]
-    fn refuses_what_it_cannot_count() {
-        let deleted = seen(b"page".to_vec(), None, None, Vec::new());
-        assert!(matches!(deleted, Handled::Reject(_)));
-        let garbled = seen(b"page".to_vec(), Some(b"a"), Some(b"many"), Vec::new());
-        assert!(matches!(garbled, Handled::Reject(_)));
-    }
-
     #[test]
     fn shouts_letters_alone() {
+        assert_eq!(shouted("a page, 2."), "A PAGE, 2.");
         let mut chunk = *b"a page, 2.";
         shout(&mut chunk);
         assert_eq!(&chunk, b"A PAGE, 2.");

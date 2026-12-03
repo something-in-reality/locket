@@ -190,6 +190,7 @@ name = "app"
 version = "0.0.0"
 dependencies = [
  "bytes",
+ "expect-test",
  "futures-util",
  "http",
  "http-body",
@@ -212,6 +213,8 @@ dependencies = [
  "wasmtime-wasi",
  "wasmtime-wasi-http",
  "wat",
+ "wit-component",
+ "wit-parser",
 ]
 
 [[package]]
@@ -3931,6 +3934,38 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
+name = "logos"
+version = "0.16.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eb2c55a318a87600ea870ff8c2012148b44bf18b74fad48d0f835c38c7d07c5f"
+dependencies = [
+ "logos-derive",
+]
+
+[[package]]
+name = "logos-codegen"
+version = "0.16.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "58b3ffaa284e1350d017a57d04ada118c4583cf260c8fb01e0fe28a2e9cf8970"
+dependencies = [
+ "fnv",
+ "proc-macro2",
+ "quote",
+ "regex-automata",
+ "regex-syntax",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "logos-derive"
+version = "0.16.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "52d3a9855747c17eaf4383823f135220716ab49bea5fbea7dd42cc9a92f8aa31"
+dependencies = [
+ "logos-codegen",
+]
 
 [[package]]
 name = "loom"
@@ -7974,6 +8009,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasm-wave"
+version = "0.263.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ee6d8d3340761c0f41fe624a1e88be7ae81c17a2c086a2286ada584d3c475188"
+dependencies = [
+ "anyhow",
+ "logos",
+ "thiserror 2.0.21",
+ "wit-parser",
+]
+
+[[package]]
 name = "wasmparser"
 version = "0.263.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8038,6 +8085,7 @@ dependencies = [
  "serde_derive",
  "smallvec",
  "target-lexicon",
+ "wasm-wave",
  "wasmparser 0.263.0",
  "wasmtime-environ",
  "wasmtime-internal-component-macro",
@@ -8751,6 +8799,7 @@ dependencies = [
  "wasm-encoder 0.263.0",
  "wasm-metadata",
  "wasmparser 0.263.0",
+ "wat",
  "wit-parser",
 ]
 

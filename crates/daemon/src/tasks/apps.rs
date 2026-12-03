@@ -1,25 +1,34 @@
 //! The apps a host runs: [`load`], each app of its process configuration compiled, its domain's
-//! handler and its failures; [`Runner`], an app handed each record of its inputs; and [`Keeper`],
-//! beside a store host's blob store, keeping each blob the apps' topics name.
+//! handler and its failures; [`Runner`], a pool of workers handing an app the records of its
+//! inputs; and [`Keeper`], beside a store host's blob store, keeping each blob the apps' topics
+//! name.
 //!
-//! An app that fails to load answers its domain `503` with why, and the host records each such
-//! app in its [`Load`] as its process starts, so `status` shows it; the process runs on.
+//! An app that fails to load answers its domain `503` with why, and the host records every app it
+//! runs and each that failed in its [`Load`] as its process starts, so `status` shows it and the
+//! keepers find the app's topics; the process runs on.
 //!
-//! A runner hands its app its inputs' records in offset order, each in a new instance, a failure
-//! or a retry again after a backoff, then commits the app's outputs and its [`Position`] on the
-//! record's input in one batch. A blob an output names is held under
-//! [`PRODUCED`] in the running host's store, tagged before the commit, until a store host holds
-//! it; the runner hands the next record once one does. Every store host tags under [`KEPT`] the
-//! blobs of each key's newest entry ([`Changelog::blobs`]) and fetches them from the entry's
-//! author, so a superseded entry's blobs are released.
+//! A runner's workers each take an unacknowledged record of the app's inputs, oldest first, and
+//! hand it to a new instance, a failure or a retry again after a backoff. A worker commits the
+//! records the app appended and the record's [`Position`] in one batch on the app's topic
+//! `<app>/position`, conditional on that topic's newest record, as a builder takes a job: a
+//! conflict means another worker committed, so the runner refolds and drops its answer if the
+//! record is now acknowledged, and commits again otherwise. Any number of hosts run one app, each
+//! with [`available_parallelism`](std::thread::available_parallelism) workers; a record is handed
+//! at least once and its records are committed once, in no order across records.
+//!
+//! A blob a committed record names is held under the app's prefix `produced-<app>` in the running
+//! host's store, tagged before the commit, until a store host holds it. Every store host tags
+//! under [`KEPT`] the blobs of each key's newest entry ([`Changelog::blobs`]) and fetches them
+//! from the entry's author, so a superseded entry's blobs are released.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
+use std::num::NonZero;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use app::{App, Context, Entry, Handled, Output, State};
+use app::{App, Context, Entry, Handled, Output};
 use backon::{BackoffBuilder as _, ExponentialBackoff, ExponentialBuilder};
 use futures_util::future::{BoxFuture, FutureExt as _, select_ok};
 use identity::{EndpointId, Host, Id, Name, Report};
@@ -27,16 +36,13 @@ use iroh_blobs::{Hash, HashAndFormat};
 use log::{Batch, Log, Offset, Record, Writer};
 use object::{Prefix, Store};
 use protocol::Folds;
-use protocol::app::{self as records, Changelog, Load, Loads, Position, Positions};
+use protocol::app::{self as records, Changelog, Load, Loads, POSITION, Position, Positions};
 use protocol::process;
-use tokio::sync::watch;
+use tokio::sync::{Mutex, watch};
+use tokio::task::JoinSet;
 use tracing::{debug, info, warn};
 
 use crate::install;
-
-/// The prefix of the blobs an app's outputs name that no store host holds yet, on the host that
-/// produced them.
-const PRODUCED: Prefix = Prefix::from_static("produced");
 
 /// The prefix of the blobs a store host keeps for the apps.
 const KEPT: Prefix = Prefix::from_static("app");
@@ -56,13 +62,15 @@ fn waits(first: Duration) -> ExponentialBackoff {
         .build()
 }
 
-/// The apps a host runs, loaded: the handler of each one's domain, and the [`Load`] that records
-/// which failed.
+/// The apps a host runs, loaded: the handler of each one's domain, each that has inputs, and the
+/// [`Load`] that records them.
 #[derive(Default)]
 pub(crate) struct Loaded {
     /// The handler of each app's domain: the app's, or one answering `503` with why it failed.
     pub(crate) domains: BTreeMap<String, gateway::Handler>,
-    /// Each app that failed to load, with why.
+    /// Each app that loaded and has inputs.
+    pub(crate) handlers: Vec<App>,
+    /// Every app, and each that failed to load, with why.
     pub(crate) load: Load,
 }
 
@@ -73,6 +81,7 @@ pub(crate) struct Loaded {
 pub(crate) fn load(engine: &app::Apps, apps: &BTreeMap<Name, process::App>) -> Loaded {
     let mut loaded = Loaded::default();
     for (name, declared) in apps {
+        loaded.load.apps.insert(name.clone());
         let app = engine
             .load(name.clone(), &declared.component)
             .map_err(|error| Report::new(&error).to_string())
@@ -85,7 +94,12 @@ pub(crate) fn load(engine: &app::Apps, apps: &BTreeMap<Name, process::App>) -> L
                 Ok(app)
             });
         let handler = match app {
-            Ok(app) => gateway::app(app),
+            Ok(app) => {
+                if app.inputs().next().is_some() {
+                    loaded.handlers.push(app.clone());
+                }
+                gateway::app(app)
+            }
             Err(why) => {
                 warn!(app = %name, error = %why, "app failed to load");
                 let handler = gateway::unloaded(format!("app `{name}` failed to load: {why}"));
@@ -101,14 +115,14 @@ pub(crate) fn load(engine: &app::Apps, apps: &BTreeMap<Name, process::App>) -> L
 }
 
 /// Appends `load`, `host`'s, unless its newest `Load` is the same, or it has none and `load`
-/// names no failure.
+/// names no app.
 ///
 /// # Errors
 ///
 /// The fold of `load` failing, and the log refusing or failing to answer the append.
 pub(crate) async fn record(log: &Log, host: Id<Host>, load: &Load) -> Result<()> {
     let loads = log.fold(Loads::insert).await?;
-    let same = (loads.borrow().of(host)).map_or(load.failed.is_empty(), |newest| newest == load);
+    let same = (loads.borrow().of(host)).map_or(load.apps.is_empty(), |newest| newest == load);
     if same {
         return Ok(());
     }
@@ -160,190 +174,227 @@ impl Changelogs {
     fn subscribe(&self) -> watch::Receiver<BTreeMap<String, Changelog>> {
         self.value.subscribe()
     }
-}
 
-/// An app's state as the host has folded it: its topics' changelogs.
-#[derive(Debug)]
-struct Folded(watch::Receiver<BTreeMap<String, Changelog>>);
-
-impl State for Folded {
-    fn get(&self, topic: &str, key: &[u8]) -> Option<Record<Entry>> {
-        self.0.borrow().get(topic)?.get(key).cloned()
+    /// Returns each blob a key's newest entry of a followed topic names, with its author.
+    fn blobs(&self) -> BTreeMap<Hash, EndpointId> {
+        let changelogs = self.value.borrow();
+        changelogs.values().flat_map(Changelog::blobs).collect()
     }
 }
 
-/// The records of an app's inputs not yet handled, by topic and offset.
+/// The records of an app's inputs not yet acknowledged when folded, by topic and offset.
 type Queue = BTreeMap<String, BTreeMap<Offset, Record<Entry>>>;
 
-/// An app a host runs: handed each record of its inputs, its outputs committed.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "an app's inputs are not yet read from its component's WIT imports"
-    )
-)]
+/// What became of a worker's commit.
+enum Committed {
+    /// The worker's batch is committed.
+    Own,
+    /// Another worker's batch acknowledged the record first.
+    Other,
+}
+
+/// An app a host runs: a pool of workers handing it each record of its inputs, its records
+/// committed.
 pub(crate) struct Runner {
     app: App,
     host: Id<Host>,
+    position: String,
     writer: Writer,
     store: Store,
     folds: Folds,
     positions: watch::Receiver<Positions>,
-    state: Changelogs,
     queue: watch::Sender<Queue>,
     /// The inputs' folds, which fill the queue while held.
     _inputs: Vec<watch::Receiver<()>>,
-    produced: BTreeSet<Hash>,
+    /// The blobs held under `prefix`; its lock is held through each commit, so a runner's commits
+    /// are one at a time.
+    produced: Mutex<BTreeSet<Hash>>,
+    prefix: Prefix,
+    workers: usize,
     first: Duration,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "an app's inputs are not yet read from its component's WIT imports"
-    )
-)]
 impl Runner {
-    /// Returns the runner of `app` on `host`, handed the records of `inputs`, each an app's topic,
-    /// after its position on each, with `store` holding the blobs it produces; each failed call
-    /// is tried again after a backoff from `first`.
+    /// Returns the runner of `app` on `host`, handed the records of its inputs not yet
+    /// acknowledged, with `store` holding the blobs it produces; each failed call is tried again
+    /// after a backoff from `first`.
     ///
     /// # Errors
     ///
     /// A fold of `log` failing, and the store failing to list or set its tags.
     pub(crate) async fn new(
         app: App,
-        inputs: &[String],
         log: &Log,
         store: Store,
         folds: Folds,
         host: Id<Host>,
         first: Duration,
     ) -> Result<Self> {
-        let positions = log.fold(Positions::insert).await?;
-        let mut state = Changelogs::new(log);
-        let topics: Vec<String> = {
-            let positions = positions.borrow();
-            positions.topics_of(app.name()).map(str::to_owned).collect()
-        };
-        for topic in &topics {
-            state.follow(topic).await?;
-        }
+        let position = records::topic(app.name(), POSITION);
+        let positions = log.fold_on(position.clone(), Positions::insert).await?;
         let queue = watch::Sender::new(Queue::new());
         let mut followed = Vec::new();
+        let inputs: Vec<String> = app.inputs().map(str::to_owned).collect();
         for input in inputs {
-            let floor = positions.borrow().handled(app.name(), input);
+            let floor = positions.borrow().committed(&input);
             let (queue, name) = (queue.clone(), input.clone());
             let insert = move |(): &mut (), record: Record<Entry>| {
-                if floor.is_none_or(|floor| record.offset > floor) {
+                if record.offset >= floor {
                     queue.send_modify(|queue| {
                         let records = queue.entry(name.clone()).or_default();
                         records.insert(record.offset, record);
                     });
                 }
             };
-            followed.push(log.fold_on(input.clone(), insert).await?);
+            followed.push(log.fold_on(input, insert).await?);
         }
-        let mut runner = Runner {
+        let prefix = format!("produced-{}", app.name()).parse::<Prefix>();
+        let prefix = prefix.expect("an app's name holds no `/`");
+        let runner = Runner {
             app,
             host,
+            position,
             writer: log.writer(),
             store,
             folds,
             positions,
-            state,
             queue,
             _inputs: followed,
-            produced: BTreeSet::new(),
+            produced: Mutex::new(BTreeSet::new()),
+            prefix,
+            workers: std::thread::available_parallelism().map_or(1, NonZero::get),
             first,
         };
-        runner.produced = runner.pending().await?;
+        let pending = runner.pending(log).await?;
+        *runner.produced.lock().await = pending;
         Ok(runner)
     }
 
-    /// Returns the blobs held under [`PRODUCED`] that a key's newest entry of the app's topics
-    /// still names, setting the tags to them: those a crash left held before or after their
-    /// commit.
-    async fn pending(&self) -> Result<BTreeSet<Hash>> {
-        let held: BTreeSet<Hash> = (self.store.tagged(&PRODUCED).await?)
+    /// Returns the blobs held under the runner's prefix that a key's newest entry of the app's
+    /// topics still names, setting the tags to them: those a crash left held before or after
+    /// their commit.
+    async fn pending(&self, log: &Log) -> Result<BTreeSet<Hash>> {
+        let held: BTreeSet<Hash> = (self.store.tagged(&self.prefix).await?)
             .into_iter()
             .map(|content| content.hash)
             .collect();
-        let named: BTreeSet<Hash> = {
-            let changelogs = self.state.value.borrow();
-            let blobs = changelogs.values().flat_map(Changelog::blobs);
-            blobs.map(|(blob, _)| blob).collect()
-        };
+        let mut state = Changelogs::new(log);
+        let topics: Vec<String> = self
+            .positions
+            .borrow()
+            .topics()
+            .map(str::to_owned)
+            .collect();
+        for topic in &topics {
+            state.follow(topic).await?;
+        }
+        let named: BTreeSet<Hash> = state.blobs().into_keys().collect();
         let pending: BTreeSet<Hash> = held.intersection(&named).copied().collect();
         self.hold(&pending).await?;
         Ok(pending)
     }
 
-    /// Hands each record of the app's inputs in turn, until a fold ends.
+    /// Hands each record of the app's inputs to a worker, at most the runner's workers at once,
+    /// until a fold ends.
     ///
     /// # Errors
     ///
-    /// A fold ending.
-    pub(crate) async fn run(mut self) -> Result<Infallible> {
-        for blob in self.produced.clone() {
-            self.kept(blob).await?;
+    /// A fold ending, and the store failing to set its tags.
+    pub(crate) async fn run(self) -> Result<Infallible> {
+        let runner = Arc::new(self);
+        let pending = runner.produced.lock().await.clone();
+        for blob in pending {
+            runner.kept(blob).await?;
         }
+        let (mut queue, mut positions) = (runner.queue.subscribe(), runner.positions.clone());
+        let mut working: JoinSet<Result<(String, Offset)>> = JoinSet::new();
+        let mut taken: BTreeSet<(String, Offset)> = BTreeSet::new();
         loop {
-            let (input, record) = self.next().await?;
-            self.handle(&input, &record).await?;
+            while working.len() < runner.workers {
+                let Some((input, record)) = runner.next(&taken) else {
+                    break;
+                };
+                taken.insert((input.clone(), record.offset));
+                let worker = Arc::clone(&runner);
+                working.spawn(async move {
+                    worker.handle(&input, &record).await?;
+                    Ok((input, record.offset))
+                });
+            }
+            tokio::select! {
+                Some(done) = working.join_next() => {
+                    let (input, offset) = done.context("a worker panicked")??;
+                    taken.remove(&(input, offset));
+                }
+                changed = queue.changed() => changed.context("log stream ended")?,
+                changed = positions.changed() => changed.context("log stream ended")?,
+            }
         }
     }
 
-    /// Returns the unhandled record of the lowest offset of any input, once there is one.
-    ///
-    /// # Errors
-    ///
-    /// The inputs' folds ending.
-    async fn next(&mut self) -> Result<(String, Record<Entry>)> {
-        let mut queue = self.queue.subscribe();
-        let queue = queue.wait_for(|queue| queue.values().any(|records| !records.is_empty()));
-        let queue = queue.await.context("log stream ended")?;
-        let next = queue.iter().filter_map(|(input, records)| {
-            let (_, record) = records.first_key_value()?;
-            Some((input, record))
+    /// Returns the unacknowledged record of the lowest offset of any input outside `taken`,
+    /// dropping each acknowledged record from the queue.
+    fn next(&self, taken: &BTreeSet<(String, Offset)>) -> Option<(String, Record<Entry>)> {
+        {
+            let positions = self.positions.borrow();
+            self.queue.send_if_modified(|queue| {
+                let before: usize = queue.values().map(BTreeMap::len).sum();
+                for (input, records) in queue.iter_mut() {
+                    records.retain(|offset, _| !positions.is_acknowledged(input, *offset));
+                }
+                before != queue.values().map(BTreeMap::len).sum::<usize>()
+            });
+        }
+        let queue = self.queue.borrow();
+        let records = queue.iter().flat_map(|(input, records)| {
+            let records = records.values();
+            records.map(move |record| (input, record))
         });
-        let (input, record) = next
-            .min_by_key(|(_, record)| record.offset)
-            .expect("a record waits");
-        Ok((input.clone(), record.clone()))
+        let free =
+            records.filter(|(input, record)| !taken.contains(&((*input).clone(), record.offset)));
+        let (input, record) = free.min_by_key(|(_, record)| record.offset)?;
+        Some((input.clone(), record.clone()))
     }
 
-    /// Hands `record` of `input` to the app until it is done or rejects it, waiting a backoff after
-    /// each failure or retry, and commits what it answered.
+    /// Hands `record` of `input` to the app until it is done or rejects it, waiting a backoff
+    /// after each failure or retry, and commits what it appended; a record whose value is no
+    /// value of the type the app takes is acknowledged with nothing appended.
     ///
     /// # Errors
     ///
-    /// A fold ending.
-    async fn handle(&mut self, input: &str, record: &Record<Entry>) -> Result<()> {
+    /// A fold ending, and the store failing to set its tags.
+    async fn handle(&self, input: &str, record: &Record<Entry>) -> Result<()> {
         let mut waits = waits(self.first);
         let app = self.app.name().clone();
         loop {
             let why = match self.call(input, record).await {
                 Ok(Handled::Done { outputs, added }) => {
                     match self.commit(input, record, &outputs).await {
-                        Ok(()) => {
+                        Ok(Committed::Own) => {
                             drop(added);
                             return self.release(&outputs).await;
                         }
+                        Ok(Committed::Other) => return Ok(()),
                         Err(error) => format!("{error:#}"),
                     }
                 }
                 Ok(Handled::Reject(why)) => {
                     warn!(%app, %input, offset = %record.offset, %why, "app rejected record");
                     match self.commit(input, record, &[]).await {
-                        Ok(()) => return Ok(()),
+                        Ok(_) => return Ok(()),
                         Err(error) => format!("{error:#}"),
                     }
                 }
                 Ok(Handled::Retry(why)) => why,
-                Err(error) => format!("{error:#}"),
+                Err(error @ app::Error::Invalid { .. }) => {
+                    let error = Report::new(&error);
+                    warn!(%app, %input, offset = %record.offset, %error, "record is no value the app takes");
+                    match self.commit(input, record, &[]).await {
+                        Ok(_) => return Ok(()),
+                        Err(error) => format!("{error:#}"),
+                    }
+                }
+                Err(error) => Report::new(&error).to_string(),
             };
             let wait = waits.next().expect("the backoff has no limit");
             warn!(%app, %input, offset = %record.offset, %why, ?wait, "handing record to app again");
@@ -356,7 +407,7 @@ impl Runner {
     /// # Errors
     ///
     /// Those of [`App::handle_record`].
-    async fn call(&self, input: &str, record: &Record<Entry>) -> Result<Handled> {
+    async fn call(&self, input: &str, record: &Record<Entry>) -> app::Result<Handled> {
         let providers = {
             let folds = self.folds.borrow();
             let declared = folds.declaration().map(install::providers);
@@ -365,94 +416,106 @@ impl Runner {
             providers
         };
         let context = Context {
-            state: Arc::new(Folded(self.state.subscribe())),
             store: self.store.clone(),
             providers,
         };
-        let handled = self.app.handle_record(input, record, context).await;
-        handled.with_context(|| format!("app `{}` failed to handle a record", self.app.name()))
+        self.app.handle_record(input, record, context).await
     }
 
-    /// Commits `outputs`, each on the app's topic it names, and the app's position on `input` at
-    /// `record`, in one batch, once the blobs the outputs name are tagged as produced; and returns
-    /// once the state folds each output and the queue holds `record` no longer.
+    /// Commits `outputs`, each on the app's topic it names, and the acknowledgement of `record`
+    /// of `input`, in one batch conditional on the newest record of the app's `position`, once
+    /// the blobs the outputs name are tagged as produced; and returns once the fold of `position`
+    /// holds the batch. A conflict refolds and commits again, unless the record is acknowledged
+    /// then.
     ///
     /// # Errors
     ///
-    /// The store failing to tag, the log failing to answer the commit or refusing it, and a fold
-    /// failing or outlasting [`log::ANSWER`].
+    /// The store failing to tag, the log failing to answer the commit or refusing it, and the
+    /// fold failing or outlasting [`log::ANSWER`].
     async fn commit(
-        &mut self,
+        &self,
         input: &str,
         record: &Record<Entry>,
         outputs: &[Output],
-    ) -> Result<()> {
+    ) -> Result<Committed> {
+        let mut produced = self.produced.lock().await;
         let app = self.app.name().clone();
         let topics: BTreeSet<String> = outputs
             .iter()
             .map(|output| records::topic(&app, &output.name))
             .collect();
-        for topic in &topics {
-            self.state.follow(topic).await?;
-        }
         let blobs = outputs.iter().flat_map(|output| output.entry.blobs.iter());
-        self.produced.extend(blobs);
-        self.hold(&self.produced).await?;
-        let mut batch = Batch::new();
-        for output in outputs {
-            batch.put_on(records::topic(&app, &output.name), &output.entry);
+        let held: BTreeSet<Hash> = produced.iter().chain(blobs).copied().collect();
+        loop {
+            let (acknowledged, newest, committed) = {
+                let positions = self.positions.borrow();
+                let queue = self.queue.borrow();
+                let offsets = queue.get(input).into_iter().flat_map(BTreeMap::keys);
+                let open = offsets.filter(|offset| {
+                    **offset != record.offset && !positions.is_acknowledged(input, **offset)
+                });
+                let committed = open.min().copied().unwrap_or(record.offset.next());
+                let acknowledged = positions.is_acknowledged(input, record.offset);
+                (acknowledged, positions.newest(), committed)
+            };
+            if acknowledged {
+                debug!(%app, %input, offset = %record.offset, "another worker committed the record");
+                return Ok(Committed::Other);
+            }
+            self.hold(&held).await?;
+            let position = Position {
+                input: input.to_owned(),
+                handled: record.offset,
+                committed,
+                topics: topics.clone(),
+            };
+            let mut batch = Batch::new();
+            batch.put_after_on(self.position.clone(), &position, newest);
+            for output in outputs {
+                batch.put_on(records::topic(&app, &output.name), &output.entry);
+            }
+            match self.writer.commit(&batch).await {
+                Ok(offsets) => {
+                    *produced = held;
+                    self.folded(offsets.start).await?;
+                    info!(%app, %input, offset = %record.offset, outputs = outputs.len(), "handled record");
+                    return Ok(Committed::Own);
+                }
+                Err(log::Error::Conflict { found, .. }) => {
+                    self.hold(&produced).await?;
+                    debug!(%app, %input, offset = %record.offset, "another worker committed first");
+                    self.folded(found).await?;
+                }
+                Err(error) => {
+                    *produced = held;
+                    return Err(error).context("failed to commit an app's records");
+                }
+            }
         }
-        let position = Position {
-            app: app.clone(),
-            input: input.to_owned(),
-            handled: record.offset,
-            topics,
-        };
-        batch.put(&position);
-        let committed = self.writer.commit(&batch).await;
-        let start = match committed {
-            Ok(offsets) => Some(offsets.start),
-            Err(error) => {
-                let handled = self.positions.borrow().handled(&app, input);
-                if handled.is_none_or(|handled| handled < record.offset) {
-                    return Err(error).context("failed to commit an app's outputs");
-                }
-                debug!(%app, %input, "found commit of unanswered append");
-                None
-            }
-        };
-        let folded = |changelogs: &BTreeMap<String, Changelog>| {
-            outputs.iter().enumerate().all(|(index, output)| {
-                let topic = records::topic(&app, &output.name);
-                let newest = changelogs.get(&topic).and_then(Changelog::newest);
-                let index = u64::try_from(index).expect("a batch holds fewer than 2^64 records");
-                match start {
-                    Some(start) => newest >= Some(Offset::from(u64::from(start) + index)),
-                    None => newest.is_some(),
-                }
-            })
-        };
-        let mut state = self.state.subscribe();
-        tokio::time::timeout(log::ANSWER, state.wait_for(folded))
+    }
+
+    /// Returns once the fold of the app's `position` holds the record at `offset`.
+    ///
+    /// # Errors
+    ///
+    /// The fold ending or outlasting [`log::ANSWER`].
+    async fn folded(&self, offset: Offset) -> Result<()> {
+        let mut positions = self.positions.clone();
+        let folded = positions.wait_for(|positions| positions.newest() >= Some(offset));
+        tokio::time::timeout(log::ANSWER, folded)
             .await
-            .context("timed out waiting for the app's outputs to be folded")?
+            .context("timed out waiting for the app's position to be folded")?
             .context("log stream ended")?;
-        self.queue.send_modify(|queue| {
-            if let Some(records) = queue.get_mut(input) {
-                records.retain(|offset, _| *offset > record.offset);
-            }
-        });
-        info!(%app, %input, offset = %record.offset, outputs = outputs.len(), "handled record");
         Ok(())
     }
 
-    /// Returns once a store host holds each blob `outputs` name, releasing each from
-    /// [`PRODUCED`].
+    /// Returns once a store host holds each blob `outputs` name, releasing each from the
+    /// runner's prefix.
     ///
     /// # Errors
     ///
     /// The store failing to set its tags.
-    async fn release(&mut self, outputs: &[Output]) -> Result<()> {
+    async fn release(&self, outputs: &[Output]) -> Result<()> {
         let blobs: BTreeSet<Hash> = outputs
             .iter()
             .flat_map(|output| output.entry.blobs.iter().copied())
@@ -463,15 +526,16 @@ impl Runner {
         Ok(())
     }
 
-    /// Returns once a store host holds `blob`, then releases it from [`PRODUCED`].
+    /// Returns once a store host holds `blob`, then releases it from the runner's prefix.
     ///
     /// # Errors
     ///
     /// The store failing to set its tags.
-    async fn kept(&mut self, blob: Hash) -> Result<()> {
+    async fn kept(&self, blob: Hash) -> Result<()> {
+        let mut folds = self.folds.clone();
         loop {
             let stores = {
-                let folds = self.folds.borrow();
+                let folds = folds.borrow();
                 folds.declaration().map(|declaration| {
                     let topology = declaration.payload.topology();
                     let stores = topology.roles().store();
@@ -481,7 +545,7 @@ impl Runner {
             };
             let stores = stores.unwrap_or_default();
             if stores.is_empty() {
-                self.folds.changed().await.context("log stream ended")?;
+                folds.changed().await.context("log stream ended")?;
                 continue;
             }
             let observed = stores.into_iter().map(|store| self.holds(store, blob));
@@ -493,8 +557,9 @@ impl Runner {
                 }
             }
         }
-        self.produced.remove(&blob);
-        self.hold(&self.produced).await
+        let mut produced = self.produced.lock().await;
+        produced.remove(&blob);
+        self.hold(&produced).await
     }
 
     /// Returns once `store`, a store host, holds `blob` as [`Store::await_completion`] states:
@@ -515,23 +580,26 @@ impl Runner {
         .boxed()
     }
 
-    /// Makes the tags under [`PRODUCED`] exactly `blobs`.
+    /// Makes the tags under the runner's prefix exactly `blobs`.
     ///
     /// # Errors
     ///
     /// The store failing to set its tags.
     async fn hold(&self, blobs: &BTreeSet<Hash>) -> Result<()> {
         let contents = blobs.iter().copied().map(HashAndFormat::raw);
-        self.store.tag(&PRODUCED, contents).await?;
+        self.store.tag(&self.prefix, contents).await?;
         Ok(())
     }
 }
 
 /// Beside a store host's blob store: the apps' topics folded, and the blobs each key's newest
-/// entry names kept under [`KEPT`] and fetched from the entry's author.
+/// entry names kept under [`KEPT`] and fetched from the entry's author. The apps are those the
+/// hosts' newest [`Load`]s name, and their topics those each app's `position` names.
 pub(crate) struct Keeper {
     store: Store,
-    positions: watch::Receiver<Positions>,
+    log: Log,
+    loads: watch::Receiver<Loads>,
+    positions: BTreeMap<Name, watch::Receiver<Positions>>,
     state: Changelogs,
     folds: Folds,
     first: Duration,
@@ -543,7 +611,7 @@ impl Keeper {
     ///
     /// # Errors
     ///
-    /// The fold of `position` failing.
+    /// The fold of `load` failing.
     pub(crate) async fn new(
         store: Store,
         log: &Log,
@@ -552,7 +620,9 @@ impl Keeper {
     ) -> Result<Self> {
         Ok(Keeper {
             store,
-            positions: log.fold(Positions::insert).await?,
+            log: log.clone(),
+            loads: log.fold(Loads::insert).await?,
+            positions: BTreeMap::new(),
             state: Changelogs::new(log),
             folds,
             first,
@@ -571,9 +641,17 @@ impl Keeper {
             match self.reconcile().await {
                 Ok(()) => {
                     waits = self::waits(self.first);
+                    let positions = self
+                        .positions
+                        .values_mut()
+                        .map(|fold| fold.changed().boxed());
+                    let positions = futures_util::future::select_all(
+                        positions.chain([std::future::pending().boxed()]),
+                    );
                     tokio::select! {
-                        changed = self.positions.changed() => changed.context("log stream ended")?,
+                        changed = self.loads.changed() => changed.context("log stream ended")?,
                         changed = state.changed() => changed.context("log stream ended")?,
+                        (changed, _, _) = positions => changed.context("log stream ended")?,
                     }
                 }
                 Err(error) => {
@@ -585,26 +663,38 @@ impl Keeper {
         }
     }
 
-    /// Follows every app's topic, tags exactly the blobs their keys' newest entries name, and
-    /// fetches each the store lacks from its entry's author, then the locket's providers.
+    /// Follows every app's `position` and topics, tags exactly the blobs their keys' newest
+    /// entries name, and fetches each the store lacks from its entry's author, then the locket's
+    /// providers.
     ///
     /// # Errors
     ///
     /// A topic's fold failing, the store failing to tag, and the first blob that failed to fetch.
     async fn reconcile(&mut self) -> Result<()> {
-        let topics: Vec<String> = self
+        let apps: Vec<Name> = self.loads.borrow().apps().into_iter().cloned().collect();
+        for app in apps {
+            if !self.positions.contains_key(&app) {
+                let topic = records::topic(&app, POSITION);
+                let fold = self.log.fold_on(topic, Positions::insert).await;
+                let fold =
+                    fold.with_context(|| format!("failed to fold app `{app}`'s position"))?;
+                self.positions.insert(app, fold);
+            }
+        }
+        let topics: BTreeSet<String> = self
             .positions
-            .borrow()
-            .topics()
-            .map(str::to_owned)
+            .values()
+            .flat_map(|fold| {
+                fold.borrow()
+                    .topics()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
             .collect();
         for topic in &topics {
             self.state.follow(topic).await?;
         }
-        let kept: BTreeMap<Hash, EndpointId> = {
-            let changelogs = self.state.value.borrow();
-            changelogs.values().flat_map(Changelog::blobs).collect()
-        };
+        let kept = self.state.blobs();
         let contents = kept.keys().copied().map(HashAndFormat::raw);
         self.store.tag(&KEPT, contents).await?;
         let providers = {
@@ -641,11 +731,14 @@ mod tests {
     /// The app template's component, as the flake built it.
     const COMPONENT: &str = env!("LOCKET_TEMPLATE_COMPONENT");
 
-    /// The topic the app is handed.
-    const FEED: &str = "feed/items";
+    /// The template's app, whose name its package's namespace is.
+    const APP: &str = "app-template";
 
-    /// The topic the template counts each key on, as app `site`.
-    const SEEN: &str = "site/seen";
+    /// The topic the template is handed.
+    const NOTES: &str = "app-template/notes";
+
+    /// The topic the template appends each note to, shouted.
+    const SHOUTED: &str = "app-template/shouted";
 
     /// The longest a test waits for a state.
     const WAIT: Duration = Duration::from_secs(30);
@@ -690,8 +783,8 @@ mod tests {
         }
     }
 
-    /// A locket of two hosts over one log: `runner`, which runs the template as app `site`, and
-    /// `store`, its store host, which the newest `Declaration` names.
+    /// A locket of two hosts over one log: `runner`, which runs the template, and `store`, its
+    /// store host, which the newest `Declaration` names.
     struct Locket {
         _dir: TempDir,
         runner: Peer,
@@ -735,32 +828,46 @@ mod tests {
             }
         }
 
-        /// Returns the runner of the template as app `site` on `runner`, handed `feed/items`.
-        async fn runner(&self) -> Runner {
+        /// Returns a runner of the template on `host`, with `workers` workers.
+        async fn runner(&self, host: &Peer, workers: usize) -> Runner {
             let apps = app::Apps::new().expect("the engine");
-            let site = apps.load("site".parse().expect("a name"), Path::new(COMPONENT));
-            let site = site.expect("the template loads");
-            let host = self.runner.id();
-            let inputs = [FEED.to_owned()];
-            let log = &self.runner.log;
-            let store = self.runner.store.clone();
-            let folds = self.folds.clone();
+            let template = apps.load(APP.parse().expect("a name"), Path::new(COMPONENT));
+            let template = template.expect("the template loads");
+            let log = &host.log;
+            let store = host.store.clone();
+            let (host, folds) = (host.id(), self.folds.clone());
             let first = Duration::from_millis(10);
-            let runner = Runner::new(site, &inputs, log, store, folds, host, first).await;
-            runner.expect("the runner")
+            let runner = Runner::new(template, log, store, folds, host, first).await;
+            Runner {
+                workers,
+                ..runner.expect("the runner")
+            }
         }
 
-        /// Commits the record of `key` holding `value` and naming `blobs` on `feed/items`.
-        async fn feed(&self, key: &str, value: &str, blobs: Vec<Hash>) -> Offset {
+        /// Commits the note of `key` holding `text` and naming `blobs` on the template's `notes`.
+        async fn note(&self, key: &str, text: &str, blobs: Vec<Hash>) -> Offset {
             let entry = Entry {
                 key: key.as_bytes().to_vec(),
-                value: Some(value.as_bytes().to_vec()),
+                value: Some(format!("{{text: {text:?}}}")),
                 blobs,
             };
             let mut batch = Batch::new();
-            batch.put_on(FEED, &entry);
+            batch.put_on(NOTES, &entry);
             let committed = self.runner.log.writer().commit(&batch).await;
             committed.expect("the record is committed").start
+        }
+
+        /// Returns the fold of the template's `position`.
+        async fn positions(&self) -> watch::Receiver<Positions> {
+            let topic = records::topic(&APP.parse().expect("a name"), POSITION);
+            let fold = self.runner.log.fold_on(topic, Positions::insert).await;
+            fold.expect("the fold")
+        }
+
+        /// Returns the fold of every record of the template's `shouted`.
+        async fn shouted(&self) -> watch::Receiver<Vec<Record<Entry>>> {
+            let fold = self.runner.log.fold_on(SHOUTED, Vec::push).await;
+            fold.expect("the fold")
         }
     }
 
@@ -776,11 +883,6 @@ mod tests {
             .unwrap_or_else(|_| panic!("{what} within {WAIT:?}"))
             .unwrap_or_else(|_| panic!("the fold ends before {what}"))
             .clone()
-    }
-
-    /// Returns the value of `key` in `seen`.
-    fn count(seen: &Changelog, key: &str) -> Option<Vec<u8>> {
-        seen.get(key.as_bytes())?.payload.value.clone()
     }
 
     /// Returns the hashes `store` keeps under `prefix`.
@@ -802,53 +904,106 @@ mod tests {
         }
     }
 
-    // A host crashes between handing a record and committing what the app answered: nothing of
-    // the call is in the log, so the next process hands the record again and commits it once,
-    // and the count the app keeps in its state goes on from there.
+    // A host crashes between handing a record and committing what the app appended: nothing of
+    // the call is in the log, so the next process hands the record again and commits it once.
     #[tokio::test(flavor = "multi_thread")]
     async fn record_handed_before_a_crash_is_handed_again_and_committed_once() {
         let locket = Locket::new().await;
-        let first = locket.feed("page", "a", Vec::new()).await;
-        let mut crashed = locket.runner().await;
-        let (input, record) = crashed.next().await.expect("a record");
-        assert_eq!((input.as_str(), record.offset), (FEED, first));
+        let first = locket.note("page", "a", Vec::new()).await;
+        let crashed = locket.runner(&locket.runner, 1).await;
+        let (input, record) = crashed.next(&BTreeSet::new()).expect("a record");
+        assert_eq!((input.as_str(), record.offset), (NOTES, first));
         let answered = crashed.call(&input, &record).await.expect("an answer");
         assert!(matches!(answered, Handled::Done { .. }), "{answered:?}");
         drop((answered, crashed));
 
-        let log = &locket.runner.log;
-        let mut positions = log.fold(Positions::insert).await.expect("the fold");
-        let site: Name = "site".parse().expect("a name");
-        assert_eq!(positions.borrow().handled(&site, FEED), None);
-        let running = tokio::spawn(locket.runner().await.run());
-        let insert = |seen: &mut Changelog, record| seen.insert(record);
-        let mut seen = log.fold_on(SEEN, insert).await.expect("the fold");
-        let counted = reached(&mut seen, "the record counted", |seen| {
-            count(seen, "page").is_some()
-        })
-        .await;
-        assert_eq!(count(&counted, "page"), Some(b"1".to_vec()));
-        let what = "the position at the record";
+        let mut positions = locket.positions().await;
+        assert!(!positions.borrow().is_acknowledged(NOTES, first));
+        let running = tokio::spawn(locket.runner(&locket.runner, 1).await.run());
+        let mut shouted = locket.shouted().await;
+        let what = "the note shouted";
+        let records = reached(&mut shouted, what, |records| !records.is_empty()).await;
+        assert_eq!(records[0].payload.value.as_deref(), Some(r#"{text: "A"}"#));
+        let what = "the note acknowledged";
         reached(&mut positions, what, |positions| {
-            positions.handled(&site, FEED) == Some(first)
+            positions.is_acknowledged(NOTES, first)
         })
         .await;
 
-        locket.feed("page", "b", Vec::new()).await;
-        let what = "the next record counted";
-        reached(&mut seen, what, |seen| {
-            count(seen, "page") == Some(b"2".to_vec())
+        locket.note("page", "b", Vec::new()).await;
+        let records = reached(&mut shouted, "the next note shouted", |records| {
+            records.len() == 2
         })
         .await;
+        assert_eq!(records[1].payload.value.as_deref(), Some(r#"{text: "B"}"#));
         running.abort();
     }
 
-    // Each blob the app's outputs name is held by the running host until the store host holds
-    // it; the store host keeps the blobs of each key's newest entry, so a key's newer entry
-    // releases the blob its older one named.
+    // Two hosts' runners of one app, each a pool of workers with its own connection to the log's
+    // server, race for every record: each is appended to `shouted` once and acknowledged once,
+    // the committed offset passes them all, and both hosts acknowledge some.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pool_of_runners_commits_each_record_once() {
+        const NOTES_HANDED: usize = 24;
+        let locket = Locket::new().await;
+        let mut offsets = BTreeSet::new();
+        for index in 0..NOTES_HANDED {
+            offsets.insert(locket.note(&format!("page-{index}"), "a", Vec::new()).await);
+        }
+        let pool = [
+            locket.runner(&locket.runner, 4).await,
+            locket.runner(&locket.store, 4).await,
+        ];
+        let running = pool.map(|runner| tokio::spawn(runner.run()));
+        let mut shouted = locket.shouted().await;
+        let mut positions = locket.positions().await;
+        let newest = *offsets.last().expect("a note");
+        let what = "every note acknowledged";
+        reached(&mut positions, what, |positions| {
+            positions.committed(NOTES) > newest
+        })
+        .await;
+        let what = "every note shouted";
+        let records = reached(&mut shouted, what, |records| records.len() >= NOTES_HANDED).await;
+        let keys: BTreeSet<&[u8]> = records
+            .iter()
+            .map(|record| record.payload.key.as_slice())
+            .collect();
+        assert_eq!((records.len(), keys.len()), (NOTES_HANDED, NOTES_HANDED));
+        let acknowledgements = {
+            let topic = records::topic(&APP.parse().expect("a name"), POSITION);
+            let fold = locket
+                .runner
+                .log
+                .fold_on(topic, Vec::<Record<Position>>::push)
+                .await;
+            fold.expect("the fold").borrow().clone()
+        };
+        assert_eq!(acknowledgements.len(), NOTES_HANDED);
+        let authors: BTreeSet<_> = acknowledgements
+            .iter()
+            .map(|record| record.author)
+            .collect();
+        let hosts = [&locket.runner, &locket.store].map(|peer| peer.endpoint.id());
+        assert_eq!(authors, BTreeSet::from(hosts));
+        for running in running {
+            running.abort();
+        }
+    }
+
+    // Each blob the app's records name is held by the running host until the store host holds
+    // it; the store host keeps the blobs of each key's newest entry of the apps a `Load` names,
+    // so a key's newer entry releases the blob its older one named.
     #[tokio::test(flavor = "multi_thread")]
     async fn superseded_keys_blob_is_released_by_the_store_host() {
         let locket = Locket::new().await;
+        let load = Load {
+            apps: BTreeSet::from([APP.parse().expect("a name")]),
+            failed: BTreeMap::new(),
+        };
+        record(&locket.runner.log, locket.runner.id(), &load)
+            .await
+            .expect("the load is recorded");
         let keeper = Keeper::new(
             locket.store.store.clone(),
             &locket.store.log,
@@ -856,19 +1011,21 @@ mod tests {
             Duration::from_millis(10),
         );
         let keeping = tokio::spawn(keeper.await.expect("the keeper").run());
-        let running = tokio::spawn(locket.runner().await.run());
+        let runner = locket.runner(&locket.runner, 1).await;
+        let produced = runner.prefix.clone();
+        let running = tokio::spawn(runner.run());
 
         let mut copies = Vec::new();
         for (value, text) in [("a", "the first page"), ("b", "the second page")] {
             let held = locket.runner.store.add_slice(text).temp_tag().await;
             let held = held.expect("the blob is added");
-            locket.feed("page", value, vec![held.hash()]).await;
+            locket.note("page", value, vec![held.hash()]).await;
             let copy = Hash::new(text.to_ascii_uppercase());
             let kept = BTreeSet::from([copy]);
             let what = format!("the store host keeping the copy of `{text}` alone");
             tags_become(&locket.store.store, &KEPT, &kept, &what).await;
             let what = "the running host releasing what it produced";
-            tags_become(&locket.runner.store, &PRODUCED, &BTreeSet::new(), what).await;
+            tags_become(&locket.runner.store, &produced, &BTreeSet::new(), what).await;
             copies.push(copy);
         }
         assert_ne!(copies[0], copies[1]);
@@ -948,7 +1105,7 @@ mod tests {
             domain: Some(domain.to_owned()),
         };
         let apps = BTreeMap::from([
-            (name("site"), app(COMPONENT, SITE)),
+            (name(APP), app(COMPONENT, SITE)),
             (name("broken"), app("/nonexistent/component.wasm", BROKEN)),
         ]);
         let engine = app::Apps::new().expect("the runtime");
@@ -969,7 +1126,7 @@ mod tests {
         let served = process::Gateway {
             hosts: BTreeMap::from([(name("edge"), id(&edge)), (name("host"), id(&host))]),
             routes: BTreeMap::from([
-                (SITE.to_owned(), route("site")),
+                (SITE.to_owned(), route(APP)),
                 (BROKEN.to_owned(), route("broken")),
             ]),
             listeners: BTreeMap::new(),
