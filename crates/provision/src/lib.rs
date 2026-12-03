@@ -121,6 +121,7 @@
 pub mod cloudflare;
 mod declared;
 pub mod dns;
+pub mod engine;
 mod error;
 #[cfg(test)]
 mod fixtures;

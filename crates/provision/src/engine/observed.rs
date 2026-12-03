@@ -1,0 +1,194 @@
+//! [`Observed`]: what each account held when it was last read, and the [`Address`] of an object.
+
+use std::any::Any;
+use std::collections::BTreeMap;
+use std::fmt;
+
+use super::kind::{Held, Kind, Provider};
+use crate::http::Failure;
+
+/// Where an object is: its provider, account, kind and key.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Address {
+    /// The provider's name.
+    pub provider: &'static str,
+    /// The account.
+    pub account: String,
+    /// The kind's name.
+    pub kind: &'static str,
+    /// The object's key, as it prints.
+    pub key: String,
+}
+
+impl fmt::Display for Address {
+    /// Writes `<provider>/<account>/<kind>/<key>`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}/{}/{}/{}",
+            self.provider, self.account, self.kind, self.key
+        )
+    }
+}
+
+/// One kind's objects of an account, erased.
+pub(super) trait Listed: Any {
+    fn as_any(&self) -> &dyn Any;
+    fn clone_box(&self) -> Box<dyn Listed>;
+    /// Holds `held`, a `Held<K>` of the listed kind, in place of the object at its key.
+    fn put(&mut self, held: Box<dyn Any>);
+    /// Drops the object whose key prints as `key`.
+    fn remove(&mut self, key: &str);
+    fn len(&self) -> usize;
+}
+
+impl Clone for Box<dyn Listed> {
+    fn clone(&self) -> Self {
+        self.clone_box()
+    }
+}
+
+/// One kind's objects of an account, by key, with the provider's notes.
+pub(super) struct Stored<K: Kind> {
+    pub(super) held: BTreeMap<K::Key, Held<K>>,
+    pub(super) notes: Vec<String>,
+}
+
+impl<K: Kind> Clone for Stored<K> {
+    fn clone(&self) -> Self {
+        Stored {
+            held: self.held.clone(),
+            notes: self.notes.clone(),
+        }
+    }
+}
+
+impl<K: Kind> Listed for Stored<K> {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn clone_box(&self) -> Box<dyn Listed> {
+        Box::new(self.clone())
+    }
+
+    fn put(&mut self, held: Box<dyn Any>) {
+        let held = held
+            .downcast::<Held<K>>()
+            .expect("an effect holds an object of its kind");
+        self.held.insert(held.key.clone(), *held);
+    }
+
+    fn remove(&mut self, key: &str) {
+        self.held.retain(|held, _| held.to_string() != key);
+    }
+
+    fn len(&self) -> usize {
+        self.held.len()
+    }
+}
+
+/// What one account held: each kind's objects.
+#[derive(Clone)]
+pub(super) struct AccountHeld {
+    pub(super) kinds: BTreeMap<&'static str, Box<dyn Listed>>,
+}
+
+impl AccountHeld {
+    /// Returns what the account holds of `K`.
+    pub(super) fn stored<K: Kind>(&self) -> Option<&Stored<K>> {
+        self.kinds
+            .get(K::NAME)?
+            .as_any()
+            .downcast_ref::<Stored<K>>()
+    }
+}
+
+/// What a call changed in what an account holds.
+pub(super) enum Effect {
+    /// The object, a `Held<K>`, is now held.
+    Put(Box<dyn Any>),
+    /// The object whose key prints so is no longer held.
+    Remove(String),
+}
+
+/// What each account held when it was read, or why it could not be.
+#[derive(Clone, Default)]
+pub struct Observed {
+    accounts: BTreeMap<&'static str, BTreeMap<String, Result<AccountHeld, Failure>>>,
+}
+
+impl Observed {
+    /// Holds what `account` of `provider` held, or why it could not be read.
+    pub(super) fn insert(
+        &mut self,
+        provider: &'static str,
+        account: String,
+        held: Result<AccountHeld, Failure>,
+    ) {
+        self.accounts
+            .entry(provider)
+            .or_default()
+            .insert(account, held);
+    }
+
+    /// Returns what `account` of `provider` held.
+    pub(super) fn account(
+        &self,
+        provider: &str,
+        account: &str,
+    ) -> Option<&Result<AccountHeld, Failure>> {
+        self.accounts.get(provider)?.get(account)
+    }
+
+    /// Makes the change `effect` of the object at `address`.
+    pub(super) fn apply(&mut self, address: &Address, effect: Effect) {
+        let held = self
+            .accounts
+            .get_mut(address.provider)
+            .and_then(|accounts| accounts.get_mut(&address.account));
+        let Some(Ok(held)) = held else { return };
+        let Some(listed) = held.kinds.get_mut(address.kind) else {
+            return;
+        };
+        match effect {
+            Effect::Put(object) => listed.put(object),
+            Effect::Remove(key) => listed.remove(&key),
+        }
+    }
+
+    /// Returns the object `key` of kind `K` that `account` held, if it held one.
+    #[must_use]
+    pub fn get<K: Kind>(&self, account: &str, key: &K::Key) -> Option<&Held<K>> {
+        self.held::<K>(account)?.get(key)
+    }
+
+    /// Returns the objects of kind `K` that `account` held, by key.
+    #[must_use]
+    pub fn held<K: Kind>(&self, account: &str) -> Option<&BTreeMap<K::Key, Held<K>>> {
+        let held = self
+            .account(<K::Provider as Provider>::NAME, account)?
+            .as_ref()
+            .ok()?;
+        Some(&held.stored::<K>()?.held)
+    }
+}
+
+impl fmt::Debug for Observed {
+    /// Writes each account with the count of objects it held of each kind.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut map = f.debug_map();
+        for (provider, accounts) in &self.accounts {
+            for (account, held) in accounts {
+                let counts = held.as_ref().map(|held| {
+                    held.kinds
+                        .iter()
+                        .map(|(kind, listed)| (*kind, listed.len()))
+                        .collect::<BTreeMap<_, _>>()
+                });
+                map.entry(&format_args!("{provider}/{account}"), &counts);
+            }
+        }
+        map.finish()
+    }
+}

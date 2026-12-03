@@ -1,0 +1,562 @@
+//! The engine against an in-memory provider with three kinds: `zone`, retired when undeclared;
+//! `record`, after `zone`, deleted when undeclared; and `setting`, kept.
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
+use std::time::Duration;
+
+use expect_test::expect;
+use secrecy::SecretString;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+use super::*;
+use crate::http::Call;
+
+/// What an account's provider holds, shared between a test and the client its account opens.
+#[derive(Default)]
+struct World {
+    held: BTreeMap<(&'static str, String), (String, serde_json::Value)>,
+    next: u32,
+    log: Vec<String>,
+    /// Calls that fail, as `<verb> <kind>/<key>`.
+    fail: BTreeSet<String>,
+    hang: bool,
+}
+
+thread_local! {
+    static WORLDS: RefCell<BTreeMap<String, Rc<RefCell<World>>>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+fn world(account: &str) -> Rc<RefCell<World>> {
+    WORLDS.with(|worlds| {
+        worlds
+            .borrow_mut()
+            .entry(account.to_owned())
+            .or_default()
+            .clone()
+    })
+}
+
+impl World {
+    fn seed<S: Serialize>(&mut self, kind: &'static str, key: &str, state: &S) -> String {
+        self.next += 1;
+        let id = self.next.to_string();
+        self.held.insert(
+            (kind, key.to_owned()),
+            (id.clone(), serde_json::to_value(state).unwrap()),
+        );
+        id
+    }
+}
+
+struct Mem;
+
+struct Client {
+    world: Rc<RefCell<World>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct File {
+    zones: BTreeSet<String>,
+    records: BTreeMap<String, RecordFile>,
+    settings: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+struct RecordFile {
+    zone: String,
+    value: String,
+    ttl: u32,
+}
+
+impl Provider for Mem {
+    const NAME: &'static str = "mem";
+    type Account = File;
+    type Client = Client;
+
+    fn open(account: &str, _: &File, _: SecretString) -> Call<Client> {
+        Ok(Client {
+            world: world(account),
+        })
+    }
+
+    fn kinds() -> Kinds<Mem> {
+        Kinds::new()
+            .with::<Record>()
+            .with::<Zone>()
+            .with::<Setting>()
+    }
+}
+
+fn list<K>(c: &Client) -> Call<Listing<K>>
+where
+    K: Kind<Provider = Mem, Key = String>,
+    K::State: DeserializeOwned,
+{
+    let world = c.world.borrow();
+    if world.hang {
+        return Err(Failure::Unknown(String::from("hung")));
+    }
+    let held = world
+        .held
+        .iter()
+        .filter(|((kind, _), _)| *kind == K::NAME)
+        .map(|((_, key), (id, state))| Held {
+            key: key.clone(),
+            id: id.clone(),
+            state: serde_json::from_value(state.clone()).unwrap(),
+        })
+        .collect();
+    Ok(Listing {
+        held,
+        notes: Vec::new(),
+    })
+}
+
+fn make<K>(c: &Client, verb: &str, key: &str, state: &K::State, id: Option<&str>) -> Call<Held<K>>
+where
+    K: Kind<Provider = Mem, Key = String>,
+{
+    let mut world = c.world.borrow_mut();
+    let call = format!("{verb} {}/{key}", K::NAME);
+    if world.fail.contains(&call) {
+        return Err(Failure::Refused(call));
+    }
+    world.log.push(call);
+    let id = match id {
+        Some(id) => id.to_owned(),
+        None => {
+            world.next += 1;
+            world.next.to_string()
+        }
+    };
+    let value = serde_json::to_value(state).unwrap();
+    world
+        .held
+        .insert((K::NAME, key.to_owned()), (id.clone(), value));
+    Ok(Held {
+        key: key.to_owned(),
+        id,
+        state: state.clone(),
+    })
+}
+
+fn unmake<K: Kind<Provider = Mem, Key = String>>(c: &Client, held: &Held<K>) -> Call<()> {
+    let mut world = c.world.borrow_mut();
+    world.log.push(format!("delete {}/{}", K::NAME, held.key));
+    world
+        .held
+        .remove(&(K::NAME, held.key.clone()))
+        .map(|_| ())
+        .ok_or_else(|| Failure::Absent(held.key.clone()))
+}
+
+macro_rules! calls {
+    () => {
+        async fn list(c: &Client) -> Call<Listing<Self>> {
+            list(c)
+        }
+        async fn create(c: &Client, key: &String, desired: &Self::State) -> Call<Held<Self>> {
+            make(c, "create", key, desired, None)
+        }
+        async fn update(c: &Client, held: &Held<Self>, desired: &Self::State) -> Call<Held<Self>> {
+            make(c, "update", &held.key, desired, Some(&held.id))
+        }
+        async fn delete(c: &Client, held: &Held<Self>) -> Call<()> {
+            unmake(c, held)
+        }
+    };
+}
+
+struct Zone;
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+struct ZoneState {
+    active: bool,
+}
+
+impl Kind for Zone {
+    type Provider = Mem;
+    type Key = String;
+    type State = ZoneState;
+    const NAME: &'static str = "zone";
+    const UNDECLARED: Undeclared<ZoneState> = Undeclared::Retire(|_| ZoneState { active: false });
+
+    fn desired(cx: &Context<'_, Mem>) -> Result<Vec<(String, Known<ZoneState>)>, Refused> {
+        Ok(cx
+            .file
+            .zones
+            .iter()
+            .map(|zone| (zone.clone(), Known::Now(ZoneState { active: true })))
+            .collect())
+    }
+
+    calls!();
+}
+
+struct Record;
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+struct RecordState {
+    zone_id: String,
+    value: String,
+    ttl: u32,
+}
+
+impl Kind for Record {
+    type Provider = Mem;
+    type Key = String;
+    type State = RecordState;
+    const NAME: &'static str = "record";
+    const AFTER: &[&'static str] = &["zone"];
+
+    fn desired(cx: &Context<'_, Mem>) -> Result<Vec<(String, Known<RecordState>)>, Refused> {
+        cx.file
+            .records
+            .iter()
+            .map(|(name, record)| {
+                let known = match cx.observed.get::<Zone>(cx.account, &record.zone) {
+                    Some(zone) => Known::Now(RecordState {
+                        zone_id: zone.id.clone(),
+                        value: record.value.clone(),
+                        ttl: record.ttl,
+                    }),
+                    None => Known::After(Address {
+                        provider: Mem::NAME,
+                        account: cx.account.to_owned(),
+                        kind: Zone::NAME,
+                        key: record.zone.clone(),
+                    }),
+                };
+                Ok((name.clone(), known))
+            })
+            .collect()
+    }
+
+    fn replaces(held: &RecordState, desired: &RecordState) -> bool {
+        held.zone_id != desired.zone_id
+    }
+
+    calls!();
+}
+
+struct Setting;
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+struct SettingState {
+    value: String,
+}
+
+impl Kind for Setting {
+    type Provider = Mem;
+    type Key = String;
+    type State = SettingState;
+    const NAME: &'static str = "setting";
+    const UNDECLARED: Undeclared<SettingState> = Undeclared::Keep;
+    const LIMIT: Duration = Duration::from_secs(1);
+
+    fn desired(cx: &Context<'_, Mem>) -> Result<Vec<(String, Known<SettingState>)>, Refused> {
+        Ok(cx
+            .file
+            .settings
+            .iter()
+            .map(|(name, value)| {
+                (
+                    name.clone(),
+                    Known::Now(SettingState {
+                        value: value.clone(),
+                    }),
+                )
+            })
+            .collect())
+    }
+
+    async fn list(c: &Client) -> Call<Listing<Self>> {
+        if c.world.borrow().hang {
+            std::future::pending::<()>().await;
+        }
+        list(c)
+    }
+    async fn create(c: &Client, key: &String, desired: &Self::State) -> Call<Held<Self>> {
+        make(c, "create", key, desired, None)
+    }
+    async fn update(c: &Client, held: &Held<Self>, desired: &Self::State) -> Call<Held<Self>> {
+        make(c, "update", &held.key, desired, Some(&held.id))
+    }
+    async fn delete(c: &Client, held: &Held<Self>) -> Call<()> {
+        unmake(c, held)
+    }
+}
+
+fn token() -> SecretString {
+    SecretString::from("token")
+}
+
+fn accounts(files: &[(&str, &str)]) -> Accounts {
+    let mut accounts = Accounts::new();
+    for (account, file) in files {
+        accounts.add::<Mem>(account, file, token()).unwrap();
+    }
+    accounts
+}
+
+/// Returns the plan of `accounts` as it is held.
+async fn planned(accounts: &Accounts) -> Plan {
+    plan(accounts, &observe(accounts).await)
+}
+
+/// Applies `plan`, returning each change reported as `<address> <outcome>`.
+async fn applied(accounts: &Accounts, plan: &Plan) -> (Vec<String>, Observed) {
+    let mut reports = Vec::new();
+    let observed = apply(accounts, plan, |address, outcome| {
+        reports.push(format!("{address} {outcome}"));
+    })
+    .await;
+    (reports, observed)
+}
+
+fn changes(plan: &Plan) -> Vec<String> {
+    plan.entries()
+        .iter()
+        .map(|entry| format!("{} {}", entry.address, entry.change.word()))
+        .collect()
+}
+
+const STACK: &str = r#"
+zones = ["a"]
+[records.www]
+zone = "a"
+value = "1.1.1.1"
+ttl = 300
+"#;
+
+#[tokio::test]
+async fn a_dependent_waits_for_what_it_follows_and_is_made_by_the_same_apply() {
+    let accounts = accounts(&[("order", STACK)]);
+    let plan = planned(&accounts).await;
+    assert_eq!(
+        changes(&plan),
+        ["mem/order/zone/a create", "mem/order/record/www pending"]
+    );
+    expect![[r#"
+        mem/order/zone/a create
+        mem/order/record/www pending mem/order/zone/a
+    "#]]
+    .assert_eq(&render(&plan));
+
+    let (reports, observed) = applied(&accounts, &plan).await;
+    assert_eq!(
+        reports,
+        [
+            "mem/order/zone/a created 1",
+            "mem/order/record/www created 2"
+        ]
+    );
+    let record = observed.get::<Record>("order", &"www".to_owned()).unwrap();
+    assert_eq!(record.state.zone_id, "1");
+    assert!(planned(&accounts).await.entries().is_empty());
+}
+
+#[tokio::test]
+async fn each_undeclared_rule_and_each_change_of_a_declared_object() {
+    let rules = world("rules");
+    let mut zones = rules.borrow_mut();
+    let a = zones.seed("zone", "a", &ZoneState { active: true });
+    zones.seed("zone", "old", &ZoneState { active: true });
+    zones.seed("zone", "retired", &ZoneState { active: false });
+    let record = |zone: &str, ttl| RecordState {
+        zone_id: zone.into(),
+        value: "v".into(),
+        ttl,
+    };
+    zones.seed("record", "www", &record(&a, 60));
+    zones.seed("record", "moved", &record("elsewhere", 300));
+    zones.seed("record", "gone", &record(&a, 300));
+    zones.seed("record", "same", &record(&a, 300));
+    zones.seed("setting", "mine", &SettingState { value: "x".into() });
+    drop(zones);
+    let file = r#"
+zones = ["a"]
+[records.www]
+zone = "a"
+value = "v"
+ttl = 300
+[records.moved]
+zone = "a"
+value = "v"
+ttl = 300
+[records.same]
+zone = "a"
+value = "v"
+ttl = 300
+"#;
+    let accounts = accounts(&[("rules", file)]);
+    let plan = planned(&accounts).await;
+    assert_eq!(
+        changes(&plan),
+        [
+            "mem/rules/record/moved replace",
+            "mem/rules/record/www update",
+            "mem/rules/record/gone delete",
+            "mem/rules/zone/old retire",
+        ]
+    );
+    expect![[r#"
+        mem/rules/record/moved replace zone_id: elsewhere -> 1
+        mem/rules/record/www update ttl: 60 -> 300
+        mem/rules/record/gone delete
+        mem/rules/zone/old retire
+        note mem/rules/setting/mine is held and not declared, and kept
+    "#]]
+    .assert_eq(&render(&plan));
+
+    let (reports, _) = applied(&accounts, &plan).await;
+    assert_eq!(
+        reports,
+        [
+            "mem/rules/record/moved replaced 9",
+            "mem/rules/record/www updated 4",
+            "mem/rules/record/gone deleted 6",
+            "mem/rules/zone/old retired 2",
+        ]
+    );
+    assert!(planned(&accounts).await.entries().is_empty());
+}
+
+#[tokio::test]
+async fn an_account_stops_at_its_first_failure_and_the_others_go_on() {
+    let files = ["stops", "goes"].map(|account| {
+        world(account)
+            .borrow_mut()
+            .seed("zone", "a", &ZoneState { active: true });
+        let file = r#"
+zones = ["a"]
+[records.r1]
+zone = "a"
+value = "v"
+ttl = 1
+[records.r2]
+zone = "a"
+value = "v"
+ttl = 2
+[records.r3]
+zone = "a"
+value = "v"
+ttl = 3
+"#;
+        (account, file)
+    });
+    world("stops")
+        .borrow_mut()
+        .fail
+        .insert("create record/r2".into());
+    let accounts = accounts(&files);
+    let plan = planned(&accounts).await;
+    let (mut reports, observed) = applied(&accounts, &plan).await;
+    reports.sort();
+    assert_eq!(
+        reports,
+        [
+            "mem/goes/record/r1 created 2",
+            "mem/goes/record/r2 created 3",
+            "mem/goes/record/r3 created 4",
+            "mem/stops/record/r1 created 2",
+            "mem/stops/record/r2 failed refused: create record/r2",
+            "mem/stops/record/r3 left an earlier change of the account failed",
+        ]
+    );
+    assert!(observed.get::<Record>("stops", &"r3".to_owned()).is_none());
+    assert!(observed.get::<Record>("goes", &"r3".to_owned()).is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_list_that_outlasts_its_limit_leaves_its_account_unread() {
+    world("slow").borrow_mut().hang = true;
+    let accounts = accounts(&[("slow", ""), ("quick", "")]);
+    let plan = planned(&accounts).await;
+    let [failed] = plan.failed() else {
+        panic!("one account is unread")
+    };
+    assert_eq!(failed.account, "slow");
+    assert!(matches!(failed.failure, Failure::Unknown(_)));
+}
+
+mod cycle {
+    use super::*;
+
+    struct Loop;
+    struct A;
+    struct B;
+
+    #[derive(Clone, PartialEq, Serialize)]
+    struct Nothing;
+
+    impl Provider for Loop {
+        const NAME: &'static str = "loop";
+        type Account = toml::Table;
+        type Client = ();
+
+        fn open(_: &str, _: &toml::Table, _: SecretString) -> Call<()> {
+            Ok(())
+        }
+
+        fn kinds() -> Kinds<Loop> {
+            Kinds::new().with::<A>().with::<B>()
+        }
+    }
+
+    macro_rules! kind {
+        ($kind:ident, $name:literal, $after:literal) => {
+            impl Kind for $kind {
+                type Provider = Loop;
+                type Key = String;
+                type State = Nothing;
+                const NAME: &'static str = $name;
+                const AFTER: &[&'static str] = &[$after];
+
+                fn desired(
+                    _: &Context<'_, Loop>,
+                ) -> Result<Vec<(String, Known<Nothing>)>, Refused> {
+                    Ok(Vec::new())
+                }
+                async fn list(_: &()) -> Call<Listing<Self>> {
+                    Ok(Listing::default())
+                }
+                async fn create(_: &(), _: &String, _: &Nothing) -> Call<Held<Self>> {
+                    Err(Failure::Refused(String::new()))
+                }
+                async fn update(_: &(), _: &Held<Self>, _: &Nothing) -> Call<Held<Self>> {
+                    Err(Failure::Refused(String::new()))
+                }
+                async fn delete(_: &(), _: &Held<Self>) -> Call<()> {
+                    Ok(())
+                }
+            }
+        };
+    }
+    kind!(A, "a", "b");
+    kind!(B, "b", "a");
+
+    #[test]
+    fn kinds_that_come_after_each_other_are_refused() {
+        let error = Accounts::new().add::<Loop>("x", "", token()).unwrap_err();
+        assert!(matches!(
+            error,
+            Error::Cycle {
+                provider: "loop",
+                ..
+            }
+        ));
+    }
+}
+
+#[test]
+fn a_file_the_provider_does_not_read_is_refused() {
+    let error = Accounts::new()
+        .add::<Mem>("x", "zones = 3", token())
+        .unwrap_err();
+    assert!(matches!(error, Error::File { .. }));
+}

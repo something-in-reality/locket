@@ -1,0 +1,227 @@
+//! [`Provider`] and [`Kind`]: what a provider module implements.
+
+use std::fmt;
+use std::time::Duration;
+
+use secrecy::SecretString;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+use super::observed::{Address, Observed};
+use super::registry::Kinds;
+use crate::http::Call;
+use crate::kind::LIMIT;
+
+/// A provider: the company whose API holds the owner's accounts.
+pub trait Provider: Sized + 'static {
+    /// The provider's name: its directory under `accounts/`.
+    const NAME: &'static str;
+
+    /// The grammar of `accounts/<provider>/<account>.toml`.
+    type Account: DeserializeOwned;
+
+    /// What an account's token opens: the calls' access to the provider.
+    type Client;
+
+    /// Opens `account`, whose file is `file`, with its provider's `token`.
+    ///
+    /// # Errors
+    ///
+    /// The failure of the token's first use, where `open` makes one.
+    fn open(account: &str, file: &Self::Account, token: SecretString) -> Call<Self::Client>;
+
+    /// Returns the kinds the provider holds.
+    fn kinds() -> Kinds<Self>;
+}
+
+/// The client of the provider of kind `K`.
+pub type Client<K> = <<K as Kind>::Provider as Provider>::Client;
+
+/// A kind of object a provider's account holds.
+#[allow(async_fn_in_trait)]
+pub trait Kind: Sized + 'static {
+    /// The provider that holds objects of the kind.
+    type Provider: Provider;
+
+    /// What tells an object from its siblings.
+    type Key: Ord + Clone + fmt::Display;
+
+    /// The object's fields: normalised when parsed, so equal states agree.
+    type State: Clone + PartialEq + Serialize;
+
+    /// The kind's name, as an address writes it.
+    const NAME: &'static str;
+
+    /// The names of the kinds this one is created after and deleted before.
+    const AFTER: &[&'static str] = &[];
+
+    /// What is done with a held object the declaration does not state.
+    const UNDECLARED: Undeclared<Self::State> = Undeclared::Delete;
+
+    /// How long one call of the kind has to finish.
+    const LIMIT: Duration = LIMIT;
+
+    /// Returns the objects the account's file states, by key, and for each its state, or the
+    /// object whose creation its state waits on.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`] if the file states what the provider cannot hold.
+    fn desired(
+        cx: &Context<'_, Self::Provider>,
+    ) -> Result<Vec<(Self::Key, Known<Self::State>)>, Refused>;
+
+    /// Returns whether a change of `held` to `desired` needs a new object.
+    fn replaces(_held: &Self::State, _desired: &Self::State) -> bool {
+        false
+    }
+
+    /// Lists the objects of the kind the account holds and the locket may act on, with notes of
+    /// what the provider says of the rest.
+    async fn list(c: &Client<Self>) -> Call<Listing<Self>>;
+
+    /// Creates the object `key` as `desired`, and returns it as the provider then holds it.
+    async fn create(c: &Client<Self>, key: &Self::Key, desired: &Self::State) -> Call<Held<Self>>;
+
+    /// Sets `held` to `desired`, and returns it as the provider then holds it.
+    async fn update(c: &Client<Self>, held: &Held<Self>, desired: &Self::State)
+    -> Call<Held<Self>>;
+
+    /// Deletes `held`.
+    async fn delete(c: &Client<Self>, held: &Held<Self>) -> Call<()>;
+}
+
+/// What is done with a held object the declaration does not state.
+#[derive(Debug)]
+pub enum Undeclared<S> {
+    /// Deleted.
+    Delete,
+    /// Updated to the state the function returns: a repository archived, a pool disabled. An
+    /// object already in that state is left.
+    Retire(fn(&S) -> S),
+    /// Noted and never removed.
+    Keep,
+}
+
+impl<S> Clone for Undeclared<S> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<S> Copy for Undeclared<S> {}
+
+/// A declared object's state, or the object it waits on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Known<S> {
+    /// The state, wholly known.
+    Now(S),
+    /// Known once the object at the address exists: a plan states it
+    /// [`Pending`](super::Change::Pending), and the apply makes it after.
+    After(Address),
+}
+
+/// An object as the provider holds it.
+pub struct Held<K: Kind> {
+    /// What tells it from its siblings.
+    pub key: K::Key,
+    /// The provider's id of it.
+    pub id: String,
+    /// Its state.
+    pub state: K::State,
+}
+
+impl<K: Kind> Clone for Held<K> {
+    fn clone(&self) -> Self {
+        Held {
+            key: self.key.clone(),
+            id: self.id.clone(),
+            state: self.state.clone(),
+        }
+    }
+}
+
+impl<K: Kind> fmt::Debug for Held<K>
+where
+    K::Key: fmt::Debug,
+    K::State: fmt::Debug,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Held")
+            .field("key", &self.key)
+            .field("id", &self.id)
+            .field("state", &self.state)
+            .finish()
+    }
+}
+
+/// What one list of a kind returns.
+pub struct Listing<K: Kind> {
+    /// The objects the locket may act on.
+    pub held: Vec<Held<K>>,
+    /// What the provider says of the account or of objects the locket leaves alone.
+    pub notes: Vec<String>,
+}
+
+impl<K: Kind> Default for Listing<K> {
+    fn default() -> Self {
+        Listing {
+            held: Vec::new(),
+            notes: Vec::new(),
+        }
+    }
+}
+
+impl<K: Kind> Clone for Listing<K> {
+    fn clone(&self) -> Self {
+        Listing {
+            held: self.held.clone(),
+            notes: self.notes.clone(),
+        }
+    }
+}
+
+impl<K: Kind> fmt::Debug for Listing<K>
+where
+    K::Key: fmt::Debug,
+    K::State: fmt::Debug,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Listing")
+            .field("held", &self.held)
+            .field("notes", &self.notes)
+            .finish()
+    }
+}
+
+/// What [`Kind::desired`] reads: the account, its file, and what the accounts hold.
+pub struct Context<'a, P: Provider> {
+    /// The account's name.
+    pub account: &'a str,
+    /// The account's file.
+    pub file: &'a P::Account,
+    /// What the accounts held when the plan was made: an object another kind's state waits on is
+    /// read here.
+    pub observed: &'a Observed,
+}
+
+impl<P: Provider> fmt::Debug for Context<'_, P> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Context")
+            .field("provider", &P::NAME)
+            .field("account", &self.account)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A file states what its provider cannot hold.
+#[derive(Debug, thiserror::Error)]
+#[error("the declaration is refused")]
+pub struct Refused(#[source] pub Box<dyn std::error::Error + Send + Sync>);
+
+impl Refused {
+    /// Returns the refusal for `reason`.
+    pub fn new(reason: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> Self {
+        Refused(reason.into())
+    }
+}
