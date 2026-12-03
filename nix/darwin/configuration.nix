@@ -57,7 +57,7 @@ in
                 };
                 displays = mkOption {
                   type = types.ints.u32;
-                  description = "The guest's displays, each a window covering one of the Mac's screens; 0, headless. The hypervisor powers a guest with a display off at stop instead of saving it, so it boots at each start.";
+                  description = "The guest's displays, each a window covering one of the Mac's screens, as the guest's own system states them in `locket.displays`; 0, headless. The hypervisor powers a guest with a display off at stop instead of saving it, so it boots at each start.";
                 };
               };
             }

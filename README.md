@@ -101,11 +101,7 @@ infrastructure/
   `users` after the defaults, and, if the defaults state none for its class, the `state-version`
   of the release it was first installed with. Its `system` is its platform, or the table of the
   Mac it runs on as a guest (`hypervisor`, `memory`, `disk`, optional `shares`,
-  `nested-virtualization`, `sound` and `displays`) or of the Google Cloud project it runs in.
-  `displays` is the number of windows the Mac shows the guest's desktop in, each covering one of
-  its screens, 0 (headless) unless stated; it changes when the guest next starts. The Mac powers
-  a guest with a display off at stop instead of saving it, so it boots at each start, and `diff`
-  says so where a guest gains one.
+  `nested-virtualization` and `sound`) or of the Google Cloud project it runs in.
 
 Here a Mac and a NixOS guest on it:
 
@@ -131,6 +127,23 @@ users  = ["alice"]
 [hosts.dev]
 system = { hypervisor = "laptop", memory = "8GiB", disk = "64GiB" }
 users  = ["alice"]
+```
+
+A guest's desktop is a module: its NixOS configuration sets `locket.displays`, the number of
+windows the Mac shows the desktop in, each covering one of its screens; 0, headless, by default.
+The Mac reads it from the guest's system, and a change applies when the guest next starts. The
+Mac powers a guest with a display off at stop instead of saving it, so it boots at each start, and
+`diff` says so where a guest gains one. A host that is not a guest is refused a display.
+
+```nix
+# modules/desktop/default.nix
+{
+  nixos = {
+    locket.displays = 1;
+    hardware.graphics.enable = true;
+    programs.niri.enable = true;
+  };
+}
 ```
 
 A chain is several lockets under one key. `locket new chain` makes the locket a chain by moving

@@ -419,13 +419,8 @@ fn hosts_resolve_their_roles_users_and_files() {
         panic!("a guest");
     };
     assert_eq!(
-        (
-            guest.hypervisor(),
-            guest.memory(),
-            guest.disk(),
-            guest.displays()
-        ),
-        (&name("laptop"), 12 << 30, 64 << 30, 1)
+        (guest.hypervisor(), guest.memory(), guest.disk()),
+        (&name("laptop"), 12 << 30, 64 << 30)
     );
     assert_eq!(
         guest.shares().collect::<Vec<_>>(),
@@ -574,6 +569,7 @@ fn darwin_host_is_a_host_of_the_topology_without_a_credential() {
             "modules/nixos/openssh.nix",
             "modules/nixos/tuning.nix",
             "modules/dev-3/console.nix",
+            "modules/dev-3/desktop.nix",
             "modules/shell/tmux.nix",
             "modules/shell/zsh",
             "users/dyl"

@@ -1,11 +1,23 @@
 # lib.compose: a host's system from its configuration, which build renders as TOML, infrastructure's tree,
-# and the locket's locked flake inputs, through nixpkgs' `lib.nixosSystem` or nix-darwin's
-# `lib.darwinSystem` by the configuration's class.
+# the locket's locked flake inputs, and the locket's systems by host name, through nixpkgs'
+# `lib.nixosSystem` or nix-darwin's `lib.darwinSystem` by the configuration's class. A darwin host
+# reads of its guests' systems the displays each states; a guest's system reads nothing of its
+# hypervisor's, so the systems refer to each other without a cycle.
 { self }:
-host: infrastructure: inputs:
+configured: infrastructure: inputs: systems:
 let
   inherit (inputs.nixpkgs) lib;
-  inherit (host) class;
+  inherit (configured) class;
+
+  # The configuration with each guest of a darwin host given the displays its own system states,
+  # `locket.displays`.
+  host =
+    configured
+    // lib.optionalAttrs (configured ? guests) {
+      guests = map (
+        guest: guest // { inherit (systems.${guest.name}.config.locket) displays; }
+      ) configured.guests;
+    };
 
   # One file or directory of infrastructure, alone in the store, so the system changes only with the files
   # its configuration names; less the `home/` trees below a directory, whose files are managed

@@ -24,10 +24,20 @@
         pkgs.cacert
       ];
 
+      # The fixture's hosts as the locket's flake composes them, each on the platform its
+      # configuration states, by name: a darwin host reads its guests' displays of them.
+      fixture = lib.genAttrs [ "dev-3" "dev-5" "laptop" "local-server" ] (
+        name:
+        self.lib.compose (lib.importTOML ../crates/build/tests/configuration/${name}.toml)
+          ../crates/declaration/tests/fixture
+          { inherit (inputs) nixpkgs nix-darwin; }
+          fixture
+      );
+
       # The base system of this platform, as the checks compose it.
       base = self.lib.compose (
         lib.importTOML ../crates/build/tests/configuration/base.toml // { platform = system; }
-      ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs; };
+      ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs; } { };
     in
     {
       checks = {
@@ -76,16 +86,22 @@
         # user's home, and the directory above the nested one is that user's. The guest imports the
         # hypervisor's module: it serves the home of the first user it shares with its hypervisor
         # on loopback, as the share named for the guest, and its vsock socket runs locket's
-        # sshd; the base system imports none of it.
+        # sshd; the base system imports none of it. The guest's own module gives it one display,
+        # `locket.displays`, which its hypervisor's system reads into the guest's file; the base
+        # system has none, and a host that is not a guest is refused one, by name.
         shares =
           let
             guest =
               (self.lib.compose (
                 lib.importTOML ../crates/build/tests/configuration/dev-3.toml // { platform = system; }
-              ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs; }).config;
+              ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs; } { }).config;
             parents = guest.systemd.tmpfiles.settings."10-locket-shares";
             samba = guest.services.samba.settings;
             ssh = guest.systemd.services."hypervisor-ssh@".serviceConfig;
+            # The assertions that fail on dev-5, a machine of its own, given a display.
+            refused =
+              lib.filter (assertion: !assertion.assertion)
+                (fixture.dev-5.extendModules { modules = [ { locket.displays = 1; } ]; }).config.assertions;
           in
           assert guest.fileSystems."/home/dyl/.config/locket".fsType == "virtiofs";
           assert guest.fileSystems ? "/home/dyl/code";
@@ -100,6 +116,13 @@
           assert ssh.StateDirectory == "locket";
           assert !base.config.services.samba.enable;
           assert !(base.options ? hypervisor);
+          assert guest.locket.displays == 1;
+          assert (lib.head fixture.laptop.config.locket.guests).displays == 1;
+          assert base.config.locket.displays == 0;
+          assert
+            map (assertion: assertion.message) refused == [
+              "host `dev-5` sets `locket.displays` to 1, but it is no guest: only a guest has displays"
+            ];
           pkgs.emptyFile;
         # A host's secrets, on declaration's fixture guest, whose configuration holds the secrets
         # it may read rekeyed for it: `relay-key` of its module `dev-3` and `api-token` of its
@@ -137,7 +160,7 @@
               configuration: modules:
               (self.lib.compose configuration ../crates/declaration/tests/fixture {
                 inherit (inputs) nixpkgs;
-              }).extendModules
+              } { }).extendModules
                 { inherit modules; };
             guest = (compose configuration [ readers ]).config;
             inherit (configuration.readable) services;
@@ -270,7 +293,7 @@
             own =
               (self.lib.compose (
                 lib.importTOML ../crates/build/tests/configuration/dev-5.toml // { platform = system; }
-              ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs; }).config;
+              ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs; } { }).config;
             serial = "console=ttyAMA0,115200";
           in
           assert own.networking.firewall.allowedUDPPorts == [ 23566 ];
@@ -307,7 +330,7 @@
                     users = { };
                   };
                 }
-              ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs; }).extendModules
+              ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs; } { }).extendModules
                 {
                   modules = [
                     {
@@ -392,7 +415,7 @@
             host =
               (self.lib.compose (
                 lib.importTOML ../crates/build/tests/configuration/dev-5.toml // { platform = system; }
-              ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs; }).config;
+              ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs; } { }).config;
           in
           assert !(base.config.environment.etc ? "locket/membership.toml");
           host.environment.etc."locket/membership.toml".source;
@@ -409,7 +432,7 @@
             host =
               (self.lib.compose (
                 lib.importTOML ../crates/build/tests/configuration/laptop.toml // { platform = system; }
-              ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs nix-darwin; }).config;
+              ) ../crates/declaration/tests/fixture { inherit (inputs) nixpkgs nix-darwin; } fixture).config;
             daemon = host.launchd.daemons.locket.serviceConfig;
             command = lib.last daemon.ProgramArguments;
             rule = ''dyl ALL = (root) NOPASSWD: /nix/store/*/sw/bin/nix-env --profile /nix/var/nix/profiles/system --set /nix/store/*, /nix/store/*/activate ""'';

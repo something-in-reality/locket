@@ -500,9 +500,8 @@ mod tests {
         );
     }
 
-    // A guest's `system` is a table of its hypervisor, memory, disk, shares and displays, which
-    // the hypervisor reads as a `u32`, 0 headless: it runs its darwin hypervisor's architecture on
-    // Linux.
+    // A guest's `system` is a table of its hypervisor, memory, disk and shares: it runs its darwin
+    // hypervisor's architecture on Linux.
     #[test]
     fn guest_takes_its_hypervisors_architecture_on_linux() {
         let guest = |system: &str| {
@@ -537,16 +536,6 @@ mod tests {
         assert!(
             matches!(&nested.hosts[&name("dev")].machine, Machine::Guest(guest) if guest.nested_virtualization)
         );
-        let desktop = parse(&guest(
-            "hypervisor = \"laptop\", memory = \"1GiB\", disk = \"1GiB\", displays = 2",
-        ))
-        .expect("a guest with two displays");
-        assert!(
-            matches!(&desktop.hosts[&name("dev")].machine, Machine::Guest(guest) if guest.displays == 2)
-        );
-        assert!(
-            matches!(&unshared.hosts[&name("dev")].machine, Machine::Guest(guest) if guest.displays == 0)
-        );
         for (system, named) in [
             (
                 "hypervisor = \"laptop\", disk = \"64GiB\"",
@@ -563,18 +552,6 @@ mod tests {
             (
                 "hypervisor = \"laptop\", memory = \"1GiB\", disk = \"1GiB\", shares = [\"/etc\"]",
                 "a relative path of plain components",
-            ),
-            (
-                "hypervisor = \"laptop\", memory = \"1GiB\", disk = \"1GiB\", displays = -1",
-                "expected u32",
-            ),
-            (
-                "hypervisor = \"laptop\", memory = \"1GiB\", disk = \"1GiB\", displays = 4294967296",
-                "expected u32",
-            ),
-            (
-                "hypervisor = \"laptop\", memory = \"1GiB\", disk = \"1GiB\", displays = true",
-                "expected u32",
             ),
             (
                 "hypervisor = \"dev\", memory = \"1GiB\", disk = \"1GiB\"",

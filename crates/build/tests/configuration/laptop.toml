@@ -70,7 +70,6 @@ disk = 68719476736
 image = "/var/lib/locket/guests/dev-3/disk.raw"
 users = ["dyl"]
 shares = ["code", ".config/locket"]
-displays = 1
 
 [process]
 users = ["sam", "dyl"]

@@ -297,8 +297,8 @@ impl TryFrom<String> for Share {
 /// A guest, as its `system` table states it: a NixOS virtual machine on the Mac `hypervisor`,
 /// given `memory`, `disk` and every core of the Mac.
 ///
-/// `shares`, `nested-virtualization`, `sound` and `displays` are optional, each empty, false or
-/// 0 unless stated.
+/// `shares`, `nested-virtualization` and `sound` are optional, each empty or false unless
+/// stated.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Guest {
@@ -311,8 +311,6 @@ pub struct Guest {
     pub(crate) nested_virtualization: bool,
     #[serde(default)]
     pub(crate) sound: bool,
-    #[serde(default)]
-    pub(crate) displays: u32,
 }
 
 impl Guest {
@@ -353,15 +351,6 @@ impl Guest {
     #[must_use]
     pub fn sound(&self) -> bool {
         self.sound
-    }
-
-    /// Returns the guest's displays, each a window covering one of the Mac's screens; 0, headless.
-    ///
-    /// The hypervisor never saves a guest with a display at stop: it powers it off, and the guest
-    /// boots at each start.
-    #[must_use]
-    pub fn displays(&self) -> u32 {
-        self.displays
     }
 }
 

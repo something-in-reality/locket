@@ -3,9 +3,10 @@
 # user, `system.primaryUser`, by the launchd agent `hypervisor-<name>`.
 #
 # locket states a guest's name, directory, disk size, memory, shares, whether its home is mounted,
-# whether it runs with nested virtualization, its sound and its displays, in `<name>.toml` beside
-# the guest's directory; the hypervisor derives the rest and reads the file again when it changes,
-# applying a change of the displays at the guest's next start. Activation installs the app in the
+# whether it runs with nested virtualization, its sound, and its displays, which the guest's own
+# system states, in `<name>.toml` beside the guest's directory; the hypervisor derives the rest and
+# reads the file again when it changes, applying a change of the displays at the guest's next
+# start. Activation installs the app in the
 # primary user's `~/Applications`, signed with that user's identity, so macOS's permissions name
 # one program across releases; the agent runs that copy, never the store's.
 { self }:
