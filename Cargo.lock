@@ -688,7 +688,6 @@ dependencies = [
  "identity",
  "nix 0.0.0",
  "protocol",
- "provision",
  "serde",
  "serde_json",
  "tempfile",
@@ -1574,11 +1573,12 @@ dependencies = [
  "expect-test",
  "fs-err",
  "identity",
+ "idna",
  "ignore",
+ "jiff 1.0.1",
  "nix 0.0.0",
  "proptest",
  "protocol",
- "provision",
  "rnix",
  "secrecy",
  "serde",
@@ -1586,7 +1586,6 @@ dependencies = [
  "strum",
  "tempfile",
  "thiserror 2.0.21",
- "tokio",
  "toml",
  "url",
  "zeroize",
@@ -5498,6 +5497,7 @@ version = "0.0.0"
 dependencies = [
  "backon",
  "base64 0.23.1",
+ "declaration",
  "expect-test",
  "flate2",
  "futures-util",
@@ -5518,7 +5518,6 @@ dependencies = [
  "rustls",
  "secrecy",
  "serde",
- "serde_ignored",
  "serde_json",
  "strum",
  "tar",
@@ -6540,16 +6539,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
-]
-
-[[package]]
-name = "serde_ignored"
-version = "0.1.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "115dffd5f3853e06e746965a20dcbae6ee747ae30b543d91b0e089668bb07798"
-dependencies = [
- "serde",
- "serde_core",
 ]
 
 [[package]]

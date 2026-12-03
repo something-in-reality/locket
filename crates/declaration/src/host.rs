@@ -1,10 +1,10 @@
 //! A host as declared, its [`Class`] and [`Machine`], and [`Host`], what it resolves to.
 
+use crate::google_cloud::{Schedule, SnapshotName, Zone};
 use bytesize::ByteSize;
 use identity::{Name, UserName};
 use nix::Platform;
 use protocol::process::{File, RekeyedSecret};
-use provision::google_cloud::{Schedule, SnapshotName, Zone};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -235,37 +235,37 @@ pub struct Cloud {
 impl Cloud {
     /// Returns the project, an account of `accounts/google-cloud/`.
     #[must_use]
-    pub(crate) fn project(&self) -> &str {
+    pub fn project(&self) -> &str {
         &self.project
     }
 
     /// Returns the zone.
     #[must_use]
-    pub(crate) fn zone(&self) -> &Zone {
+    pub fn zone(&self) -> &Zone {
         &self.zone
     }
 
     /// Returns the machine type, as `c4a-standard-4`.
     #[must_use]
-    pub(crate) fn machine_type(&self) -> &str {
+    pub fn machine_type(&self) -> &str {
         &self.machine_type.0
     }
 
     /// Returns the size of the boot disk, in GiB.
     #[must_use]
-    pub(crate) fn disk(&self) -> u64 {
+    pub fn disk(&self) -> u64 {
         self.disk
     }
 
     /// Returns the boot disk's snapshot schedule; none when it is not snapshotted.
     #[must_use]
-    pub(crate) fn snapshots(&self) -> Option<Schedule> {
+    pub fn snapshots(&self) -> Option<Schedule> {
         self.snapshots
     }
 
     /// Returns the snapshot a new instance's boot disk is restored from; none for its image.
     #[must_use]
-    pub(crate) fn restore(&self) -> Option<&SnapshotName> {
+    pub fn restore(&self) -> Option<&SnapshotName> {
         self.restore.as_ref()
     }
 }

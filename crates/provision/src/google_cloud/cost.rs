@@ -1,5 +1,5 @@
 //! The cost a project's billing account is charged, as its detailed usage cost export to
-//! BigQuery holds it ([`Declared::cost`](crate::Declared::cost)). The project's file names the export's dataset,
+//! BigQuery holds it ([`cost`]). The project's file names the export's dataset,
 //! `billing-export = "<project>.<dataset>"`; a read is one query of the export's table
 //! `gcp_billing_export_resource_v1_<billing account>`, of the current and the previous invoice
 //! month, after credits, by service ([`Cost`]), and stores nothing.
@@ -11,22 +11,19 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::str::FromStr;
 
+use declaration::google_cloud::{Dataset, Project};
 use google_cloud_auth::credentials::Credentials;
 use google_cloud_bigquery_v2::client::JobService;
 use google_cloud_bigquery_v2::model::{
     QueryParameter, QueryParameterType, QueryParameterValue, QueryRequest,
 };
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::SecretString;
 use serde::Deserialize;
 use serde_json::Value as Json;
 
-use super::{Project, called, credentials};
-use crate::declared::{Declared, File};
+use super::{called, credentials};
 use crate::http::{self, Call, Failure};
-use crate::pass::refused;
-use crate::resource::Provider;
 
 /// BigQuery's API.
 const BIGQUERY: &str = "https://bigquery.googleapis.com";
@@ -36,49 +33,6 @@ const BILLED: i64 = 1 << 30;
 
 /// How long one call waits for the query to finish, in milliseconds.
 const WAIT: u32 = 30_000;
-
-/// The BigQuery dataset a billing account exports its cost to, `<project>.<dataset>`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(try_from = "String")]
-pub(crate) struct Dataset {
-    /// The project that holds the dataset, in which the query runs.
-    project: String,
-    /// The dataset's name.
-    dataset: String,
-}
-
-impl FromStr for Dataset {
-    type Err = String;
-
-    /// Reads `<project>.<dataset>`: a project's id, which may hold a dot of its domain, and the
-    /// dataset's name, which holds none.
-    fn from_str(text: &str) -> Result<Dataset, String> {
-        match text.rsplit_once('.') {
-            Some((project, dataset)) if !project.is_empty() && !dataset.is_empty() => Ok(Dataset {
-                project: project.to_owned(),
-                dataset: dataset.to_owned(),
-            }),
-            _ => Err(format!(
-                "invalid billing export `{text}`: expected `<project>.<dataset>`"
-            )),
-        }
-    }
-}
-
-impl TryFrom<String> for Dataset {
-    type Error = String;
-
-    fn try_from(text: String) -> Result<Dataset, String> {
-        text.parse()
-    }
-}
-
-impl fmt::Display for Dataset {
-    /// Writes `<project>.<dataset>`.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}.{}", self.project, self.dataset)
-    }
-}
 
 /// What a project is charged in its billing account's current and previous invoice months,
 /// newest first.
@@ -263,7 +217,7 @@ fn charge(row: serde_json::Map<String, Json>) -> Call<Charge> {
 /// at `endpoint`: the query as a job of the dataset's project, then its results' further pages,
 /// waiting for it to finish. The SDK's HTTP client takes rustls's default provider, which this
 /// installs as ring.
-pub(crate) async fn read(
+async fn read(
     credentials: &Credentials,
     dataset: &Dataset,
     project: &str,
@@ -322,51 +276,40 @@ pub(crate) async fn read(
     rows.into_iter().map(charge).collect()
 }
 
-impl Declared {
-    /// Returns the cost of each Google Cloud project this declares that `used` holds or whose
-    /// file names its billing export, each read with the provider's token, which `token` returns
-    /// opened once a project names its export, or why it was not; `None` for a project whose file
-    /// names no export.
-    pub async fn cost<E: std::error::Error>(
-        &self,
-        used: &BTreeSet<String>,
-        token: impl FnOnce(Provider) -> Result<SecretString, E>,
-    ) -> BTreeMap<String, Option<Call<Cost>>> {
-        let exports: Vec<(&str, Option<&Dataset>)> = (self.accounts.iter())
-            .filter_map(|((_, account), file)| match file {
-                File::GoogleCloud(Project { billing_export, .. }) => {
-                    Some((account.as_str(), billing_export.as_ref()))
+/// Returns the cost of each project of `projects` that `used` holds or whose file names its
+/// billing export, each read with the provider's token, which `token` returns opened once a
+/// project names its export, or why it was not; `None` for a project whose file names no export.
+pub async fn cost<E: fmt::Display>(
+    projects: &BTreeMap<String, Project>,
+    used: &BTreeSet<String>,
+    token: impl FnOnce() -> Result<SecretString, E>,
+) -> BTreeMap<String, Option<Call<Cost>>> {
+    let exports: Vec<(&str, Option<&Dataset>)> = (projects.iter())
+        .map(|(project, file)| (project.as_str(), file.billing_export.as_ref()))
+        .filter(|(project, dataset)| dataset.is_some() || used.contains(*project))
+        .collect();
+    let credentials = (exports.iter().any(|(_, dataset)| dataset.is_some())).then(|| {
+        token()
+            .map_err(|error| Failure::Refused(error.to_string()))
+            .and_then(|key| credentials(&key))
+    });
+    let reads = exports.into_iter().map(|(project, dataset)| {
+        let credentials = credentials.as_ref();
+        async move {
+            let cost = match (dataset, credentials) {
+                (Some(dataset), Some(Ok(credentials))) => {
+                    Some(read(credentials, dataset, project, BIGQUERY).await)
                 }
-                _ => None,
-            })
-            .filter(|(account, dataset)| dataset.is_some() || used.contains(*account))
-            .collect();
-        let credentials = match exports.iter().any(|(_, dataset)| dataset.is_some()) {
-            true => Some(
-                token(Provider::GoogleCloud)
-                    .map_err(|error| refused(&error))
-                    .and_then(|key| credentials(key.expose_secret())),
-            ),
-            false => None,
-        };
-        let reads = exports.into_iter().map(|(project, dataset)| {
-            let credentials = credentials.as_ref();
-            async move {
-                let cost = match (dataset, credentials) {
-                    (Some(dataset), Some(Ok(credentials))) => {
-                        Some(read(credentials, dataset, project, BIGQUERY).await)
-                    }
-                    (Some(_), Some(Err(failure))) => Some(Err(failure.clone())),
-                    (_, _) => None,
-                };
-                (project.to_owned(), cost)
-            }
-        });
-        futures_util::future::join_all(reads)
-            .await
-            .into_iter()
-            .collect()
-    }
+                (Some(_), Some(Err(failure))) => Some(Err(failure.clone())),
+                (_, _) => None,
+            };
+            (project.to_owned(), cost)
+        }
+    });
+    futures_util::future::join_all(reads)
+        .await
+        .into_iter()
+        .collect()
 }
 
 #[cfg(test)]
@@ -378,7 +321,6 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
-    use crate::{Error, Source};
 
     /// The export dataset of the tests.
     fn dataset() -> Dataset {
@@ -474,44 +416,28 @@ mod tests {
             .assert_eq(&failure.to_string());
     }
 
-    // Each declared project the locket uses or whose file names its billing export is read:
-    // one that names its export with the token, which a token that fails fails; one that names
-    // none is not read. An export is `<project>.<dataset>`.
+    // Each project the locket uses or whose file names its billing export is read: one that
+    // names its export with the token, which a token that fails fails; one that names none is
+    // not read.
     #[tokio::test(flavor = "multi_thread")]
     async fn cost_reads_each_used_project_and_each_that_names_an_export() {
-        let declared = |files: &[(&str, &str)]| {
-            let sources = files.iter().map(|(account, text)| Source {
-                provider: "google-cloud",
-                account,
-                text,
-            });
-            Declared::new(sources.collect::<Vec<_>>())
-        };
-        let unread = |_| Err::<SecretString, _>(std::io::Error::other("unread"));
-        let named = declared(&[
-            ("billed", "number = 1\nbilling-export = \"billed.billing\""),
-            ("plain", "number = 2"),
-            ("unused", "number = 3"),
-        ])
-        .expect("the projects");
+        let project = |text: &str| toml::from_str::<Project>(text).expect("a project");
+        let projects = BTreeMap::from([
+            (
+                String::from("billed"),
+                project("number = 1\nbilling-export = \"billed.billing\""),
+            ),
+            (String::from("plain"), project("number = 2")),
+            (String::from("unused"), project("number = 3")),
+        ]);
+        let unread = || Err::<SecretString, _>("unread");
         let used = BTreeSet::from([String::from("plain")]);
-        let read: Vec<String> = (named.cost(&used, unread).await.into_iter())
+        let read: Vec<String> = (cost(&projects, &used, unread).await.into_iter())
             .map(|(project, cost)| format!("{project} {cost:?}"))
             .collect();
         assert_eq!(
             read,
             ["billed Some(Err(Refused(\"unread\")))", "plain None"]
-        );
-        for invalid in ["billing", ".billing", "acme-infra."] {
-            let file = format!("number = 1\nbilling-export = \"{invalid}\"");
-            let refused = declared(&[("acme-infra", &file)]);
-            assert!(matches!(refused, Err(Error::Toml { .. })), "{invalid}");
-        }
-        assert_eq!(
-            "example.com:acme.billing"
-                .parse::<Dataset>()
-                .map(|dataset| dataset.to_string()),
-            Ok(String::from("example.com:acme.billing"))
         );
     }
 }

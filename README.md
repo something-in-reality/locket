@@ -113,7 +113,7 @@ A command runs on the nearest locket from the current directory up; `-C <DIR>` s
 - A log whose host is gone for good is not recovered: a copy on another `store` host is not
   promoted.
 - A Mac's switch has no trial.
-- Two lockets that share one Resend team remove each other's domains.
+- Two chains that share one Resend team remove each other's domains.
 - A machine that already runs NixOS is not adopted; a host is created by locket.
 - An app handles records in no order: none of one key waits for another.
 

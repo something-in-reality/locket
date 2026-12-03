@@ -29,8 +29,7 @@
     "ports": [
       "22/tcp",
       "23566/udp"
-    ],
-    "resend": {}
+    ]
   },
   "secrets": {
     "named": [

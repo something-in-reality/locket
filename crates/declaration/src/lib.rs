@@ -14,7 +14,11 @@
 //!   [`Membership::read`] reads a machine's from [`MEMBERSHIP`].
 //! - [`Secret::write`] seals a plaintext under the root at its source.
 //! - [`directory`] reads the declaration's directory as the store holds it.
-//! - [`accounts`] reads `accounts/`, which the lockets of a chain share.
+//! - [`accounts`] reads `accounts/`, which the lockets of a chain share, as TOML tables by
+//!   provider and account, and opens each provider's token; [`Requirements`] is what a host
+//!   requires of them, and [`public`] holds a locket's gateway to its edge. The names a
+//!   requirement states are [`dns`]'s and [`google_cloud`]'s: `provision` reads each provider's
+//!   grammar from the tables and acts on the requirements.
 //!
 //! # Files
 //!
@@ -192,25 +196,28 @@
 
 mod accounts;
 mod app;
+pub mod dns;
 mod error;
 mod file;
+pub mod google_cloud;
 mod host;
 mod locket;
 mod manifest;
 mod membership;
+mod requirements;
 mod role;
 mod secret;
 mod tree;
 mod unnamed;
 
-pub use accounts::{Hosts, Previous, accounts, cost, unopened};
+pub use accounts::{ACCOUNTS, Accounts, accounts, public, unknown_project};
 pub use app::{APPS, App, AppName};
 pub use error::{Error, Result};
 pub use host::{Class, Cloud, Declared, Guest, Host, Machine, StateVersion};
 pub use locket::Locket;
 pub use manifest::{CHAIN, LOCKET, hosts, lock, lockets};
 pub use membership::{MEMBERSHIP, Membership, Pinned};
-pub use provision::google_cloud::Zone;
+pub use requirements::Requirements;
 pub use role::{Definition, Role};
 pub use secret::{Readable, SECRETS, Secret, unseal};
 pub use tree::directory;

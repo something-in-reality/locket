@@ -4,10 +4,8 @@
 //! as [`again`] says; the pace of one token's writes ([`Pace`]); the wait on an object just made,
 //! or on what is written under it, while its provider answers it absent or not yet shown
 //! ([`found`]); and how an answer becomes a [`Failure`]
-//! ([`call`], [`Api`], [`Failed::answered`]) and its body a value with the paths it holds that
-//! the value's type neither reads nor ignores ([`Answer`], [`read`]).
+//! ([`call`], [`Api`], [`Failed::answered`]).
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Once};
 use std::time::Duration;
 
@@ -15,9 +13,6 @@ use backon::{ExponentialBuilder, Retryable as _};
 use reqwest::header::{HeaderMap, RETRY_AFTER};
 use reqwest::{Method, Request, RequestBuilder, Response, StatusCode};
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Deserializer};
-use serde_ignored::Path;
-use serde_json::Value as Json;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
@@ -297,95 +292,6 @@ impl Failure {
 /// A call's result.
 pub(crate) type Call<T> = Result<T, Failure>;
 
-/// The paths of the members an answer holds that locket's type of it does not read, as
-/// `result[].comment`: a list's element is `[]`.
-pub(crate) type Unseen = BTreeSet<String>;
-
-/// A provider's answer, read as the members locket reads of it.
-pub(crate) trait Answer: DeserializeOwned {
-    /// The members the provider documents of the answer that locket reads nothing of: none of
-    /// them is reported unread.
-    const IGNORED: &'static [&'static str] = &[];
-
-    /// Removes from `value`, the answer, the members [`Answer::IGNORED`] names, and those that
-    /// each answer it holds ignores.
-    fn ignore(value: &mut Json) {
-        without(value, Self::IGNORED);
-    }
-}
-
-/// A list of answers, each read as `T`.
-impl<T: Answer> Answer for Vec<T> {
-    fn ignore(value: &mut Json) {
-        if let Json::Array(items) = value {
-            items.iter_mut().for_each(T::ignore);
-        }
-    }
-}
-
-/// An answer that may be absent, read as `T` when present.
-impl<T: Answer> Answer for Option<T> {
-    fn ignore(value: &mut Json) {
-        T::ignore(value);
-    }
-}
-
-impl Answer for Json {}
-
-impl Answer for BTreeMap<String, Json> {}
-
-/// Removes the members `names` names from `value`, an object.
-pub(crate) fn without(value: &mut Json, names: &[&str]) {
-    if let Json::Object(object) = value {
-        object.retain(|member, _| !names.contains(&member.as_str()));
-    }
-}
-
-/// Returns `value`, an answer, read as `T`, with the path of each member that neither `T` reads
-/// nor it ignores ([`Answer::ignore`]).
-///
-/// # Errors
-///
-/// The value failing to read as `T`.
-pub(crate) fn read<T: Answer>(mut value: Json) -> Result<(T, Unseen), serde_json::Error> {
-    T::ignore(&mut value);
-    parse(value)
-}
-
-/// Returns the value `deserializer` holds as `T`, with the path of each member it holds that `T`
-/// does not read.
-///
-/// # Errors
-///
-/// The value failing to read as `T`.
-pub(crate) fn parse<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<(T, Unseen), D::Error> {
-    let mut unseen = Unseen::new();
-    let value = serde_ignored::deserialize(deserializer, |path| {
-        let path = spelled(&path);
-        if !path.is_empty() {
-            unseen.insert(path);
-        }
-    })?;
-    Ok((value, unseen))
-}
-
-/// Returns `path` as [`Unseen`] spells it: members joined by dots, an element as `[]`.
-fn spelled(path: &Path<'_>) -> String {
-    match path {
-        Path::Root => String::new(),
-        Path::Seq { parent, .. } => format!("{}[]", spelled(parent)),
-        Path::Map { parent, key } => match spelled(parent) {
-            parent if parent.is_empty() => key.clone(),
-            parent => format!("{parent}.{key}"),
-        },
-        Path::Some { parent }
-        | Path::NewtypeStruct { parent }
-        | Path::NewtypeVariant { parent } => spelled(parent),
-    }
-}
-
 /// A provider's REST API, reached over [`client`]: how its error answers read.
 pub(crate) trait Api {
     /// Returns the message of an error answer's `body`.
@@ -463,9 +369,8 @@ impl Attempt for Failed {
 }
 
 /// Sends `request` to `A`'s API, again as [`retry`] says of its method, and reads the answer as
-/// `T`, with the paths of its body that `T` does not read. A request that does not build fails
-/// as one never answered.
-pub(crate) async fn call<A: Api, T: Answer>(request: RequestBuilder) -> Call<(T, Unseen)> {
+/// `T`. A request that does not build fails as one never answered.
+pub(crate) async fn call<A: Api, T: DeserializeOwned>(request: RequestBuilder) -> Call<T> {
     let (client, request) = request.build_split();
     let request = request.map_err(Failure::sent)?;
     sent::<A, T>(&client, &request)
@@ -475,10 +380,10 @@ pub(crate) async fn call<A: Api, T: Answer>(request: RequestBuilder) -> Call<(T,
 
 /// Sends `request` through `client` to `A`'s API, again as [`retry`] says of its method, and
 /// reads the answer.
-async fn sent<A: Api, T: Answer>(
+async fn sent<A: Api, T: DeserializeOwned>(
     client: &reqwest::Client,
     request: &Request,
-) -> Result<(T, Unseen), Failed> {
+) -> Result<T, Failed> {
     let attempt = || async {
         let request = request
             .try_clone()
@@ -489,22 +394,20 @@ async fn sent<A: Api, T: Answer>(
     retry(request.method(), &Pace::default(), attempt).await
 }
 
-/// Reads `response`, an answer of `A`'s API: its body as `T` when the status is a success
-/// ([`read`]), and otherwise as [`Failed::answered`] reads it.
-async fn answer<A: Api, T: Answer>(response: Response) -> Result<(T, Unseen), Failed> {
+/// Reads `response`, an answer of `A`'s API: its body as `T` when the status is a success, and
+/// otherwise as [`Failed::answered`] reads it.
+async fn answer<A: Api, T: DeserializeOwned>(response: Response) -> Result<T, Failed> {
     let status = response.status();
     if !status.is_success() {
         return Err(Failed::answered::<A>(response).await);
     }
     let body = response.bytes().await.map_err(Failed::sent)?;
     let body: &[u8] = if body.is_empty() { b"null" } else { &body };
-    serde_json::from_slice(body)
-        .and_then(read)
-        .map_err(|error| Failed {
-            status: Some(status.as_u16()),
-            absent: false,
-            failure: Failure::Unknown(format!("{status}: failed to read the answer: {error}")),
-        })
+    serde_json::from_slice(body).map_err(|error| Failed {
+        status: Some(status.as_u16()),
+        absent: false,
+        failure: Failure::Unknown(format!("{status}: failed to read the answer: {error}")),
+    })
 }
 
 /// Returns the wait an answer's `Retry-After` states in seconds.
@@ -526,10 +429,8 @@ mod tests {
     use std::time::Duration;
 
     use reqwest::Method;
-    use serde::Deserialize;
-    use serde_json::json;
 
-    use super::{Attempt, Call, Failure, Pace, Unseen, found, parse, retry, settled};
+    use super::{Attempt, Call, Failure, Pace, found, retry, settled};
     use tokio::time::Instant;
 
     /// An attempt's failure of `status`, rate limited when `limited`, asking `after`.
@@ -708,29 +609,5 @@ mod tests {
         .await;
         assert_eq!(other, Err(Failure::Refused(String::from("denied"))));
         assert_eq!(calls.get(), 1);
-    }
-
-    // A member the type does not read is named by its path, an element of a list as `[]`.
-    #[test]
-    fn an_answers_unread_members_are_named_by_their_path() {
-        #[derive(Debug, Deserialize)]
-        struct Record {
-            #[serde(rename = "id")]
-            _id: String,
-        }
-        #[derive(Debug, Deserialize)]
-        struct Answer {
-            #[serde(rename = "result")]
-            _result: Vec<Record>,
-        }
-        let answer = json!({
-            "result": [{ "id": "1", "comment": "a" }, { "id": "2", "tags": [] }],
-            "success": true,
-        });
-        let (_, unseen): (Answer, Unseen) = parse(answer).expect("the answer");
-        assert_eq!(
-            unseen.into_iter().collect::<Vec<_>>(),
-            ["result[].comment", "result[].tags", "success"]
-        );
     }
 }

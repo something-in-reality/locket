@@ -24,9 +24,6 @@ pub enum Error {
         /// Where the grammar was left.
         source: toml::de::Error,
     },
-    /// An account of `accounts/` breaks its provider's grammar.
-    #[error(transparent)]
-    Provision(#[from] provision::Error),
     /// The text is not a value of the kind expected.
     #[error("invalid `{found}`: expected {expected}")]
     Value {
@@ -110,7 +107,6 @@ impl Error {
         match self {
             Error::Declared { help, .. } => help.as_deref(),
             Error::Root { .. } => Some("set `LOCKET_KEY` to the key the locket was created with"),
-            Error::Provision(error) => error.help(),
             _ => None,
         }
     }

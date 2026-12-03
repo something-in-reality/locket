@@ -19,7 +19,6 @@ nix.workspace = true
 # The process's configuration a host's configuration holds, and the roles that choose a builder.
 protocol.workspace = true
 # What a host requires of the accounts, which its system states.
-provision.workspace = true
 serde.workspace = true
 # systemd-repart's description of a built image's partitions.
 serde_json.workspace = true

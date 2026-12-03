@@ -3,22 +3,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use reqwest::Method;
 use serde::{Deserialize, Serialize};
-use serde_json::Value as Json;
+use serde_json::to_value;
 
-use crate::http::Answer;
-use crate::kind::Info;
-use crate::plan::{Fields, Listed, Listing};
-use crate::resource::Kind as ResourceKind;
-
-use super::{Client, Kind, Reply, UserAnswer};
-
-/// What the plan knows of a membership.
-pub(super) const INFO: Info = Info::new(super::step(crate::forge::Step::Membership));
+use super::{Client, Reply, UserAnswer, read};
 
 /// A user's role in an organization.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, strum::IntoStaticStr)]
 #[serde(rename_all = "lowercase")]
+#[strum(serialize_all = "lowercase")]
 pub(crate) enum Role {
     /// A member.
     Member,
@@ -31,56 +25,39 @@ pub(crate) enum Role {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Member {
     /// The user's role.
-    role: Role,
+    pub(super) role: Role,
 }
 
 /// A membership as GitHub answers it, in the member locket reads.
 #[derive(Debug, Deserialize)]
 pub(super) struct MembershipAnswer {
-    pub(super) role: String,
-}
-
-impl Answer for MembershipAnswer {
-    #[rustfmt::skip]
-    const IGNORED: &'static [&'static str] = &[
-        "url", "state", "direct_membership", "enterprise_teams_providing_indirect_membership",
-        "organization_url", "organization", "user", "permissions",
-    ];
-}
-
-/// Returns the membership of `user` in the organization `login`, of `role`, as listed.
-pub(super) fn membership_listed(login: &str, user: &str, role: &str) -> Listed {
-    Listed {
-        kind: ResourceKind::Forge(Kind::Membership {
-            user: user.to_owned(),
-        }),
-        id: format!("{login}/{user}"),
-        fields: Fields::from([(String::from("role"), Json::from(role))]),
-    }
+    pub(super) role: Role,
 }
 
 impl Client {
-    /// Returns the members of the organization `login`, listed by role, and those `scope` names
+    /// Returns the members of the organization `login`, listed by role, and those of `declared`
     /// that the lists lack: an invitation not yet accepted is a membership, held as the role it
-    /// was sent with. A user is named as `scope` spells it, in whatever case GitHub lists it.
-    pub(super) async fn members(&self, login: &str, scope: &[&Kind]) -> Reply<Listing> {
-        let mut known: BTreeMap<String, &str> = BTreeMap::new();
-        for kind in scope {
-            if let Kind::Membership { user } = kind {
-                known.entry(user.to_lowercase()).or_insert(user.as_str());
-            }
-        }
-        let listed = |user: &str, role: &str| membership_listed(login, user, role);
-        let mut members = Listing::default();
+    /// was sent with. A user is named as `declared` spells it, in whatever case GitHub lists it.
+    pub(super) async fn members(
+        &self,
+        login: &str,
+        declared: &[&str],
+    ) -> Reply<Vec<(String, Role)>> {
+        let known: BTreeMap<String, &str> = declared
+            .iter()
+            .rev()
+            .map(|user| (user.to_lowercase(), *user))
+            .collect();
+        let mut members = Vec::new();
         let mut seen = BTreeSet::new();
-        for role in ["admin", "member"] {
-            let route = format!("orgs/{login}/members?role={role}");
-            let (users, unseen): (Vec<UserAnswer>, _) = self.list(&route).await?;
-            members.unseen.extend(unseen);
+        for role in [Role::Admin, Role::Member] {
+            let name: &str = role.into();
+            let route = format!("orgs/{login}/members?role={name}");
+            let users: Vec<UserAnswer> = self.list(&route).await?;
             for user in users {
                 let lower = user.login.to_lowercase();
                 let spelled = known.get(&lower).copied().unwrap_or(user.login.as_str());
-                members.listed.push(listed(spelled, role));
+                members.push((spelled.to_owned(), role));
                 seen.insert(lower);
             }
         }
@@ -89,11 +66,29 @@ impl Client {
                 continue;
             }
             let route = format!("orgs/{login}/memberships/{user}");
-            if let Some((membership, unseen)) = self.find::<MembershipAnswer>(&route).await? {
-                members.unseen.extend(unseen);
-                members.listed.push(listed(user, &membership.role));
+            if let Some(membership) = self.find::<MembershipAnswer>(&route).await? {
+                members.push((user.to_owned(), membership.role));
             }
         }
         Ok(members)
+    }
+
+    /// Sets the role of `user` in the owner's organization, which invites a user who is not a
+    /// member, and returns GitHub's answer.
+    pub(super) async fn set_membership(
+        &self,
+        user: &str,
+        member: &Member,
+    ) -> Reply<MembershipAnswer> {
+        let route = format!("orgs/{}/memberships/{user}", self.login);
+        let body = to_value(member).expect("a role serializes");
+        let answer = self.request(&Method::PUT, &route, Some(&body)).await?;
+        read(answer)
+    }
+
+    /// Removes `user` from the owner's organization, or cancels the invitation not yet accepted.
+    pub(super) async fn remove_membership(&self, user: &str) -> Reply<()> {
+        let route = format!("orgs/{}/memberships/{user}", self.login);
+        self.request(&Method::DELETE, &route, None).await.map(drop)
     }
 }

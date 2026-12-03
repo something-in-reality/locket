@@ -13,6 +13,12 @@
       url = "github:feel-co/hjem";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # What binds each path a host keeps from /pool onto its tmpfs root.
+    impermanence = {
+      url = "github:nix-community/impermanence";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.home-manager.follows = "";
+    };
     # What runs a Mac's guests, and the module a guest imports.
     hypervisor = {
       url = "github:something-in-reality/hypervisor";

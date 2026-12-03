@@ -516,8 +516,7 @@
         # What a NixOS host requires of the accounts, its modules' options and the ports its
         # firewall admits, as locket.requirements holds it for build::Requirements. A DKIM record
         # names a signing key a service reads, which the host derives; a record that names
-        # another secret fails. A Resend domain's key is a sealed secret the host may read;
-        # another fails.
+        # another secret fails.
         requirements =
           let
             required =
@@ -526,13 +525,7 @@
                 // {
                   platform = system;
                   readable = {
-                    services.resend-key = {
-                      sealed = "";
-                      associated-data = [
-                        "modules/mail/stalwart/secrets/resend-key.secret"
-                        "resend-key"
-                      ];
-                    };
+                    services = { };
                     users = { };
                   };
                 }
@@ -554,10 +547,6 @@
                         }
                       ];
                       systemd.services.mail.secrets.dkim = "ed25519";
-                      locket.resend."example.com" = {
-                        region = "ap-northeast-1";
-                        key = "resend-key";
-                      };
                       networking.firewall.allowedTCPPorts = [ 25 ];
                       networking.firewall.allowedUDPPortRanges = [
                         {
@@ -582,15 +571,6 @@
           assert lib.elem "25/tcp" accounts.ports;
           assert lib.elem "60000-61000/udp" accounts.ports;
           assert record.name == null && record.priority == 10;
-          assert accounts.resend."example.com".key == "resend-key";
-          assert
-            !(builtins.tryEval (
-              builtins.deepSeq
-                (required.extendModules {
-                  modules = [ { locket.resend."example.com".key = lib.mkForce "other-key"; } ];
-                }).config.locket.requirements.accounts.resend
-                true
-            )).success;
           assert (lib.last accounts.dns."example.com").dkim == "dkim";
           assert required.config.locket.process.secrets.services.dkim == "ed25519";
           assert fails [

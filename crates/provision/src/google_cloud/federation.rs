@@ -26,13 +26,11 @@ use serde::Deserialize;
 use serde_json::{Value as Json, json};
 
 use crate::google;
-use crate::http::{self, Answer, Api, Call, Failure};
-use crate::kind::{Effects, Exists, Info, Removal, Step};
-use crate::mark;
-use crate::plan::{Fields, Listed};
-use crate::resource::Kind as ResourceKind;
+use crate::http::{self, Api, Call, Failure};
 
-use super::{Client, Kind, Locket};
+use crate::mark;
+
+use super::Client;
 
 /// The issuer of every token, which a provider takes as its own and never fetches: it reads the
 /// keys from its JWKS.
@@ -41,39 +39,6 @@ pub const ISSUER: &str = "https://locket.invalid";
 /// How long a token is valid: Google's STS takes a token issued in the last 24 hours, and its
 /// documentation asks for one that expires within 6.
 pub const LIFETIME: SignedDuration = SignedDuration::from_hours(1);
-
-/// What the plan knows of a pool and a provider: disabled where nothing declares it.
-const ARCHIVED: Removal = Removal::Archive {
-    field: DISABLED,
-    past: "disabled",
-};
-
-/// What the plan knows of the locket's pool in a project.
-pub(super) const POOL: Info = Info {
-    exists: Exists::OnRequest(ARCHIVED),
-    effects: Effects {
-        remove: "its providers admit no token",
-        ..Effects::PLAIN
-    },
-    ..Info::new(Step::Pool)
-};
-
-/// What the plan knows of a bucket's provider.
-pub(super) const PROVIDER: Info = Info {
-    exists: Exists::OnRequest(ARCHIVED),
-    effects: Effects {
-        remove: "its host's token is admitted no longer",
-        ..Effects::PLAIN
-    },
-    ..Info::new(Step::Provider)
-};
-
-/// A pool's and a provider's fields: whether it is disabled; and a provider's issuer, its JWKS
-/// as JSON text, and its attribute condition.
-pub(super) const DISABLED: &str = "disabled";
-pub(super) const ISSUER_URI: &str = "issuer";
-pub(super) const JWKS: &str = "jwks";
-pub(super) const CONDITION: &str = "condition";
 
 /// The shortest and longest id of a pool and of a provider IAM takes.
 const IDS: std::ops::RangeInclusive<usize> = 4..=32;
@@ -136,6 +101,11 @@ pub fn token(key: &SigningKey, subject: &str, audience: &str, now: Timestamp) ->
     format!("{signed}.{}", URL_SAFE_NO_PAD.encode(signature.to_bytes()))
 }
 
+/// Returns the subject of `host`'s bucket `name`, and the id of its provider: `<host>-<name>`.
+pub(super) fn subject(host: &str, name: &str) -> String {
+    format!("{host}-{name}")
+}
+
 /// Returns the attribute condition of the provider `subject`: it admits that subject alone.
 pub(super) fn condition(subject: &str) -> String {
     format!("assertion.sub == '{subject}'")
@@ -155,13 +125,6 @@ pub(super) fn refused(what: &str, id: &str) -> Option<String> {
         .then(|| format!("its {what} `{id}` starts `gcp-`, which Google reserves"))
 }
 
-impl Locket {
-    /// Returns the id of the locket's pool in a project: `locket-<name>`.
-    pub(super) fn pool(&self) -> String {
-        format!("locket-{}", self.name)
-    }
-}
-
 /// IAM's API: an error answer's message is Google's ([`google::message`]).
 pub(super) struct Iam;
 
@@ -173,59 +136,38 @@ impl Api for Iam {
 
 /// A pool or a provider as IAM lists it: its full name, ending in its id, its description, and
 /// whether it is disabled; and a provider's attribute condition and OIDC settings.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Held {
-    name: String,
+pub(super) struct Held {
+    pub(super) name: String,
     #[serde(default)]
-    description: Option<String>,
+    pub(super) description: Option<String>,
     #[serde(default)]
-    disabled: bool,
+    pub(super) disabled: bool,
     #[serde(default)]
-    attribute_condition: Option<String>,
+    pub(super) attribute_condition: Option<String>,
     #[serde(default)]
-    oidc: Option<Oidc>,
-}
-
-impl Answer for Held {
-    const IGNORED: &'static [&'static str] = &[
-        "displayName",
-        "state",
-        "expireTime",
-        "mode",
-        "attributeMapping",
-    ];
-
-    fn ignore(value: &mut Json) {
-        http::without(value, Self::IGNORED);
-        if let Some(oidc) = value.get_mut("oidc") {
-            Oidc::ignore(oidc);
-        }
-    }
+    pub(super) oidc: Option<Oidc>,
 }
 
 /// A provider's OIDC settings: its issuer and its JWKS.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Oidc {
+pub(super) struct Oidc {
     #[serde(default)]
-    issuer_uri: Option<String>,
+    pub(super) issuer_uri: Option<String>,
     #[serde(default)]
-    jwks_json: Option<String>,
-}
-
-impl Answer for Oidc {
-    const IGNORED: &'static [&'static str] = &["allowedAudiences"];
+    pub(super) jwks_json: Option<String>,
 }
 
 impl Held {
     /// Returns its id: the last segment of its name.
-    fn id(&self) -> &str {
+    pub(super) fn id(&self) -> &str {
         self.name.rsplit('/').next().unwrap_or(&self.name)
     }
 
     /// Returns the number of the project it is in: the segment after `projects/` of its name.
-    fn number(&self) -> Option<u64> {
+    pub(super) fn number(&self) -> Option<u64> {
         let mut segments = self.name.split('/');
         segments.find(|segment| *segment == "projects")?;
         segments.next()?.parse().ok()
@@ -242,10 +184,6 @@ struct Operation {
     error: Option<Status>,
 }
 
-impl Answer for Operation {
-    const IGNORED: &'static [&'static str] = &["metadata", "response"];
-}
-
 /// An operation's error.
 #[derive(Debug, Deserialize)]
 struct Status {
@@ -253,14 +191,13 @@ struct Status {
     message: String,
 }
 
-impl Answer for Status {
-    const IGNORED: &'static [&'static str] = &["code", "details"];
-}
-
-/// The locket's pool in a project as a read finds it: listed, with the project's number.
-pub(super) struct Pool {
-    pub(super) listed: Listed,
-    pub(super) number: Option<u64>,
+/// What a provider is set to: whether it is disabled, its issuer, its JWKS as JSON text, and its
+/// attribute condition.
+pub(super) struct Settings<'a> {
+    pub(super) disabled: bool,
+    pub(super) issuer: &'a str,
+    pub(super) jwks: &'a str,
+    pub(super) condition: &'a str,
 }
 
 impl Client<'_> {
@@ -281,15 +218,25 @@ impl Client<'_> {
         }
     }
 
-    /// Returns `request`'s answer from IAM, once the operation it starts is done.
+    /// Returns the path of the provider `id` of the locket's pool, or of its providers with
+    /// `None`.
+    fn providers(&self, id: Option<&str>) -> String {
+        let providers = format!("{}/providers", self.pools(Some(&self.locket.pool())));
+        match id {
+            Some(id) => format!("{providers}/{id}"),
+            None => providers,
+        }
+    }
+
+    /// Waits for the operation `request` starts to its end, and fails with its error.
     async fn operated(&self, request: reqwest::RequestBuilder) -> Call<()> {
         let request = self.authorized(request).await?;
-        let (mut operation, _): (Operation, _) = http::call::<Iam, _>(request).await?;
+        let mut operation: Operation = http::call::<Iam, _>(request).await?;
         while !operation.done {
             tokio::time::sleep(POLL).await;
             let request = self.http.get(self.iam(&format!("v1/{}", operation.name)));
             let request = self.authorized(request).await?;
-            (operation, _) = http::call::<Iam, _>(request).await?;
+            operation = http::call::<Iam, _>(request).await?;
         }
         match operation.error {
             Some(error) => Err(Failure::Refused(error.message)),
@@ -297,78 +244,32 @@ impl Client<'_> {
         }
     }
 
-    /// Returns the locket's pool in the project, when it holds it, with its providers.
-    pub(super) async fn pool(&self) -> Call<(Option<Pool>, Vec<Listed>)> {
-        let request = self
-            .authorized(self.http.get(self.iam(&self.pools(None))))
-            .await?;
-        let (pools, _): (Vec<Held>, _) = google::list::<Iam, _>(request).await?;
-        let mark = self.locket.mark();
-        let pool = pools.into_iter().find(|pool| {
-            pool.id() == self.locket.pool() && pool.description.as_deref() == Some(mark.as_str())
+    /// Returns the locket's pool, when the project holds it marked the locket's, as the current
+    /// observe read it.
+    pub(super) async fn read_pool(&self) -> Call<Option<Held>> {
+        let read = self.read();
+        let pool = read.pool.get_or_try_init(|| async {
+            let request = self.http.get(self.iam(&self.pools(None)));
+            let request = self.authorized(request).await?;
+            let pools: Vec<Held> = google::list::<Iam, _>(request).await?;
+            let mark = self.locket.mark();
+            Ok::<_, Failure>(pools.into_iter().find(|pool| {
+                pool.id() == self.locket.pool() && pool.description.as_deref() == Some(&mark)
+            }))
         });
-        let Some(pool) = pool else {
-            return Ok((None, Vec::new()));
-        };
-        let listed = Listed {
-            kind: ResourceKind::GoogleCloud(Kind::Pool),
-            id: pool.id().to_owned(),
-            fields: Fields::from([(String::from(DISABLED), Json::from(pool.disabled))]),
-        };
-        let providers = self.providers().await?;
-        let pool = Pool {
-            listed,
-            number: pool.number(),
-        };
-        Ok((Some(pool), providers))
+        Ok(pool.await?.clone())
     }
 
-    /// Returns each provider of the locket's pool marked as a host's of the locket.
-    async fn providers(&self) -> Call<Vec<Listed>> {
-        let url = self.iam(&format!(
-            "{}/providers",
-            self.pools(Some(&self.locket.pool()))
-        ));
-        let request = self.authorized(self.http.get(url)).await?;
-        let (providers, _): (Vec<Held>, _) = google::list::<Iam, _>(request).await?;
-        Ok(providers
-            .into_iter()
-            .filter_map(|provider| self.provider_listed(provider))
-            .collect())
+    /// Returns each provider of the locket's pool.
+    pub(super) async fn list_providers(&self) -> Call<Vec<Held>> {
+        let request = self.http.get(self.iam(&self.providers(None)));
+        let request = self.authorized(request).await?;
+        let providers = google::list::<Iam, _>(request).await?;
+        Ok(providers)
     }
 
-    /// Returns `provider` as the plan holds it, when it is marked as a host's of the locket.
-    fn provider_listed(&self, provider: Held) -> Option<Listed> {
-        let (id, host) = provider.description.as_deref().and_then(mark::marked)?;
-        let host = host.filter(|_| id == self.locket.id)?;
-        let name = provider.id().strip_prefix(host)?.strip_prefix('-')?;
-        let oidc = provider.oidc.as_ref();
-        Some(Listed {
-            kind: ResourceKind::GoogleCloud(Kind::Provider {
-                host: host.to_owned(),
-                name: name.to_owned(),
-            }),
-            id: provider.id().to_owned(),
-            fields: Fields::from([
-                (String::from(DISABLED), Json::from(provider.disabled)),
-                (
-                    String::from(ISSUER_URI),
-                    Json::from(oidc.and_then(|oidc| oidc.issuer_uri.clone())),
-                ),
-                (
-                    String::from(JWKS),
-                    Json::from(oidc.and_then(|oidc| oidc.jwks_json.clone())),
-                ),
-                (
-                    String::from(CONDITION),
-                    Json::from(provider.attribute_condition.clone()),
-                ),
-            ]),
-        })
-    }
-
-    /// Creates the locket's pool, marked as the locket's.
-    pub(super) async fn create_pool(&self) -> Call<Listed> {
+    /// Creates the locket's pool, marked the locket's, and returns it as IAM holds it.
+    pub(super) async fn create_pool(&self) -> Call<Held> {
         let pool = self.locket.pool();
         let body = json!({ "displayName": pool, "description": self.locket.mark() });
         let request = self
@@ -379,109 +280,70 @@ impl Client<'_> {
         self.operated(request)
             .await
             .map_err(|failure| failure.context(&format!("failed to create pool `{pool}`")))?;
-        Ok(Listed {
-            kind: ResourceKind::GoogleCloud(Kind::Pool),
-            id: pool.clone(),
-            fields: Fields::from([(String::from(DISABLED), Json::from(false))]),
-        })
+        self.get(self.pools(Some(&pool))).await
     }
 
-    /// Sets the locket's pool disabled as `fields` state.
-    pub(super) async fn update_pool(&self, fields: &Fields<Json>) -> Call<Listed> {
-        let pool = self.locket.pool();
-        let disabled = fields
-            .get(DISABLED)
-            .and_then(Json::as_bool)
-            .unwrap_or(false);
+    /// Sets the locket's pool disabled as `disabled` says, and returns it as IAM holds it.
+    pub(super) async fn set_pool(&self, disabled: bool) -> Call<Held> {
+        let pool = self.pools(Some(&self.locket.pool()));
         let request = self
             .http
-            .patch(self.iam(&self.pools(Some(&pool))))
-            .query(&[("updateMask", DISABLED)])
-            .json(&json!({ DISABLED: disabled }));
+            .patch(self.iam(&pool))
+            .query(&[("updateMask", "disabled")])
+            .json(&json!({ "disabled": disabled }));
         self.operated(request).await?;
-        Ok(Listed {
-            kind: ResourceKind::GoogleCloud(Kind::Pool),
-            id: pool.to_owned(),
-            fields: Fields::from([(String::from(DISABLED), Json::from(disabled))]),
-        })
+        self.get(pool).await
     }
 
-    /// Returns the path of `host`'s provider `name`.
-    fn provider(&self, host: &str, name: &str) -> String {
-        let pool = self.pools(Some(&self.locket.pool()));
-        format!("{pool}/providers/{host}-{name}")
-    }
-
-    /// Creates `host`'s provider of its bucket `name` with `fields`, marked as the host's: it
-    /// maps a token's subject to the principal's.
+    /// Creates the provider `id` of `host`, marked the host's, as `settings`: it maps a token's
+    /// subject to the principal's. Returns it as IAM holds it.
     pub(super) async fn create_provider(
         &self,
+        id: &str,
         host: &str,
-        name: &str,
-        fields: &Fields<Json>,
-    ) -> Call<Listed> {
-        let id = format!("{host}-{name}");
-        let text = |field: &str| fields.get(field).and_then(Json::as_str).unwrap_or_default();
+        settings: &Settings<'_>,
+    ) -> Call<Held> {
         let body = json!({
             "displayName": id,
             "description": mark::host(&self.locket.id, host),
-            "disabled": fields.get(DISABLED).and_then(Json::as_bool).unwrap_or(false),
+            "disabled": settings.disabled,
             "attributeMapping": { "google.subject": "assertion.sub" },
-            "attributeCondition": text(CONDITION),
-            "oidc": { "issuerUri": text(ISSUER_URI), "jwksJson": text(JWKS) },
+            "attributeCondition": settings.condition,
+            "oidc": { "issuerUri": settings.issuer, "jwksJson": settings.jwks },
         });
-        let pool = self.pools(Some(&self.locket.pool()));
         let request = self
             .http
-            .post(self.iam(&format!("{pool}/providers")))
-            .query(&[("workloadIdentityPoolProviderId", &id)])
+            .post(self.iam(&self.providers(None)))
+            .query(&[("workloadIdentityPoolProviderId", id)])
             .json(&body);
         self.operated(request)
             .await
             .map_err(|failure| failure.context(&format!("failed to create provider `{id}`")))?;
-        self.read_provider(host, name).await
+        self.get(self.providers(Some(id))).await
     }
 
-    /// Sets `host`'s provider of its bucket `name` to the fields of `fields` that differ.
-    pub(super) async fn update_provider(
-        &self,
-        host: &str,
-        name: &str,
-        fields: &Fields<Json>,
-    ) -> Call<Listed> {
-        let mut body = json!({});
-        let mut mask = Vec::new();
-        for (field, value) in fields {
-            let path = match field.as_str() {
-                DISABLED => DISABLED,
-                CONDITION => "attributeCondition",
-                ISSUER_URI => "oidc.issuerUri",
-                JWKS => "oidc.jwksJson",
-                _ => continue,
-            };
-            match path.split_once('.') {
-                Some((parent, child)) => body[parent][child] = value.clone(),
-                None => body[path] = value.clone(),
-            }
-            mask.push(path);
-        }
+    /// Sets the provider `id` to `settings`, and returns it as IAM holds it.
+    pub(super) async fn set_provider(&self, id: &str, settings: &Settings<'_>) -> Call<Held> {
+        let body = json!({
+            "disabled": settings.disabled,
+            "attributeCondition": settings.condition,
+            "oidc": { "issuerUri": settings.issuer, "jwksJson": settings.jwks },
+        });
+        let mask = "disabled,attributeCondition,oidc.issuerUri,oidc.jwksJson";
         let request = self
             .http
-            .patch(self.iam(&self.provider(host, name)))
-            .query(&[("updateMask", mask.join(","))])
+            .patch(self.iam(&self.providers(Some(id))))
+            .query(&[("updateMask", mask)])
             .json(&body);
         self.operated(request).await?;
-        self.read_provider(host, name).await
+        self.get(self.providers(Some(id))).await
     }
 
-    /// Returns `host`'s provider of its bucket `name` as the plan holds it.
-    async fn read_provider(&self, host: &str, name: &str) -> Call<Listed> {
-        let request = self.http.get(self.iam(&self.provider(host, name)));
-        let request = self.authorized(request).await?;
-        let (provider, _): (Held, _) = http::call::<Iam, _>(request).await?;
-        let id = provider.id().to_owned();
-        self.provider_listed(provider)
-            .ok_or_else(|| Failure::Refused(format!("provider `{id}` is not the locket's")))
+    /// Returns the pool or provider at `path` as IAM holds it.
+    async fn get(&self, path: String) -> Call<Held> {
+        let request = self.authorized(self.http.get(self.iam(&path))).await?;
+        let held = http::call::<Iam, _>(request).await?;
+        Ok(held)
     }
 }
 

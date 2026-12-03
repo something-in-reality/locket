@@ -32,10 +32,10 @@
 //!
 //! Every request is sent again as [`http::retry`] says: a rate limit, a 403 or 429 with
 //! `Retry-After` or with `X-RateLimit-Remaining` at zero until `X-RateLimit-Reset`, is waited out
-//! as GitHub states, and writes keep GitHub's gap of one second. Each answer is read as a type
-//! that names the members locket reads and the members it ignores; the rest are reported unread.
+//! as GitHub states, and writes keep GitHub's gap of one second.
 
-use std::collections::{BTreeMap, BTreeSet};
+use serde::de::DeserializeOwned;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::LazyLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -49,24 +49,19 @@ use secrecy::SecretString;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value as Json;
 
-use crate::forge::{self, Forge};
-use crate::http::{self, Answer, Attempt as _, CONNECT, Call, Failure, Pace, REQUEST, Unseen};
-use crate::kind::{self, Info, Step};
-use crate::plan::{Fields, Listed, Listing, fields};
-use crate::provider::{DynProvider, Provider};
-use crate::resource::Kind as ResourceKind;
+use crate::http::{self, Attempt as _, CONNECT, Failure, Pace, REQUEST};
 
 mod deploy_key;
+mod kinds;
 mod membership;
 mod organization;
 mod repository;
 
-use deploy_key::key_tokens;
+pub(crate) use deploy_key::DeployKey;
+pub use kinds::Github;
 pub(crate) use membership::Member;
-use membership::{MembershipAnswer, membership_listed};
-pub(crate) use organization::Organization;
-use organization::OrganizationAnswer;
-use repository::{ARCHIVED, RepositoryAnswer};
+pub(crate) use organization::{Organization, OrganizationAnswer};
+use repository::RepositoryAnswer;
 pub(crate) use repository::{Repository, RepositoryTable};
 
 /// GitHub's REST API.
@@ -90,124 +85,10 @@ const WRITE_GAP: Duration = Duration::from_secs(1);
 /// one GitHub token.
 static PACE: LazyLock<Pace> = LazyLock::new(|| Pace::new(WRITE_GAP));
 
-/// Returns the step of GitHub's kind `kind`.
-const fn step(kind: forge::Step) -> Step {
-    Step::Forge {
-        forge: Forge::Github,
-        kind,
-    }
-}
-
-/// A GitHub resource, with the names its owner tells it from its siblings by.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, strum::IntoStaticStr)]
-#[strum(serialize_all = "snake_case")]
-pub enum Kind {
-    /// The organization's settings.
-    Organization,
-    /// A user's membership of the organization.
-    Membership {
-        /// The user's login.
-        user: String,
-    },
-    /// A repository of the owner.
-    Repository {
-        /// The repository's name.
-        name: String,
-    },
-    /// A deploy key of a repository, by its title.
-    DeployKey {
-        /// The repository's name.
-        repository: String,
-        /// The key's title.
-        title: String,
-    },
-}
-
-impl Kind {
-    /// Returns the forge that holds the kind.
-    #[must_use]
-    pub fn forge(&self) -> Forge {
-        Forge::Github
-    }
-}
-
-impl kind::Kind for Kind {
-    /// Returns whether `self` names `listed`: a repository's name and a member's login agree in
-    /// any case, as GitHub's do, and a deploy key's title exactly.
-    fn names(&self, listed: &Kind) -> bool {
-        let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
-        match (self, listed) {
-            (Kind::Membership { user }, Kind::Membership { user: other })
-            | (Kind::Repository { name: user }, Kind::Repository { name: other }) => {
-                same(user, other)
-            }
-            (
-                Kind::DeployKey { repository, title },
-                Kind::DeployKey {
-                    repository: other,
-                    title: held,
-                },
-            ) => same(repository, other) && title == held,
-            _ => self == listed,
-        }
-    }
-
-    /// Returns whether `held`, the value of `field` GitHub holds, agrees with `declared`: a
-    /// deploy key by its type and base64, and any other value by equality.
-    fn agrees(&self, field: &str, held: Option<&Json>, declared: &Json) -> bool {
-        match (self, held) {
-            (Kind::DeployKey { .. }, Some(Json::String(held))) if field == "key" => {
-                match declared.as_str().and_then(key_tokens) {
-                    Some(declared) => key_tokens(held) == Some(declared),
-                    None => declared.as_str() == Some(held.as_str()),
-                }
-            }
-            (_, held) => held == Some(declared),
-        }
-    }
-
-    /// Returns the fields of `declared` the plan compares with `held`: of a repository held
-    /// archived, which GitHub holds read-only, `archived` alone; otherwise each.
-    fn compared(&self, held: &Fields<Json>, declared: &Fields<Json>) -> Fields<Json> {
-        let frozen = matches!(self, Kind::Repository { .. })
-            && held.get(ARCHIVED) == Some(&Json::Bool(true));
-        declared
-            .iter()
-            .filter(|(field, _)| !frozen || *field == ARCHIVED)
-            .map(|(field, value)| (field.clone(), value.clone()))
-            .collect()
-    }
-
-    /// Returns what the plan and the pass know of the kind. An organization exists with its
-    /// owner; a repository is archived, never deleted; GitHub changes none of a deploy key's
-    /// fields.
-    fn info(&self) -> &'static Info {
-        match self {
-            Kind::Organization => &organization::INFO,
-            Kind::Membership { .. } => &membership::INFO,
-            Kind::Repository { .. } => &repository::INFO,
-            Kind::DeployKey { .. } => &deploy_key::INFO,
-        }
-    }
-}
-
-impl fmt::Display for Kind {
-    /// Writes `organization`, `membership/<user>`, `repository/<name>` or
-    /// `deploy_key/<repository>/<title>`.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Kind::Organization => f.write_str("organization"),
-            Kind::Membership { user } => write!(f, "membership/{user}"),
-            Kind::Repository { name } => write!(f, "repository/{name}"),
-            Kind::DeployKey { repository, title } => write!(f, "deploy_key/{repository}/{title}"),
-        }
-    }
-}
-
 /// `<login>.toml`: a user or an organization, and its repositories.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Owner {
+pub struct Owner {
     /// An organization's settings.
     organization: Option<Organization>,
     /// An organization's members, by login.
@@ -221,41 +102,9 @@ pub(crate) struct Owner {
     repositories: BTreeMap<String, RepositoryTable>,
 }
 
-impl Owner {
-    /// Returns the client of the owner `account` on GitHub, writing with `token`.
-    pub(crate) fn client(&self, account: &str, token: SecretString) -> Box<dyn DynProvider> {
-        Box::new(Client::new(account, token))
-    }
-
-    /// Returns the resources the owner declares, each with its declared fields.
-    pub(crate) fn resources(&self) -> Vec<(Kind, Fields<Json>)> {
-        let mut resources = Vec::new();
-        if let Some(organization) = &self.organization {
-            resources.push((Kind::Organization, fields(organization)));
-        }
-        for (user, member) in &self.members {
-            let kind = Kind::Membership { user: user.clone() };
-            resources.push((kind, fields(member)));
-        }
-        for (name, repository) in &self.repositories {
-            let kind = Kind::Repository { name: name.clone() };
-            let settings = repository.settings.over(&self.repository);
-            resources.push((kind, fields(&settings)));
-            for (title, key) in &repository.deploy_keys {
-                let kind = Kind::DeployKey {
-                    repository: name.clone(),
-                    title: title.clone(),
-                };
-                resources.push((kind, fields(key)));
-            }
-        }
-        resources
-    }
-}
-
-/// Returns `value`, GitHub's answer, read as `T` ([`http::read`]).
-fn read<T: Answer>(value: Json) -> Reply<(T, Unseen)> {
-    http::read(value)
+/// Returns `value`, GitHub's answer, read as `T`.
+fn read<T: DeserializeOwned>(value: Json) -> Reply<T> {
+    serde_json::from_value(value)
         .map_err(|error| Rejected::unanswered(format!("failed to read the answer: {error}")))
 }
 
@@ -272,16 +121,6 @@ impl UserAnswer {
     fn is_organization(&self) -> bool {
         self.r#type.as_deref() == Some("Organization")
     }
-}
-
-impl Answer for UserAnswer {
-    #[rustfmt::skip]
-    const IGNORED: &'static [&'static str] = &[
-        "id", "node_id", "name", "email", "avatar_url", "gravatar_id", "url", "html_url",
-        "followers_url", "following_url", "gists_url", "starred_url", "subscriptions_url",
-        "organizations_url", "repos_url", "events_url", "received_events_url", "site_admin",
-        "starred_at", "user_view_type",
-    ];
 }
 
 /// Returns the `T` a member holds, or its default where GitHub holds `null` or leaves it out.
@@ -462,7 +301,7 @@ type Reply<T> = Result<T, Rejected>;
 /// One account's client: octocrab, authenticated as the provider's token, its owner, and the
 /// token's pace.
 #[derive(Clone)]
-pub(crate) struct Client {
+pub struct Client {
     crab: Octocrab,
     login: String,
     pace: Pace,
@@ -478,7 +317,8 @@ impl fmt::Debug for Client {
 
 impl Client {
     /// Returns the client of the owner `login` with `token`, its writes kept to [`PACE`].
-    pub(crate) fn new(login: &str, token: SecretString) -> Client {
+    #[must_use]
+    pub fn new(login: &str, token: SecretString) -> Client {
         Client {
             pace: PACE.clone(),
             ..Client::at(login, token, API)
@@ -538,13 +378,13 @@ impl Client {
         .await
     }
 
-    /// Returns the object at `route` as `T`, with the paths of its unread members.
-    async fn fetch<T: Answer>(&self, route: &str) -> Reply<(T, Unseen)> {
+    /// Returns the object at `route` as `T`.
+    async fn fetch<T: DeserializeOwned>(&self, route: &str) -> Reply<T> {
         read(self.request(&Method::GET, route, None).await?)
     }
 
     /// Returns the object at `route` as `T`, or `None` when GitHub holds none.
-    async fn find<T: Answer>(&self, route: &str) -> Reply<Option<(T, Unseen)>> {
+    async fn find<T: DeserializeOwned>(&self, route: &str) -> Reply<Option<T>> {
         match self.fetch(route).await {
             Ok(found) => Ok(Some(found)),
             Err(rejected) if rejected.is_absent() => Ok(None),
@@ -558,8 +398,8 @@ impl Client {
     }
 
     /// Returns every object of the list at `route` as `T`, following its `Link` header page by
-    /// page, with the paths of their unread members.
-    async fn list<T: Answer>(&self, route: &str) -> Reply<(Vec<T>, Unseen)> {
+    /// page.
+    async fn list<T: DeserializeOwned>(&self, route: &str) -> Reply<Vec<T>> {
         let joint = if route.contains('?') { '&' } else { '?' };
         let route = format!("/{route}{joint}per_page=100");
         let items = self
@@ -573,178 +413,40 @@ impl Client {
 
     /// Returns the owner `login`, or `None` when GitHub holds none.
     async fn owner(&self, login: &str) -> Reply<Option<UserAnswer>> {
-        let owner = self.find::<UserAnswer>(&format!("users/{login}")).await?;
-        Ok(owner.map(|(owner, _)| owner))
+        self.find(&format!("users/{login}")).await
+    }
+
+    /// Returns the owner `login` as GitHub holds it, or refuses where it holds none.
+    async fn held_owner(&self, login: &str) -> Reply<UserAnswer> {
+        self.owner(login)
+            .await?
+            .ok_or_else(|| Rejected::refused(format!("owner `{login}` not found")))
     }
 
     /// Returns whether the owner `login` is an organization.
     async fn is_organization(&self, login: &str) -> Reply<bool> {
-        let owner = self
-            .owner(login)
-            .await?
-            .ok_or_else(|| Rejected::refused(format!("owner `{login}` not found")))?;
-        Ok(owner.is_organization())
+        Ok(self.held_owner(login).await?.is_organization())
     }
 
-    /// Returns what the account holds: see [`Provider::read`]. The repositories listed are the
-    /// organization's, or the token's user's own, so each is the owner's.
-    async fn listing(&self, scope: &[&Kind]) -> Reply<Listing> {
+    /// Returns the repositories of `owner`, the client's login: the organization's, or the
+    /// token's user's own.
+    async fn repositories(&self, owner: &UserAnswer) -> Reply<Vec<RepositoryAnswer>> {
         let login = self.login.as_str();
-        let keyed: BTreeSet<&str> = scope
-            .iter()
-            .filter_map(|kind| match kind {
-                Kind::DeployKey { repository, .. } => Some(repository.as_str()),
-                _ => None,
-            })
-            .collect();
-        let mut listing = Listing::default();
-        let owner = self
-            .owner(login)
-            .await?
-            .ok_or_else(|| Rejected::refused(format!("owner `{login}` not found")))?;
-        let (repositories, unseen): (Vec<RepositoryAnswer>, _) = if owner.is_organization() {
-            let (organization, unseen): (OrganizationAnswer, _) =
-                self.fetch(&format!("orgs/{login}")).await?;
-            let id = organization.id.to_string();
-            listing.listed.push(organization.listed(id));
-            listing.unseen.extend(unseen);
-            listing.extend([self.members(login, scope).await?]);
-            self.list(&format!("orgs/{login}/repos?type=all")).await?
-        } else {
-            let organization = scope
-                .iter()
-                .any(|kind| matches!(kind, Kind::Organization | Kind::Membership { .. }));
-            if organization {
-                return Err(Rejected::refused(format!(
-                    "`{login}` is a user, not an organization"
-                )));
-            }
-            let (token, _): (UserAnswer, _) = self.fetch("user").await?;
-            if token.login != owner.login {
-                return Err(Rejected::refused(format!(
-                    "token of `{}` not permitted to list repositories of user `{login}`",
-                    token.login
-                )));
-            }
-            self.list("user/repos?affiliation=owner").await?
-        };
-        listing.unseen.extend(unseen);
-        for repository in repositories {
-            let name = repository.name.clone();
-            listing.listed.push(repository.listed());
-            if keyed.contains(name.as_str()) {
-                listing.extend([self.keys(&name).await?]);
-            }
+        if owner.is_organization() {
+            return self.list(&format!("orgs/{login}/repos?type=all")).await;
         }
-        Ok(listing)
+        let token: UserAnswer = self.fetch("user").await?;
+        if token.login != owner.login {
+            return Err(Rejected::refused(format!(
+                "token of `{}` not permitted to list repositories of user `{login}`",
+                token.login
+            )));
+        }
+        self.list("user/repos?affiliation=owner").await
     }
 
-    /// Sets `fields` of `kind`, held as `id`, and returns it as GitHub holds it: an
-    /// organization and a membership as GitHub answers the change, a repository read again. A
-    /// change's answer reports no unread member; the next read does.
-    async fn change(&self, kind: &Kind, id: &str, fields: &Fields<Json>) -> Reply<Listed> {
-        let login = &self.login;
-        match kind {
-            Kind::Organization => {
-                let route = format!("orgs/{login}");
-                let settings = Json::Object(fields.clone().into_iter().collect());
-                let answer = self.patch(&route, &settings).await?;
-                let (organization, _): (OrganizationAnswer, _) = read(answer)?;
-                Ok(organization.listed(id.to_owned()))
-            }
-            Kind::Membership { user } => {
-                let body = Json::Object(fields.clone().into_iter().collect());
-                let route = format!("orgs/{login}/memberships/{user}");
-                let answer = self.request(&Method::PUT, &route, Some(&body)).await?;
-                let (membership, _): (MembershipAnswer, _) = read(answer)?;
-                Ok(membership_listed(login, user, &membership.role))
-            }
-            Kind::Repository { name } => {
-                self.edit(name, fields).await?;
-                self.repository(name).await
-            }
-            Kind::DeployKey { .. } => {
-                unreachable!(
-                    "every field of a deploy key only a new one takes (`Info::replaced_by`)"
-                )
-            }
-        }
-    }
-
-    /// Deletes `kind`, held as `id`: see [`Provider::delete`].
-    async fn remove(&self, kind: &Kind, id: &str) -> Reply<()> {
-        let login = self.login.as_str();
-        match kind {
-            Kind::Organization => {
-                unreachable!("an organization exists with its owner (`Exists::WithParent`)")
-            }
-            Kind::Repository { .. } => {
-                unreachable!(
-                    "a repository is archived where it would be deleted (`Removal::Archive`)"
-                )
-            }
-            Kind::Membership { user } => {
-                let route = format!("orgs/{login}/memberships/{user}");
-                self.request(&Method::DELETE, &route, None).await.map(drop)
-            }
-            Kind::DeployKey { repository, .. } => {
-                let key: u64 = id
-                    .parse()
-                    .map_err(|_| Rejected::refused(format!("invalid deploy key id `{id}`")))?;
-                let route = format!("repos/{login}/{repository}/keys/{key}");
-                self.request(&Method::DELETE, &route, None).await.map(drop)
-            }
-        }
+    /// Returns the refusal of an organization's kind of an owner that is a user.
+    fn not_organization(&self) -> Rejected {
+        Rejected::refused(format!("`{}` is a user, not an organization", self.login))
     }
 }
-
-impl Provider for Client {
-    type Kind = Kind;
-
-    fn kind(kind: &ResourceKind) -> Option<&Kind> {
-        match kind {
-            ResourceKind::Forge(kind) => Some(kind),
-            _ => None,
-        }
-    }
-
-    /// Lists an organization's settings and members, the owner's repositories, and the deploy
-    /// keys of each repository `scope` names a key of, with the paths of the answers' members
-    /// locket does not read. An owner GitHub does not hold fails the read.
-    async fn read(&self, scope: &[&Kind]) -> Call<Listing> {
-        Ok(self.listing(scope).await?)
-    }
-
-    /// Creates `kind` with `fields`, and returns it as GitHub holds it. A repository is created
-    /// private, then given its declared fields, and read again until GitHub finds it.
-    async fn create(&self, kind: &Kind, fields: &Fields<Json>) -> Call<Listed> {
-        Ok(match kind {
-            Kind::Organization => {
-                unreachable!("an organization exists with its owner (`Exists::WithParent`)")
-            }
-            Kind::Membership { .. } => self.change(kind, "", fields).await?,
-            Kind::Repository { name } => {
-                self.create_repository(name, fields).await?;
-                http::found(|| self.repository(name)).await?
-            }
-            Kind::DeployKey { repository, title } => {
-                self.create_key(repository, title, fields).await?
-            }
-        })
-    }
-
-    /// Sets `fields` of `kind`, held as `held`, and returns it as GitHub holds it.
-    async fn update(&self, kind: &Kind, held: &Listed, fields: &Fields<Json>) -> Call<Listed> {
-        Ok(self.change(kind, &held.id, fields).await?)
-    }
-
-    /// Deletes `kind`, held as `id`: a membership, which cancels an invitation not yet accepted,
-    /// or a deploy key. GitHub holding none is [`Failure::Absent`].
-    async fn delete(&self, kind: &Kind, id: &str) -> Call<()> {
-        self.remove(kind, id).await?;
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests;

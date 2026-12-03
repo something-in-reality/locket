@@ -9,17 +9,22 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# `test-utils`: plans and entries a caller's test states.
+test-utils = []
+
 [dependencies]
 # An account's name, as DNS labels.
 # A DKIM record's public key.
 base64.workspace = true
+# The names a host's requirements state, and the accounts as the repository holds them.
+declaration.workspace = true
 identity.workspace = true
 # The name of the sealed secret a host's Resend domain is managed with.
 protocol.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # The fields of a provider's answer that locket's types do not read.
-serde_ignored.workspace = true
 thiserror.workspace = true
 toml.workspace = true
 # The one form a duration prints in, jiff's friendly format.

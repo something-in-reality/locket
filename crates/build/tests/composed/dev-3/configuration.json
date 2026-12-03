@@ -52,7 +52,6 @@
     "name": "dev-3",
     "platform": "aarch64-linux",
     "port": 23566,
-    "resend": {},
     "secrets": {
       "admin-password": "derived",
       "api-token": "sealed",
@@ -86,11 +85,6 @@
       "type": "none",
       "what": "/pool/etc/machine-id"
     },
-    "/home": {
-      "options": "x-initrd.mount,bind",
-      "type": "none",
-      "what": "/pool/home"
-    },
     "/home/dyl/.config/locket": {
       "options": "nofail",
       "type": "virtiofs",
@@ -110,12 +104,17 @@
       "options": "x-systemd.growfs,x-initrd.mount,noatime",
       "type": "ext4",
       "what": "/dev/disk/by-partlabel/pool"
-    },
-    "/var": {
-      "options": "x-initrd.mount,bind",
-      "type": "none",
-      "what": "/pool/var"
     }
+  },
+  "persistence": {
+    "kept": [
+      "/var/lib/nixos",
+      "/var/lib/systemd",
+      "/var/log",
+      "/var/lib/hjem",
+      "/var/lib/locket"
+    ],
+    "root": "/pool"
   },
   "sources": {
     "modules/default/ssh": "",

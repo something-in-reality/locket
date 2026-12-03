@@ -52,7 +52,7 @@ provision.workspace = true
 rpassword.workspace = true
 # The host name of the Mac `deploy` runs on, which names its darwin host.
 rustix = { workspace = true, features = ["system", "termios"] }
-# The fields and values of a planned resource.
+# The fields and values of a planned object.
 serde_json.workspace = true
 # ssh's command line and `ProxyCommand`, their words quoted for the shell.
 shlex.workspace = true
@@ -94,6 +94,8 @@ hex.workspace = true
 nix = { workspace = true, features = ["test-utils"] }
 # `test-utils`: folds of fixed values.
 protocol = { workspace = true, features = ["test-utils"] }
+# `test-utils`: plans the accounts section's tests state.
+provision = { workspace = true, features = ["test-utils"] }
 # What the in-process locket's evaluation writes a system as.
 serde.workspace = true
 toml.workspace = true

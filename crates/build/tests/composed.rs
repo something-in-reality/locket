@@ -40,13 +40,13 @@ fn composed_files_parse() {
     assert_eq!(guest.accounts.dns.values().map(Vec::len).sum::<usize>(), 2);
     let mac: Requirements =
         serde_json::from_str(&composed("laptop", "requirements.json")).expect("requirements");
-    assert_eq!(mac.accounts, provision::Requirements::default());
+    assert_eq!(mac.accounts, declaration::Requirements::default());
 }
 
 // The records the locket's own module states read as `deploy` reads them, with their proxying.
 #[test]
 fn the_lockets_records_parse() {
-    let records: provision::dns::Records =
+    let records: declaration::dns::Records =
         serde_json::from_str(&composed("locket", "records.json")).expect("records");
     let stated: Vec<_> = records.values().flatten().collect();
     assert_eq!(stated.len(), 1);
