@@ -45,7 +45,7 @@
 //!
 //! | Host | Switches by |
 //! |---|---|
-//! | NixOS | `locket switch`, a transient systemd unit started through systemd's manager over D-Bus (`systemd::switch`, `systemd::manager`). It records its trial, activates as `switch-to-configuration test`, and commits the profile and boot entry once the process has folded the log while running the target; otherwise it reactivates the previous system and the host appends a failed `Status`. systemd-boot's boot counting covers a system that fails at boot |
+//! | NixOS | `locket switch`, a transient systemd unit started through systemd's manager over D-Bus (`systemd::switch`, `systemd::manager`). It records its trial, activates as `switch-to-configuration test`, and commits the profile and boot entry once the process running the target has confirmed the trial, which its reconcile does at its own switch, reached as the next deploy reaches it (`systemd::platform`); otherwise it reactivates the previous system and the host appends a failed `Status`, whose cause is why the process had not confirmed. systemd-boot's boot counting covers a system that fails at boot |
 //! | Mac | `darwin-rebuild`'s commands, with no trial, in a process group of their own holding the lock of their output ([`darwin`]) |
 //!
 //! # Apps
@@ -56,8 +56,8 @@
 //! # State
 //!
 //! Each path a NixOS host's process writes, or has written for it, is a function of the log, of the host's
-//! closure or of what the host runs, but for the journal's cursor and the trial, facts about the
-//! machine that no record states; a Mac's are [`darwin`]'s:
+//! closure or of what the host runs, but for the journal's cursor and the trial with why it is
+//! unconfirmed, facts about the machine that no record states; a Mac's are [`darwin`]'s:
 //!
 //! | Path | Written by | A function of |
 //! |---|---|---|
@@ -68,6 +68,7 @@
 //! | `journal-cursor` | the forwarder | the journal: the last entry the log answered for |
 //! | `ssh/` | ssh's server | the host's seed and the users it carries |
 //! | `trial` | the switch and the confirming process | a switch under way |
+//! | `unconfirmed` | the process, while it has not confirmed a trial | why: its last reconcile's failure |
 //! | the opened secrets, below `/run/locket` | `locket-secrets.service`, at boot and at each switch that changes a secret | the closure's rekeyed secrets and the host's seed |
 //! | the system profile and boot entries | the switch | the systems confirmed and committed |
 //!

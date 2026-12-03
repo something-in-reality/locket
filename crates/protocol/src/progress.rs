@@ -34,8 +34,8 @@ pub enum Stage {
     Fetch,
     /// Activating the system.
     Switch,
-    /// Waiting for the host's process to reach the log while it runs the system, which confirms
-    /// the switch.
+    /// Waiting for the host's process to reach the switch while it runs the system, as the next
+    /// deploy reaches it, which confirms the switch.
     Confirm,
 }
 

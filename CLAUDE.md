@@ -256,8 +256,11 @@ number is compared. Upgrading is installing a new `locket` and deploying.
 
 ### The switch
 
-A NixOS host switches through a transient unit with a trial, confirmed once its process folds the
-log on the target; a Mac runs `darwin-rebuild`'s commands with no trial (`daemon`).
+A NixOS host switches through a transient unit with a trial. The target's process confirms it in
+its reconcile's own switch, reached as the next deploy reaches it: the log folded, the nix daemon
+answering, systemd's manager starting a transient unit over the connection it keeps. A process
+that cannot confirms nothing; it records why, and the switch fails with that cause and goes back.
+A Mac runs `darwin-rebuild`'s commands with no trial (`daemon`).
 
 ### Build jobs
 
@@ -357,6 +360,7 @@ Stored on purpose: a host's journal cursor, a switch's trial, and the mode of a 
 | A persisted value has one encoding | `protocol/tests/golden.rs` and each format's known-answer test |
 | Nix reads what Rust writes, and Rust what Nix writes | `build/tests/configuration/`, `BLESS=1`; `build/tests/composed/`, the `configuration` check's `composed` |
 | Failures are records | `deploy::locket::{failed_build, failed_switch}`; the log client's and the daemon's tests |
+| A trial confirms only a process that can take the next deploy | `daemon`'s `systemd::platform` tests `trial_is_confirmed_by_the_reconcile_that_reaches_its_switch` and `trial_stays_unconfirmed_while_systemd_refuses_a_call`, over a fake systemd that refuses what systemd refuses |
 | Derived, not stored | `deploy::locket::wiped_state`; the builder's out-link test |
 
 ## Where the next thing goes
