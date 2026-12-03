@@ -255,10 +255,15 @@ fn keys(
                 .services
                 .get(name)
                 .ok_or_else(|| {
-                    Error::declared(format!(
-                        "Resend key `{name}` of host `{host}` for `{domain}` not found: no module \
-                         the host lists holds `<part>/secrets/{name}.secret`"
-                    ))
+                    Error::declared_with_help(
+                        format!(
+                            "Resend key `{name}` of host `{host}` for `{domain}` not found in any \
+                             module of the host"
+                        ),
+                        format!(
+                            "seal it with `locket seal modules/<module>/<part>/secrets/{name}.secret`"
+                        ),
+                    )
                 })?;
             let key = opened(host, secret).ok_or_else(|| {
                 Error::declared(format!(

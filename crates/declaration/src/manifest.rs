@@ -542,10 +542,7 @@ mod tests {
         assert_eq!(held("a"), [Role::Log, Role::Object]);
         assert_eq!(held("b"), [Role::Object, Role::Builder]);
         for (roles, named) in [
-            (
-                "store = []",
-                "missing host of role `store`",
-            ),
+            ("store = []", "missing host of role `store`"),
             (
                 "store = \"a\"",
                 "unsupported host `a`: expected a list, `[\"a\"]`",
