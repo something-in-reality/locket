@@ -15,6 +15,7 @@ mod deploy;
 mod image;
 mod layout;
 mod live;
+mod logs;
 mod new;
 mod reach;
 mod read;
@@ -208,6 +209,17 @@ locket/LOCKET/HOST.raw below the cache directory ($XDG_CACHE_HOME, else
 creates the others: a Mac, run on it; a guest, run on its hypervisor; a cloud
 host's instance.";
 
+/// What `logs` prints.
+const LOGS: &str = "\
+Reads the host's journal through its locket process, without a shell on it,
+and prints one entry per line: time, unit, priority, message. A time is an
+RFC 3339 timestamp or a span before now, such as `1h`.
+
+Examples:
+  locket logs exeter                         every unit
+  locket logs exeter stalwart --since 1h     one unit, the last hour
+  locket logs exeter locket --follow         and each new entry";
+
 /// The topics and examples of `log`.
 const LOG: &str = "\
 Prints one record per line: offset, time, author, payload.
@@ -317,6 +329,23 @@ enum Command {
     Image {
         /// Host to build: [LOCKET/]HOST
         host: HostRef,
+    },
+    /// Print a host's journal
+    #[command(after_help = LOGS)]
+    Logs {
+        /// Host whose journal to print: [LOCKET/]HOST
+        host: HostRef,
+        /// Unit whose entries to print, as `journalctl --unit` names it [default: every unit]
+        unit: Option<String>,
+        /// Print entries from TIME on
+        #[arg(long, value_name = "TIME")]
+        since: Option<logs::Moment>,
+        /// Print entries up to TIME
+        #[arg(long, value_name = "TIME")]
+        until: Option<logs::Moment>,
+        /// Keep printing entries as the journal receives them
+        #[arg(short, long)]
+        follow: bool,
     },
     /// Print the locket's log
     #[command(hide = true, after_help = LOG)]
@@ -430,6 +459,13 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
         Command::Seal { path, from } => seal::run(settings, &path, from.as_deref())?,
         Command::Update { input } => update::run(settings, input).await?,
         Command::Image { host } => image::run(settings, &host).await?,
+        Command::Logs {
+            host,
+            unit,
+            since,
+            until,
+            follow,
+        } => logs::run(settings, &host, unit, since, until, follow).await?,
         Command::Log { topic, follow } => read::run(settings, topic, follow).await?,
         Command::Help { all: true, .. } => every_command().print_help()?,
         Command::Help {
@@ -501,7 +537,7 @@ mod tests {
         assert_eq!(
             listed,
             [
-                "deploy", "diff", "status", "ssh", "new", "seal", "update", "image"
+                "deploy", "diff", "status", "ssh", "new", "seal", "update", "image", "logs"
             ]
         );
         assert!(help.trim_end().ends_with(PLUMBING), "{help}");

@@ -16,7 +16,7 @@ use log::{Log, Offset, Record, Undecoded};
 use protocol::admission::Client;
 use protocol::{Declaration, Relay};
 
-use crate::settings::{self, Settings, Source};
+use crate::settings::{self, HostRef, Settings, Source};
 
 /// How long a closing endpoint waits for its connections to drain. A connection's close frame
 /// leaves as the endpoint closes and its peer answers none; iroh then holds the endpoint through
@@ -37,6 +37,19 @@ impl Reach {
     /// key and binds as [`Reach::new`] binds, admitting no host.
     pub(crate) async fn open(settings: &Settings) -> Result<Reach> {
         Reach::at(&settings::root()?, &settings.source(None)?).await
+    }
+
+    /// Binds as [`Reach::open`] does, for the locket `host` names, admitting `host`, and returns
+    /// the reach with the host's id.
+    pub(crate) async fn admitting(
+        settings: &Settings,
+        host: &HostRef,
+    ) -> Result<(Reach, Id<Host>)> {
+        let root = settings::root()?;
+        let membership = settings.source(host.locket.as_ref())?.membership(&root)?;
+        let id = root.child(membership.name()).child(&host.host).id();
+        let endpoint = endpoint(&membership);
+        Ok((Reach::new(&membership, &root, [id], endpoint).await?, id))
     }
 
     /// Binds as [`Reach::open`] does, for the locket at `source` under the key `root`.

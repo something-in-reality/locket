@@ -32,6 +32,8 @@ identity.workspace = true
 # The live lines `deploy` redraws while hosts build and switch.
 indicatif.workspace = true
 iroh.workspace = true
+# The client of a host's journal query.
+irpc.workspace = true
 # The one form a duration prints in, jiff's friendly format.
 jiff.workspace = true
 # The temporary tag that holds each closure `deploy` adds until a store tags it.
