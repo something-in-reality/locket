@@ -7,14 +7,14 @@
 //!   [`Declaration`] of the [`Topology`] and each host's [`Build`]; a builder appends a [`Deploy`]
 //!   for each build it is assigned, and a darwin host builds its own; each host appends a
 //!   [`Status`] of the system it runs and a [`Diagnostic`] per journal entry of locket's units;
-//!   a builder and each host append [`Progress`] as a host's way to its system goes on; the host
-//!   running an app appends its [`app::Entry`]s on the app's own topics and its [`app::Position`];
-//!   a signed process submits a [`job::Job`], and the builder that takes it appends its
+//!   a builder and each host append [`Progress`] as a host's way to its system goes on; a host
+//!   running an app appends its [`app::Entry`]s and [`app::Position`]s on the app's own topics
+//!   and its [`app::Load`]; a signed process submits a [`job::Job`], and the builder that takes it appends its
 //!   [`job::Run`]s.
 //! - [`Topology`]: the hosts and their [`Roles`], which decide the locket's hosts, the blob
 //!   providers, and the writers of `deploy` and `run` (the builders) and of `status`, `diagnostic`,
-//!   `progress`, `position` and the apps' topics (every host). A signed process writes every
-//!   other topic.
+//!   `progress`, `load` and the apps' topics (every host). A signed process writes every other
+//!   topic.
 //! - [`admission`]: who reaches a host's endpoint and what they may do there.
 //! - [`journal`]: the query of a host's journal, which its process answers from journald.
 //! - [`Relay`]: the relay preset every endpoint of a locket is built with.

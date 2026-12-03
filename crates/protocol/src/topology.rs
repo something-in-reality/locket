@@ -9,7 +9,7 @@ use serde::de::{self, IgnoredAny, MapAccess, Visitor};
 use serde::ser::SerializeMap as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::app::{self, Load, Position};
+use crate::app::{self, Load};
 use crate::deploy::Deploy;
 use crate::diagnostic::Diagnostic;
 use crate::error::{Error, Result};
@@ -160,11 +160,11 @@ pub(crate) enum Writers {
 
 impl Writers {
     /// Returns the writers of `topic` if hosts author it: `deploy` and `run` the builders, `status`,
-    /// `diagnostic`, `progress`, `position`, `load` and an app's topic every host.
+    /// `diagnostic`, `progress`, `load` and an app's topic every host.
     pub(crate) fn of(topic: &str) -> Option<Writers> {
         match topic {
             Deploy::TOPIC | Run::TOPIC => Some(Writers::Role(Role::Builder)),
-            Status::TOPIC | Diagnostic::TOPIC | Progress::TOPIC | Position::TOPIC | Load::TOPIC => {
+            Status::TOPIC | Diagnostic::TOPIC | Progress::TOPIC | Load::TOPIC => {
                 Some(Writers::Hosts)
             }
             topic if app::is_app_topic(topic) => Some(Writers::Hosts),

@@ -1,12 +1,13 @@
-//! An app's records: [`Entry`], a value of the app's state on one of its topics, and
-//! [`Position`], how far the app has handled the log; [`Changelog`] and [`Positions`], their
-//! folds. [`Load`] is a host's record of the apps it runs that failed to load, and [`Loads`] its
-//! fold.
+//! An app's records: [`Entry`], a record of one of the app's topics, and [`Position`], its
+//! acknowledgement of a record of one of its inputs; [`Changelog`] and [`Positions`], their
+//! folds. [`Load`] is a host's record of the apps it runs, and [`Loads`] its fold.
 //!
-//! An app's state is its own topics, `<app>/<name>`, each read as a Kafka Streams changelog
-//! topic: the newest entry of a key is the key's value. A host hands the app a record, and commits
-//! the entries it returns and its new `Position` in one batch, so the app's state and its position
-//! move together.
+//! An app is a function from a record of an input to records of its own topics, `<app>/<name>`.
+//! A host hands a record to the app and commits the entries it answered with and their
+//! [`Position`] in one batch on the app's topic `<app>/position`, conditional on that topic's
+//! newest record: of hosts handing one record at once one commits, so each record's entries are
+//! committed once. Each topic is read as a Kafka Streams changelog topic: the newest entry of a
+//! key is the key's value.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -15,56 +16,60 @@ use iroh_blobs::Hash;
 use log::{Offset, Payload, Record};
 use serde::{Deserialize, Serialize};
 
-/// One value of an app's state on one of its topics: `key`'s value, or none where the entry
-/// deletes the key, and every blob the value names.
+/// The name of an app's topic of acknowledgements, `<app>/position`; no other topic of the app
+/// takes it.
+pub const POSITION: &str = "position";
+
+/// A record of one of an app's topics: `key`'s value, or none where the entry deletes the key, and
+/// every blob the value names.
 ///
-/// The host keeps each blob a key's newest entry names, and reads an app only blobs named by the
-/// records it hands it; a blob named only inside `value` is neither kept nor readable.
+/// The value is the WAVE text of a value of the topic's WIT type, as wasmtime writes it. The host
+/// keeps each blob a key's newest entry names, and hands an app only blobs named by the record it
+/// hands it; a blob named only inside `value` is neither kept nor readable.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
     /// The key, as the app encodes it.
     pub key: Vec<u8>,
-    /// The value, as the app encodes it, or none for a deleted key.
-    pub value: Option<Vec<u8>>,
+    /// The value, or none for a deleted key.
+    pub value: Option<String>,
     /// The blobs the value names.
     pub blobs: Vec<Hash>,
 }
 
 impl Format for Entry {
     const NAME: &'static str = "an app's entry";
+    const VERSION: u32 = 2;
 }
 
-/// How far an app has handled one of its inputs: the offset of the newest record of `input` its
-/// host has handed it and committed the outputs of, and the app's topics that commit wrote.
+/// An app's acknowledgement of the record at `handled` of `input`, committed in the batch of the
+/// entries handling it wrote, on the app's topic `<app>/position`.
 ///
-/// Appended in the batch of the entries it covers, so a host that restarts hands the app the
-/// records of `input` after `handled` again, and none twice once committed. Each input has its
-/// own, so a record a topic's fold delivers late is still handed.
+/// `committed` is the input's committed offset as Kafka's consumer commits it: every record of
+/// `input` before it is acknowledged, so a fold holds the acknowledgements at or after it alone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Position {
-    /// The app.
-    pub app: Name,
-    /// The topic handed.
+    /// The input.
     pub input: String,
-    /// The offset of the newest record of `input` handled.
+    /// The offset of the record acknowledged.
     pub handled: Offset,
+    /// The offset before which every record of `input` is acknowledged.
+    pub committed: Offset,
     /// The app's topics the batch wrote.
     pub topics: BTreeSet<String>,
 }
 
 impl Format for Position {
     const NAME: &'static str = "an app's position";
+    const VERSION: u32 = 2;
 }
 
-impl Payload for Position {
-    const TOPIC: &'static str = "position";
-}
-
-/// A host's record of the apps it runs: each app that failed to load, with why; none when every
-/// app loaded. The host is its author, and appends one as its process starts when it differs from
-/// its newest, so its newest holds of the apps it runs now.
+/// A host's record of the apps it runs: each one, and each that failed to load, with why. The
+/// host is its author, and appends one as its process starts when it differs from its newest, so
+/// its newest holds of the apps it runs now.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Load {
+    /// Every app the host runs, those that failed to load among them.
+    pub apps: BTreeSet<Name>,
     /// Each app that failed to load, with why: its component failed to compile or link, or it
     /// exports no handler of what its file states.
     pub failed: BTreeMap<Name, String>,
@@ -97,12 +102,27 @@ impl Loads {
         let record = self.0.get(&EndpointId::from(host))?;
         Some(&record.payload)
     }
+
+    /// Returns every app a host's newest `Load` names.
+    #[must_use]
+    pub fn apps(&self) -> BTreeSet<&Name> {
+        let loads = self.0.values();
+        loads.flat_map(|record| &record.payload.apps).collect()
+    }
 }
 
-/// Returns the topic of `app`'s state named `name`: `<app>/<name>`.
+/// Returns the topic of `app` named `name`: `<app>/<name>`.
 #[must_use]
 pub fn topic(app: &Name, name: &str) -> String {
     format!("{app}/{name}")
+}
+
+/// Returns whether `app` is a WIT namespace, which the package of its topics, `<app>:topics`,
+/// needs: each word between `-` starts with a letter.
+#[must_use]
+pub fn is_namespace(app: &Name) -> bool {
+    let mut words = app.as_str().split('-');
+    words.all(|word| word.starts_with(|c: char| c.is_ascii_lowercase()))
 }
 
 /// Returns whether `topic` is an app's: it holds a `/`, which no other topic does.
@@ -133,12 +153,6 @@ impl Changelog {
             .filter(|record| record.payload.value.is_some())
     }
 
-    /// Returns the offset of the newest entry folded in.
-    #[must_use]
-    pub fn newest(&self) -> Option<Offset> {
-        self.0.values().map(|record| record.offset).max()
-    }
-
     /// Returns each blob a key's newest entry names, with that entry's author, the host that
     /// produced it: the blobs the locket keeps for the topic.
     pub fn blobs(&self) -> impl Iterator<Item = (Hash, EndpointId)> + '_ {
@@ -151,55 +165,66 @@ impl Changelog {
     }
 }
 
-/// The `position` topic folded: each app's newest position on each input, and every topic its
-/// commits wrote.
+/// An app's topic `<app>/position` folded: each input's committed offset and the records
+/// acknowledged at or after it, every topic the app's batches wrote, and the topic's newest
+/// record, which a commit is conditional on.
 #[derive(Debug, Clone, Default)]
-pub struct Positions(BTreeMap<Name, Held>);
-
-/// One app's newest handled offset of each input, and its topics.
-#[derive(Debug, Clone, Default)]
-struct Held {
-    handled: BTreeMap<String, Offset>,
+pub struct Positions {
+    inputs: BTreeMap<String, Acknowledged>,
     topics: BTreeSet<String>,
+    newest: Option<Offset>,
+}
+
+/// One input's committed offset and the records acknowledged at or after it.
+#[derive(Debug, Clone, Default)]
+struct Acknowledged {
+    committed: Offset,
+    above: BTreeSet<Offset>,
 }
 
 impl Positions {
-    /// Folds `record` in: the app's handled offset of its input moves forward, and its topics
-    /// gain the record's.
+    /// Folds `record` in: its input's committed offset moves forward, its record is acknowledged,
+    /// and the app's topics gain the record's.
     pub fn insert(&mut self, record: Record<Position>) {
         let Position {
-            app,
             input,
             handled,
+            committed,
             topics,
         } = record.payload;
-        let held = self.0.entry(app).or_default();
-        let offset = held.handled.entry(input).or_insert(handled);
-        *offset = (*offset).max(handled);
-        held.topics.extend(topics);
+        let acknowledged = self.inputs.entry(input).or_default();
+        acknowledged.committed = acknowledged.committed.max(committed);
+        acknowledged.above.insert(handled);
+        let committed = acknowledged.committed;
+        acknowledged.above.retain(|offset| *offset >= committed);
+        self.topics.extend(topics);
+        self.newest = self.newest.max(Some(record.offset));
     }
 
-    /// Returns the offset of the newest record of `input` that `app` has handled, or none before
-    /// its first.
+    /// Returns whether the record at `offset` of `input` is acknowledged.
     #[must_use]
-    pub fn handled(&self, app: &Name, input: &str) -> Option<Offset> {
-        self.0.get(app)?.handled.get(input).copied()
+    pub fn is_acknowledged(&self, input: &str, offset: Offset) -> bool {
+        self.inputs.get(input).is_some_and(|acknowledged| {
+            offset < acknowledged.committed || acknowledged.above.contains(&offset)
+        })
     }
 
-    /// Returns `app`'s topics.
-    pub fn topics_of(&self, app: &Name) -> impl Iterator<Item = &str> {
-        let topics = self
-            .0
-            .get(app)
-            .into_iter()
-            .flat_map(|held| held.topics.iter());
-        topics.map(String::as_str)
+    /// Returns the offset before which every record of `input` is acknowledged.
+    #[must_use]
+    pub fn committed(&self, input: &str) -> Offset {
+        let acknowledged = self.inputs.get(input);
+        acknowledged.map_or_else(Offset::default, |acknowledged| acknowledged.committed)
     }
 
-    /// Returns every app's topics.
+    /// Returns the offset of the topic's newest record, none while it is empty.
+    #[must_use]
+    pub fn newest(&self) -> Option<Offset> {
+        self.newest
+    }
+
+    /// Returns the app's topics.
     pub fn topics(&self) -> impl Iterator<Item = &str> {
-        let topics = self.0.values().flat_map(|held| held.topics.iter());
-        topics.map(String::as_str)
+        self.topics.iter().map(String::as_str)
     }
 }
 
@@ -221,7 +246,7 @@ mod tests {
     fn entry(key: &str, value: Option<&str>, blobs: &[u8]) -> Entry {
         Entry {
             key: key.as_bytes().to_vec(),
-            value: value.map(|value| value.as_bytes().to_vec()),
+            value: value.map(str::to_owned),
             blobs: blobs
                 .iter()
                 .map(|byte| Hash::from_bytes([*byte; 32]))
@@ -235,14 +260,14 @@ mod tests {
     #[test]
     fn changelog_holds_each_keys_newest_entry() {
         let mut changelog = Changelog::default();
-        changelog.insert(at(1, entry("page", Some("one"), &[1])));
-        changelog.insert(at(2, entry("logo", Some("png"), &[2])));
-        changelog.insert(at(3, entry("page", Some("two"), &[3])));
-        changelog.insert(at(1, entry("page", Some("one"), &[1])));
+        changelog.insert(at(1, entry("page", Some("\"one\""), &[1])));
+        changelog.insert(at(2, entry("logo", Some("\"png\""), &[2])));
+        changelog.insert(at(3, entry("page", Some("\"two\""), &[3])));
+        changelog.insert(at(1, entry("page", Some("\"one\""), &[1])));
         let value = changelog
             .get(b"page")
             .map(|record| record.payload.value.clone());
-        assert_eq!(value, Some(Some(b"two".to_vec())));
+        assert_eq!(value, Some(Some("\"two\"".to_owned())));
         let kept: BTreeSet<Hash> = changelog.blobs().map(|(blob, _)| blob).collect();
         assert_eq!(kept, [2, 3].map(|byte| Hash::from_bytes([byte; 32])).into());
 
@@ -250,11 +275,21 @@ mod tests {
         assert!(changelog.get(b"logo").is_none());
         let kept: BTreeSet<Hash> = changelog.blobs().map(|(blob, _)| blob).collect();
         assert_eq!(kept, [Hash::from_bytes([3; 32])].into());
-        assert_eq!(changelog.newest(), Some(Offset::from(4)));
+    }
+
+    // An app's name is a WIT namespace when each word between `-` starts with a letter.
+    #[test]
+    fn namespaces_start_each_word_with_a_letter() {
+        let namespace = |app: &str| is_namespace(&app.parse().expect("a name"));
+        assert!(namespace("site"));
+        assert!(namespace("app-template2"));
+        assert!(!namespace("dev-3"));
+        assert!(!namespace("3d"));
+        assert!(!namespace("a--b"));
     }
 
     // A host's newest load is its own: an older record delivered late changes nothing, and
-    // another host's is apart.
+    // another host's is apart; the apps are every one a host's newest names.
     #[test]
     fn loads_hold_each_hosts_newest() {
         let locket =
@@ -265,41 +300,59 @@ mod tests {
             author: EndpointId::from(host),
             ..at(offset, load)
         };
+        let [site, feed]: [Name; 2] = ["site", "feed"].map(|name| name.parse().expect("a name"));
         let failed = Load {
-            failed: BTreeMap::from([("site".parse().expect("a name"), "no component".to_owned())]),
+            apps: BTreeSet::from([site.clone()]),
+            failed: BTreeMap::from([(site.clone(), "no component".to_owned())]),
+        };
+        let running = Load {
+            apps: BTreeSet::from([site.clone(), feed.clone()]),
+            failed: BTreeMap::new(),
         };
         let mut loads = Loads::default();
         loads.insert(by(host, 3, failed.clone()));
         loads.insert(by(host, 7, Load::default()));
         loads.insert(by(host, 3, failed.clone()));
-        loads.insert(by(other, 5, failed.clone()));
+        loads.insert(by(other, 5, running.clone()));
         assert_eq!(loads.of(host), Some(&Load::default()));
-        assert_eq!(loads.of(other), Some(&failed));
+        assert_eq!(loads.of(other), Some(&running));
+        assert_eq!(loads.apps(), BTreeSet::from([&feed, &site]));
     }
 
-    // An app's handled offset of each input only moves forward, and its topics are every topic
-    // its commits wrote.
+    // A record is acknowledged once its position is folded, in any order and however often; the
+    // committed offset only moves forward and acknowledges every record before it, so the fold
+    // keeps only the acknowledgements at or after it.
     #[test]
-    fn positions_hold_each_inputs_newest_offset_and_every_topic() {
-        let app: Name = "site".parse().expect("a name");
-        let position = |input: &str, handled, topics: &[&str]| Position {
-            app: app.clone(),
+    fn positions_acknowledge_records_in_any_order() {
+        let position = |input: &str, handled, committed, topics: &[&str]| Position {
             input: input.to_owned(),
             handled: Offset::from(handled),
-            topics: topics.iter().map(|name| topic(&app, name)).collect(),
+            committed: Offset::from(committed),
+            topics: topics.iter().map(|name| (*name).to_owned()).collect(),
         };
         let mut positions = Positions::default();
-        positions.insert(at(5, position("feed/a", 4, &["pages"])));
-        positions.insert(at(9, position("feed/a", 8, &["visits"])));
-        positions.insert(at(10, position("feed/b", 3, &[])));
-        positions.insert(at(5, position("feed/a", 4, &["pages"])));
-        assert_eq!(positions.handled(&app, "feed/a"), Some(Offset::from(8)));
-        assert_eq!(positions.handled(&app, "feed/b"), Some(Offset::from(3)));
-        assert_eq!(positions.handled(&app, "feed/c"), None);
-        assert_eq!(positions.topics_of(&app).count(), 2);
+        assert_eq!(positions.newest(), None);
+        positions.insert(at(20, position("feed/a", 9, 4, &["site/pages"])));
+        positions.insert(at(21, position("feed/a", 4, 5, &["site/visits"])));
+        positions.insert(at(22, position("feed/b", 3, 0, &[])));
+        positions.insert(at(20, position("feed/a", 9, 4, &["site/pages"])));
+        let acknowledged = |positions: &Positions, input, offset| {
+            positions.is_acknowledged(input, Offset::from(offset))
+        };
+        assert!(acknowledged(&positions, "feed/a", 4));
+        assert!(acknowledged(&positions, "feed/a", 9));
+        assert!(!acknowledged(&positions, "feed/a", 5));
+        assert!(acknowledged(&positions, "feed/b", 3));
+        assert!(!acknowledged(&positions, "feed/c", 0));
+        assert_eq!(positions.committed("feed/a"), Offset::from(5));
+        assert_eq!(positions.newest(), Some(Offset::from(22)));
+
+        positions.insert(at(23, position("feed/a", 5, 10, &[])));
+        assert_eq!(positions.committed("feed/a"), Offset::from(10));
+        assert!(positions.inputs["feed/a"].above.is_empty());
+        assert!(acknowledged(&positions, "feed/a", 9));
         let topics: Vec<&str> = positions.topics().collect();
         assert_eq!(topics, ["site/pages", "site/visits"]);
         assert!(topics.iter().all(|topic| is_app_topic(topic)));
-        assert!(!is_app_topic(Position::TOPIC));
     }
 }

@@ -19,7 +19,7 @@ impl Offset {
     ///
     /// Panics past 2^64 records.
     #[must_use]
-    pub(crate) fn next(self) -> Offset {
+    pub fn next(self) -> Offset {
         Offset(
             self.0
                 .checked_add(1)

@@ -31,8 +31,8 @@ pub enum Error {
         #[source]
         source: Source,
     },
-    /// The component imports what no host provides, or exports neither `wasi:http/handler` nor
-    /// `locket:app/handler`.
+    /// The component's topics are refused, it imports what no host provides, or it exports
+    /// neither `wasi:http/handler` nor a topic.
     #[error("unknown app `{app}`")]
     Link {
         /// The app.
@@ -56,13 +56,25 @@ pub enum Error {
         /// The status the caller answers with.
         status: StatusCode,
     },
-    /// The app exports no `export`, which the call needs.
+    /// The app exports no `export`, which the call needs: `wasi:http/handler`, or the topic of a
+    /// record.
     #[error("app `{app}` exports no `{export}`")]
     Unexported {
         /// The app.
         app: Name,
         /// The export.
-        export: &'static str,
+        export: String,
+    },
+    /// A record's value is no value of the type the app's `handle` of its topic takes.
+    #[error("a record of `{topic}` is no value of the type app `{app}` takes")]
+    Invalid {
+        /// The app.
+        app: Name,
+        /// The record's topic.
+        topic: String,
+        /// Why the value's WAVE text does not parse as the type.
+        #[source]
+        source: wasmtime::component::wasm_wave::parser::ParserError,
     },
     /// The app sent no response headers within [`RESPONSE`](crate::RESPONSE), or handled no record within
     /// [`HANDLE`](crate::HANDLE): `bound`.
@@ -73,8 +85,8 @@ pub enum Error {
         /// The time it had.
         bound: Duration,
     },
-    /// The app trapped, answered with an error code instead of a response, or answered a record
-    /// with outputs the host refuses.
+    /// The app trapped, answered with an error code instead of a response, or appended a record
+    /// the host refuses.
     #[error("app `{app}` failed to answer")]
     Failed {
         /// The app.
@@ -102,6 +114,7 @@ impl Error {
             | Error::Compile { .. }
             | Error::Link { .. }
             | Error::Unexported { .. }
+            | Error::Invalid { .. }
             | Error::Refused { .. }
             | Error::Failed { .. }
             | Error::Body { .. } => false,
