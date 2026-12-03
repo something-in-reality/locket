@@ -1241,12 +1241,7 @@ mod tests {
         for records in [[record.clone(), record], [long, short]] {
             let stated = serde_json::from_value(json!({ "v6.012.dev": records })).expect("records");
             let refused = zone()
-                .with_requirements(
-                    &dev(),
-                    &stated,
-                    &BTreeMap::new(),
-                    &Keys::default(),
-                )
+                .with_requirements(&dev(), &stated, &BTreeMap::new(), &Keys::default())
                 .expect_err("one record twice");
             assert!(matches!(refused, Error::Declared(_)), "{refused:?}");
         }
