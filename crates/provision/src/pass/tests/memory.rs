@@ -616,11 +616,16 @@ fn forge() -> Declared {
                                "priority": 10 }] },
         "ports": [],
         "resend": {},
+        "buckets": {},
     }))
     .expect("the requirements");
     declaration(&[
         ("cloudflare", "012.dev", &[]),
-        ("google-cloud", fixtures::PROJECT, &[]),
+        (
+            "google-cloud",
+            fixtures::PROJECT,
+            &["number = 123456789012"],
+        ),
     ])
     .with_hosts(&fixtures::dev(), [host])
     .expect("the cloud host")

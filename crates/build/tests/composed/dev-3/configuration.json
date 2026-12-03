@@ -19,6 +19,7 @@
         "source": "users/dyl/home/.config/git/config"
       }
     ],
+    "google-cloud": {},
     "hypervisor": {
       "shares": [
         "code",

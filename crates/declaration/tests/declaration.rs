@@ -947,11 +947,11 @@ async fn cost_reads_the_lockets_projects_and_those_naming_an_export() {
     .assert_eq(&refusals.join("\n"));
     let projects = infrastructure.join("accounts/google-cloud");
     fs::create_dir_all(&projects).expect("the provider's directory");
-    fs::write(projects.join("plain.toml"), "").expect("a project");
-    fs::write(projects.join("unused.toml"), "").expect("a project");
+    fs::write(projects.join("plain.toml"), "number = 2\n").expect("a project");
+    fs::write(projects.join("unused.toml"), "number = 3\n").expect("a project");
     fs::write(
         projects.join("billed.toml"),
-        "billing-export = \"billed.billing\"\n",
+        "number = 1\nbilling-export = \"billed.billing\"\n",
     )
     .expect("a project");
     let costs = declaration::cost(infrastructure, &known_root(), Some(&file))
@@ -1114,7 +1114,7 @@ async fn cloud_hosts_declare_their_projects_resources() {
     });
     let projects = dir.path().join("accounts/google-cloud");
     fs::create_dir_all(&projects).expect("the provider");
-    fs::write(projects.join("acme-infra.toml"), "").expect("the project");
+    fs::write(projects.join("acme-infra.toml"), "number = 123456789012\n").expect("the project");
     let declaration = open(dir.path()).expect("the declaration");
     let forge = declaration.host(&name("forge")).expect("the cloud host");
     assert!(matches!(forge.machine(), Machine::Cloud(_)));
@@ -1198,7 +1198,7 @@ fn the_bucket_is_declared_by_the_lockets_file() {
     });
     let projects = dir.path().join("accounts/google-cloud");
     fs::create_dir_all(&projects).expect("the provider");
-    fs::write(projects.join("acme-infra.toml"), "").expect("the project");
+    fs::write(projects.join("acme-infra.toml"), "number = 123456789012\n").expect("the project");
     let requirements = BTreeMap::from([(name("forge"), Requirements::default())]);
     let (records, previous) = (Records::new(), BTreeMap::new());
     let declared = |dir: &Path| {
@@ -1301,7 +1301,7 @@ fn with_gateway(dir: &Path) {
     });
     let projects = dir.join("accounts/google-cloud");
     fs::create_dir_all(&projects).expect("the provider");
-    fs::write(projects.join("acme-infra.toml"), "").expect("the project");
+    fs::write(projects.join("acme-infra.toml"), "number = 123456789012\n").expect("the project");
 }
 
 // A host that runs an app stating a `domain` needs `gateway`: without it the locket is refused,
@@ -1389,7 +1389,7 @@ fn entries_nothing_names_are_listed() {
     .expect("an app");
     let projects = dir.path().join("accounts/google-cloud");
     fs::create_dir_all(&projects).expect("the provider");
-    fs::write(projects.join("spare.toml"), "").expect("a project");
+    fs::write(projects.join("spare.toml"), "number = 123456789012\n").expect("a project");
     fs::write(projects.join("token.secret"), "").expect("the provider's token");
     let declaration = open(dir.path()).expect("the declaration");
     assert_eq!(
@@ -1408,7 +1408,7 @@ fn entries_nothing_names_are_listed() {
         text + "\n[hosts.edge]\nsystem = { project = \"acme-infra\", zone = \"us-central1-a\", \
                 machine-type = \"c4a-standard-1\", disk = \"20GiB\" }\n"
     });
-    fs::write(projects.join("acme-infra.toml"), "").expect("the project");
+    fs::write(projects.join("acme-infra.toml"), "number = 123456789012\n").expect("the project");
     let declaration = open(dir.path()).expect("the declaration");
     assert_eq!(
         declaration.unnamed().expect("the chain's files"),

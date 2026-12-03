@@ -19,6 +19,7 @@ bip39.workspace = true
 # the key material they derive from.
 blake3 = { workspace = true, features = ["zeroize"] }
 ed25519-dalek.workspace = true
+p256.workspace = true
 fs-err.workspace = true
 getrandom.workspace = true
 hex.workspace = true

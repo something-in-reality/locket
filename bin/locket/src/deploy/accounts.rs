@@ -656,7 +656,7 @@ pub(super) mod tests {
             Source {
                 provider: "google-cloud",
                 account: "acme-infra",
-                text: "",
+                text: "number = 123456789012",
             },
         ])
         .expect("the accounts");
@@ -687,6 +687,7 @@ pub(super) mod tests {
             ] },
             "ports": [],
             "resend": {},
+            "buckets": {},
         }))
         .expect("the requirements");
         let required = |module: Option<&provision::Requirements>| {
@@ -1104,7 +1105,7 @@ pub(super) mod tests {
         let project = Source {
             provider: "google-cloud",
             account: "acme-infra",
-            text: "",
+            text: "number = 123456789012",
         };
         let declaration = Declared::new([project])
             .expect("the project")

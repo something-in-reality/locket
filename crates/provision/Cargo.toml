@@ -24,6 +24,8 @@ thiserror.workspace = true
 toml.workspace = true
 # The one form a duration prints in, jiff's friendly format.
 jiff.workspace = true
+# The ES256 tokens a host signs for its buckets, and the JWKS of their public keys.
+p256.workspace = true
 tokio = { workspace = true, features = ["sync", "time", "rt", "fs", "io-util"] }
 futures-util.workspace = true
 # Cloudflare's retry: exponential backoff with jitter, adjusted to `Retry-After`.

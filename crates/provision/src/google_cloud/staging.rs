@@ -21,6 +21,7 @@ use reqwest::{Method, RequestBuilder, StatusCode};
 use serde_json::{Value as Json, json};
 use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
 
+use super::buckets::BUCKET_LABEL;
 use super::undeclared::Bucket;
 use super::{BootImage, Client, HOST_LABEL, Images, Kind, called};
 use crate::google;
@@ -137,7 +138,8 @@ impl Client<'_> {
         Ok(self.staging_buckets(buckets))
     }
 
-    /// Returns each staging bucket of the locket's among `buckets`, by the host it stages.
+    /// Returns each staging bucket of the locket's among `buckets`, by the host it stages: one
+    /// labelled with a host and no bucket's name ([`BUCKET_LABEL`]).
     pub(super) fn staging_buckets(
         &self,
         buckets: impl IntoIterator<Item = Bucket>,
@@ -145,6 +147,7 @@ impl Client<'_> {
         buckets
             .into_iter()
             .filter(|bucket| self.locket.labels(&bucket.labels))
+            .filter(|bucket| !bucket.labels.contains_key(BUCKET_LABEL))
             .filter_map(|bucket| Some((bucket.labels.get(HOST_LABEL)?.clone(), bucket.name)))
             .collect()
     }

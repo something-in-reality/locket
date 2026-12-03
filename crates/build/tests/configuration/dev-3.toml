@@ -42,6 +42,8 @@ associated-data = ["users/dyl/secrets/git-credentials.secret", "dyl/git-credenti
 sealed = "ABzRphj79YRWHRXl0d14lsx5W4cJTK5X2zrx4H/P"
 associated-data = ["modules/dev-3/relay/secrets/relay-key.secret", "dyl/relay-key"]
 
+[google-cloud]
+
 [hypervisor]
 users = ["dyl"]
 shares = ["code", ".config/locket"]

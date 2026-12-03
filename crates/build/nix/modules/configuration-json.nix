@@ -1,8 +1,8 @@
 # The configuration the system was composed from, system.build.configuration, linked from its
 # toplevel as `configuration.json`: `configuration` less what its process reads, with each secret its
-# services read by its kind, `sealed`, `derived` or `ed25519`, and on NixOS each Resend domain it
-# sends from with its key rekeyed for the host, by which a later `deploy` removes a domain no host
-# states; each input of the locket's flake by its short revision, locket by the version of the
+# services read by its kind, `sealed`, `derived`, `ed25519` or `p256`, and on NixOS each Resend
+# domain it sends from with its key rekeyed for the host, by which a later `deploy` removes a domain
+# no host states; each input of the locket's flake by its short revision, locket by the version of the
 # package the host carries, and the hypervisor, which locket locks, for a guest and for a host
 # that runs one; and `source`'s store path of each module and managed file `configuration` names,
 # by its path in infrastructure. build::SystemConfiguration reads it.

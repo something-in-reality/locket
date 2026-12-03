@@ -12,6 +12,8 @@ port = 23566
 
 [readable.users]
 
+[google-cloud]
+
 [process]
 users = []
 roles = []

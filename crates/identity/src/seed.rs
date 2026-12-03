@@ -280,6 +280,9 @@ const DERIVED_SECRET: &str = "locket 2026-12-03 derived secret";
 /// The BLAKE3 `derive_key` context of an Ed25519 signing key a host derives by name.
 const ED25519_KEY: &str = "locket 2026-12-03 ed25519 key";
 
+/// The BLAKE3 `derive_key` context of a P-256 ECDSA signing key a host derives by name.
+const P256_KEY: &str = "locket 2026-12-04 p256 key";
+
 /// The BLAKE3 `derive_key` context of a host's SSH host key.
 const SSH_HOST_KEY: &str = "belmont 2026-11-30 ssh host key";
 
@@ -344,6 +347,25 @@ impl Seed<Host> {
     #[must_use]
     pub fn ed25519_key(&self, name: &str) -> SigningKey {
         SigningKey::from_bytes(&self.derived(ED25519_KEY, name))
+    }
+
+    /// Returns the P-256 ECDSA signing key the host derives by `name`: its secret scalar is the
+    /// first of BLAKE3 `derive_key` under its own context of the seed's bytes followed by the name
+    /// and a round byte, from 0, that is a scalar of the curve, nonzero and below its order.
+    ///
+    /// The host derives it from its own seed, `deploy`, which publishes its public key, from the
+    /// root seed.
+    #[must_use]
+    pub fn p256_key(&self, name: &str) -> p256::ecdsa::SigningKey {
+        (0..=u8::MAX)
+            .find_map(|round| {
+                let bytes: Zeroizing<[u8; 32]> = derive(
+                    P256_KEY,
+                    &[self.bytes.as_slice(), name.as_bytes(), &[round]],
+                );
+                p256::ecdsa::SigningKey::from_slice(bytes.as_slice()).ok()
+            })
+            .expect("one of 256 derivations is a scalar of the curve")
     }
 
     /// Returns the 32 bytes the host derives by `name` under `context`, one context per kind of
@@ -671,6 +693,22 @@ mod tests {
             "557507896c0bf8eff3f2ab3eb048bc6dc44eaf24c51c3d8baab055e187d70a77"
         );
         assert_ne!(key.to_bytes(), host.ed25519_key("other").to_bytes());
+    }
+
+    // A P-256 key derives alike from one seed and name, and apart by name and from the Ed25519
+    // key of the name.
+    #[test]
+    fn p256_key_derives_by_name() {
+        let host = fixture::known_root()
+            .child(&name("dev"))
+            .child(&name("dev-3"));
+        let key = host.p256_key("backup");
+        assert_eq!(key.to_bytes(), host.p256_key("backup").to_bytes());
+        assert_ne!(key.to_bytes(), host.p256_key("other").to_bytes());
+        assert_ne!(
+            key.to_bytes().as_slice(),
+            host.ed25519_key("backup").to_bytes().as_slice()
+        );
     }
 
     #[test]

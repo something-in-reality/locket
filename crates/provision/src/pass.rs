@@ -167,9 +167,15 @@ fn client<'a>(
         File::Cloudflare(directory) => directory.client(account, bearer(), owner),
         File::Forge(owner) => owner.client(account, bearer()),
         File::Resend(_) => unreachable!("a Resend domain's client takes its own key"),
-        File::GoogleCloud(google_cloud::Project { locket, .. }) => {
+        File::GoogleCloud(google_cloud::Project {
+            locket,
+            buckets,
+            number,
+            ..
+        }) => {
             let (locket, _) = locket.clone().ok_or_else(unread)?;
-            Box::new(google_cloud::Client::new(account, locket, text, images)?)
+            let client = google_cloud::Client::new(account, locket, text, images)?;
+            Box::new(client.with_buckets(buckets.clone(), *number))
         }
     })
 }

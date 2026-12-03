@@ -37,6 +37,7 @@ mod settings;
 mod ssh;
 mod status;
 mod terminal;
+mod token;
 mod update;
 
 use std::io;
@@ -451,6 +452,19 @@ enum Command {
         #[arg(long)]
         follow: bool,
     },
+    /// Print a signed token of one of the host's buckets
+    #[command(hide = true)]
+    Token {
+        /// The host's P-256 key of the bucket, a PKCS#8 PEM private key
+        #[arg(long, value_name = "PATH")]
+        key: PathBuf,
+        /// The token's subject, `<host>-<name>`
+        #[arg(long)]
+        subject: String,
+        /// The token's audience, the full name of the bucket's provider
+        #[arg(long)]
+        audience: String,
+    },
     /// Print the help of locket or of a command
     #[command(hide = true)]
     Help {
@@ -575,6 +589,11 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
         } => logs::run(settings, &host, unit, since, until, follow).await?,
         Command::Cost { locket } => return cost::run(settings, locket.as_ref()).await,
         Command::Log { topic, follow } => read::run(settings, topic, follow).await?,
+        Command::Token {
+            key,
+            subject,
+            audience,
+        } => token::run(&key, &subject, &audience)?,
         Command::Help { all: true, .. } => every_command().print_help()?,
         Command::Help {
             command: Some(name),
@@ -698,6 +717,7 @@ mod tests {
               logs     Print a host's journal
               cost     Print what the cloud projects cost
               log      Print the locket's log
+              token    Print a signed token of one of the host's buckets
               help     Print the help of locket or of a command
               daemon   Run a host's process, as its service manager does
               switch   Switch the host to a system, and back on failure

@@ -489,9 +489,9 @@ mod tests {
         };
         let unread = |_| Err::<SecretString, _>(std::io::Error::other("unread"));
         let named = declared(&[
-            ("billed", "billing-export = \"billed.billing\""),
-            ("plain", ""),
-            ("unused", ""),
+            ("billed", "number = 1\nbilling-export = \"billed.billing\""),
+            ("plain", "number = 2"),
+            ("unused", "number = 3"),
         ])
         .expect("the projects");
         let used = BTreeSet::from([String::from("plain")]);
@@ -503,7 +503,7 @@ mod tests {
             ["billed Some(Err(Refused(\"unread\")))", "plain None"]
         );
         for invalid in ["billing", ".billing", "acme-infra."] {
-            let file = format!("billing-export = \"{invalid}\"");
+            let file = format!("number = 1\nbilling-export = \"{invalid}\"");
             let refused = declared(&[("acme-infra", &file)]);
             assert!(matches!(refused, Err(Error::Toml { .. })), "{invalid}");
         }

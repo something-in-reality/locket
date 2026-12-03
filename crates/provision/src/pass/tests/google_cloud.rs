@@ -122,6 +122,14 @@ async fn serve(server: &MockServer, whole: bool, reads: u64) {
         .expect(reads)
         .mount(server)
         .await;
+    Mock::given(method("GET"))
+        .and(path(format!(
+            "/v1/projects/{PROJECT}/locations/global/workloadIdentityPools"
+        )))
+        .respond_with(answer(json!({})))
+        .expect(reads)
+        .mount(server)
+        .await;
 }
 
 /// Returns the image `locket` keeps, as Compute lists it.
@@ -344,6 +352,13 @@ async fn undeclared_objects_are_deleted_in_dependency_order() {
         .await;
     Mock::given(method("GET"))
         .and(path(format!("/v1/projects/{PROJECT}/serviceAccounts")))
+        .respond_with(answer(json!({})))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!(
+            "/v1/projects/{PROJECT}/locations/global/workloadIdentityPools"
+        )))
         .respond_with(answer(json!({})))
         .mount(&server)
         .await;

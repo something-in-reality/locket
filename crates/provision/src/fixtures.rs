@@ -73,7 +73,7 @@ pub(crate) fn declared(hosts: Vec<Host>) -> Declared {
     let project = Source {
         provider: "google-cloud",
         account: PROJECT,
-        text: "",
+        text: "number = 123456789012",
     };
     Declared::new([project])
         .expect("the project")

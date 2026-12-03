@@ -362,7 +362,7 @@ impl Client<'_> {
     }
 }
 
-/// A bucket of the project, by its name, with its labels and location.
+/// A bucket of the project, by its name, with its labels, location and soft delete policy.
 #[derive(Debug, Clone, Deserialize)]
 pub(super) struct Bucket {
     /// Its name.

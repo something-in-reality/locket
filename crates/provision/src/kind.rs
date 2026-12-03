@@ -53,7 +53,13 @@ pub(crate) enum Step {
     /// Google Cloud's service account of a locket's store hosts in a project.
     #[strum(to_string = "google-cloud service_account")]
     ServiceAccount,
-    /// Google Cloud's bucket that backs the blob store of a locket's store hosts in a project.
+    /// Google Cloud's workload identity pool of a locket in a project.
+    #[strum(to_string = "google-cloud pool")]
+    Pool,
+    /// Google Cloud's identity providers of hosts' buckets.
+    #[strum(to_string = "google-cloud provider")]
+    Provider,
+    /// Google Cloud's buckets: the bucket of a locket's store hosts in a project, and hosts'.
     #[strum(to_string = "google-cloud bucket")]
     Bucket,
     /// Google Cloud's snapshot schedules.
