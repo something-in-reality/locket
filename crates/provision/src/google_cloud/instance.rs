@@ -16,7 +16,8 @@ use google_cloud_gax::paginator::Paginator as _;
 
 use crate::http::{self, Call, Failure};
 
-use super::bucket::{SCOPE, unseen_account};
+use super::storage::SCOPE;
+use super::unseen_account;
 use super::{Client, VOLUME, called, region};
 
 /// How long an instance's creation has to finish: its image built, uploaded and imported, when the

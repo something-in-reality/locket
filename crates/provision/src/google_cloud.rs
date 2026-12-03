@@ -21,8 +21,9 @@
 //! `<locket>` or `<locket>-<host>`, and a locket whose names Compute, Cloud Storage or IAM would
 //! refuse is refused ([`Locket::refused`], [`Locket::refused_account`]).
 //!
-//! Compute's calls go through its SDK, its operations waited on to their end; Cloud Storage's and
-//! IAM's through their JSON APIs over locket's client.
+//! Compute's, Cloud Storage's and IAM's service accounts' calls go through Google's SDKs, an
+//! operation waited on to its end. IAM's workload identity pools, which no SDK covers, go through
+//! its JSON API over locket's client ([`federation`]).
 //!
 //! ```toml
 //! # locket.toml
@@ -32,7 +33,7 @@
 //! ```
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::rc::Rc;
 
@@ -41,18 +42,21 @@ use google_cloud_compute_v1::client;
 use google_cloud_compute_v1::model;
 use google_cloud_gax::error::Error as SdkError;
 use google_cloud_gax::error::rpc::Code;
+use google_cloud_iam_admin_v1::client::Iam;
+use google_cloud_storage::client::{Storage, StorageControl};
 use jiff::SignedDuration;
 use secrecy::{ExposeSecret as _, SecretString};
+use serde_json::Value as Json;
 use tokio::sync::OnceCell;
 
-use crate::google;
 use crate::http::{self, Call, Failure};
 use crate::mark;
 
 mod address;
-mod bucket;
 mod collection;
 mod cost;
+#[cfg(test)]
+mod fake;
 pub mod federation;
 mod firewall;
 mod instance;
@@ -60,6 +64,7 @@ mod kinds;
 mod network;
 mod snapshots;
 mod staging;
+mod storage;
 
 use collection::Collection;
 pub use cost::{Cost, cost};
@@ -88,11 +93,12 @@ const LONGEST: usize = declaration::google_cloud::LONGEST;
 /// Compute Engine's API.
 const COMPUTE: &str = "https://compute.googleapis.com";
 
-/// Cloud Storage's JSON API.
-const STORAGE: &str = "https://storage.googleapis.com/";
-
 /// IAM's API.
 const IAM: &str = "https://iam.googleapis.com/";
+
+/// The longest account id of a service account IAM takes: `accountId` of
+/// `projects.serviceAccounts.create` is 6 to 30 characters, and `<locket>-store` is never under 6.
+const LONGEST_ACCOUNT: usize = 30;
 
 /// The locket a project's objects belong to: its name, which names them, and its id in iroh's
 /// z-base-32 form, which marks them.
@@ -118,8 +124,33 @@ impl Locket {
     }
 
     /// Returns whether a bucket of `labels` is the locket's.
-    fn labels(&self, labels: &BTreeMap<String, String>) -> bool {
+    fn labels(&self, labels: &HashMap<String, String>) -> bool {
         labels.get(mark::LABEL) == Some(&self.id)
+    }
+
+    /// Returns the account id of the service account its store hosts run as: `<locket>-store`.
+    fn account(&self) -> String {
+        format!("{}-store", self.name)
+    }
+
+    /// Returns the email of the service account its store hosts in `project` run as.
+    #[must_use]
+    pub fn email(&self, project: &str) -> String {
+        format!("{}@{project}.iam.gserviceaccount.com", self.account())
+    }
+
+    /// Returns why IAM would refuse the account id of the locket's service account: one longer
+    /// than 30 characters.
+    #[must_use]
+    pub fn refused_account(&self) -> Option<String> {
+        let account = self.account();
+        (account.len() > LONGEST_ACCOUNT).then(|| {
+            format!(
+                "invalid locket `{}` of store hosts in Google Cloud: its service account \
+                 `{account}` is longer than {LONGEST_ACCOUNT} characters",
+                self.name
+            )
+        })
     }
 
     /// Returns the name of `host`'s address, firewall rule, instance, boot disk and volume's
@@ -256,16 +287,30 @@ fn ended(operation: &model::Operation) -> Option<Failure> {
     })
 }
 
-/// Returns the credentials of the service account key `key`.
+/// Returns whether `failure` says one of the service accounts `emails` does not exist: IAM
+/// answers so for a service account made seconds before, which the other Google APIs do not yet
+/// show. Only an account the same change names counts.
+fn unseen_account(failure: &Failure, emails: &[String]) -> bool {
+    matches!(failure, Failure::Refused(message)
+        if message.contains("does not exist")
+            && emails.iter().any(|email| message.contains(email.as_str())))
+}
+
+/// Returns the credentials of the service account key `key`, Google Cloud's token. Installs ring
+/// as rustls's default provider, which the key's signing and the SDKs' connections take.
 ///
 /// # Errors
 ///
 /// [`Failure::Refused`] when `key` is not a service account's key as JSON.
 fn credentials(key: &SecretString) -> Call<Credentials> {
-    let key = google::service_account(key.expose_secret())?;
+    http::install_ring();
+    let refused =
+        |why: &str| Failure::Refused(format!("failed to read the google-cloud token: {why}"));
+    let key: Json = serde_json::from_str(key.expose_secret())
+        .map_err(|_| refused("invalid service account key: not JSON"))?;
     service_account::Builder::new(key)
         .build()
-        .map_err(|error| google::refused(&identity::Report::new(&error).to_string()))
+        .map_err(|error| refused(&identity::Report::new(&error).to_string()))
 }
 
 /// Returns the SDK call's outcome as a [`Call`].
@@ -288,12 +333,23 @@ struct Sdk {
     machine_types: client::MachineTypes,
 }
 
+/// The SDK's clients of Cloud Storage and of IAM's service accounts.
+#[derive(Debug)]
+pub(crate) struct Clients {
+    /// Buckets, their IAM policies and their objects.
+    pub(crate) control: StorageControl,
+    /// An object's upload.
+    pub(crate) storage: Storage,
+    /// Service accounts.
+    pub(crate) iam: Iam,
+}
+
 /// What one observe read of a project that several kinds' lists share, each read once.
 #[derive(Default)]
 struct Read {
     images: OnceCell<Vec<model::Image>>,
     disks: OnceCell<Vec<(String, model::Disk)>>,
-    buckets: OnceCell<Vec<bucket::Bucket>>,
+    buckets: OnceCell<Vec<google_cloud_storage::model::Bucket>>,
     pool: OnceCell<Option<federation::Held>>,
 }
 
@@ -302,17 +358,17 @@ struct Read {
 pub type Stated = BTreeMap<(String, String), SignedDuration>;
 
 /// One project's client, of one locket: the project's name, the locket, the service account's
-/// credentials, Compute's, Cloud Storage's and IAM's endpoints, the SDK's clients once built,
-/// locket's HTTP client, the source of its hosts' disks, when given, what the current observe
-/// read, the project's number its file states, and the buckets hosts state in it.
+/// credentials, Compute's and IAM's endpoints, the SDKs' clients once built, locket's HTTP
+/// client, the source of its hosts' disks, when given, what the current observe read, the
+/// project's number its file states, and the buckets hosts state in it.
 pub struct Client<'a> {
     project: String,
     locket: Locket,
     credentials: Credentials,
     compute: String,
-    storage: String,
     iam: String,
     sdk: OnceCell<Sdk>,
+    clients: OnceCell<Clients>,
     http: reqwest::Client,
     images: Option<&'a dyn Images>,
     read: RefCell<Rc<Read>>,
@@ -329,16 +385,20 @@ impl fmt::Debug for Client<'_> {
     }
 }
 
-/// Builds the SDK's client of `builder`, with `credentials`, against `endpoint`.
+/// Builds the SDK's client `$client`, with `credentials`, against `endpoint`, its API's own when
+/// none is given.
 macro_rules! built {
-    ($client:ty, $credentials:expr, $endpoint:expr) => {
+    ($client:ty, $credentials:expr $(, $endpoint:expr)?) => {
         <$client>::builder()
             .with_credentials($credentials.clone())
-            .with_endpoint($endpoint)
+            $(.with_endpoint($endpoint))?
             .build()
             .await
             .map_err(|error| {
-                Failure::Refused(format!("failed to build Compute's client: {error}"))
+                Failure::Refused(format!(
+                    "failed to build the `{}` client: {error}",
+                    stringify!($client)
+                ))
             })?
     };
 }
@@ -360,7 +420,7 @@ impl<'a> Client<'a> {
             project,
             locket,
             credentials(key)?,
-            (COMPUTE, STORAGE, IAM),
+            (COMPUTE, IAM),
             images,
         ))
     }
@@ -377,14 +437,14 @@ impl<'a> Client<'a> {
     }
 
     /// Returns the client of `locket`'s objects in `project` with `credentials`, against Compute
-    /// at `compute`, Cloud Storage at `storage` and IAM at `iam`, whose hosts' disks `images`
-    /// gives, when given. The SDK's HTTP client takes rustls's default provider, which this
-    /// installs as ring.
+    /// at `compute` and IAM's workload identity pools at `iam`, whose hosts' disks `images`
+    /// gives, when given. The SDKs' clients take rustls's default provider, which this installs
+    /// as ring.
     pub(crate) fn at(
         project: &str,
         locket: Locket,
         credentials: Credentials,
-        (compute, storage, iam): (&str, &str, &str),
+        (compute, iam): (&str, &str),
         images: Option<&'a dyn Images>,
     ) -> Client<'a> {
         http::install_ring();
@@ -393,9 +453,9 @@ impl<'a> Client<'a> {
             locket,
             credentials,
             compute: compute.to_owned(),
-            storage: storage.to_owned(),
             iam: iam.to_owned(),
             sdk: OnceCell::new(),
+            clients: OnceCell::new(),
             http: http::client(),
             images,
             read: RefCell::default(),
@@ -430,6 +490,30 @@ impl<'a> Client<'a> {
                     images: built!(client::Images, credentials, endpoint),
                     subnetworks: built!(client::Subnetworks, credentials, endpoint),
                     machine_types: built!(client::MachineTypes, credentials, endpoint),
+                })
+            })
+            .await
+    }
+
+    /// Returns the client, whose Cloud Storage and IAM's service accounts are reached through
+    /// `clients`.
+    #[cfg(test)]
+    pub(crate) fn with_clients(self, clients: Clients) -> Client<'a> {
+        Client {
+            clients: OnceCell::new_with(Some(clients)),
+            ..self
+        }
+    }
+
+    /// Returns the SDKs' clients of Cloud Storage and IAM's service accounts, built on first use.
+    async fn clients(&self) -> Call<&Clients> {
+        self.clients
+            .get_or_try_init(|| async {
+                let credentials = &self.credentials;
+                Ok::<_, Failure>(Clients {
+                    control: built!(StorageControl, credentials),
+                    storage: built!(Storage, credentials),
+                    iam: built!(Iam, credentials),
                 })
             })
             .await

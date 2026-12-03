@@ -2,13 +2,9 @@
 
 use google_cloud_compute_v1::model::Disk;
 use google_cloud_gax::paginator::Paginator as _;
-use reqwest::Url;
-use serde::Deserialize;
 
-use crate::google;
 use crate::http::{Call, Failure};
 
-use super::staging::Storage;
 use super::{Client, called};
 
 /// A collection of a project's objects.
@@ -29,17 +25,8 @@ pub(super) enum Collection {
     Disk,
     /// Images.
     Image,
-    /// Cloud Storage buckets.
-    Bucket,
     /// Snapshot schedules, resource policies.
     ResourcePolicy,
-}
-
-/// One version of an object of a bucket.
-#[derive(Debug, Deserialize)]
-struct Stored {
-    name: String,
-    generation: String,
 }
 
 impl Client<'_> {
@@ -69,7 +56,7 @@ impl Client<'_> {
     }
 
     /// Deletes the object of `collection` whose id is `id`: `<location>/<name>`, its region or
-    /// zone, or `<name>` of a global object; a bucket's objects, each of its versions, go first.
+    /// zone, or `<name>` of a global object.
     pub(super) async fn remove(&self, collection: Collection, id: &str) -> Call<()> {
         let (location, name) = id
             .split_once('/')
@@ -143,29 +130,6 @@ impl Client<'_> {
                     .set_resource_policy(name);
                 self.done(delete.poller()).await
             }
-            Collection::Bucket => self.empty_and_delete(name).await,
         }
-    }
-
-    /// Deletes each version of each object of the bucket `name`, then the bucket.
-    async fn empty_and_delete(&self, name: &str) -> Call<()> {
-        let query = [("versions", "true")];
-        let request = self.http.get(self.url(&format!("storage/v1/b/{name}/o")));
-        let request = self.authorized(request.query(&query)).await?;
-        let objects: Vec<Stored> = google::list::<Storage, _>(request).await?;
-        for object in objects {
-            let mut url = Url::parse(&self.url(&format!("storage/v1/b/{name}/o")))
-                .map_err(|error| Failure::Refused(format!("invalid storage url: {error}")))?;
-            url.path_segments_mut()
-                .map_err(|()| Failure::Refused(String::from("invalid storage url")))?
-                .push(&object.name);
-            let request = self
-                .http
-                .delete(url)
-                .query(&[("generation", object.generation)]);
-            self.storage(request).await?;
-        }
-        let request = self.http.delete(self.url(&format!("storage/v1/b/{name}")));
-        self.storage(request).await.map(drop)
     }
 }

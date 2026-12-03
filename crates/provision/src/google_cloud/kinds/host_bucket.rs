@@ -17,7 +17,7 @@ use jiff::{SignedDuration, Span, SpanRound, Timestamp, Unit};
 use super::store_bucket::{self, BucketState};
 use super::{GoogleCloud, Key, written};
 use crate::engine::{Client, Context, Held, Kind, Known, Listing, Refused, Undeclared};
-use crate::google_cloud::{BUCKET_LABEL, HOST_LABEL, federation};
+use crate::google_cloud::{BUCKET_LABEL, HOST_LABEL, federation, storage};
 use crate::http::{Call, Failure};
 
 /// A host's bucket, by `<host>/<name>`.
@@ -94,7 +94,7 @@ impl Kind for HostBucket {
                 continue;
             }
             if let Some(every) = c.stated.get(&(host.clone(), name.clone())) {
-                let late = match c.newest(&bucket.name).await? {
+                let late = match c.newest(storage::name(&bucket)).await? {
                     None => Some(String::from("no snapshot")),
                     Some(newest) => {
                         let age = Timestamp::now().duration_since(newest);
@@ -113,7 +113,7 @@ impl Kind for HostBucket {
             }
             listing
                 .held
-                .push(store_bucket::held(c, &key, &bucket).await?);
+                .push(store_bucket::read(c, &key, &bucket).await?);
         }
         Ok(listing)
     }

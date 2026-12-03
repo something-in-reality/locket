@@ -4,7 +4,7 @@
 
 use super::{Found, GoogleCloud, Key, google};
 use crate::engine::{Client, Held, Kind, Known, Listing};
-use crate::google_cloud::Collection;
+use crate::google_cloud::storage;
 use crate::http::Call;
 use crate::mark;
 
@@ -21,17 +21,17 @@ impl Kind for Bucket {
 
     async fn list(c: &Client<'_, Self>, _: &[(Key, Known<()>)]) -> Call<Listing<Self>> {
         let buckets = c.read_buckets().await?;
-        c.sorted(buckets.into_iter().map(|bucket| Found {
+        c.sorted(buckets.iter().map(|bucket| Found {
             location: None,
             mark: bucket.labels.get(mark::LABEL).cloned(),
             google: google(bucket.labels.keys()),
             own: None,
             state: (),
-            name: bucket.name,
+            name: storage::name(bucket).to_owned(),
         }))
     }
 
     async fn delete(c: &Client<'_, Self>, held: &Held<Self>) -> Call<()> {
-        c.remove(Collection::Bucket, &held.id).await
+        c.delete_bucket(&held.id).await
     }
 }

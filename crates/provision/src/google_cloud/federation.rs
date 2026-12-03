@@ -11,23 +11,27 @@
 //! ([`principal`]). A provider admits only its own subject (its attribute condition), so a host's
 //! key of one bucket grants nothing of another's, nor of another host's.
 //!
+//! Pools and providers go through IAM's JSON API over locket's client, which no Google SDK covers,
+//! each request carrying the service account's token.
+//!
 //! A pool is marked as the locket's by its description, `locket <id>`; a provider as the host's,
 //! `locket <id> <host>`. Google keeps a deleted pool or provider's id for 30 days, so locket never
 //! deletes either: one nothing declares is disabled, and declared again enabled.
 
+use std::fmt;
 use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use google_cloud_auth::credentials::CacheableResource;
 use jiff::{SignedDuration, Timestamp};
 use p256::ecdsa::signature::Signer as _;
 use p256::ecdsa::{Signature, SigningKey, VerifyingKey};
-use std::fmt;
-
+use reqwest::RequestBuilder;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 
-use crate::google;
 use crate::http::{self, Api, Call, Failure};
 
 use crate::mark;
@@ -163,13 +167,28 @@ pub(super) fn refused(what: &str, id: &str) -> Option<String> {
         .then(|| format!("its {what} `{id}` starts `gcp-`, which Google reserves"))
 }
 
-/// IAM's API: an error answer's message is Google's ([`google::message`]).
-pub(super) struct Iam;
+/// IAM's API: an error answer's message is its `error.message`.
+struct Iam;
 
 impl Api for Iam {
     fn message(body: &[u8]) -> Option<String> {
-        google::message(body)
+        let body: Json = serde_json::from_slice(body).ok()?;
+        body["error"]["message"].as_str().map(str::to_owned)
     }
+}
+
+/// A page of a list of pools or of providers: its items and the next page's token.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Page<T> {
+    #[serde(
+        default = "Vec::new",
+        alias = "workloadIdentityPools",
+        alias = "workloadIdentityPoolProviders"
+    )]
+    items: Vec<T>,
+    #[serde(default)]
+    next_page_token: Option<String>,
 }
 
 /// A pool or a provider as IAM lists it: its full name, ending in its id, its description, and
@@ -246,9 +265,55 @@ impl Settings<'_> {
 }
 
 impl Client<'_> {
-    /// Returns `path` of IAM's API.
-    pub(super) fn iam(&self, path: &str) -> String {
-        format!("{}{path}", self.iam)
+    /// Returns `request` with the service account's token.
+    async fn authorized(&self, request: RequestBuilder) -> Call<RequestBuilder> {
+        let headers = self
+            .credentials
+            .headers(::http::Extensions::new())
+            .await
+            .map_err(|error| Failure::Refused(format!("failed to authenticate: {error}")))?;
+        Ok(match headers {
+            CacheableResource::New { data, .. } => request.headers(data),
+            CacheableResource::NotModified => request,
+        })
+    }
+
+    /// Returns IAM's answer to a GET of `path` as `T`.
+    async fn get<T: DeserializeOwned>(&self, path: &str) -> Call<T> {
+        let request = self.http.get(format!("{}{path}", self.iam));
+        http::call::<Iam, T>(self.authorized(request).await?).await
+    }
+
+    /// Returns every item of the list at `path`, page by page.
+    async fn list<T: DeserializeOwned>(&self, path: &str) -> Call<Vec<T>> {
+        let mut items = Vec::new();
+        let mut next: Option<String> = None;
+        loop {
+            let page = match &next {
+                Some(token) => format!("{path}?pageToken={token}"),
+                None => path.to_owned(),
+            };
+            let page: Page<T> = self.get(&page).await?;
+            items.extend(page.items);
+            next = page.next_page_token.filter(|token| !token.is_empty());
+            if next.is_none() {
+                return Ok(items);
+            }
+        }
+    }
+
+    /// Returns `request`, of `method` to `path` of IAM's API with `query` and the JSON `body`.
+    fn iam(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        query: &[(&str, &str)],
+        body: &Json,
+    ) -> RequestBuilder {
+        self.http
+            .request(method, format!("{}{path}", self.iam))
+            .query(query)
+            .json(body)
     }
 
     /// Returns the path of the locket's pool, or of the collection of pools with `None`.
@@ -274,14 +339,12 @@ impl Client<'_> {
     }
 
     /// Waits for the operation `request` starts to its end, and fails with its error.
-    async fn operated(&self, request: reqwest::RequestBuilder) -> Call<()> {
+    async fn operated(&self, request: RequestBuilder) -> Call<()> {
         let request = self.authorized(request).await?;
         let mut operation: Operation = http::call::<Iam, _>(request).await?;
         while !operation.done {
             tokio::time::sleep(POLL).await;
-            let request = self.http.get(self.iam(&format!("v1/{}", operation.name)));
-            let request = self.authorized(request).await?;
-            operation = http::call::<Iam, _>(request).await?;
+            operation = self.get(&format!("v1/{}", operation.name)).await?;
         }
         match operation.error {
             Some(error) => Err(Failure::Refused(error.message)),
@@ -294,9 +357,7 @@ impl Client<'_> {
     pub(super) async fn read_pool(&self) -> Call<Option<Held>> {
         let read = self.read();
         let pool = read.pool.get_or_try_init(|| async {
-            let request = self.http.get(self.iam(&self.pools(None)));
-            let request = self.authorized(request).await?;
-            let pools: Vec<Held> = google::list::<Iam, _>(request).await?;
+            let pools: Vec<Held> = self.list(&self.pools(None)).await?;
             let mark = self.locket.mark();
             Ok::<_, Failure>(pools.into_iter().find(|pool| {
                 pool.id() == self.locket.pool() && pool.description.as_deref() == Some(&mark)
@@ -307,37 +368,33 @@ impl Client<'_> {
 
     /// Returns each provider of the locket's pool.
     pub(super) async fn list_providers(&self) -> Call<Vec<Held>> {
-        let request = self.http.get(self.iam(&self.providers(None)));
-        let request = self.authorized(request).await?;
-        let providers = google::list::<Iam, _>(request).await?;
-        Ok(providers)
+        self.list(&self.providers(None)).await
     }
 
     /// Creates the locket's pool, marked the locket's, and returns it as IAM holds it.
     pub(super) async fn create_pool(&self) -> Call<Held> {
         let pool = self.locket.pool();
         let body = json!({ "displayName": pool, "description": self.locket.mark() });
-        let request = self
-            .http
-            .post(self.iam(&self.pools(None)))
-            .query(&[("workloadIdentityPoolId", &pool)])
-            .json(&body);
+        let query = [("workloadIdentityPoolId", pool.as_str())];
+        let request = self.iam(reqwest::Method::POST, &self.pools(None), &query, &body);
         self.operated(request)
             .await
             .map_err(|failure| failure.context(&format!("failed to create pool `{pool}`")))?;
-        self.get(self.pools(Some(&pool))).await
+        self.get(&self.pools(Some(&pool))).await
     }
 
     /// Sets the locket's pool disabled as `disabled` says, and returns it as IAM holds it.
     pub(super) async fn set_pool(&self, disabled: bool) -> Call<Held> {
         let pool = self.pools(Some(&self.locket.pool()));
-        let request = self
-            .http
-            .patch(self.iam(&pool))
-            .query(&[("updateMask", "disabled")])
-            .json(&json!({ "disabled": disabled }));
+        let body = json!({ "disabled": disabled });
+        let request = self.iam(
+            reqwest::Method::PATCH,
+            &pool,
+            &[("updateMask", "disabled")],
+            &body,
+        );
         self.operated(request).await?;
-        self.get(pool).await
+        self.get(&pool).await
     }
 
     /// Creates the provider `id` of `host`, marked the host's, as `settings`: it maps a token's
@@ -356,15 +413,12 @@ impl Client<'_> {
             "attributeCondition": settings.condition,
             "oidc": { "issuerUri": settings.issuer, "jwksJson": settings.jwks_json() },
         });
-        let request = self
-            .http
-            .post(self.iam(&self.providers(None)))
-            .query(&[("workloadIdentityPoolProviderId", id)])
-            .json(&body);
+        let query = [("workloadIdentityPoolProviderId", id)];
+        let request = self.iam(reqwest::Method::POST, &self.providers(None), &query, &body);
         self.operated(request)
             .await
             .map_err(|failure| failure.context(&format!("failed to create provider `{id}`")))?;
-        self.get(self.providers(Some(id))).await
+        self.get(&self.providers(Some(id))).await
     }
 
     /// Sets the provider `id` to `settings`, and returns it as IAM holds it.
@@ -375,20 +429,15 @@ impl Client<'_> {
             "oidc": { "issuerUri": settings.issuer, "jwksJson": settings.jwks_json() },
         });
         let mask = "disabled,attributeCondition,oidc.issuerUri,oidc.jwksJson";
-        let request = self
-            .http
-            .patch(self.iam(&self.providers(Some(id))))
-            .query(&[("updateMask", mask)])
-            .json(&body);
+        let path = self.providers(Some(id));
+        let request = self.iam(
+            reqwest::Method::PATCH,
+            &path,
+            &[("updateMask", mask)],
+            &body,
+        );
         self.operated(request).await?;
-        self.get(self.providers(Some(id))).await
-    }
-
-    /// Returns the pool or provider at `path` as IAM holds it.
-    async fn get(&self, path: String) -> Call<Held> {
-        let request = self.authorized(self.http.get(self.iam(&path))).await?;
-        let held = http::call::<Iam, _>(request).await?;
-        Ok(held)
+        self.get(&path).await
     }
 }
 
