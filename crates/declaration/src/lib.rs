@@ -114,8 +114,10 @@
 //! # Apps
 //!
 //! An app, `apps/<app>.nix`, states the flake reference of its repository and, optionally, the one
-//! domain it is served at, which a zone of `accounts/cloudflare/` holds. The source is an input of
-//! the generated flake, pinned in the lock and moved by `locket update`:
+//! domain it is served at, which a zone of `accounts/cloudflare/` holds. The file is read with
+//! rnix, and any other shape is refused. The source is the generated flake's input `app-<app>`,
+//! pinned in the lock and moved by `locket update`; locket never creates or changes an app's
+//! repository:
 //!
 //! ```nix
 //! # apps/website.nix
