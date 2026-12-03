@@ -18,8 +18,8 @@ pub(super) const INFO: Info = Info {
     replaced_by: &[ADDRESS_TYPE, NETWORK_TIER],
     effects: Effects {
         update: None,
-        replace: "releases the IP address, then reserves another",
-        remove: "releases the IP address",
+        replace: "replace with a new IP address",
+        remove: "",
     },
     ..Info::new(Step::Address)
 };

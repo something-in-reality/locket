@@ -241,10 +241,11 @@ impl Entry {
                 }
             }
             Change::Remove(held) => {
-                let effect = self.resource.kind.info().effects.remove;
-                match shown(&held.fields) {
-                    held if held.is_empty() => effect.to_owned(),
-                    held => format!("{held}; {effect}"),
+                let held = shown(&held.fields);
+                match self.effect() {
+                    Some(effect) if held.is_empty() => effect.to_owned(),
+                    Some(effect) => format!("{held}; {effect}"),
+                    None => held,
                 }
             }
             Change::Pending { awaits, .. } => format!("known once {awaits} exists"),
@@ -275,15 +276,14 @@ impl Entry {
     }
 
     /// Returns what an update, a replacement or a removal does beyond setting its fields, as its
-    /// kind states it: `asks Resend to verify it`, `deletes it, then creates it`, `archives the
-    /// repository; GitHub keeps it`.
+    /// kind states it: `verify`, `replace`, `archive`.
     #[must_use]
     pub fn effect(&self) -> Option<&'static str> {
         let effects = &self.resource.kind.info().effects;
         match self.change {
             Change::Update { .. } => effects.update,
             Change::Replace { .. } => Some(effects.replace),
-            Change::Remove(_) => Some(effects.remove),
+            Change::Remove(_) => Some(effects.remove).filter(|effect| !effect.is_empty()),
             Change::Unchanged | Change::Create(_) | Change::Pending { .. } | Change::Failed(_) => {
                 None
             }
@@ -420,7 +420,7 @@ impl Plan {
                         uncompared.extend(unanswered.into_iter().map(|field| {
                             (
                                 Subject::Resource(resource.clone()),
-                                format!("{field} is not returned, so it is not compared"),
+                                format!("{field} is not returned"),
                             )
                         }));
                         change
@@ -491,7 +491,7 @@ impl Plan {
                 (
                     Subject::Provider(provider),
                     format!(
-                        "{provider} returns fields locket does not read: {}",
+                        "{provider} returns unread fields: {}",
                         paths.join(", ")
                     ),
                 )
@@ -672,7 +672,7 @@ fn renames(entries: &[Entry]) -> impl Iterator<Item = (Subject, String)> {
                 Some((
                     Subject::Resource(entry.resource.clone()),
                     format!(
-                        "may be a rename of {}, which holds its fields",
+                        "may rename {}",
                         other.resource
                     ),
                 ))

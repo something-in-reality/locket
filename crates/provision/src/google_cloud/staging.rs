@@ -25,17 +25,13 @@ use super::undeclared::Bucket;
 use super::{BootImage, Client, HOST_LABEL, Images, Kind, called};
 use crate::google;
 use crate::http::{self, Api, Call, Failed, Failure, Pace};
-use crate::kind::{Effects, Info, Step};
+use crate::kind::{Info, Step};
 use crate::mark;
 use crate::plan::{Fields, Listed};
 use crate::resource::Kind as ResourceKind;
 
 /// What the plan knows of a host's staging.
 pub(super) const INFO: Info = Info {
-    effects: Effects {
-        remove: "deletes the image and upload an interrupted creation left",
-        ..Effects::PLAIN
-    },
     ..Info::new(Step::Staging)
 };
 

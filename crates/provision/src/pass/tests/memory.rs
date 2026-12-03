@@ -267,7 +267,7 @@ async fn a_resource_changed_since_the_plan_is_left_alone() {
         lines,
         [
             "resend/mail.012.dev/domain left changed since the plan, now changes status: failed \
-          -> verified; asks Resend to verify it"
+          -> verified; verify"
         ]
     );
     assert!(mail.changes().is_empty());
@@ -479,7 +479,7 @@ async fn a_declared_field_the_answer_lacks_is_not_sent() {
                 account: String::from("012.dev"),
                 kind: Kind::Cloudflare(cloudflare::Kind::BotManagement),
             }),
-            String::from("ai_training is not returned, so it is not compared")
+            String::from("ai_training is not returned")
         )]
     );
     let (passed, lines) = pass(&accounts, &plan).await;
@@ -549,7 +549,7 @@ async fn a_removal_whose_name_holds_another_object_is_left_alone() {
         lines,
         [
             "github/012-dev/repository/old left changed since the plan, now removed archived: \
-             false, description: ; archives the repository; GitHub keeps it"
+             false, description: ; archive"
         ]
     );
     assert!(owner.changes().is_empty());
@@ -705,8 +705,8 @@ async fn a_pending_record_is_made_once_its_address_exists() {
     let (passed, _) = pass(&accounts, &plan).await;
     assert_eq!(
         passed.expect_err("stopped").to_string(),
-        "stopped: google-cloud/acme-infra failed at google-cloud address; google-cloud \
-         firewall, google-cloud instance not run; cloudflare/012.dev/dns_record/A/forge.012.dev \
+        "stopped: google-cloud/acme-infra failed at google-cloud address, skipped google-cloud \
+         firewall, google-cloud instance; cloudflare/012.dev/dns_record/A/forge.012.dev \
          still waits on google-cloud/acme-infra/address/us-central1/forge"
     );
 }

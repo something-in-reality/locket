@@ -594,13 +594,13 @@ impl Client {
                 .any(|kind| matches!(kind, Kind::Organization | Kind::Membership { .. }));
             if organization {
                 return Err(Rejected::refused(format!(
-                    "`{login}` is a user: `settings` and `members` need an organization"
+                    "`{login}` is a user, not an organization"
                 )));
             }
             let (token, _): (UserAnswer, _) = self.fetch("user").await?;
             if token.login != owner.login {
                 return Err(Rejected::refused(format!(
-                    "the token of `{}` cannot list repositories of user `{login}`",
+                    "token of `{}` not permitted to list repositories of user `{login}`",
                     token.login
                 )));
             }

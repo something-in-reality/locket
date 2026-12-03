@@ -23,7 +23,7 @@ pub(super) const INFO: Info = Info {
         past: "archived",
     }),
     effects: Effects {
-        remove: "archives the repository; GitHub keeps it",
+        remove: "archive",
         ..Effects::PLAIN
     },
     ..Info::new(Step::Repository)

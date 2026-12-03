@@ -120,8 +120,8 @@ impl Effects {
     /// The effects of a kind deleted and created plainly.
     pub(crate) const PLAIN: Effects = Effects {
         update: None,
-        replace: "deletes it, then creates it",
-        remove: "deletes it",
+        replace: "replace",
+        remove: "",
     };
 }
 

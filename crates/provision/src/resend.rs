@@ -90,9 +90,8 @@ impl kind::Kind for Kind {
             replaced_by: &[REGION],
             asynchronous: &[STATUS],
             effects: Effects {
-                update: Some("asks Resend to verify it"),
-                replace: "deletes it, then creates it with a new DKIM key, whose records the \
-                          zone then holds",
+                update: Some("verify"),
+                replace: "replace with a new DKIM key",
                 ..Effects::PLAIN
             },
             ..Info::new(Step::Domain)

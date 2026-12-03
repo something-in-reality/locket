@@ -22,8 +22,7 @@ pub(super) const MTU: &str = "mtu";
 pub(super) const INFO: Info = Info {
     replaced_by: &[AUTO_SUBNETS, MTU],
     effects: Effects {
-        remove: "deletes the locket's network and the images it keeps for new instances; \
-                 Compute refuses while a firewall rule or an instance is on it",
+        remove: "deleting its images",
         ..Effects::PLAIN
     },
     ..Info::new(Step::Network)

@@ -69,13 +69,7 @@ impl Collection {
 /// step its collection is created in.
 pub(super) fn info(collection: Collection) -> &'static Info {
     const fn undeclared(step: Step) -> Info {
-        Info {
-            effects: Effects {
-                remove: "deletes it; locket did not create it, and nothing declares it",
-                ..Effects::PLAIN
-            },
-            ..Info::new(step)
-        }
+        Info::new(step)
     }
     const NETWORK: Info = undeclared(Step::Network);
     const SUBNETWORK: Info = undeclared(Step::Subnetwork);
@@ -195,7 +189,7 @@ impl Client<'_> {
                 found.notes.insert(Note {
                     kind: None,
                     text: format!(
-                        "project `{}` holds `{}`, which Google made and locket leaves",
+                        "project `{}` holds `{}`, made by Google",
                         self.project,
                         object.kind()
                     ),

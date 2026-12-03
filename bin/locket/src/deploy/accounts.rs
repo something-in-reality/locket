@@ -353,7 +353,7 @@ fn planned(entry: &Entry) -> Line {
             .map(|(field, value)| (field.clone(), provision::text(value)));
         Detail::Fields(shown.collect())
     };
-    let effect = || Detail::text(entry.effect().unwrap_or_default());
+    let effect = || entry.effect().map(Detail::text);
     let (shown, then) = match &entry.change {
         Change::Unchanged => (None, None),
         Change::Create(created) => (Some(fields(created)), None),
@@ -371,9 +371,9 @@ fn planned(entry: &Entry) -> Line {
                 let declared = provision::text(&difference.declared);
                 (field.to_owned(), held, declared)
             });
-            (Some(Detail::Changes(changes.collect())), Some(effect()))
+            (Some(Detail::Changes(changes.collect())), effect())
         }
-        Change::Remove(held) => (Some(fields(&held.fields)), Some(effect())),
+        Change::Remove(held) => (Some(fields(&held.fields)), effect()),
         Change::Pending { fields: known, .. } => {
             (Some(fields(known)), Some(Detail::text(entry.detail())))
         }
@@ -635,7 +635,7 @@ pub(super) mod tests {
              + repository notes    description Notes\n  \
              ~ repository website  description  old → 012.dev\n  \
              - repository old      archived false · description retired\n                        \
-             archives the repository; GitHub keeps it\n"
+             archive\n"
         );
     }
 
@@ -796,18 +796,15 @@ pub(super) mod tests {
                 &from,
             ])
         );
-        let deletes = format!("{pad}deletes it");
         assert_eq!(
             render(&required(None), &losing),
             lines(&[
                 "cloudflare · example.com",
                 "  - dns record A mail.example.com  content 203.0.113.7 · proxied false · ttl 1",
                 &from,
-                &deletes,
                 "  - dns record MX example.com      content mail.example.com · priority 10 · \
                  proxied false · ttl 1",
                 &from,
-                &deletes,
             ])
         );
         assert_eq!(
@@ -865,11 +862,11 @@ pub(super) mod tests {
             plain(&accounts.render(&Layout::default())),
             "github · 012-dev\n  \
              + repository site     description 012.dev\n                        \
-             may be a rename of github/012-dev/repository/website, which holds its fields\n  \
+             may rename github/012-dev/repository/website\n  \
              - repository website  archived false · description 012.dev\n                        \
-             archives the repository; GitHub keeps it\n\
+             archive\n\
              \n  \
-             · github returns fields locket does not read: [].topics, [].watchers\n"
+             · github returns unread fields: [].topics, [].watchers\n"
         );
     }
 
@@ -917,7 +914,7 @@ pub(super) mod tests {
         );
         assert_eq!(
             plain(&accounts(&["[].topics"]).render(&Layout::default())),
-            "accounts  1 unchanged\n  · github returns fields locket does not read: [].topics\n"
+            "accounts  1 unchanged\n  · github returns unread fields: [].topics\n"
         );
     }
 
@@ -975,11 +972,11 @@ pub(super) mod tests {
              + repository fresh       visibility private\n  \
              ~ deploy key notes read  key  ssh-ed25519 AAAA → ssh-ed25519 \
              BBBB\n                           \
-             deletes it, then creates it\n  \
+             replace\n  \
              ~ repository notes       description  old → Notes\n  \
              ~ repository website     visibility  public → private\n  \
              - repository old         archived false\n                           \
-             archives the repository; GitHub keeps it\n"
+             archive\n"
         );
     }
 
@@ -1057,7 +1054,7 @@ pub(super) mod tests {
                  Standard\n  \
                  ~ r2 bucket logs     storage_class  Standard → InfrequentAccess\n  \
                  - r2 bucket old      jurisdiction default · location ENAM · storage_class \
-                 Standard\n                       deletes the bucket and every object in it\n"
+                 Standard\n                       deleting its objects\n"
             )
         );
         let table = accounts.table(&Layout::default());
@@ -1067,7 +1064,7 @@ pub(super) mod tests {
             (
                 "old",
                 Outcome::Failed(Failure::Refused(String::from(
-                    "cannot delete bucket `old`: not empty",
+                    "failed to delete bucket `old`: not empty",
                 ))),
             ),
         ];
@@ -1080,7 +1077,7 @@ pub(super) mod tests {
             [
                 "  ✓ r2 bucket backups",
                 "  ✓ r2 bucket logs",
-                "  ✗ r2 bucket old      refused: cannot delete bucket `old`: not empty",
+                "  ✗ r2 bucket old      refused: failed to delete bucket `old`: not empty",
             ]
         );
     }
@@ -1152,9 +1149,7 @@ pub(super) mod tests {
              [\"0.0.0.0/0\"] · targetTags [\"home-forge\"]\n  \
              + instance forge             architecture ARM64 · diskSizeGb 100 · \
              machineType c4a-standard-4 · status RUNNING · zone us-central1-a\n  \
-             - staging old                bucket none · image home-old\n\
-             \x20                              \
-             deletes the image and upload an interrupted creation left\n"
+             - staging old                bucket none · image home-old\n"
         );
     }
 

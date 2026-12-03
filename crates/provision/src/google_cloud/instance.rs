@@ -29,9 +29,9 @@ const CREATION: Duration = Duration::from_secs(2 * 60 * 60);
 pub(super) const INFO: Info = Info {
     replaced_by: &[ZONE, ARCHITECTURE],
     effects: Effects {
-        update: Some("a machine type stops and starts it; a disk grows at its next boot"),
-        replace: "deletes it with its disks, then creates it from the host's image",
-        remove: "deletes the instance and its disks",
+        update: Some("restart for a machine type, grow at next boot for a disk"),
+        replace: "replace, deleting its disks",
+        remove: "deleting its disks",
     },
     limit: CREATION,
     ..Info::new(Step::Instance)
@@ -221,7 +221,7 @@ impl<'a> Client<'a> {
             && held != architecture
         {
             return Err(Failure::Refused(format!(
-                "machine type `{machine_type}` is {held}; host `{host}` is {architecture}"
+                "machine type `{machine_type}` is {held}, not {architecture} of host `{host}`"
             )));
         }
         let ip = sdk

@@ -14,7 +14,7 @@ use serde_json::Value as Json;
 
 use crate::Error;
 use crate::http::{Call, Failure};
-use crate::kind::{Effects, Info, Step};
+use crate::kind::{Info, Step};
 use crate::plan::{Fields, Listed};
 use crate::resource::Kind as ResourceKind;
 
@@ -23,10 +23,6 @@ use super::{Client, Kind, called};
 
 /// What the plan knows of a host's firewall rule.
 pub(super) const INFO: Info = Info {
-    effects: Effects {
-        remove: "deletes the rule; the host's ports close",
-        ..Effects::PLAIN
-    },
     ..Info::new(Step::Firewall)
 };
 

@@ -566,12 +566,10 @@ async fn each_locket_reads_its_own_objects() {
     assert_eq!(
         notes,
         [
-            "project `acme-infra` holds `undeclared firewall gke-web-all`, which Google made and \
-             locket leaves",
-            "project `acme-infra` holds `undeclared image dataproc-image`, which Google made and \
-             locket leaves",
-            "project `acme-infra` holds `undeclared instance us-central1-a/pool-a1b2`, which \
-             Google made and locket leaves",
+            "project `acme-infra` holds `undeclared firewall gke-web-all`, made by Google",
+            "project `acme-infra` holds `undeclared image dataproc-image`, made by Google",
+            "project `acme-infra` holds `undeclared instance us-central1-a/pool-a1b2`, made by \
+             Google",
         ]
     );
     let (listed, _) = listed_by(ops()).await;
@@ -1186,7 +1184,7 @@ async fn a_machine_type_of_another_architecture_is_refused_first() {
     assert_eq!(
         refused,
         Err(Failure::Refused(String::from(
-            "machine type `c4a-standard-4` is X86_64; host `forge` is ARM64"
+            "machine type `c4a-standard-4` is X86_64, not ARM64 of host `forge`"
         )))
     );
     assert_eq!(server.received_requests().await.expect("requests").len(), 1);

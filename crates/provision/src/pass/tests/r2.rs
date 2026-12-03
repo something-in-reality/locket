@@ -169,8 +169,7 @@ async fn an_undeclared_bucket_is_deleted() {
     assert_eq!(words(&plan), [format!("{} removed", bucket("old"))]);
     assert_eq!(
         plan.entries().last().expect("the bucket").detail(),
-        "jurisdiction: default, location: ENAM, storage_class: Standard; deletes the bucket and \
-         every object in it"
+        "jurisdiction: default, location: ENAM, storage_class: Standard; deleting its objects"
     );
     let (passed, recorded) = pass(&accounts, &plan).await;
     passed.expect("the pass");
@@ -202,7 +201,7 @@ async fn a_bucket_that_holds_objects_is_not_deleted() {
     };
     assert!(
         line.starts_with(&format!(
-            "{} failed refused: cannot delete bucket `old`: not empty",
+            "{} failed refused: failed to delete bucket `old`: not empty",
             bucket("old")
         )),
         "{line}"

@@ -260,7 +260,7 @@ async fn a_zone_is_brought_to_its_declaration() {
     let removed = plan.entries().last().expect("the undeclared record");
     assert_eq!(
         removed.detail(),
-        "content: \"stale\", proxied: false, ttl: 1; deletes it"
+        "content: \"stale\", proxied: false, ttl: 1"
     );
     let (passed, lines) = pass(&accounts, &plan).await;
     passed.expect("the pass");
@@ -626,7 +626,7 @@ async fn an_undeclared_repository_is_archived_and_never_deleted() {
     assert_eq!(entries[0].word(), "removed");
     assert_eq!(
         entries[0].detail(),
-        "archived: false, description: ; archives the repository; GitHub keeps it"
+        "archived: false, description: ; archive"
     );
     let (passed, recorded) = pass(&accounts, &plan).await;
     passed.expect("the pass");
@@ -821,8 +821,7 @@ async fn a_domain_in_another_region_is_replaced() {
     assert_eq!(entries[0].word(), "changes");
     assert_eq!(
         entries[0].detail(),
-        "region: us-east-1 -> ap-northeast-1, status: pending -> verified; deletes it, then \
-         creates it with a new DKIM key, whose records the zone then holds"
+        "region: us-east-1 -> ap-northeast-1, status: pending -> verified; replace with a new DKIM key"
     );
     let (passed, lines) = pass(&accounts, &plan).await;
     passed.expect("the pass");
@@ -1005,7 +1004,7 @@ async fn a_call_past_its_time_limit_is_unknown() {
     assert_eq!(
         outcome,
         Err(Failure::Unknown(String::from(
-            "timed out after 5m; diff again to read what the provider holds"
+            "timed out after 5m"
         )))
     );
 }

@@ -142,7 +142,7 @@ fn a_field_only_a_new_object_takes_is_a_replacement() {
     let pending = Plan::new(&declared, &held("ap-northeast-1"));
     assert_eq!(
         lines(&pending),
-        ["resend/012.dev/domain changes status: pending -> verified; asks Resend to verify it"]
+        ["resend/012.dev/domain changes status: pending -> verified; verify"]
     );
 }
 
@@ -417,10 +417,9 @@ fn a_possible_rename_and_unread_members_are_noted() {
     assert_eq!(
         notes,
         [
-            "cloudflare cloudflare returns fields locket does not read: result[].comment, \
-             result[].tags",
-            "cloudflare/012.dev/dns_record/MX/012.dev may be a rename of \
-             cloudflare/012.dev/dns_record/MX/mail.012.dev, which holds its fields",
+            "cloudflare cloudflare returns unread fields: result[].comment, result[].tags",
+            "cloudflare/012.dev/dns_record/MX/012.dev may rename \
+             cloudflare/012.dev/dns_record/MX/mail.012.dev",
         ]
     );
 }
@@ -562,7 +561,7 @@ fn records_several_at_a_name_are_matched_by_content() {
              ttl: 1",
             "cloudflare/012.dev/dns_record/TXT/012.dev v=spf1 -all unchanged ",
             "cloudflare/012.dev/dns_record/TXT/012.dev site-verification=old removed content: \
-             site-verification=old, proxied: false, ttl: 1; deletes it",
+             site-verification=old, proxied: false, ttl: 1",
         ]
     );
     assert!(
@@ -724,7 +723,7 @@ fn a_declared_field_the_answer_lacks_is_noted_and_not_compared() {
                 account: String::from("012.dev"),
                 kind: Kind::Cloudflare(cloudflare::Kind::BotManagement),
             }),
-            String::from("ai_training is not returned, so it is not compared")
+            String::from("ai_training is not returned")
         )]
     );
     let Change::Update { differences, .. } = &plan.entries()[0].change else {

@@ -42,7 +42,7 @@ use crate::{cloudflare, github, resend};
 async fn bounded<T>(limit: Duration, call: impl Future<Output = Call<T>>) -> Call<T> {
     tokio::time::timeout(limit, call).await.unwrap_or_else(|_| {
         Err(Failure::Unknown(format!(
-            "timed out after {}; diff again to read what the provider holds",
+            "timed out after {}",
             jiff::fmt::friendly::SpanPrinter::new().unsigned_duration_to_string(&limit)
         )))
     })
@@ -318,7 +318,7 @@ impl<'a> Accounts<'a> {
                         format!("{provider}/{account} failed at {phase}")
                     } else {
                         format!(
-                            "{provider}/{account} failed at {phase}; {} not run",
+                            "{provider}/{account} failed at {phase}, skipped {}",
                             rest.join(", ")
                         )
                     });
@@ -376,7 +376,7 @@ impl<'a> Accounts<'a> {
             for entry in known.entries() {
                 if plan.entry(&entry.resource).is_none() && entry.change != Change::Unchanged {
                     let resource = &entry.resource;
-                    let why = String::from("not in the plan; the next deploy shows and makes it");
+                    let why = String::from("not in the plan");
                     report(resource, Outcome::Left(why));
                     stopped.push(format!("{resource} not in the plan"));
                 }

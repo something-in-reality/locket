@@ -79,8 +79,8 @@ impl kind::Kind for Kind {
             replaced_by: &[JURISDICTION, LOCATION],
             effects: Effects {
                 update: None,
-                replace: "deletes the bucket and every object in it, then creates it",
-                remove: "deletes the bucket and every object in it",
+                replace: "replace, deleting its objects",
+                remove: "deleting its objects",
             },
             ..Info::new(Step::R2Bucket)
         };
@@ -499,7 +499,7 @@ impl Provider for Client {
         match http::call::<Api, Answer<Json>>(request).await {
             Ok(_) => Ok(()),
             Err(Failure::Refused(message)) if message.contains(NOT_EMPTY) => Err(Failure::Refused(
-                format!("cannot delete bucket `{name}`: not empty ({message})"),
+                format!("failed to delete bucket `{name}`: not empty ({message})"),
             )),
             Err(failure) => Err(failure),
         }
