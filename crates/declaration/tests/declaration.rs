@@ -237,7 +237,7 @@ fn edited(
 }
 
 fn declared(error: &Error) -> bool {
-    matches!(error, Error::Declared(_))
+    matches!(error, Error::Declared { .. })
 }
 
 fn toml(error: &Error) -> bool {
@@ -665,7 +665,7 @@ fn darwin_host_refuses_two_sources_for_one_destination() {
     fs::create_dir_all(dir.path().join("users/sam/home")).expect("the home tree");
     fs::write(dir.path().join("users/sam/home/.hushlogin"), "").expect("a second source");
     let refused = open(dir.path()).expect_err("two sources");
-    assert!(matches!(refused, Error::Declared(_)), "{refused:?}");
+    assert!(matches!(refused, Error::Declared { .. }), "{refused:?}");
     assert_eq!(
         refused.to_string(),
         "duplicate source for `~sam/.hushlogin` on host `laptop`: \
@@ -1090,12 +1090,12 @@ async fn cloud_hosts_declare_their_projects_resources() {
         text.replace("project = \"acme-infra\"", "project = \"other-project\"")
     });
     let refused = open(dir.path()).expect_err("an undeclared project");
-    assert!(
-        chain(&refused).contains(
-            "unknown project `other-project` of host `forge`: declare it as \
-             `accounts/google-cloud/other-project.toml`"
-        ),
-        "{}",
-        chain(&refused)
+    assert_eq!(
+        refused.to_string(),
+        "unknown project `other-project` of host `forge`"
+    );
+    assert_eq!(
+        refused.help(),
+        Some("declare it as `accounts/google-cloud/other-project.toml`")
     );
 }

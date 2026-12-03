@@ -361,7 +361,7 @@ fn reported<T>(
 ) -> Option<T> {
     result
         .inspect_err(|error| {
-            eprintln!("{} {section}: {error:?}", crate::Error);
+            crate::failed(&format!("{section}: "), error);
             failed.insert(section);
         })
         .ok()

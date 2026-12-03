@@ -30,6 +30,7 @@ use nix::{Config, Daemon, Derivation, StorePath, System};
 use protocol::Folds;
 use provision::Failure;
 
+use crate::Help;
 use crate::darwin::Mac;
 use crate::deploy::QUIET;
 use crate::layout::{self, Table};
@@ -271,10 +272,16 @@ pub(crate) async fn realise(
     }
     for name in guests.iter().chain(cloud) {
         match disks.unbuildable(name).await? {
-            Some(platform) if guests.contains(name) => bail!(
-                "cannot build the image of host `{name}`: nix on this Mac builds no {platform}; \
-                 add a Linux builder to its nix, such as nix-darwin's `nix.linux-builder`"
-            ),
+            Some(platform) if guests.contains(name) => {
+                return Err(Help::new(
+                    format!("cannot build the image of host `{name}` for {platform}"),
+                    format!(
+                        "add a builder of {platform} to this Mac's nix, such as nix-darwin's \
+                         `nix.linux-builder`"
+                    ),
+                )
+                .into());
+            }
             Some(_) => continue,
             None => {}
         }

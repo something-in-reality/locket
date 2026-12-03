@@ -36,8 +36,13 @@ pub enum Error {
         found: String,
     },
     /// The declaration or its tree breaks the grammar's relations.
-    #[error("{0}")]
-    Declared(String),
+    #[error("{statement}")]
+    Declared {
+        /// What the declaration breaks.
+        statement: String,
+        /// What its reader can do, printed as its own `help:` line.
+        help: Option<String>,
+    },
     /// A host's imports break the tree's relations.
     #[error("host `{host}`")]
     Host {
@@ -84,7 +89,30 @@ pub enum Error {
 impl Error {
     /// Returns an [`Error::Declared`] stating `statement`.
     pub(crate) fn declared(statement: impl Into<String>) -> Self {
-        Error::Declared(statement.into())
+        Error::Declared {
+            statement: statement.into(),
+            help: None,
+        }
+    }
+
+    /// Returns an [`Error::Declared`] stating `statement`, with `help`.
+    pub(crate) fn declared_with_help(
+        statement: impl Into<String>,
+        help: impl Into<String>,
+    ) -> Self {
+        Error::Declared {
+            statement: statement.into(),
+            help: Some(help.into()),
+        }
+    }
+
+    /// Returns what the error's reader can do, which follows it as its own `help:` line.
+    #[must_use]
+    pub fn help(&self) -> Option<&str> {
+        match self {
+            Error::Declared { help, .. } => help.as_deref(),
+            _ => None,
+        }
     }
 
     /// Returns an [`Error::Value`] for `found`.

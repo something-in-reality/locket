@@ -261,11 +261,13 @@ impl Document {
             && !projects.contains(cloud.project())
         {
             let project = cloud.project();
-            return Err(Error::declared(format!(
-                "unknown project `{project}` of host `{name}`: declare it as \
-                 `{ACCOUNTS}/{}/{project}.toml`",
-                Provider::GoogleCloud
-            )));
+            return Err(Error::declared_with_help(
+                format!("unknown project `{project}` of host `{name}`"),
+                format!(
+                    "declare it as `{ACCOUNTS}/{}/{project}.toml`",
+                    Provider::GoogleCloud
+                ),
+            ));
         }
         Ok(machine.clone())
     }
@@ -838,17 +840,16 @@ mod tests {
         let projects = |projects: &[&str]| projects.iter().map(|&p| p.to_owned()).collect();
         let machine = document.machine(&name("forge"), &projects(&["acme-infra", "other"]));
         assert!(matches!(machine, Ok(Machine::Cloud(cloud)) if cloud.project() == "acme-infra"));
-        let refusal = chain(
-            &document
-                .machine(&name("forge"), &projects(&["other"]))
-                .expect_err("an undeclared project"),
+        let refusal = document
+            .machine(&name("forge"), &projects(&["other"]))
+            .expect_err("an undeclared project");
+        assert_eq!(
+            refusal.to_string(),
+            "unknown project `acme-infra` of host `forge`"
         );
-        assert!(
-            refusal.contains(
-                "unknown project `acme-infra` of host `forge`: declare it as \
-                 `accounts/google-cloud/acme-infra.toml`"
-            ),
-            "{refusal}"
+        assert_eq!(
+            refusal.help(),
+            Some("declare it as `accounts/google-cloud/acme-infra.toml`")
         );
     }
 

@@ -60,6 +60,44 @@ impl std::fmt::Display for Error {
     }
 }
 
+/// A failure with what its reader can do, which follows it as its own `help:` line, as rustc
+/// prints one.
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
+pub(crate) struct Help {
+    message: String,
+    help: String,
+}
+
+impl Help {
+    /// Returns the failure `message` with `help`.
+    pub(crate) fn new(message: impl Into<String>, help: impl Into<String>) -> Help {
+        Help {
+            message: message.into(),
+            help: help.into(),
+        }
+    }
+}
+
+/// Returns the help of the first error in `error`'s chain that carries one.
+fn help(error: &anyhow::Error) -> Option<&str> {
+    error.chain().find_map(|cause| {
+        let declared = cause.downcast_ref::<declaration::Error>();
+        (cause.downcast_ref::<Help>().map(|help| help.help.as_str()))
+            .or_else(|| declared.and_then(declaration::Error::help))
+    })
+}
+
+/// Prints `error` on standard error after `error:` and `subject`: its message, then its causes,
+/// then its help as a line of its own.
+pub(crate) fn failed(subject: &str, error: &anyhow::Error) {
+    anstream::eprintln!("{Error} {subject}{error:?}");
+    if let Some(help) = help(error) {
+        let style = anstyle::Style::new().bold();
+        anstream::eprintln!("{style}help:{style:#} {help}");
+    }
+}
+
 /// Where the help sends its reader for the commands it does not list.
 const PLUMBING: &str = "See 'locket help --all' for the commands hosts run.";
 
@@ -360,7 +398,7 @@ async fn main() -> ExitCode {
         Ok(code) => code,
         Err(error) if error.is::<Closed>() => ExitCode::SUCCESS,
         Err(error) => {
-            anstream::eprintln!("{} {error:?}", Error);
+            failed("", &error);
             ExitCode::FAILURE
         }
     }
