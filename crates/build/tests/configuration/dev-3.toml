@@ -2,7 +2,7 @@ name = "dev-3"
 platform = "aarch64-linux"
 state-version = "26.11"
 files-directory = "home"
-modules = ["modules/default/time.nix", "modules/nixos/firewall.nix", "modules/nixos/openssh.nix", "modules/nixos/tuning.nix", "modules/dev-3/console.nix", "modules/dev-3/desktop.nix", "modules/shell/tmux.nix", "modules/shell/zsh", "users/dyl"]
+modules = ["modules/default/ssh", "modules/default/time.nix", "modules/nixos/firewall.nix", "modules/nixos/openssh.nix", "modules/nixos/tuning.nix", "modules/dev-3/console.nix", "modules/dev-3/desktop.nix", "modules/dev-3/relay", "modules/shell/tmux.nix", "modules/shell/zsh", "users/dyl"]
 users = ["dyl"]
 class = "nixos"
 emulated-systems = []
@@ -24,24 +24,24 @@ path = ".config/git/config"
 source = "users/dyl/home/.config/git/config"
 
 [readable.services.api-token]
-sealed = "AB2txKMEL4vCCaUFwAXxsfk0txjqEaeAF5f74W//Mw=="
-associated-data = ["modules/shell/secrets/api-token.secret", "api-token"]
+sealed = "AB2WVGK9tImYK+pw2s1en4ARFW0j2UfnYqgKIBBPrQ=="
+associated-data = ["modules/shell/zsh/secrets/api-token.secret", "api-token"]
 
 [readable.services.relay-key]
-sealed = "ABwNGZjcucpQK6d/0MHXTTRgcjTbofi0jAcNHo1K"
-associated-data = ["modules/dev-3/secrets/relay-key.secret", "relay-key"]
+sealed = "ABy/8qtpJlHJQ4L3Bh1RtSQGOCJzoa2zbn5pSHfI"
+associated-data = ["modules/dev-3/relay/secrets/relay-key.secret", "relay-key"]
 
 [readable.users.dyl.api-token]
-sealed = "AB1SKnmr86XKbARduuFATo2A90ZK9/tSITl+TGUyRw=="
-associated-data = ["modules/shell/secrets/api-token.secret", "dyl/api-token"]
+sealed = "AB235zY1uarPfFClBnlYzqNU1YqhsRzmCRb54LLEUg=="
+associated-data = ["modules/shell/zsh/secrets/api-token.secret", "dyl/api-token"]
 
 [readable.users.dyl.git-credentials]
 sealed = "AC8SIKK/BIPirGq1VrPXdMdZVvcq6Lepe19TosHuzQMSLGvfAtZNUmQNvLl/XLbWMA=="
 associated-data = ["users/dyl/secrets/git-credentials.secret", "dyl/git-credentials"]
 
 [readable.users.dyl.relay-key]
-sealed = "AByAGhbhRHiMV1H5kZmnv6js+JInmds/uBSjFxfW"
-associated-data = ["modules/dev-3/secrets/relay-key.secret", "dyl/relay-key"]
+sealed = "ABzRphj79YRWHRXl0d14lsx5W4cJTK5X2zrx4H/P"
+associated-data = ["modules/dev-3/relay/secrets/relay-key.secret", "dyl/relay-key"]
 
 [hypervisor]
 users = ["dyl"]

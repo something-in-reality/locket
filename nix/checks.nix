@@ -125,18 +125,18 @@
             ];
           pkgs.emptyFile;
         # A host's secrets, on declaration's fixture guest, whose configuration holds the secrets
-        # it may read rekeyed for it: `relay-key` of its module `dev-3` and `api-token` of its
-        # module `shell`, and its user `dyl`'s own `git-credentials` beside those two. The service
-        # `relay` reads `relay-key` sealed and `admin-password` derived, `api` reads `api-token`
-        # sealed and `admin-password` derived, and the host's users read `git-credentials`,
-        # linked at their git credentials, and `api-token`. The guest's system holds those it
-        # reads alone. The daemon's unit names none of them and waits for no network;
-        # locket-secrets.service opens them, on a ramfs, before each user's hjem activation; a
-        # service that reads one starts after it, takes it as its credential, and restarts when a
-        # sealed one changes, and on no other's change. A sealed name without a file, a derived
-        # name with one, a name of two kinds or of a user, a path that breaks its grammar, and a
-        # path a home file or another secret claims each fail; a user's name without a file
-        # gives the user nothing.
+        # it may read rekeyed for it: `relay-key` of its module `dev-3`'s part `relay` and
+        # `api-token` of its module `shell`'s part `zsh`, and its user `dyl`'s own
+        # `git-credentials` beside those two. The service `relay` reads `relay-key` sealed and
+        # `admin-password` derived, `api` reads `api-token` sealed and `admin-password` derived,
+        # and the host's users read `git-credentials`, linked at their git credentials, and
+        # `api-token`. The guest's system holds those it reads alone. The daemon's unit names none
+        # of them and waits for no network; locket-secrets.service opens them, on a ramfs, before
+        # each user's hjem activation; a service that reads one starts after it, takes it as its
+        # credential, and restarts when a sealed one changes, and on no other's change. A sealed
+        # name without a file, a derived name with one, a name of two kinds or of a user, a path
+        # that breaks its grammar, and a path a home file or another secret claims each fail; a
+        # user's name without a file gives the user nothing.
         secrets =
           let
             configuration = lib.importTOML ../crates/build/tests/configuration/dev-3.toml // {
@@ -323,7 +323,7 @@
                     services.resend-key = {
                       sealed = "";
                       associated-data = [
-                        "modules/mail/secrets/resend-key.secret"
+                        "modules/mail/stalwart/secrets/resend-key.secret"
                         "resend-key"
                       ];
                     };

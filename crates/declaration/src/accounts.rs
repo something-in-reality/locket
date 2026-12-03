@@ -195,7 +195,7 @@ fn keys(
                 .ok_or_else(|| {
                     Error::declared(format!(
                         "Resend key `{name}` of host `{host}` for `{domain}` not found: no module \
-                         the host lists holds `secrets/{name}.secret`"
+                         the host lists holds `<part>/secrets/{name}.secret`"
                     ))
                 })?;
             let key = opened(host, secret).ok_or_else(|| {

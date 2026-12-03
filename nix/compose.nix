@@ -19,11 +19,11 @@ let
       ) configured.guests;
     };
 
-  # One file or directory of infrastructure, alone in the store, so the system changes only with the files
-  # its configuration names; less the `home/` trees below a directory, whose files are managed
-  # files with store copies of their own, and a module's or user's own `secrets/`, which reach the
-  # system rekeyed through its process. The name is constant, since a store name refuses the
-  # leading period a managed file's name may carry.
+  # One part of infrastructure, a `.nix` file or a directory, or one managed file, alone in the
+  # store, so the system changes only with the files its configuration names; less a part's
+  # `home/` tree, whose files are managed files with store copies of their own, and its
+  # `secrets/`, which reach the system rekeyed through its process. The name is constant, since a
+  # store name refuses the leading period a managed file's name may carry.
   source =
     path:
     let
@@ -34,23 +34,20 @@ let
       name = "source";
       filter =
         below: type:
-        let
-          relative = path + lib.removePrefix root below;
-        in
         !(
           type == "directory"
-          && (
-            baseNameOf below == host.files-directory
-            || builtins.match "(modules|users)/[^/]+/secrets" relative != null
-          )
+          && lib.elem below [
+            "${root}/${host.files-directory}"
+            "${root}/secrets"
+          ]
         );
     };
 
-  # The module at `path` of the declaration, one of the configuration's `modules`, which `declaration`
-  # lists: the modules and users a host takes. A
-  # `.nix` file is `{ inputs?; nixos?; darwin?; }`: the module for NixOS hosts, the module for
-  # darwin hosts, and its `inputs`, which locket writes into the locket's flake and each module
-  # receives as `inputs`. The host's class imports its own; any other key is refused by name.
+  # The part at `path` of the declaration, one of the configuration's `modules`, which
+  # `declaration` lists: each part of the modules a host takes, and each user's folder, one part.
+  # A part is `{ inputs?; nixos?; darwin?; }`: the module for NixOS hosts, the module for darwin
+  # hosts, and its `inputs`, which locket writes into the locket's flake and each module receives
+  # as `inputs`. The host's class imports its own; any other key is refused by name.
   module =
     path:
     let
@@ -111,7 +108,7 @@ let
           {
             sealed =
               readable.services.${secret.name}
-                or (throw "secret `${secret.name}` at ${at secret} not found: no module the host lists holds `secrets/${secret.name}.secret`; seal it with `locket seal modules/<module>/secrets/${secret.name}.secret`");
+                or (throw "secret `${secret.name}` at ${at secret} not found: no module the host lists holds `<part>/secrets/${secret.name}.secret`; seal it with `locket seal modules/<module>/<part>/secrets/${secret.name}.secret`");
           }
         else if readable.services ? ${secret.name} then
           throw "derived secret `${secret.name}` at ${at secret} has the sealed file `${
@@ -161,7 +158,7 @@ let
         if host.readable.services ? ${sender.key} then
           sender
         else
-          throw "Resend key `${sender.key}` of `locket.resend.\"${domain}\"` not found: no module the host lists holds `secrets/${sender.key}.secret`; seal it with `locket seal modules/<module>/secrets/${sender.key}.secret`";
+          throw "Resend key `${sender.key}` of `locket.resend.\"${domain}\"` not found: no module the host lists holds `<part>/secrets/${sender.key}.secret`; seal it with `locket seal modules/<module>/<part>/secrets/${sender.key}.secret`";
       ports =
         protocol: ports: ranges:
         map (port: "${toString port}/${protocol}") ports

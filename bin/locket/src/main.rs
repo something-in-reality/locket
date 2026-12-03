@@ -132,12 +132,12 @@ reads it. A secret's path is part of its seal, so a moved secret is sealed
 again: --from OLD opens the file at OLD and seals it as PATH.
 
 A user's secret is users/<user>/secrets/<name>.secret, a module's
-modules/<module>/secrets/<name>.secret, an account's token
-accounts/<provider>/token.secret.
+modules/<module>/<part>/secrets/<name>.secret, held by one of its parts, an
+account's token accounts/<provider>/token.secret.
 
 Examples:
-  locket seal users/dyl/secrets/netrc.secret                    at the prompt
-  locket seal modules/mail/secrets/resend-key.secret < key.txt  from a file
+  locket seal users/dyl/secrets/netrc.secret                             at the prompt
+  locket seal modules/mail/stalwart/secrets/resend-key.secret < key.txt  from a file
   locket seal users/dyl/secrets/netrc.secret --from users/dyl/home/.netrc.secret";
 
 /// The examples of `update`.

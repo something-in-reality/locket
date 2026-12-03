@@ -222,7 +222,7 @@ impl fmt::Display for RelativePath {
     }
 }
 
-/// A secret's name, the stem of its file `<folder>/secrets/<name>.secret`, or the name a host
+/// A secret's name, the stem of its file `secrets/<name>.secret` of a part or a user, or the name a host
 /// derives a secret by: lowercase letters, digits, dots, dashes and underscores, beginning with
 /// a letter or a digit.
 ///
@@ -364,11 +364,14 @@ mod tests {
                         "relay-key".parse().expect("a secret's name"),
                         Secret::Sealed(RekeyedSecret {
                             sealed: seed.seal(
-                                &[b"modules/mail/secrets/relay-key.secret", b"relay-key"],
+                                &[
+                                    b"modules/mail/stalwart/secrets/relay-key.secret",
+                                    b"relay-key",
+                                ],
                                 b"key",
                             ),
                             associated_data: [
-                                "modules/mail/secrets/relay-key.secret".to_owned(),
+                                "modules/mail/stalwart/secrets/relay-key.secret".to_owned(),
                                 "relay-key".to_owned(),
                             ],
                         }),

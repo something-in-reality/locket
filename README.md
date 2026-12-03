@@ -82,11 +82,24 @@ The key is `~/.config/locket/key`, or the file `LOCKET_KEY` names.
 
 ```
 infrastructure/
-├── locket.toml                    # what you write: name, inputs, roles, hosts
-├── locket.lock                    # what locket pins: the flake's inputs
-├── modules/shell/default.nix      # a module a host lists, or every host takes
-├── users/alice/default.nix        # a user a host lists
-└── accounts/github/acme/          # an account at a provider
+├── locket.toml                         # what you write: name, inputs, roles, hosts
+├── locket.lock                         # what locket pins: the flake's inputs
+├── modules/                            # each a module a host lists, or every host takes
+│   ├── shell/                          # a module: a folder of parts, nothing else
+│   │   ├── zsh.nix                     # a part with no data
+│   │   └── helix/                      # a part with data
+│   │       ├── default.nix
+│   │       └── home/.config/helix/config.toml
+│   └── mail/
+│       └── stalwart/
+│           ├── default.nix
+│           ├── stalwart.toml           # a file its default.nix reads
+│           └── secrets/resend-key.secret
+├── users/alice/                        # a user a host lists: one part
+│   ├── default.nix
+│   ├── home/.gitconfig
+│   └── secrets/netrc.secret
+└── accounts/github/acme/               # an account at a provider
 ```
 
 `locket.toml` names:
@@ -136,7 +149,7 @@ Mac powers a guest with a display off at stop instead of saving it, so it boots 
 `diff` says so where a guest gains one. A host that is not a guest is refused a display.
 
 ```nix
-# modules/desktop/default.nix
+# modules/desktop/niri.nix
 {
   nixos = {
     locket.displays = 1;
@@ -151,7 +164,16 @@ A chain is several lockets under one key. `locket new chain` makes the locket a 
 file of `chain/` is named by its file name, and the lockets share `modules/`, `users/` and
 `accounts/`. Nothing derived from a locket's name changes when it joins a chain.
 
-Each `.nix` file is `{ inputs?; nixos?; darwin?; }`. A module, `modules/shell/default.nix`:
+A module, `modules/<module>/`, is a folder of parts and holds nothing else: each part is a file
+`<part>.nix` if it has no data, or a directory `<part>/` with a `default.nix` if it has data. A
+part's data sits beside its `default.nix`: a `home/` directory of plain files placed in each
+user's home, a `secrets/` directory of the part's own secrets, `secrets/<name>.secret`, each sealed
+under the key by `locket seal`, and any other file its `default.nix` reads. A secret's name is
+the module's: two parts of one module holding one name are refused, and so is a `default.nix`,
+`home/` or `secrets/` directly in the module's folder. A user's folder, `users/<user>/`, is one
+part: `default.nix`, its `home/`, placed in that user's home alone, and its `secrets/`.
+
+Each part is `{ inputs?; nixos?; darwin?; }`. A part, `modules/shell/zsh.nix`:
 
 ```nix
 {
@@ -160,11 +182,8 @@ Each `.nix` file is `{ inputs?; nixos?; darwin?; }`. A module, `modules/shell/de
 }
 ```
 
-A module's folder and a user's folder, `users/<user>/`, are the same kind of folder:
-`default.nix`, a `home/` directory of plain files placed in the home (a module's in each user's,
-a user's in their own), and a `secrets/` directory of that folder's own secrets,
-`secrets/<name>.secret`, each sealed under the key by `locket seal`. A host reads a secret only
-where its configuration names it, and only its listed modules' and users' own:
+A host reads a secret only where its configuration names it, and only its listed modules' and
+users' own:
 
 ```nix
 {
@@ -226,7 +245,7 @@ the Resend domains it sends from. Listing the module on a host adds them; removi
 them. A mail module:
 
 ```nix
-# modules/mail/default.nix, beside secrets/resend-key.secret
+# modules/mail/stalwart/default.nix, beside secrets/resend-key.secret
 {
   nixos = {
     networking.firewall.allowedTCPPorts = [ 25 465 ];  # the cloud host's firewall rule
@@ -305,8 +324,8 @@ package build.
 ## Stability
 
 From 1.0 these keep their form within a major version: the command line above; the locket's
-files (`locket.toml`, `chain/<name>.toml`, a module's `{ inputs?; nixos?; darwin?; }`, `home/`,
-`secrets/`, `.secret`, `locket.secrets`, `systemd.services.<unit>.secrets`, `accounts/`); the key at `~/.config/locket/key`; every persisted form (a later 1.x
+files (`locket.toml`, `chain/<name>.toml`, a module's parts, `{ inputs?; nixos?; darwin?; }`,
+`home/`, `secrets/`, `.secret`, `locket.secrets`, `systemd.services.<unit>.secrets`, `accounts/`); the key at `~/.config/locket/key`; every persisted form (a later 1.x
 reads what an earlier one wrote; a new form is a new version of its format); a host's membership
 at `/etc/locket/membership.toml`; the ssh configuration under `~/.ssh/locket/`. The crates' Rust
 interfaces, the Nix modules' internal options, the commands `locket help --all` adds and the

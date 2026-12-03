@@ -226,7 +226,7 @@ mod tests {
         plaintext: &[u8],
     ) -> (SecretName, RekeyedSecret) {
         let associated_data = [
-            format!("modules/mail/secrets/{name}.secret"),
+            format!("modules/mail/stalwart/secrets/{name}.secret"),
             placement.to_owned(),
         ];
         let secret = RekeyedSecret {

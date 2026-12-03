@@ -2,15 +2,17 @@
 # holds the log, an object store and a builder of its own platform, beside a host of another
 # architecture holding an object store and a builder and a host holding no role.
 #
-# `[defaults]` lists the modules every host imports: `default`, whose files state each class they
-# configure. A host lists `nixos` or `darwin`, modules whose files configure one class, and may
-# list a module of its own: `laptop` and `dev-3`. A host also lists modules: `apps`, holding a
-# module that states a flake input, and `shell`, holding a `.nix` file and a leaf subtree with a
-# home file. Each user has a home tree; `dyl` is laptop's primary user, which runs dev-3 and whose
-# folders dev-3 shares; dev-3's own module gives it one display. `modules/dev-3`, `modules/shell`
-# and `users/dyl` each hold an own secret in `secrets/`, which tests/declaration.rs holds to be
-# what authoring writes under the known-answer root (BLESS=1 re-authors them); each host's
-# `state-version` is the release its class's module system stated when the host first appeared.
+# Each module is a folder of parts, each a `.nix` file or a directory with its `default.nix`.
+# `[defaults]` lists the modules every host imports: `default`, whose parts state each class they
+# configure, one with a home file. A host lists `nixos` or `darwin`, modules whose parts configure
+# one class, and may list a module of its own: `laptop` and `dev-3`. A host also lists modules:
+# `apps`, holding a part that states a flake input, and `shell`, holding a `.nix` part and a
+# directory part with a home file. Each user's folder is one part with a home tree; `dyl` is
+# laptop's primary user, which runs dev-3 and whose folders dev-3 shares; dev-3's own module gives
+# it one display. A part of `modules/dev-3` and of `modules/shell`, and `users/dyl`,
+# each hold an own secret in `secrets/`, which tests/declaration.rs holds to be what authoring
+# writes under the known-answer root (BLESS=1 re-authors them); each host's `state-version` is the
+# release its class's module system stated when the host first appeared.
 [locket]
 nixpkgs    = "github:NixOS/nixpkgs/nixos-unstable"
 nix-darwin = "github:nix-darwin/nix-darwin"

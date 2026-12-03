@@ -1534,7 +1534,7 @@ pub(crate) mod tests {
             },
         )]);
         plan.unread = vec![
-            "modules/mail/secrets/relay-key.secret"
+            "modules/mail/stalwart/secrets/relay-key.secret"
                 .parse()
                 .expect("a secret"),
         ];
@@ -1552,7 +1552,7 @@ pub(crate) mod tests {
             [
                 "note: user `dyl` of host `a` has no secret `docker`, which `locket.secrets` \
                  names; seal `users/dyl/secrets/docker.secret`",
-                "note: secret `modules/mail/secrets/relay-key.secret` is read by no host of \
+                "note: secret `modules/mail/stalwart/secrets/relay-key.secret` is read by no host of \
                  locket `dev`",
             ]
         );

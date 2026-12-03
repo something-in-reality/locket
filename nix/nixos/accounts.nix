@@ -128,7 +128,7 @@ in
                 key = mkOption {
                   type = secret;
                   example = "resend-key";
-                  description = "The name of the sealed secret that holds the Resend API key, with full access: the own `secrets/<key>.secret` of one module the host lists. A service of the host that sends through Resend reads it as `systemd.services.<unit>.secrets.<key> = \"sealed\"`.";
+                  description = "The name of the sealed secret that holds the Resend API key, with full access: the own `modules/<module>/<part>/secrets/<key>.secret` of one module the host lists. A service of the host that sends through Resend reads it as `systemd.services.<unit>.secrets.<key> = \"sealed\"`.";
                 };
               };
             }

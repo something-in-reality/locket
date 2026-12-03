@@ -360,7 +360,7 @@ mod tests {
             "configuration": { "resend": {
                 "example.com": { "key": {
                     "sealed": "AB2txKMEL4vCCaUFwAXxsfk0txjqEaeAF5f74W//Mw==",
-                    "associated-data": ["modules/mail/secrets/resend-key.secret", "resend-key"],
+                    "associated-data": ["modules/mail/stalwart/secrets/resend-key.secret", "resend-key"],
                 } },
                 "other.com": { "key": null },
             } },

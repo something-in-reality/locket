@@ -19,12 +19,18 @@ const ROOT: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d
 
 /// The fixture's secrets and their plaintexts.
 const SECRETS: [(&str, &[u8]); 3] = [
-    ("modules/shell/secrets/api-token.secret", b"an api token\n"),
+    (
+        "modules/shell/zsh/secrets/api-token.secret",
+        b"an api token\n",
+    ),
     (
         "users/dyl/secrets/git-credentials.secret",
         b"https://dyl:hunter2@github.com\n",
     ),
-    ("modules/dev-3/secrets/relay-key.secret", b"a relay key\n"),
+    (
+        "modules/dev-3/relay/secrets/relay-key.secret",
+        b"a relay key\n",
+    ),
 ];
 
 fn tests() -> PathBuf {
@@ -246,19 +252,19 @@ fn cases() -> Vec<Case> {
             Box::new(|dir| {
                 // Version 1, then a length past the bytes that follow it.
                 fs::write(
-                    dir.join("modules/dev-3/secrets/relay-key.secret"),
+                    dir.join("modules/dev-3/relay/secrets/relay-key.secret"),
                     b"\x00plaintext",
                 )
                 .expect("the secret");
             }),
             |error| matches!(error, Error::Sealed { .. }),
-            "failed to read sealed file `modules/dev-3/secrets/relay-key.secret`: failed to decode sealed bytes",
+            "failed to read sealed file `modules/dev-3/relay/secrets/relay-key.secret`: failed to decode sealed bytes",
         ),
         (
             "a sealed file in a home tree",
             Box::new(|dir| {
                 fs::copy(
-                    dir.join("modules/dev-3/secrets/relay-key.secret"),
+                    dir.join("modules/dev-3/relay/secrets/relay-key.secret"),
                     dir.join("users/dyl/home/.netrc.secret"),
                 )
                 .expect("the secret");
@@ -271,13 +277,43 @@ fn cases() -> Vec<Case> {
             "a sealed file that is no secret's",
             Box::new(|dir| {
                 fs::copy(
-                    dir.join("modules/dev-3/secrets/relay-key.secret"),
-                    dir.join("modules/dev-3/secrets/Relay.secret"),
+                    dir.join("modules/dev-3/relay/secrets/relay-key.secret"),
+                    dir.join("modules/dev-3/relay/secrets/Relay.secret"),
                 )
                 .expect("the file");
             }),
             declared,
-            "unsupported sealed file `modules/dev-3/secrets/Relay.secret`",
+            "unsupported sealed file `modules/dev-3/relay/secrets/Relay.secret`",
+        ),
+        (
+            "a module's own secrets beside its parts",
+            Box::new(|dir| {
+                fs::create_dir_all(dir.join("modules/dev-3/secrets")).expect("the directory");
+                fs::copy(
+                    dir.join("modules/dev-3/relay/secrets/relay-key.secret"),
+                    dir.join("modules/dev-3/secrets/relay-key.secret"),
+                )
+                .expect("the file");
+            }),
+            |error| matches!(error, Error::Host { source, .. } if declared(source)),
+            "host `dev-3`: unsupported `modules/dev-3/secrets`: a module holds parts alone",
+        ),
+        (
+            "a secret of one name in two parts of one module",
+            Box::new(|dir| {
+                let part = dir.join("modules/dev-3/relay-2");
+                fs::create_dir_all(part.join("secrets")).expect("the directory");
+                fs::write(part.join("default.nix"), "{ }\n").expect("the part");
+                fs::copy(
+                    dir.join("modules/dev-3/relay/secrets/relay-key.secret"),
+                    part.join("secrets/relay-key.secret"),
+                )
+                .expect("the file");
+            }),
+            declared,
+            "duplicate secret `relay-key` of `modules/dev-3`: \
+             `modules/dev-3/relay-2/secrets/relay-key.secret` and \
+             `modules/dev-3/relay/secrets/relay-key.secret`",
         ),
         edited(
             "a role naming an undeclared host",
@@ -457,9 +493,9 @@ fn hosts_resolve_their_roles_users_and_files() {
             .collect::<Vec<_>>();
         (named(&secrets.services), users)
     };
-    let api = "api-token modules/shell/secrets/api-token.secret";
+    let api = "api-token modules/shell/zsh/secrets/api-token.secret";
     let git = "users/dyl/secrets/git-credentials.secret";
-    let relay = "relay-key modules/dev-3/secrets/relay-key.secret";
+    let relay = "relay-key modules/dev-3/relay/secrets/relay-key.secret";
     assert_eq!(
         readable(laptop),
         (
@@ -509,8 +545,8 @@ fn hosts_resolve_their_roles_users_and_files() {
     assert_eq!(
         sources,
         [
-            "modules/dev-3/secrets/relay-key.secret",
-            "modules/shell/secrets/api-token.secret",
+            "modules/dev-3/relay/secrets/relay-key.secret",
+            "modules/shell/zsh/secrets/api-token.secret",
             git
         ]
     );
@@ -551,9 +587,10 @@ fn darwin_host_is_a_host_of_the_topology_without_a_credential() {
     assert_eq!(
         laptop.modules(),
         [
+            "modules/default/ssh",
             "modules/default/time.nix",
             "modules/darwin/dock.nix",
-            "modules/laptop",
+            "modules/laptop/computer",
             "modules/apps/alt",
             "modules/shell/tmux.nix",
             "modules/shell/zsh",
@@ -564,12 +601,14 @@ fn darwin_host_is_a_host_of_the_topology_without_a_credential() {
     assert_eq!(
         dev.modules(),
         [
+            "modules/default/ssh",
             "modules/default/time.nix",
             "modules/nixos/firewall.nix",
             "modules/nixos/openssh.nix",
             "modules/nixos/tuning.nix",
             "modules/dev-3/console.nix",
             "modules/dev-3/desktop.nix",
+            "modules/dev-3/relay",
             "modules/shell/tmux.nix",
             "modules/shell/zsh",
             "users/dyl"
@@ -595,11 +634,11 @@ fn darwin_host_is_a_host_of_the_topology_without_a_credential() {
             ),
             (
                 "~sam/.hushlogin".to_owned(),
-                "modules/laptop/home/.hushlogin"
+                "modules/laptop/computer/home/.hushlogin"
             ),
             (
                 "~dyl/.hushlogin".to_owned(),
-                "modules/laptop/home/.hushlogin"
+                "modules/laptop/computer/home/.hushlogin"
             ),
             ("~sam/.zshrc".to_owned(), "modules/shell/zsh/home/.zshrc"),
             ("~dyl/.zshrc".to_owned(), "modules/shell/zsh/home/.zshrc"),
@@ -630,7 +669,7 @@ fn darwin_host_refuses_two_sources_for_one_destination() {
     assert_eq!(
         refused.to_string(),
         "duplicate source for `~sam/.hushlogin` on host `laptop`: \
-         `modules/laptop/home/.hushlogin` and `users/sam/home/.hushlogin`"
+         `modules/laptop/computer/home/.hushlogin` and `users/sam/home/.hushlogin`"
     );
 }
 

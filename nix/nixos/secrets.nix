@@ -124,7 +124,7 @@ in
             };
             description = ''
               The secrets the service reads, by name, each of a kind: `sealed`, the own secret
-              `modules/<module>/secrets/<name>.secret` of a module the host lists, which one
+              `modules/<module>/<part>/secrets/<name>.secret` of a module the host lists, which one
               module alone holds, else evaluation fails; or `derived`, 32 bytes the host derives
               from its seed and the name, as 64 lowercase hex digits, the same for one name across
               the host's services and across recreating the host, which no listed module may hold

@@ -80,12 +80,13 @@ const WAIT: Duration = Duration::from_secs(60);
 /// The plaintext of the secret every host reads.
 const TOKEN: &str = "a token";
 
-/// The secret every host's user reads, the own secret of the module `base` every host lists.
-const TOKEN_SECRET: &str = "modules/base/secrets/token.secret";
+/// The secret every host's user reads, the own secret of the module `base` every host lists,
+/// held by its one part.
+const TOKEN_SECRET: &str = "modules/base/base/secrets/token.secret";
 
 /// The secret the user of a host listing the module `reader`, as `b` does, reads, that module's
 /// own.
-const GREETING: &str = "modules/reader/secrets/greeting.secret";
+const GREETING: &str = "modules/reader/reader/secrets/greeting.secret";
 
 /// What the evaluation writes a host's system as: the host, its modules, and what its process
 /// reads, which a machine's switch compares.
@@ -136,10 +137,10 @@ impl Composed {
         toml::from_str(std::str::from_utf8(&contents).expect("text")).expect("a composed system")
     }
 
-    /// Returns whether the system imports the module `module`.
+    /// Returns whether the system imports the module `module`, through its one part.
     fn lists(&self, module: &str) -> bool {
-        let directory = format!("modules/{module}");
-        self.modules.contains(&directory)
+        let part = format!("modules/{module}/{module}");
+        self.modules.contains(&part)
     }
 
     /// Returns the derivation of the system in `store`: it builds a file holding `self`, unless
@@ -760,13 +761,10 @@ impl Fixture {
             .into_owned();
         let declaration = dir.path().join("declaration");
         for module in ["base", "reader", "extra", "broken", "unbuildable"] {
-            let module = declaration.join("modules").join(module);
-            fs_err::create_dir_all(&module).expect("a module");
-            fs_err::write(
-                module.join("default.nix"),
-                "{ nixos = { }; darwin = { }; }\n",
-            )
-            .expect("a module");
+            let part = declaration.join("modules").join(module).join(module);
+            fs_err::create_dir_all(&part).expect("a module");
+            fs_err::write(part.join("default.nix"), "{ nixos = { }; darwin = { }; }\n")
+                .expect("a module");
         }
         let users = declaration.join("users").join(&user);
         fs_err::create_dir_all(&users).expect("a user");

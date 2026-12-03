@@ -65,10 +65,13 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
   `log` and `object`), `[defaults]` (modules, users, a `state-version` per class of host, and the
   `project` of every cloud host that states none), and the hosts, each with `system`,
   `description`, `modules`, `users` and `state-version`. A host's `system` is its
-  platform, or the table of the Mac (`hypervisor`) or Google Cloud project it runs in. Each
-  `.nix` file is `{ inputs?; nixos?; darwin?; }`. A module folder and a user folder are the same
-  kind: `default.nix`, `home/` (plain files placed in homes) and `secrets/<name>.secret` (the
-  folder's own secrets, each sealed under the key). `declaration` is the one reader; `build`
+  platform, or the table of the Mac (`hypervisor`) or Google Cloud project it runs in. A module,
+  `modules/<module>/`, is a folder of parts and nothing else: each `<part>.nix`, or
+  `<part>/default.nix` beside the part's data, `home/` (plain files placed in homes),
+  `secrets/<name>.secret` (its own secrets, each sealed under the key) and any file its
+  `default.nix` reads. A user's folder, `users/<user>/`, is one part. Each part is
+  `{ inputs?; nixos?; darwin?; }`; `declaration::tree` walks them and refuses any other shape,
+  naming the path. `declaration` is the one reader; `build`
   evaluates each host through the generated flake, whose lock sits beside the locket's file,
   `locket.lock` or `chain/<name>.lock`.
 - **The tool deploys itself.** The generated flake's input `locket` is the running binary's own
@@ -166,8 +169,9 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
   the furthest toward the newest `Declaration` until the host's `Status` names its system.
 - **Secrets.** A host reads only the secrets its configuration names, and only its listed
   modules' and users' own. `systemd.services.<unit>.secrets = { <name> = "sealed" | "derived" |
-  "ed25519"; }`: a sealed name is the own `secrets/<name>.secret` of exactly one listed module, a
-  derived one is `Seed<Host>::derived_secret(name)` (a BLAKE3 label, 64 hex digits) and an
+  "ed25519"; }`: a sealed name is the own `<part>/secrets/<name>.secret` of exactly one listed
+  module, unique across the module's parts, a derived one is `Seed<Host>::derived_secret(name)`
+  (a BLAKE3 label, 64 hex digits) and an
   `ed25519` one `Seed<Host>::ed25519_key(name)`, written as PKCS#8 v1 PEM (RFC 8410), whose public
   key a `locket.dns` record with `dkim = "<name>"` publishes (RFC 8463); neither has a file; one
   kind per name per host. `locket.secrets.<name> = true | { path; }` gives each user the host lists their
@@ -238,7 +242,7 @@ Stored on purpose: a host's journal cursor and a switch's trial, and the mode of
 - A record: a `log::Payload` with its topic, its writers in `protocol`'s `Writers::of`, its
   decisions on `protocol::fold::Ref`.
 - A provider: a module of `provision` implementing `Provider`, each kind with its `Info`.
-- A secret a NixOS unit reads: `modules/<module>/secrets/<name>.secret` and
+- A secret a NixOS unit reads: `modules/<module>/<part>/secrets/<name>.secret` and
   `systemd.services.<unit>.secrets.<name> = "sealed"`, or `"derived"` or `"ed25519"` with no file
   (`nix/nixos/secrets.nix`), read at `%d/<name>`.
 - A kind of value a host derives by name: a context label beside `DERIVED_SECRET` in
@@ -265,7 +269,7 @@ Stored on purpose: a host's journal cursor and a switch's trial, and the mode of
   <clone> && nix develop -c cargo check -p daemon -p locket --all-targets'`.
 - Never run a locally built `locket deploy` in `~/code/infrastructure`; measure in a scratch clone.
 - Never read or print a key, token or `*.secret` file.
-- A credential a host, a service or a user on it needs is a module's or user's own
+- A credential a host, a service or a user on it needs is a part's or user's own
   `secrets/<name>.secret` that the host's configuration names (`systemd.services.<unit>.secrets`
   or `locket.secrets`), or a derived one: sealed in the repository, opened by that host's key,
   placed at its path, and found there by the tool that needs it. Nothing reads a secret out

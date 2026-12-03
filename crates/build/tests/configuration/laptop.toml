@@ -2,7 +2,7 @@ name = "laptop"
 platform = "aarch64-darwin"
 state-version = 6
 files-directory = "home"
-modules = ["modules/default/time.nix", "modules/darwin/dock.nix", "modules/laptop", "modules/apps/alt", "modules/shell/tmux.nix", "modules/shell/zsh", "users/sam", "users/dyl"]
+modules = ["modules/default/ssh", "modules/default/time.nix", "modules/darwin/dock.nix", "modules/laptop/computer", "modules/apps/alt", "modules/shell/tmux.nix", "modules/shell/zsh", "users/sam", "users/dyl"]
 users = ["sam", "dyl"]
 class = "darwin"
 switch-commands = ["/nix/store/*/sw/bin/nix-env --profile /nix/var/nix/profiles/system --set /nix/store/*", '/nix/store/*/activate ""']
@@ -20,12 +20,12 @@ source = "modules/default/ssh/home/.ssh/config"
 [[files]]
 owner = "sam"
 path = ".hushlogin"
-source = "modules/laptop/home/.hushlogin"
+source = "modules/laptop/computer/home/.hushlogin"
 
 [[files]]
 owner = "dyl"
 path = ".hushlogin"
-source = "modules/laptop/home/.hushlogin"
+source = "modules/laptop/computer/home/.hushlogin"
 
 [[files]]
 owner = "sam"
@@ -48,20 +48,20 @@ path = ".config/git/config"
 source = "users/dyl/home/.config/git/config"
 
 [readable.services.api-token]
-sealed = "AB1pYgYou8hs25DrolDt/iOaYEnKZPNUUeGrsCZcBg=="
-associated-data = ["modules/shell/secrets/api-token.secret", "api-token"]
+sealed = "AB3KpUz40UHZo86R+Oc7lMJX+soqzkOhF184d6rqlw=="
+associated-data = ["modules/shell/zsh/secrets/api-token.secret", "api-token"]
 
 [readable.users.dyl.api-token]
-sealed = "AB3uOE2Hq6p3/mv3HBL2lx7Ye0zCts+uHd6qsQ7ZaQ=="
-associated-data = ["modules/shell/secrets/api-token.secret", "dyl/api-token"]
+sealed = "AB0ndLx3wlLh8Ndf9HnsbSX7bn2rsOBrTlFFfwyaiQ=="
+associated-data = ["modules/shell/zsh/secrets/api-token.secret", "dyl/api-token"]
 
 [readable.users.dyl.git-credentials]
 sealed = "AC8OKuBlPBEdtBcBMIsQYCQtTJ5lGr0+s7fid+W/xrY/xYIB0wjAlvDB4EvUoxlTFw=="
 associated-data = ["users/dyl/secrets/git-credentials.secret", "dyl/git-credentials"]
 
 [readable.users.sam.api-token]
-sealed = "AB0gB9sCP//bWC/79zpBxVgGyWu/ckDvinf9Td33BQ=="
-associated-data = ["modules/shell/secrets/api-token.secret", "sam/api-token"]
+sealed = "AB1/dZ834PafLG/5t90UaN1LI3zp5eOOletmkhwfhA=="
+associated-data = ["modules/shell/zsh/secrets/api-token.secret", "sam/api-token"]
 
 [[guests]]
 name = "dev-3"

@@ -1,9 +1,10 @@
 //! The declaration's directory as nix's store models it, and the walk over it.
 //!
-//! Each directory a host imports becomes the modules nix imports and the files it manages. The
-//! walk runs once, in Rust; nix reads its result as given.
+//! Each directory a host imports becomes the modules nix imports and the files it manages: a
+//! module, `modules/<module>/`, is a folder of parts, each `<part>.nix` or `<part>/default.nix`
+//! beside the part's `home/`, `secrets/` and other files, and a user's folder, `users/<user>/`,
+//! is one part. The walk runs once, in Rust; nix reads its result as given.
 
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -64,17 +65,31 @@ impl TryFrom<String> for ModuleName {
     }
 }
 
-/// The tree of managed files at any depth of an import, landing below each carrying user's home.
+/// The tree of a part's managed files, `<part>/home/`, landing below each carrying user's home.
 ///
-/// A module's store copy leaves it out; `lib.compose` reads it from the host's configuration.
+/// A part's store copy leaves it out; `lib.compose` reads it from the host's configuration.
 pub const HOME: &str = "home";
+
+/// The `.nix` file a part's directory holds, which `import <dir>` resolves the part through.
+const DEFAULT_NIX: &str = "default.nix";
+
+/// The extension of a part that is one file.
+const NIX: &str = ".nix";
+
+/// A module's shape, as a refusal of another names it.
+const MODULE: &str = "a module holds parts alone, each `<part>.nix`, or `<part>/default.nix` \
+     beside the part's `home/`, `secrets/` and other files";
+
+/// A part's directory's shape, as a refusal of another names it.
+const PART: &str = "a part's directory, as a user's folder, holds `default.nix` beside its \
+     `home/`, `secrets/` and other files";
 
 /// One directory a host imports: a module or a user, named, which must exist.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Import<'a> {
-    /// `modules/<name>`: a module the host lists.
+    /// `modules/<name>`: a module the host lists, a folder of parts.
     Module(&'a ModuleName),
-    /// `users/<name>`: a user the host carries.
+    /// `users/<name>`: a user the host carries, one part.
     User(&'a UserName),
 }
 
@@ -122,7 +137,7 @@ impl Imports {
                 continue;
             }
             let walked = match within(declaration, &path) {
-                Some(FileSystemObject::Directory(entries)) => contents(entries.iter(), &path)?,
+                Some(FileSystemObject::Directory(entries)) => contents(import, &path, entries)?,
                 _ => {
                     return Err(Error::declared(format!("directory `{import}` not found")));
                 }
@@ -149,9 +164,10 @@ impl Index<Import<'_>> for Imports {
 /// What one import holds, walked: the modules nix imports and the files it manages.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Contents {
-    /// The `.nix` files, declaration-relative. A leaf is its directory.
+    /// Its parts, declaration-relative, in name order: a `.nix` file, or a directory nix imports
+    /// through its `default.nix`.
     pub(crate) modules: Vec<String>,
-    /// The files it manages, in walk order.
+    /// The files its parts' `home/` trees manage, in walk order.
     pub(crate) files: Vec<ManagedFile>,
 }
 
@@ -165,20 +181,97 @@ pub(crate) struct ManagedFile {
     pub(crate) path: String,
 }
 
-/// Walks `entries`, those of an import at `dir`: its modules, as [`nested`] reads a directory,
-/// and its managed files.
-fn contents<'a>(
-    entries: impl Iterator<Item = (&'a OsString, &'a FileSystemObject)>,
+/// Returns what `import`, the directory `dir` holding `entries`, holds: a user's folder is one
+/// part, and each entry of a module's folder is one, a `<part>.nix` file or a `<part>/`
+/// directory.
+///
+/// # Errors
+///
+/// [`Error::Declared`] if a module's folder holds other than parts, among them a `default.nix`,
+/// `home/` or `secrets/` of its own, or a part does not walk ([`part`]).
+fn contents(
+    import: Import<'_>,
     dir: &Path,
+    entries: &BTreeMap<OsString, FileSystemObject>,
 ) -> Result<Contents> {
+    let mut contents = Contents::default();
+    if let Import::User(_) = import {
+        part(dir, entries, &mut contents)?;
+        return Ok(contents);
+    }
+    for (name, entry) in entries {
+        let path = dir.join(name);
+        let name = name.to_string_lossy();
+        let reserved = [DEFAULT_NIX, HOME, secret::SECRETS].contains(&name.as_ref());
+        match entry {
+            FileSystemObject::Regular { .. } if name.ends_with(NIX) && !reserved => {
+                contents.modules.push(relative(&path));
+            }
+            FileSystemObject::Directory(entries) if !reserved => {
+                part(&path, entries, &mut contents)?;
+            }
+            FileSystemObject::Symlink { .. } => return Err(link(&path)),
+            FileSystemObject::Regular { .. } | FileSystemObject::Directory(_) => {
+                return Err(Error::declared(format!(
+                    "unsupported `{}`: {MODULE}",
+                    path.display()
+                )));
+            }
+        }
+    }
+    Ok(contents)
+}
+
+/// Adds the part at `dir`, holding `entries`, to `contents`: the directory, which nix imports
+/// through its `default.nix`, and each file of its `home/` tree, at its path below the tree.
+///
+/// # Errors
+///
+/// [`Error::Declared`] if `dir` holds no `default.nix`, holds a link at any depth, or its
+/// `home/` tree holds a sealed file: a secret is the part's own `secrets/<name>.secret`, which a
+/// user reads by name.
+fn part(
+    dir: &Path,
+    entries: &BTreeMap<OsString, FileSystemObject>,
+    contents: &mut Contents,
+) -> Result<()> {
+    if !matches!(
+        entries.get(OsStr::new(DEFAULT_NIX)),
+        Some(FileSystemObject::Regular { .. })
+    ) {
+        return Err(Error::declared(format!(
+            "missing `{}`: {PART}",
+            dir.join(DEFAULT_NIX).display()
+        )));
+    }
     let mut files = Vec::new();
     for (name, entry) in entries {
         walk(entry, &dir.join(name), &mut files)?;
     }
-    Ok(Contents {
-        modules: nested(dir, &files),
-        files: managed_files(dir, &files)?,
-    })
+    contents.modules.push(relative(dir));
+    let home = dir.join(HOME);
+    for path in &files {
+        let Ok(below) = path.strip_prefix(&home) else {
+            continue;
+        };
+        let source = relative(path);
+        let below = relative(below);
+        if secret::sealed_stem(&path.file_name().unwrap_or_default().to_string_lossy()).is_some() {
+            let placed = below.strip_suffix(secret::SUFFIX).unwrap_or(&below);
+            let part = relative(dir);
+            return Err(Error::declared(format!(
+                "unsupported `{source}`: a `{HOME}/` tree holds plain files alone; seal the \
+                 secret as `{part}/{secrets}/<name>.secret` and set \
+                 `locket.secrets.<name>.path = \"{placed}\"`",
+                secrets = secret::SECRETS,
+            )));
+        }
+        contents.files.push(ManagedFile {
+            source,
+            path: below,
+        });
+    }
+    Ok(())
 }
 
 /// Returns the object at `path` within `directory`.
@@ -193,142 +286,26 @@ pub(crate) fn within<'a>(
         })
 }
 
-/// One file of an import, as the walk read it: where it sits.
-#[derive(Debug)]
-struct File {
-    path: PathBuf,
-}
-
-/// The extension `import` resolves a `.nix` file by.
-const NIX: &str = ".nix";
-
-/// The `.nix` file `import <dir>` resolves a directory through.
-const DEFAULT_NIX: &str = "default.nix";
-
-/// Returns the modules of `dir`, a set of modules, in walk order: each `.nix` file, and each
-/// subdirectory as [`nested`] reads it.
-fn group(dir: &Path, files: &[File]) -> Vec<String> {
-    let (nix_files, subdirs) = children(dir, files);
-    let mut found: Vec<String> = nix_files.iter().map(|file| relative(&file.path)).collect();
-    for (subdir, below) in subdirs {
-        found.extend(nested(&subdir, below));
-    }
-    found
-}
-
-/// Returns the modules of `dir`: the directory itself if its only `.nix` file is `default.nix`,
-/// whose implementation the rest is; else a set of modules, as [`group`] reads it.
-fn nested(dir: &Path, files: &[File]) -> Vec<String> {
-    let (nix_files, _) = children(dir, files);
-    if !nix_files.is_empty()
-        && nix_files
-            .iter()
-            .all(|file| named(&file.path) == DEFAULT_NIX)
-    {
-        vec![relative(dir)]
-    } else {
-        group(dir, files)
-    }
-}
-
-/// Returns the `.nix` files `dir` holds and the subdirectories below it, each with the files it
-/// holds, in the walk's sorted order. `home/` trees are skipped; [`managed_files`] reads them.
-fn children<'a>(dir: &Path, files: &'a [File]) -> (Vec<&'a File>, Vec<(PathBuf, &'a [File])>) {
-    let (mut nix_files, mut subdirs) = (Vec::new(), Vec::new());
-    for below in files.chunk_by(|a, b| child_of(dir, a) == child_of(dir, b)) {
-        let name = child_of(dir, &below[0]);
-        if name == HOME {
-            continue;
-        }
-        if below[0].path.parent() == Some(dir) {
-            if named(&below[0].path).ends_with(NIX) {
-                nix_files.push(&below[0]);
-            }
-        } else {
-            subdirs.push((dir.join(name), below));
-        }
-    }
-    (nix_files, subdirs)
-}
-
-/// Returns the component of `file` directly below `dir`.
-fn child_of<'a>(dir: &Path, file: &'a File) -> &'a OsStr {
-    file.path
-        .strip_prefix(dir)
-        .expect("the walk yields paths below the import")
-        .iter()
-        .next()
-        .expect("a path below the import has a first component")
-}
-
-/// Returns a path's final component.
-fn named(path: &Path) -> Cow<'_, str> {
-    path.file_name().unwrap_or_default().to_string_lossy()
-}
-
-/// Returns every file the import manages, in walk order: each file of a `home/` tree, at its
-/// path below the tree.
-///
-/// # Errors
-///
-/// [`Error::Declared`] if a `home/` tree holds a sealed file: a secret is the folder's own
-/// `secrets/<name>.secret`, which a user reads by name.
-fn managed_files(dir: &Path, files: &[File]) -> Result<Vec<ManagedFile>> {
-    files
-        .iter()
-        .filter_map(|file| Some((&file.path, below_home(dir, &file.path)?)))
-        .map(|(path, below)| {
-            let source = relative(path);
-            if secret::sealed_stem(&named(path)).is_some() {
-                let placed = below.strip_suffix(secret::SUFFIX).unwrap_or(&below);
-                let folder = relative(dir);
-                return Err(Error::declared(format!(
-                    "unsupported `{source}`: a `{HOME}/` tree holds plain files alone; seal the \
-                     secret as `{folder}/{secrets}/<name>.secret` and set \
-                     `locket.secrets.<name>.path = \"{placed}\"`",
-                    secrets = secret::SECRETS,
-                )));
-            }
-            Ok(ManagedFile {
-                source,
-                path: below,
-            })
-        })
-        .collect()
-}
-
-/// Returns the path of `path` below the first `home/` tree below `dir`, if it sits in one,
-/// skipping the components before the tree, which group.
-fn below_home(dir: &Path, path: &Path) -> Option<String> {
-    let below = path.strip_prefix(dir).ok()?;
-    let mut components = below.components();
-    components
-        .by_ref()
-        .find(|component| component.as_os_str() == HOME)?;
-    Some(components.as_path().to_string_lossy().into_owned())
-}
-
-/// Appends every regular file of `object`, at `path`, to `files`, sorted per directory.
+/// Appends the path of every regular file of `object`, at `path`, to `files`, sorted per
+/// directory.
 ///
 /// A link is refused, as nix reads `.nix` files and managed files as regular files.
-fn walk(object: &FileSystemObject, path: &Path, files: &mut Vec<File>) -> Result<()> {
+fn walk(object: &FileSystemObject, path: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
     match object {
         FileSystemObject::Directory(entries) => {
             for (name, entry) in entries {
                 walk(entry, &path.join(name), files)?;
             }
         }
-        FileSystemObject::Regular { .. } => files.push(File {
-            path: path.to_owned(),
-        }),
-        FileSystemObject::Symlink { .. } => {
-            return Err(Error::declared(format!(
-                "unsupported symbolic link `{}`",
-                path.display()
-            )));
-        }
+        FileSystemObject::Regular { .. } => files.push(path.to_owned()),
+        FileSystemObject::Symlink { .. } => return Err(link(path)),
     }
     Ok(())
+}
+
+/// Returns the refusal of the link at `path`.
+fn link(path: &Path) -> Error {
+    Error::declared(format!("unsupported symbolic link `{}`", path.display()))
 }
 
 /// Returns a declaration-relative path as the input writes it.
@@ -453,87 +430,98 @@ mod tests {
         Ok(walked)
     }
 
-    // An import is a set of modules: each `.nix` file at its top, and each subdirectory, which is
-    // one module when its only `.nix` file is `default.nix`, else a set of its own.
+    // A module is a folder of parts, in name order: each `.nix` file, and each directory, which
+    // nix imports through its `default.nix` and whose other files are its data; a part's `home/`
+    // tree is managed. A user's folder is one part.
     #[test]
-    fn import_holds_its_nix_files_and_each_leaf_as_itself() {
-        let infrastructure = tempfile::tempdir().expect("a directory");
-        write(infrastructure.path(), "modules/shell/default.nix", "{ }\n");
-        write(infrastructure.path(), "modules/shell/tmux.nix", "{ }\n");
-        write(
-            infrastructure.path(),
-            "modules/shell/zsh/default.nix",
-            "{ }\n",
-        );
-        write(
-            infrastructure.path(),
-            "modules/shell/zsh/home/.zshrc",
-            "z\n",
-        );
-        write(
-            infrastructure.path(),
-            "modules/shell/typst/default.nix",
-            "{ }\n",
-        );
-        write(
-            infrastructure.path(),
-            "modules/shell/typst/tinymist.nix",
-            "{ }\n",
-        );
-        write(
-            infrastructure.path(),
-            "modules/shell/firefox/default.nix",
-            "{ }\n",
-        );
-        write(
-            infrastructure.path(),
-            "modules/shell/firefox/theme/manifest.json",
-            "{}\n",
-        );
+    fn module_holds_parts_and_a_user_is_one() {
+        let declaration = tempfile::tempdir().expect("a directory");
+        for (path, body) in [
+            ("modules/shell/tmux.nix", "{ }\n"),
+            ("modules/shell/zsh/default.nix", "{ }\n"),
+            ("modules/shell/zsh/home/.zshrc", "z\n"),
+            ("modules/shell/typst/default.nix", "{ }\n"),
+            ("modules/shell/typst/tinymist.nix", "{ }\n"),
+            ("modules/shell/firefox/default.nix", "{ }\n"),
+            ("modules/shell/firefox/theme/manifest.json", "{}\n"),
+            ("modules/shell/firefox/theme/home/kept", "data\n"),
+            ("users/dyl/default.nix", "{ }\n"),
+            ("users/dyl/home/.config/token", "x"),
+        ] {
+            write(declaration.path(), path, body);
+        }
         let shell = module("shell");
-        let walked = walked(infrastructure.path(), &[Import::Module(&shell)]).expect("the walk");
+        let dyl: UserName = "dyl".parse().expect("a user name");
+        let imports = [Import::Module(&shell), Import::User(&dyl)];
+        let walked = walked(declaration.path(), &imports).expect("the walk");
         let contents = &walked[Import::Module(&shell)];
         assert_eq!(
             contents.modules,
             [
-                "modules/shell/default.nix",
-                "modules/shell/tmux.nix",
                 "modules/shell/firefox",
-                "modules/shell/typst/default.nix",
-                "modules/shell/typst/tinymist.nix",
+                "modules/shell/tmux.nix",
+                "modules/shell/typst",
                 "modules/shell/zsh",
             ]
         );
         assert_eq!(contents.files.len(), 1);
         assert_eq!(contents.files[0].path, ".zshrc");
-    }
-
-    // An import's top follows the rule of every directory below it: whose only `.nix` file is
-    // `default.nix` is one module, imported as its directory with its other files, and its `home/`
-    // tree is managed as before.
-    #[test]
-    fn import_whose_only_nix_file_is_default_is_one_module() {
-        let declaration = tempfile::tempdir().expect("a directory");
-        write(declaration.path(), "modules/firefox/default.nix", "{ }\n");
-        write(
-            declaration.path(),
-            "modules/firefox/settings.toml",
-            "a = 1\n",
-        );
-        write(declaration.path(), "users/dyl/default.nix", "{ }\n");
-        write(declaration.path(), "users/dyl/home/.config/token", "x");
-        let firefox = module("firefox");
-        let dyl: UserName = "dyl".parse().expect("a user name");
-        let imports = [Import::Module(&firefox), Import::User(&dyl)];
-        let walked = walked(declaration.path(), &imports).expect("the walk");
-        assert_eq!(
-            walked[Import::Module(&firefox)].modules,
-            ["modules/firefox"]
-        );
         let user = &walked[Import::User(&dyl)];
         assert_eq!(user.modules, ["users/dyl"]);
         assert_eq!(user.files[0].source, "users/dyl/home/.config/token");
         assert_eq!(user.files[0].path, ".config/token");
+    }
+
+    // A module's folder holds parts alone: a `default.nix`, `home/` or `secrets/` of its own, or
+    // any other file, is refused, naming its path and the shape; so is a part's directory or a
+    // user's folder without its `default.nix`.
+    #[test]
+    fn module_or_part_of_another_shape_is_refused() {
+        let module_shape = "a module holds parts alone, each `<part>.nix`, or \
+                            `<part>/default.nix` beside the part's `home/`, `secrets/` and other \
+                            files";
+        let part_shape = "a part's directory, as a user's folder, holds `default.nix` beside its \
+                          `home/`, `secrets/` and other files";
+        for (path, refused) in [
+            (
+                "modules/mail/default.nix",
+                "unsupported `modules/mail/default.nix`",
+            ),
+            (
+                "modules/mail/home/.config/x",
+                "unsupported `modules/mail/home`",
+            ),
+            (
+                "modules/mail/secrets/key.secret",
+                "unsupported `modules/mail/secrets`",
+            ),
+            (
+                "modules/mail/notes.md",
+                "unsupported `modules/mail/notes.md`",
+            ),
+        ] {
+            let declaration = tempfile::tempdir().expect("a directory");
+            write(declaration.path(), "modules/mail/stalwart.nix", "{ }\n");
+            write(declaration.path(), path, "x\n");
+            let mail = module("mail");
+            let refusal = walked(declaration.path(), &[Import::Module(&mail)]).expect_err(path);
+            assert_eq!(refusal.to_string(), format!("{refused}: {module_shape}"));
+        }
+        let declaration = tempfile::tempdir().expect("a directory");
+        write(declaration.path(), "modules/mail/stalwart/home/.x", "x\n");
+        write(declaration.path(), "users/sam/home/.x", "x\n");
+        let mail = module("mail");
+        let refusal = walked(declaration.path(), &[Import::Module(&mail)]).expect_err("a part");
+        assert_eq!(
+            refusal.to_string(),
+            format!("missing `modules/mail/stalwart/default.nix`: {part_shape}")
+        );
+        let sam: UserName = "sam".parse().expect("a user name");
+        let refusal = walked(declaration.path(), &[Import::User(&sam)]).expect_err("a user");
+        assert_eq!(
+            refusal.to_string(),
+            format!("missing `users/sam/default.nix`: {part_shape}")
+        );
     }
 
     // A module and a user must exist, and each names its directory when absent.
@@ -562,12 +550,17 @@ mod tests {
         }
     }
 
-    // A file lands at its position in its `home/` tree, wherever the tree sits; a file named
-    // `.secret` alone is plain, and a sealed file is refused, naming where a secret goes.
+    // A file lands at its position in its part's `home/` tree; a file named `.secret` alone is
+    // plain, and a sealed file is refused, naming where the part's secret goes.
     #[test]
     fn path_is_the_home_trees_position() {
         let infrastructure = tempfile::tempdir().expect("a directory");
         let base = module("base");
+        write(
+            infrastructure.path(),
+            "modules/base/git/default.nix",
+            "{ }\n",
+        );
         write(
             infrastructure.path(),
             "modules/base/git/home/.gitconfig",
@@ -575,7 +568,7 @@ mod tests {
         );
         write(
             infrastructure.path(),
-            "modules/base/home/.secret",
+            "modules/base/git/home/.secret",
             "plain\n",
         );
         let walk = walked(infrastructure.path(), &[Import::Module(&base)]).expect("the walk");
@@ -588,36 +581,38 @@ mod tests {
             managed,
             [
                 ("modules/base/git/home/.gitconfig", ".gitconfig"),
-                ("modules/base/home/.secret", ".secret"),
+                ("modules/base/git/home/.secret", ".secret"),
             ]
         );
         write(
             infrastructure.path(),
-            "modules/base/home/.config/token.secret",
+            "modules/base/git/home/.config/token.secret",
             "sealed\n",
         );
         let refusal = walked(infrastructure.path(), &[Import::Module(&base)]).expect_err("sealed");
-        assert!(
-            refusal.to_string().contains(
-                "unsupported `modules/base/home/.config/token.secret`: a `home/` tree holds plain \
-                 files alone; seal the secret as `modules/base/secrets/<name>.secret` and set \
-                 `locket.secrets.<name>.path = \".config/token\"`"
-            ),
-            "{refusal}"
+        assert_eq!(
+            refusal.to_string(),
+            "unsupported `modules/base/git/home/.config/token.secret`: a `home/` tree holds plain \
+             files alone; seal the secret as `modules/base/git/secrets/<name>.secret` and set \
+             `locket.secrets.<name>.path = \".config/token\"`"
         );
     }
 
     #[test]
     fn link_anywhere_in_an_import_is_refused() {
         let infrastructure = tempfile::tempdir().expect("a directory");
-        write(infrastructure.path(), "modules/dev/default.nix", "{ }\n");
-        let at = infrastructure.path().join("modules/dev/linked");
+        write(
+            infrastructure.path(),
+            "modules/dev/tools/default.nix",
+            "{ }\n",
+        );
+        let at = infrastructure.path().join("modules/dev/tools/linked");
         std::os::unix::fs::symlink("/dev/null", &at).expect("a link");
         let dev = module("dev");
         let refusal = walked(infrastructure.path(), &[Import::Module(&dev)]).expect_err("a link");
-        assert!(
-            refusal.to_string().contains("unsupported symbolic link"),
-            "{refusal}"
+        assert_eq!(
+            refusal.to_string(),
+            "unsupported symbolic link `modules/dev/tools/linked`"
         );
     }
 }

@@ -110,7 +110,7 @@ in
             description = ''
               The secrets the host's users read, by name, `true` or `{ path = "<path>"; }`. Each
               user `locket.users` lists reads their own `users/<user>/secrets/<name>.secret`, or
-              else the listed modules' `modules/<module>/secrets/<name>.secret`, at
+              else the listed modules' `modules/<module>/<part>/secrets/<name>.secret`, at
               `/run/locket/<user>/<name>`, readable by that user alone, and with a path also
               linked there from that path below their home. A user with neither file reads
               nothing by the name, which `locket diff` notes. Definitions from several modules

@@ -16,7 +16,7 @@ use zeroize::Zeroizing;
 use crate::error::{Error, Result};
 use crate::tree::{self, Import, ModuleName};
 
-/// The directory of a module's or a user's own secrets, `secrets/<name>.secret`, beside its
+/// The directory of a part's or a user's own secrets, `secrets/<name>.secret`, beside its
 /// `home/`.
 pub const SECRETS: &str = "secrets";
 
@@ -24,8 +24,9 @@ pub const SECRETS: &str = "secrets";
 pub(crate) const SUFFIX: &str = ".secret";
 
 /// The grammar of a secret's source, as an error names it.
-const GRAMMAR: &str = "a module's own secret, `modules/<module>/secrets/<name>.secret`, a \
-     user's, `users/<user>/secrets/<name>.secret`, or a provider's token, \
+const GRAMMAR: &str = "a module's own secret, held by one of its parts, \
+     `modules/<module>/<part>/secrets/<name>.secret`, a user's, \
+     `users/<user>/secrets/<name>.secret`, or a provider's token, \
      `accounts/<provider>/token.secret`";
 
 /// A provider's sealed token, within the provider's directory.
@@ -40,9 +41,9 @@ pub(crate) fn sealed_stem(name: &str) -> Option<&str> {
     name.strip_suffix(SUFFIX).filter(|stem| !stem.is_empty())
 }
 
-/// A secret: the declaration-relative path of a sealed file, a module's own,
-/// `modules/<module>/secrets/<name>.secret`, a user's, `users/<user>/secrets/<name>.secret`, or a
-/// provider's token, `accounts/<provider>/token.secret`.
+/// A secret: the declaration-relative path of a sealed file, a module's own, which one of its
+/// parts holds, `modules/<module>/<part>/secrets/<name>.secret`, a user's,
+/// `users/<user>/secrets/<name>.secret`, or a provider's token, `accounts/<provider>/token.secret`.
 ///
 /// The file holds the secret sealed under the root seed with the path as associated data. A host
 /// opens a module's or a user's once its configuration names it ([`Readable`]); `locket deploy`
@@ -87,14 +88,11 @@ impl Secret {
 
     /// Returns the folder that owns the secret, `modules/<module>` or `users/<user>`, and the
     /// name a host reads it by; `None` for a provider's token, which `locket deploy` alone opens.
-    fn owned(&self) -> Option<(&Path, SecretName)> {
-        let path = Path::new(&self.0);
-        let [top, folder, SECRETS, file] = names(path)?[..] else {
-            return None;
-        };
-        (top != ACCOUNTS).then_some(())?;
+    fn owned(&self) -> Option<(PathBuf, SecretName)> {
+        let names = names(Path::new(&self.0))?;
+        let (root, folder, file) = own(&names)?;
         let name = sealed_stem(file)?.parse().ok()?;
-        Some((Path::new(&self.0[..top.len() + 1 + folder.len()]), name))
+        Some((Path::new(<&str>::from(root)).join(folder), name))
     }
 
     /// Returns the name a host reads the secret by; `None` for a provider's token.
@@ -168,6 +166,24 @@ pub fn unseal(
     open(root, &source, &contents)
 }
 
+/// Returns the root, the folder and the file's name of `names`, the components of a module's
+/// or a user's own secret: `modules/<module>/<part>/secrets/<file>`, whose part is neither
+/// `home` nor `secrets`, or `users/<user>/secrets/<file>`.
+fn own<'a>(names: &[&'a str]) -> Option<(tree::Root, &'a str, &'a str)> {
+    match *names {
+        [root, module, part, SECRETS, file]
+            if root.parse().ok() == Some(tree::Root::Modules)
+                && ![tree::HOME, SECRETS].contains(&part) =>
+        {
+            Some((tree::Root::Modules, module, file))
+        }
+        [root, user, SECRETS, file] if root.parse().ok() == Some(tree::Root::Users) => {
+            Some((tree::Root::Users, user, file))
+        }
+        _ => None,
+    }
+}
+
 /// Returns the names of `path`'s components, or `None` if one is not a plain UTF-8 name: a
 /// root, a prefix, `.` or `..`.
 fn names(path: &Path) -> Option<Vec<&str>> {
@@ -203,11 +219,13 @@ fn open(root: &Seed<Root>, source: &str, contents: &[u8]) -> Result<Zeroizing<Ve
 }
 
 /// Returns the secrets of the locket in `directory` that hosts may read: each sealed file of the
-/// tree that is a module's or a user's own [`Secret`].
+/// tree that is a module's or a user's own [`Secret`], one of a name in each module across its
+/// parts.
 ///
 /// # Errors
 ///
-/// [`Error::Declared`] if a sealed file is no secret's.
+/// [`Error::Declared`] if a sealed file is no secret's, or two parts of one module hold own
+/// secrets of one name.
 pub(crate) fn secrets(directory: &FileSystemObject) -> Result<Vec<Secret>> {
     let mut secrets = Vec::new();
     let mut pending = vec![(PathBuf::new(), directory)];
@@ -230,6 +248,18 @@ pub(crate) fn secrets(directory: &FileSystemObject) -> Result<Vec<Secret>> {
         pending.extend(entries.iter().map(|(name, entry)| (path.join(name), entry)));
     }
     secrets.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut owned = BTreeMap::new();
+    for secret in &secrets {
+        let (folder, name) = secret
+            .owned()
+            .expect("a collected secret is a folder's own");
+        if let Some(other) = owned.insert((folder.clone(), name.clone()), secret) {
+            return Err(Error::declared(format!(
+                "duplicate secret `{name}` of `{folder}`: `{other}` and `{secret}`",
+                folder = folder.display()
+            )));
+        }
+    }
     Ok(secrets)
 }
 
@@ -343,15 +373,13 @@ impl TryFrom<&Path> for Secret {
         let names = names(source).ok_or_else(refused)?;
         let valid = match names.as_slice() {
             [ACCOUNTS, provider, file] => provider.parse::<Name>().is_ok() && *file == TOKEN,
-            [top, folder, SECRETS, file] => {
-                let owner = match top.parse::<tree::Root>() {
-                    Ok(tree::Root::Modules) => ModuleName::try_from((*folder).to_owned()).is_ok(),
-                    Ok(tree::Root::Users) => folder.parse::<UserName>().is_ok(),
-                    Err(_) => false,
+            names => own(names).is_some_and(|(root, folder, file)| {
+                let owner = match root {
+                    tree::Root::Modules => ModuleName::try_from(folder.to_owned()).is_ok(),
+                    tree::Root::Users => folder.parse::<UserName>().is_ok(),
                 };
                 owner && sealed_stem(file).is_some_and(|stem| stem.parse::<SecretName>().is_ok())
-            }
-            _ => false,
+            }),
         };
         if valid {
             Ok(Secret(names.join("/")))
@@ -407,16 +435,20 @@ mod tests {
         assert!(!refusal.contains("locket seal"), "{refusal}");
     }
 
-    // A secret is a module's or a user's own sealed file in its `secrets/`, which a host reads by
-    // its name, or a provider's token, which deploy alone opens; any other path is refused.
+    // A secret is a module's part's or a user's own sealed file in its `secrets/`, which a host
+    // reads by its name, or a provider's token, which deploy alone opens; any other path, a
+    // module's own `secrets/` beside its parts among them, is refused.
     #[test]
     fn source_is_a_folders_own_secret_or_a_providers_token() {
         for (source, name) in [
-            ("modules/mail/secrets/relay-key.secret", Some("relay-key")),
+            (
+                "modules/mail/stalwart/secrets/relay-key.secret",
+                Some("relay-key"),
+            ),
             ("users/dyl/secrets/git-token.secret", Some("git-token")),
             ("users/_build/secrets/key.secret", Some("key")),
             (
-                "modules/mail/secrets/mail.password_2.secret",
+                "modules/mail/stalwart/secrets/mail.password_2.secret",
                 Some("mail.password_2"),
             ),
             ("accounts/cloudflare/token.secret", None),
@@ -430,12 +462,17 @@ mod tests {
             "secrets/relay-key.secret",
             "users/dyl/home/.netrc.secret",
             "modules/default/home/.config/token.secret",
-            "modules/mail/stalwart/secrets/relay-key.secret",
-            "modules/mail/secrets/keys/relay-key.secret",
-            "modules/mail/secrets/relay-key",
-            "modules/mail/secrets/.secret",
-            "modules/mail/secrets/Relay.secret",
-            "modules/a_b/secrets/relay-key.secret",
+            "modules/default/ssh/home/.config/token.secret",
+            "modules/mail/secrets/relay-key.secret",
+            "modules/mail/home/secrets/relay-key.secret",
+            "modules/mail/secrets/secrets/relay-key.secret",
+            "modules/mail/stalwart/keys/secrets/relay-key.secret",
+            "modules/mail/stalwart/secrets/keys/relay-key.secret",
+            "modules/mail/stalwart/secrets/relay-key",
+            "modules/mail/stalwart/secrets/.secret",
+            "modules/mail/stalwart/secrets/Relay.secret",
+            "modules/a_b/stalwart/secrets/relay-key.secret",
+            "users/dyl/git/secrets/git-token.secret",
             "users/Dyl/secrets/git-token.secret",
             "chain/dev/secrets/relay-key.secret",
             "accounts/resend/secrets/relay-key.secret",
@@ -459,16 +496,16 @@ mod tests {
     }
 
     // What a host may read of the locket's secrets: a service each own secret of the modules
-    // the host lists; each user it lists its own, and each of those modules', its own first. A
+    // the host lists, held by any of their parts; each user it lists its own, and each of those modules', its own first. A
     // module or a user the host does not list gives it nothing; two listed modules with own
     // secrets of one name are refused, naming both.
     #[test]
     fn a_host_reads_its_modules_and_its_users_own_secrets() {
         let secrets: Vec<Secret> = [
-            "modules/mail/secrets/relay-key.secret",
-            "modules/mail/secrets/password.secret",
-            "modules/web/secrets/api-key.secret",
-            "modules/other/secrets/unlisted.secret",
+            "modules/mail/stalwart/secrets/relay-key.secret",
+            "modules/mail/smtp/secrets/password.secret",
+            "modules/web/server/secrets/api-key.secret",
+            "modules/other/relay/secrets/unlisted.secret",
             "users/dyl/secrets/git-token.secret",
             "users/dyl/secrets/password.secret",
             "users/sam/secrets/git-token.secret",
@@ -502,27 +539,36 @@ mod tests {
         assert_eq!(
             sources(&readable.services),
             pairs(&[
-                ("api-key", "modules/web/secrets/api-key.secret"),
-                ("password", "modules/mail/secrets/password.secret"),
-                ("relay-key", "modules/mail/secrets/relay-key.secret"),
+                ("api-key", "modules/web/server/secrets/api-key.secret"),
+                ("password", "modules/mail/smtp/secrets/password.secret"),
+                (
+                    "relay-key",
+                    "modules/mail/stalwart/secrets/relay-key.secret"
+                ),
             ])
         );
         assert_eq!(
             sources(&readable.users[&dyl]),
             pairs(&[
-                ("api-key", "modules/web/secrets/api-key.secret"),
+                ("api-key", "modules/web/server/secrets/api-key.secret"),
                 ("git-token", "users/dyl/secrets/git-token.secret"),
                 ("password", "users/dyl/secrets/password.secret"),
-                ("relay-key", "modules/mail/secrets/relay-key.secret"),
+                (
+                    "relay-key",
+                    "modules/mail/stalwart/secrets/relay-key.secret"
+                ),
             ])
         );
         assert_eq!(
             sources(&readable.users[&sam]),
             pairs(&[
-                ("api-key", "modules/web/secrets/api-key.secret"),
+                ("api-key", "modules/web/server/secrets/api-key.secret"),
                 ("git-token", "users/sam/secrets/git-token.secret"),
-                ("password", "modules/mail/secrets/password.secret"),
-                ("relay-key", "modules/mail/secrets/relay-key.secret"),
+                ("password", "modules/mail/smtp/secrets/password.secret"),
+                (
+                    "relay-key",
+                    "modules/mail/stalwart/secrets/relay-key.secret"
+                ),
             ])
         );
         assert_eq!(readable.users.len(), 2);
@@ -530,7 +576,7 @@ mod tests {
         let other = module("other");
         let mut twice = secrets.clone();
         twice.push(
-            "modules/other/secrets/relay-key.secret"
+            "modules/other/relay/secrets/relay-key.secret"
                 .parse()
                 .expect("a secret"),
         );
@@ -539,13 +585,14 @@ mod tests {
         assert_eq!(
             refusal.to_string(),
             "duplicate secret `relay-key` on host `mail`: \
-             `modules/mail/secrets/relay-key.secret` and `modules/other/secrets/relay-key.secret`"
+             `modules/mail/stalwart/secrets/relay-key.secret` and `modules/other/relay/secrets/relay-key.secret`"
         );
     }
 
     // The secrets hosts may read are the tree's sealed files that are a folder's own; a
-    // provider's token is none of them, a file not sealed is passed over, and a sealed file
-    // that is no secret is refused.
+    // provider's token is none of them, a file not sealed is passed over, a sealed file that is
+    // no secret is refused, and so are two parts of one module holding a secret of one name,
+    // named both.
     #[test]
     fn secrets_are_the_trees_sealed_files_a_folder_owns() {
         let regular = || FileSystemObject::Regular {
@@ -582,6 +629,19 @@ mod tests {
                 .to_string()
                 .contains("unsupported sealed file `users/dyl/secrets/Git.secret`"),
             "{refusal}"
+        );
+        let part = || {
+            let secrets = directory(vec![("relay-key.secret", regular())]);
+            directory(vec![("default.nix", regular()), ("secrets", secrets)])
+        };
+        let mail = directory(vec![("smtp", part()), ("stalwart", part())]);
+        let clash = directory(vec![("modules", directory(vec![("mail", mail)]))]);
+        let refusal = secrets(&clash).expect_err("one name in two parts of one module");
+        assert_eq!(
+            refusal.to_string(),
+            "duplicate secret `relay-key` of `modules/mail`: \
+             `modules/mail/smtp/secrets/relay-key.secret` and \
+             `modules/mail/stalwart/secrets/relay-key.secret`"
         );
     }
 }
