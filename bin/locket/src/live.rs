@@ -4,10 +4,12 @@
 //! settles into its final [`Line`] when the work ends. Elsewhere a bar prints one plain line per
 //! phase it enters, and its final line.
 
+use std::io::IsTerminal as _;
 use std::time::Duration;
 
 use anstream::println;
 use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle};
+use rustix::termios::{self, LocalModes, OptionalActions, Termios};
 
 use crate::layout::{Detail, Layout, Line, Mark, Name, Table};
 
@@ -72,20 +74,27 @@ impl Live {
 
 /// A block of text in a [`Live`] region that `status --watch` redraws: one terminal line per text
 /// line. Elsewhere each version of the block prints in full, separated by a blank line.
+///
+/// While a block is on a terminal, the terminal does not echo its input: a redraw moves up from
+/// the row below the block's last line, which indicatif fills to the terminal's width, and an
+/// echoed key, as `^C`, would move the cursor to a row below it.
 #[derive(Debug)]
 pub(crate) struct Block {
     live: Live,
     bars: Vec<ProgressBar>,
     shown: Vec<String>,
+    _quiet: Option<Quiet>,
 }
 
 impl Block {
     /// Returns an empty block in `live`.
     pub(crate) fn new(live: Live) -> Block {
+        let quiet = live.0.as_ref().and_then(|_| Quiet::new());
         Block {
             live,
             bars: Vec::new(),
             shown: Vec::new(),
+            _quiet: quiet,
         }
     }
 
@@ -123,6 +132,34 @@ impl Block {
             self.bars.iter().for_each(ProgressBar::finish_and_clear);
             self.shown.iter().for_each(|line| self.live.print(line));
         }
+    }
+}
+
+/// Standard input's terminal with its echo off, and the settings it had, which it takes again
+/// when this drops.
+#[derive(Debug)]
+struct Quiet(Termios);
+
+impl Quiet {
+    /// Turns off the echo of standard input's terminal; `None` when standard input is no
+    /// terminal or its settings fail to read or write, so the echo is as it was.
+    fn new() -> Option<Quiet> {
+        let stdin = std::io::stdin();
+        if !stdin.is_terminal() {
+            return None;
+        }
+        let held = termios::tcgetattr(&stdin).ok()?;
+        let mut quiet = held.clone();
+        quiet.local_modes.remove(LocalModes::ECHO);
+        termios::tcsetattr(&stdin, OptionalActions::Now, &quiet).ok()?;
+        Some(Quiet(held))
+    }
+}
+
+impl Drop for Quiet {
+    fn drop(&mut self) {
+        // The terminal keeps the echo off where its settings fail to write; nothing else can.
+        termios::tcsetattr(std::io::stdin(), OptionalActions::Now, &self.0).ok();
     }
 }
 

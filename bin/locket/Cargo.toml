@@ -47,7 +47,7 @@ provision.workspace = true
 # The secret `seal` asks for at a terminal, read without echo.
 rpassword.workspace = true
 # The host name of the Mac `deploy` runs on, which names its darwin host.
-rustix = { workspace = true, features = ["system"] }
+rustix = { workspace = true, features = ["system", "termios"] }
 # The fields and values of a planned resource.
 serde_json.workspace = true
 # ssh's command line and `ProxyCommand`, their words quoted for the shell.
