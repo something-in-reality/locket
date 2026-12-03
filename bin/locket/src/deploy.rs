@@ -1,5 +1,6 @@
 //! `locket diff` and `locket deploy`: two independent sections, the machines and the accounts,
-//! each planned and printed; `deploy` then publishes each, asking nothing. A failure of one section
+//! each planned and printed; `deploy` then asks once whether to make the changes, unless told
+//! not to ask, and publishes each. A failure of one section
 //! is reported and the other runs on, and the exit status says whether either failed.
 //!
 //! The accounts section ([`Accounts`]) needs the root seed and `accounts/` alone: it plans what
@@ -42,6 +43,7 @@
 //! says what changes ([`SystemConfiguration::changes`]) and its system's short hash.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
@@ -63,6 +65,7 @@ use tokio::sync::oneshot;
 
 use build::{Evaluate, Requirements, SystemConfiguration};
 
+use crate::Help;
 use crate::create::{self, Disks};
 use crate::credentials::{Credentials, Held};
 use crate::darwin::{self, Mac};
@@ -93,14 +96,21 @@ const INTERRUPTED: u8 = 130;
 /// The exit code of an `deploy` that ended with hosts still on their way: `EX_TEMPFAIL`.
 const UNFINISHED: u8 = 75;
 
+/// The exit code of a `deploy` that cannot ask its question: a usage error.
+const USAGE: u8 = 2;
+
 /// The verb [`run`] runs: `diff`, which prints the plans, or `deploy`, which prints and publishes
 /// them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Verb {
     /// Print the plans, and change nothing: `locket diff`.
     Diff,
-    /// Print and publish the plans: `locket deploy`.
-    Deploy,
+    /// Print and publish the plans: `locket deploy`, which asks first where `ask` holds and the
+    /// plans change something.
+    Deploy {
+        /// Whether to ask before changing anything.
+        ask: bool,
+    },
 }
 
 /// The file a run writes when it changes: the lock of the locket's flake inputs, at `path`,
@@ -400,6 +410,14 @@ async fn sections<'a>(
     let resources = accounts
         .as_ref()
         .map(|accounts| (accounts.render(&layout), accounts.count()));
+    let hosts = sections
+        .as_ref()
+        .and_then(|machines| machines.as_ref().map(Machines::count));
+    let counts = hosts.iter().chain(resources.iter().map(|(_, count)| count));
+    let changes = counts
+        .flat_map(|count| [Mark::New, Mark::Change, Mark::Remove].map(|mark| count.of(mark)))
+        .sum::<usize>()
+        > 0;
     print!(
         "{}",
         report::plans(sections.as_ref().map(Option::as_ref), resources, &layout)
@@ -432,6 +450,19 @@ async fn sections<'a>(
             ..Summary::default()
         };
         return (code, summary);
+    }
+    if verb == (Verb::Deploy { ask: true }) && changes {
+        match ask().await {
+            Ok(true) => {}
+            Ok(false) => {
+                eprintln!("deploy cancelled");
+                return (ExitCode::FAILURE, Summary::default());
+            }
+            Err(error) => {
+                crate::failed("", &error);
+                return (ExitCode::from(USAGE), Summary::default());
+            }
+        }
     }
     println!();
     let mut summary = Summary::default();
@@ -491,6 +522,35 @@ async fn sections<'a>(
         _ => ExitCode::SUCCESS,
     };
     (code, summary)
+}
+
+/// Asks on standard error whether to make the changes printed above, and reads the answer from
+/// standard input: `y` or `yes`, in any case, makes them.
+///
+/// # Errors
+///
+/// Standard input not a terminal, which cannot answer, and the answer failing to read.
+async fn ask() -> Result<bool> {
+    let read = tokio::task::spawn_blocking(|| {
+        let stdin = std::io::stdin();
+        if !stdin.is_terminal() {
+            return Err(Help::new(
+                "standard input is not a terminal",
+                "pass `--yes` to deploy without the question",
+            )
+            .into());
+        }
+        anstream::eprint!("make these changes? [y/N] ");
+        let mut answer = String::new();
+        stdin
+            .read_line(&mut answer)
+            .context("failed to read the answer")?;
+        Ok(matches!(
+            answer.trim().to_ascii_lowercase().as_str(),
+            "y" | "yes"
+        ))
+    });
+    read.await?
 }
 
 /// Builds nothing: the machines section of a run without a locket, or whose plan failed.
@@ -2063,16 +2123,57 @@ pub(crate) mod tests {
         let settings = Settings {
             directory: Some(infrastructure.path().to_owned()),
         };
-        for verb in [Verb::Diff, Verb::Deploy] {
+        for verb in [Verb::Diff, Verb::Deploy { ask: true }] {
             let code = run(&settings, &key, None, verb).await.expect("a run");
             assert_eq!(code, ExitCode::SUCCESS, "{verb:?}");
         }
         let cloudflare = infrastructure.path().join("accounts/cloudflare");
         fs_err::create_dir_all(&cloudflare).expect("the provider");
         fs_err::write(cloudflare.join("012.dev.toml"), "").expect("an account");
-        let code = run(&settings, &key, None, Verb::Deploy)
+        let code = run(&settings, &key, None, Verb::Deploy { ask: true })
             .await
             .expect("a run");
         assert_eq!(code, ExitCode::FAILURE);
+    }
+
+    // A `deploy` whose plans change something asks first, and where standard input is no
+    // terminal it cannot, so it is refused as a usage error with nothing changed; told not to
+    // ask, it makes the changes. On a terminal the question would wait for its answer, so the
+    // test runs where standard input is none, as in the build sandbox.
+    #[tokio::test]
+    async fn a_deploy_without_a_terminal_to_ask_is_refused() {
+        if std::io::stdin().is_terminal() {
+            return;
+        }
+        let layout = Layout::default();
+        let live = Live::new(&layout);
+        let accounts = accounts::tests::unopened();
+        let deploy = Verb::Deploy { ask: true };
+        let (code, summary) = sections(
+            Ok(None),
+            Ok(accounts),
+            nothing,
+            &None,
+            deploy,
+            layout,
+            &live,
+        )
+        .await;
+        assert_eq!(code, ExitCode::from(USAGE));
+        assert_eq!(summary.failed, BTreeSet::new());
+        let accounts = accounts::tests::unopened();
+        let deploy = Verb::Deploy { ask: false };
+        let (code, summary) = sections(
+            Ok(None),
+            Ok(accounts),
+            nothing,
+            &None,
+            deploy,
+            layout,
+            &live,
+        )
+        .await;
+        assert_eq!(code, ExitCode::FAILURE);
+        assert_eq!(summary.failed, BTreeSet::from(["accounts"]));
     }
 }

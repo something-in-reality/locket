@@ -44,9 +44,11 @@ Each feature is one layer, built on the ones above it in this table, and one or 
 current directory up. `status`, `ssh` and `log` also run on any host of a locket, with no files.
 `locket help --all` lists the commands hosts and units run.
 
-`diff` marks each line `+` new, `~` change, `-` removal, `=` unchanged. `deploy` does what `diff`
-shows and asks nothing. It exits 0 when every host runs its system, 1 when something failed, 75
-when hosts are still on their way, and 130 when interrupted.
+`diff` marks each line `+` new, `~` change, `-` removal, `=` unchanged. `deploy` prints what
+`diff` shows, asks once on the terminal when something changes, and does it; `-y` (`--yes`) skips
+the question, which a `deploy` whose standard input is no terminal needs. It exits 0 when every
+host runs its system, 1 when something failed or the question is declined, 2 when it cannot ask,
+75 when hosts are still on their way, and 130 when interrupted.
 
 ## Identity
 

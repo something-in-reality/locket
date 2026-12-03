@@ -171,11 +171,11 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
     (`Ref::next`).
   - `diff` and `deploy` refuse to move a log that answers unless both hosts have reported a
     `Status`.
-- **Deploy by pull.** `deploy` plans, builds what the machine running it builds (its Mac's
-  system, the images of the machines it creates) before anything changes, creates absent
-  machines, then publishes, asking nothing: it appends the `Declaration` and serves each
-  derivation's closure until a store host holds it.
-  A builder installs the derivation closure, builds, appends a `Deploy`. A host installs its
+- **Deploy by pull.** `deploy` plans, prints what `diff` prints, asks once on the terminal when
+  something changes (`-y` skips the question; with no terminal and no `-y` it is refused), builds
+  what the machine running it builds (its Mac's system, the images of the machines it creates)
+  before anything changes, creates absent machines, then publishes: it appends the `Declaration`
+  and serves each derivation's closure until a store host holds it. A builder installs the derivation closure, builds, appends a `Deploy`. A host installs its
   system's closure, switches, appends a `Status`. A Mac has no builder: it builds its own. A
   closure is one iroh-blobs hash sequence, verified by BLAKE3. Each appends a `Progress` as its
   stage changes and at coarse steps within one, best-effort through one task per process
@@ -212,9 +212,10 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
 - **Accounts.** `accounts/<provider>/<account>.toml`, one file per account beside the provider's
   sealed token; a directory there is refused, naming the file. A Google Cloud project is an empty
   `<project>.toml`; a cloud host names its own, and one the accounts do not declare is refused. An
-  account matches its declaration: removing a declared thing removes it, and `archived = true` keeps a repository and freezes it; `diff` is where a removal is seen before it
-  happens. `deploy` reads what each account holds and creates, updates, replaces and removes, asking
-  nothing. Each kind states its rules once as a `kind::Info`; each provider implements `Provider`.
+  account matches its declaration: removing a declared thing removes it, and `archived = true`
+  keeps a repository and freezes it; `diff` is where a removal is seen before it happens.
+  `deploy` reads what each account holds and creates, updates, replaces and removes. Each kind
+  states its rules once as a `kind::Info`; each provider implements `Provider`.
 - **Requirements.** A NixOS host's modules state what it needs of the accounts (`locket.names`,
   `locket.dns`, `locket.resend`, and the ports `networking.firewall` admits), which
   `crates/build/nix/modules/nixos/accounts.nix` reads into `locket.requirements.accounts`, and

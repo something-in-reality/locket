@@ -106,12 +106,13 @@ const OPTIONS: &str = "locket --help lists the options every command takes.";
 
 /// What `deploy` does and prints.
 const DEPLOY: &str = "\
-Does what diff shows and asks nothing: an account in accounts/ is held to its
-files, so what it holds and they do not name is removed. Follows each host until
-it runs its new system.
+Prints what diff shows, asks once, and does it: an account in accounts/ is held
+to its files, so what it holds and they do not name is removed. Follows each
+host until it runs its new system.
 
 Examples:
   locket deploy
+  locket deploy --yes                  without the question
   locket deploy work                   one locket of a chain
   locket -C ~/infrastructure deploy    from another directory
 
@@ -248,6 +249,9 @@ enum Command {
     Deploy {
         /// Locket to deploy [default: the only one]
         locket: Option<Name>,
+        /// Make the changes without asking
+        #[arg(short, long)]
+        yes: bool,
     },
     /// Show what would change
     #[command(after_help = DIFF)]
@@ -408,8 +412,9 @@ async fn main() -> ExitCode {
 async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
     let settings = &arguments.settings;
     match arguments.command {
-        Command::Deploy { locket } => {
-            return deploy::run(settings, &settings::key()?, locket, Verb::Deploy).await;
+        Command::Deploy { locket, yes } => {
+            let verb = Verb::Deploy { ask: !yes };
+            return deploy::run(settings, &settings::key()?, locket, verb).await;
         }
         Command::Diff { locket } => {
             return deploy::run(settings, &settings::key()?, locket, Verb::Diff).await;
@@ -561,8 +566,17 @@ mod tests {
     fn deploy_diff_and_status_take_a_locket() {
         assert!(matches!(
             command(&["deploy"]),
-            Command::Deploy { locket: None }
+            Command::Deploy {
+                locket: None,
+                yes: false
+            }
         ));
+        for yes in ["-y", "--yes"] {
+            assert!(matches!(
+                command(&["deploy", yes, "work"]),
+                Command::Deploy { locket: Some(locket), yes: true } if locket.as_str() == "work"
+            ));
+        }
         assert!(matches!(
             command(&["diff", "work"]),
             Command::Diff { locket: Some(locket) } if locket.as_str() == "work"
@@ -584,8 +598,7 @@ mod tests {
             }
         ));
         for refused in [
-            &["deploy", "--yes"][..],
-            &["deploy", "--dry-run"],
+            &["deploy", "--dry-run"][..],
             &["deploy", "--update"],
             &["deploy", "a", "b"],
             &["diff", "Dev_3"],
