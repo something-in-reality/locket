@@ -212,40 +212,25 @@ impl SystemConfiguration {
                         },
                     ));
                     if from.displays != to.displays {
-                        let unsaved = unsaved(from.displays, to.displays);
                         let (from, to) = (from.displays, to.displays);
-                        changes.push(format!(
-                            "{guest} displays {from} → {to} at restart{unsaved}"
-                        ));
+                        changes.push(format!("{guest} displays {from} → {to} at restart"));
                     }
                     if from.sound != to.sound {
                         let (from, to) = (switched(from.sound), switched(to.sound));
                         changes.push(format!("{guest} sound {from} → {to} at restart"));
                     }
                     if moved {
-                        changes.push(format!("restarts guest {guest} under the hypervisor"));
+                        changes.push(format!("guest {guest} restarts"));
                     }
                 }
                 (None, Some(to)) => {
-                    let unsaved = unsaved(0, to.displays);
-                    changes.push(format!("guest {guest} added{unsaved}"));
+                    changes.push(format!("guest {guest} added"));
                 }
                 (Some(_), None) => changes.push(format!("guest {guest} removed")),
                 (None, None) => {}
             }
         }
         changes
-    }
-}
-
-/// Returns the note for a guest whose displays go from `from` to `to`: one that gains a display
-/// is powered off at stop instead of saved, as the hypervisor saves no machine with a display;
-/// any other has none.
-fn unsaved(from: u32, to: u32) -> &'static str {
-    if from == 0 && to > 0 {
-        "; a stop powers off instead of saving"
-    } else {
-        ""
     }
 }
 
@@ -506,13 +491,13 @@ mod tests {
         assert!(earlier.changes(&headless).is_empty());
         assert_eq!(
             headless.changes(&one),
-            ["dev displays 0 → 1 at restart; a stop powers off instead of saving"]
+            ["dev displays 0 → 1 at restart"]
         );
         assert_eq!(
             one.changes(&two),
             [
                 "dev displays 1 → 2 at restart",
-                "guest work added; a stop powers off instead of saving",
+                "guest work added",
             ]
         );
         assert_eq!(
@@ -554,7 +539,7 @@ mod tests {
             [
                 "input hypervisor added",
                 "locket 0.67.0 → 0.68.0",
-                "restarts guest dev under the hypervisor",
+                "guest dev restarts",
             ]
         );
         assert_eq!(first.changes(&second), ["hypervisor 1ac171c → 2bd282d"]);
