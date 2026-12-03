@@ -684,7 +684,8 @@ mod tests {
               ○ dev-5                     not reported
               ✓ server   store, builder   6m
                 app `site` failed to load: exports no `wasi:http/handler`
-              ○ spare                     no system declared"#]].assert_eq(&table.join("\n"));
+              ○ spare                     no system declared"#]]
+        .assert_eq(&table.join("\n"));
         loads.insert(record(11, 9, SERVER, protocol::app::Load::default()));
         let table = printed_with(
             (&deploys, &statuses, &Progresses::default()),
