@@ -14,13 +14,14 @@ use crate::error::{Error, Result};
 use crate::host::Machine;
 use crate::locket::Locket;
 use crate::manifest::{CHAIN, Document, LOCKET, MANIFEST};
+use crate::secret::TOKEN;
 use crate::tree::{self, Import, Root};
 
 impl Locket {
     /// Returns each entry beside the locket's file that no locket of its chain names, by its
     /// path relative to the top of the locket's directory: a module of `modules/` and a user of
     /// `users/` no host lists, an app of `apps/` no host lists, and a project of
-    /// `accounts/google-cloud/` no cloud host names.
+    /// `accounts/google-cloud/` no cloud host names, its `token.secret` named with any project.
     ///
     /// # Errors
     ///
@@ -39,18 +40,21 @@ impl Locket {
                     .map(|module| Import::Module(module).path());
                 let users = host.users.iter().map(|user| Import::User(user).path());
                 let apps = host.apps.iter().map(AppName::path);
-                let project = match &host.machine {
-                    Machine::Cloud(cloud) => Some(
-                        Path::new(provision::ACCOUNTS)
-                            .join(Provider::GoogleCloud.to_string())
-                            .join(format!("{}.toml", cloud.project())),
-                    ),
-                    Machine::Own(_) | Machine::Guest(_) => None,
+                let accounts = match &host.machine {
+                    Machine::Cloud(cloud) => {
+                        let provider =
+                            Path::new(provision::ACCOUNTS).join(Provider::GoogleCloud.to_string());
+                        vec![
+                            provider.join(format!("{}.toml", cloud.project())),
+                            provider.join(TOKEN),
+                        ]
+                    }
+                    Machine::Own(_) | Machine::Guest(_) => Vec::new(),
                 };
                 { modules }
                     .chain(users)
                     .chain(apps)
-                    .chain(project)
+                    .chain(accounts)
                     .any(|named| named == path)
             });
             (!listed).then_some(path)

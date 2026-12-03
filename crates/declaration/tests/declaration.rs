@@ -1239,7 +1239,8 @@ fn an_app_with_a_domain_needs_the_gateway() {
 }
 
 // Every entry beside the locket's file that no locket of its chain names is listed: a module, a
-// user, an app no host lists, and a Google Cloud project no cloud host names.
+// user, an app no host lists, a Google Cloud project no cloud host names, and the provider's
+// token until a cloud host names a project.
 #[test]
 fn entries_nothing_names_are_listed() {
     let dir = fixture_copy();
@@ -1261,6 +1262,7 @@ fn entries_nothing_names_are_listed() {
     let projects = dir.path().join("accounts/google-cloud");
     fs::create_dir_all(&projects).expect("the provider");
     fs::write(projects.join("spare.toml"), "").expect("a project");
+    fs::write(projects.join("token.secret"), "").expect("the provider's token");
     let declaration = open(dir.path()).expect("the declaration");
     assert_eq!(
         declaration.unnamed().expect("the chain's files"),
@@ -1268,7 +1270,25 @@ fn entries_nothing_names_are_listed() {
             "modules/spare",
             "users/spare",
             "apps/spare.nix",
-            "accounts/google-cloud/spare.toml"
+            "accounts/google-cloud/spare.toml",
+            "accounts/google-cloud/token.secret",
+        ]
+        .map(PathBuf::from)
+    );
+
+    rewrite(dir.path(), MANIFEST, |text| {
+        text + "\n[hosts.edge]\nsystem = { project = \"acme-infra\", zone = \"us-central1-a\", \
+                machine-type = \"c4a-standard-1\", disk = \"20GiB\" }\n"
+    });
+    fs::write(projects.join("acme-infra.toml"), "").expect("the project");
+    let declaration = open(dir.path()).expect("the declaration");
+    assert_eq!(
+        declaration.unnamed().expect("the chain's files"),
+        [
+            "modules/spare",
+            "users/spare",
+            "apps/spare.nix",
+            "accounts/google-cloud/spare.toml",
         ]
         .map(PathBuf::from)
     );
