@@ -14,11 +14,21 @@ use serde_json::Value as Json;
 
 use crate::Error;
 use crate::http::{Call, Failure};
+use crate::kind::{Effects, Info, Step};
 use crate::plan::{Fields, Listed};
 use crate::resource::Kind as ResourceKind;
 
 use super::undeclared::{Collection, Found, Object};
 use super::{Client, Kind, called};
+
+/// What the plan knows of a host's firewall rule.
+pub(super) const INFO: Info = Info {
+    effects: Effects {
+        remove: "deletes the rule; the host's ports close",
+        ..Effects::PLAIN
+    },
+    ..Info::new(Step::Firewall)
+};
 
 /// A firewall rule's fields.
 pub(super) const ALLOWED: &str = "allowed";
@@ -250,5 +260,54 @@ impl Client<'_> {
                 (String::from(TARGET_TAGS), sorted(firewall.target_tags)),
             ]),
         })
+    }
+}
+
+impl Client<'_> {
+    /// Creates the firewall rule of `host` with `fields`, on the locket's network, and returns
+    /// it as held.
+    pub(super) async fn create_firewall(&self, host: &str, fields: &Fields<Json>) -> Call<Listed> {
+        let name = &self.locket.named(host);
+        let body = rule(fields)?
+            .set_name(name)
+            .set_description(self.locket.mark())
+            .set_network(format!("global/networks/{}", self.locket.name))
+            .set_direction(model::firewall::Direction::Ingress);
+        let sdk = self.sdk().await?;
+        let insert = sdk
+            .firewalls
+            .insert()
+            .set_project(&self.project)
+            .set_body(body);
+        self.done(insert.poller()).await?;
+        self.firewall(name).await
+    }
+
+    /// Sets `fields` of the firewall rule `name`, and returns it as held.
+    pub(super) async fn update_firewall(&self, name: &str, fields: &Fields<Json>) -> Call<Listed> {
+        let sdk = self.sdk().await?;
+        let patch = sdk
+            .firewalls
+            .patch()
+            .set_project(&self.project)
+            .set_firewall(name)
+            .set_body(rule(fields)?);
+        self.done(patch.poller()).await?;
+        self.firewall(name).await
+    }
+
+    /// Returns the firewall rule `name` as held.
+    async fn firewall(&self, name: &str) -> Call<Listed> {
+        let held = self
+            .sdk()
+            .await?
+            .firewalls
+            .get()
+            .set_project(&self.project)
+            .set_firewall(name)
+            .send()
+            .await;
+        self.firewall_listed(called(held)?)
+            .ok_or_else(|| Failure::Unknown(format!("firewall `{name}` is not the locket's")))
     }
 }

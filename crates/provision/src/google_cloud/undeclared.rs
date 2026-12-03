@@ -20,7 +20,7 @@ use serde::Deserialize;
 
 use crate::google;
 use crate::http::{Answer, Call, Failure};
-use crate::kind::Step;
+use crate::kind::{Effects, Info, Step};
 use crate::plan::{Fields, Listed, Note};
 use crate::resource::Kind as ResourceKind;
 
@@ -62,6 +62,34 @@ impl Collection {
             Collection::Instance | Collection::Disk => Step::Instance,
             Collection::Image | Collection::Bucket => Step::Staging,
         }
+    }
+}
+
+/// Returns what the plan knows of an undeclared object of `collection`: it is removed in the
+/// step its collection is created in.
+pub(super) fn info(collection: Collection) -> &'static Info {
+    const fn undeclared(step: Step) -> Info {
+        Info {
+            effects: Effects {
+                remove: "deletes it; locket did not create it, and nothing declares it",
+                ..Effects::PLAIN
+            },
+            ..Info::new(step)
+        }
+    }
+    const NETWORK: Info = undeclared(Step::Network);
+    const SUBNETWORK: Info = undeclared(Step::Subnetwork);
+    const ADDRESS: Info = undeclared(Step::Address);
+    const FIREWALL: Info = undeclared(Step::Firewall);
+    const INSTANCE: Info = undeclared(Step::Instance);
+    const STAGING: Info = undeclared(Step::Staging);
+    match collection.step() {
+        Step::Network => &NETWORK,
+        Step::Subnetwork => &SUBNETWORK,
+        Step::Address => &ADDRESS,
+        Step::Firewall => &FIREWALL,
+        Step::Instance => &INSTANCE,
+        _ => &STAGING,
     }
 }
 
@@ -227,8 +255,8 @@ impl Client<'_> {
         found
     }
 
-    /// Deletes the undeclared object of `collection` named `name` at `location`; a bucket's
-    /// objects, each of its versions, go first.
+    /// Deletes the object of `collection` named `name` at `location`, the locket's or undeclared;
+    /// a bucket's objects, each of its versions, go first.
     pub(super) async fn remove(
         &self,
         collection: Collection,

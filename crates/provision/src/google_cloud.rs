@@ -53,11 +53,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
-use std::time::Duration;
 
 use google_cloud_auth::credentials::{Credentials, service_account};
 use google_cloud_compute_v1::client;
-use google_cloud_compute_v1::model::{self, Address, Network};
+use google_cloud_compute_v1::model;
 use google_cloud_gax::error::Error as SdkError;
 use google_cloud_gax::error::rpc::Code;
 use serde::Deserialize;
@@ -67,7 +66,7 @@ use tokio::sync::OnceCell;
 use crate::Error;
 use crate::google;
 use crate::http::{self, Call, Failure};
-use crate::kind::{self, Effects, Info, Step};
+use crate::kind::{self, Info};
 use crate::mark;
 use crate::plan::{Difference, Fields, Listed, Listing};
 use crate::provider::Provider;
@@ -81,11 +80,11 @@ mod staging;
 mod undeclared;
 
 use address::{ADDRESS_TYPE, NETWORK_TIER};
-use firewall::{ALLOWED, SOURCE_RANGES, TARGET_TAGS, allowed, rule};
+use firewall::{ALLOWED, SOURCE_RANGES, TARGET_TAGS, allowed};
 pub use firewall::{Port, Protocol};
 use instance::{ARCHITECTURE, DISK, MACHINE_TYPE, RUNNING, STARTING, STATUS, ZONE};
 pub use instance::{Architecture, BootImage, Host, Images};
-use network::{AUTO_SUBNETS, MTU, network};
+use network::{AUTO_SUBNETS, MTU};
 pub use undeclared::Collection;
 use undeclared::{Found, Object};
 
@@ -107,10 +106,6 @@ const COMPUTE: &str = "https://compute.googleapis.com";
 
 /// Cloud Storage's JSON API.
 const STORAGE: &str = "https://storage.googleapis.com/";
-
-/// How long an instance's creation has to finish: its image built, uploaded and imported, when the
-/// project holds none.
-const CREATION: Duration = Duration::from_secs(2 * 60 * 60);
 
 /// A Google Cloud resource of a project, of the locket, by the host it is of.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, strum::IntoStaticStr)]
@@ -165,77 +160,13 @@ impl Kind {
 
 impl kind::Kind for Kind {
     fn info(&self) -> &'static Info {
-        const NETWORK: Info = Info {
-            replaced_by: &[AUTO_SUBNETS, MTU],
-            effects: Effects {
-                remove: "deletes the locket's network and the images it keeps for new \
-                         instances; Compute refuses while a firewall rule or an instance is on it",
-                ..Effects::PLAIN
-            },
-            ..Info::new(Step::Network)
-        };
-        const ADDRESS: Info = Info {
-            replaced_by: &[ADDRESS_TYPE, NETWORK_TIER],
-            effects: Effects {
-                update: None,
-                replace: "releases the IP address, then reserves another",
-                remove: "releases the IP address",
-            },
-            ..Info::new(Step::Address)
-        };
-        const FIREWALL: Info = Info {
-            effects: Effects {
-                remove: "deletes the rule; the host's ports close",
-                ..Effects::PLAIN
-            },
-            ..Info::new(Step::Firewall)
-        };
-        const INSTANCE: Info = Info {
-            replaced_by: &[ZONE, ARCHITECTURE],
-            effects: Effects {
-                update: Some("a machine type stops and starts it; a disk grows at its next boot"),
-                replace: "deletes it with its disks, then creates it from the host's image",
-                remove: "deletes the instance and its disks",
-            },
-            limit: CREATION,
-            ..Info::new(Step::Instance)
-        };
-        const STAGING: Info = Info {
-            effects: Effects {
-                remove: "deletes the image and upload an interrupted creation left",
-                ..Effects::PLAIN
-            },
-            ..Info::new(Step::Staging)
-        };
-        const fn undeclared(step: Step) -> Info {
-            Info {
-                effects: Effects {
-                    remove: "deletes it; locket did not create it, and nothing declares it",
-                    ..Effects::PLAIN
-                },
-                ..Info::new(step)
-            }
-        }
-        const NETWORK_UNDECLARED: Info = undeclared(Step::Network);
-        const SUBNETWORK_UNDECLARED: Info = undeclared(Step::Subnetwork);
-        const ADDRESS_UNDECLARED: Info = undeclared(Step::Address);
-        const FIREWALL_UNDECLARED: Info = undeclared(Step::Firewall);
-        const INSTANCE_UNDECLARED: Info = undeclared(Step::Instance);
-        const STAGING_UNDECLARED: Info = undeclared(Step::Staging);
         match self {
-            Kind::Network => &NETWORK,
-            Kind::Address { .. } => &ADDRESS,
-            Kind::Firewall { .. } => &FIREWALL,
-            Kind::Instance { .. } => &INSTANCE,
-            Kind::Staging { .. } => &STAGING,
-            Kind::Undeclared { collection, .. } => match collection.step() {
-                Step::Network => &NETWORK_UNDECLARED,
-                Step::Subnetwork => &SUBNETWORK_UNDECLARED,
-                Step::Address => &ADDRESS_UNDECLARED,
-                Step::Firewall => &FIREWALL_UNDECLARED,
-                Step::Instance => &INSTANCE_UNDECLARED,
-                _ => &STAGING_UNDECLARED,
-            },
+            Kind::Network => &network::INFO,
+            Kind::Address { .. } => &address::INFO,
+            Kind::Firewall { .. } => &firewall::INFO,
+            Kind::Instance { .. } => &instance::INFO,
+            Kind::Staging { .. } => &staging::INFO,
+            Kind::Undeclared { collection, .. } => undeclared::info(*collection),
         }
     }
 
@@ -819,57 +750,10 @@ impl Provider for Client<'_> {
     }
 
     async fn create(&self, kind: &Kind, fields: &Fields<Json>) -> Call<Listed> {
-        let sdk = self.sdk().await?;
-        let project = &self.project;
-        let mark = self.locket.mark();
         match kind {
-            Kind::Network => {
-                let name = &self.locket.name;
-                let body = Network::new()
-                    .set_name(name)
-                    .set_description(mark)
-                    .set_auto_create_subnetworks(true)
-                    .set_mtu(1500);
-                let insert = sdk.networks.insert().set_project(project).set_body(body);
-                self.done(insert.poller()).await?;
-                let held = sdk.networks.get().set_project(project).set_network(name);
-                Ok(network(called(held.send().await)?))
-            }
-            Kind::Address { region, host } => {
-                let name = &self.locket.named(host);
-                let body = Address::new()
-                    .set_name(name)
-                    .set_description(mark)
-                    .set_address_type(model::address::AddressType::External)
-                    .set_network_tier(model::address::NetworkTier::Premium);
-                let insert = sdk
-                    .addresses
-                    .insert()
-                    .set_project(project)
-                    .set_region(region)
-                    .set_body(body);
-                self.done(insert.poller()).await?;
-                let held = sdk
-                    .addresses
-                    .get()
-                    .set_project(project)
-                    .set_region(region)
-                    .set_address(name);
-                self.address(called(held.send().await)?).ok_or_else(|| {
-                    Failure::Unknown(format!("address `{name}` is not the locket's"))
-                })
-            }
-            Kind::Firewall { host } => {
-                let name = &self.locket.named(host);
-                let body = rule(fields)?
-                    .set_name(name)
-                    .set_description(mark)
-                    .set_network(format!("global/networks/{}", self.locket.name))
-                    .set_direction(model::firewall::Direction::Ingress);
-                let insert = sdk.firewalls.insert().set_project(project).set_body(body);
-                self.done(insert.poller()).await?;
-                self.firewall(name).await
-            }
+            Kind::Network => self.create_network().await,
+            Kind::Address { region, host } => self.create_address(region, host).await,
+            Kind::Firewall { host } => self.create_firewall(host, fields).await,
             Kind::Instance { host } => self.create_instance(host, fields).await,
             Kind::Staging { .. } | Kind::Undeclared { .. } => {
                 unreachable!("`{kind}` is listed and never declared: the plan creates none")
@@ -879,19 +763,7 @@ impl Provider for Client<'_> {
 
     async fn update(&self, kind: &Kind, held: &Listed, fields: &Fields<Json>) -> Call<Listed> {
         match kind {
-            Kind::Firewall { .. } => {
-                let name = &held.id;
-                let patch = self
-                    .sdk()
-                    .await?
-                    .firewalls
-                    .patch()
-                    .set_project(&self.project)
-                    .set_firewall(name)
-                    .set_body(rule(fields)?);
-                self.done(patch.poller()).await?;
-                self.firewall(name).await
-            }
+            Kind::Firewall { .. } => self.update_firewall(&held.id, fields).await,
             Kind::Instance { .. } => self.update_instance(held, fields).await,
             Kind::Network | Kind::Address { .. } => {
                 unreachable!("every field of `{kind}` only a new one takes (`Info::replaced_by`)")
@@ -902,42 +774,26 @@ impl Provider for Client<'_> {
         }
     }
 
+    /// Deletes `kind` as [`Client::remove`] deletes an object of its collection, and with the
+    /// network the images the locket keeps.
     async fn delete(&self, kind: &Kind, id: &str) -> Call<()> {
-        let sdk = self.sdk().await?;
-        let project = &self.project;
         let scoped = || {
             id.split_once('/')
                 .ok_or_else(|| Failure::Refused(format!("`{kind}` held as `{id}` has no scope")))
         };
         match kind {
             Kind::Network => {
-                let delete = sdk.networks.delete().set_project(project).set_network(id);
-                self.done(delete.poller()).await?;
+                self.remove(Collection::Network, None, id).await?;
                 self.delete_cached().await
             }
             Kind::Address { .. } => {
                 let (region, name) = scoped()?;
-                let delete = sdk
-                    .addresses
-                    .delete()
-                    .set_project(project)
-                    .set_region(region)
-                    .set_address(name);
-                self.done(delete.poller()).await
+                self.remove(Collection::Address, Some(region), name).await
             }
-            Kind::Firewall { .. } => {
-                let delete = sdk.firewalls.delete().set_project(project).set_firewall(id);
-                self.done(delete.poller()).await
-            }
+            Kind::Firewall { .. } => self.remove(Collection::Firewall, None, id).await,
             Kind::Instance { .. } => {
                 let (zone, name) = scoped()?;
-                let delete = sdk
-                    .instances
-                    .delete()
-                    .set_project(project)
-                    .set_zone(zone)
-                    .set_instance(name);
-                self.done(delete.poller()).await
+                self.remove(Collection::Instance, Some(zone), name).await
             }
             Kind::Staging { host } => self.unstage(host).await,
             Kind::Undeclared {
@@ -946,22 +802,5 @@ impl Provider for Client<'_> {
                 name,
             } => self.remove(*collection, location.as_deref(), name).await,
         }
-    }
-}
-
-impl Client<'_> {
-    /// Returns the firewall rule `name` as held.
-    async fn firewall(&self, name: &str) -> Call<Listed> {
-        let held = self
-            .sdk()
-            .await?
-            .firewalls
-            .get()
-            .set_project(&self.project)
-            .set_firewall(name)
-            .send()
-            .await;
-        self.firewall_listed(called(held)?)
-            .ok_or_else(|| Failure::Unknown(format!("firewall `{name}` is not the locket's")))
     }
 }

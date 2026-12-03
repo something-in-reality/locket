@@ -6,6 +6,7 @@ use serde_json::Value as Json;
 use std::collections::HashMap;
 
 use crate::http::Call;
+use crate::kind::{Effects, Info, Step};
 use crate::plan::{Fields, Listed};
 use crate::resource::Kind as ResourceKind;
 
@@ -17,6 +18,17 @@ pub(super) const AUTO_SUBNETS: &str = "autoCreateSubnetworks";
 pub(super) const MTU: &str = "mtu";
 
 /// Returns the network as the plan holds it.
+/// What the plan knows of the locket's network.
+pub(super) const INFO: Info = Info {
+    replaced_by: &[AUTO_SUBNETS, MTU],
+    effects: Effects {
+        remove: "deletes the locket's network and the images it keeps for new instances; \
+                 Compute refuses while a firewall rule or an instance is on it",
+        ..Effects::PLAIN
+    },
+    ..Info::new(Step::Network)
+};
+
 pub(super) fn network(network: Network) -> Listed {
     Listed {
         kind: ResourceKind::GoogleCloud(Kind::Network),
@@ -76,5 +88,23 @@ impl<'a> Client<'a> {
             }
         }
         Ok(found)
+    }
+}
+
+impl Client<'_> {
+    /// Creates the locket's network, in auto mode with Compute's default MTU, and returns it as
+    /// held.
+    pub(super) async fn create_network(&self) -> Call<Listed> {
+        let sdk = self.sdk().await?;
+        let (project, name) = (&self.project, &self.locket.name);
+        let body = Network::new()
+            .set_name(name)
+            .set_description(self.locket.mark())
+            .set_auto_create_subnetworks(true)
+            .set_mtu(1500);
+        let insert = sdk.networks.insert().set_project(project).set_body(body);
+        self.done(insert.poller()).await?;
+        let held = sdk.networks.get().set_project(project).set_network(name);
+        Ok(network(called(held.send().await)?))
     }
 }

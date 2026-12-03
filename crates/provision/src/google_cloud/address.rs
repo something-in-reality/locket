@@ -1,10 +1,11 @@
 //! A host's static external address: how it is created and how a held one is read.
 
-use google_cloud_compute_v1::model::Address;
+use google_cloud_compute_v1::model::{self, Address};
 use google_cloud_gax::paginator::Paginator as _;
 use serde_json::Value as Json;
 
-use crate::http::Call;
+use crate::http::{Call, Failure};
+use crate::kind::{Effects, Info, Step};
 use crate::plan::{Fields, Listed};
 use crate::resource::Kind as ResourceKind;
 
@@ -12,6 +13,17 @@ use super::undeclared::{Collection, Found, Object};
 use super::{Client, Kind, called, last};
 
 /// An address's fields.
+/// What the plan knows of a host's address.
+pub(super) const INFO: Info = Info {
+    replaced_by: &[ADDRESS_TYPE, NETWORK_TIER],
+    effects: Effects {
+        update: None,
+        replace: "releases the IP address, then reserves another",
+        remove: "releases the IP address",
+    },
+    ..Info::new(Step::Address)
+};
+
 pub(super) const ADDRESS_TYPE: &str = "addressType";
 pub(super) const NETWORK_TIER: &str = "networkTier";
 
@@ -73,5 +85,33 @@ impl Client<'_> {
                 (String::from("address"), name_of(address.address.as_deref())),
             ]),
         })
+    }
+}
+
+impl Client<'_> {
+    /// Reserves the external address of `host` in `region`, and returns it as held.
+    pub(super) async fn create_address(&self, region: &str, host: &str) -> Call<Listed> {
+        let sdk = self.sdk().await?;
+        let (project, name) = (&self.project, &self.locket.named(host));
+        let body = Address::new()
+            .set_name(name)
+            .set_description(self.locket.mark())
+            .set_address_type(model::address::AddressType::External)
+            .set_network_tier(model::address::NetworkTier::Premium);
+        let insert = sdk
+            .addresses
+            .insert()
+            .set_project(project)
+            .set_region(region)
+            .set_body(body);
+        self.done(insert.poller()).await?;
+        let held = sdk
+            .addresses
+            .get()
+            .set_project(project)
+            .set_region(region)
+            .set_address(name);
+        self.address(called(held.send().await)?)
+            .ok_or_else(|| Failure::Unknown(format!("address `{name}` is not the locket's")))
     }
 }

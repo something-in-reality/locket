@@ -2,6 +2,7 @@
 //! and how a held one is read.
 
 use std::fs::File;
+use std::time::Duration;
 
 use futures_util::future::LocalBoxFuture;
 use google_cloud_compute_v1::model::{
@@ -12,12 +13,29 @@ use google_cloud_gax::paginator::Paginator as _;
 use serde_json::Value as Json;
 
 use crate::http::{Call, Failure};
+use crate::kind::{Effects, Info, Step};
 use crate::plan::{Fields, Listed};
 use crate::resource::Kind as ResourceKind;
 
 use super::firewall::Port;
 use super::undeclared::{Collection, Found, Object};
 use super::{Client, Kind, VOLUME, Zone, called, last, region};
+
+/// How long an instance's creation has to finish: its image built, uploaded and imported, when the
+/// project holds none.
+const CREATION: Duration = Duration::from_secs(2 * 60 * 60);
+
+/// What the plan knows of a host's instance.
+pub(super) const INFO: Info = Info {
+    replaced_by: &[ZONE, ARCHITECTURE],
+    effects: Effects {
+        update: Some("a machine type stops and starts it; a disk grows at its next boot"),
+        replace: "deletes it with its disks, then creates it from the host's image",
+        remove: "deletes the instance and its disks",
+    },
+    limit: CREATION,
+    ..Info::new(Step::Instance)
+};
 
 /// An instance's fields.
 pub(super) const ZONE: &str = "zone";
