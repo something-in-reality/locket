@@ -29,7 +29,7 @@ use crate::seat::Seat;
 use crate::secrets;
 use crate::tasks::backoff::Backoff;
 use crate::tasks::progress::Appender;
-use crate::tasks::{apps, blobs, builder, converge};
+use crate::tasks::{apps, blobs, builder, converge, jobs};
 
 /// The directory of ssh's server in the state directory.
 pub(crate) const SSH: &str = "ssh";
@@ -81,7 +81,7 @@ pub(crate) fn filter() -> EnvFilter {
 /// tells its service manager it is ready, then folds the `declaration`, `deploy` and `status`
 /// topics, waiting for the log without bound, hands the folds to its admission, and runs the
 /// platform's diagnostics and converge, on a host with a blob store the task that keeps its tags,
-/// and on a builder the builder, each a task of one set.
+/// and on a builder the builder and its jobs, each a task of one set.
 ///
 /// # Errors
 ///
@@ -241,6 +241,9 @@ pub async fn serve(
                 installer.clone(),
             )?;
             tasks.spawn(builder.run(folds.clone(), Backoff::new(first)));
+            let jobs =
+                jobs::Jobs::new(host, &state, store.clone(), &log, installer.clone()).await?;
+            tasks.spawn(jobs.run(folds.clone(), Backoff::new(first)));
         }
         let seated = async {
             let Some(seat) = &seat else {

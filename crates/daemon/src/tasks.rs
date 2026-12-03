@@ -1,5 +1,5 @@
 //! The tasks that reconcile on the log's folds: [`converge`] on every host, [`blobs`] beside a
-//! blob store, and [`builder`] on a builder; and what they share: each task's reconcile on the
+//! blob store, and [`builder`] and [`jobs`] on a builder; and what they share: each task's reconcile on the
 //! [`Folds`] ([`backoff::Reconcile`]) and its driver ([`backoff::Backoff::run`]), the appender of
 //! their `Progress` ([`progress::Appender`]), the nix daemon's connection, a host's `Status`
 //! appended when the log is missing it ([`report`]), the wait for a record a task appended, and
@@ -10,6 +10,7 @@ pub(crate) mod backoff;
 pub(crate) mod blobs;
 pub(crate) mod builder;
 pub(crate) mod converge;
+pub(crate) mod jobs;
 pub(crate) mod progress;
 
 use std::path::Path;

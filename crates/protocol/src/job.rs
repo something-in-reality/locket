@@ -172,6 +172,24 @@ impl Runs {
         self.runs.get(&job)
     }
 
+    /// Returns the log's blob and the outputs' closures of each job `builder` finished, oldest
+    /// first; a failed job's closures are empty.
+    pub fn finished(
+        &self,
+        builder: EndpointId,
+    ) -> impl DoubleEndedIterator<Item = (Hash, &[Closure])> {
+        let finished = self
+            .runs
+            .values()
+            .filter(move |taken| taken.builder == builder);
+        finished.filter_map(|taken| match &taken.finished.as_ref()?.payload.state {
+            State::Finished { log, result } => {
+                Some((*log, result.as_ref().map_or(&[][..], Vec::as_slice)))
+            }
+            State::Taken => None,
+        })
+    }
+
     /// Returns the offset of the topic's newest record, which a take is conditional on.
     #[must_use]
     pub fn newest(&self) -> Option<Offset> {
@@ -291,6 +309,8 @@ mod tests {
                 .is_some_and(|taken| taken.finished.is_some())
         );
         assert!(held(&jobs, &runs, builder).is_empty());
+        assert_eq!(runs.finished(builder).count(), 1);
+        assert_eq!(runs.finished(other).count(), 0);
     }
 
     // A job and a run decode from what they encode.
