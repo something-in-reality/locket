@@ -13,6 +13,12 @@ pub enum Error {
         /// Where the grammar was left.
         source: toml::de::Error,
     },
+    /// A zone's file states records, which what uses each name states.
+    #[error("unsupported `[[records]]` in `{}`", path.display())]
+    Records {
+        /// The zone's file, declaration-relative.
+        path: PathBuf,
+    },
     /// An account states what its provider forbids, or two resources name one object.
     #[error("{0}")]
     Declared(String),
@@ -28,6 +34,18 @@ pub enum Error {
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 impl Error {
+    /// Returns what the reader of the error can do, printed as its own `help:` line.
+    #[must_use]
+    pub fn help(&self) -> Option<&str> {
+        match self {
+            Error::Records { .. } => Some(
+                "a zone's file holds its settings alone: state each record in the `locket.dns` \
+                 of the module that uses its name, or of a module `[locket] modules` lists",
+            ),
+            Error::Toml { .. } | Error::Declared(_) | Error::Stopped(_) => None,
+        }
+    }
+
     /// Returns a refusal of the declaration, with `message`.
     pub(crate) fn declared(message: impl Into<String>) -> Error {
         Error::Declared(message.into())

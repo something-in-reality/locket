@@ -2,12 +2,11 @@
 //! and the resources they derive ([`Declared::with_requirements`]).
 //!
 //! A name or a record's name resolves to the declared Cloudflare zone that contains it, the
-//! longest; a record a host derives is marked as the host's by its comment
-//! ([`cloudflare::mark`]). A name derives an address record of the cloud host's external address,
-//! whose IP address is known once Compute reserves it, and a Resend domain the records Resend
-//! requires of it, known once Resend holds the domain in its region ([`Derived`]). Validation
-//! names both sources of a conflict: a zone's file, `accounts/cloudflare/<zone>.toml`, or a
-//! host.
+//! longest; a record is marked as its source's by its comment ([`mark`](crate::mark)): a host's, or
+//! the locket's own modules'. A name derives an address record of the cloud host's external
+//! address, whose IP address is known once Compute reserves it, and a Resend domain the records
+//! Resend requires of it, known once Resend holds the domain in its region ([`Derived`]).
+//! Validation names both sources of a conflict: the locket or a host.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -20,7 +19,7 @@ use serde_json::Value as Json;
 use crate::ACCOUNTS;
 use crate::cloudflare::{self, COMMENT, COMMENT_LENGTH, Directory};
 use crate::declared::{Declared, File, Owner};
-use crate::dns::{self, Content, Domain, Record, Type};
+use crate::dns::{self, Content, Domain, Records, Type};
 use crate::error::{Error, Result};
 use crate::google_cloud::{self, Port};
 use crate::http::Failure;
@@ -41,27 +40,27 @@ pub struct Requirements {
     /// address.
     pub names: BTreeSet<Domain>,
     /// The records `locket.dns` lists, by the name each is relative to.
-    pub dns: BTreeMap<Domain, Vec<Record>>,
+    pub dns: Records,
     /// The ports `networking.firewall` admits, which a cloud host's firewall rule admits.
     pub ports: BTreeSet<Port>,
     /// The Resend domains the host sends from, `locket.resend`.
     pub resend: BTreeMap<Domain, Sender>,
 }
 
-/// What declares a record of a zone: a file of the zone, by its path, or a host.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What states a record of a zone: the locket's own modules, by the locket's name, or a host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Source<'a> {
-    /// `accounts/cloudflare/<zone>.toml`.
-    File(String),
+    /// The modules `[locket] modules` lists.
+    Locket(&'a str),
     /// A host of the locket.
     Host(&'a Name),
 }
 
 impl fmt::Display for Source<'_> {
-    /// Writes the file's path or `host <name>`, quoted.
+    /// Writes `locket <name>` or `host <name>`, the name quoted.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Source::File(path) => write!(f, "`{path}`"),
+            Source::Locket(name) => write!(f, "locket `{name}`"),
             Source::Host(host) => write!(f, "host `{host}`"),
         }
     }
@@ -265,33 +264,36 @@ fn listed<'a>(
 }
 
 impl Declared {
-    /// Returns the declaration with the resources the hosts of `locket` derive from `required`,
-    /// what each requires: each record of a host's `dns`, in the zone that contains it, marked as
-    /// the host's; an address record of each of its `names`, resolved as the plan reads its cloud
-    /// host's address; and each Resend domain it sends from, an account managed with the key
-    /// `keys` holds of it, with the records Resend requires of it, resolved as the plan reads the
-    /// domain. A domain of `keys.previous` no host states is an account that declares nothing. A
-    /// zone's client then reads the records `locket` marks. Follows
-    /// [`Declared::with_hosts`], which gives the cloud hosts.
+    /// Returns the declaration with the resources the locket and its hosts derive: each record
+    /// `stated`, the `locket.dns` of `locket`'s own modules, marked as the locket's; and from
+    /// `required`, what each host requires, each record of a host's `dns`, marked as the host's;
+    /// an address record of each of its `names`, resolved as the plan reads its cloud host's
+    /// address; and each Resend domain it sends from, an account managed with the key `keys`
+    /// holds of it, with the records Resend requires of it, resolved as the plan reads the
+    /// domain. Each record is in the zone that contains it. A domain of `keys.previous` no host
+    /// states is an account that declares nothing. A zone's client then reads the records
+    /// `locket` marks. Follows [`Declared::with_hosts`], which gives the cloud hosts.
     ///
     /// # Errors
     ///
-    /// [`Error::Declared`] when a name or a Resend domain is in no declared zone, or a name is
-    /// not of a cloud host; a record is one Cloudflare refuses; two sources declare one record,
-    /// two hosts one name or one Resend domain, or a host one record twice; a name holds an A,
-    /// AAAA or CNAME record of another source; a host's mark is longer than Cloudflare holds; or
-    /// `keys` holds no key a host names.
+    /// [`Error::Declared`] when a record, a name or a Resend domain is in no declared zone, or a
+    /// name is not of a cloud host; a record is one Cloudflare refuses, or the locket's states a
+    /// DKIM key; two sources declare one record or one name's CNAME, two hosts one name or one
+    /// Resend domain, or a source one record twice; a name holds an A, AAAA or CNAME record of
+    /// another source; a host's mark is longer than Cloudflare holds; or `keys` holds no key a
+    /// host names.
     pub fn with_requirements(
         mut self,
         locket: &google_cloud::Locket,
+        stated: &Records,
         required: &BTreeMap<Name, Requirements>,
         keys: &Keys,
     ) -> Result<Declared> {
-        let zones: Vec<(&str, &cloudflare::Zone)> = self
+        let zones: Vec<&str> = self
             .accounts
             .iter()
             .filter_map(|((_, account), file)| match file {
-                File::Cloudflare(Directory::Zone(zone)) => Some((account.as_str(), zone)),
+                File::Cloudflare(Directory::Zone(_)) => Some(account.as_str()),
                 _ => None,
             })
             .collect();
@@ -313,39 +315,42 @@ impl Declared {
         let zone = |name: &Domain| {
             zones
                 .iter()
-                .map(|(zone, _)| *zone)
+                .copied()
                 .filter(|zone| name.within(zone))
                 .max_by_key(|zone| zone.len())
         };
-        let mut claims: Vec<Claim<'_>> = zones
-            .iter()
-            .flat_map(|(zone, declared)| {
-                declared.records.iter().map(move |record| Claim {
-                    zone,
-                    kind: record.resource().0,
-                    source: Source::File(format!("{ACCOUNTS}/cloudflare/{zone}.toml")),
-                })
-            })
-            .collect();
-        let mark = |host: &Name| {
-            let mark = crate::mark::host(&locket.id, host.as_str());
+        let mark = |source: Source<'_>| {
+            let host = match source {
+                Source::Host(host) => Some(host.as_str()),
+                Source::Locket(_) => None,
+            };
+            let mark = match host {
+                Some(host) => crate::mark::host(&locket.id, host),
+                None => crate::mark::locket(&locket.id),
+            };
             if mark.chars().count() > COMMENT_LENGTH {
                 return Err(Error::declared(format!(
-                    "host name `{host}` too long to mark its records: `{mark}` is over \
+                    "{source} too long a name to mark its records: `{mark}` is over \
                      Cloudflare's {COMMENT_LENGTH} characters"
                 )));
             }
             Ok(mark)
         };
+        let sources = std::iter::once((Source::Locket(&locket.name), stated)).chain(
+            required
+                .iter()
+                .map(|(host, requirements)| (Source::Host(host), &requirements.dns)),
+        );
+        let mut claims: Vec<Claim<'_>> = Vec::new();
         let mut derived = Vec::new();
-        for (host, requirements) in required {
-            for (base, records) in &requirements.dns {
-                let zone = zone(base).ok_or_else(|| outside(host, "record", base))?;
+        for (source, records) in sources {
+            for (base, records) in records {
+                let zone = zone(base).ok_or_else(|| outside(source, "record", base))?;
                 for record in records {
                     let name = base.join(record.name.as_ref());
-                    let content = match &record.content {
-                        Content::Text(text) => text.clone(),
-                        Content::Dkim(key) => {
+                    let content = match (&record.content, source) {
+                        (Content::Text(text), _) => text.clone(),
+                        (Content::Dkim(key), Source::Host(host)) => {
                             let public = keys.dkim.get(&(host.clone(), key.clone()));
                             dns::dkim(public.ok_or_else(|| {
                                 Error::declared(format!(
@@ -353,19 +358,20 @@ impl Declared {
                                 ))
                             })?)
                         }
+                        (Content::Dkim(key), Source::Locket(_)) => {
+                            return Err(Error::declared(format!(
+                                "DKIM key `{key}` of {source}'s record `{name}`: a signing key is \
+                                 a host's, stated in a module the host lists"
+                            )));
+                        }
                     };
-                    let declared =
-                        cloudflare::Record::derived(record.r#type, &name, content, record.priority);
+                    let declared = cloudflare::Record::stated(record, &name, content);
                     declared.validate(zone).map_err(|reason| {
-                        Error::declared(format!("record of host `{host}`: {reason}"))
+                        Error::declared(format!("record of {source}: {reason}"))
                     })?;
                     let (kind, mut fields) = declared.resource();
-                    fields.insert(String::from(COMMENT), Json::from(mark(host)?));
-                    let claim = Claim {
-                        zone,
-                        kind,
-                        source: Source::Host(host),
-                    };
+                    fields.insert(String::from(COMMENT), Json::from(mark(source)?));
+                    let claim = Claim { zone, kind, source };
                     claimed(&claims, &claim)?;
                     derived.push((zone, claim.kind.clone(), fields));
                     claims.push(claim);
@@ -376,7 +382,7 @@ impl Declared {
         let mut derived_from = Vec::new();
         for (host, requirements) in required {
             for name in &requirements.names {
-                let zone = zone(name).ok_or_else(|| outside(host, "name", name))?;
+                let zone = zone(name).ok_or_else(|| outside(Source::Host(host), "name", name))?;
                 let Some((project, at)) = cloud.get(host.as_str()) else {
                     return Err(Error::declared(format!(
                         "name `{name}` of host `{host}`: only a cloud host has a public address \
@@ -407,7 +413,7 @@ impl Declared {
                 }
                 derived_from.push(Derived {
                     zone: zone.to_owned(),
-                    mark: mark(host)?,
+                    mark: mark(Source::Host(host))?,
                     from: From::Address {
                         name: name.clone(),
                         at: Resource {
@@ -422,7 +428,8 @@ impl Declared {
         let mut files = Vec::new();
         for (host, requirements) in required {
             for (domain, sender) in &requirements.resend {
-                let zone = zone(domain).ok_or_else(|| outside(host, "Resend domain", domain))?;
+                let zone = zone(domain)
+                    .ok_or_else(|| outside(Source::Host(host), "Resend domain", domain))?;
                 // Resend's documentation leaves the names it lists for a subdomain's records
                 // unstated, so only a zone's apex derives its records.
                 if domain.as_str() != zone {
@@ -451,7 +458,7 @@ impl Declared {
                 files.push((domain, file));
                 derived_from.push(Derived {
                     zone: zone.to_owned(),
-                    mark: mark(host)?,
+                    mark: mark(Source::Host(host))?,
                     from: From::Resend {
                         domain: domain.clone(),
                         region: sender.region,
@@ -503,11 +510,21 @@ impl Declared {
     }
 }
 
-/// Returns the refusal of `claim` when a record of `claims` names the object it names: of
-/// another source, naming both, or of its own host, naming it.
+/// Returns the refusal of `claim` when a record of `claims` names the object it names, or is
+/// the CNAME at its name when it is one: of another source, naming both, or of its own source,
+/// naming it.
 fn claimed(claims: &[Claim<'_>], claim: &Claim<'_>) -> Result<()> {
+    fn cname(kind: &cloudflare::Kind) -> Option<&String> {
+        match kind {
+            cloudflare::Kind::DnsRecord { r#type, name, .. } if r#type == "CNAME" => Some(name),
+            _ => None,
+        }
+    }
     let Some(other) = claims.iter().find(|other| {
-        other.zone == claim.zone && (other.kind.names(&claim.kind) || claim.kind.names(&other.kind))
+        other.zone == claim.zone
+            && (other.kind.names(&claim.kind)
+                || claim.kind.names(&other.kind)
+                || cname(&other.kind).is_some_and(|name| cname(&claim.kind) == Some(name)))
     }) else {
         return Ok(());
     };
@@ -528,10 +545,10 @@ fn claimed(claims: &[Claim<'_>], claim: &Claim<'_>) -> Result<()> {
     }))
 }
 
-/// Returns the refusal of `name`, a `what` of `host` in no declared zone.
-fn outside(host: &Name, what: &str, name: &Domain) -> Error {
+/// Returns the refusal of `name`, a `what` of `source` in no declared zone.
+fn outside(source: Source<'_>, what: &str, name: &Domain) -> Error {
     Error::declared(format!(
-        "{what} `{name}` of host `{host}` is in no zone: declare the zone that holds it as \
+        "{what} `{name}` of {source} is in no zone: declare the zone that holds it as \
          `{ACCOUNTS}/cloudflare/<zone>.toml`"
     ))
 }
@@ -543,7 +560,7 @@ mod tests {
     use super::*;
     use crate::Source;
     use crate::fixtures::{PROJECT, dev, given};
-    use crate::plan::{Change, Listed, Listing};
+    use crate::plan::{Change, Listed, Listing, Origin};
 
     // The value a NixOS system's `locket.requirements.accounts` evaluates to reads as typed
     // requirements: a record without a name or priority holds them null, and each port of the
@@ -585,13 +602,21 @@ mod tests {
         );
     }
 
-    /// The zone `example.com`, whose file holds an A record of `www`, and the project of the
-    /// cloud hosts `mail` and `relay`, of the locket `dev`.
+    /// The records the locket `dev` states: an A record of `www.example.com`.
+    fn stated() -> Records {
+        serde_json::from_value(json!({ "www.example.com": [
+            { "type": "A", "content": "192.0.2.1" },
+        ] }))
+        .expect("the locket's records")
+    }
+
+    /// The zone `example.com` and the project of the cloud hosts `mail` and `relay`, of the
+    /// locket `dev`.
     fn declared() -> Declared {
         let zone = Source {
             provider: "cloudflare",
             account: "example.com",
-            text: "[[records]]\ntype = \"A\"\nname = \"www.example.com\"\ncontent = \"192.0.2.1\"",
+            text: "",
         };
         let project = Source {
             provider: "google-cloud",
@@ -648,7 +673,7 @@ mod tests {
             .map(|(host, value)| (name(host), self::required(value.clone())))
             .collect();
         declared()
-            .with_requirements(&dev(), &required, &Keys::default())
+            .with_requirements(&dev(), &stated(), &required, &Keys::default())
             .expect_err("a refusal")
             .to_string()
     }
@@ -675,7 +700,7 @@ mod tests {
             ..Keys::default()
         };
         let declaration = declared()
-            .with_requirements(&dev(), &required, &keys)
+            .with_requirements(&dev(), &stated(), &required, &keys)
             .expect("the requirements");
         let mark = format!("locket {} mail", dev().id);
         let records: Vec<String> = declaration
@@ -687,7 +712,11 @@ mod tests {
         assert_eq!(
             records,
             [
-                String::from("cloudflare/example.com/dns_record/A/www.example.com 192.0.2.1 {}"),
+                format!(
+                    "cloudflare/example.com/dns_record/A/www.example.com 192.0.2.1 \
+                     {{\"comment\":\"locket {}\"}}",
+                    dev().id
+                ),
                 format!(
                     "cloudflare/example.com/dns_record/MX/example.com mail.example.com \
                      {{\"comment\":\"{mark}\",\"priority\":10}}"
@@ -737,7 +766,8 @@ mod tests {
                 content: Some(String::from("192.0.2.1")),
             }),
             id: String::from("w1"),
-            fields: given(json!({ "content": "192.0.2.1", "ttl": 1, "proxied": false })),
+            fields: given(json!({ "content": "192.0.2.1", "ttl": 1, "proxied": false,
+                                  "comment": format!("locket {}", dev().id) })),
         };
         let lines = |held: &Held| -> Vec<String> {
             declaration
@@ -747,7 +777,9 @@ mod tests {
                 .filter(|entry| entry.resource.kind.provider() == Provider::Cloudflare)
                 .filter(|entry| entry.change != Change::Unchanged)
                 .map(|entry| {
-                    let host = entry.host().unwrap_or("-");
+                    let host = entry
+                        .origin()
+                        .map_or(String::from("-"), |origin| origin.to_string());
                     format!(
                         "{} {} {} from {host}",
                         entry.resource,
@@ -813,26 +845,26 @@ mod tests {
         );
 
         // Without its requirements, the host's marked record held is removed, from the host its
-        // mark names, and a record of the zone's files stays.
+        // mark names, and a record the locket states stays.
         let removed = declared()
-            .with_requirements(&dev(), &BTreeMap::new(), &Keys::default())
+            .with_requirements(&dev(), &stated(), &BTreeMap::new(), &Keys::default())
             .expect("no requirements")
             .plan(&held(
                 Ok(Listing::default()),
                 vec![www, a("192.0.2.9", &mark)],
             ));
-        let removed: Vec<(String, Option<&str>)> = removed
+        let removed: Vec<(String, Option<Origin<'_>>)> = removed
             .entries()
             .iter()
             .filter(|entry| entry.resource.kind.provider() == Provider::Cloudflare)
             .filter(|entry| entry.change != Change::Unchanged)
-            .map(|entry| (entry.resource.to_string(), entry.host()))
+            .map(|entry| (entry.resource.to_string(), entry.origin()))
             .collect();
         assert_eq!(
             removed,
             [(
                 String::from("cloudflare/example.com/dns_record/A/mail.example.com"),
-                Some("mail")
+                Some(Origin::Host("mail"))
             )]
         );
     }
@@ -863,8 +895,8 @@ mod tests {
             ),
             (
                 vec![("mail", json!({ "names": ["www.example.com"] }))],
-                "name `www.example.com` of host `mail`: `accounts/cloudflare/example.com.toml` \
-                 declares `dns_record/A/www.example.com 192.0.2.1` at it",
+                "name `www.example.com` of host `mail`: locket `dev` declares \
+                 `dns_record/A/www.example.com 192.0.2.1` at it",
             ),
             (
                 vec![
@@ -886,7 +918,7 @@ mod tests {
                 ] } }),
                 )],
                 "duplicate record `cloudflare/example.com/dns_record/A/www.example.com 192.0.2.1`: \
-                 `accounts/cloudflare/example.com.toml` and host `mail` declare it",
+                 locket `dev` and host `mail` declare it",
             ),
             (
                 vec![("dev", mx.clone()), ("mail", mx.clone())],
@@ -922,6 +954,108 @@ mod tests {
         }
     }
 
+    // A record the locket states is marked as the locket's, with its TTL and proxying; held so
+    // marked it is unchanged and, once nothing states it, removed from the locket. A record the
+    // locket states may not hold a DKIM key, and a name holds one CNAME, whoever states each.
+    #[test]
+    fn the_lockets_records_are_marked_as_its_own() {
+        let stated: Records = serde_json::from_value(json!({ "example.com": [
+            { "type": "AAAA", "content": "100::", "proxied": true },
+            { "type": "TXT", "name": "_dmarc", "content": "v=DMARC1; p=none", "ttl": 3600 },
+        ] }))
+        .expect("the locket's records");
+        let declaration = declared()
+            .with_requirements(&dev(), &stated, &BTreeMap::new(), &Keys::default())
+            .expect("the locket's records");
+        let mark = format!("locket {}", dev().id);
+        let records: Vec<String> = declaration
+            .resources()
+            .iter()
+            .filter(|(resource, _)| resource.kind.provider() == Provider::Cloudflare)
+            .map(|(resource, fields)| format!("{resource} {}", Json::from_iter(fields.clone())))
+            .map(|line| line.replace(&mark, "<mark>"))
+            .collect();
+        assert_eq!(
+            records,
+            [
+                "cloudflare/example.com/dns_record/AAAA/example.com 100:: \
+                 {\"comment\":\"<mark>\",\"proxied\":true}",
+                "cloudflare/example.com/dns_record/TXT/_dmarc.example.com v=DMARC1; p=none \
+                 {\"comment\":\"<mark>\",\"ttl\":3600}",
+            ]
+        );
+        let aaaa = Listed {
+            kind: Kind::Cloudflare(cloudflare::Kind::DnsRecord {
+                r#type: String::from("AAAA"),
+                name: String::from("example.com"),
+                content: Some(String::from("100::")),
+            }),
+            id: String::from("a1"),
+            fields: given(json!({ "content": "100::", "ttl": 1, "proxied": true,
+                                  "comment": mark })),
+        };
+        let held = Held::from([(
+            Provider::Cloudflare,
+            Ok(BTreeMap::from([(
+                String::from("example.com"),
+                Ok(Listing::from(vec![aaaa])),
+            )])),
+        )]);
+        let origins = |declaration: &Declared| -> Vec<String> {
+            declaration
+                .plan(&held)
+                .entries()
+                .iter()
+                .filter(|entry| entry.resource.kind.provider() == Provider::Cloudflare)
+                .filter(|entry| entry.change != Change::Unchanged)
+                .map(|entry| {
+                    let origin = entry.origin().expect("a marked record");
+                    format!("{} {} from {origin}", entry.resource, entry.word())
+                })
+                .collect()
+        };
+        assert_eq!(
+            origins(&declaration),
+            ["cloudflare/example.com/dns_record/TXT/_dmarc.example.com new from the locket"]
+        );
+        let unstated = declared()
+            .with_requirements(&dev(), &Records::new(), &BTreeMap::new(), &Keys::default())
+            .expect("nothing stated");
+        assert_eq!(
+            origins(&unstated),
+            ["cloudflare/example.com/dns_record/AAAA/example.com removed from the locket"]
+        );
+
+        for (stated, required, named) in [
+            (
+                json!({ "example.com": [{ "type": "TXT", "name": "mail._domainkey",
+                                          "dkim": "dkim" }] }),
+                json!({}),
+                "DKIM key `dkim` of locket `dev`'s record `mail._domainkey.example.com`",
+            ),
+            (
+                json!({ "send.example.com": [{ "type": "CNAME", "content": "a.example.net" }] }),
+                json!({ "dns": { "send.example.com": [
+                    { "type": "CNAME", "content": "b.example.net" },
+                ] } }),
+                "locket `dev` and host `mail` declare it",
+            ),
+            (
+                json!({ "example.org": [{ "type": "A", "content": "192.0.2.1" }] }),
+                json!({}),
+                "record `example.org` of locket `dev` is in no zone",
+            ),
+        ] {
+            let stated: Records = serde_json::from_value(stated).expect("the locket's records");
+            let required = BTreeMap::from([(name("mail"), self::required(required))]);
+            let refusal = declared()
+                .with_requirements(&dev(), &stated, &required, &Keys::default())
+                .expect_err("a refusal")
+                .to_string();
+            assert!(refusal.contains(named), "{refusal}");
+        }
+    }
+
     // A Resend domain a host sends from is an account managed with its key, and the zone that
     // contains it holds the records Resend requires of it, marked as the host's: pending on the
     // domain until Resend holds it in its region, then each record its read lists, or failed,
@@ -948,7 +1082,7 @@ mod tests {
             } } })),
         )]);
         let declaration = declared()
-            .with_requirements(&dev(), &required, &keys)
+            .with_requirements(&dev(), &stated(), &required, &keys)
             .expect("the requirements");
         let accounts: Vec<String> = declaration
             .accounts
@@ -992,8 +1126,8 @@ mod tests {
         assert_eq!(
             lines(Ok(Listing::default())),
             [
-                "cloudflare/example.com/dns_record/A/www.example.com new content: 192.0.2.1, \
-                 proxied: false, ttl: 1",
+                "cloudflare/example.com/dns_record/A/www.example.com new comment: locket <id>, \
+                 content: 192.0.2.1, proxied: false, ttl: 1",
                 "cloudflare/example.com/dns_record/MX/send.example.com new known once \
                  resend/example.com/domain exists",
                 "cloudflare/example.com/dns_record/TXT/resend._domainkey.example.com new known \
@@ -1016,8 +1150,8 @@ mod tests {
         assert_eq!(
             lines(Ok(Listing::from(vec![domain.clone()]))),
             [
-                "cloudflare/example.com/dns_record/A/www.example.com new content: 192.0.2.1, \
-                 proxied: false, ttl: 1",
+                "cloudflare/example.com/dns_record/A/www.example.com new comment: locket <id>, \
+                 content: 192.0.2.1, proxied: false, ttl: 1",
                 "cloudflare/example.com/dns_record/MX/send.example.com new comment: locket <id> \
                  mail, content: feedback-smtp.ap-northeast-1.amazonses.com, priority: 10, \
                  proxied: false, ttl: 1",
@@ -1086,7 +1220,7 @@ mod tests {
                 .map(|(host, value)| (name(host), self::required(value.clone())))
                 .collect();
             let refusal = declared()
-                .with_requirements(&dev(), &required, &keys)
+                .with_requirements(&dev(), &stated(), &required, &keys)
                 .expect_err("a refusal")
                 .to_string();
             assert!(refusal.contains(named), "{refusal}");

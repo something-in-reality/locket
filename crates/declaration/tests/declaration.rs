@@ -15,6 +15,7 @@ use nix::FileSystemObject;
 use protocol::Role;
 use protocol::process::{RekeyedSecret, SecretName};
 use provision::Requirements;
+use provision::dns::Records;
 
 /// The known-answer root: the bytes 0 to 31, as identity's vectors use it.
 const ROOT: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
@@ -348,6 +349,22 @@ fn cases() -> Vec<Case> {
             "modules       = [\"default\", \"dev-3\", \"default\"]",
             declared,
             "duplicate `default` in `modules` of host `dev-3`",
+        ),
+        edited(
+            "a module the locket lists that does not exist",
+            MANIFEST,
+            "state-version = { nixos",
+            "modules = [\"ghost\"]\nstate-version = { nixos",
+            declared,
+            "unknown module `ghost`",
+        ),
+        edited(
+            "a module the locket lists twice",
+            MANIFEST,
+            "state-version = { nixos",
+            "modules = [\"shell\", \"shell\"]\nstate-version = { nixos",
+            declared,
+            "duplicate `shell` in `[locket] modules`",
         ),
         edited(
             "a darwin host without nix-darwin",
@@ -1011,6 +1028,26 @@ fn state_version_is_the_lockets_of_the_hosts_class() {
     open(dir.path()).expect("the locket's state versions");
 }
 
+// The modules `[locket] modules` lists resolve to their parts, as a host's do; a locket that
+// lists none holds none.
+#[test]
+fn the_lockets_modules_resolve_to_their_parts() {
+    let dir = fixture_copy();
+    assert!(open(dir.path()).expect("the fixture").modules().is_empty());
+    rewrite(dir.path(), MANIFEST, |text| {
+        text.replacen(
+            "state-version = { nixos",
+            "modules = [\"shell\"]\nstate-version = { nixos",
+            1,
+        )
+    });
+    let declaration = open(dir.path()).expect("the locket's modules");
+    assert_eq!(
+        declaration.modules(),
+        ["modules/shell/tmux.nix", "modules/shell/zsh"]
+    );
+}
+
 /// Returns what the plan of the accounts of `dir` could not read, as `<subject>: <why>`, its
 /// Google Cloud projects' resources declared by `hosts`.
 async fn unread_beside(dir: &Path, hosts: Hosts<'_>) -> Vec<String> {
@@ -1050,7 +1087,13 @@ async fn cloud_hosts_declare_their_projects_resources() {
             ..Requirements::default()
         },
     )]);
-    let evaluated = Hosts::Evaluated(&declaration, &requirements, &BTreeMap::new());
+    let (records, previous) = (Records::new(), BTreeMap::new());
+    let evaluated = Hosts::Evaluated {
+        locket: &declaration,
+        records: &records,
+        requirements: &requirements,
+        previous: &previous,
+    };
     let accounts =
         declaration::accounts(dir.path(), &known_root(), evaluated, None).expect("the accounts");
     let firewall = accounts
@@ -1078,7 +1121,12 @@ async fn cloud_hosts_declare_their_projects_resources() {
     let refused = declaration::accounts(
         dir.path(),
         &known_root(),
-        Hosts::Evaluated(&declaration, &BTreeMap::new(), &BTreeMap::new()),
+        Hosts::Evaluated {
+            locket: &declaration,
+            records: &records,
+            requirements: &BTreeMap::new(),
+            previous: &previous,
+        },
         None,
     )
     .expect_err("a cloud host without requirements");
@@ -1238,9 +1286,9 @@ fn an_app_with_a_domain_needs_the_gateway() {
     }
 }
 
-// Every entry beside the locket's file that no locket of its chain names is listed: a module, a
-// user, an app no host lists, a Google Cloud project no cloud host names, and the provider's
-// token until a cloud host names a project.
+// Every entry beside the locket's file that no locket of its chain names is listed: a module no
+// host and no `[locket] modules` lists, a user and an app no host lists, a Google Cloud project
+// no cloud host names, and the provider's token until a cloud host names a project.
 #[test]
 fn entries_nothing_names_are_listed() {
     let dir = fixture_copy();
@@ -1292,6 +1340,36 @@ fn entries_nothing_names_are_listed() {
         ]
         .map(PathBuf::from)
     );
+
+    fs::create_dir_all(dir.path().join("modules/zones")).expect("a module");
+    fs::write(
+        dir.path().join("modules/zones/apex.nix"),
+        "{ locket = { }; }\n",
+    )
+    .expect("a part");
+    let unnamed = open(dir.path())
+        .expect("the declaration")
+        .unnamed()
+        .expect("the chain's files");
+    assert!(
+        unnamed.contains(&PathBuf::from("modules/zones")),
+        "{unnamed:?}"
+    );
+    rewrite(dir.path(), MANIFEST, |text| {
+        text.replacen(
+            "state-version = { nixos",
+            "modules = [\"zones\"]\nstate-version = { nixos",
+            1,
+        )
+    });
+    let unnamed = open(dir.path())
+        .expect("the locket's module")
+        .unnamed()
+        .expect("the chain's files");
+    assert!(
+        !unnamed.contains(&PathBuf::from("modules/zones")),
+        "{unnamed:?}"
+    );
 }
 
 // In a locket with a gateway, the gateway alone answers to names and opens public ports: a name
@@ -1322,7 +1400,13 @@ fn the_gateway_is_the_public_edge() {
     };
     let accounts = |requirements: &[(Name, Requirements)]| {
         let requirements = requirements.iter().cloned().collect();
-        let evaluated = Hosts::Evaluated(&declaration, &requirements, &BTreeMap::new());
+        let (records, previous) = (Records::new(), BTreeMap::new());
+        let evaluated = Hosts::Evaluated {
+            locket: &declaration,
+            records: &records,
+            requirements: &requirements,
+            previous: &previous,
+        };
         declaration::accounts(dir.path(), &known_root(), evaluated, None)
     };
     let edge = required("edge", &["25/tcp", "443/tcp"], &[]);

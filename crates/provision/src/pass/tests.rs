@@ -26,10 +26,14 @@ const TOKEN: &str = "provider-test-token";
 type Written<'a> = (&'a str, &'a str, &'a [&'a str]);
 
 /// The declaration of `accounts`, a Resend domain's file holding its region, as a host states
-/// it, managed with the tests' token.
+/// it, managed with the tests' token; an account of `locket` holds records as the locket `dev`
+/// states them, in the TOML of [`Records`](crate::dns::Records).
 fn declaration(accounts: &[Written<'_>]) -> Declared {
-    let (domains, sources): (Vec<&Written<'_>>, Vec<&Written<'_>>) = accounts
+    let (stated, accounts): (Vec<&Written<'_>>, Vec<&Written<'_>>) = accounts
         .iter()
+        .partition(|(provider, ..)| *provider == "locket");
+    let (domains, sources): (Vec<&Written<'_>>, Vec<&Written<'_>>) = accounts
+        .into_iter()
         .partition(|(provider, ..)| *provider == "resend");
     let texts: Vec<(&str, &str, String)> = sources
         .into_iter()
@@ -41,6 +45,22 @@ fn declaration(accounts: &[Written<'_>]) -> Declared {
         text,
     });
     let mut declaration = Declared::new(sources).expect("the declaration");
+    if !stated.is_empty() {
+        let text: Vec<&str> = stated
+            .iter()
+            .flat_map(|(_, _, parts)| *parts)
+            .copied()
+            .collect();
+        let records = toml::from_str(&text.join("\n")).expect("the locket's records");
+        declaration = declaration
+            .with_requirements(
+                &crate::fixtures::dev(),
+                &records,
+                &BTreeMap::new(),
+                &crate::Keys::default(),
+            )
+            .expect("the locket's records");
+    }
     for (_, domain, parts) in domains {
         let region: BTreeMap<String, resend::Region> =
             toml::from_str(&parts.join("\n")).expect("a region");
@@ -123,32 +143,37 @@ bot-management = { fight_mode = false }
 "#;
 
 const MAIL: &str = r#"
-[[records]]
+[["012.dev"]]
 type = "MX"
-name = "012.dev"
 content = "aspmx.l.google.com"
 priority = 1
 ttl = 3600
 
-[[records]]
+[["012.dev"]]
 type = "TXT"
-name = "012.dev"
 content = '"v=spf1 -all"'
 "#;
 
 const SEND: &str = r#"
-[[records]]
+[["send.012.dev"]]
 type = "CNAME"
-name = "send.012.dev"
 content = "send.example.net"
 "#;
+
+/// The comment that marks a record as stated by the locket `dev`.
+fn mark() -> String {
+    format!("locket {}", crate::fixtures::dev().id)
+}
 
 // A zone's records, settings and bot management: a record whose TTL differs is updated; a CNAME
 // held in another case with a trailing dot agrees with its declaration; a missing record is
 // created; a setting and the bot management are set; an undeclared record is deleted.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_zone_is_brought_to_its_declaration() {
-    let declaration = declaration(&[("cloudflare", "012.dev", &[ZONE, MAIL, SEND])]);
+    let declaration = declaration(&[
+        ("cloudflare", "012.dev", &[ZONE]),
+        ("locket", "012.dev", &[MAIL, SEND]),
+    ]);
     let server = MockServer::start().await;
     let bearer = format!("Bearer {TOKEN}");
     Mock::given(method("GET"))
@@ -167,9 +192,10 @@ async fn a_zone_is_brought_to_its_declaration() {
             "result": [
                 { "id": "mx-1", "type": "MX", "name": "012.dev",
                   "content": "aspmx.l.google.com", "priority": 1, "ttl": 300,
-                  "proxied": false },
+                  "proxied": false, "comment": mark() },
                 { "id": "cname-1", "type": "CNAME", "name": "send.012.dev",
-                  "content": "Send.Example.NET.", "ttl": 1, "proxied": false },
+                  "content": "Send.Example.NET.", "ttl": 1, "proxied": false,
+                  "comment": mark() },
                 { "id": "old-1", "type": "TXT", "name": "old.012.dev", "content": "\"stale\"",
                   "ttl": 1, "proxied": false },
             ],
@@ -197,7 +223,7 @@ async fn a_zone_is_brought_to_its_declaration() {
         .and(path("/cloudflare/zones/zone-1/dns_records/mx-1"))
         .respond_with(answer(json!({
             "id": "mx-1", "type": "MX", "name": "012.dev", "content": "aspmx.l.google.com",
-            "priority": 1, "ttl": 300, "proxied": false,
+            "priority": 1, "ttl": 300, "proxied": false, "comment": mark(),
         })))
         .mount(&server)
         .await;
@@ -206,7 +232,7 @@ async fn a_zone_is_brought_to_its_declaration() {
         .and(body_partial_json(json!({ "ttl": 3600, "priority": 1 })))
         .respond_with(answer(json!({
             "id": "mx-1", "type": "MX", "name": "012.dev", "content": "aspmx.l.google.com",
-            "priority": 1, "ttl": 3600, "proxied": false,
+            "priority": 1, "ttl": 3600, "proxied": false, "comment": mark(),
         })))
         .expect(1)
         .mount(&server)
@@ -215,11 +241,11 @@ async fn a_zone_is_brought_to_its_declaration() {
         .and(path("/cloudflare/zones/zone-1/dns_records"))
         .and(body_json(json!({
             "type": "TXT", "name": "012.dev", "content": "\"v=spf1 -all\"", "ttl": 1,
-            "proxied": false,
+            "proxied": false, "comment": mark(),
         })))
         .respond_with(answer(json!({
             "id": "txt-1", "type": "TXT", "name": "012.dev", "content": "\"v=spf1 -all\"",
-            "ttl": 1, "proxied": false,
+            "ttl": 1, "proxied": false, "comment": mark(),
         })))
         .expect(1)
         .mount(&server)
@@ -264,10 +290,14 @@ async fn a_zone_is_brought_to_its_declaration() {
     );
     let (passed, lines) = pass(&accounts, &plan).await;
     passed.expect("the pass");
+    let created = format!(
+        "cloudflare/012.dev/dns_record/TXT/012.dev created comment: {}, content: \"v=spf1 \
+         -all\", proxied: false, ttl: 1",
+        mark()
+    );
     let expected = [
         "cloudflare/012.dev/dns_record/MX/012.dev updated ttl: 3600",
-        "cloudflare/012.dev/dns_record/TXT/012.dev created content: \"v=spf1 -all\", proxied: \
-         false, ttl: 1",
+        &created,
         "cloudflare/012.dev/setting/ssl updated value: strict",
         "cloudflare/012.dev/bot_management updated fight_mode: false",
         "cloudflare/012.dev/dns_record/TXT/old.012.dev deleted old-1",
@@ -904,24 +934,35 @@ async fn a_visibility_is_set_with_the_other_fields() {
     );
 }
 
-// Two declarations of one object are refused: one record declared twice, or one record declared
+// Two statements of one object are refused: one record stated twice, or one record stated
 // twice in two notations of its content, which name one object as the plan matches it.
 #[test]
 fn one_object_declared_twice_is_refused() {
-    let record = "[[records]]\ntype = \"A\"\nname = \"cloud.012.dev\"\ncontent = \
-                  \"203.0.113.7\"";
-    let short = "[[records]]\ntype = \"AAAA\"\nname = \"v6.012.dev\"\ncontent = \"2001:db8::1\"";
-    let long = "[[records]]\ntype = \"AAAA\"\nname = \"v6.012.dev\"\ncontent = \
-                \"2001:0db8:0000:0000:0000:0000:0000:0001\"";
-    for records in [[record, record], [long, short]] {
-        let text = records.join("\n");
-        let refused = Declared::new([Source {
+    let record = json!({ "type": "A", "content": "203.0.113.7" });
+    let short = json!({ "type": "AAAA", "content": "2001:db8::1" });
+    let long = json!({ "type": "AAAA", "content": "2001:0db8:0000:0000:0000:0000:0000:0001" });
+    let zone = || {
+        Declared::new([Source {
             provider: "cloudflare",
             account: "012.dev",
-            text: &text,
+            text: "",
         }])
-        .expect_err("one record twice");
-        assert!(refused.to_string().contains("name one object"), "{refused}");
+        .expect("the zone")
+    };
+    for records in [[record.clone(), record], [long, short]] {
+        let stated = serde_json::from_value(json!({ "v6.012.dev": records })).expect("records");
+        let refused = zone()
+            .with_requirements(
+                &crate::fixtures::dev(),
+                &stated,
+                &BTreeMap::new(),
+                &crate::Keys::default(),
+            )
+            .expect_err("one record twice");
+        assert!(
+            refused.to_string().contains("declares it twice"),
+            "{refused}"
+        );
     }
 }
 
@@ -991,9 +1032,8 @@ fn only_a_kind_created_on_request_is_removed() {
 }
 
 const DMARC: &str = r#"
-[[records]]
+[["_dmarc.012.dev"]]
 type = "TXT"
-name = "_dmarc.012.dev"
 content = "v=DMARC1; p=quarantine"
 "#;
 

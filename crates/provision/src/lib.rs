@@ -88,6 +88,8 @@ pub use error::{Error, Result};
 pub use google_cloud::{BootImage, Images};
 pub use http::Failure;
 pub use pass::{Accounts, Outcome};
-pub use plan::{Change, Difference, Entry, Held, Listed, Listing, Note, Plan, Subject, text};
+pub use plan::{
+    Change, Difference, Entry, Held, Listed, Listing, Note, Origin, Plan, Subject, text,
+};
 pub use requirements::{Keys, Requirements};
 pub use resource::{Kind, Provider, Resource};

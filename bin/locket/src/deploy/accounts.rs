@@ -16,10 +16,12 @@ use crate::create::Disks;
 use crate::layout::{Count, Detail, Heading, Layout, Line, Mark, Name, Table};
 use crate::live::{Bar, Live};
 
-/// What the hosts' evaluation and the log give the accounts section: what each host requires of
-/// the accounts, and the Resend domains each host's previous system sent from, by name.
+/// What the locket's evaluation and the log give the accounts section: the records the locket's
+/// modules state, what each host requires of the accounts, and the Resend domains each host's
+/// previous system sent from, by name.
 #[derive(Debug, Default)]
 pub(super) struct Required {
+    pub(super) records: provision::dns::Records,
     pub(super) requirements: BTreeMap<identity::Name, provision::Requirements>,
     pub(super) previous: declaration::Previous,
 }
@@ -341,14 +343,14 @@ fn name(resource: &Resource) -> Name {
 /// field that changes as held and declared, the field's name left out of a resource that holds
 /// that field alone, what a removed resource holds, the known fields of a pending one, or why it
 /// fails, a record's comment left out when it is none; then `from <host>` of a record a host
-/// derives, whose mark the fields leave out; then
-/// what the change does, or what a pending one waits on.
+/// states or derives, or `from the locket` of one the locket's modules state, whose mark the
+/// fields leave out; then what the change does, or what a pending one waits on.
 fn planned(entry: &Entry) -> Line {
     let fields = |fields: &BTreeMap<String, serde_json::Value>| {
         let shown = fields
             .iter()
             .filter(|(field, value)| {
-                *field != "comment" || entry.host().is_none() && !value.is_null()
+                *field != "comment" || entry.origin().is_none() && !value.is_null()
             })
             .map(|(field, value)| (field.clone(), provision::text(value)));
         Detail::Fields(shown.collect())
@@ -380,8 +382,8 @@ fn planned(entry: &Entry) -> Line {
         Change::Failed(failure) => (Some(Detail::text(failure.message())), None),
     };
     let from = entry
-        .host()
-        .map(|host| Detail::text(format!("from {host}")));
+        .origin()
+        .map(|origin| Detail::text(format!("from {origin}")));
     [shown, from, then].into_iter().flatten().fold(
         Line::new(Mark::from(&entry.change), name(&entry.resource)),
         Line::with,
@@ -693,7 +695,12 @@ pub(super) mod tests {
             let required = required.into_iter().collect();
             declaration
                 .clone()
-                .with_requirements(&locket, &required, &provision::Keys::default())
+                .with_requirements(
+                    &locket,
+                    &provision::dns::Records::new(),
+                    &required,
+                    &provision::Keys::default(),
+                )
                 .expect("the requirements")
         };
         let project = |address: Option<&str>| -> Vec<Listed> {

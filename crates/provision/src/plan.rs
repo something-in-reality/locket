@@ -194,6 +194,25 @@ pub(crate) enum Unresolved {
     Failed(Failure),
 }
 
+/// What of a locket states a record, as the record's mark names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin<'a> {
+    /// The locket's own modules.
+    Locket,
+    /// The host of this name.
+    Host(&'a str),
+}
+
+impl fmt::Display for Origin<'_> {
+    /// Writes `the locket`, or the host's name.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Origin::Locket => f.write_str("the locket"),
+            Origin::Host(host) => f.write_str(host),
+        }
+    }
+}
+
 /// One resource of the plan and its change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
@@ -253,10 +272,10 @@ impl Entry {
         }
     }
 
-    /// Returns the host of the locket a record derives from, as its mark names it, declared or
-    /// held. A Google Cloud resource's key names its host itself.
+    /// Returns what of the locket states a record, as its mark names it, declared or held. A
+    /// Google Cloud resource's key names its host itself.
     #[must_use]
-    pub fn host(&self) -> Option<&str> {
+    pub fn origin(&self) -> Option<Origin<'_>> {
         fn comment(fields: &Fields<Json>) -> Option<&str> {
             fields.get(crate::cloudflare::COMMENT)?.as_str()
         }
@@ -272,7 +291,8 @@ impl Entry {
             Change::Remove(held) => comment(&held.fields),
             Change::Unchanged | Change::Failed(_) => None,
         };
-        crate::mark::of_host(comment?).map(|(_, host)| host)
+        let (_, host) = crate::mark::marked(comment?)?;
+        Some(host.map_or(Origin::Locket, Origin::Host))
     }
 
     /// Returns what an update, a replacement or a removal does beyond setting its fields, as its

@@ -21,7 +21,7 @@ pub(crate) const CONTENT: &str = "content";
 /// The field that says whether Cloudflare proxies a record's name.
 pub(super) const PROXIED: &str = "proxied";
 
-/// The field a record's comment is held in, which marks a record a locket's host derives.
+/// The field a record's comment is held in, which marks the record as a locket's.
 pub(crate) const COMMENT: &str = "comment";
 
 /// The most characters Cloudflare holds of a record's comment on any plan.
@@ -54,9 +54,9 @@ pub enum Type {
     Txt,
 }
 
-/// `[[records]]`: a record, in Cloudflare's fields.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// A record, in Cloudflare's fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Deserialize), serde(deny_unknown_fields))]
 pub(crate) struct Record {
     /// The type.
     pub(crate) r#type: Type,
@@ -73,7 +73,20 @@ pub(crate) struct Record {
 }
 
 impl Record {
-    /// Returns the record a host declares: `type` at `name` holding `content`, with `priority`,
+    /// Returns the record `stated` states at `name`, holding `content`.
+    pub(crate) fn stated(
+        stated: &crate::dns::Record,
+        name: &crate::dns::Domain,
+        content: String,
+    ) -> Record {
+        Record {
+            ttl: stated.ttl,
+            proxied: stated.proxied,
+            ..Record::derived(stated.r#type, name, content, stated.priority)
+        }
+    }
+
+    /// Returns the record a host derives: `type` at `name` holding `content`, with `priority`,
     /// an automatic TTL, unproxied.
     pub(crate) fn derived(
         r#type: Type,
@@ -311,7 +324,7 @@ pub(super) fn overwrite(current: Json, fields: &Fields<Json>) -> Call<Json> {
     held.retain(|field, value| !value.is_null() && !ASSIGNED.contains(&field.as_str()));
     if fields.get(COMMENT).is_some_and(Json::is_null) {
         held.retain(|field, value| {
-            field != COMMENT || value.as_str().and_then(mark::of_host).is_none()
+            field != COMMENT || value.as_str().and_then(mark::marked).is_none()
         });
     }
     let set = fields.iter().filter(|(_, value)| !value.is_null());
@@ -325,7 +338,7 @@ impl Client {
     /// Returns whether the client reads `record`: no comment marks it, or the client's locket
     /// does.
     pub(super) fn reads(&self, record: &CloudflareRecord) -> bool {
-        match record.comment.as_deref().and_then(mark::of_host) {
+        match record.comment.as_deref().and_then(mark::marked) {
             Some((id, _)) => self.owner.as_deref() == Some(id),
             None => true,
         }
@@ -343,7 +356,7 @@ impl Client {
                 Json::from(
                     record
                         .comment
-                        .filter(|comment| mark::of_host(comment).is_some()),
+                        .filter(|comment| mark::marked(comment).is_some()),
                 ),
             ),
         ]);

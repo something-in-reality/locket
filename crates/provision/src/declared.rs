@@ -32,7 +32,7 @@ pub struct Source<'a> {
 /// An account's file, parsed as its provider's grammar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum File {
-    /// `accounts/cloudflare/<zone>.toml`: a zone and its records; or
+    /// `accounts/cloudflare/<zone>.toml`: a zone and its settings; or
     /// `accounts/cloudflare/<account-id>.toml`: the Cloudflare account and its R2 buckets.
     Cloudflare(cloudflare::Directory),
     /// `accounts/github/<login>.toml`: an owner and its repositories.
@@ -91,7 +91,7 @@ impl File {
             }
             Provider::Cloudflare => {
                 let zone = parse::<cloudflare::Zone>(path, source.text)?;
-                zone.validate(path, source.account)?;
+                zone.validate(path)?;
                 File::Cloudflare(cloudflare::Directory::Zone(zone))
             }
             Provider::Github => File::Github(parse(path, source.text)?),

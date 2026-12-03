@@ -78,8 +78,9 @@ The declaration keeps five rules:
   from the current directory or `-C`; a command that runs on a host with no files reads
   `/etc/locket/membership.toml`. `locket new` writes `locket.toml`, `new chain` moves it to
   `chain/<name>.toml`, and nothing derived from the name changes.
-- **The locket's file.** `[locket]` names `nixpkgs`, `nix-darwin`, `relay` and the `state-version`
-  of each class of host the locket has (a host states none); the file also holds the roles, each a
+- **The locket's file.** `[locket]` names `nixpkgs`, `nix-darwin`, `relay`, the `state-version`
+  of each class of host the locket has (a host states none) and `modules`, those whose parts'
+  `locket` module states what the locket holds beside its hosts (none when absent); the file also holds the roles, each a
   list of hosts: `store`, whose hosts hold the object store and whose first holds the log, and
   `builder`, NixOS hosts in order (a Mac may be a `store` host), and `gateway`, the public edge, one
   Google Cloud host at most. The topology keeps the log's host
@@ -91,7 +92,9 @@ The declaration keeps five rules:
   each `<part>.nix`, or `<part>/default.nix` beside the part's data, `home/` (plain files placed in
   homes), `secrets/<name>.secret` (its own secrets, each sealed under the key) and any file its
   `default.nix` reads. A user's folder, `users/<user>/`, is one part. Each part is `{ inputs?;
-  nixos?; darwin?; }`; `declaration::tree` walks them and refuses any other shape, naming the path.
+  nixos?; darwin?; locket?; }`; `declaration::tree` walks them and refuses any other shape, naming
+  the path. `lib.compose` imports a host's class's module of each part it takes, and `lib.locket`
+  evaluates the `locket` module of each part of `[locket] modules` with `lib.evalModules`.
   An app, `apps/<app>.nix`, is a plain attribute set of strings, `{ source = "<flake reference>";
   domain = "<domain>"; }` with `domain` optional, which `declaration::app` reads with rnix and
   refuses in any other shape; a domain no zone of `accounts/cloudflare/` holds is refused. Each app
@@ -279,16 +282,21 @@ The declaration keeps five rules:
   states its rules once as a `kind::Info`; each provider implements `Provider`.
 - **Requirements.** A NixOS host's modules state what it needs of the accounts (`locket.names`,
   `locket.dns`, `locket.resend`, and the ports `networking.firewall` admits), which
-  `crates/build/nix/modules/nixos/accounts.nix` reads into `locket.requirements.accounts`, and
-  `Declared::with_requirements` derives the resources: the cloud host's firewall rule, each record
-  in the zone that contains it, marked by its comment `locket <id> <host>`, and each Resend domain
-  as an account managed with the sealed key its `key` names. A zone's client reads its unmarked
-  records and the locket's own, so other lockets' records stay theirs; a file record that becomes
-  derived is marked by an update. A record that waits on another resource (an address, a Resend
+  `crates/build/nix/modules/nixos/accounts.nix` reads into `locket.requirements.accounts`; the
+  locket's own modules state the records that use no host's name in their `locket.dns`, which
+  `lib.locket` evaluates. `Declared::with_requirements` derives the resources: the cloud host's
+  firewall rule, each record in the zone that contains it, marked by its comment `locket <id>
+  <host>` or, the locket's own, `locket <id>`, and each Resend domain as an account managed with
+  the sealed key its `key` names. A zone's records are stated only by what uses each name, so a
+  zone's file holds its settings and bot management, and `[[records]]` there is refused. A zone's
+  client reads its unmarked records and the locket's own, so other lockets' records stay theirs;
+  a record nothing states is removed, and an unmarked one that becomes stated is marked by an
+  update. A record that waits on another resource (an address, a Resend
   domain) is `Change::Pending` on it and the pass makes it in a second round. Nothing is stored: the
   configuration of the system the log's newest `Declaration` names for each host holds its Resend
   domains with their keys rekeyed for it, and a domain no host states any longer is removed with
-  that key. No zone or Resend account is read when a host fails to evaluate.
+  that key. No zone or Resend account is read when a host or the locket's modules fail to
+  evaluate.
 - **The gateway.** `[roles] gateway` names the locket's public edge; `declaration::Role::Gateway`'s
   definition states what it does, requires of its host and of the locket, enables, and when it is
   needed, and a refusal prints it: a host running an app with a `domain` or stating

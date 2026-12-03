@@ -7,7 +7,7 @@ use identity::{Name, Root, Seed};
 use nix::FileSystemObject;
 use nix::Platform;
 use protocol::process::RekeyedSecret;
-use provision::dns::{Content, Domain};
+use provision::dns::{Content, Domain, Records};
 use provision::google_cloud::{self, Architecture, Port, Protocol};
 use provision::resend::Key;
 use provision::{ACCOUNTS, Keys, Provider, Requirements};
@@ -28,9 +28,18 @@ pub enum Hosts<'a> {
     /// A locket whose hosts did not evaluate: no project or zone, whose resources its hosts
     /// declare, is read.
     Unevaluated,
-    /// A locket, with what each of its hosts requires of the accounts, by name, and the Resend
-    /// domains each host's previous system sent from, each with its key rekeyed for the host.
-    Evaluated(&'a Locket, &'a BTreeMap<Name, Requirements>, &'a Previous),
+    /// A locket, evaluated.
+    Evaluated {
+        /// The locket.
+        locket: &'a Locket,
+        /// The records the `locket.dns` of its `[locket] modules` states.
+        records: &'a Records,
+        /// What each of its hosts requires of the accounts, by name.
+        requirements: &'a BTreeMap<Name, Requirements>,
+        /// The Resend domains each host's previous system sent from, each with its key rekeyed
+        /// for the host.
+        previous: &'a Previous,
+    },
 }
 
 /// The Resend domains each host's previous system sent from, by host, each with the key it was
@@ -69,8 +78,9 @@ pub(crate) fn declared(directory: &FileSystemObject, provider: Provider) -> BTre
 /// The cloud hosts of `hosts`, once evaluated, declare their Google Cloud projects' resources,
 /// each project read as the locket's alone, with `images`, if given,
 /// as their disks, and each host's firewall rule admitting the ports its requirements name;
-/// otherwise no project is read. Its hosts' requirements derive records of the zones, each
-/// zone's client reading the records the locket marks, and the Resend domains they send from,
+/// otherwise no project is read. The records its `[locket] modules` state and its hosts'
+/// requirements derive records of the zones, each zone's client reading the records the locket
+/// marks, and the Resend domains they send from,
 /// each managed with the key a host names, opened with the host's seed
 /// ([`provision::Declared::with_requirements`]); a domain only a previous system sent from is
 /// managed with its key as that system holds it, and is not seen where that key does not open.
@@ -146,7 +156,12 @@ pub fn accounts<'a>(
     }
     let mut declaration = provision::Declared::new(accounts)?;
     match hosts {
-        Hosts::Evaluated(declared, requirements, previous) => {
+        Hosts::Evaluated {
+            locket: declared,
+            records,
+            requirements,
+            previous,
+        } => {
             if let Some(gateway) = declared.gateway() {
                 public(declared, gateway, requirements)?;
             }
@@ -177,6 +192,7 @@ pub fn accounts<'a>(
                 .with_hosts(&owner, cloud_hosts.into_iter().flatten())?
                 .with_requirements(
                     &owner,
+                    records,
                     requirements,
                     &keys(root, declared, requirements, previous)?,
                 )?;

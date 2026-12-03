@@ -110,6 +110,7 @@ impl Error {
         match self {
             Error::Declared { help, .. } => help.as_deref(),
             Error::Root { .. } => Some("set `LOCKET_KEY` to the key the locket was created with"),
+            Error::Provision(error) => error.help(),
             _ => None,
         }
     }

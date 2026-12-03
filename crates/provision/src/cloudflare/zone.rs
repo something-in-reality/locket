@@ -11,24 +11,29 @@ use crate::http::{self, Call, Failure};
 use crate::plan::{Fields, Listed, Listing, fields};
 use crate::resource::Kind as ResourceKind;
 
-use super::dns::{Record, Type, normal};
 use super::{Client, Kind};
 
 /// The field a setting holds its value in.
 pub(super) const VALUE: &str = "value";
 
-/// `<zone>.toml`: the zone's settings, bot management and records.
+/// `<zone>.toml`: the zone's settings and bot management. Its records are stated by what uses
+/// each name, so `[[records]]` is refused.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub(crate) struct Zone {
-    /// The records.
-    #[serde(default)]
-    pub(crate) records: Vec<Record>,
+    /// Whether the file states `[[records]]`, which [`Zone::validate`] refuses.
+    #[serde(default, deserialize_with = "stated")]
+    records: bool,
     /// The settings, by Cloudflare's id, each with its value.
     #[serde(default)]
     pub(crate) settings: BTreeMap<String, Json>,
     /// The bot management's fields.
     pub(crate) bot_management: Option<BotManagement>,
+}
+
+/// Reads any value as stated.
+fn stated<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    serde::de::IgnoredAny::deserialize(deserializer).map(|_| true)
 }
 
 /// `bot-management`: the fields of the zone's bot management Cloudflare's reference names
@@ -182,25 +187,18 @@ pub(crate) enum SbfmVerifiedBots {
 }
 
 impl Zone {
-    /// Returns the refusal of the zone `zone`, declared in the file `path`, when a record
-    /// declares what [`Record::validate`] refuses, or a name declares two CNAME records.
-    pub(crate) fn validate(&self, path: &str, zone: &str) -> crate::Result<()> {
-        let mut cnames = BTreeSet::new();
-        self.records
-            .iter()
-            .try_for_each(|record| {
-                record.validate(zone)?;
-                if record.r#type == Type::Cname && !cnames.insert(normal(&record.name)) {
-                    return Err(format!("duplicate CNAME record at `{}`", record.name));
-                }
-                Ok(())
-            })
-            .map_err(|reason| crate::Error::declared(format!("{path}: {reason}")))
+    /// Returns the refusal of the zone's file `path` when it states `[[records]]`.
+    pub(crate) fn validate(&self, path: &str) -> crate::Result<()> {
+        if self.records {
+            return Err(crate::Error::Records {
+                path: std::path::PathBuf::from(path),
+            });
+        }
+        Ok(())
     }
 
     /// Returns the resources the zone declares, each with its declared fields.
     pub(crate) fn resources(&self) -> Vec<(Kind, Fields<Json>)> {
-        let records = self.records.iter().map(Record::resource);
         let settings = self.settings.iter().map(|(id, value)| {
             let kind = Kind::Setting { id: id.clone() };
             (kind, Fields::from([(String::from(VALUE), value.clone())]))
@@ -209,7 +207,7 @@ impl Zone {
             .bot_management
             .iter()
             .map(|declared| (Kind::BotManagement, fields(declared)));
-        records.chain(settings).chain(bot_management).collect()
+        settings.chain(bot_management).collect()
     }
 }
 

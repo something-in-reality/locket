@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use provision::{
-    Change, Declared, Failure, Held, Kind, Listed, Listing, Note, Plan, Provider, Resource, Source,
-    Subject, cloudflare, github, resend,
+    Change, Declared, Failure, Held, Keys, Kind, Listed, Listing, Note, Plan, Provider, Resource,
+    Source, Subject, cloudflare, github, google_cloud, resend,
 };
 use serde_json::{Value as Json, json};
 
@@ -13,11 +13,27 @@ fn fields(value: Json) -> BTreeMap<String, Json> {
     serde_json::from_value(value).expect("fields")
 }
 
-/// Returns `diff`'s line of each resource: `<resource> <word> <detail>`, as `deploy` prints it.
+/// The locket the tests' records are stated by.
+fn locket() -> google_cloud::Locket {
+    google_cloud::Locket {
+        name: String::from("dev"),
+        id: String::from("8ejkmcpqxot1uwisza345h769ybndrfg8ejkmcpqxot1uwisza34"),
+        chain: std::collections::BTreeSet::new(),
+    }
+}
+
+/// The comment that marks a record as stated by [`locket`].
+fn mark() -> String {
+    format!("locket {}", locket().id)
+}
+
+/// Returns `diff`'s line of each resource: `<resource> <word> <detail>`, as `deploy` prints it,
+/// the mark of [`locket`] as `<mark>`.
 fn lines(plan: &Plan) -> Vec<String> {
     plan.entries()
         .iter()
         .map(|entry| format!("{} {} {}", entry.resource, entry.word(), entry.detail()))
+        .map(|line| line.replace(&mark(), "<mark>"))
         .collect()
 }
 
@@ -155,7 +171,7 @@ fn an_unread_provider_or_account_is_named_once_and_plans_nothing() {
         Source {
             provider: "cloudflare",
             account: "012.dev",
-            text: "[[records]]\ntype = \"A\"\nname = \"012.dev\"\ncontent = \"192.0.2.1\"",
+            text: "",
         },
         Source {
             provider: "cloudflare",
@@ -313,10 +329,12 @@ fn zone(listed: Vec<Listed>, unseen: &[&str]) -> Held {
     Held::from([(Provider::Cloudflare, Ok(accounts))])
 }
 
-/// Returns a record of `012.dev` held as `id`, of `type`, `name` and `content`, with `fields`.
+/// Returns a record of `012.dev` held as `id`, of `type`, `name` and `content`, with `fields`,
+/// marked as [`locket`]'s.
 fn record(id: &str, r#type: &str, name: &str, content: &str, fields: Json) -> Listed {
     let mut held = self::fields(fields);
     held.insert(String::from("content"), json!(content));
+    held.insert(String::from("comment"), json!(mark()));
     Listed {
         kind: Kind::Cloudflare(cloudflare::Kind::DnsRecord {
             r#type: r#type.into(),
@@ -332,13 +350,10 @@ fn record(id: &str, r#type: &str, name: &str, content: &str, fields: Json) -> Li
 // is a change, which discloses the origin; one held at the defaults is unchanged.
 #[test]
 fn a_kinds_defaults_are_compared_as_declared() {
-    let declaration = Declared::new([Source {
-        provider: "cloudflare",
-        account: "012.dev",
-        text: "[[records]]\ntype = \"A\"\nname = \"012.dev\"\ncontent = \"192.0.2.1\"\n\
-             [[records]]\ntype = \"A\"\nname = \"www.012.dev\"\ncontent = \"192.0.2.1\"",
-    }])
-    .expect("the declaration");
+    let declaration = records(json!({
+        "012.dev": [{ "type": "A", "content": "192.0.2.1" }],
+        "www.012.dev": [{ "type": "A", "content": "192.0.2.1" }],
+    }));
     let held = zone(
         vec![
             record(
@@ -374,14 +389,10 @@ fn a_kinds_defaults_are_compared_as_declared() {
 // read is named once for the provider.
 #[test]
 fn a_possible_rename_and_unread_members_are_noted() {
-    let declaration = Declared::new([Source {
-        provider: "cloudflare",
-        account: "012.dev",
-        text: "[[records]]\ntype = \"MX\"\nname = \"012.dev\"\ncontent = \"new.example\"\n\
-             priority = 5\n\
-             [[records]]\ntype = \"TXT\"\nname = \"012.dev\"\ncontent = \"new\"",
-    }])
-    .expect("the declaration");
+    let declaration = records(json!({ "012.dev": [
+        { "type": "MX", "content": "new.example", "priority": 5 },
+        { "type": "TXT", "content": "new" },
+    ] }));
     let held = zone(
         vec![
             record(
@@ -486,13 +497,16 @@ fn a_failed_read_of_one_resource_fails_it_alone_and_a_providers_notes_are_shown(
     );
 }
 
-/// Returns the declaration of the zone `012.dev` whose file holds `records`.
-fn records(records: &str) -> Declared {
+/// Returns the declaration of the zone `012.dev` holding `records`, as [`locket`] states them.
+fn records(records: Json) -> Declared {
+    let stated = serde_json::from_value(records).expect("the locket's records");
     Declared::new([Source {
         provider: "cloudflare",
         account: "012.dev",
-        text: records,
+        text: "",
     }])
+    .expect("the zone")
+    .with_requirements(&locket(), &stated, &BTreeMap::new(), &Keys::default())
     .expect("the declaration")
 }
 
@@ -511,10 +525,9 @@ fn txt(id: &str, name: &str, content: &str) -> Listed {
 // change of it.
 #[test]
 fn a_records_changed_content_alone_at_its_name_is_a_change() {
-    let declaration = records(
-        "[[records]]\ntype = \"TXT\"\nname = \"_dmarc.012.dev\"\n\
-         content = \"v=DMARC1; p=quarantine; rua=mailto:dmarc@012.dev\"",
-    );
+    let declaration = records(json!({ "_dmarc.012.dev": [
+        { "type": "TXT", "content": "v=DMARC1; p=quarantine; rua=mailto:dmarc@012.dev" },
+    ] }));
     let held = zone(
         vec![txt(
             "d1",
@@ -542,10 +555,10 @@ fn a_records_changed_content_alone_at_its_name_is_a_change() {
 // removed.
 #[test]
 fn records_several_at_a_name_are_matched_by_content() {
-    let declaration = records(
-        "[[records]]\ntype = \"TXT\"\nname = \"012.dev\"\ncontent = \"v=spf1 -all\"\n\
-         [[records]]\ntype = \"TXT\"\nname = \"012.dev\"\ncontent = \"site-verification=new\"",
-    );
+    let declaration = records(json!({ "012.dev": [
+        { "type": "TXT", "content": "v=spf1 -all" },
+        { "type": "TXT", "content": "site-verification=new" },
+    ] }));
     let held = zone(
         vec![
             txt("t1", "012.dev", "v=spf1 -all"),
@@ -557,11 +570,11 @@ fn records_several_at_a_name_are_matched_by_content() {
     assert_eq!(
         lines(&plan),
         [
-            "cloudflare/012.dev/dns_record/TXT/012.dev site-verification=new new proxied: false, \
-             ttl: 1",
+            "cloudflare/012.dev/dns_record/TXT/012.dev site-verification=new new comment: <mark>, \
+             proxied: false, ttl: 1",
             "cloudflare/012.dev/dns_record/TXT/012.dev v=spf1 -all unchanged ",
-            "cloudflare/012.dev/dns_record/TXT/012.dev site-verification=old removed content: \
-             site-verification=old, proxied: false, ttl: 1",
+            "cloudflare/012.dev/dns_record/TXT/012.dev site-verification=old removed comment: \
+             <mark>, content: site-verification=old, proxied: false, ttl: 1",
         ]
     );
     assert!(
@@ -576,8 +589,7 @@ fn records_several_at_a_name_are_matched_by_content() {
 // record's content is changed to the declared one.
 #[test]
 fn a_record_declared_where_one_undeclared_is_held_changes_it() {
-    let declaration =
-        records("[[records]]\ntype = \"TXT\"\nname = \"012.dev\"\ncontent = \"v=spf1 -all\"");
+    let declaration = records(json!({ "012.dev": [{ "type": "TXT", "content": "v=spf1 -all" }] }));
     let held = zone(vec![txt("t1", "012.dev", "site-verification=abc")], &[]);
     let plan = Plan::new(declaration.resources(), &held);
     assert_eq!(
@@ -593,10 +605,10 @@ fn a_record_declared_where_one_undeclared_is_held_changes_it() {
 // unchanged where held with its own in another case.
 #[test]
 fn a_cname_is_one_record_at_its_name() {
-    let declaration = records(
-        "[[records]]\ntype = \"CNAME\"\nname = \"send.012.dev\"\ncontent = \"a.example.net\"\n\
-         [[records]]\ntype = \"CNAME\"\nname = \"www.012.dev\"\ncontent = \"012.dev\"",
-    );
+    let declaration = records(json!({
+        "send.012.dev": [{ "type": "CNAME", "content": "a.example.net" }],
+        "www.012.dev": [{ "type": "CNAME", "content": "012.dev" }],
+    }));
     let cname = |id: &str, name: &str, content: &str| {
         record(
             id,

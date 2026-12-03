@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use serde_json::{Value as Json, json};
 
-use super::{DMARC, DOMAINS, SEND, declaration, pass, words};
+use super::{DMARC, DOMAINS, SEND, declaration, mark, pass, words};
 use crate::declared::Declared;
 use crate::http::{Call, Failure};
 use crate::pass::{Accounts, Clients};
@@ -119,7 +119,7 @@ fn record(id: &str, r#type: &str, name: &str, content: &str) -> Listed {
         name: name.into(),
         content: Some(content.into()),
     };
-    let fields = json!({ "content": content, "ttl": 1, "proxied": false });
+    let fields = json!({ "content": content, "ttl": 1, "proxied": false, "comment": mark() });
     listed(Kind::Cloudflare(kind), id, fields)
 }
 
@@ -346,11 +346,14 @@ async fn a_removal_gone_since_the_plan_is_absent_already() {
 // still set, and no record is changed.
 #[tokio::test]
 async fn two_objects_of_one_name_block_their_kind_alone() {
-    let declaration = declaration(&[(
-        "cloudflare",
-        "012.dev",
-        &["settings = { ssl = \"strict\" }", SEND],
-    )]);
+    let declaration = declaration(&[
+        (
+            "cloudflare",
+            "012.dev",
+            &["settings = { ssl = \"strict\" }"],
+        ),
+        ("locket", "012.dev", &[SEND]),
+    ]);
     let zone = Memory::new(
         [vec![
             record("c-1", "CNAME", "send.012.dev", "a.example.net"),
@@ -380,7 +383,10 @@ async fn two_objects_of_one_name_block_their_kind_alone() {
 // as the next plan would create it again.
 #[tokio::test]
 async fn an_object_created_under_another_name_fails() {
-    let declaration = declaration(&[("cloudflare", "012.dev", &[SEND])]);
+    let declaration = declaration(&[
+        ("cloudflare", "012.dev", &[]),
+        ("locket", "012.dev", &[SEND]),
+    ]);
     let zone = Memory::new(
         [vec![]],
         [Ok(record(
@@ -416,7 +422,10 @@ fn dmarc_held(answered: &str) -> Memory {
 // place: its content is set on the held record's id, and nothing is created or deleted.
 #[tokio::test]
 async fn a_records_changed_content_is_updated_in_place() {
-    let declaration = declaration(&[("cloudflare", "012.dev", &[DMARC])]);
+    let declaration = declaration(&[
+        ("cloudflare", "012.dev", &[]),
+        ("locket", "012.dev", &[DMARC]),
+    ]);
     let zone = dmarc_held("v=DMARC1; p=quarantine");
     let accounts = in_memory(&declaration, &[(Provider::Cloudflare, "012.dev", &zone)]);
     let plan = accounts.plan().await;
@@ -442,7 +451,10 @@ async fn a_records_changed_content_is_updated_in_place() {
 // A content update the provider accepts and keeps the old content of fails its change.
 #[tokio::test]
 async fn a_content_update_the_provider_keeps_fails() {
-    let declaration = declaration(&[("cloudflare", "012.dev", &[DMARC])]);
+    let declaration = declaration(&[
+        ("cloudflare", "012.dev", &[]),
+        ("locket", "012.dev", &[DMARC]),
+    ]);
     let zone = dmarc_held("v=DMARC1; p=none");
     let accounts = in_memory(&declaration, &[(Provider::Cloudflare, "012.dev", &zone)]);
     let plan = accounts.plan().await;
@@ -583,6 +595,7 @@ fn forge() -> Declared {
     .expect("the cloud host")
     .with_requirements(
         &fixtures::dev(),
+        &crate::dns::Records::new(),
         &BTreeMap::from([("forge".parse().expect("a name"), required)]),
         &crate::Keys::default(),
     )

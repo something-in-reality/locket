@@ -216,11 +216,12 @@ pub(crate) async fn run(
                 }
             }
             let hosts = match &required {
-                Ok(required) => declaration::Hosts::Evaluated(
-                    declaration,
-                    &required.requirements,
-                    &required.previous,
-                ),
+                Ok(required) => declaration::Hosts::Evaluated {
+                    locket: declaration,
+                    records: &required.records,
+                    requirements: &required.requirements,
+                    previous: &required.previous,
+                },
                 Err(_) => declaration::Hosts::Unevaluated,
             };
             let accounts =
@@ -657,8 +658,9 @@ struct Context<'a> {
 }
 
 impl<'a> Context<'a> {
-    /// Evaluates every host of `locket` through `evaluate`, the locket's flake, and folds the
-    /// log, and sends what each host requires of the accounts through `requires`; then adds the
+    /// Evaluates every host of `locket` and the locket's own modules through `evaluate`, the
+    /// locket's flake, and folds the log, and sends the records the locket's modules state and
+    /// what each host requires of the accounts through `requires`; then adds the
     /// closure of each host whose system the log's newest `Declaration` does not name to a store
     /// in memory through `daemon`, finds the guests of `mac`, this Mac, whose disk is absent, and
     /// checks the credential of each NixOS host but those and the cloud hosts `created` gives,
@@ -667,8 +669,8 @@ impl<'a> Context<'a> {
     ///
     /// # Errors
     ///
-    /// A host failing to evaluate or its closure failing to add, and the log refusing the fold of
-    /// skipped declarations.
+    /// A host or the locket's modules failing to evaluate, a closure failing to add, and the log
+    /// refusing the fold of skipped declarations.
     #[expect(
         clippy::too_many_arguments,
         reason = "the plan's inputs, each from another part of `run`"
@@ -746,7 +748,13 @@ impl<'a> Context<'a> {
                 .collect();
             credentials.check(&hosts).await
         };
-        let (evaluated, folded) = tokio::try_join!(evaluating, folding)?;
+        let records = async {
+            evaluate
+                .records()
+                .await
+                .context("failed to evaluate the locket's modules")
+        };
+        let (evaluated, records, folded) = tokio::try_join!(evaluating, records, folding)?;
         let requirements = evaluated
             .iter()
             .map(|(host, .., requirements)| ((*host).clone(), requirements.accounts.clone()));
@@ -778,6 +786,7 @@ impl<'a> Context<'a> {
         // The accounts section, which waits for these, has ended when it no longer receives.
         requires
             .send(accounts::Required {
+                records,
                 requirements: requirements.collect(),
                 previous,
             })

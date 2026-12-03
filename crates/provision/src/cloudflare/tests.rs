@@ -7,8 +7,8 @@ use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
 use super::dns::text;
 use super::{
-    COMMENT, CONTENT, Call, Client, Failure, Fields, Kind, Listed, Provider as _, ResourceKind,
-    ResultInfo, Zone, agrees, same_content,
+    COMMENT, CONTENT, Call, Client, Failure, Fields, Kind, Listed, Provider as _, Record,
+    ResourceKind, ResultInfo, Zone, agrees, same_content,
 };
 use crate::fixtures::{answer, given};
 use crate::plan::differences;
@@ -45,10 +45,45 @@ const MAIL: &str = r#"
     priority = 0
 "#;
 
-/// Returns the zone `012.dev` its file declares: `default`, its settings, then `records`,
-/// each text of `[[records]]`.
-fn declared(default: &str, records: &[&str]) -> Zone {
-    toml::from_str::<Zone>(&[&[default], records].concat().join("\n")).expect("a zone")
+/// The zone `012.dev` as a test declares it: its file, and the records stated of it.
+struct Declared {
+    zone: Zone,
+    records: Vec<Record>,
+}
+
+/// Records in Cloudflare's fields, each `[[records]]`.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Records {
+    #[serde(default)]
+    records: Vec<Record>,
+}
+
+impl Declared {
+    /// Returns the resources the records and the zone's file declare, each with its declared
+    /// fields.
+    fn resources(&self) -> Vec<(Kind, Fields<Json>)> {
+        let records = self.records.iter().map(Record::resource);
+        records.chain(self.zone.resources()).collect()
+    }
+
+    /// Returns the refusal of the first record of `zone` Cloudflare refuses.
+    fn validate(&self, zone: &str) -> Result<(), String> {
+        self.records
+            .iter()
+            .try_for_each(|record| record.validate(zone))
+    }
+}
+
+/// Returns the zone `012.dev` as `default`, its file, and `records`, each text of `[[records]]`,
+/// declare it.
+fn declared(default: &str, records: &[&str]) -> Declared {
+    Declared {
+        zone: toml::from_str::<Zone>(default).expect("a zone"),
+        records: toml::from_str::<Records>(&records.join("\n"))
+            .expect("records")
+            .records,
+    }
 }
 
 /// Reads the zone `012.dev` by `client`, with the kinds `default` and the records declare.
@@ -444,7 +479,7 @@ fn a_unicode_name_is_declared_as_written_and_keyed_in_punycode() {
         priority = 1
     "#;
     let zone = declared("", &[group]);
-    zone.validate("", "012.dev").expect("valid");
+    zone.validate("012.dev").expect("valid");
     let lines: Vec<String> = zone
         .resources()
         .iter()
@@ -461,7 +496,7 @@ fn a_unicode_name_is_declared_as_written_and_keyed_in_punycode() {
         let group =
             format!("[[records]]\ntype = \"A\"\nname = \"{name}\"\ncontent = \"192.0.2.1\"");
         assert!(
-            declared("", &[&group]).validate("", "012.dev").is_err(),
+            declared("", &[&group]).validate("012.dev").is_err(),
             "{name}"
         );
     }
@@ -591,7 +626,7 @@ async fn an_update_overwrites_the_record_whole_keeping_its_comment_and_tags() {
 // leaves the mark out of the overwrite, which clears it.
 #[tokio::test]
 async fn a_file_records_held_mark_is_cleared_by_its_update() {
-    let (kind, declared) = super::Record {
+    let (kind, declared) = Record {
         r#type: crate::dns::Type::A,
         name: String::from("cloud.012.dev"),
         content: String::from("192.0.2.1"),
@@ -1270,7 +1305,7 @@ fn a_key_without_content_names_any_content() {
 #[test]
 fn a_record_is_declared_keyed_by_its_content() {
     let zone = declared(DEFAULT, &[WEB, MAIL]);
-    zone.validate("", "012.dev").expect("valid");
+    zone.validate("012.dev").expect("valid");
     let lines: Vec<String> = zone
         .resources()
         .iter()
@@ -1300,24 +1335,26 @@ fn a_record_is_declared_keyed_by_its_content() {
     assert!(Kind::BotManagement.discriminator().is_none());
 }
 
+// A zone's file holds its settings and bot management alone: `[[records]]` is refused, with
+// where records are stated.
 #[test]
-fn a_name_declares_one_cname() {
-    let cname = |content: &str| {
-        format!("[[records]]\ntype = \"CNAME\"\nname = \"send.012.dev\"\ncontent = \"{content}\"\n")
-    };
-    let one = cname("a.example.net");
-    declared("", &[&one])
-        .validate("", "012.dev")
-        .expect("one CNAME");
-    let two = format!("{one}{}", cname("b.example.net"));
-    let refused = declared("", &[&two])
-        .validate("", "012.dev")
-        .expect_err("two CNAMEs")
-        .to_string();
-    assert!(
-        refused.contains("duplicate CNAME record at `send.012.dev`"),
-        "{refused}"
+fn a_zone_file_refuses_records() {
+    let zone: Zone = toml::from_str("[[records]]\ntype = \"A\"").expect("a zone's file");
+    let refused = zone
+        .validate("accounts/cloudflare/012.dev.toml")
+        .expect_err("records");
+    assert_eq!(
+        refused.to_string(),
+        "unsupported `[[records]]` in `accounts/cloudflare/012.dev.toml`"
     );
+    assert!(
+        refused
+            .help()
+            .is_some_and(|help| help.contains("`locket.dns`"))
+    );
+    let zone: Zone = toml::from_str(DEFAULT).expect("a zone's file");
+    zone.validate("accounts/cloudflare/012.dev.toml")
+        .expect("settings alone");
 }
 
 // A record declares what Cloudflare's API accepts: `proxied` of an A, AAAA or CNAME, a TTL of
@@ -1327,7 +1364,7 @@ fn a_record_the_api_always_refuses_is_refused_naming_what_it_takes() {
     let record = |fields: &str| {
         let group =
             format!("[[records]]\nname = \"mail.012.dev\"\ncontent = \"203.0.113.7\"\n{fields}");
-        declared("", &[&group]).validate("", "012.dev")
+        declared("", &[&group]).validate("012.dev")
     };
     for (fields, expected) in [
         (
@@ -1382,16 +1419,16 @@ fn a_record_outside_its_zone_or_in_upper_case_is_refused() {
         let group =
             format!("[[records]]\ntype = \"A\"\nname = \"{name}\"\ncontent = \"203.0.113.7\"");
         assert!(
-            declared("", &[&group]).validate("", "012.dev").is_err(),
+            declared("", &[&group]).validate("012.dev").is_err(),
             "{name}"
         );
     }
     for group in [
         "[[records]]\ntype = \"A\"\nname = \"012.dev\"\ncontent = \"x\"\ncomment = \"c\"",
         "[[records]]\ntype = \"SRV\"\nname = \"012.dev\"\ncontent = \"x\"",
-        "[zones.\"012.dev\"]\nsettings = {}",
+        "[[records]]\ntype = \"A\"",
     ] {
-        assert!(toml::from_str::<Zone>(group).is_err(), "{group}");
+        assert!(toml::from_str::<Records>(group).is_err(), "{group}");
     }
-    assert!(toml::from_str::<Zone>("[[records]]\ntype = \"A\"").is_err());
+    assert!(toml::from_str::<Zone>("[zones.\"012.dev\"]\nsettings = {}").is_err());
 }

@@ -3,8 +3,8 @@
 //!
 //! An account is a zone, `accounts/cloudflare/<zone>.toml`, or the Cloudflare account itself,
 //! `accounts/cloudflare/<account-id>.toml`, named by its 32-digit hexadecimal id, which holds its
-//! R2 buckets ([`r2`]). A zone's file holds the zone's settings, bot management and records. The
-//! provider's token, `accounts/cloudflare/token.secret`, is an API
+//! R2 buckets ([`r2`]). A zone's file holds the zone's settings and bot management alone, and
+//! refuses `[[records]]`. The provider's token, `accounts/cloudflare/token.secret`, is an API
 //! token with Zone Read and DNS Write on every zone, Zone Settings Write and Bot Management Write
 //! on a zone that declares either, and Workers R2 Storage Write on an account that declares a
 //! bucket. A zone is found by its name, in Punycode where it has Unicode labels; locket creates
@@ -14,20 +14,14 @@
 //! # accounts/cloudflare/012.dev.toml
 //! settings = { ssl = "strict", always_use_https = "on" }
 //! bot-management = { fight_mode = false, ai_training = "block" }
-//!
-//! [[records]]
-//! type     = "MX"
-//! name     = "012.dev"
-//! content  = "aspmx.l.google.com"
-//! priority = 1
-//! ttl      = 3600
 //! ```
 //!
-//! A locket's hosts add records to a zone ([`Declared::with_requirements`]), each marked as
-//! the host's by its comment, `locket <id> <host>` ([`mark`](crate::mark)). A zone's client reads the records
-//! no comment marks, which the zone's files hold, and those its own locket marks, with their
-//! comment; it leaves those another locket marks unlisted, so each locket of a chain holds a zone
-//! to its own hosts.
+//! A zone's records are stated by what uses each name: a host's `locket.dns` and `locket.names`,
+//! and the `locket.dns` of the locket's own modules ([`Declared::with_requirements`]). Each is
+//! marked as its locket's by its comment, `locket <id> <host>` of a host's and `locket <id>` of
+//! the locket's own ([`mark`](crate::mark)). A zone's client reads the records no comment marks and those its
+//! own locket marks, with their comment, and leaves those another locket marks unlisted, so each
+//! locket of a chain holds a zone to its own statements; a record nothing states is removed.
 //!
 //! [`Declared::with_requirements`]: crate::Declared::with_requirements
 //!
@@ -225,7 +219,7 @@ impl fmt::Display for Kind {
 /// An account file of `accounts/cloudflare/`, parsed: a zone, or the Cloudflare account.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Directory {
-    /// `<zone>.toml`: the zone's settings, bot management and records.
+    /// `<zone>.toml`: the zone's settings and bot management.
     Zone(Zone),
     /// `<account-id>.toml`: the account's buckets.
     Account(Account),
