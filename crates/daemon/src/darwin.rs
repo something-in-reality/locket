@@ -125,7 +125,7 @@ impl Platform for Launchd {
 
     /// Switches the Mac to `system` ([`switch`]), and returns inside `Ok` the failure the host's
     /// `Status` records: the switch's error, or the Mac running another system once it ended.
-    async fn switch(&self, system: &System) -> Result<Result<(), String>> {
+    async fn switch(&self, system: &System, _: &mut Reporter<'_>) -> Result<Result<(), String>> {
         if let Err(error) = switch(&self.locket, system).await {
             return Ok(Err(format!("{error:#}")));
         }

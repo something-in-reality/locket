@@ -242,7 +242,7 @@ impl Platform for Machine {
     /// Points the machine's link at `system`, and has the service manager start the process
     /// again when the system's process differs from the running one's, or stop it once when the
     /// test paused the machine's next restart; a system that lists `broken` fails to switch.
-    async fn switch(&self, system: &System) -> Result<Result<(), String>> {
+    async fn switch(&self, system: &System, _: &mut Reporter<'_>) -> Result<Result<(), String>> {
         let target = Composed::read(&self.store, system);
         if target.lists("broken") {
             return Ok(Err(format!(

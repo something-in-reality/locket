@@ -98,13 +98,28 @@ impl<P: Platform> Converge<P> {
 impl<P: Platform> Reconcile for Converge<P> {
     const TASK: &'static str = "converge";
 
+    /// Converges ([`Converge::converge`]), and hands a failure to the platform
+    /// ([`Platform::failed`]), which a NixOS host records for the switch under way.
+    async fn reconcile(&mut self, folds: &mut Folds) -> Result<()> {
+        let converged = self.converge(folds).await;
+        if let Err(error) = &converged {
+            self.platform.failed(error);
+        }
+        converged
+    }
+}
+
+impl<P: Platform> Converge<P> {
     /// Once the newest `Declaration` names this host: reports what the machine left, and reads
     /// the system the host moves to from the one it has committed; then installs or builds it,
     /// and switches to it; and so on until none is due.
     ///
     /// An installation or a build ends, and the reconcile with it, once the newest `Declaration`
-    /// names its system for no host (`Declaration::names`); a switch runs to its end.
-    async fn reconcile(&mut self, folds: &mut Folds) -> Result<()> {
+    /// names its system for no host (`Declaration::names`); a switch runs to its end. The switch
+    /// is where a NixOS host's process confirms the trial of a switch under way
+    /// ([`Platform::switch`]), so a process confirms only once it has reached every call the
+    /// reconcile makes before the switch.
+    async fn converge(&mut self, folds: &mut Folds) -> Result<()> {
         let named = folds.borrow().declaration().is_some_and(|newest| {
             let topology = newest.payload.topology();
             topology.name(self.host).is_some()
@@ -182,7 +197,14 @@ impl<P: Platform> Reconcile for Converge<P> {
                     }
                     info!(system = %ready, "switching");
                     reports.stage(Stage::Switch);
-                    self.platform.switch(&ready).await?
+                    let mut reporter = Reporter {
+                        host: self.host,
+                        writer: &self.writer,
+                        folds,
+                        log: &self.log,
+                        progress: &self.progress,
+                    };
+                    self.platform.switch(&ready, &mut reporter).await?
                 }
                 Err(error) => Err(error),
             };

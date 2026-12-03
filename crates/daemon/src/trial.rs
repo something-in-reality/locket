@@ -1,7 +1,8 @@
 //! [`Trial`]: the record of a switch under way, in the state directory, where a reboot keeps it.
 //!
 //! The switch records the trial before it activates and acts on what it reads there, and the
-//! host's process confirms and settles it.
+//! host's process confirms and settles it. Beside the trial, the host's process records why it has
+//! not confirmed it: its last reconcile's failure, which the switch's failure then names.
 
 use std::io::Write as _;
 use std::path::Path;
@@ -15,6 +16,9 @@ use serde::{Deserialize, Serialize};
 
 /// The file in the state directory that holds the trial.
 const FILE: &str = "trial";
+
+/// The file in the state directory that holds why the host's process has not confirmed the trial.
+const REASON: &str = "unconfirmed";
 
 /// How often a switch reads the trial for its next phase, and converge asks whether the switch
 /// still runs.
@@ -117,13 +121,52 @@ pub(crate) fn record(state: &Path, trial: &Trial) -> Result<()> {
     Ok(())
 }
 
-/// Removes the trial `state` records.
+/// Removes the trial `state` records, and why the host's process had not confirmed it.
+///
+/// # Errors
+///
+/// A file failing to be removed.
+pub(crate) fn remove(state: &Path) -> Result<()> {
+    match fs_err::remove_file(state.join(FILE)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
+        _ => remove_reason(state),
+    }
+}
+
+/// Records `reason` as why the host's process has not confirmed the trial `state` records,
+/// whole and synced.
+///
+/// # Errors
+///
+/// The file failing to write.
+pub(crate) fn record_reason(state: &Path, reason: &str) -> Result<()> {
+    identity::file::write(state.join(REASON), 0o600, |file| {
+        file.write_all(reason.as_bytes())
+    })?;
+    Ok(())
+}
+
+/// Returns why the host's process has not confirmed the trial `state` records, if it recorded
+/// why.
+///
+/// # Errors
+///
+/// The file failing to read.
+pub(crate) fn reason(state: &Path) -> Result<Option<String>> {
+    match fs_err::read(state.join(REASON)) {
+        Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Removes why the host's process has not confirmed a trial.
 ///
 /// # Errors
 ///
 /// The file failing to be removed.
-pub(crate) fn remove(state: &Path) -> Result<()> {
-    match fs_err::remove_file(state.join(FILE)) {
+pub(crate) fn remove_reason(state: &Path) -> Result<()> {
+    match fs_err::remove_file(state.join(REASON)) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
         _ => Ok(()),
     }
