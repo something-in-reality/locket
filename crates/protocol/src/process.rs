@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::str::FromStr;
 
 use identity::{Host, Id, Name, Sealed, Seed, UserName};
@@ -214,12 +214,10 @@ impl fmt::Display for File {
 /// # Examples
 ///
 /// ```
-/// use std::path::Path;
-///
 /// use protocol::process::RelativePath;
 ///
 /// let path = RelativePath::try_from(".config/token".to_owned())?;
-/// assert_eq!(path.below(Path::new("/home/dyl")), Path::new("/home/dyl/.config/token"));
+/// assert_eq!(path.as_str(), ".config/token");
 /// assert!(RelativePath::try_from("../etc/shadow".to_owned()).is_err());
 /// # Ok::<(), protocol::Error>(())
 /// ```
@@ -232,12 +230,6 @@ impl RelativePath {
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
-    }
-
-    /// Returns the path below `directory`.
-    #[must_use]
-    pub fn below(&self, directory: &Path) -> PathBuf {
-        directory.join(&self.0)
     }
 }
 
