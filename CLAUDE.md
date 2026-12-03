@@ -49,6 +49,7 @@ crates/build/        the locket's flake, evaluation, each host's configuration, 
 crates/app/          the runtime apps run in: wasmtime, WASI 0.3's `wasi:http/service`, one request per instance
 crates/daemon/       `locket daemon`: one process over a platform, systemd's or launchd's, and its switch
 bin/locket/          the commands: deploy's pipeline, discovery, how a machine is created, a host's line, the settings
+bin/launcher/        `Locket`, launchd's daemon on a Mac: runs the process, forwards SIGTERM; TCC names it
 nix/                 locket's package, checks and development shell
 templates/app/       the repository `locket new app` writes, its name `app-template`
 ```

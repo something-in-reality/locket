@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
   "crates/*",
+  "bin/launcher",
   "bin/locket",
 ]
 # The app template is a crate of its own, built for `wasm32-wasip3`.

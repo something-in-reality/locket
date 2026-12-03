@@ -1,0 +1,28 @@
+# The launcher launchd runs on a Mac as the daemon `locket`. nix/package.nix builds its one
+# file with rustc alone, on the toolchain of `launcher-nixpkgs`; cargo builds it here for its
+# tests and lints.
+[package]
+name = "launcher"
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Runs a command as its child, forwarding SIGTERM, as the program macOS's privacy permissions name"
+
+[[bin]]
+name = "Locket"
+path = "src/main.rs"
+
+# The workspace's lints, less `unsafe_code`: the launcher declares the two C functions it calls.
+[lints.rust]
+unsafe_code = "deny"
+rust_2018_idioms = { level = "warn", priority = -1 }
+missing_docs = "warn"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+unused_qualifications = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

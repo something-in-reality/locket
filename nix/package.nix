@@ -101,14 +101,21 @@
         locket = binary "locket" { LOCKET_SOURCE = "path:${inputs.self}"; };
       }
       // lib.optionalAttrs hostPlatform.isDarwin {
-        # The launcher, built by `launcher-nixpkgs` alone, so neither its store path nor its bytes
-        # change with the locket's nixpkgs or with locket.
+        # The launcher, `bin/Locket`, its one file built by `launcher-nixpkgs`'s rustc alone, so
+        # neither its store path nor its bytes change with the locket's nixpkgs or with locket.
         launcher =
-          inputs.launcher-nixpkgs.legacyPackages.${system}.runCommandCC "locket-launcher"
-            { meta.mainProgram = "locket-launcher"; }
+          let
+            launcherPkgs = inputs.launcher-nixpkgs.legacyPackages.${system};
+          in
+          launcherPkgs.runCommandCC "locket-launcher"
+            {
+              nativeBuildInputs = [ launcherPkgs.rustc ];
+              meta.mainProgram = "Locket";
+            }
             ''
               mkdir -p $out/bin
-              $CC -O2 -Wall -Werror -o $out/bin/locket-launcher ${./launcher.c}
+              rustc --edition 2024 -C opt-level=2 -C strip=symbols -o $out/bin/Locket \
+                ${../bin/launcher/src/main.rs}
             '';
       };
     };

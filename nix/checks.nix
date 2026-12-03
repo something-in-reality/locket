@@ -495,7 +495,7 @@
           assert !(host.locket.requirements ? accounts);
           assert daemon.Label == "org.nixos.locket";
           assert daemon.UserName == "dyl";
-          assert lib.hasInfix "-locket-launcher/bin/locket-launcher /nix/store/" command;
+          assert lib.hasInfix "-locket-launcher/bin/Locket /nix/store/" command;
           assert lib.hasInfix "/bin/locket daemon laptop --config /nix/store/" command;
           assert daemon.StandardErrorPath == "/Users/dyl/Library/Logs/locket.log";
           assert lib.elem rule (lib.splitString "\n" host.security.sudo.extraConfig);
