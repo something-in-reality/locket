@@ -100,6 +100,7 @@ Each crate's documentation describes its component; `cargo doc --no-deps --works
 | `seal <PATH>` | Seal a secret into a `.secret` file |
 | `update [INPUT]...` | Move the pinned inputs |
 | `build <OUTPUT>...` | Build flake outputs on a builder; `build image <HOST>` builds a machine's disk image |
+| `logs <HOST> [UNIT]` | Print a NixOS host's journal; `--since`, `--until`, `--follow` |
 
 A command runs on the nearest locket from the current directory up; `-C <DIR>` starts it elsewhere.
 `locket help <COMMAND>` describes each, and `locket help --all` adds the commands hosts run.
