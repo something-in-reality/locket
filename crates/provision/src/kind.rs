@@ -50,6 +50,15 @@ pub(crate) enum Step {
     /// Google Cloud's firewall rules.
     #[strum(to_string = "google-cloud firewall")]
     Firewall,
+    /// Google Cloud's workload identity pool of a locket in a project.
+    #[strum(to_string = "google-cloud pool")]
+    Pool,
+    /// Google Cloud's identity providers of hosts' buckets.
+    #[strum(to_string = "google-cloud provider")]
+    Provider,
+    /// Google Cloud's buckets of hosts.
+    #[strum(to_string = "google-cloud bucket")]
+    Bucket,
     /// Google Cloud's instances.
     #[strum(to_string = "google-cloud instance")]
     Instance,

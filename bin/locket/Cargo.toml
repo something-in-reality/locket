@@ -36,6 +36,8 @@ iroh.workspace = true
 irpc.workspace = true
 # The one form a duration prints in, jiff's friendly format.
 jiff.workspace = true
+# A host's P-256 key of a bucket, which `locket token` signs with.
+p256.workspace = true
 # The temporary tag that holds each closure `deploy` adds until a store tags it.
 iroh-blobs.workspace = true
 # The log's client.

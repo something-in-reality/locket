@@ -46,10 +46,36 @@ pub enum Hosts<'a> {
 /// managed with, rekeyed for the host.
 pub type Previous = BTreeMap<Name, BTreeMap<Domain, RekeyedSecret>>;
 
-/// Returns the Google Cloud projects `directory` declares: the stem of each
-/// `accounts/google-cloud/<project>.toml`.
-pub(crate) fn projects(directory: &FileSystemObject) -> BTreeSet<String> {
-    declared(directory, Provider::GoogleCloud)
+/// Returns the Google Cloud projects `directory` declares, each `accounts/google-cloud/<project>.toml`
+/// by its stem, with the number the file states.
+///
+/// # Errors
+///
+/// - [`Error::Declared`] if a project's file is not UTF-8.
+/// - [`Error::Provision`] if a project's file breaks its grammar.
+pub(crate) fn projects(directory: &FileSystemObject) -> Result<BTreeMap<String, u64>> {
+    let dir = Path::new(ACCOUNTS).join(Provider::GoogleCloud.to_string());
+    let Some(FileSystemObject::Directory(entries)) = tree::within(directory, &dir) else {
+        return Ok(BTreeMap::new());
+    };
+    let files = entries.iter().filter_map(|(name, object)| {
+        let FileSystemObject::Regular { contents, .. } = object else {
+            return None;
+        };
+        let project = name.to_str()?.strip_suffix(".toml")?;
+        (!project.is_empty()).then_some((project, contents))
+    });
+    files
+        .map(|(project, contents)| {
+            let text = std::str::from_utf8(contents).map_err(|_| {
+                Error::declared(format!(
+                    "invalid `{}`: not UTF-8",
+                    dir.join(format!("{project}.toml")).display()
+                ))
+            })?;
+            Ok((project.to_owned(), google_cloud::number(project, text)?))
+        })
+        .collect()
 }
 
 /// Returns the accounts of `provider` that `directory` declares: the stem of each
@@ -246,8 +272,8 @@ fn public(
 
 /// Returns the keys of `locket`'s hosts with each host's seed under `root`: each Resend key a
 /// host's `requirements` name, the sealed secret of one module it lists, opened; each domain a
-/// host's `previous` system sent from whose key opens; and the public key of each signing key a
-/// host's DKIM record names.
+/// host's `previous` system sent from whose key opens; the public key of each signing key a
+/// host's DKIM record names; and the public key of each host's P-256 key of a bucket it states.
 ///
 /// # Errors
 ///
@@ -297,6 +323,10 @@ fn keys(
                 keys.dkim
                     .insert((host.clone(), name.clone()), public.to_bytes());
             }
+        }
+        for name in required.buckets.keys() {
+            let public = *seed(host).p256_key(name.as_str()).verifying_key();
+            keys.buckets.insert((host.clone(), name.clone()), public);
         }
     }
     for (host, domains) in previous {

@@ -142,6 +142,7 @@ input `app-<app>`, and a domain a zone holds (`declaration`).
 | `locket.names` | Names the host answers to | Address records |
 | `locket.dns` | Records; in a `locket` module, those that use no host's name | Records in the zone that contains each |
 | `locket.resend` | Each Resend domain the host sends from | A Resend domain, managed with the sealed key its `key` names |
+| `locket.buckets.<name>` | A Cloud Storage bucket the host writes to | The bucket, and its provider in the locket's workload identity pool (`provision::google_cloud::federation`) |
 | `networking.firewall` ports | The ports the host admits | A cloud host's firewall rule |
 | `locket.listeners` | TCP services behind the gateway | See "Gateway" |
 | `locket.displays`, `locket.sound` | A guest's devices | Its hypervisor's file for it |
@@ -158,7 +159,8 @@ and the host's opener places them (`declaration`).
 ### Accounts
 
 One file per account, `accounts/<provider>/<account>.toml`; a directory there is refused, naming
-the file. An account is held to its declaration, and its records and Resend domains are stated
+the file. A Google Cloud project's file states its number, `number = <number>`, which every
+NixOS host's configuration carries as `locket.google-cloud.<project>.number`. An account is held to its declaration, and its records and Resend domains are stated
 only by what uses each name, through the options above: the rules are `provision`'s.
 
 ## Identity
@@ -300,7 +302,7 @@ lives in the locket's file and the gateway's closure alone (`declaration::Role`)
 `deploy`, `diff`, `status`, `ssh`, `new`, `seal`, `update`, `build` and `logs`: flat, with
 `-C <DIR>` the one option. A command takes a locket as an argument where one is needed (`ssh` as
 `<locket>/<host>` when a host's name is not unique on the chain). The plumbing a unit or host
-runs (`log`, `daemon`, `switch`, `sshd`) is hidden and listed by `locket help --all`.
+runs (`log`, `daemon`, `switch`, `sshd`, `token`) is hidden and listed by `locket help --all`.
 
 ## Not built
 
@@ -339,7 +341,7 @@ Stored on purpose: a host's journal cursor, a switch's trial, and the mode of a 
 | Record | A `log::Payload` with its topic, its writers in `protocol`'s `Writers::of`, and its decisions on `protocol::fold::Ref`, or, for a topic folded apart as `job` and `run` are, pure functions beside its fold |
 | Provider | A module of `provision` implementing `Provider`, each kind with its `Info` |
 | Forge | A variant of `provision::forge::Forge`, with its module's owner file, kinds and client |
-| Secret a NixOS unit reads | `modules/<module>/<part>/secrets/<name>.secret` and `systemd.services.<unit>.secrets.<name> = "sealed"`, or `"derived"` or `"ed25519"` with no file (`crates/build/nix/modules/nixos/secrets.nix`) |
+| Secret a NixOS unit reads | `modules/<module>/<part>/secrets/<name>.secret` and `systemd.services.<unit>.secrets.<name> = "sealed"`, or `"derived"`, `"ed25519"` or `"p256"` with no file (`crates/build/nix/modules/nixos/secrets.nix`) |
 | Device a guest's hypervisor gives it | An option of `crates/build/nix/modules/devices.nix`, its key in `crates/build/nix/modules/darwin/guests.nix`, and its words in `SystemConfiguration::changes` |
 | Kind of value a host derives by name | A context label beside `DERIVED_SECRET` in `identity::seed`, through `Seed<Host>::derived` |
 | Thing a host's configuration requires of the locket | A field of `build::Requirements`, read by `diff` |
@@ -383,7 +385,8 @@ locket ssh laptop -- sh -c 'cd <clone> && nix develop -c cargo check -p daemon -
   `secrets/<name>.secret` that the host's configuration names, or a derived one: sealed in the
   repository, opened by that host's key, placed at its path, and found there by the tool that
   needs it. Nothing reads a secret out for a caller, and no token is passed by hand or per
-  command.
+  command. What writes to a host's bucket reads the host's `"p256"` secret of the bucket's name
+  and signs its own tokens with `locket token`; Google holds only the derived public key.
 - A provider account changes only through its files under `accounts/` and `deploy`; `diff` reads
   its state. No provider CLI, dashboard or one-off API call changes or inspects what the locket
   holds.

@@ -32,7 +32,8 @@ use protocol::process::SecretName;
 
 /// What a NixOS host requires of the accounts, as its system's `locket.requirements.accounts`
 /// holds it: the names it answers to, the records the zones hold for it, the ports its firewall
-/// admits, and the Resend domains it sends from. A darwin host requires none.
+/// admits, the Resend domains it sends from, and the buckets it writes to. A darwin host
+/// requires none.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Requirements {
@@ -45,6 +46,8 @@ pub struct Requirements {
     pub ports: BTreeSet<Port>,
     /// The Resend domains the host sends from, `locket.resend`.
     pub resend: BTreeMap<Domain, Sender>,
+    /// The buckets the host writes to, `locket.buckets`, by name.
+    pub buckets: BTreeMap<Name, google_cloud::Bucket>,
 }
 
 /// What states a record of a zone: the locket's own modules, by the locket's name, or a host.
@@ -75,8 +78,8 @@ struct Claim<'a> {
 
 /// The keys the locket's hosts name that their derived resources hold: the Resend API keys,
 /// opened, each host's by the name of the secret its `locket.resend` names, and the key of each
-/// domain a host's previous system sent from; and the public key of each signing key a host's
-/// `dkim` record names.
+/// domain a host's previous system sent from; the public key of each signing key a host's
+/// `dkim` record names; and the public key of each host's P-256 key of a bucket it states.
 #[derive(Debug, Clone, Default)]
 pub struct Keys {
     /// Each Resend key a host names, by the host and the secret's name.
@@ -85,6 +88,8 @@ pub struct Keys {
     pub dkim: BTreeMap<(Name, SecretName), [u8; 32]>,
     /// Each domain a host's previous system sent from, with the key it was managed with.
     pub previous: BTreeMap<Domain, resend::Key>,
+    /// Each P-256 public key of a host's key of a bucket's name, by the host and the name.
+    pub buckets: BTreeMap<(Name, Name), p256::ecdsa::VerifyingKey>,
 }
 
 /// Records of a zone whose content a host's requirement derives from what another account
@@ -270,7 +275,8 @@ impl Declared {
     /// an address record of each of its `names`, resolved as the plan reads its cloud host's
     /// address; and each Resend domain it sends from, an account managed with the key `keys`
     /// holds of it, with the records Resend requires of it, resolved as the plan reads the
-    /// domain. Each record is in the zone that contains it. A domain of `keys.previous` no host
+    /// domain; and each bucket it writes to, with its service account, in the project the bucket
+    /// names. Each record is in the zone that contains it. A domain of `keys.previous` no host
     /// states is an account that declares nothing. A zone's client then reads the records
     /// `locket` marks. Follows [`Declared::with_hosts`], which gives the cloud hosts.
     ///
@@ -280,8 +286,9 @@ impl Declared {
     /// name is not of a cloud host; a record is one Cloudflare refuses, or the locket's states a
     /// DKIM key; two sources declare one record or one name's CNAME, two hosts one name or one
     /// Resend domain, or a source one record twice; a name holds an A, AAAA or CNAME record of
-    /// another source; a host's mark is longer than Cloudflare holds; or `keys` holds no key a
-    /// host names.
+    /// another source; a host's mark is longer than Cloudflare holds; `keys` holds no key a
+    /// host names; or a bucket names a project `accounts/google-cloud/` does not declare, or is
+    /// refused ([`google_cloud::bucket_resources`]).
     pub fn with_requirements(
         mut self,
         locket: &google_cloud::Locket,
@@ -303,6 +310,7 @@ impl Declared {
             .filter_map(|((_, project), file)| match file {
                 File::GoogleCloud(google_cloud::Project {
                     locket: Some((_, hosts)),
+                    ..
                 }) => Some((project, hosts)),
                 _ => None,
             })
@@ -485,6 +493,53 @@ impl Declared {
             };
             crate::declared::insert(&mut self.resources, resource, fields)?;
         }
+        let mut buckets: BTreeMap<&str, Vec<(&Name, &Name, &google_cloud::Bucket)>> =
+            BTreeMap::new();
+        for (host, requirements) in required {
+            for (name, bucket) in &requirements.buckets {
+                let stated = buckets.entry(bucket.project.as_str()).or_default();
+                stated.push((host, name, bucket));
+            }
+        }
+        for (project, stated) in buckets {
+            let account = (Provider::GoogleCloud, project.to_owned());
+            let Some(File::GoogleCloud(file)) = self.accounts.get_mut(&account) else {
+                let (host, name, _) = stated[0];
+                return Err(Error::declared(format!(
+                    "unknown project `{project}` of bucket `{name}` of host `{host}`: declare it \
+                     as `{ACCOUNTS}/google-cloud/{project}.toml`"
+                )));
+            };
+            let hosts = file
+                .locket
+                .as_ref()
+                .map_or(&[][..], |(_, hosts)| hosts.as_slice());
+            let mut named = Vec::new();
+            for (host, name, _) in &stated {
+                let key = keys.buckets.get(&((*host).clone(), (*name).clone()));
+                let key = key.ok_or_else(|| {
+                    Error::declared(format!(
+                        "key of bucket `{name}` of host `{host}` not derived"
+                    ))
+                })?;
+                named.push((host.as_str(), name.as_str(), key));
+            }
+            let resources =
+                google_cloud::bucket_resources(locket, project, file.number, hosts, named)?;
+            file.buckets = stated
+                .iter()
+                .map(|(host, name, bucket)| {
+                    ((host.to_string(), name.to_string()), (*bucket).clone())
+                })
+                .collect();
+            for (kind, fields) in resources {
+                let resource = Resource {
+                    account: project.to_owned(),
+                    kind: Kind::GoogleCloud(kind),
+                };
+                crate::declared::insert(&mut self.resources, resource, fields)?;
+            }
+        }
         for (domain, file) in files {
             self.with_sender(domain, file)?;
         }
@@ -576,6 +631,7 @@ mod tests {
             ] },
             "ports": ["25/tcp", "443/tcp", "443-443/tcp", "23566/udp", "60000-61000/udp"],
             "resend": { "example.com": { "region": "ap-northeast-1", "key": "resend-key" } },
+            "buckets": { "backup": { "project": "acme-infra", "every": "1d" } },
         });
         let read: Requirements = serde_json::from_value(evaluated).expect("requirements");
         let ports: Vec<String> = read.ports.iter().map(ToString::to_string).collect();
@@ -587,13 +643,23 @@ mod tests {
             Some("_dmarc")
         );
         assert_eq!(read.resend[&zone].key.as_str(), "resend-key");
+        let backup = &read.buckets[&name("backup")];
+        assert_eq!(backup.every, jiff::SignedDuration::from_hours(24));
+        for every in ["0s", "-1d", "1 month", "daily"] {
+            let refused = json!({ "names": [], "dns": {}, "ports": [], "resend": {},
+                "buckets": { "backup": { "project": "acme-infra", "every": every } } });
+            assert!(
+                serde_json::from_value::<Requirements>(refused).is_err(),
+                "`{every}`"
+            );
+        }
         assert!(
             serde_json::from_value::<Requirements>(json!({ "names": [], "dns": {},
-            "ports": ["443"], "resend": {} }))
+            "ports": ["443"], "resend": {}, "buckets": {} }))
             .is_err()
         );
         let zero = serde_json::from_value::<Requirements>(json!({ "names": [], "dns": {},
-            "ports": ["0-80/tcp"], "resend": {} }))
+            "ports": ["0-80/tcp"], "resend": {}, "buckets": {} }))
         .expect_err("port 0");
         expect!["invalid port `0-80/tcp`: port 0 is no port a firewall admits"]
             .assert_eq(&zero.to_string());
@@ -618,7 +684,7 @@ mod tests {
         let project = Source {
             provider: "google-cloud",
             account: PROJECT,
-            text: "",
+            text: "number = 123456789012",
         };
         let mail = google_cloud::Host {
             name: String::from("mail"),
@@ -647,7 +713,7 @@ mod tests {
     /// Returns the requirements `value` states.
     fn required(value: Json) -> Requirements {
         let mut value = value;
-        for field in ["names", "dns", "ports", "resend"] {
+        for field in ["names", "dns", "ports", "resend", "buckets"] {
             if value.get(field).is_none() {
                 value[field] = if field == "names" || field == "ports" {
                     json!([])
@@ -1245,5 +1311,149 @@ mod tests {
                 .expect_err("one record twice");
             assert!(matches!(refused, Error::Declared(_)), "{refused:?}");
         }
+    }
+
+    /// Returns `required`, each host by name, and the keys of each bucket it states, of a
+    /// generated root.
+    fn with_keys(required: &[(&str, Json)]) -> (BTreeMap<Name, Requirements>, Keys) {
+        let required: BTreeMap<Name, Requirements> = required
+            .iter()
+            .map(|(host, value)| (name(host), self::required(value.clone())))
+            .collect();
+        let locket = identity::Seed::<identity::Root>::generate().child(&name("dev"));
+        let buckets = required
+            .iter()
+            .flat_map(|(host, required)| {
+                let seed = locket.child(host);
+                required.buckets.keys().map(move |bucket| {
+                    let key = *seed.p256_key(bucket.as_str()).verifying_key();
+                    ((host.clone(), bucket.clone()), key)
+                })
+            })
+            .collect();
+        let keys = Keys {
+            buckets,
+            ..Keys::default()
+        };
+        (required, keys)
+    }
+
+    /// A bucket of `project`, written to daily.
+    fn bucket(project: &str) -> Json {
+        json!({ "project": project, "every": "1d" })
+    }
+
+    // A host's bucket declares the locket's pool in its project, the bucket's provider, which
+    // admits the host's key's tokens of its own subject alone, and the bucket, in the region of
+    // the project's first cloud host for a host outside it, its role held by the subject's
+    // principal; the pool is declared once for every bucket of the project.
+    #[test]
+    fn a_hosts_bucket_declares_its_provider_and_the_pool() {
+        let (required, keys) = with_keys(&[
+            (
+                "laptop",
+                json!({ "buckets": { "backup": bucket(PROJECT) } }),
+            ),
+            ("relay", json!({ "buckets": { "logs": bucket(PROJECT) } })),
+        ]);
+        let declaration = declared()
+            .with_requirements(&dev(), &stated(), &required, &keys)
+            .expect("the declaration");
+        let mut rendered = String::new();
+        for (resource, fields) in declaration.resources() {
+            let Kind::GoogleCloud(
+                kind @ (google_cloud::Kind::Pool
+                | google_cloud::Kind::Provider { .. }
+                | google_cloud::Kind::Bucket { .. }),
+            ) = &resource.kind
+            else {
+                continue;
+            };
+            let mut fields = fields.clone();
+            if let Some(jwks) = fields.get_mut("jwks") {
+                let parsed: Json =
+                    serde_json::from_str(jwks.as_str().expect("text")).expect("JSON");
+                assert_eq!(parsed["keys"][0]["crv"], "P-256");
+                *jwks = json!("<jwks>");
+            }
+            rendered.push_str(&format!("{kind} {}\n", Json::from_iter(fields)));
+        }
+        expect![[r#"
+            pool {"disabled":false}
+            provider/laptop/backup {"condition":"assertion.sub == 'laptop-backup'","disabled":false,"issuer":"https://locket.invalid","jwks":"<jwks>"}
+            provider/relay/logs {"condition":"assertion.sub == 'relay-logs'","disabled":false,"issuer":"https://locket.invalid","jwks":"<jwks>"}
+            bucket/laptop/backup {"location":"US-CENTRAL1","members":["principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/locket-dev/subject/laptop-backup"],"softDelete":7776000}
+            bucket/relay/logs {"location":"US-CENTRAL1","members":["principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/locket-dev/subject/relay-logs"],"softDelete":7776000}
+        "#]].assert_eq(&rendered);
+    }
+
+    // A bucket is refused, naming it, its host and its project, when its project is undeclared
+    // or holds no cloud host to place it, its key is not derived, its name or its provider's id
+    // is one Cloud Storage or IAM refuses, or it is another bucket's name.
+    #[test]
+    fn a_bucket_google_refuses_is_refused() {
+        let long = "b".repeat(40);
+        let cases: Vec<Vec<(&str, Json)>> = vec![
+            vec![(
+                "laptop",
+                json!({ "buckets": { "backup": bucket("elsewhere") } }),
+            )],
+            vec![(
+                "laptop",
+                json!({ "buckets": { long.as_str(): bucket(PROJECT) } }),
+            )],
+            vec![("a", json!({ "buckets": { "b": bucket(PROJECT) } }))],
+            vec![
+                (
+                    "laptop",
+                    json!({ "buckets": { "dev-backup": bucket(PROJECT) } }),
+                ),
+                (
+                    "laptop-dev",
+                    json!({ "buckets": { "backup": bucket(PROJECT) } }),
+                ),
+            ],
+        ];
+        let mut rendered = String::new();
+        for case in &cases {
+            let (required, keys) = with_keys(case);
+            let refused = declared()
+                .with_requirements(&dev(), &stated(), &required, &keys)
+                .expect_err("a refusal");
+            assert!(matches!(refused, Error::Declared(_)), "{refused:?}");
+            rendered.push_str(&format!("{refused}\n"));
+        }
+        let (required, _) = with_keys(&[(
+            "laptop",
+            json!({ "buckets": { "backup": bucket(PROJECT) } }),
+        )]);
+        let unkeyed = declared()
+            .with_requirements(&dev(), &stated(), &required, &Keys::default())
+            .expect_err("no key");
+        rendered.push_str(&format!("{unkeyed}\n"));
+        let empty = Declared::new([Source {
+            provider: "google-cloud",
+            account: PROJECT,
+            text: "number = 123456789012",
+        }])
+        .expect("the project")
+        .with_hosts(&dev(), [])
+        .expect("no hosts");
+        let (required, keys) = with_keys(&[(
+            "laptop",
+            json!({ "buckets": { "backup": bucket(PROJECT) } }),
+        )]);
+        let placeless = empty
+            .with_requirements(&dev(), &Records::new(), &required, &keys)
+            .expect_err("no region");
+        rendered.push_str(&format!("{placeless}\n"));
+        expect![[r#"
+            unknown project `elsewhere` of bucket `backup` of host `laptop`: declare it as `accounts/google-cloud/elsewhere.toml`
+            invalid bucket `bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb` of host `laptop` in project `acme-infra`: its provider `laptop-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb` is not of 4 to 32 characters
+            invalid bucket `b` of host `a` in project `acme-infra`: its provider `a-b` is not of 4 to 32 characters
+            invalid bucket `backup` of host `laptop-dev` in project `acme-infra`: its name `acme-infra-dev-laptop-dev-backup` is another bucket's of the locket
+            key of bucket `backup` of host `laptop` not derived
+            invalid bucket `backup` of host `laptop` in project `acme-infra`: the project holds no cloud host whose region it takes
+        "#]].assert_eq(&rendered);
     }
 }

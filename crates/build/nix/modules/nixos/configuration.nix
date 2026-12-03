@@ -1,6 +1,7 @@
 # options.locket on NixOS, added to ../locket.nix's submodule: the NixOS release the host was first
 # installed with, its system.stateVersion, which `state-version` states; the platforms it builds
-# for under binfmt; the UDP port its endpoint binds, which its firewall admits; and the
+# for under binfmt; the UDP port its endpoint binds, which its firewall admits; the locket's
+# Google Cloud projects, each with its number, which a bucket's token audience names; and the
 # hypervisor it runs on as a guest, whose shares guest.nix mounts. Beside them it declares
 # devices.nix's devices, which modules set: a guest's, which its hypervisor's system reads into the
 # guest's file, and of which a host that is no guest is refused any. Its users are normal users
@@ -27,6 +28,17 @@ in
           port = mkOption {
             type = types.port;
             description = "The UDP port the host's endpoint binds, protocol::Relay::PORT, which the firewall admits.";
+          };
+          google-cloud = mkOption {
+            type = types.attrsOf (
+              types.submodule {
+                options.number = mkOption {
+                  type = types.ints.positive;
+                  description = "The project's number, which its account file states.";
+                };
+              }
+            );
+            description = "The locket's Google Cloud projects, each `accounts/google-cloud/<project>.toml`, by id.";
           };
           hypervisor = mkOption {
             type = types.nullOr (

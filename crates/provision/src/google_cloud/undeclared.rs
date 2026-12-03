@@ -344,7 +344,7 @@ impl Client<'_> {
     }
 }
 
-/// A bucket of the project, by its name, with its labels.
+/// A bucket of the project, by its name, with its labels, location and soft delete policy.
 #[derive(Debug, Clone, Deserialize)]
 pub(super) struct Bucket {
     /// Its name.
@@ -352,6 +352,21 @@ pub(super) struct Bucket {
     /// Its labels.
     #[serde(default)]
     pub(super) labels: BTreeMap<String, String>,
+    /// Its location, as `US-CENTRAL1`.
+    #[serde(default)]
+    pub(super) location: String,
+    /// Its soft delete policy.
+    #[serde(default, rename = "softDeletePolicy")]
+    pub(super) soft_delete: Option<SoftDelete>,
+}
+
+/// A bucket's soft delete policy: how long a deleted object stays restorable, in seconds as
+/// text, `0` for none.
+#[derive(Debug, Clone, Deserialize)]
+pub(super) struct SoftDelete {
+    /// The retention.
+    #[serde(rename = "retentionDurationSeconds")]
+    pub(super) retention: String,
 }
 
 impl Answer for Bucket {}

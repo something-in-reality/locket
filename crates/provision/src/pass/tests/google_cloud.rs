@@ -21,7 +21,7 @@ fn accounts(declaration: &Declared, server: &MockServer) -> Accounts<'static> {
         PROJECT,
         dev(),
         anonymous::Builder::new().build(),
-        (&server.uri(), &storage),
+        (&server.uri(), &storage, &storage),
         None,
     );
     let clients: Clients<'static> = Ok(BTreeMap::from([(
@@ -99,6 +99,14 @@ async fn serve(server: &MockServer, whole: bool, reads: u64) {
     Mock::given(method("GET"))
         .and(path("/storage/v1/b"))
         .respond_with(answer(json!({ "kind": "storage#buckets" })))
+        .expect(reads)
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!(
+            "/v1/projects/{PROJECT}/locations/global/workloadIdentityPools"
+        )))
+        .respond_with(answer(json!({})))
         .expect(reads)
         .mount(server)
         .await;
@@ -309,6 +317,13 @@ async fn undeclared_objects_are_deleted_in_dependency_order() {
     Mock::given(method("GET"))
         .and(path("/storage/v1/b"))
         .respond_with(answer(json!({ "items": [{ "name": "old-bucket" }] })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!(
+            "/v1/projects/{PROJECT}/locations/global/workloadIdentityPools"
+        )))
+        .respond_with(answer(json!({})))
         .mount(&server)
         .await;
     Mock::given(method("GET"))

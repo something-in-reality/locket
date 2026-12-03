@@ -96,7 +96,7 @@ fn client_of<'a>(
         PROJECT,
         locket,
         anonymous::Builder::new().build(),
-        (&server.uri(), &storage),
+        (&server.uri(), &storage, &storage),
         images,
     )
 }
@@ -174,7 +174,7 @@ fn a_host_names_a_declared_project_and_names_compute_takes() {
     let project = Source {
         provider: "google-cloud",
         account: PROJECT,
-        text: "",
+        text: "number = 123456789012",
     };
     let other = Host {
         project: String::from("other-project"),
@@ -320,7 +320,7 @@ async fn a_project_is_read_only_with_the_lockets_hosts() {
     let project = Source {
         provider: "google-cloud",
         account: PROJECT,
-        text: "",
+        text: "number = 123456789012",
     };
     let token = |_| Ok::<_, std::io::Error>(String::from("{}").into());
     let unread = Declared::new([project]).expect("the project");
@@ -488,9 +488,59 @@ async fn serve_lists(server: &MockServer) {
                 bucket("acme-infra-dev-gone", &dev(), "gone"),
                 bucket("acme-infra-ops-forge", &ops(), "forge"),
                 { "name": "acme-infra-locket-mail" },
+                { "name": "acme-infra-dev-forge-backup", "labels": { "locket-cluster": dev().id,
+                  "locket-host": "forge", "locket-bucket": "backup" } },
             ],
         })))
         .expect(1)
+        .mount(server)
+        .await;
+    serve_pools(server).await;
+}
+
+/// The path of IAM's pools of the project, or of the pool `pool`'s providers.
+fn pools(pool: Option<&str>) -> String {
+    let pools = format!("/v1/projects/{PROJECT}/locations/global/workloadIdentityPools");
+    match pool {
+        Some(pool) => format!("{pools}/{pool}/providers"),
+        None => pools,
+    }
+}
+
+/// Mounts the project's pools, `dev`'s and `ops`'s, and `dev`'s providers: its host `forge`'s
+/// of the bucket `backup`, another locket's, and one of no mark.
+async fn serve_pools(server: &MockServer) {
+    let pool = |id: &str, locket: &Locket| {
+        json!({ "name": format!("projects/123456789012/locations/global/workloadIdentityPools/{id}"),
+                "description": mark(locket), "state": "ACTIVE" })
+    };
+    Mock::given(method("GET"))
+        .and(path(pools(None)))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "workloadIdentityPools": [pool("locket-dev", &dev()), pool("locket-ops", &ops())],
+        })))
+        .mount(server)
+        .await;
+    let provider = |id: &str, description: Option<String>| {
+        json!({ "name": format!("projects/123456789012/locations/global/workloadIdentityPools/locket-dev/providers/{id}"),
+                "description": description, "state": "ACTIVE", "disabled": false,
+                "attributeCondition": format!("assertion.sub == '{id}'"),
+                "oidc": { "issuerUri": "https://locket.invalid", "jwksJson": "{}" } })
+    };
+    Mock::given(method("GET"))
+        .and(path(pools(Some("locket-dev"))))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "workloadIdentityPoolProviders": [
+                provider("forge-backup", Some(mark::host(&dev().id, "forge"))),
+                provider("forge-other", Some(mark::host(&ops().id, "forge"))),
+                provider("github", None),
+            ],
+        })))
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(pools(Some("locket-ops"))))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
         .mount(server)
         .await;
 }
@@ -558,6 +608,9 @@ async fn each_locket_reads_its_own_objects() {
             "instance/forge us-central1-a/dev-forge \
              {\"architecture\":\"ARM64\",\"diskSizeGb\":100,\"machineType\":\"c4a-standard-4\",\
              \"status\":\"RUNNING\",\"zone\":\"us-central1-a\"}",
+            "pool locket-dev {\"disabled\":false}",
+            "provider/forge/backup forge-backup {\"condition\":\"assertion.sub == 'forge-backup'\",\
+             \"disabled\":false,\"issuer\":\"https://locket.invalid\",\"jwks\":\"{}\"}",
             "staging/gone gone {\"bucket\":\"acme-infra-dev-gone\",\"image\":null}",
             "staging/old old {\"bucket\":\"acme-infra-dev-old\",\"image\":\"dev-old\"}",
         ]
@@ -570,6 +623,8 @@ async fn each_locket_reads_its_own_objects() {
             "project `acme-infra` holds `undeclared image dataproc-image`, made by Google",
             "project `acme-infra` holds `undeclared instance us-central1-a/pool-a1b2`, made by \
              Google",
+            "project `acme-infra` holds bucket `acme-infra-dev-forge-backup` of host `forge`, \
+             which deploy never removes",
         ]
     );
     let (listed, _) = listed_by(ops()).await;
@@ -587,6 +642,7 @@ async fn each_locket_reads_its_own_objects() {
             "address/us-central1/forge us-central1/ops-forge",
             "firewall/forge ops-forge",
             "instance/forge us-central1-a/ops-forge",
+            "pool locket-ops",
             "staging/forge forge",
         ]
     );
@@ -662,6 +718,8 @@ async fn a_project_plans_against_what_it_holds() {
             "google-cloud/acme-infra/undeclared instance us-central1-a/locket-build removed",
             "google-cloud/acme-infra/undeclared instance us-central1-a/owners-vm removed",
             "google-cloud/acme-infra/undeclared disk us-central1-a/old-data removed",
+            "google-cloud/acme-infra/provider/forge/backup removed",
+            "google-cloud/acme-infra/pool removed",
             "google-cloud/acme-infra/undeclared firewall default-allow-ssh removed",
             "google-cloud/acme-infra/undeclared firewall locket-forge removed",
             "google-cloud/acme-infra/undeclared address us-central1/locket-forge removed",
@@ -732,6 +790,7 @@ async fn serve_held(server: &MockServer, images: &[(Json, u64)], buckets: &[(Jso
         };
         mock.expect(*times).mount(server).await;
     }
+    serve_pools(server).await;
 }
 
 /// The image `name` `dev` keeps, of `architecture`, ready.
@@ -1445,3 +1504,262 @@ async fn an_upload_resumes_from_what_storage_holds() {
 
 /// One chunk of an upload, as the tests count it.
 const CHUNK_BYTES: u64 = 8 << 20;
+
+/// The bucket `backup` of the host `laptop`, of [`PROJECT`], written to daily.
+fn stated_backup() -> Stated {
+    let bucket =
+        serde_json::from_value(json!({ "project": PROJECT, "every": "1d" })).expect("a bucket");
+    Stated::from([((String::from("laptop"), String::from("backup")), bucket)])
+}
+
+/// The kind of the bucket `backup` of the host `laptop`.
+fn backup() -> Kind {
+    Kind::Bucket {
+        host: String::from("laptop"),
+        name: String::from("backup"),
+    }
+}
+
+/// Mounts the bucket `backup` of `laptop` as Cloud Storage answers it: listed in the project,
+/// with its policy, and with snapshots written at `snapshots`, each as RFC 3339.
+async fn serve_backup(server: &MockServer, snapshots: &[String]) {
+    let name = "acme-infra-dev-laptop-backup";
+    Mock::given(method("GET"))
+        .and(path(format!("/storage/v1/b/{name}/iam")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "kind": "storage#policy", "resourceId": "x", "version": 1, "etag": "e",
+            "bindings": [{ "role": "roles/storage.objectUser",
+                           "members": ["principal://p/subject/laptop-backup"] }],
+        })))
+        .mount(server)
+        .await;
+    let items: Vec<Json> = snapshots
+        .iter()
+        .map(|created| json!({ "timeCreated": created }))
+        .collect();
+    Mock::given(method("GET"))
+        .and(path(format!("/storage/v1/b/{name}/o")))
+        .and(query_param("prefix", "snapshots/"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "items": items })))
+        .mount(server)
+        .await;
+}
+
+/// The bucket `backup` of `laptop` as the project's list holds it.
+fn held_backup() -> undeclared::Bucket {
+    serde_json::from_value(json!({
+        "name": "acme-infra-dev-laptop-backup", "location": "US-CENTRAL1",
+        "softDeletePolicy": { "retentionDurationSeconds": "7776000" },
+        "labels": { "locket-cluster": dev().id, "locket-host": "laptop", "locket-bucket": "backup" },
+    }))
+    .expect("a bucket")
+}
+
+// A declared bucket is listed with its location, its soft delete and its role's members, and
+// noted when it holds no snapshot or its newest is older than twice its interval; each fails,
+// named, and is not listed while the project's account file states a number other than the
+// project's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_declared_bucket_is_listed_and_its_snapshots_checked() {
+    let at = |age: jiff::SignedDuration| (jiff::Timestamp::now() - age).to_string();
+    let mut rendered = String::new();
+    for (snapshots, number) in [
+        (vec![at(jiff::SignedDuration::from_hours(3))], 123),
+        (Vec::new(), 123),
+        (
+            vec![
+                at(jiff::SignedDuration::from_hours(80)),
+                at(jiff::SignedDuration::from_hours(49) + jiff::SignedDuration::from_mins(30)),
+            ],
+            123,
+        ),
+        (vec![at(jiff::SignedDuration::from_hours(3))], 456),
+    ] {
+        let server = MockServer::start().await;
+        serve_backup(&server, &snapshots).await;
+        let client = client(&server, None).with_buckets(stated_backup(), number);
+        let (listed, notes, failed) = client
+            .stored_buckets(&[held_backup()], &[&backup()], Some(123))
+            .await
+            .expect("a read");
+        for listed in listed {
+            let fields = Json::from_iter(listed.fields.clone());
+            rendered.push_str(&format!("{} {} {fields}\n", kind_of(&listed), listed.id));
+        }
+        for note in notes {
+            rendered.push_str(&format!("note: {}\n", note.text));
+        }
+        for (_, failure) in failed {
+            assert!(matches!(failure, Failure::Refused(_)), "{failure:?}");
+            rendered.push_str(&format!("failed: {}\n", failure.message()));
+        }
+    }
+    expect_test::expect![[r#"
+        bucket/laptop/backup acme-infra-dev-laptop-backup {"location":"US-CENTRAL1","members":["principal://p/subject/laptop-backup"],"softDelete":7776000}
+        bucket/laptop/backup acme-infra-dev-laptop-backup {"location":"US-CENTRAL1","members":["principal://p/subject/laptop-backup"],"softDelete":7776000}
+        note: no snapshot
+        bucket/laptop/backup acme-infra-dev-laptop-backup {"location":"US-CENTRAL1","members":["principal://p/subject/laptop-backup"],"softDelete":7776000}
+        note: newest snapshot is 2d 1h 30m old, over twice its interval of 1d
+        failed: project `acme-infra` has the number 123, not 456, which its account file states
+    "#]].assert_eq(&rendered);
+}
+
+// The pool is created marked as the locket's, its operation read until done; a provider marked
+// as its host's, admitting the subject's tokens of the issuer by the JWKS; and a bucket labelled
+// with the locket, the host and its name, its role's members set beside the policy's other
+// bindings.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pool_provider_and_bucket_are_created() {
+    let server = MockServer::start().await;
+    let pools = format!("/v1/projects/{PROJECT}/locations/global/workloadIdentityPools");
+    Mock::given(method("POST"))
+        .and(path(pools.as_str()))
+        .and(query_param("workloadIdentityPoolId", "locket-dev"))
+        .and(body_partial_json(json!({ "description": mark(&dev()) })))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({ "name": "operations/pool" })),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/operations/pool"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({ "name": "operations/pool",
+                                                             "done": true })),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let created = client(&server, None)
+        .create(&Kind::Pool, &Fields::new())
+        .await
+        .expect("the pool");
+    assert_eq!(created.id, "locket-dev");
+
+    let provider = Kind::Provider {
+        host: String::from("laptop"),
+        name: String::from("backup"),
+    };
+    let fields = Fields::from([
+        (String::from("disabled"), json!(false)),
+        (String::from("issuer"), json!(federation::ISSUER)),
+        (String::from("jwks"), json!("{\"keys\":[]}")),
+        (
+            String::from("condition"),
+            json!("assertion.sub == 'laptop-backup'"),
+        ),
+    ]);
+    Mock::given(method("POST"))
+        .and(path(format!("{pools}/locket-dev/providers")))
+        .and(query_param(
+            "workloadIdentityPoolProviderId",
+            "laptop-backup",
+        ))
+        .and(body_partial_json(json!({
+            "description": mark::host(&dev().id, "laptop"),
+            "attributeMapping": { "google.subject": "assertion.sub" },
+            "attributeCondition": "assertion.sub == 'laptop-backup'",
+            "oidc": { "issuerUri": federation::ISSUER, "jwksJson": "{\"keys\":[]}" },
+        })))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({ "name": "operations/provider",
+                                                             "done": true })),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("{pools}/locket-dev/providers/laptop-backup")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "name": "projects/123/locations/global/workloadIdentityPools/locket-dev/providers/laptop-backup",
+            "description": mark::host(&dev().id, "laptop"), "disabled": false,
+            "attributeCondition": "assertion.sub == 'laptop-backup'",
+            "oidc": { "issuerUri": federation::ISSUER, "jwksJson": "{\"keys\":[]}" },
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let created = client(&server, None)
+        .create(&provider, &fields)
+        .await
+        .expect("the provider");
+    assert_eq!(created.fields, fields);
+
+    let name = "acme-infra-dev-laptop-backup";
+    Mock::given(method("POST"))
+        .and(path("/storage/v1/b"))
+        .and(query_param("project", PROJECT))
+        .and(body_partial_json(json!({
+            "name": name, "location": "US-CENTRAL1",
+            "labels": { "locket-cluster": dev().id, "locket-host": "laptop",
+                        "locket-bucket": "backup" },
+            "iamConfiguration": { "uniformBucketLevelAccess": { "enabled": true },
+                                  "publicAccessPrevention": "enforced" },
+            "softDeletePolicy": { "retentionDurationSeconds": "7776000" },
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "name": name })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/storage/v1/b/{name}/iam")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "bindings": [{ "role": "roles/storage.admin", "members": ["user:owner@example.com"] }],
+        })))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    let member = "principal://iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/locket-dev/subject/laptop-backup";
+    Mock::given(method("PUT"))
+        .and(path(format!("/storage/v1/b/{name}/iam")))
+        .and(body_partial_json(json!({ "bindings": [
+            { "role": "roles/storage.admin", "members": ["user:owner@example.com"] },
+            { "role": "roles/storage.objectUser", "members": [member] },
+        ] })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/storage/v1/b/{name}")))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(
+                serde_json::to_value(json!({
+                    "name": name, "location": "US-CENTRAL1",
+                    "softDeletePolicy": { "retentionDurationSeconds": "7776000" },
+                }))
+                .expect("JSON"),
+            ),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/storage/v1/b/{name}/iam")))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({ "bindings": [
+            { "role": "roles/storage.objectUser", "members": [member] },
+        ] })),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let fields = Fields::from([
+        (String::from("location"), json!("US-CENTRAL1")),
+        (String::from("softDelete"), json!(7_776_000)),
+        (String::from("members"), json!([member])),
+    ]);
+    let created = client(&server, None)
+        .create(
+            &Kind::Bucket {
+                host: String::from("laptop"),
+                name: String::from("backup"),
+            },
+            &fields,
+        )
+        .await
+        .expect("the bucket");
+    assert_eq!(created.fields, fields);
+}

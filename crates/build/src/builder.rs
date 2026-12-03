@@ -72,7 +72,8 @@ mod tests {
         fs::create_dir_all(&dir).expect("the clusters' directory");
         let projects = declaration.path().join("accounts/google-cloud");
         fs::create_dir_all(&projects).expect("the provider's directory");
-        fs::write(projects.join("acme-infra.toml"), "").expect("the project's file");
+        fs::write(projects.join("acme-infra.toml"), "number = 123456789012\n")
+            .expect("the project's file");
         let file = dir.join("dev.toml");
         fs::write(&file, locket).expect("the locket's file");
         Locket::open(&file, &known_root()).expect("the declaration")

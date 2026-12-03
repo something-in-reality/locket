@@ -46,7 +46,7 @@ pub(crate) enum File {
 }
 
 /// Returns `text`, the file `path`, parsed as `T`.
-fn parse<T: DeserializeOwned>(path: &str, text: &str) -> Result<T> {
+pub(crate) fn parse<T: DeserializeOwned>(path: &str, text: &str) -> Result<T> {
     toml::from_str(text).map_err(|source| Error::Toml {
         path: PathBuf::from(path),
         source,
@@ -308,7 +308,7 @@ mod tests {
         let project = Source {
             provider: "google-cloud",
             account: "acme-infra",
-            text: "",
+            text: "number = 123456789012",
         };
         let cases = [
             Source {

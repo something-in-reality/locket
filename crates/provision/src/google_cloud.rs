@@ -1,8 +1,10 @@
 //! `google_cloud`: a Compute Engine project's machines, one instance per cloud host of the
 //! locket, with the network, address and firewall rule each needs.
 //!
-//! An account is a project, `accounts/google-cloud/<project>.toml`, empty: a project declares
-//! nothing of its own. Its resources derive from the locket's hosts that name it ([`Host`],
+//! An account is a project, `accounts/google-cloud/<project>.toml`, which states the project's
+//! number, `number = <number>`, and declares nothing else of its own: every NixOS host's
+//! configuration carries the number, which the audience of a bucket's tokens and the principal a
+//! bucket grants name. Its resources derive from the locket's hosts that name it ([`Host`],
 //! given by [`Declared::with_hosts`](crate::Declared::with_hosts)); without them, as when the
 //! locket fails to read, a project is not read. The provider's token,
 //! `accounts/google-cloud/token.secret`, is a service account's key as JSON.
@@ -22,6 +24,14 @@
 //! address, tagged by its name, with no
 //! service account and no metadata. A locket whose names Compute or Cloud Storage would refuse
 //! is refused when its hosts are given ([`Locket::refused`]).
+//!
+//! A host of the locket, a cloud host or not, may state buckets it writes to in a project
+//! ([`Bucket`], given by [`Declared::with_requirements`](crate::Declared::with_requirements)):
+//! each is a bucket of its own, which `deploy` never removes ([`buckets`] states the rules),
+//! written with a token the host signs with a key it derives, which the bucket's own provider of
+//! the locket's workload identity pool admits ([`federation`]). `deploy`'s service account then
+//! needs, beside Compute's roles, Storage Admin and IAM Workload Identity Pool Admin in the
+//! project, and IAM's API enabled; every read lists the project's pools.
 //!
 //! An instance boots the image [`Images`] gives for its host, the base image of its platform for
 //! every host but the bootstrap's, which carries no credential and is shared by the locket's
@@ -73,6 +83,8 @@ use crate::provider::Provider;
 use crate::resource::Kind as ResourceKind;
 
 mod address;
+mod buckets;
+pub mod federation;
 mod firewall;
 mod instance;
 mod network;
@@ -80,6 +92,9 @@ mod staging;
 mod undeclared;
 
 use address::{ADDRESS_TYPE, NETWORK_TIER};
+pub use buckets::Bucket;
+use buckets::LOCATION;
+pub(crate) use buckets::{Stated, resources as bucket_resources};
 use firewall::{ALLOWED, SOURCE_RANGES, TARGET_TAGS, allowed};
 pub use firewall::{Port, Protocol};
 use instance::{ARCHITECTURE, DISK, MACHINE_TYPE, RUNNING, STARTING, STATUS, ZONE};
@@ -107,6 +122,9 @@ const COMPUTE: &str = "https://compute.googleapis.com";
 /// Cloud Storage's JSON API.
 const STORAGE: &str = "https://storage.googleapis.com/";
 
+/// IAM's API.
+const IAM: &str = "https://iam.googleapis.com/";
+
 /// A Google Cloud resource of a project, of the locket, by the host it is of.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, strum::IntoStaticStr)]
 #[strum(serialize_all = "snake_case")]
@@ -124,6 +142,22 @@ pub enum Kind {
     Firewall {
         /// The host it is of.
         host: String,
+    },
+    /// The locket's workload identity pool.
+    Pool,
+    /// The identity provider of `host`'s bucket `name`.
+    Provider {
+        /// The host whose tokens it admits.
+        host: String,
+        /// The bucket's name.
+        name: String,
+    },
+    /// `host`'s bucket `name`.
+    Bucket {
+        /// The host that writes to it.
+        host: String,
+        /// Its name, as the host states it.
+        name: String,
     },
     /// The instance of `host`.
     Instance {
@@ -164,6 +198,9 @@ impl kind::Kind for Kind {
             Kind::Network => &network::INFO,
             Kind::Address { .. } => &address::INFO,
             Kind::Firewall { .. } => &firewall::INFO,
+            Kind::Pool => &federation::POOL,
+            Kind::Provider { .. } => &federation::PROVIDER,
+            Kind::Bucket { .. } => &buckets::BUCKET,
             Kind::Instance { .. } => &instance::INFO,
             Kind::Staging { .. } => &staging::INFO,
             Kind::Undeclared { collection, .. } => undeclared::info(*collection),
@@ -171,12 +208,14 @@ impl kind::Kind for Kind {
     }
 
     /// Returns whether `held` agrees with `declared`: a declared running instance by any status
-    /// of [`STARTING`], and any other value by equality.
+    /// of [`STARTING`], a bucket's location by any, as its creation alone reads it, and any
+    /// other value by equality.
     fn agrees(&self, field: &str, held: Option<&Json>, declared: &Json) -> bool {
         match (self, field) {
             (Kind::Instance { .. }, STATUS) => held
                 .and_then(Json::as_str)
                 .is_some_and(|status| STARTING.contains(&status)),
+            (Kind::Bucket { .. }, LOCATION) => true,
             _ => held == Some(declared),
         }
     }
@@ -194,7 +233,8 @@ impl kind::Kind for Kind {
 }
 
 impl fmt::Display for Kind {
-    /// Writes `network`, `address/<region>/<host>`, `firewall/<host>`, `instance/<host>` or
+    /// Writes `network`, `address/<region>/<host>`, `firewall/<host>`, `pool`,
+    /// `provider/<host>/<name>`, `bucket/<host>/<name>`, `instance/<host>` or
     /// `staging/<host>`, and an undeclared object as `undeclared <kind> <location>/<name>`, its
     /// location where it has one.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -202,6 +242,9 @@ impl fmt::Display for Kind {
             Kind::Network => write!(f, "network"),
             Kind::Address { region, host } => write!(f, "address/{region}/{host}"),
             Kind::Firewall { host } => write!(f, "firewall/{host}"),
+            Kind::Pool => write!(f, "pool"),
+            Kind::Provider { host, name } => write!(f, "provider/{host}/{name}"),
+            Kind::Bucket { host, name } => write!(f, "bucket/{host}/{name}"),
             Kind::Instance { host } => write!(f, "instance/{host}"),
             Kind::Staging { host } => write!(f, "staging/{host}"),
             Kind::Undeclared {
@@ -216,13 +259,32 @@ impl fmt::Display for Kind {
     }
 }
 
-/// A project: `<project>.toml`, empty, with the locket and its hosts in the project once [`Declared::with_hosts`](crate::Declared::with_hosts) gave them.
+/// A project: `<project>.toml`, which states the project's number, with the locket and its
+/// hosts in the project once [`Declared::with_hosts`](crate::Declared::with_hosts) gave them,
+/// and each bucket hosts state in it once
+/// [`Declared::with_requirements`](crate::Declared::with_requirements) gave them.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Project {
+    /// The project's number, which Google names it by beside its id: the audience of a host's
+    /// tokens and the principal a bucket grants its role name it.
+    pub(crate) number: u64,
     /// The locket and its hosts in the project; `None` before they are given.
     #[serde(skip)]
     pub(crate) locket: Option<(Locket, Vec<Host>)>,
+    /// Each bucket hosts state in the project.
+    #[serde(skip)]
+    pub(crate) buckets: Stated,
+}
+
+/// Returns the number `text`, the file `accounts/google-cloud/<project>.toml`, states.
+///
+/// # Errors
+///
+/// [`Error::Toml`](crate::Error::Toml) when the file breaks its grammar.
+pub fn number(project: &str, text: &str) -> crate::Result<u64> {
+    let path = format!("{}/google-cloud/{project}.toml", crate::ACCOUNTS);
+    Ok(crate::declared::parse::<Project>(&path, text)?.number)
 }
 
 /// The locket a project's objects belong to: its name, which names them, and its id in iroh's
@@ -512,17 +574,21 @@ struct Sdk {
 }
 
 /// One project's client, of one locket: the project's name, the locket, the service account's
-/// credentials, Compute's and Cloud Storage's endpoints, the SDK's clients once built, locket's
-/// HTTP client, and the source of its hosts' disks, when given.
+/// credentials, Compute's, Cloud Storage's and IAM's endpoints, the SDK's clients once built,
+/// locket's HTTP client, the source of its hosts' disks, when given, each bucket hosts state in
+/// the project, and the project's number its account file states, when any is stated.
 pub(crate) struct Client<'a> {
     project: String,
     locket: Locket,
     credentials: Credentials,
     compute: String,
     storage: String,
+    iam: String,
     sdk: OnceCell<Sdk>,
     http: reqwest::Client,
     images: Option<&'a dyn Images>,
+    buckets: Stated,
+    number: Option<u64>,
 }
 
 impl fmt::Debug for Client<'_> {
@@ -572,19 +638,20 @@ impl<'a> Client<'a> {
             project,
             locket,
             credentials,
-            (COMPUTE, STORAGE),
+            (COMPUTE, STORAGE, IAM),
             images,
         ))
     }
 
     /// Returns the client of `locket`'s objects in `project` with `credentials`, against Compute
-    /// at `compute` and Cloud Storage at `storage`, whose hosts' disks `images` gives, when given.
-    /// The SDK's HTTP client takes rustls's default provider, which this installs as ring.
+    /// at `compute`, Cloud Storage at `storage` and IAM at `iam`, whose hosts' disks `images`
+    /// gives, when given. The SDK's HTTP client takes rustls's default provider, which this
+    /// installs as ring.
     pub(crate) fn at(
         project: &str,
         locket: Locket,
         credentials: Credentials,
-        (compute, storage): (&str, &str),
+        (compute, storage, iam): (&str, &str, &str),
         images: Option<&'a dyn Images>,
     ) -> Client<'a> {
         http::install_ring();
@@ -594,9 +661,23 @@ impl<'a> Client<'a> {
             credentials,
             compute: compute.to_owned(),
             storage: storage.to_owned(),
+            iam: iam.to_owned(),
             sdk: OnceCell::new(),
             http: http::client(),
             images,
+            buckets: Stated::new(),
+            number: None,
+        }
+    }
+
+    /// Returns the client, which checks each bucket of `buckets` for its newest snapshot
+    /// against its interval, and the project's number against `number`, its account file's.
+    #[must_use]
+    pub(crate) fn with_buckets(self, buckets: Stated, number: u64) -> Client<'a> {
+        Client {
+            buckets,
+            number: Some(number),
+            ..self
         }
     }
 
@@ -651,13 +732,23 @@ impl Provider for Client<'_> {
         }
     }
 
-    /// Lists the locket's network, addresses, firewall rules and instances, and what its
-    /// interrupted creations staged; nothing of another locket's or of none. Of each instance of
+    /// Lists the locket's network, addresses, firewall rules and instances, what its
+    /// interrupted creations staged, its pool and its providers, and each bucket of a host
+    /// `scope` declares, noting each other one; nothing of another locket's or of none. Of each instance of
     /// `scope` the project does not hold whose image the locket does not keep, imports the
     /// instance when this machine gives the image, and fails it when the image fails to evaluate
     /// or this machine cannot give it ([`BootImage::unavailable`]), so nothing is made for it.
     async fn read(&self, scope: &[&Kind]) -> Call<Listing> {
-        let (networks, addresses, firewalls, instances, disks, held_images, buckets) = futures_util::try_join!(
+        let (
+            networks,
+            addresses,
+            firewalls,
+            instances,
+            disks,
+            held_images,
+            buckets,
+            (pool, providers),
+        ) = futures_util::try_join!(
             self.networks(),
             self.addresses(),
             self.firewalls(),
@@ -665,7 +756,10 @@ impl Provider for Client<'_> {
             self.disks(),
             self.project_images(),
             self.project_buckets(),
+            self.pool(),
         )?;
+        let number = pool.as_ref().and_then(|pool| pool.number);
+        let (stored, kept, refused) = self.stored_buckets(&buckets, scope, number).await?;
         let (images, others): (Vec<_>, Vec<_>) = held_images
             .into_iter()
             .partition(|image| self.locket.owns(image.description.as_deref()));
@@ -699,7 +793,7 @@ impl Provider for Client<'_> {
                 named.join(", ")
             )));
         }
-        let mut failed = Vec::new();
+        let mut failed = refused;
         let mut imports = BTreeSet::new();
         if let Some(source) = self.images {
             let held = |kind: &Kind| {
@@ -740,11 +834,18 @@ impl Provider for Client<'_> {
                 }
             }
         }
-        let listed = found.listed.into_iter().chain(staged).collect::<Vec<_>>();
+        let listed = (found.listed.into_iter())
+            .chain(pool.map(|pool| pool.listed))
+            .chain(providers)
+            .chain(stored)
+            .chain(staged)
+            .collect::<Vec<_>>();
+        let mut notes = found.notes;
+        notes.extend(kept);
         Ok(Listing {
             failed,
             imports,
-            notes: found.notes,
+            notes,
             ..Listing::from(listed)
         })
     }
@@ -754,6 +855,9 @@ impl Provider for Client<'_> {
             Kind::Network => self.create_network().await,
             Kind::Address { region, host } => self.create_address(region, host).await,
             Kind::Firewall { host } => self.create_firewall(host, fields).await,
+            Kind::Pool => self.create_pool().await,
+            Kind::Provider { host, name } => self.create_provider(host, name, fields).await,
+            Kind::Bucket { host, name } => self.create_bucket(host, name, fields).await,
             Kind::Instance { host } => self.create_instance(host, fields).await,
             Kind::Staging { .. } | Kind::Undeclared { .. } => {
                 unreachable!("`{kind}` is listed and never declared: the plan creates none")
@@ -765,6 +869,9 @@ impl Provider for Client<'_> {
         match kind {
             Kind::Firewall { .. } => self.update_firewall(&held.id, fields).await,
             Kind::Instance { .. } => self.update_instance(held, fields).await,
+            Kind::Bucket { .. } => self.update_bucket(kind, held, fields).await,
+            Kind::Pool => self.update_pool(fields).await,
+            Kind::Provider { host, name } => self.update_provider(host, name, fields).await,
             Kind::Network | Kind::Address { .. } => {
                 unreachable!("every field of `{kind}` only a new one takes (`Info::replaced_by`)")
             }
@@ -791,6 +898,12 @@ impl Provider for Client<'_> {
                 self.remove(Collection::Address, Some(region), name).await
             }
             Kind::Firewall { .. } => self.remove(Collection::Firewall, None, id).await,
+            Kind::Bucket { .. } => {
+                unreachable!("a read lists a host's bucket only while a host declares it")
+            }
+            Kind::Pool | Kind::Provider { .. } => {
+                unreachable!("`{kind}` is archived, disabled, and never deleted")
+            }
             Kind::Instance { .. } => {
                 let (zone, name) = scoped()?;
                 self.remove(Collection::Instance, Some(zone), name).await

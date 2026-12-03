@@ -281,10 +281,10 @@ impl Document {
     /// # Errors
     ///
     /// [`Error::Declared`] for a cloud host whose project the accounts do not declare.
-    pub(crate) fn machine(&self, name: &Name, projects: &BTreeSet<String>) -> Result<Machine> {
+    pub(crate) fn machine(&self, name: &Name, projects: &BTreeMap<String, u64>) -> Result<Machine> {
         let machine = &self.hosts[name].machine;
         if let Machine::Cloud(cloud) = machine
-            && !projects.contains(cloud.project())
+            && !projects.contains_key(cloud.project())
         {
             let project = cloud.project();
             return Err(Error::declared_with_help(
@@ -787,7 +787,10 @@ mod tests {
         let instance = "system = { project = \"acme-infra\", zone = \"us-central1-a\", \
                         machine-type = \"c4a-standard-4\", disk = \"100GiB\" }";
         let document = parse(&host(instance)).expect("a cloud host");
-        let machine = document.machine(&name("forge"), &BTreeSet::from(["acme-infra".to_owned()]));
+        let machine = document.machine(
+            &name("forge"),
+            &BTreeMap::from([("acme-infra".to_owned(), 1)]),
+        );
         let Machine::Cloud(cloud) = machine.expect("a machine") else {
             panic!("an instance");
         };
@@ -886,7 +889,7 @@ mod tests {
             + "[hosts.forge]\nsystem = { project = \"acme-infra\", zone = \"us-central1-a\", \
                machine-type = \"c4a-standard-4\", disk = \"100GiB\" }\n";
         let document = parse(&text).expect("the declaration");
-        let projects = |projects: &[&str]| projects.iter().map(|&p| p.to_owned()).collect();
+        let projects = |projects: &[&str]| projects.iter().map(|&p| (p.to_owned(), 1)).collect();
         let machine = document.machine(&name("forge"), &projects(&["acme-infra", "other"]));
         assert!(matches!(machine, Ok(Machine::Cloud(cloud)) if cloud.project() == "acme-infra"));
         let refusal = document
