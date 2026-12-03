@@ -23,13 +23,14 @@ iroh-blobs = { workspace = true, features = ["fs-store"] }
 # The error iroh-blobs' tag requests answer with.
 irpc.workspace = true
 # The bucket that backs a store, holding every blob it keeps, and Cloud Storage's client of it.
-# It signs nothing, and takes ring where it would.
+# It signs nothing, and takes aws-lc-rs where it would.
 object_store = { version = "0.14.2", default-features = false, features = [
   "gcp-base",
   "reqwest",
-  "ring",
+  "aws-lc-rs",
 ] }
-# Cloud Storage's HTTP client: rustls on ring with the Mozilla roots, as `provision`'s.
+# Cloud Storage's HTTP client: rustls on `identity::tls`'s provider with the Mozilla roots, as
+# `provision`'s.
 reqwest = { version = "0.13", default-features = false, features = [
   "rustls-no-provider",
   "http2",

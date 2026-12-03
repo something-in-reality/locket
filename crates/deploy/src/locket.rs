@@ -305,9 +305,10 @@ impl Platform for Machine {
 }
 
 /// Returns the builder of an endpoint on `address`, on loopback alone with relays disabled,
-/// finding others through `lookup`.
+/// finding others through `lookup`, its TLS a host's ([`identity::tls::quic_provider`]).
 fn loopback(lookup: &MemoryLookup, address: SocketAddr) -> Builder {
-    Endpoint::builder(presets::Minimal)
+    Endpoint::builder(presets::Empty)
+        .crypto_provider(identity::tls::quic_provider())
         .relay_mode(RelayMode::Disabled)
         .clear_ip_transports()
         .bind_addr(address)

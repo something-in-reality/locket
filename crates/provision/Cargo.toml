@@ -37,8 +37,7 @@ futures-util.workspace = true
 backon.workspace = true
 # A DNS name's A-labels (Punycode), the form Cloudflare holds a name in.
 idna = "1"
-# The providers' REST APIs. TLS is rustls on ring, the provider the rest of the tree uses, with
-# the Mozilla roots.
+# The providers' REST APIs. TLS is rustls on `identity::tls`'s provider, with the Mozilla roots.
 reqwest = { version = "0.13", default-features = false, features = [
   "rustls-no-provider",
   "json",
@@ -47,27 +46,29 @@ reqwest = { version = "0.13", default-features = false, features = [
   "stream",
   "http2",
 ] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls.workspace = true
 webpki-roots = "1"
-# GitHub's REST API: octocrab on rustls with ring and the Mozilla roots. `jwt` is off, which would
-# pull aws-lc-rs. `http` names the headers octocrab is configured with.
+# GitHub's REST API: octocrab on rustls with the Mozilla roots, its client on rustls's process
+# default, `identity::tls::install`'s; `rustls-aws-lc-rs` is the provider feature its `rustls`
+# requires. `http` names the headers octocrab is configured with.
 octocrab = { version = "0.54.9", default-features = false, features = [
   "default-client",
   "rustls",
-  "rustls-ring",
+  "rustls-aws-lc-rs",
   "rustls-webpki-tokio",
   "retry",
   "timeout",
 ] }
 http = "1"
-# Resend's SDK over locket's own `reqwest` client: rustls on ring, not its default native TLS.
+# Resend's SDK over locket's own `reqwest` client, not its default native TLS.
 resend-rs = { version = "0.38", default-features = false }
 # A Google Cloud service account's credentials. Default features are off: their
-# `default-rustls-provider` and `default-idtoken-backend` select aws-lc-rs, and the client
-# installs ring as rustls's default provider instead.
+# `default-rustls-provider` and `default-idtoken-backend` build a provider of their own, and the
+# credentials take rustls's process default, `identity::tls::install`'s, instead.
 google-cloud-auth = { version = "1.19", default-features = false }
-# Compute Engine's API, one feature per client locket calls. Default features are off: they
-# select aws-lc-rs as rustls's provider. Its errors, pages and operations are `gax`'s and `lro`'s.
+# Compute Engine's API, one feature per client locket calls. Default features are off: they build
+# a provider of their own, where the clients take the process default. Its errors, pages and
+# operations are `gax`'s and `lro`'s.
 google-cloud-compute-v1 = { version = "4.2", default-features = false, features = [
   "addresses",
   "disks",

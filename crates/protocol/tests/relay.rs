@@ -1,14 +1,26 @@
-//! The relay preset in process: two endpoints that share one relay server and no lookup service.
+//! The relay preset in process: two endpoints that share one relay server and no lookup service,
+//! and a host's refusal of an ALPN it does not serve.
 
 use std::time::Duration;
 
-use iroh::endpoint::presets;
+use iroh::endpoint::{
+    ConnectError, ConnectingError, ConnectionClose, ConnectionError, TransportErrorCode, presets,
+};
 use iroh::tls::CaTlsConfig;
 use iroh::{Endpoint, RelayMode};
 use protocol::Relay;
 
 /// The ALPN of the test's protocol.
 const ECHO: &[u8] = b"locket-test/echo/0";
+
+/// An ALPN no endpoint of the test serves.
+const UNSERVED: &[u8] = b"locket-test/unserved/0";
+
+/// TLS's `no_application_protocol` alert (RFC 7301), as QUIC's crypto error code.
+const NO_APPLICATION_PROTOCOL: u8 = 120;
+
+/// How long a refusal takes to reach the dialer: QUIC's first round trips.
+const REFUSAL: Duration = Duration::from_secs(5);
 
 /// How long a check waits for what it expects.
 const WAIT: Duration = Duration::from_secs(20);
@@ -70,4 +82,46 @@ async fn endpoints_of_one_relay_connect_by_id_alone() {
         refused.is_err(),
         "expected no address for an id without the preset's lookup"
     );
+}
+
+// A host's refusal of an ALPN it does not serve reaches the dialer at once, as TLS's
+// `no_application_protocol`: the dialer's ClientHello fits one Initial datagram, so the host
+// answers the failed handshake.
+#[tokio::test]
+async fn a_refused_alpn_reaches_the_dialer_at_once() {
+    let (_, url, _server) = iroh::test_utils::run_relay_server()
+        .await
+        .expect("a relay server");
+    let relay = Relay::from(Some(url));
+    let (dialer, host) = (endpoint(relay.clone()).await, endpoint(relay).await);
+    tokio::time::timeout(WAIT, host.online())
+        .await
+        .expect("the host connects to its relay");
+    let served = host.clone();
+    let serving = tokio::spawn(async move {
+        while let Some(incoming) = served.accept().await {
+            // A refused handshake fails here; the dialer is the one that observes it.
+            let _ = incoming.await;
+        }
+    });
+
+    let refused = tokio::time::timeout(REFUSAL, dialer.connect(host.id(), UNSERVED))
+        .await
+        .expect("the refusal arrives within the first round trips")
+        .expect_err("the host serves no such ALPN");
+    let code = TransportErrorCode::crypto(NO_APPLICATION_PROTOCOL);
+    assert!(
+        matches!(
+            &refused,
+            ConnectError::Connecting {
+                source: ConnectingError::ConnectionError {
+                    source: ConnectionError::ConnectionClosed(ConnectionClose { error_code, .. }),
+                    ..
+                },
+                ..
+            } if *error_code == code
+        ),
+        "{refused:?}"
+    );
+    serving.abort();
 }

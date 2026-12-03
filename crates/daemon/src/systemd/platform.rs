@@ -172,8 +172,6 @@ impl Platform for Systemd {
         if product.trim() != COMPUTE_ENGINE {
             return Ok(None);
         }
-        // reqwest builds a client only once rustls has a default crypto provider.
-        let _ = rustls::crypto::ring::default_provider().install_default();
         let id = async {
             reqwest::Client::new()
                 .get(INSTANCE_ID)

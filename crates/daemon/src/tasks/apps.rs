@@ -1126,7 +1126,7 @@ mod tests {
     ) -> Option<(http::StatusCode, String)> {
         use http_body_util::BodyExt as _;
 
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = identity::tls::provider();
         let config = rustls::ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .expect("TLS")

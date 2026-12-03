@@ -10,14 +10,13 @@ use serde_json::Value as Json;
 use crate::http::{self, Api, Call, Failure};
 
 /// Returns `key`, Google Cloud's token, as a service account's key: the JSON `google-cloud-auth`
-/// builds its credentials from. Installs ring as rustls's default provider, which the key's
-/// signing takes.
+/// builds its credentials from. Its signing takes rustls's process default provider
+/// ([`identity::tls::install`]).
 ///
 /// # Errors
 ///
 /// [`refused`] when `key` is not JSON.
 pub(crate) fn service_account(key: &str) -> Call<Json> {
-    http::install_ring();
     serde_json::from_str(key).map_err(|_| refused("invalid service account key: not JSON"))
 }
 

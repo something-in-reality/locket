@@ -17,6 +17,8 @@ use iroh::{Endpoint, RelayMode, SecretKey};
 use protocol::process::{self, Listener};
 use proxy_header::io::ProxiedStream;
 use proxy_header::{ParseConfig, ProxyHeader};
+use rustls::NamedGroup;
+use rustls::crypto::CryptoProvider;
 use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{CertificateDer, ServerName};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -198,7 +200,8 @@ async fn a_request_reaches_its_app_on_the_host_that_runs_it() {
     let caches = Mutex::new(BTreeMap::from(caches));
     let acme = |domain: &str| {
         let cache = caches.lock().expect("the caches").remove(domain);
-        AcmeConfig::new([domain]).cache(cache.expect("a cache of each domain"))
+        AcmeConfig::new_with_crypto_provider([domain], identity::tls::provider())
+            .cache(cache.expect("a cache of each domain"))
     };
     let edge = Gateway::with_acme(gateway.clone(), &routes, local, acme).expect("a gateway");
     let mut bound = BTreeMap::new();
@@ -212,8 +215,7 @@ async fn a_request_reaches_its_app_on_the_host_that_runs_it() {
     let (http_address, https_address) = (at[&80], at[&443]);
     let serving = tokio::spawn(edge.serve(bound));
 
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let mut config = rustls::ClientConfig::builder_with_provider(provider)
+    let mut config = rustls::ClientConfig::builder_with_provider(identity::tls::provider())
         .with_safe_default_protocol_versions()
         .expect("TLS")
         .with_root_certificates(roots)
@@ -322,4 +324,74 @@ async fn a_request_reaches_its_app_on_the_host_that_runs_it() {
 
     serving.abort();
     router.shutdown().await.expect("the router stops");
+}
+
+// The gateway's TLS selects X25519MLKEM768 for a client that offers it, as locket's provider
+// does, and X25519 for a client that offers X25519 alone, as a browser without the hybrid.
+#[tokio::test(flavor = "multi_thread")]
+async fn tls_selects_the_hybrid_and_accepts_x25519_alone() {
+    let lookup = MemoryLookup::new();
+    let gateway = endpoint(1, &lookup).await;
+    let name = "edge".parse::<identity::Name>().expect("a name");
+    let id = gateway.id().to_string().parse().expect("a host's id");
+    let routes = process::Gateway {
+        hosts: BTreeMap::from([(name.clone(), id)]),
+        routes: BTreeMap::from([(
+            LOCAL.to_owned(),
+            process::Route {
+                app: "local".to_owned(),
+                hosts: vec![name],
+            },
+        )]),
+        listeners: BTreeMap::new(),
+    };
+    let local = Origin::new(BTreeMap::from([(LOCAL.to_owned(), echo("local"))]), |_| {
+        false
+    });
+    let cache = TestCache::<std::io::Error>::new();
+    let mut roots = rustls::RootCertStore::empty();
+    let certificate = CertificateDer::from_pem_slice(cache.ca_pem().as_bytes());
+    roots.add(certificate.expect("a CA")).expect("a root");
+    let cache = Mutex::new(Some(cache));
+    let acme = |domain: &str| {
+        let cache = cache.lock().expect("the cache").take();
+        AcmeConfig::new_with_crypto_provider([domain], identity::tls::provider())
+            .cache(cache.expect("one domain's cache"))
+    };
+    let edge = Gateway::with_acme(gateway.clone(), &routes, local, acme).expect("a gateway");
+    let mut bound = BTreeMap::new();
+    for port in edge.ports() {
+        bound.insert(port, bind().await);
+    }
+    let https = bound[&443].local_addr().expect("an address");
+    let serving = tokio::spawn(edge.serve(bound));
+
+    let mut x25519 = CryptoProvider::clone(&identity::tls::provider());
+    x25519
+        .kx_groups
+        .retain(|group| group.name() == NamedGroup::X25519);
+    for (provider, selected) in [
+        (identity::tls::provider(), NamedGroup::X25519MLKEM768),
+        (Arc::new(x25519), NamedGroup::X25519),
+    ] {
+        let config = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .expect("TLS")
+            .with_root_certificates(roots.clone())
+            .with_no_client_auth();
+        let connector = TlsConnector::from(Arc::new(config));
+        // The certificate is the test cache's once its state has loaded it; until then the
+        // handshake fails.
+        let tls = loop {
+            let tcp = TcpStream::connect(https).await.expect("a connection");
+            let server = ServerName::try_from(LOCAL.to_owned()).expect("a name");
+            if let Ok(tls) = connector.connect(server, tcp).await {
+                break tls;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        };
+        let group = tls.get_ref().1.negotiated_key_exchange_group();
+        assert_eq!(group.map(|group| group.name()), Some(selected));
+    }
+    serving.abort();
 }

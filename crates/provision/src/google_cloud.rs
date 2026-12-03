@@ -378,8 +378,8 @@ impl<'a> Client<'a> {
 
     /// Returns the client of `locket`'s objects in `project` with `credentials`, against Compute
     /// at `compute`, Cloud Storage at `storage` and IAM at `iam`, whose hosts' disks `images`
-    /// gives, when given. The SDK's HTTP client takes rustls's default provider, which this
-    /// installs as ring.
+    /// gives, when given. The SDK's HTTP clients take rustls's process default provider
+    /// ([`identity::tls::install`]).
     pub(crate) fn at(
         project: &str,
         locket: Locket,
@@ -387,7 +387,6 @@ impl<'a> Client<'a> {
         (compute, storage, iam): (&str, &str, &str),
         images: Option<&'a dyn Images>,
     ) -> Client<'a> {
-        http::install_ring();
         Client {
             project: project.to_owned(),
             locket,
