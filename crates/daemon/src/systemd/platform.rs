@@ -93,9 +93,17 @@ impl Systemd {
     }
 }
 
+/// The host's credential on its ESP, which `locket.service` loads as `locket`.
+const CREDENTIAL: &str = "/boot/locket";
+
 impl Platform for Systemd {
     fn state(&self) -> &Path {
         &self.state
+    }
+
+    /// Returns `/boot/locket`, the credential on the ESP that `locket.service` loads.
+    fn credential(&self) -> Option<&Path> {
+        Some(Path::new(CREDENTIAL))
     }
 
     fn ready(&self) -> Result<()> {

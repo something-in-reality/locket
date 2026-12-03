@@ -88,6 +88,15 @@ pub trait Platform: Send + Sync + 'static {
         }
     }
 
+    /// Returns the file the service manager loads the host's credential from at the process's
+    /// start, which the process writes again on the relay a declaration states ([`relay`]); none
+    /// where the credential derives from the machine's membership at each start, as on a Mac.
+    ///
+    /// [`relay`]: crate::relay
+    fn credential(&self) -> Option<&Path> {
+        None
+    }
+
     /// Returns the socket of the nix daemon that holds the machine's store, [`Daemon::SOCKET`].
     fn store(&self) -> &Path {
         Path::new(Daemon::SOCKET)

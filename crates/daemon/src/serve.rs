@@ -21,6 +21,7 @@ use tracing_subscriber::EnvFilter;
 
 use crate::install::Installer;
 use crate::platform::{Bound, Platform};
+use crate::relay;
 use crate::seat::Seat;
 use crate::secrets;
 use crate::tasks::backoff::Backoff;
@@ -173,6 +174,12 @@ pub async fn serve(
             leading,
         );
         tasks.spawn(converge.run(folds.clone(), reloads, Backoff::new(first)));
+        if let Some(path) = platform.credential() {
+            let held = Credential::try_from(credential.to_bytes().as_slice())?;
+            let path = path.to_owned();
+            let folds = folds.clone();
+            tasks.spawn(async move { relay::follow(folds, held, &path).await });
+        }
         if let Some(store) = &store {
             let tags = blobs::Tags::new(store.clone(), host);
             tasks.spawn(tags.run(folds.clone(), Backoff::new(first)));

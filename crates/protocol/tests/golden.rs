@@ -101,6 +101,41 @@ fn declaration_is_the_known_answer() {
     );
 }
 
+// Version 2, a declaration that states its relay: version 1's fields (a topology of one host,
+// the log's and the object host, no builder and no topics, and no builds), then the relay as an
+// option of its URL's string; n0's relays are the absent option. A declaration that states none
+// is version 1's bytes, and both decode.
+#[test]
+fn a_declaration_stating_its_relay_is_version_2() {
+    let server = name("server");
+    let roles = Roles::new(vec![server.clone()], vec![]).expect("the roles");
+    let topology =
+        Topology::new(BTreeMap::from([(server, id(SERVER))]), roles).expect("a topology");
+    let declaration = Declaration::new(topology, BTreeMap::new()).expect("a declaration");
+    let server = string("server");
+    let fields = format!("01{server}{SERVER}{server}01{server}000000");
+    known(&declaration, &format!("00{fields}"));
+    assert_eq!(declaration.relay(), None);
+    let url = "https://relay.example.org/";
+    let relayed = declaration
+        .clone()
+        .with_relay(Some(url.parse().expect("a URL")));
+    known(&relayed, &format!("01{fields}01{}", string(url)));
+    assert_eq!(
+        relayed.relay().flatten().map(|relay| relay.as_str()),
+        Some(url)
+    );
+    let n0 = declaration.with_relay(None);
+    known(&n0, &format!("01{fields}00"));
+    assert_eq!(n0.relay(), Some(None));
+    let later = hex::decode(format!("02{fields}00")).expect("the vector is hex");
+    let refused = Declaration::decode(&later).expect_err("version 3");
+    assert!(
+        matches!(refused, identity::Error::Version { found: 3, .. }),
+        "{refused}"
+    );
+}
+
 // A declaration's bytes whose build is of a host the topology lacks, or names a builder its roles
 // lack, fail to decode: serde reads a declaration through `Declaration::new`, which refuses both.
 #[test]

@@ -113,8 +113,10 @@ The declaration keeps five rules:
   a Mac derives its own from the key. `deploy` holds each NixOS host's credential to the derived one
   over `locket ssh root@<host>`: one that differs is rewritten and the host's process restarted
   (`diff` shows `~ <host>` with `credential`); an unreachable host is listed and checked by the next
-  `deploy`. A host admits the hosts the newest `Declaration` names and any `locket` the locket's key
-  signed.
+  `deploy`. A NixOS host also holds its credential to the relay the newest `Declaration` states
+  (version 2): on a difference it writes `/boot/locket` again on that relay and ends, and systemd
+  starts it on it (`daemon::relay`). A renamed host or locket is another one, created anew. A host
+  admits the hosts the newest `Declaration` names and any `locket` the locket's key signed.
 - **Hosts.** Every host runs `locket daemon`, one process over its service manager (systemd on
   NixOS, launchd on a Mac), which follows the log, switches the host and reports what it runs. Each
   kind of machine comes to exist one way (`bin/locket/src/create.rs`): a Mac by `deploy` on it; a
@@ -268,7 +270,12 @@ holder's hand-over; reads served by a replica; moving the log to a host the same
 trial activation on macOS; tunables; compaction of the `progress` topic, whose superseded records
 the log keeps; catching a record two lockets of a chain both derive; removing a Resend domain whose
 host's previous system the machine running `deploy` does not hold or whose key no longer opens; a
-mark on a Resend domain, so two lockets sharing one Resend team remove each other's domains.
+mark on a Resend domain, so two lockets sharing one Resend team remove each other's domains. The
+credential's second release: this one reads a `Declaration` stating its relay (version 2) and
+writes version 1; the next has `deploy` state the relay (`Declaration::with_relay`), publish a
+relay change through the old relay and have `diff` wait on each host's `Status` on the new one,
+and deletes `bin/locket/src/credentials.rs`, its `Remote`, and the `credential` change of `diff`;
+the release after reads version 2 alone and drops version 1's `Fields`/`First`.
 Stored on purpose: a host's journal cursor and a switch's trial, and the mode of a log's store.
 
 ## Invariants

@@ -186,6 +186,34 @@ impl Credential {
     pub fn relay(&self) -> Option<&RelayUrl> {
         self.contents.relay.as_ref()
     }
+
+    /// Returns the credential of the same host and locket on `relay`, the relay the locket now
+    /// declares, or `None` for n0's relays.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::{Credential, Names, Root, Seed};
+    ///
+    /// let root = Seed::<Root>::generate();
+    /// let names = Names { locket: "dev".parse()?, host: "dev-3".parse()? };
+    /// let credential = Credential::new(&root, names.clone(), None);
+    /// let relay = "https://relay.example.org".parse()?;
+    /// let moved = credential.with_relay(Some(relay));
+    /// let minted = Credential::new(&root, names, moved.relay().cloned());
+    /// assert_eq!(moved.to_bytes(), minted.to_bytes());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn with_relay(self, relay: Option<RelayUrl>) -> Self {
+        Credential {
+            contents: Contents {
+                relay,
+                ..self.contents
+            },
+            ..self
+        }
+    }
 }
 
 impl TryFrom<&[u8]> for Credential {

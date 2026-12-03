@@ -52,6 +52,7 @@
 pub mod darwin;
 mod install;
 mod platform;
+mod relay;
 mod seat;
 mod secrets;
 mod serve;
