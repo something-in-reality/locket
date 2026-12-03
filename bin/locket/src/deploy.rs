@@ -585,7 +585,8 @@ impl Plan {
 }
 
 /// What the machines section acts through once its plan is answered: the locket and its log,
-/// the local nix daemon, the closures held in memory and the derivations whose closures are not,
+/// the local nix daemon, the closures held in memory and the builds of the newest `Declaration`
+/// the plan keeps,
 /// this Mac as its darwin host, the hosts' credentials, and the log's folds when the log answered
 /// the plan.
 struct Context<'a> {
@@ -595,7 +596,7 @@ struct Context<'a> {
     daemon: &'a mut Daemon,
     store: Store,
     held: Vec<TempTag>,
-    reused: Vec<Derivation<System>>,
+    reused: Vec<Build>,
     mac: Option<Mac<'a>>,
     log: Log,
     folds: Option<Folds>,
@@ -746,9 +747,9 @@ impl<'a> Context<'a> {
             }
         }
         let newest = against.newest().map(|newest| &newest.payload);
-        // A host whose system the newest declaration names keeps that build's closure, which the
-        // object hosts hold; the closure of any other is added to the store, in order, through
-        // the one daemon.
+        // A host whose system the newest declaration names keeps that build, which the store
+        // hosts hold; the closure of any other is added to the store, in order, through the one
+        // daemon.
         let mut builds = BTreeMap::new();
         let mut held = Vec::new();
         let mut reused = Vec::new();
@@ -758,17 +759,11 @@ impl<'a> Context<'a> {
             let sealed = required.secrets.opened.sealed();
             read.extend(sealed.map(|secret| secret.associated_data[0].clone()));
             requirements.insert(host.clone(), required);
-            let named = newest
-                .and_then(|newest| newest.builds().get(&id))
-                .filter(|named| named.system() == System::from(&derivation));
-            let build = match named {
-                Some(named) => {
-                    reused.push(derivation.clone());
-                    Build {
-                        derivation,
-                        closure: named.closure,
-                        builder,
-                    }
+            let named = newest.and_then(|newest| newest.builds().get(&id));
+            let build = match reuse(named, &derivation, builder) {
+                Some(build) => {
+                    reused.push(build.clone());
+                    build
                 }
                 None => {
                     let (build, tag) = add(&store, derivation, builder, daemon)
@@ -953,7 +948,7 @@ impl Plan {
 
 /// What publishing acts through once every absent machine this run can make exists: the plan
 /// answered, the locket and its log, the local nix daemon, the closures held in memory and the
-/// derivations whose closures are not, and the log's folds.
+/// builds of the newest `Declaration` the plan keeps, and the log's folds.
 struct Created<'a> {
     plan: Plan,
     declaration: &'a declaration::Locket,
@@ -961,7 +956,7 @@ struct Created<'a> {
     daemon: &'a mut Daemon,
     store: Store,
     held: Vec<TempTag>,
-    reused: Vec<Derivation<System>>,
+    reused: Vec<Build>,
     log: Log,
     folds: Folds,
 }
@@ -1025,21 +1020,18 @@ impl Created<'_> {
             .map(EndpointId::from)
             .collect();
 
-        // The closures of the systems the log's declaration names are served from this store too,
-        // for an object host to fetch.
-        for derivation in reused {
-            let (_, tag) = closure::add(&store, derivation.drv_path(), daemon)
-                .await
-                .with_context(|| {
-                    format!("failed to add `{}` to the store", derivation.drv_path())
-                })?;
-            held.push(tag);
+        // The store hosts hold the closures of the builds the plan keeps; this store serves each
+        // this machine holds too, for a store host new to the locket. A closure this machine does
+        // not hold is not its to serve, so its failure to add is dropped.
+        for build in &reused {
+            if let Ok((_, tag)) = closure::add(&store, build.derivation.drv_path(), daemon).await {
+                held.push(tag);
+            }
         }
         let router = Router::builder(reach.endpoint().clone())
             .accept(object::ALPN, store.clone())
             .spawn();
-        let builds = record.builds().values();
-        let closures: BTreeSet<Closure> = builds.map(|build| build.closure).collect();
+        let closures = added(record, &reused);
         let planned = newest.map(|newest| newest.offset);
         let mut writer = log.writer().after(planned);
         let appended = writer.append(record).await.map_err(|error| match error {
@@ -1116,6 +1108,32 @@ async fn add(
         builder,
     };
     Ok((build, tag))
+}
+
+/// Returns the build of a host whose system evaluates to `derivation`, built by `builder`, kept
+/// from `named`, the newest `Declaration`'s build of it, when that builds the same system: its
+/// derivation and closure whole, as the store hosts hold them. `None` when there is no such build.
+fn reuse(
+    named: Option<&Build>,
+    derivation: &Derivation<System>,
+    builder: Option<Id<Host>>,
+) -> Option<Build> {
+    let named = named.filter(|named| named.system() == System::from(derivation))?;
+    Some(Build {
+        builder,
+        ..named.clone()
+    })
+}
+
+/// Returns the closures of `record` that this run added: each but those of `reused`, the builds
+/// the plan keeps from the newest `Declaration`.
+fn added(record: &Declaration, reused: &[Build]) -> BTreeSet<Closure> {
+    let builds = record.builds().values();
+    let kept = |closure: &Closure| reused.iter().any(|build| build.closure == *closure);
+    builds
+        .map(|build| build.closure)
+        .filter(|closure| !kept(closure))
+        .collect()
 }
 
 /// Returns the name of the first of `object_hosts` to hold every one of `closures`, which `store`
@@ -1461,6 +1479,35 @@ pub(crate) mod tests {
         let hash = format!("{version}").repeat(32);
         let path = format!("/nix/store/{hash}-nixos-system-{host}-26.11");
         nix::test_utils::system(path.parse::<StorePath>().expect("a store path"))
+    }
+
+    // A host whose system the newest `Declaration` names keeps that build whole, as the store
+    // hosts hold it, though this machine evaluates another derivation of the same system; only
+    // the closures this run adds are awaited.
+    #[test]
+    fn a_kept_build_is_the_declared_one_whole() {
+        let newest = declaration(&[("a", 1), ("b", 1)]);
+        let named = &newest.builds()[&id(A)];
+        let here = nix::test_utils::derivation(
+            "/nix/store/99999999999999999999999999999999-nixos-system-a-26.11.drv"
+                .parse()
+                .expect("a .drv"),
+            system("a", 1).store_path().clone(),
+        );
+        let kept = reuse(Some(named), &here, Some(id(B))).expect("the same system");
+        assert_eq!(kept.derivation, named.derivation);
+        assert_eq!(kept.closure, named.closure);
+        assert_eq!(kept.builder, Some(id(B)));
+        let other = nix::test_utils::derivation(
+            here.drv_path().clone(),
+            system("a", 2).store_path().clone(),
+        );
+        assert_eq!(reuse(Some(named), &other, None), None);
+        assert_eq!(reuse(None, &here, None), None);
+
+        let next = declaration(&[("a", 1), ("b", 2)]);
+        let added = added(&next, &[kept]);
+        assert_eq!(added, BTreeSet::from([next.builds()[&id(B)].closure]));
     }
 
     /// A declaration naming each of `hosts` at its version, built by `a`.
