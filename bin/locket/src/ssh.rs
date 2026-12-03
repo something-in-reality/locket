@@ -187,6 +187,8 @@ fn permitted(target: &Target, class: Class) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use expect_test::expect;
+
     use super::*;
 
     #[test]
@@ -214,10 +216,7 @@ mod tests {
         permitted(&target("laptop"), Class::Darwin).expect("the primary user on a Mac");
         permitted(&target("dyl@laptop"), Class::Darwin).expect("a user on a Mac");
         let refused = permitted(&target("root@laptop"), Class::Darwin).expect_err("root on a Mac");
-        assert_eq!(
-            refused.to_string(),
-            "user `root` not permitted on host `laptop`"
-        );
+        expect!["user `root` not permitted on host `laptop`"].assert_eq(&refused.to_string());
     }
 
     // A guest is reached through its hypervisor when `connect` answers, its first byte kept;

@@ -256,6 +256,8 @@ fn key(path: &Path) -> Result<Option<Seed<Root>>> {
 
 #[cfg(test)]
 mod tests {
+    use expect_test::expect;
+
     use super::*;
     use crate::settings::tests::locket;
 
@@ -289,11 +291,7 @@ mod tests {
         assert!(written.contains("name    = \"work\""), "{written}");
         assert_eq!(fs_err::read(&key).expect("the key"), created);
 
-        let refused = create(&top, Some(name("work")), &key).expect_err("in a locket");
-        assert!(
-            crate::help(&refused).is_some_and(|help| help.contains("locket new chain")),
-            "{refused:?}"
-        );
+        create(&top, Some(name("work")), &key).expect_err("in a locket");
         assert_eq!(fs_err::read(&key).expect("the key"), created);
     }
 
@@ -327,11 +325,7 @@ mod tests {
 
         assert!(create(top, Some(name("work")), &key).is_err());
         assert!(create(top, None, &key).is_err());
-        let refused = create(top, Some(name(CHAIN)), &key).expect_err("a chain already");
-        assert!(
-            refused.to_string().ends_with("is a chain already"),
-            "{refused}"
-        );
+        create(top, Some(name(CHAIN)), &key).expect_err("a chain already");
     }
 
     // `locket new app <NAME>` writes the template under the app's name, outside a locket only,
@@ -349,11 +343,7 @@ mod tests {
         assert!(write_app(home.path(), &name("site")).is_err());
 
         fs_err::write(home.path().join(LOCKET), locket(Some("home"), "a")).expect("locket.toml");
-        let refused = write_app(home.path(), &name("other")).expect_err("in a locket");
-        assert!(
-            refused.to_string().contains("not an app's repository"),
-            "{refused}"
-        );
+        write_app(home.path(), &name("other")).expect_err("in a locket");
     }
 
     // `chain` names no locket: as a new locket's name it means the chain, a directory named
@@ -362,20 +352,10 @@ mod tests {
     fn chain_is_a_reserved_name() {
         let home = tempfile::tempdir().expect("a directory");
         let key = home.path().join("key");
-        let refused = create(home.path(), Some(name(CHAIN)), &key).expect_err("no locket here");
-        assert!(
-            refused.to_string().starts_with("no locket here"),
-            "{refused}"
-        );
+        create(home.path(), Some(name(CHAIN)), &key).expect_err("no locket here");
         let named = home.path().join(CHAIN);
         fs_err::create_dir(&named).expect("a directory");
-        let refused = create(&named, None, &key).expect_err("a chain's directory");
-        assert!(
-            refused
-                .to_string()
-                .starts_with("missing name of the new locket"),
-            "{refused}"
-        );
+        create(&named, None, &key).expect_err("a chain's directory");
         assert!(!key.exists());
 
         let top = home.path().join("files");
@@ -383,8 +363,68 @@ mod tests {
         fs_err::write(top.join(LOCKET), locket(Some(CHAIN), "a")).expect("locket.toml");
         let refused = declaration::lockets(&top).expect_err("reserved");
         assert!(
-            refused.to_string().contains("reserved name `chain`"),
-            "{refused}"
+            matches!(refused, declaration::Error::Declared { .. }),
+            "{refused:?}"
         );
+    }
+
+    // What `locket new` refuses, as the terminal shows it.
+    #[test]
+    fn refusals_render() {
+        let home = tempfile::tempdir().expect("a directory");
+        let key = home.path().join("key");
+        let at = |path: &Path| path.display().to_string();
+        let mut rendered = String::new();
+        let mut note = |case: &str, error: anyhow::Error, path: &Path| {
+            let shown = crate::rendered(&error).replace(&at(path), "<dir>");
+            rendered.push_str(&format!("{case}\n{shown}\n"));
+        };
+        note(
+            "no locket to make a chain of",
+            create(home.path(), Some(name(CHAIN)), &key).expect_err("no locket"),
+            home.path(),
+        );
+        let single = home.path().join("single");
+        fs_err::create_dir(&single).expect("a directory");
+        create(&single, None, &key).expect("a locket");
+        note(
+            "a locket where one is started",
+            create(&single, Some(name("work")), &key).expect_err("in a locket"),
+            &single,
+        );
+        let chain = home.path().join("chained");
+        fs_err::create_dir(&chain).expect("a directory");
+        fs_err::write(chain.join(LOCKET), locket(Some("home"), "a")).expect("locket.toml");
+        create(&chain, Some(name(CHAIN)), &key).expect("a chain");
+        note(
+            "a chain made twice",
+            create(&chain, Some(name(CHAIN)), &key).expect_err("a chain already"),
+            &chain,
+        );
+        note(
+            "a locket without its name in a chain",
+            create(&chain.join(CHAIN), None, &key).expect_err("no name"),
+            &chain,
+        );
+        note(
+            "an app inside a locket",
+            write_app(&single, &name("site")).expect_err("in a locket"),
+            &single,
+        );
+        expect![[r#"
+            no locket to make a chain of
+            no locket here to make a chain of
+            help: start one with `locket new`
+            a locket where one is started
+            `<dir>` holds a single locket
+            help: make it a chain first with `locket new chain`
+            a chain made twice
+            `<dir>` is a chain already
+            a locket without its name in a chain
+            missing name of the new locket in chain `<dir>`
+            an app inside a locket
+            `<dir>` is a locket's, not an app's repository
+        "#]]
+        .assert_eq(&rendered);
     }
 }

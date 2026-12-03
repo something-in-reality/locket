@@ -157,6 +157,7 @@ pub(crate) async fn warn_skipped(log: &Log, at: impl Display) -> Result<()> {
 mod tests {
     use std::collections::BTreeMap;
 
+    use expect_test::expect;
     use identity::{Format as _, Name};
 
     use super::*;
@@ -176,7 +177,7 @@ mod tests {
         skipped(&mut newest, record(3, &other_version));
         assert!(matches!(&newest, Some((offset, _)) if *offset == Offset::from(3)));
         let reason = newest.expect("a skipped record").1;
-        assert!(reason.contains("version"), "{reason}");
+        expect!["unsupported version 10 of a declaration: expected 1"].assert_eq(&reason);
 
         let mut newest = Some((Offset::from(3), reason));
         let name: Name = "a".parse().expect("a name");

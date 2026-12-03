@@ -82,6 +82,7 @@ uzers.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+expect-test.workspace = true
 # `test-utils`: the hosts of the in-process locket, each a process on a platform of the test's.
 daemon = { workspace = true, features = ["test-utils"] }
 # The text of the derivation fixture's hash, and of a root seed.

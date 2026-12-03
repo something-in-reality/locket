@@ -121,6 +121,7 @@ fn line<T: Display>(record: &Record<T>, topology: Option<&Topology>) -> String {
 mod tests {
     use std::collections::BTreeMap;
 
+    use expect_test::expect;
     use identity::Name;
     use log::Offset;
     use protocol::Roles;
@@ -178,14 +179,11 @@ mod tests {
             }
         };
         let skipped = line(&shown(undecoded(&[9])), Some(&topology()));
-        let expected = "42 2026-11-18T09:30:00Z dev-3 skipped: ";
-        assert!(skipped.starts_with(expected), "{skipped}");
-        assert!(skipped.contains("version"), "{skipped}");
         let read = line(&shown(undecoded(&record(DEV_3).payload.encode())), None);
-        assert_eq!(
-            read,
-            format!("42 2026-11-18T09:30:00Z locket running {SYSTEM}")
-        );
+        expect![[r#"
+            42 2026-11-18T09:30:00Z dev-3 skipped: unsupported version 10 of a status: expected 1
+            42 2026-11-18T09:30:00Z locket running /nix/store/zcc3z2y8968rngbmsmwl6lbcpbwhplmg-nixos-system-dev-3-26.11
+        "#]].assert_eq(&format!("{skipped}\n{read}\n"));
     }
 
     // A record reads as its offset, its time to the second, its author and its payload's

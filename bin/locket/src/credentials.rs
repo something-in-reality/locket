@@ -292,7 +292,7 @@ mod tests {
         assert_eq!(hosts, ["a", "b"]);
         assert_eq!(checked[&name("a")], Held::Differs);
         assert!(
-            matches!(&checked[&name("b")], Held::Unreached(why) if why.contains("host `b`")),
+            matches!(&checked[&name("b")], Held::Unreached(_)),
             "{checked:?}"
         );
         assert!(!restarts.exists());

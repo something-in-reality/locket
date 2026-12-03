@@ -390,6 +390,8 @@ fn base(
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use expect_test::expect;
+
     use super::*;
 
     /// A locket's file declaring host `host`: `locket.toml` when it states `name`.
@@ -432,20 +434,14 @@ pub(crate) mod tests {
         let top = chain.path();
         fs_err::create_dir_all(top.join(CHAIN)).expect("chain/");
         assert_eq!(at(top).top().expect("found"), top);
-        assert_eq!(
-            at(top).locket(top, None).expect_err("none").to_string(),
-            "no locket in `chain/`"
-        );
+        at(top).locket(top, None).expect_err("none");
         fs_err::write(top.join("chain/home.toml"), locket(None, "a")).expect("a locket");
         fs_err::write(top.join("chain/home.lock"), "{}").expect("its lock");
         let found = at(top).locket(top, None).expect("the only locket");
         assert_eq!(found, (name("home"), top.join("chain/home.toml")));
         fs_err::write(top.join("chain/work.toml"), locket(None, "b")).expect("a locket");
         if !terminal::is_terminal() {
-            assert_eq!(
-                at(top).locket(top, None).expect_err("two").to_string(),
-                "several lockets (`home`, `work`)"
-            );
+            at(top).locket(top, None).expect_err("two");
         }
         let found = at(top)
             .locket(top, Some(&name("work")))
@@ -453,10 +449,7 @@ pub(crate) mod tests {
         assert_eq!(found, (name("work"), top.join("chain/work.toml")));
 
         let outside = tempfile::tempdir().expect("a directory");
-        assert_eq!(
-            at(outside.path()).top().expect_err("outside").to_string(),
-            "not in a locket: no locket.toml or chain/ here or above"
-        );
+        at(outside.path()).top().expect_err("outside");
     }
 
     // A host is found in the one locket of the chain that declares it; a host several declare
@@ -475,24 +468,12 @@ pub(crate) mod tests {
             settings.locket_of(top, &host("a")).expect("one").0,
             name("home")
         );
-        assert_eq!(
-            settings
-                .locket_of(top, &host("b"))
-                .expect_err("two")
-                .to_string(),
-            "host `b` is in lockets `test`, `work`"
-        );
+        settings.locket_of(top, &host("b")).expect_err("two");
         assert_eq!(
             settings.locket_of(top, &host("work/b")).expect("named").0,
             name("work")
         );
-        assert_eq!(
-            settings
-                .locket_of(top, &host("c"))
-                .expect_err("none")
-                .to_string(),
-            "unknown host `c` in `chain/`"
-        );
+        settings.locket_of(top, &host("c")).expect_err("none");
         assert_eq!(host("work/b").to_string(), "work/b");
         assert!("work/".parse::<HostRef>().is_err());
         assert!("/b".parse::<HostRef>().is_err());
@@ -552,25 +533,13 @@ log = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
             here.source_from(outside.path(), &membership, Some(&name("dev"))),
             Ok(Source::Membership(_))
         ));
-        let refused = here
-            .source_from(outside.path(), &membership, Some(&name("prod")))
+        here.source_from(outside.path(), &membership, Some(&name("prod")))
             .expect_err("another locket");
-        assert_eq!(
-            refused.to_string(),
-            "unknown locket `prod`: this machine belongs to `dev`"
-        );
-        let refused = here
-            .source_from(outside.path(), &none, None)
+        here.source_from(outside.path(), &none, None)
             .expect_err("neither");
-        assert_eq!(
-            refused.to_string(),
-            "not in a locket: no locket.toml or chain/ here or above, and this machine belongs \
-             to no locket"
-        );
-        let refused = at(outside.path())
+        at(outside.path())
             .source_from(top, &membership, None)
             .expect_err("-C outside");
-        assert!(refused.to_string().starts_with("not in a locket: "));
     }
 
     // The key is `LOCKET_KEY`, else `locket/key` below the configuration directory:
@@ -612,11 +581,61 @@ log = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
     fn missing_key_names_locket_new_and_creates_none() {
         let dir = tempfile::tempdir().expect("a directory");
         let path = dir.path().join("key");
-        let refused = read(&path).expect_err("no key");
-        assert_eq!(
-            refused.to_string(),
-            format!("no key at `{}`", path.display())
-        );
+        read(&path).expect_err("no key");
         assert!(!path.exists());
+    }
+
+    // What the settings refuse, as the terminal shows it.
+    #[test]
+    fn refusals_render() {
+        let chain = tempfile::tempdir().expect("a directory");
+        let top = chain.path();
+        fs_err::create_dir_all(top.join(CHAIN)).expect("chain/");
+        let host = |text: &str| text.parse::<HostRef>().expect("a host");
+        let settings = at(top);
+        let mut rendered = String::new();
+        let mut note = |case: &str, error: anyhow::Error| {
+            rendered.push_str(&format!("{case}\n{}\n", crate::rendered(&error)));
+        };
+        note("no locket", settings.locket(top, None).expect_err("none"));
+        fs_err::write(top.join("chain/home.toml"), locket(None, "a")).expect("a locket");
+        fs_err::write(top.join("chain/work.toml"), locket(None, "b")).expect("a locket");
+        fs_err::write(top.join("chain/test.toml"), locket(None, "b")).expect("a locket");
+        note(
+            "a host of two lockets",
+            settings.locket_of(top, &host("b")).expect_err("two"),
+        );
+        note(
+            "an unknown host",
+            settings.locket_of(top, &host("c")).expect_err("none"),
+        );
+        let outside = tempfile::tempdir().expect("a directory");
+        note(
+            "outside a locket",
+            at(outside.path()).top().expect_err("outside"),
+        );
+        let key = outside.path().join("key");
+        let shown = crate::rendered(&read(&key).expect_err("no key"));
+        rendered.push_str(&format!(
+            "no key\n{}\n",
+            shown.replace(&key.display().to_string(), "<key>")
+        ));
+        expect![[r#"
+            no locket
+            no locket in `chain/`
+            help: add one with `locket new <NAME>`
+            a host of two lockets
+            host `b` is in lockets `test`, `work`
+            help: name one as `<LOCKET>/b`
+            an unknown host
+            unknown host `c` in `chain/`
+            outside a locket
+            not in a locket: no locket.toml or chain/ here or above
+            help: run `locket new`
+            no key
+            no key at `<key>`
+            help: create one with `locket new`
+        "#]]
+        .assert_eq(&rendered);
     }
 }

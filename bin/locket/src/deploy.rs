@@ -1293,6 +1293,7 @@ pub(crate) mod tests {
     use std::path::PathBuf;
 
     use build::SecretRequirements;
+    use expect_test::expect;
     use identity::UserName;
     use log::Offset;
     use nix::StorePath;
@@ -1321,13 +1322,9 @@ pub(crate) mod tests {
                 .map(|(host, _)| (name(host), name(builder)))
                 .collect()
         };
-        let refusal = building(&topology(&["a"]), &assigned("b"))
-            .expect_err("b holds no builder role")
-            .to_string();
-        assert!(
-            refusal.starts_with("host `b` builds the systems of `a`, `b`"),
-            "{refusal}"
-        );
+        let refusal =
+            building(&topology(&["a"]), &assigned("b")).expect_err("b holds no builder role");
+        expect!["host `b` builds the systems of `a`, `b`, `client`, `laptop`, `old` but runs no system with the `builder` role, so nothing would build them: deploy first with `b` in `builder` after a builder of its platform that runs the role, which builds `b`'s system with it, then deploy this locket"].assert_eq(&refusal.to_string());
         assert!(building(&topology(&["a", "b"]), &assigned("b")).is_ok());
         assert!(building(&topology(&["a"]), &assigned("a")).is_ok());
         let new: BTreeMap<Name, Name> = BTreeMap::from([(name("a"), name("new"))]);
@@ -1392,13 +1389,8 @@ pub(crate) mod tests {
         assert!(kept(&empty.borrow(), &moved_to_b).is_ok());
         let unreported = reported(&[A]);
         assert!(kept(&unreported.borrow(), &kept_at_a).is_ok());
-        assert_eq!(
-            kept(&unreported.borrow(), &moved_to_b)
-                .expect_err("the move refused")
-                .to_string(),
-            "host `b` has not reported to the log; deploy with `a` first in `store` first, so `b` \
-             joins, then name `b` first in the next deploy"
-        );
+        let refusal = kept(&unreported.borrow(), &moved_to_b).expect_err("the move refused");
+        expect!["host `b` has not reported to the log; deploy with `a` first in `store` first, so `b` joins, then name `b` first in the next deploy"].assert_eq(&refusal.to_string());
         let both = reported(&[A, B]);
         assert!(kept(&both.borrow(), &moved_to_b).is_ok());
     }
@@ -1420,25 +1412,21 @@ pub(crate) mod tests {
         assert!(held(Some(&membership("prod", B, "")), &installed).is_ok());
         assert!(held(Some(&installed), &membership("dev", B, relay)).is_ok());
         let moved = held(Some(&installed), &membership("dev", A, "")).expect_err("the relay moved");
-        assert_eq!(
-            moved.to_string(),
-            "relay n0's differs from `https://relay.example.org/`, which this machine's \
-             membership pins at `/etc/locket/membership.toml`; moving the relay is not built"
-        );
+        expect!["relay n0's differs from `https://relay.example.org/`, which this machine's membership pins at `/etc/locket/membership.toml`; moving the relay is not built"].assert_eq(&moved.to_string());
     }
 
     // With no object host reachable, the error names each one's refusal, or, when `[roles]`
     // names none, says so.
     #[test]
     fn no_object_host_reachable_names_why() {
-        assert_eq!(unreached(&[]).to_string(), "missing host of role `store`");
         let refusals = [String::from(
             "timed out connecting to store host `a` after 5s",
         )];
-        assert_eq!(
-            unreached(&refusals).to_string(),
-            "no store host reachable: timed out connecting to store host `a` after 5s"
-        );
+        expect![[r#"
+            missing host of role `store`
+            no store host reachable: timed out connecting to store host `a` after 5s
+        "#]]
+        .assert_eq(&format!("{}\n{}\n", unreached(&[]), unreached(&refusals)));
     }
 
     /// A store in a temporary directory, the daemon serving it over its standard streams, and its

@@ -108,6 +108,15 @@ pub(crate) fn failed(subject: &str, error: &anyhow::Error) {
     }
 }
 
+/// Returns `error` as `failed` prints it: its chain, then its help on a line of its own.
+#[cfg(test)]
+pub(crate) fn rendered(error: &anyhow::Error) -> String {
+    match help(error) {
+        Some(help) => format!("{error:?}\nhelp: {help}"),
+        None => format!("{error:?}"),
+    }
+}
+
 /// Prints `help` to standard error as rustc prints advice: a line of its own after `help:`.
 pub(crate) fn advise(help: &str) {
     let style = anstyle::Style::new().bold();
@@ -547,6 +556,8 @@ pub(crate) fn output(error: io::Error) -> anyhow::Error {
 
 #[cfg(test)]
 mod tests {
+    use expect_test::expect;
+
     use super::*;
 
     fn parse(line: &[&str]) -> Result<Arguments, clap::Error> {
@@ -585,15 +596,60 @@ mod tests {
             ]
         );
         assert!(help.trim_end().ends_with(PLUMBING), "{help}");
-        assert!(help.contains("-C <DIR>"), "{help}");
         let every = every_command().render_help().to_string();
-        for plumbing in ["log", "daemon", "help"] {
-            assert!(
-                every.contains(&format!("  {plumbing} ")),
-                "{plumbing}: {every}"
-            );
-        }
         assert!(!every.contains(PLUMBING), "{every}");
+        expect![[r#"
+            Run your machines and accounts
+
+            Usage: locket [OPTIONS] <COMMAND>
+
+            Commands:
+              deploy  Deploy the locket
+              diff    Show what would change
+              status  Show hosts
+              ssh     Connect to a host
+              new     Start a locket, a chain or an app
+              seal    Seal a secret
+              update  Update pinned inputs
+              build   Build flake outputs or a host's image on a builder
+              logs    Print a host's journal
+
+            Options:
+              -C <DIR>       Run in DIR
+              -h, --help     Print help
+              -V, --version  Print version
+
+            See 'locket help --all' for the commands hosts run.
+        "#]]
+        .assert_eq(&help);
+        expect![[r#"
+            Run your machines and accounts
+
+            Usage: locket [OPTIONS] <COMMAND>
+
+            Commands:
+              deploy   Deploy the locket
+              diff     Show what would change
+              status   Show hosts
+              ssh      Connect to a host
+              new      Start a locket, a chain or an app
+              seal     Seal a secret
+              update   Update pinned inputs
+              build    Build flake outputs or a host's image on a builder
+              logs     Print a host's journal
+              log      Print the locket's log
+              help     Print the help of locket or of a command
+              daemon   Run a host's process, as its service manager does
+              switch   Switch the host to a system, and back on failure
+              sshd     Serve one sshd on the standard streams, as a guest's vsock socket does
+              secrets  Open the host's secrets below their link
+
+            Options:
+              -C <DIR>       Run in DIR
+              -h, --help     Print help
+              -V, --version  Print version
+        "#]]
+        .assert_eq(&every);
     }
 
     // A command takes `-C`, before or after its name, and its help lists its own options.
@@ -611,7 +667,33 @@ mod tests {
             .expect("log")
             .render_help()
             .to_string();
-        assert!(help.contains("--follow"), "{help}");
+        expect![[r#"
+            Print the locket's log
+
+            Usage: log [OPTIONS] <TOPIC>
+
+            Arguments:
+              <TOPIC>  Topic to print, listed below
+
+            Options:
+                  --follow  Keep printing records as they arrive
+              -h, --help    Print help
+
+            Prints one record per line: offset, time, author, payload.
+
+            Topics:
+              declaration   what deploy declared
+              deploy        the system each host was told to run
+              status        what each host reported
+              diagnostic    the journal of locket's units on each host
+
+            Examples:
+              locket log status
+              locket log diagnostic --follow
+
+            locket --help lists the options every command takes.
+        "#]]
+        .assert_eq(&help);
         for retired in [
             &["--directory", "/infrastructure", "status"][..],
             &["--seed", "/seed", "status"],
@@ -700,10 +782,7 @@ mod tests {
             .collect();
         assert_eq!(update(&["update", "nixpkgs", "alt"]), names);
         let refused = parse(&["update", "a.b"]).expect_err("no input's name");
-        assert!(
-            refused.to_string().contains("invalid input name"),
-            "{refused}"
-        );
+        assert_eq!(refused.kind(), clap::error::ErrorKind::ValueValidation);
     }
 
     #[test]

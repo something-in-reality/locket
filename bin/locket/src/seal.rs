@@ -71,6 +71,7 @@ fn moved(root: &Seed<Root>, infrastructure: &Path, from: &Path, secret: &Secret)
 
 #[cfg(test)]
 mod tests {
+    use expect_test::expect;
     use identity::Format as _;
 
     use super::*;
@@ -126,9 +127,6 @@ mod tests {
 
         let outside = Path::new("../elsewhere.secret");
         let refusal = moved(&root, infrastructure.path(), outside, &token).expect_err("outside");
-        assert!(
-            format!("{refusal:#}").contains("expected a path inside the locket's directory"),
-            "{refusal:#}"
-        );
+        expect!["failed to open secret `../elsewhere.secret`: invalid `../elsewhere.secret`: expected a path inside the locket's directory"].assert_eq(&format!("{refusal:#}"));
     }
 }
