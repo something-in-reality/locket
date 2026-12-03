@@ -266,7 +266,7 @@ fn observed(machine: &Machine<'_>, recorded: Option<Result<Trial, String>>) -> O
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::os::unix::fs::{PermissionsExt as _, symlink};
+    use std::os::unix::fs::symlink;
 
     use identity::{EndpointId, Host, Id, Name, SecretKey};
     use iroh::endpoint::presets;
@@ -277,6 +277,7 @@ mod tests {
     use protocol::{Build, Closure, Declaration, Deploy, Roles, Topology};
 
     use super::*;
+    use crate::systemd::manager;
     use crate::tasks::progress::Appender;
     use crate::tasks::report;
 
@@ -391,6 +392,8 @@ mod tests {
         host: Id<Host>,
         endpoint: Endpoint,
         process: Endpoint,
+        systemd: manager::fake::Fake,
+        manager: manager::Manager,
     }
 
     /// Binds an endpoint under the key of `seed` on loopback alone, with relays disabled.
@@ -417,14 +420,7 @@ mod tests {
             for (link, target) in [("current", running), ("booted", old), ("profile", old)] {
                 symlink(target, dir.path().join(link)).expect("a link");
             }
-            let started = dir.path().join("systemd-run");
-            let calls = format!("echo \"$@\" >> {}.calls", started.display());
-            for (program, body) in [("systemd-run", calls.as_str()), ("systemctl", "exit 3")] {
-                let program = dir.path().join(program);
-                fs_err::write(&program, format!("#!/bin/sh\n{body}\n")).expect("a script");
-                let mode = std::fs::Permissions::from_mode(0o755);
-                fs_err::set_permissions(&program, mode).expect("an executable");
-            }
+            let (systemd, manager) = manager::fake::manager().await;
             let server = Server::open(dir.path().join("log"), |_: &EndpointId, _: &str| true);
             let endpoint = bound(1).await;
             Fixture {
@@ -433,6 +429,8 @@ mod tests {
                 host: endpoint.id().to_string().parse().expect("an id"),
                 endpoint,
                 process: bound(9).await,
+                systemd,
+                manager,
             }
         }
 
@@ -450,8 +448,7 @@ mod tests {
             symlink(target, self.dir.path().join(name)).expect("a link");
         }
 
-        /// Returns this host's platform, reading the host's links and reaching systemd through
-        /// the programs standing for `systemd-run` and `systemctl`.
+        /// Returns this host's platform, reading the host's links and reaching the fake systemd.
         fn systemd(&self) -> Systemd {
             let path = |name| self.dir.path().join(name);
             Systemd {
@@ -461,8 +458,7 @@ mod tests {
                     booted: path("booted"),
                     profile: path("profile"),
                 },
-                launcher: Launcher::new(self.state())
-                    .programs(path("systemd-run"), path("systemctl")),
+                launcher: Launcher::new(self.state()).with_manager(self.manager.clone()),
             }
         }
 
@@ -599,7 +595,7 @@ mod tests {
             .await
             .expect("the confirmation's progress")
             .expect("the fold");
-        assert!(!systemd.launcher.running().await.expect("systemctl answers"));
+        assert!(!systemd.launcher.running().await.expect("systemd answers"));
         let committed = host.report(&mut systemd, &mut folds).await;
         assert_eq!(host.statuses().await, []);
         assert_eq!(host.target(&folds, &committed), Some(running.clone()));
@@ -660,8 +656,7 @@ mod tests {
 
     // A switch that ends without recording its trial, as one that fails to write it on a full
     // disk does, activated nothing: the switch fails, which the reconcile's backoff starts again,
-    // and nothing is appended. The switch is started through the program standing for
-    // `systemd-run`.
+    // and nothing is appended. The switch is started as systemd's transient unit.
     #[tokio::test]
     async fn switch_that_ends_without_its_trial_fails() {
         let (old, new) = systems();
@@ -677,8 +672,7 @@ mod tests {
         let switched = systemd.switch(&target).await;
         let failure = format!("{:#}", switched.expect_err("no trial"));
         assert!(failure.contains("without recording its trial"), "{failure}");
-        let calls = fs_err::read_to_string(host.dir.path().join("systemd-run.calls"));
-        assert_eq!(calls.expect("the unit was started").lines().count(), 1);
+        assert_eq!(host.systemd.started(), [super::super::SWITCH_UNIT]);
         assert_eq!(host.statuses().await, [Status::new(running, Ok(()))]);
         assert_eq!(host.target(&folds, &committed), Some(target));
     }

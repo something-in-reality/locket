@@ -138,6 +138,10 @@ tracing-journald = "0.3"
 sd-notify = "0.5"
 # The journal, read through libsystemd's sd-journal.
 systemd = { version = "0.11.1", default-features = false, features = ["journal"] }
+# systemd's manager over D-Bus: the proxies of its interfaces, generated from systemd's own.
+zbus_systemd = { version = "0.26201", features = ["systemd1", "zbus-async-tokio"] }
+# The D-Bus connection those proxies use, on tokio.
+zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] }
 # A unix user's and group's ids, by name.
 uzers = { version = "0.12", default-features = false }
 # A service binary's command line.

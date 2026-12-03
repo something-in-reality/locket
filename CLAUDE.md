@@ -274,7 +274,8 @@ The declaration keeps five rules:
   sealed one changes; a user's at `/run/locket/<user>/<name>`, the user's alone, linked at `path` in
   the home. A Mac's process opens its primary user's at its start. `diff` notes
   missing and unread files.
-- **The switch.** `locket switch`, a transient systemd unit, records its trial, activates as
+- **The switch.** `locket switch`, a transient systemd unit started through systemd's manager
+  over D-Bus (`daemon`'s `systemd::manager`, `zbus_systemd`'s proxies), records its trial, activates as
   `switch-to-configuration test`, and commits the profile and boot entry once the process has
   folded the log while running the target; otherwise it reactivates the previous system and the
   host appends a failed `Status`. systemd-boot's boot counting covers a system that fails at boot.

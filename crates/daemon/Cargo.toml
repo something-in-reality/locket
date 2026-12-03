@@ -73,6 +73,11 @@ irpc.workspace = true
 # The file of the secrets `locket secrets` opens.
 toml.workspace = true
 tracing-journald.workspace = true
+# systemd's manager over D-Bus: a transient unit, a reload, a unit's state.
+zbus.workspace = true
+zbus_systemd.workspace = true
+# A unit's active state, parsed from systemd's name of it.
+strum.workspace = true
 
 [dev-dependencies]
 # A test record's time.
@@ -81,3 +86,7 @@ jiff.workspace = true
 nix = { workspace = true, features = ["test-utils"] }
 # `test-util`: the journal forwarder's test pauses the clock.
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# A fake systemd manager, served over a peer-to-peer connection in process.
+zbus = { workspace = true, features = ["p2p", "service"] }

@@ -31,16 +31,17 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, anyhow, bail};
 use nix::{Profile, StorePath, System};
 use tokio::process::Command;
+use tokio::sync::OnceCell;
 use tracing::{info, warn};
 
+use super::manager::Manager;
 use super::{SWITCH_UNIT, UNIT};
 use crate::trial::{self, POLL, Phase, Trial};
 
-/// The longest `systemd-run` takes to start the switch, and `systemctl` to answer whether it
-/// runs.
+/// The longest systemd takes to start the switch, and to answer whether it runs.
 const START: Duration = Duration::from_secs(30);
 
 /// The longest setting the profile takes.
@@ -111,8 +112,8 @@ pub(crate) trait Activation {
     async fn set_profile(&self, system: &StorePath) -> Result<()>;
 }
 
-/// A NixOS host's programs: `sync`, `switch-to-configuration`, `systemctl`, and `nix-env` on the
-/// system profile.
+/// A NixOS host's programs: `sync`, `switch-to-configuration`, systemd's manager, and `nix-env`
+/// on the system profile.
 struct Programs {
     /// The system profile.
     profile: Profile,
@@ -133,9 +134,10 @@ impl Activation for Programs {
     }
 
     async fn reload(&self) -> Result<()> {
-        let mut reload = Command::new("systemctl");
-        reload.args(["reload-or-restart", UNIT]);
-        run(&mut reload, RESTART).await
+        let reloaded = async { Manager::system().await?.reload_or_restart(UNIT).await };
+        tokio::time::timeout(RESTART, reloaded)
+            .await
+            .with_context(|| format!("timed out reloading `{UNIT}` after {RESTART:?}"))?
     }
 
     fn profiled(&self) -> Result<StorePath> {
@@ -238,24 +240,21 @@ async fn commit(host: &impl Activation, system: &StorePath) -> Result<()> {
 }
 
 /// The switch's transient unit, which converge starts and asks systemd about: the host process's
-/// state directory, handed to the unit, and the programs that reach systemd.
+/// state directory, handed to the unit, and systemd's manager, connected at its first use.
 #[derive(Debug, Clone)]
 pub(crate) struct Launcher {
     /// The host process's state directory, which holds the trial.
     state: PathBuf,
-    /// The program that starts a transient unit.
-    systemd_run: PathBuf,
-    /// The program that answers whether a unit runs.
-    systemctl: PathBuf,
+    /// systemd's manager.
+    manager: OnceCell<Manager>,
 }
 
 #[cfg(test)]
 impl Launcher {
-    /// Returns this launcher reaching systemd through `systemd_run` and `systemctl`.
-    pub(crate) fn programs(self, systemd_run: PathBuf, systemctl: PathBuf) -> Self {
+    /// Returns this launcher reaching systemd through `manager`.
+    pub(crate) fn with_manager(self, manager: Manager) -> Self {
         Launcher {
-            systemd_run,
-            systemctl,
+            manager: OnceCell::new_with(Some(manager)),
             ..self
         }
     }
@@ -266,58 +265,60 @@ impl Launcher {
     pub(crate) fn new(state: PathBuf) -> Self {
         Launcher {
             state,
-            systemd_run: "systemd-run".into(),
-            systemctl: "systemctl".into(),
+            manager: OnceCell::new(),
         }
+    }
+
+    /// Returns systemd's manager, connecting to the system bus at the first call.
+    async fn manager(&self) -> Result<&Manager> {
+        self.manager.get_or_try_init(Manager::system).await
     }
 
     /// Starts `locket switch <system>` as the transient unit, as `nixos-rebuild` starts
-    /// `switch-to-configuration`, with this unit's `PATH` and the state directory as its own.
-    /// systemd holds one unit of the name, so a switch under way refuses the next.
+    /// `switch-to-configuration`, with this unit's `PATH`, `LOCALE_ARCHIVE` and `NIXOS_NO_CHECK`
+    /// and the state directory as its own, and returns once systemd has started it. systemd holds
+    /// one unit of the name, so a switch under way refuses the next.
     ///
     /// # Errors
     ///
-    /// `systemd-run` failing, and outlasting [`START`].
+    /// systemd refusing the unit or failing to start it, and outlasting [`START`].
     pub(crate) async fn start(&self, system: &System) -> Result<()> {
         let program = std::env::current_exe().context("failed to find the path of this program")?;
-        let mut command = Command::new(&self.systemd_run);
-        command
-            .arg(format!("--unit={SWITCH_UNIT}"))
-            .args(["--collect", "--no-ask-password", "--quiet"])
-            .arg("--service-type=exec")
-            .args(["-E", "PATH", "-E", "LOCALE_ARCHIVE", "-E", "NIXOS_NO_CHECK"])
-            .arg("-E")
-            .arg(format!("STATE_DIRECTORY={}", self.state.display()))
-            .arg(program)
-            .arg("switch")
-            .arg(PathBuf::from(system.store_path()))
-            .stdin(Stdio::null())
-            .kill_on_drop(true);
+        let program = program.into_os_string().into_string().map_err(|program| {
+            anyhow!("invalid program path `{}`: not UTF-8", program.display())
+        })?;
+        let command = vec![
+            program,
+            "switch".to_owned(),
+            system.store_path().to_string(),
+        ];
+        let passed = ["PATH", "LOCALE_ARCHIVE", "NIXOS_NO_CHECK"].into_iter();
+        let passed =
+            passed.filter_map(|name| Some(format!("{name}={}", std::env::var(name).ok()?)));
+        let state = format!("STATE_DIRECTORY={}", self.state.display());
+        let environment = passed.chain([state]).collect();
         info!(%system, "starting the switch");
-        let status = tokio::time::timeout(START, command.status())
+        let manager = self.manager().await?;
+        tokio::time::timeout(START, manager.start(SWITCH_UNIT, command, environment))
             .await
-            .context("systemd-run timed out")??;
-        if !status.success() {
-            bail!("systemd-run exited with {status} starting the switch to `{system}`");
-        }
-        Ok(())
+            .with_context(|| {
+                format!("timed out starting the switch to `{system}` after {START:?}")
+            })?
     }
 
-    /// Returns whether the switch's transient unit runs, as `systemctl is-active` answers.
+    /// Returns whether the switch's transient unit runs ([`ActiveState::is_running`](super::manager::ActiveState::is_running)).
     ///
     /// # Errors
     ///
-    /// `systemctl` failing to run, and outlasting [`START`].
+    /// systemd failing to answer, and outlasting [`START`].
     pub(crate) async fn running(&self) -> Result<bool> {
-        let mut command = Command::new(&self.systemctl);
-        command
-            .args(["is-active", "--quiet", SWITCH_UNIT])
-            .stdin(Stdio::null())
-            .kill_on_drop(true);
-        let status = tokio::time::timeout(START, command.status())
+        let manager = self.manager().await?;
+        let state = tokio::time::timeout(START, manager.active_state(SWITCH_UNIT))
             .await
-            .context("systemctl timed out")??;
-        Ok(status.success())
+            .with_context(|| {
+                format!("timed out reading the state of `{SWITCH_UNIT}` after {START:?}")
+            })??;
+        Ok(state.is_running())
     }
 }
 

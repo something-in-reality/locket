@@ -22,6 +22,7 @@
 //! platform; `platform`, what the process does differently on each: its state directory, its
 //! notification of the service manager, its diagnostics, what it reports of the machine and its
 //! switch; `systemd`, NixOS's under systemd: the credential, the state directory, `sd_notify`,
+//! systemd's manager over D-Bus,
 //! the journal, NixOS's links, the trial and the switch; [`darwin`], a Mac's under launchd, and
 //! its switch; `tasks`, converge, the builder, its jobs and the blob store's tags, each a reconcile that one
 //! driver runs on the log's folds; and what those share: the closure installer and the secrets.

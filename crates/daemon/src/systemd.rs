@@ -4,6 +4,7 @@
 //! transient unit ([`switch`]), and [`sshd`], the sshd a guest's vsock socket runs.
 
 mod journal;
+pub(crate) mod manager;
 mod platform;
 pub(crate) mod switch;
 

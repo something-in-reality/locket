@@ -22,8 +22,9 @@ in
       # A switch that changes the unit restarts it in place, so the process is down for its
       # restart alone.
       stopIfChanged = false;
-      # nix-env for the switch's system profile, and systemd for its transient unit. The process
-      # reaches the store through the daemon's socket alone.
+      # nix-env for the switch's system profile, and systemd's journalctl for the journal's
+      # forwarder; systemd's manager it reaches over D-Bus. The process reaches the store through
+      # the daemon's socket alone.
       path = [
         config.nix.package
         config.systemd.package
