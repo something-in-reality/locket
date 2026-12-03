@@ -291,8 +291,8 @@ mod tests {
 
         let refused = create(&top, Some(name("work")), &key).expect_err("in a locket");
         assert!(
-            refused.to_string().contains("locket new chain"),
-            "{refused}"
+            crate::help(&refused).is_some_and(|help| help.contains("locket new chain")),
+            "{refused:?}"
         );
         assert_eq!(fs_err::read(&key).expect("the key"), created);
     }
@@ -351,7 +351,7 @@ mod tests {
         fs_err::write(home.path().join(LOCKET), locket(Some("home"), "a")).expect("locket.toml");
         let refused = write_app(home.path(), &name("other")).expect_err("in a locket");
         assert!(
-            refused.to_string().contains("repository of its own"),
+            refused.to_string().contains("not an app's repository"),
             "{refused}"
         );
     }

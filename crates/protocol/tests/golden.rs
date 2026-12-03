@@ -170,7 +170,7 @@ fn declaration_naming_another_host_fails_to_decode() {
     .expect_err("a builder outside the roles");
     assert_eq!(
         refusal.to_string(),
-        format!("unknown builder `{GHOST}` for the build of `server`")
+        format!("unknown builder `{GHOST}` for build of `server`")
     );
 
     let bytes = Declaration::new(topology, BTreeMap::from([(id(SERVER), build(SERVER))]))

@@ -671,7 +671,7 @@ mod tests {
 
         let switched = systemd.switch(&target).await;
         let failure = format!("{:#}", switched.expect_err("no trial"));
-        assert!(failure.contains("without recording its trial"), "{failure}");
+        assert!(failure.contains("recorded no trial"), "{failure}");
         assert_eq!(host.systemd.started(), [super::super::SWITCH_UNIT]);
         assert_eq!(host.statuses().await, [Status::new(running, Ok(()))]);
         assert_eq!(host.target(&folds, &committed), Some(target));

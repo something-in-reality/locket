@@ -286,7 +286,7 @@ fn a_declaration_refuses_what_its_grammar_forbids() {
                 provider: "google",
                 ..project.clone()
             },
-            "unknown provider `google` under `accounts/`: expected `cloudflare`, `github` or \
+            "unknown provider `google` under `accounts/`: expected `cloudflare`, `github`, or \
              `google-cloud`",
         ),
         (

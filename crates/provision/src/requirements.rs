@@ -330,8 +330,7 @@ impl Declared {
             };
             if mark.chars().count() > COMMENT_LENGTH {
                 return Err(Error::declared(format!(
-                    "{source} too long a name to mark its records: `{mark}` is over \
-                     Cloudflare's {COMMENT_LENGTH} characters"
+                    "mark `{mark}` of {source} is over Cloudflare's {COMMENT_LENGTH} characters"
                 )));
             }
             Ok(mark)
@@ -945,8 +944,7 @@ mod tests {
             ),
             (
                 vec![("mail-relay-in-the-region-us-central1-zone-a", mx.clone())],
-                "host name `mail-relay-in-the-region-us-central1-zone-a` too long to mark its \
-                 records",
+                "of host `mail-relay-in-the-region-us-central1-zone-a` is over Cloudflare's 100 characters",
             ),
         ] {
             let refusal = refused(&required);

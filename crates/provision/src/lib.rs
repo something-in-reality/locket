@@ -114,7 +114,7 @@
 //!     ["github/012-dev/repository/website new", "github/012-dev/repository/old removed"]
 //! );
 //! assert!(matches!(plan.entries()[0].change, Change::Create(_)));
-//! assert_eq!(plan.entries()[1].detail(), "archives the repository; GitHub keeps it");
+//! assert_eq!(plan.entries()[1].detail(), "archive");
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 

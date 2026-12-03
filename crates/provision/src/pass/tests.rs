@@ -586,7 +586,7 @@ async fn a_user_other_than_the_tokens_fails_the_read() {
         Subject::Account(Provider::Forge(Forge::Github), String::from("someone-else"))
     );
     assert!(
-        failure.message().contains("the token of `someone`"),
+        failure.message().contains("token of `someone`"),
         "{failure:?}"
     );
 }
