@@ -1,0 +1,460 @@
+//! The engine, the linker an app is instantiated against, and a request's way through an instance.
+
+use std::fmt;
+use std::net::SocketAddr;
+use std::path::Path;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::Instant;
+
+use bytes::Bytes;
+use http::header::{FORWARDED, HeaderName, HeaderValue};
+use http_body_util::BodyExt as _;
+use http_body_util::combinators::UnsyncBoxBody;
+use identity::Name;
+use iroh_base::EndpointId;
+use tokio::time::Sleep;
+use wasmtime::component::{Component, Linker, ResourceTable, TaskGroupId};
+use wasmtime::{
+    Config, Engine, InstanceAllocationStrategy, PoolingAllocationConfig, Store, StoreContextMut,
+};
+use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
+use wasmtime_wasi_http::handler::{
+    ExpirationError, HandlerState, Instance, InstantiationError, Proxy, ProxyHandler, ShouldAccept,
+    WorkerExpiration, WorkerState, WorkerStatus,
+};
+use wasmtime_wasi_http::p3::bindings::ServicePre;
+use wasmtime_wasi_http::{
+    ErrorResponse, RequestOptions, WasiBody, WasiHttpCtx, WasiHttpCtxView, WasiHttpHooks,
+    WasiHttpView,
+};
+
+use crate::body::{Bounded, Side};
+use crate::error::{Error, Result};
+use crate::stdio::Output;
+use crate::world::World;
+use crate::{EPOCH, MEMORY, REQUESTS_PER_INSTANCE, RESPONSE};
+
+/// A response's body as an app sends it, bounded by [`IDLE`](crate::IDLE).
+pub type Body = UnsyncBoxBody<Bytes, Error>;
+
+/// The headers a caller may set that name a client; an app is handed one `Forwarded` instead.
+const CLIENT_HEADERS: [HeaderName; 4] = [
+    FORWARDED,
+    HeaderName::from_static("x-forwarded-for"),
+    HeaderName::from_static("x-forwarded-host"),
+    HeaderName::from_static("x-forwarded-proto"),
+];
+
+/// The engine every app of a process shares, with its linker.
+///
+/// Dropping the last `Apps` and every [`App`] loaded from it ends the epoch thread.
+#[derive(Clone)]
+pub struct Apps {
+    engine: Engine,
+    linker: Arc<Linker<Host>>,
+}
+
+impl fmt::Debug for Apps {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Apps").finish_non_exhaustive()
+    }
+}
+
+impl Apps {
+    /// Creates the engine, its pool of instances, its linker and the thread advancing its epoch.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Engine`] if wasmtime refuses the configuration or the pool's reservation, or the
+    /// thread cannot be spawned.
+    pub fn new() -> Result<Apps> {
+        let refused = |source: wasmtime::Error| Error::Engine {
+            source: source.into(),
+        };
+        let mut pool = PoolingAllocationConfig::default();
+        pool.max_memory_size(MEMORY);
+        let mut config = Config::new();
+        config
+            .epoch_interruption(true)
+            .allocation_strategy(InstanceAllocationStrategy::Pooling(pool));
+        let engine = Engine::new(&config).map_err(refused)?;
+        let mut linker = Linker::new(&engine);
+        wasmtime_wasi::p3::cli::add_to_linker(&mut linker).map_err(refused)?;
+        wasmtime_wasi::p3::clocks::add_to_linker(&mut linker).map_err(refused)?;
+        wasmtime_wasi::p3::random::add_to_linker(&mut linker).map_err(refused)?;
+        wasmtime_wasi_http::p3::add_to_linker(&mut linker).map_err(refused)?;
+        let weak = engine.weak();
+        std::thread::Builder::new()
+            .name("app-epoch".into())
+            .spawn(move || {
+                loop {
+                    std::thread::sleep(EPOCH);
+                    match weak.upgrade() {
+                        Some(engine) => engine.increment_epoch(),
+                        None => break,
+                    }
+                }
+            })
+            .map_err(|source| Error::Engine {
+                source: source.into(),
+            })?;
+        Ok(Apps {
+            engine,
+            linker: Arc::new(linker),
+        })
+    }
+
+    /// Compiles the component at `path` as app `name` and links it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Compile`] if the file is no component, and [`Error::Link`] if it imports what the
+    /// linker lacks or exports no `wasi:http/handler`.
+    pub fn load(&self, name: Name, path: &Path) -> Result<App> {
+        let component =
+            Component::from_file(&self.engine, path).map_err(|source| Error::Compile {
+                path: path.to_owned(),
+                source: source.into(),
+            })?;
+        let pre = self
+            .linker
+            .instantiate_pre(&component)
+            .and_then(ServicePre::new)
+            .map_err(|source| Error::Link {
+                app: name.clone(),
+                source: source.into(),
+            })?;
+        Ok(App {
+            world: World::of(&component),
+            handler: ProxyHandler::new(Instances {
+                app: name,
+                engine: self.engine.clone(),
+                pre,
+            }),
+        })
+    }
+}
+
+/// A loaded app: its world, and the instances that answer its requests.
+#[derive(Clone)]
+pub struct App {
+    world: World,
+    handler: ProxyHandler<Instances>,
+}
+
+impl fmt::Debug for App {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("App")
+            .field("name", self.name())
+            .field("world", &self.world)
+            .finish_non_exhaustive()
+    }
+}
+
+impl App {
+    /// Returns the app's name.
+    pub fn name(&self) -> &Name {
+        &self.handler.state().app
+    }
+
+    /// Returns what the app imports and exports.
+    pub fn world(&self) -> &World {
+        &self.world
+    }
+
+    /// Answers `request` from `caller` in a new instance.
+    ///
+    /// The app is handed the request with one `Forwarded` header naming `caller`, and its body
+    /// bounded by [`BODY`](crate::BODY) and [`IDLE`](crate::IDLE). A `HEAD` request's response
+    /// carries no body.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] for a request that names no host, [`Error::Instantiate`] if no
+    /// instance can be created, [`Error::Expired`] if the app sends no headers within
+    /// [`RESPONSE`], and [`Error::Failed`] if it traps or answers with an error code.
+    pub async fn handle<B>(
+        &self,
+        mut request: http::Request<B>,
+        caller: Caller,
+    ) -> Result<http::Response<Body>>
+    where
+        B: http_body::Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<wasmtime_wasi_http::Error>,
+    {
+        let headers = request.headers_mut();
+        for name in &CLIENT_HEADERS {
+            headers.remove(name);
+        }
+        headers.insert(FORWARDED, caller.forwarded());
+        let head = request.method() == http::Method::HEAD;
+        let request = request
+            .map(|body| Bounded::new(Side::Request, body.map_err(Into::into)).boxed_unsync());
+        let response = self
+            .handler
+            .handle((), request)
+            .await
+            .map_err(|error| self.refused(error))?;
+        Ok(response.map(|body| {
+            if head {
+                drop(body);
+                return http_body_util::Empty::new()
+                    .map_err(|never| match never {})
+                    .boxed_unsync();
+            }
+            Bounded::new(Side::Response, body)
+                .map_err(|source| Error::Body { source })
+                .boxed_unsync()
+        }))
+    }
+
+    /// Returns the error `ProxyHandler::handle` answered with as this crate's.
+    fn refused(&self, error: wasmtime::Error) -> Error {
+        let app = self.name().clone();
+        if let Some(response) = error.downcast_ref::<ErrorResponse>() {
+            Error::Refused {
+                status: response.status(),
+            }
+        } else if error.is::<ExpirationError>() {
+            Error::Expired { app }
+        } else if error.is::<InstantiationError<()>>() {
+            Error::Instantiate {
+                app,
+                source: error.into(),
+            }
+        } else {
+            Error::Failed {
+                app,
+                source: error.into(),
+            }
+        }
+    }
+}
+
+/// Who sent a request: a client ingress took it from, or an endpoint of the locket.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Caller {
+    /// A client on the internet, at its address.
+    Client(SocketAddr),
+    /// An endpoint, authenticated by iroh.
+    Endpoint(EndpointId),
+}
+
+impl Caller {
+    /// Returns the `Forwarded` header naming the caller (RFC 7239): its address, or its id as an
+    /// obfuscated identifier.
+    fn forwarded(&self) -> HeaderValue {
+        let value = match self {
+            Caller::Client(address) => format!("for=\"{address}\""),
+            Caller::Endpoint(id) => format!("for=_{id}"),
+        };
+        HeaderValue::try_from(value).expect("an address or an id is a header value")
+    }
+}
+
+/// What an instance's store holds: WASI's contexts and the table of its resources.
+struct Host {
+    wasi: WasiCtx,
+    http: WasiHttpCtx,
+    table: ResourceTable,
+    hooks: Hooks,
+}
+
+impl Host {
+    /// Returns the store of an instance of app `app`.
+    fn new(app: &Name) -> Host {
+        Host {
+            wasi: WasiCtxBuilder::new()
+                .stdout(Output::stdout(app.clone()))
+                .stderr(Output::stderr(app.clone()))
+                .build(),
+            http: WasiHttpCtx::new(),
+            table: ResourceTable::new(),
+            hooks: Hooks,
+        }
+    }
+}
+
+impl WasiView for Host {
+    fn ctx(&mut self) -> WasiCtxView<'_> {
+        WasiCtxView {
+            ctx: &mut self.wasi,
+            table: &mut self.table,
+        }
+    }
+}
+
+impl WasiHttpView for Host {
+    fn http(&mut self) -> WasiHttpCtxView<'_> {
+        WasiHttpCtxView {
+            hooks: &mut self.hooks,
+            table: &mut self.table,
+            ctx: &mut self.http,
+        }
+    }
+}
+
+/// The host's answers to an app's `wasi:http/client`: every request is denied.
+struct Hooks;
+
+impl WasiHttpHooks for Hooks {
+    fn send_request(
+        &mut self,
+        _: http::Request<WasiBody>,
+        _: Option<RequestOptions>,
+        _: Box<dyn Future<Output = Result<(), wasmtime_wasi_http::Error>> + Send>,
+    ) -> Box<
+        dyn Future<
+                Output = Result<
+                    (
+                        http::Response<WasiBody>,
+                        Box<dyn Future<Output = Result<(), wasmtime_wasi_http::Error>> + Send>,
+                    ),
+                    wasmtime_wasi_http::Error,
+                >,
+            > + Send,
+    > {
+        Box::new(std::future::ready(Err(
+            wasmtime_wasi_http::Error::HttpRequestDenied,
+        )))
+    }
+}
+
+/// How an app's instances are made: [`ProxyHandler`]'s state.
+struct Instances {
+    app: Name,
+    engine: Engine,
+    pre: ServicePre<Host>,
+}
+
+impl HandlerState for Instances {
+    type StoreData = Host;
+    type WorkerExpiration = Expiration;
+    type WorkerState = Worker;
+
+    async fn instantiate(&self) -> wasmtime::Result<Instance<Host, Expiration, Worker>> {
+        let mut store = Store::new(&self.engine, Host::new(&self.app));
+        store.epoch_deadline_async_yield_and_update(1);
+        let proxy = Proxy::P3(self.pre.instantiate_async(&mut store).await?);
+        Ok(Instance {
+            store,
+            proxy,
+            view: <Host as WasiHttpView>::http,
+            expiration: Expiration {
+                deadline: Box::pin(tokio::time::sleep(RESPONSE)),
+                start: None,
+            },
+            state: Worker {
+                app: self.app.clone(),
+            },
+        })
+    }
+}
+
+/// One instance's lifetime: [`REQUESTS_PER_INSTANCE`] requests, each given [`RESPONSE`].
+struct Worker {
+    app: Name,
+}
+
+impl WorkerState for Worker {
+    type StoreData = Host;
+    type RequestData = ();
+
+    fn should_accept_request(&self, _: usize, total: usize) -> ShouldAccept {
+        if total < REQUESTS_PER_INSTANCE {
+            ShouldAccept::Yes
+        } else {
+            ShouldAccept::Never
+        }
+    }
+
+    fn on_request_start(
+        &self,
+        _: StoreContextMut<'_, Host>,
+        (): (),
+        _: TaskGroupId,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + Sync>> {
+        Box::pin(tokio::time::sleep(RESPONSE))
+    }
+
+    fn drop(&self, _: Store<Host>, result: wasmtime::Result<()>) {
+        if let Err(error) = result {
+            tracing::warn!(app = %self.app, error = %format_args!("{error:#}"), "instance ended");
+        }
+    }
+}
+
+/// The deadline of an instance whose app runs without yielding to its event loop: [`RESPONSE`]
+/// after the request it is answering started.
+struct Expiration {
+    deadline: Pin<Box<Sleep>>,
+    start: Option<Instant>,
+}
+
+impl WorkerExpiration for Expiration {
+    fn poll(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        status: WorkerStatus,
+        start: Instant,
+    ) -> Poll<()> {
+        let this = self.get_mut();
+        match status {
+            WorkerStatus::Requests => {
+                if this.start != Some(start) {
+                    this.start = Some(start);
+                    this.deadline
+                        .as_mut()
+                        .reset(tokio::time::Instant::from_std(start + RESPONSE));
+                }
+                this.deadline.as_mut().poll(cx)
+            }
+            WorkerStatus::PostReturn | WorkerStatus::Idle => Poll::Pending,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Loads `bytes` from a file as app `app`.
+    fn load(apps: &Apps, bytes: &[u8]) -> Result<App> {
+        let file = tempfile::NamedTempFile::new().expect("a file");
+        std::fs::write(file.path(), bytes).expect("the file is written");
+        apps.load("app".parse().expect("a name"), file.path())
+    }
+
+    /// Returns the component `text` writes.
+    fn component(text: &str) -> Vec<u8> {
+        wat::parse_str(text).expect("a component")
+    }
+
+    // A file that is no component fails to compile; a component that imports what the linker
+    // lacks, or exports no handler, fails to link.
+    #[test]
+    fn refuses_what_is_no_service() {
+        let apps = Apps::new().expect("the engine");
+        let refused = load(&apps, b"not wasm");
+        assert!(matches!(refused, Err(Error::Compile { .. })), "{refused:?}");
+
+        let filesystem = r#"(component (import "wasi:filesystem/types@0.3.2" (instance)))"#;
+        let refused = load(&apps, &component(filesystem));
+        assert!(matches!(refused, Err(Error::Link { .. })), "{refused:?}");
+        let refused = load(&apps, &component("(component)"));
+        assert!(matches!(refused, Err(Error::Link { .. })), "{refused:?}");
+    }
+
+    // A caller is named in `Forwarded` by its address, or by its endpoint id as an obfuscated
+    // identifier (RFC 7239).
+    #[test]
+    fn forwarded_names_the_caller() {
+        let client = Caller::Client("[2001:db8::1]:4711".parse().expect("an address"));
+        assert_eq!(client.forwarded(), "for=\"[2001:db8::1]:4711\"");
+        let id = iroh_base::SecretKey::from_bytes(&[7; 32]).public();
+        let endpoint = Caller::Endpoint(id);
+        assert_eq!(endpoint.forwarded(), format!("for=_{id}").as_str());
+    }
+}

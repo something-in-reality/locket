@@ -46,6 +46,7 @@ crates/closure/      a nix closure as a hash sequence: added from nix's store, i
 crates/declaration/  the locket's file, the tree walk, secrets, accounts/
 crates/build/        the locket's flake, evaluation, each host's configuration, images and disks;
                      nix/: lib.compose, lib.outputs, options.locket, the NixOS and darwin modules
+crates/app/          the runtime apps run in: wasmtime, WASI 0.3's `wasi:http/service`, one request per instance
 crates/daemon/       `locket daemon`: one process over a platform, systemd's or launchd's, and its switch
 bin/locket/          the commands: deploy's pipeline, discovery, how a machine is created, a host's line, the settings
 nix/                 locket's package, checks and development shell

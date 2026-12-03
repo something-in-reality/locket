@@ -1,0 +1,36 @@
+[package]
+name = "app"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# `app::test_utils`: a component loaded and requested in one process, as an app's tests use it.
+test-utils = ["tokio/rt"]
+
+[dependencies]
+bytes.workspace = true
+http.workspace = true
+http-body.workspace = true
+http-body-util.workspace = true
+identity.workspace = true
+iroh-base.workspace = true
+pin-project-lite.workspace = true
+thiserror.workspace = true
+# The bounds of a request, and the epoch ticker's thread.
+tokio = { workspace = true, features = ["time"] }
+# An app's standard output and error, at `info` and `warn` with field `app`.
+tracing.workspace = true
+wasmtime.workspace = true
+wasmtime-wasi.workspace = true
+wasmtime-wasi-http.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+wat.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }

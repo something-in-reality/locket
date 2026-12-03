@@ -148,6 +148,32 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 zeroize = { version = "1", features = ["serde"] }
 futures-util = "0.3"
+# The runtime apps run in: components with the async ABI, compiled by Cranelift, instantiated from
+# the pooling allocator. Pinned: WASI 0.3's host side is experimental, and each upgrade is a step.
+wasmtime = { version = "=51.0.0", default-features = false, features = [
+  "async",
+  "component-model",
+  "component-model-async",
+  "cranelift",
+  "parallel-compilation",
+  "pooling-allocator",
+  "runtime",
+  "std",
+] }
+# WASI 0.3's clocks, random and cli, as an app imports them.
+wasmtime-wasi = { version = "=51.0.0", default-features = false, features = ["p3"] }
+# WASI 0.3's http: the `service` world an app exports, and the worker that serves it.
+wasmtime-wasi-http = { version = "=51.0.0", default-features = false, features = [
+  "component-model-async",
+  "p3",
+] }
+# An HTTP request and response, and their bodies, as hyper and wasmtime-wasi-http pass them.
+http = "1"
+http-body = "1"
+http-body-util = "0.1"
+pin-project-lite = "0.2"
+# A component written as text, compiled for a test.
+wat = "1.263"
 tokio-util = { version = "0.7", features = ["io", "io-util"] }
 bytes = "1"
 
