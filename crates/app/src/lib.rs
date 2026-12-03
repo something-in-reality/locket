@@ -15,6 +15,27 @@
 //! entries its host appends to the app's own topics. `locket new app <NAME>` writes an app's
 //! repository, the world's `wit/app.wit` in it. An app's logic is plain functions its own
 //! `cargo test` tests, and its repository depends on nothing of locket.
+//!
+//! # Records
+//!
+//! An app is a component of the world `locket:app/app`, exporting `wasi:http/handler`, the
+//! handler, or both. `template/wit/app.wit` is the world's one copy: this crate binds it and
+//! `locket new app` writes it.
+//!
+//! | The app | Through |
+//! |---|---|
+//! | Is handed a record, one per instance | [`App::handle_record`] |
+//! | Reads its state: the newest entry of a key of its own topics | `state.get` |
+//! | Reads and adds blobs as streams, so a blob of any size passes through bounded memory | `blobs.read`, `blobs.add` |
+//! | Answers done with its outputs, retry or reject | [`Handled`]; an output names a topic of the app's, and only blobs the call named or added |
+//!
+//! `daemon` runs the handler on a host and keeps the blobs the apps' topics name.
+//!
+//! # Testing
+//!
+//! An app's bindings are a shim over its plain functions, which its `cargo test` tests on the
+//! native target. Locket's flake builds the template's component, its tests passing, and this
+//! crate's in-process tests load it from `LOCKET_TEMPLATE_COMPONENT`.
 
 mod body;
 mod error;
