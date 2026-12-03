@@ -193,7 +193,9 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
   holding the lock of its output.
 - **SSH.** OpenSSH's `ssh` through one `ProxyCommand`; each connection is one `sshd -i` with keys
   the host's seed derives. From a Mac to its own guest over `hypervisor connect`; otherwise over
-  iroh through `locket proxy`.
+  iroh through `locket proxy`. `locket ssh` runs `ssh -F ~/.ssh/locket/<locket>/config`; every
+  host's system includes `~/.ssh/locket/*/config` in its ssh configuration
+  (`programs.ssh.extraConfig`), so plain `ssh <host>` works there too.
 - **Accounts.** `accounts/<provider>/<account>.toml`, one file per account beside the provider's
   sealed token; a directory there is refused, naming the file. A Google Cloud project needs no
   file: `[defaults] project` and each cloud host's `project` name it (an empty

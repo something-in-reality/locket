@@ -8,9 +8,10 @@
 //! declares when it runs among its files, and for each host the configuration holds already.
 //! Each host's keys derive from the key by the locket's name and the host's, so `locket ssh`
 //! reaches nothing but the target. It then replaces itself with the `ssh` of locket's closure
-//! reading the configuration. Each `ssh` opens a connection of its own through `proxy`, whose
-//! errors reach the terminal. Plain `ssh` reads the same configuration through
-//! `Include ~/.ssh/locket/*/config` in `~/.ssh/config`. `proxy` reads the locket's name and
+//! reading the configuration alone (`-F`). Each `ssh` opens a connection of its own through
+//! `proxy`, whose errors reach the terminal. Plain `ssh` reads the same configuration through
+//! `Include ~/.ssh/locket/*/config` in the system's ssh configuration, which every host's system
+//! states (`programs.ssh.extraConfig`). `proxy` reads the locket's name and
 //! pinned identity alone: the host's id derives from the key by the locket's name and the
 //! host's, and the endpoint binds on the relay the identity pins.
 //!

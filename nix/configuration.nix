@@ -6,7 +6,9 @@
 # darwin/configuration.nix add each class's own. Beside them it declares `secrets`, which modules
 # set: the secrets the host's users read. Its name is the hostname, its platform nixpkgs.hostPlatform, and its membership
 # /etc/locket/membership.toml, which locket's reach commands read. services.locket.package is the
-# locket the host carries, by default the one that evaluated it.
+# locket the host carries, by default the one that evaluated it. The system's ssh client
+# configuration includes each user's `~/.ssh/locket/<locket>/config`, which `locket ssh` writes,
+# so plain `ssh <host>` reaches a locket's host as `locket ssh` does.
 { self }:
 {
   config,
@@ -137,6 +139,8 @@ in
     nixpkgs.hostPlatform = cfg.platform;
     networking.hostName = lib.mkIf (cfg.name != null) cfg.name;
     environment.systemPackages = [ config.services.locket.package ];
+    # First, so no `Host` or `Match` block of another module's holds it.
+    programs.ssh.extraConfig = lib.mkBefore "Include ~/.ssh/locket/*/config";
     environment.etc."locket/membership.toml" = lib.mkIf (cfg.membership != null) {
       source = (pkgs.formats.toml { }).generate "membership.toml" cfg.membership;
     };

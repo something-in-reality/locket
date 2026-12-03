@@ -303,7 +303,9 @@ that share one Resend team remove each other's domains.
 NixOS hosts, a Mac builds its own, and each host runs `locket daemon` and switches itself. The
 hosts run the `locket` that deployed them: its own source is the locket's input, so upgrading is
 installing a new `locket` and deploying. `locket ssh` is OpenSSH's `ssh` to any host: over the
-hypervisor's channel from a Mac to its own guest, over iroh otherwise. [CLAUDE.md](CLAUDE.md)
+hypervisor's channel from a Mac to its own guest, over iroh otherwise. On a host of the locket,
+plain `ssh <host>` reaches the hosts `locket ssh` has reached, whose configuration it keeps
+under `~/.ssh/locket/`. [CLAUDE.md](CLAUDE.md)
 holds the design, the code map and the invariants.
 
 ## Inspired by

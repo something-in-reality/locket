@@ -38,7 +38,7 @@ const ALIVE: u32 = 15;
 ///
 /// A host's block reaches the host through the `ProxyCommand` by its name, `%n`, and accepts that
 /// host's key alone. Plain `ssh` reads the configuration through `Include <directory>/config` in
-/// `~/.ssh/config`; [`Client::ssh`] runs locket's `ssh` with it alone.
+/// the system's ssh configuration; [`Client::ssh`] runs locket's `ssh` with it alone.
 ///
 /// A host's files are a function of its name, keys and `ProxyCommand`, each written atomically,
 /// so concurrent writers leave each host's files as one of them wrote them.
