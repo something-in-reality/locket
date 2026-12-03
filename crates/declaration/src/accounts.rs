@@ -185,7 +185,7 @@ pub fn accounts<'a>(
                             host.name()
                         ))
                     })?;
-                    let store = declared.archive(host).is_some();
+                    let store = declared.bucket(host).is_some();
                     Ok(cloud(host, required.ports.iter().copied(), store))
                 })
                 .collect::<Result<Vec<_>>>()?;
@@ -331,8 +331,8 @@ pub fn unopened(root: &Seed<Root>, locket: &Locket, previous: &Previous) -> Vec<
 }
 
 /// Returns `host` as its Google Cloud project's resources derive it, if it is a cloud host; its
-/// firewall admits `ports`, those its system's firewall admits, and `store` says it archives in
-/// its project's bucket.
+/// firewall admits `ports`, those its system's firewall admits, and `store` says its project's
+/// bucket backs its blob store.
 fn cloud(
     host: &Host,
     ports: impl IntoIterator<Item = Port>,

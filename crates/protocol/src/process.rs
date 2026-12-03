@@ -49,10 +49,10 @@ pub struct Process {
     /// The host's services the gateway reaches over TCP, `locket.listeners`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub listeners: Vec<Listener>,
-    /// On a store host running in the project the locket's `archive` names alone, the bucket it
-    /// archives its blobs in, `gs://<bucket>`, which `object::bucket` opens.
+    /// On a store host running in the project the locket's `bucket` names alone, the bucket that
+    /// backs its blob store, `gs://<bucket>`, which `object::Bucket::open` opens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub archive: Option<url::Url>,
+    pub bucket: Option<url::Url>,
 }
 
 /// What the gateway's host serves: each app's `domain`, and each host's listeners.
@@ -438,7 +438,7 @@ mod tests {
                 )]),
             }),
             listeners: Vec::new(),
-            archive: Some("gs://project-dev".parse().expect("a URL")),
+            bucket: Some("gs://project-dev".parse().expect("a URL")),
         };
         let rendered = toml::to_string(&process).expect("a table");
         assert!(

@@ -13,7 +13,7 @@ use irpc::channel::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use crate::archive::Bucket;
+use crate::bucket::Backing;
 
 /// The store's event mask: iroh-blobs' defaults, which refuse a push, with every get, get-many
 /// and observe request put to [`Serving`] to admit. Observe requests are those
@@ -28,20 +28,20 @@ const EVENTS: EventMask = EventMask {
 /// The requests a store serves.
 ///
 /// iroh-blobs serves each request on a task of its own, reading the store until the request
-/// ends, once the request is admitted. A get, get-many or observe request of a store with an
-/// archive is admitted once the store holds the blobs asked for, restored from the archive
-/// where it lacks them, and it holds them until the request ends, so the collector drops none
+/// ends, once the request is admitted. A get, get-many or observe request of a store with a
+/// bucket is admitted once the store holds the blobs asked for, read through from the bucket
+/// where it lacks them, and it holds them until the request ends, so the collector evicts none
 /// of them while they are served; iroh-blobs waits on the admission before it serves, and the
 /// requester's connection is kept alive meanwhile by iroh's QUIC keep-alive. A
 /// request is admitted while the store is open and tracked until it ends; [`close`] refuses new
 /// ones, closes every connection being served, and returns once each admitted request has ended,
-/// so the store then closes under no reader. The archive's own task is tracked and ended the
+/// so the store then closes under no reader. The uploader's own task is tracked and ended the
 /// same way.
 ///
 /// [`close`]: Serving::close
 #[derive(Debug, Clone)]
 pub(crate) struct Serving {
-    /// The task that admits requests, each request until it ends, and the archive's task.
+    /// The task that admits requests, each request until it ends, and the uploader's task.
     requests: TaskTracker,
     /// Cancelled by [`Serving::close`], ending the admitting task and every [`Serving::accept`].
     closed: CancellationToken,
@@ -49,10 +49,10 @@ pub(crate) struct Serving {
 
 impl Serving {
     /// Returns the protocol serving `blobs`, holding what a request asks for of a store with
-    /// `archive`, with each request put to a new `Serving`.
+    /// a bucket, through `backing`, with each request put to a new `Serving`.
     pub(crate) fn protocol(
         blobs: &iroh_blobs::api::Store,
-        archive: Option<Bucket>,
+        backing: Option<Backing>,
     ) -> (BlobsProtocol, Serving) {
         let (events, mut messages) = EventSender::channel(32, EVENTS);
         let serving = Serving {
@@ -72,21 +72,21 @@ impl Serving {
                 match message {
                     None => return,
                     Some(ProviderMessage::GetRequestReceived(request)) => {
-                        let (archive, get) = (archive.clone(), request.inner.request.clone());
+                        let (backing, get) = (backing.clone(), request.inner.request.clone());
                         let restored = async move {
-                            match archive {
-                                Some(archive) => archive.hold_requested(&get).await,
+                            match backing {
+                                Some(backing) => backing.hold_requested(&get).await,
                                 None => Vec::new(),
                             }
                         };
                         admitting.admit(restored, request.tx, request.rx);
                     }
                     Some(ProviderMessage::GetManyRequestReceived(request)) => {
-                        let (archive, get) = (archive.clone(), request.inner.request.clone());
+                        let (backing, get) = (backing.clone(), request.inner.request.clone());
                         let restored = async move {
-                            match archive {
-                                Some(archive) => {
-                                    archive.hold_many(get.hashes.iter().copied()).await
+                            match backing {
+                                Some(backing) => {
+                                    backing.hold_many(get.hashes.iter().copied()).await
                                 }
                                 None => Vec::new(),
                             }
@@ -94,10 +94,10 @@ impl Serving {
                         admitting.admit(restored, request.tx, request.rx);
                     }
                     Some(ProviderMessage::ObserveRequestReceived(request)) => {
-                        let (archive, hash) = (archive.clone(), request.inner.request.hash);
+                        let (backing, hash) = (backing.clone(), request.inner.request.hash);
                         let held = async move {
-                            match archive {
-                                Some(archive) => archive.hold_many([hash]).await,
+                            match backing {
+                                Some(backing) => backing.hold_many([hash]).await,
                                 None => Vec::new(),
                             }
                         };
@@ -159,7 +159,7 @@ impl Serving {
     }
 
     /// Refuses new requests, closes every connection being served, and returns once each
-    /// admitted request and the archive's task have ended.
+    /// admitted request and the uploader's task have ended.
     pub(crate) async fn close(&self) {
         self.closed.cancel();
         self.requests.close();

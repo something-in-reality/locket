@@ -54,7 +54,7 @@ pub struct Locket {
     modules: Vec<String>,
     hosts: BTreeMap<Name, Host>,
     gateway: Option<Name>,
-    archive: Option<String>,
+    bucket: Option<String>,
     apps: BTreeMap<AppName, App>,
     secrets: Vec<Secret>,
     log: Sealed,
@@ -129,10 +129,10 @@ impl Locket {
             locket: pinned,
             hosts,
             gateway,
-            archive: declared
-                .archive
+            bucket: declared
+                .bucket
                 .as_ref()
-                .map(|archive| archive.project.clone()),
+                .map(|bucket| bucket.project.clone()),
             apps,
             secrets,
             directory: manifest.directory,
@@ -207,23 +207,23 @@ impl Locket {
         self.gateway.as_ref().map(|name| &self.hosts[name])
     }
 
-    /// Returns the bucket the blob store of `host` archives in: on a store host running in the
-    /// project of `[locket] archive`, `gs://<bucket>`, the bucket of the locket in that project
-    /// ([`google_cloud::archive`]); `None` on any other host, and on every host of a locket that
-    /// states no archive.
+    /// Returns the bucket that backs the blob store of `host`: on a store host running in the
+    /// project of `[locket] bucket`, `gs://<bucket>`, the bucket of the locket in that project
+    /// ([`google_cloud::bucket()`]); `None` on any other host, and on every host of a locket that
+    /// declares no bucket.
     #[must_use]
-    pub fn archive(&self, host: &Host) -> Option<Url> {
+    pub fn bucket(&self, host: &Host) -> Option<Url> {
         let Machine::Cloud(cloud) = host.machine() else {
             return None;
         };
-        if self.archive.as_deref() != Some(cloud.project()) {
+        if self.bucket.as_deref() != Some(cloud.project()) {
             return None;
         }
         let mut store = self.topology.roles().store();
         if !store.any(|name| name == host.name()) {
             return None;
         }
-        let bucket = google_cloud::archive(cloud.project(), self.name.as_str());
+        let bucket = google_cloud::bucket(cloud.project(), self.name.as_str());
         let url = Url::parse(&format!("gs://{bucket}"));
         Some(url.expect("a bucket's name, of a project and a locket, is a URL's host"))
     }

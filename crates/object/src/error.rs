@@ -50,8 +50,9 @@ pub enum Error {
         /// The content.
         content: HashAndFormat,
     },
-    /// The disk lacks room for the content: of a store with an archive, room for a blob above
-    /// [`Archive::min_free`](crate::Archive) that dropping every archived blob would not make.
+    /// The disk lacks room for the content: of a store with a bucket, room for a blob above
+    /// [`Bucket::min_free`](crate::Bucket) that evicting every blob the bucket holds would not
+    /// make.
     #[error(
         "not enough space for `{}`: {needed} bytes needed, {available} free; free space on the \
          blob store's disk",
@@ -62,25 +63,25 @@ pub enum Error {
         content: HashAndFormat,
         /// The bytes the fetch writes.
         needed: u64,
-        /// The bytes free on the disk, above `min_free` for a store with an archive.
+        /// The bytes free on the disk, above `min_free` for a store with a bucket.
         available: u64,
     },
     /// A consumer's record of what it keeps is not one.
     #[error("failed to read a kept record")]
     Record(#[source] identity::Error),
-    /// The archive's bucket failed, or refused a request.
-    #[error("archive failed")]
-    Archive(#[from] object_store::Error),
-    /// An object of the archive holds other content than its key names.
-    #[error("archived `{hash}` holds `{found}`")]
+    /// The bucket failed, or refused a request.
+    #[error("bucket failed")]
+    Bucket(#[from] object_store::Error),
+    /// An object of the bucket holds other content than its key names.
+    #[error("bucket object `{hash}` holds `{found}`")]
     Mismatch {
         /// The hash its key names.
         hash: Hash,
         /// The hash of what it holds.
         found: Hash,
     },
-    /// The URL names no archive locket reaches.
-    #[error("invalid archive `{url}`: expected `gs://<bucket>`")]
+    /// The URL names no bucket locket reaches.
+    #[error("invalid bucket `{url}`: expected `gs://<bucket>`")]
     Scheme {
         /// The URL.
         url: Url,
@@ -99,9 +100,9 @@ impl Error {
     /// Returns whether the operation may succeed if retried as it is.
     ///
     /// A provider not reached, or not serving the content yet, is transient: the content may be
-    /// served later; so is an archive's failure other than a refusal of the request itself. A
-    /// failure of this host's own store or disk, a disk without room, a bad prefix or archive,
-    /// and an archived object of other content stand until someone changes them.
+    /// served later; so is a bucket's failure other than a refusal of the request itself. A
+    /// failure of this host's own store or disk, a disk without room, a bad prefix or bucket,
+    /// and a bucket object of other content stand until someone changes them.
     #[must_use]
     pub fn is_transient(&self) -> bool {
         match self {
@@ -109,7 +110,7 @@ impl Error {
             | Error::Unserved { .. }
             | Error::Fetch { .. }
             | Error::NoProvider { .. } => true,
-            Error::Archive(source) => matches!(
+            Error::Bucket(source) => matches!(
                 source,
                 object_store::Error::Generic { .. } | object_store::Error::JoinError { .. }
             ),

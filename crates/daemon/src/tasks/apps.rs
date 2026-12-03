@@ -434,7 +434,7 @@ impl Runner {
 
     /// Returns once `store`, a store host, holds `blob`: kept under [`KEPT`] where it is this
     /// host, whose store holds what it produced, and whole as iroh-blobs observes it elsewhere,
-    /// where a store host with an archive restores a blob it dropped before it answers.
+    /// where a store host with a bucket reads an evicted blob through from it before it answers.
     fn holds(&self, store: Id<Host>, blob: Hash) -> BoxFuture<'_, Result<()>> {
         if store == self.host {
             return async move {

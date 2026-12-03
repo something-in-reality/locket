@@ -139,10 +139,13 @@ pub async fn serve(
     let (leads, leading) = watch::channel(seat.as_ref().is_some_and(Seat::leads));
 
     let store = if process.roles.contains(&Role::Object) || process.roles.contains(&Role::Builder) {
-        let archive = process.archive.as_ref().map(object::bucket).transpose();
-        let archive = archive.context("failed to open the archive")?;
-        let archive = archive.map(object::Archive::new);
-        let store = Store::open(state.join("blobs"), &endpoint, archive).await?;
+        let bucket = process
+            .bucket
+            .as_ref()
+            .map(object::Bucket::open)
+            .transpose();
+        let bucket = bucket.context("failed to open the bucket")?;
+        let store = Store::open(state.join("blobs"), &endpoint, bucket).await?;
         router = router.accept(object::ALPN, store.clone());
         Some(store)
     } else {

@@ -12,18 +12,18 @@ workspace = true
 [dependencies]
 # The waits before a failed upload is tried again.
 backon.workspace = true
-# A blob read in parts and written to the archive.
+# A blob read in parts and written to the bucket.
 bytes.workspace = true
 futures-util.workspace = true
-# The log of an archive's failures.
+# The log of a bucket's failures.
 identity.workspace = true
 iroh.workspace = true
 # The store, on disk and in memory, and the protocol that serves it.
 iroh-blobs = { workspace = true, features = ["fs-store"] }
 # The error iroh-blobs' tag requests answer with.
 irpc.workspace = true
-# The archive: a bucket every blob a store keeps is also in, and Cloud Storage's client of it. It
-# signs nothing, and takes ring where it would.
+# The bucket that backs a store, holding every blob it keeps, and Cloud Storage's client of it.
+# It signs nothing, and takes ring where it would.
 object_store = { version = "0.14.2", default-features = false, features = [
   "gcp-base",
   "reqwest",
@@ -37,7 +37,7 @@ reqwest = { version = "0.13", default-features = false, features = [
 ] }
 rustls.workspace = true
 webpki-roots = "1"
-# An archive's URL, `gs://<bucket>`.
+# A bucket's URL, `gs://<bucket>`.
 url.workspace = true
 # The free space of the disk a fetch writes onto.
 rustix.workspace = true

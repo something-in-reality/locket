@@ -253,15 +253,17 @@ pub(crate) struct Locket {
     /// The modules whose parts' `locket` module states what the locket holds beside its hosts.
     #[serde(default)]
     pub(crate) modules: Vec<ModuleName>,
-    /// Where the object store keeps every blob beside its hosts' disks, or nowhere if absent.
-    pub(crate) archive: Option<Archive>,
+    /// The object storage that holds the locket's blobs, or none if absent: the store hosts'
+    /// disks hold them.
+    pub(crate) bucket: Option<Bucket>,
 }
 
-/// `[locket] archive`, `{ project = "<project>" }`: a Cloud Storage bucket in the Google Cloud
-/// project `project`, which the store hosts running in it archive their blobs in.
+/// `[locket] bucket`, `{ project = "<project>" }`: the Cloud Storage bucket in the Google Cloud
+/// project `project` that holds the locket's blobs, of which the disks of the store hosts
+/// running in it are a cache.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Archive {
+pub(crate) struct Bucket {
     /// The project, one a store host runs in.
     pub(crate) project: String,
 }
@@ -337,14 +339,14 @@ impl Document {
                 )));
             }
         }
-        if let Some(archive) = &self.locket.archive {
-            let project = archive.project.as_str();
+        if let Some(bucket) = &self.locket.bucket {
+            let project = bucket.project.as_str();
             let runs_in = |host: &Name| matches!(&self.hosts[host].machine, Machine::Cloud(cloud) if cloud.project() == project);
             if !self.roles.topology.store().any(runs_in) {
                 return Err(Error::declared_with_help(
-                    format!("invalid archive project `{project}`: no store host runs in it"),
-                    "a store host reaches its archive as its instance's service account, so the \
-                     archive is in a store host's project",
+                    format!("invalid bucket project `{project}`: no store host runs in it"),
+                    "a store host reaches its bucket as its instance's service account, so the \
+                     bucket is in a store host's project",
                 ));
             }
         }
@@ -900,49 +902,49 @@ mod tests {
         assert_eq!(kinds, ["macOS", "aarch64-linux", "laptop", "GCP"]);
     }
 
-    // `[locket] archive` names the project of a store host; a project no store host runs in is
+    // `[locket] bucket` names the project of a store host; a project no store host runs in is
     // refused, naming why, and a locket that states none has none.
     #[test]
-    fn the_archive_is_in_a_store_hosts_project() {
+    fn the_bucket_is_in_a_store_hosts_project() {
         let cloud = |project: &str| {
             format!(
                 "system = {{ project = \"{project}\", zone = \"us-central1-a\", \
                  machine-type = \"c4a-standard-4\", disk = \"100GiB\" }}\n"
             )
         };
-        let text = |archive: &str| {
+        let text = |bucket: &str| {
             with("store = [\"a\", \"vault\"]").replacen(
                 "[locket]\n",
-                &format!("[locket]\n{archive}"),
+                &format!("[locket]\n{bucket}"),
                 1,
             ) + "[hosts.vault]\n"
                 + &cloud("acme-infra")
                 + "[hosts.edge]\n"
                 + &cloud("acme-edge")
         };
-        let none = parse(&text("")).expect("no archive");
-        assert_eq!(none.locket.archive, None);
-        let stated = parse(&text("archive = { project = \"acme-infra\" }\n")).expect("an archive");
-        let project = stated.locket.archive.map(|archive| archive.project);
+        let none = parse(&text("")).expect("no bucket");
+        assert_eq!(none.locket.bucket, None);
+        let stated = parse(&text("bucket = { project = \"acme-infra\" }\n")).expect("a bucket");
+        let project = stated.locket.bucket.map(|bucket| bucket.project);
         assert_eq!(project.as_deref(), Some("acme-infra"));
         for project in ["acme-edge", "acme-other"] {
-            let refusal = parse(&text(&format!("archive = {{ project = \"{project}\" }}\n")))
+            let refusal = parse(&text(&format!("bucket = {{ project = \"{project}\" }}\n")))
                 .expect_err(project);
             assert_eq!(
                 refusal.to_string(),
-                format!("invalid archive project `{project}`: no store host runs in it")
+                format!("invalid bucket project `{project}`: no store host runs in it")
             );
             assert_eq!(
                 refusal.help(),
                 Some(
-                    "a store host reaches its archive as its instance's service account, so the \
-                     archive is in a store host's project"
+                    "a store host reaches its bucket as its instance's service account, so the \
+                     bucket is in a store host's project"
                 )
             );
         }
-        let unknown = parse(&text("archive = { bucket = \"b\" }\n")).expect_err("a bucket");
+        let unknown = parse(&text("bucket = { name = \"b\" }\n")).expect_err("a name");
         assert!(
-            chain(&unknown).contains("unknown field `bucket`"),
+            chain(&unknown).contains("unknown field `name`"),
             "{}",
             chain(&unknown)
         );

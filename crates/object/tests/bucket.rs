@@ -1,5 +1,5 @@
-//! A store's archive, a bucket in memory: what the store's tags reach is uploaded, a store whose
-//! disk was lost restores it, a peer's request waits on the restore, and an object of other
+//! A store's bucket, in memory: what the store's tags reach is uploaded, a store whose disk was
+//! lost reads it back through the bucket, a peer's request waits on the restore, and an object of other
 //! content than its key names is not kept.
 
 use std::fmt;
@@ -16,7 +16,7 @@ use iroh::{Endpoint, RelayMode, SecretKey};
 use iroh_blobs::api::TempTag;
 use iroh_blobs::hashseq::HashSeq;
 use iroh_blobs::{BlobFormat, Hash, HashAndFormat};
-use object::{Archive, Error, Prefix, Store};
+use object::{Bucket, Error, Prefix, Store};
 use object_store::memory::InMemory;
 use object_store::path::Path;
 use object_store::{
@@ -40,9 +40,10 @@ fn generate(seed: u8, size: usize) -> Vec<u8> {
     bytes
 }
 
-/// Returns the archive in `bucket`, keeping no space free: these tests' disks are the host's.
-fn archive(bucket: &Arc<impl ObjectStore>) -> Archive {
-    Archive::new(bucket.clone()).with_min_free(0)
+/// Returns `bucket` as a store's bucket, keeping no space free: these tests' disks are the
+/// host's.
+fn backed_by(bucket: &Arc<impl ObjectStore>) -> Bucket {
+    Bucket::new(bucket.clone()).with_min_free(0)
 }
 
 /// Returns a new directory and its canonical path.
@@ -69,7 +70,7 @@ async fn endpoint(seed: u8, lookup: &MemoryLookup) -> Endpoint {
     endpoint
 }
 
-/// Returns the key of `hash` in the archive.
+/// Returns the key of `hash` in the bucket.
 fn key(hash: Hash) -> Path {
     Path::from(format!("blobs/{}", hash.to_hex()))
 }
@@ -105,7 +106,7 @@ async fn add(store: &Store, blobs: &[(Hash, Vec<u8>)], root: Hash) -> Vec<TempTa
 }
 
 /// Returns once `bucket` holds each of `hashes`.
-async fn archived(bucket: &InMemory, hashes: impl IntoIterator<Item = Hash>) {
+async fn uploaded(bucket: &InMemory, hashes: impl IntoIterator<Item = Hash>) {
     let hashes: Vec<Hash> = hashes.into_iter().collect();
     let all = async {
         loop {
@@ -121,26 +122,26 @@ async fn archived(bucket: &InMemory, hashes: impl IntoIterator<Item = Hash>) {
     };
     tokio::time::timeout(Duration::from_secs(30), all)
         .await
-        .expect("the archive holds every blob");
+        .expect("the bucket holds every blob");
 }
 
-// A store archives a hash sequence it tags, one blob of it larger than a part, and loses its
-// disk. A store on a new disk over the same bucket, given no provider, fetches the sequence from
-// the archive and holds each blob byte for byte.
+// A store uploads a hash sequence it tags, one blob of it larger than a part, and loses its
+// disk. A store on a new disk over the same bucket, given no provider, reads the sequence through
+// from the bucket and holds each blob byte for byte.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_store_whose_disk_was_lost_restores_from_its_archive() {
+async fn a_store_whose_disk_was_lost_reads_through_its_bucket() {
     let lookup = MemoryLookup::new();
     let bucket = Arc::new(InMemory::new());
     let (content, blobs) = sequence(&[b"small".to_vec(), generate(1, LARGE)]);
 
     let (lost, lost_root) = directory();
     let first = endpoint(1, &lookup).await;
-    let store = Store::open(&lost_root, &first, Some(archive(&bucket)))
+    let store = Store::open(&lost_root, &first, Some(backed_by(&bucket)))
         .await
         .expect("a store");
     let held = add(&store, &blobs, content.hash).await;
     store.tag(&KEPT, [content]).await.expect("tagged");
-    archived(&bucket, blobs.iter().map(|(hash, _)| *hash)).await;
+    uploaded(&bucket, blobs.iter().map(|(hash, _)| *hash)).await;
     drop(held);
     ProtocolHandler::shutdown(&store).await;
     drop(store);
@@ -148,14 +149,14 @@ async fn a_store_whose_disk_was_lost_restores_from_its_archive() {
 
     let (_dir, root) = directory();
     let second = endpoint(2, &lookup).await;
-    let store = Store::open(&root, &second, Some(archive(&bucket)))
+    let store = Store::open(&root, &second, Some(backed_by(&bucket)))
         .await
         .expect("a store");
     store.tag(&KEPT, [content]).await.expect("tagged");
     let _held = store
         .hold(content, [])
         .await
-        .expect("the archive serves the content");
+        .expect("the bucket serves the content");
     for (hash, bytes) in &blobs {
         let read = store.get_bytes(*hash).await.expect("the blob");
         assert_eq!(read.as_ref(), bytes.as_slice(), "blob `{hash}`");
@@ -163,7 +164,7 @@ async fn a_store_whose_disk_was_lost_restores_from_its_archive() {
     ProtocolHandler::shutdown(&store).await;
 }
 
-// A store's archive holds a hash sequence the store does not. A peer fetching it from the store
+// A store's bucket holds a hash sequence the store does not. A peer fetching it from the store
 // is served it whole: the store restores the sequence and its blobs before it admits the
 // peer's request.
 #[tokio::test(flavor = "multi_thread")]
@@ -175,12 +176,12 @@ async fn a_peers_request_waits_on_the_restore() {
         bucket
             .put(&key(*hash), bytes.clone().into())
             .await
-            .expect("archived");
+            .expect("uploaded");
     }
 
     let (_dir, root) = directory();
     let host = endpoint(1, &lookup).await;
-    let store = Store::open(&root, &host, Some(archive(&bucket)))
+    let store = Store::open(&root, &host, Some(backed_by(&bucket)))
         .await
         .expect("a store");
     let router = Router::builder(host.clone())
@@ -207,9 +208,9 @@ async fn an_object_of_other_content_is_not_kept() {
     bucket
         .put(&key(hash), b"other".to_vec().into())
         .await
-        .expect("archived");
+        .expect("uploaded");
     let (_dir, root) = directory();
-    let store = Store::open(&root, &endpoint(1, &lookup).await, Some(archive(&bucket)))
+    let store = Store::open(&root, &endpoint(1, &lookup).await, Some(backed_by(&bucket)))
         .await
         .expect("a store");
     let held = store.hold(hash, []).await;
@@ -218,7 +219,7 @@ async fn an_object_of_other_content_is_not_kept() {
     ProtocolHandler::shutdown(&store).await;
 }
 
-// A store archives at its start what its tags reach and the bucket lacks: the bucket the store
+// A store uploads at its start what its tags reach and the bucket lacks: the bucket the store
 // is reopened over holds the content it tagged before it had one.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_store_uploads_at_its_start_what_the_bucket_lacks() {
@@ -234,10 +235,10 @@ async fn a_store_uploads_at_its_start_what_the_bucket_lacks() {
     drop(store);
 
     let bucket = Arc::new(InMemory::new());
-    let store = Store::open(&root, &endpoint, Some(archive(&bucket)))
+    let store = Store::open(&root, &endpoint, Some(backed_by(&bucket)))
         .await
         .expect("the store again");
-    archived(&bucket, blobs.iter().map(|(hash, _)| *hash)).await;
+    uploaded(&bucket, blobs.iter().map(|(hash, _)| *hash)).await;
     ProtocolHandler::shutdown(&store).await;
 }
 
@@ -334,11 +335,11 @@ async fn a_failed_upload_is_tried_again() {
         failures: AtomicU32::new(2),
     });
     let (_dir, root) = directory();
-    let store = Store::open(&root, &endpoint(1, &lookup).await, Some(archive(&bucket)))
+    let store = Store::open(&root, &endpoint(1, &lookup).await, Some(backed_by(&bucket)))
         .await
         .expect("a store");
     let held = store.add_slice(b"kept").temp_tag().await.expect("a blob");
     store.tag(&KEPT, [held.hash()]).await.expect("tagged");
-    archived(&inner, [held.hash()]).await;
+    uploaded(&inner, [held.hash()]).await;
     ProtocolHandler::shutdown(&store).await;
 }

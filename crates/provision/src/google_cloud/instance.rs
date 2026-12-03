@@ -18,7 +18,7 @@ use crate::kind::{Effects, Info, Step};
 use crate::plan::{Fields, Listed};
 use crate::resource::Kind as ResourceKind;
 
-use super::archive::SCOPE;
+use super::bucket::SCOPE;
 use super::firewall::Port;
 use super::undeclared::{Collection, Found, Object};
 use super::{Client, Kind, VOLUME, Zone, called, last, region};
@@ -71,8 +71,7 @@ pub enum Architecture {
 
 /// A cloud host as its project's resources derive from it: its name, the project and zone its
 /// instance is in, its machine type, the size of its disk in GiB, its architecture, the ports
-/// its firewall rule admits, and whether it is a store host, which archives in the project's
-/// bucket.
+/// its firewall rule admits, and whether it is a store host, which the project's bucket backs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Host {
     /// The host's name.
@@ -89,8 +88,8 @@ pub struct Host {
     pub architecture: Architecture,
     /// What its firewall rule admits from anywhere.
     pub ports: Vec<Port>,
-    /// Whether it holds the locket's store and archives in the project, and so runs as the
-    /// archive's service account.
+    /// Whether it holds the locket's store, backed by the project's bucket, and so runs as the
+    /// bucket's service account.
     pub store: bool,
 }
 

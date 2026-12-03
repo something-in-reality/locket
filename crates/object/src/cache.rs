@@ -1,12 +1,12 @@
-//! The collector's protected set, and [`Cache`]: the disk of a store with an archive, a cache
-//! of the archive.
+//! The collector's protected set, and [`Cache`]: the disk of a store with a bucket, a cache of
+//! the bucket.
 //!
 //! iroh-blobs deletes a blob only by its collector, which marks every tag and temporary tag, a
 //! hash sequence's with every blob it lists, then asks [`protect`] for more, then sweeps the
 //! rest. A store's tags hold the consumers' records alone ([`crate::kept`]), so [`protect`]
-//! returns what the records reach. A store with an archive leaves out of it, while free space
-//! is under [`Archive::min_free`](crate::Archive), the archived blobs it drops, least recently
-//! read first.
+//! returns what the records reach. A store with a bucket leaves out of it, while free space is
+//! under [`Bucket::min_free`](crate::Bucket), the blobs the bucket holds that it evicts, least
+//! recently read first.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
@@ -91,7 +91,7 @@ fn used_or_gone(dir: &Path) -> std::io::Result<u64> {
     }
 }
 
-/// The disk of a store with an archive: what it keeps free, what is being written, what is
+/// The disk of a store with a bucket: what it keeps free, what is being written, what is
 /// waited for, and when each blob was last read.
 #[derive(Debug, Clone)]
 pub(crate) struct Cache {
@@ -106,25 +106,25 @@ struct Inner {
     reserved: AtomicU64,
     /// The bytes [`Cache::room`] waits for.
     wanted: AtomicU64,
-    /// The uploads under way, whose blobs the collector may drop once they end.
+    /// The uploads under way, whose blobs the collector may evict once they end.
     uploading: AtomicUsize,
     /// Each blob's last read, by a count of reads.
     reads: Mutex<BTreeMap<Hash, u64>>,
     /// The count of reads.
     read: AtomicU64,
-    /// Each pass of the collector: the bytes of the archived blobs it could drop, when free
-    /// space was under the floor.
+    /// Each pass of the collector: the bytes of the blobs it could evict, when free space was
+    /// under the floor.
     passes: watch::Sender<Pass>,
 }
 
-/// A pass of the collector over a store with an archive.
+/// A pass of the collector over a store with a bucket.
 #[derive(Debug, Clone, Copy, Default)]
 struct Pass {
     /// The passes before it.
     number: u64,
-    /// The bytes of the archived blobs no reader holds, all of which the pass could drop, when
-    /// free space was under the floor.
-    droppable: Option<u64>,
+    /// The bytes of the blobs the bucket holds and no reader holds, all of which the pass could
+    /// evict, when free space was under the floor.
+    evictable: Option<u64>,
 }
 
 /// Room granted on the disk: its bytes count as written until it drops.
@@ -167,7 +167,7 @@ pub(crate) struct Uploading {
 impl Drop for Uploading {
     fn drop(&mut self) {
         self.cache.inner.uploading.fetch_sub(1, Ordering::SeqCst);
-        // An upload's end makes its blob droppable at the next pass.
+        // An upload's end makes its blob evictable at the next pass.
         self.cache.inner.passes.send_modify(|_| {});
     }
 }
@@ -204,11 +204,11 @@ impl Cache {
     }
 
     /// Returns room for `needed` bytes of the blob `hash`, once free space less the room already
-    /// granted holds them above [`Archive::min_free`](crate::Archive).
+    /// granted holds them above [`Bucket::min_free`](crate::Bucket).
     ///
     /// The wait ends at the first pass of the collector after which there is room, or after
-    /// which there cannot be: the room and every archived blob the pass could drop are fewer
-    /// bytes than `needed`, and no upload is under way to make more droppable. An upload's end
+    /// which there cannot be: the room and every blob the pass could evict are fewer bytes than
+    /// `needed`, and no upload is under way to make more evictable. An upload's end
     /// wakes it too.
     ///
     /// # Errors
@@ -229,12 +229,12 @@ impl Cache {
                 });
             }
             let uploading = self.inner.uploading.load(Ordering::SeqCst) > 0;
-            if let Some(droppable) = pass.droppable
+            if let Some(evictable) = pass.evictable
                 && wanted
                     .as_ref()
                     .is_some_and(|(_, since)| pass.number > *since)
                 && !uploading
-                && room.saturating_add(droppable) < needed
+                && room.saturating_add(evictable) < needed
             {
                 return Err(Error::Full {
                     content: iroh_blobs::HashAndFormat::raw(hash),
@@ -264,27 +264,27 @@ impl Cache {
         Ok(self.inner.disk.available()?.saturating_sub(floor))
     }
 
-    /// Returns the bytes kept free: [`Archive::min_free`](crate::Archive) and the room granted.
+    /// Returns the bytes kept free: [`Bucket::min_free`](crate::Bucket) and the room granted.
     fn floor(&self) -> u64 {
         self.inner
             .min_free
             .saturating_add(self.inner.reserved.load(Ordering::SeqCst))
     }
 
-    /// Returns the blobs of `reached` to drop: none while free space is at or above the floor
-    /// and the bytes waited for, and otherwise, least recently read first, archived blobs
-    /// whole on the disk that no reader holds (`marked`), and no hash sequence of `roots`, until
+    /// Returns the blobs of `reached` to evict: none while free space is at or above the floor
+    /// and the bytes waited for, and otherwise, least recently read first, blobs `uploaded` to
+    /// the bucket and whole on the disk that no reader holds (`marked`), and no hash sequence of `roots`, until
     /// what the pass sweeps of the blobs nothing keeps and they would make free space the floor,
-    /// the bytes waited for, and [`Archive::min_free`] again.
+    /// the bytes waited for, and [`Bucket::min_free`] again.
     ///
-    /// [`Archive::min_free`]: crate::Archive
-    async fn dropped(
+    /// [`Bucket::min_free`]: crate::Bucket
+    async fn evicted(
         &self,
         blobs: &iroh_blobs::api::Store,
         reached: &BTreeSet<Hash>,
         roots: &BTreeSet<Hash>,
         marked: &HashSet<Hash>,
-        archived: &BTreeSet<Hash>,
+        uploaded: &BTreeSet<Hash>,
     ) -> Result<BTreeSet<Hash>> {
         let wanted = self.inner.wanted.load(Ordering::SeqCst);
         let floor = self.floor().saturating_add(wanted);
@@ -305,7 +305,7 @@ impl Cache {
             };
             if !reached.contains(&hash) {
                 swept += size;
-            } else if !roots.contains(&hash) && archived.contains(&hash) {
+            } else if !roots.contains(&hash) && uploaded.contains(&hash) {
                 candidates.push((hash, size));
             }
         }
@@ -313,13 +313,13 @@ impl Cache {
             let reads = self.reads();
             candidates.sort_by_key(|(hash, _)| (reads.get(hash).copied(), *hash));
         }
-        let droppable = candidates.iter().map(|(_, size)| size).sum::<u64>() + swept;
+        let evictable = candidates.iter().map(|(_, size)| size).sum::<u64>() + swept;
         let target = floor
             .saturating_add(self.inner.min_free)
             .saturating_sub(available)
             .saturating_sub(swept);
         let mut freed = 0;
-        let dropped: BTreeSet<Hash> = candidates
+        let evicted: BTreeSet<Hash> = candidates
             .into_iter()
             .take_while(|(_, size)| {
                 let take = freed < target;
@@ -330,27 +330,27 @@ impl Cache {
             .collect();
         {
             let mut reads = self.reads();
-            for hash in &dropped {
+            for hash in &evicted {
                 reads.remove(hash);
             }
         }
         debug!(
             available,
             floor,
-            droppable,
-            dropped = dropped.len(),
-            "dropping archived blobs"
+            evictable,
+            evicted = evicted.len(),
+            "evicting blobs"
         );
-        self.pass(Some(droppable));
-        Ok(dropped)
+        self.pass(Some(evictable));
+        Ok(evicted)
     }
 
-    /// Publishes a pass that could drop `droppable` bytes.
-    fn pass(&self, droppable: Option<u64>) {
+    /// Publishes a pass that could evict `evictable` bytes.
+    fn pass(&self, evictable: Option<u64>) {
         self.inner.passes.send_modify(|pass| {
             *pass = Pass {
                 number: pass.number + 1,
-                droppable,
+                evictable,
             };
         });
     }
@@ -364,39 +364,39 @@ impl Cache {
     }
 }
 
-/// What the collector's protection reads: the store, and its cache and the archive's blobs
-/// when it has an archive.
+/// What the collector's protection reads: the store, and its cache and the bucket's blobs when
+/// it has a bucket.
 #[derive(Debug, Clone)]
 pub(crate) struct Protection {
     blobs: iroh_blobs::api::Store,
-    archive: Option<(Cache, Arc<Mutex<BTreeSet<Hash>>>)>,
+    bucket: Option<(Cache, Arc<Mutex<BTreeSet<Hash>>>)>,
     /// Each pass, counted.
     #[cfg(test)]
     pub(crate) passes: watch::Sender<u64>,
 }
 
 impl Protection {
-    /// Returns the protection of `blobs`, dropping from `cache` what `archived` holds.
+    /// Returns the protection of `blobs`, evicting from `cache` what the bucket holds.
     pub(crate) fn new(
         blobs: &iroh_blobs::api::Store,
-        archive: Option<(Cache, Arc<Mutex<BTreeSet<Hash>>>)>,
+        bucket: Option<(Cache, Arc<Mutex<BTreeSet<Hash>>>)>,
     ) -> Protection {
         Protection {
             blobs: blobs.clone(),
-            archive,
+            bucket,
             #[cfg(test)]
             passes: watch::Sender::new(0),
         }
     }
 
     /// Returns what the collector holds beyond `marked`, its own mark: every blob the records
-    /// reach, but those [`Cache`] drops.
+    /// reach, but those [`Cache`] evicts.
     async fn protected(self, marked: HashSet<Hash>) -> Result<HashSet<Hash>> {
         #[cfg(test)]
         self.passes.send_modify(|passes| *passes += 1);
         let contents = kept::contents(&self.blobs).await?;
         let reached = kept::reach(&self.blobs, &contents).await?;
-        let Some((cache, archived)) = &self.archive else {
+        let Some((cache, uploaded)) = &self.bucket else {
             return Ok(reached.into_iter().collect());
         };
         let roots: BTreeSet<Hash> = contents
@@ -404,14 +404,14 @@ impl Protection {
             .filter(|content| content.format.is_hash_seq())
             .map(|content| content.hash)
             .collect();
-        let archived = archived
+        let uploaded = uploaded
             .lock()
-            .expect("no thread panics holding the archive's set")
+            .expect("no thread panics holding the bucket's set")
             .clone();
-        let dropped = cache
-            .dropped(&self.blobs, &reached, &roots, &marked, &archived)
+        let evicted = cache
+            .evicted(&self.blobs, &reached, &roots, &marked, &uploaded)
             .await?;
-        Ok(reached.difference(&dropped).copied().collect())
+        Ok(reached.difference(&evicted).copied().collect())
     }
 }
 

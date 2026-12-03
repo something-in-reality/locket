@@ -1106,11 +1106,11 @@ async fn cloud_hosts_declare_their_projects_resources() {
     .assert_eq(&render(&refused));
 }
 
-// A store host on Google Cloud declares the archive and its service account only when `[locket]
-// archive` names its project; without the key its project holds neither, and its instance runs
+// A store host on Google Cloud declares the bucket and its service account only when `[locket]
+// bucket` names its project; without the key its project holds neither, and its instance runs
 // as no service account.
 #[test]
-fn the_archive_is_declared_by_the_lockets_file() {
+fn the_bucket_is_declared_by_the_lockets_file() {
     let dir = fixture_copy();
     rewrite(dir.path(), MANIFEST, |text| {
         text.replace(
@@ -1135,7 +1135,7 @@ fn the_archive_is_declared_by_the_lockets_file() {
         let accounts =
             declaration::accounts(dir, &known_root(), evaluated, None).expect("the accounts");
         let resources = accounts.declared().resources().clone();
-        let archive = ["archive", "service_account"].map(|kind| {
+        let bucket = ["bucket", "service_account"].map(|kind| {
             resources
                 .keys()
                 .any(|resource| resource.to_string() == format!("google-cloud/acme-infra/{kind}"))
@@ -1147,18 +1147,18 @@ fn the_archive_is_declared_by_the_lockets_file() {
         let account = instance
             .get("serviceAccount")
             .and_then(serde_json::Value::as_str);
-        (archive, account.map(str::to_owned))
+        (bucket, account.map(str::to_owned))
     };
     assert_eq!(declared(dir.path()), ([false, false], None));
     rewrite(dir.path(), MANIFEST, |text| {
         text.replacen(
             "[locket]\n",
-            "[locket]\narchive = { project = \"acme-infra\" }\n",
+            "[locket]\nbucket = { project = \"acme-infra\" }\n",
             1,
         )
     });
-    let (archive, account) = declared(dir.path());
-    assert_eq!(archive, [true, true]);
+    let (bucket, account) = declared(dir.path());
+    assert_eq!(bucket, [true, true]);
     assert_eq!(
         account.as_deref(),
         Some("dev-store@acme-infra.iam.gserviceaccount.com")

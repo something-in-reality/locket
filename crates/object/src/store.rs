@@ -28,19 +28,19 @@ use iroh_blobs::{ALPN, BlobFormat, BlobsProtocol, Hash, HashAndFormat};
 use tokio::task::JoinSet;
 use tracing::debug;
 
-use crate::archive::{Archive, Archiver, Bucket};
+use crate::bucket::{Backing, Bucket, Uploader};
 use crate::cache::{self, Disk, Protection};
 use crate::error::{Error, Result};
 use crate::kept::{self, Record};
 use crate::prefix::Prefix;
 use crate::serving::Serving;
 
-/// How often an on-disk store without an archive collects what it no longer keeps.
+/// How often an on-disk store without a bucket collects what it no longer keeps.
 const COLLECT: Duration = Duration::from_hours(1);
 
-/// How often an on-disk store with an archive collects: what it no longer keeps, and, while free
-/// space is under [`Archive::min_free`], archived blobs. A fetch waiting for room waits for a
-/// pass.
+/// How often an on-disk store with a bucket collects: what it no longer keeps, and, while free
+/// space is under [`Bucket::min_free`], blobs the bucket holds. A fetch waiting for room waits for
+/// a pass.
 const PASS: Duration = Duration::from_secs(5);
 
 /// The blobs a fetch uploads at once.
@@ -60,8 +60,9 @@ const REDIAL: Duration = Duration::from_secs(1);
 /// - [`Store::tag`], which makes exactly the given content one consumer's, under its [`Prefix`],
 ///   and [`Store::tagged`], which returns it;
 /// - [`Store::await_completion`], which returns once a peer holds content;
-/// - an [`Archive`], given to [`Store::open`]: a bucket that holds every blob the store keeps,
-///   of which the store's disk is a cache, as the crate's documentation states.
+/// - a [`Bucket`], given to [`Store::open`]: the object storage that backs the store, holding
+///   every blob it keeps, of which the store's disk is a cache, as the crate's documentation
+///   states.
 ///
 /// Content is a blob or a hash sequence, as iroh-blobs names it: a [`struct@Hash`] is a blob, and
 /// a [`HashAndFormat`] of [`BlobFormat::HashSeq`] is the sequence and every blob it lists. A
@@ -110,21 +111,21 @@ pub struct Store {
     downloader: Downloader,
     /// The disk of an on-disk store, which bounds what a fetch writes.
     disk: Option<Disk>,
-    /// The bucket an on-disk store archives its blobs in, when it has one.
-    archive: Option<Bucket>,
+    /// The bucket backing an on-disk store, when it has one.
+    backing: Option<Backing>,
     /// What the collector of an on-disk store reads, until the store closes.
     protection: Arc<Mutex<Option<Protection>>>,
 }
 
 impl Store {
-    /// Opens or creates the store in `dir`, served on and dialling from `endpoint`, archiving
-    /// its blobs in `archive` when given.
+    /// Opens or creates the store in `dir`, served on and dialling from `endpoint`, backed by
+    /// `bucket` when given, of which its disk is then a cache.
     ///
     /// The collector takes every blob that no consumer keeps and no temporary tag holds, hourly;
-    /// with an archive, every [`PASS`], also archived blobs while free space is under
-    /// [`Archive::min_free`]. A store with an archive reconciles it at once, uploads content as
-    /// it is tagged or fetched, and restores from it what it lacks of content fetched or asked
-    /// of it.
+    /// with a bucket, every [`PASS`], also blobs the bucket holds, least recently read first,
+    /// while free space is under [`Bucket::min_free`]. A store with a bucket reconciles it at
+    /// once, uploads content as it is tagged or fetched, and reads through to it for what it
+    /// lacks of content fetched or asked of it.
     ///
     /// # Errors
     ///
@@ -132,21 +133,21 @@ impl Store {
     pub async fn open(
         dir: impl AsRef<Path>,
         endpoint: &Endpoint,
-        archive: Option<Archive>,
+        bucket: Option<Bucket>,
     ) -> Result<Store> {
         let dir = dir.as_ref();
-        let interval = if archive.is_some() { PASS } else { COLLECT };
+        let interval = if bucket.is_some() { PASS } else { COLLECT };
         let disk = Disk::Fs(dir.to_owned());
-        Store::open_with(dir, interval, disk, endpoint, archive).await
+        Store::open_with(dir, interval, disk, endpoint, bucket).await
     }
 
-    /// Opens the store in `dir` on `disk`, collecting every `interval`, archiving in `archive`.
+    /// Opens the store in `dir` on `disk`, collecting every `interval`, backed by `bucket`.
     async fn open_with(
         dir: &Path,
         interval: Duration,
         disk: Disk,
         endpoint: &Endpoint,
-        archive: Option<Archive>,
+        bucket: Option<Bucket>,
     ) -> Result<Store> {
         let protection = Arc::new(Mutex::new(None));
         let mut options = Options::new(dir);
@@ -157,13 +158,13 @@ impl Store {
         let blobs = FsStore::load_with_opts(dir.join("blobs.db"), options)
             .await
             .map_err(iroh_blobs::api::Error::other)?;
-        let archive = archive.map(|archive| Bucket::new(archive, &blobs, disk.clone()));
-        let parts = archive.as_ref().map(|(bucket, _)| bucket.protection());
+        let backing = bucket.map(|bucket| Backing::new(bucket, &blobs, disk.clone()));
+        let parts = backing.as_ref().map(|(backing, _)| backing.protection());
         *protection
             .lock()
             .expect("no thread panics holding the protection") =
             Some(Protection::new(&blobs, parts));
-        let mut store = Store::new(&blobs, endpoint, Some(disk), archive);
+        let mut store = Store::new(&blobs, endpoint, Some(disk), backing);
         store.protection = protection;
         Ok(store)
     }
@@ -180,17 +181,17 @@ impl Store {
         Store::new(&MemStore::new(), endpoint, None, None)
     }
 
-    /// Returns the store over `blobs`, on `endpoint`, archived by `archive` and its task.
+    /// Returns the store over `blobs`, on `endpoint`, backed by `backing` and its task.
     fn new(
         blobs: &iroh_blobs::api::Store,
         endpoint: &Endpoint,
         disk: Option<Disk>,
-        archive: Option<(Bucket, Archiver)>,
+        backing: Option<(Backing, Uploader)>,
     ) -> Store {
-        let (archive, archiver) = archive.unzip();
-        let (protocol, serving) = Serving::protocol(blobs, archive.clone());
-        if let Some(archiver) = archiver {
-            serving.run(archiver.run());
+        let (backing, uploader) = backing.unzip();
+        let (protocol, serving) = Serving::protocol(blobs, backing.clone());
+        if let Some(uploader) = uploader {
+            serving.run(uploader.run());
         }
         Store {
             protocol,
@@ -198,7 +199,7 @@ impl Store {
             endpoint: endpoint.clone(),
             downloader: blobs.downloader(endpoint),
             disk,
-            archive,
+            backing,
             protection: Arc::default(),
         }
     }
@@ -211,7 +212,7 @@ impl Store {
     /// stays, and content the new one adds stays if a temporary tag held it until this returned.
     /// A consumer therefore tags content before fetching it, or holds content it adds until it
     /// is tagged. An on-disk store's records persist across a restart. Content newly kept that
-    /// the store holds is uploaded to its archive.
+    /// the store holds is uploaded to its bucket, after this returns (write-behind).
     ///
     /// # Errors
     ///
@@ -249,28 +250,28 @@ impl Store {
     /// What the store lacks comes from `providers` in order, with iroh-blobs' [`Downloader`];
     /// the endpoint's own id is skipped.
     ///
-    /// A store without an archive holds the content on its disk. It fetches the content's
+    /// A store without a bucket holds the content on its disk. It fetches the content's
     /// verified sizes first; if the disk lacks room for the rest, the fetch stops before writing
     /// it. The content is held while the fetch runs, and afterwards only by what keeps it.
     ///
-    /// A store with an archive holds the content on its disk or in its archive. It takes each
-    /// blob in turn: one the disk holds is uploaded if the archive lacks it, one the archive
+    /// A store with a bucket holds the content on its disk or in its bucket. It takes each
+    /// blob in turn: one the disk holds is uploaded if the bucket lacks it, one the bucket
     /// holds is left there, a hash sequence restored to read what it lists, and any other is
     /// fetched from `providers` once the disk has room for it, then uploaded. A blob is held
-    /// until it is uploaded, so the collector may drop the blobs before it while the next is
+    /// until it is uploaded, so the collector may evict the blobs before it while the next is
     /// fetched, and content larger than the disk flows through it. The fetch returns once every
-    /// blob is in the archive. No request is open while it waits for room: iroh-blobs'
+    /// blob is in the bucket. No request is open while it waits for room: iroh-blobs'
     /// connection pool closes an idle connection and dials the provider again for the next blob.
     ///
     /// # Errors
     ///
-    /// - [`Error::Full`] if the disk lacks room, with an archive only for a blob that cannot fit
-    ///   above [`Archive::min_free`].
+    /// - [`Error::Full`] if the disk lacks room, with a bucket only for a blob that cannot fit
+    ///   above [`Bucket::min_free`].
     /// - [`Error::NoProvider`] if `providers` names none but this endpoint and the store lacks
     ///   content.
     /// - [`Error::Unserved`] if no provider serves any of it.
     /// - [`Error::Fetch`] if no provider serves the rest of a fetch begun.
-    /// - [`Error::Archive`] if the archive fails.
+    /// - [`Error::Bucket`] if the bucket fails.
     /// - [`Error::Store`] if the store fails.
     pub async fn fetch(
         &self,
@@ -279,9 +280,9 @@ impl Store {
     ) -> Result<()> {
         let content = content.into();
         let providers = self.providers(providers);
-        match &self.archive {
-            Some(archive) => {
-                self.fetch_through(archive, content, &providers, false)
+        match &self.backing {
+            Some(backing) => {
+                self.fetch_through(backing, content, &providers, false)
                     .await
             }
             None => {
@@ -294,8 +295,8 @@ impl Store {
     /// Holds `content` whole on the store's disk until the returned temporary tag drops: for a
     /// caller that reads the bytes; a caller that only keeps them calls [`Store::fetch`].
     ///
-    /// What the disk lacks is restored from the archive, verified by its BLAKE3, an archive that
-    /// fails logged at `debug`, and the rest fetched from `providers` as [`Store::fetch`] does.
+    /// What the disk lacks is read through from the bucket, verified by its BLAKE3, a bucket
+    /// that fails logged at `debug`, and the rest fetched from `providers` as [`Store::fetch`] does.
     ///
     /// # Errors
     ///
@@ -308,9 +309,9 @@ impl Store {
         let content = content.into();
         let providers = self.providers(providers);
         let held = self.tags().temp_tag(content).await?;
-        match &self.archive {
-            Some(archive) => {
-                self.fetch_through(archive, content, &providers, true)
+        match &self.backing {
+            Some(backing) => {
+                self.fetch_through(backing, content, &providers, true)
                     .await?;
             }
             None => self.fetch_here(content, &providers).await?,
@@ -325,7 +326,7 @@ impl Store {
         providers.collect()
     }
 
-    /// Fetches what a store without an archive lacks of `content`, held by the caller, from
+    /// Fetches what a store without a bucket lacks of `content`, held by the caller, from
     /// `providers`, as [`Store::fetch`] states.
     async fn fetch_here(&self, content: HashAndFormat, providers: &[EndpointId]) -> Result<()> {
         if self.local(content).await?.is_complete() {
@@ -349,12 +350,12 @@ impl Store {
             .await
     }
 
-    /// Fetches `content` blob by blob through the disk of a store with `archive`, as
-    /// [`Store::fetch`] states, restoring what the archive holds when `here`, as
+    /// Fetches `content` blob by blob through the disk of a store backed by `backing`, as
+    /// [`Store::fetch`] states, restoring what the bucket holds when `here`, as
     /// [`Store::hold`] does.
     async fn fetch_through(
         &self,
-        archive: &Bucket,
+        backing: &Backing,
         content: HashAndFormat,
         providers: &[EndpointId],
         here: bool,
@@ -363,12 +364,12 @@ impl Store {
         let fetched = async {
             let sequence = content.format.is_hash_seq();
             let blob = (content.hash, here || sequence);
-            let root = self.through(archive, content, blob, providers, &mut uploads);
+            let root = self.through(backing, content, blob, providers, &mut uploads);
             let _root = root.await?;
             if sequence {
                 for blob in self.sequence(content.hash).await? {
                     let blob = (blob, here);
-                    let held = self.through(archive, content, blob, providers, &mut uploads);
+                    let held = self.through(backing, content, blob, providers, &mut uploads);
                     drop(held.await?);
                 }
             }
@@ -384,14 +385,14 @@ impl Store {
         fetched
     }
 
-    /// Holds the blob `blob` of `content` on the disk or in `archive`: held where the disk
-    /// holds it, left in the archive where it holds it unless `restore`, which restores it and
+    /// Holds the blob `blob` of `content` on the disk or in the bucket of `backing`: held where
+    /// the disk holds it, left in the bucket where it holds it unless `restore`, which restores it and
     /// records its read, and otherwise fetched from `providers` once the disk has room for it,
     /// and uploaded on `uploads`, which holds it until it is uploaded. Returns the temporary tag
     /// that holds it.
     async fn through(
         &self,
-        archive: &Bucket,
+        backing: &Backing,
         content: HashAndFormat,
         (blob, restore): (Hash, bool),
         providers: &[EndpointId],
@@ -399,11 +400,11 @@ impl Store {
     ) -> Result<TempTag> {
         let held = self.tags().temp_tag(HashAndFormat::raw(blob)).await?;
         let here = kept::complete(self, blob).await?;
-        if !here && !restore && archive.archived(blob) {
+        if !here && !restore && backing.uploaded(blob) {
             return Ok(held);
         }
-        match archive.restore(blob).await {
-            Ok(()) if restore => archive.cache().read(blob),
+        match backing.restore(blob).await {
+            Ok(()) if restore => backing.cache().read(blob),
             Ok(()) => {}
             Err(error @ Error::Full { .. }) => return Err(error),
             Err(error) => {
@@ -420,7 +421,7 @@ impl Store {
             let needed = self.size(raw).await?.saturating_sub(local);
             let room = loop {
                 tokio::select! {
-                    room = archive.cache().room(blob, needed) => break room?,
+                    room = backing.cache().room(blob, needed) => break room?,
                     Some(uploaded) = uploads.join_next() => {
                         uploaded.expect("an upload does not panic")?;
                     }
@@ -430,15 +431,15 @@ impl Store {
                 .await?;
             drop(room);
         }
-        if !archive.archived(blob) {
+        if !backing.uploaded(blob) {
             while uploads.len() >= UPLOADS {
                 if let Some(uploaded) = uploads.join_next().await {
                     uploaded.expect("an upload does not panic")?;
                 }
             }
-            let (archive, uploading) = (archive.clone(), self.tags().temp_tag(blob).await?);
+            let (backing, uploading) = (backing.clone(), self.tags().temp_tag(blob).await?);
             uploads.spawn(async move {
-                let uploaded = archive.upload(blob).await;
+                let uploaded = backing.upload(blob).await;
                 drop(uploading);
                 uploaded
             });
@@ -446,10 +447,10 @@ impl Store {
         Ok(held)
     }
 
-    /// Uploads `content` to the store's archive, when it has one.
+    /// Uploads `content` to the store's bucket, when it has one.
     fn keep(&self, content: HashAndFormat) {
-        if let Some(archive) = &self.archive {
-            archive.keep(content);
+        if let Some(backing) = &self.backing {
+            backing.keep(content);
         }
     }
 
@@ -948,7 +949,7 @@ mod tests {
         bytes
     }
 
-    /// Opens the store in `dir` on `endpoint`, archiving in `bucket` and keeping [`MIN_FREE`]
+    /// Opens the store in `dir` on `endpoint`, backed by `bucket` and keeping [`MIN_FREE`]
     /// free, on a disk whose size is the store's files at open, [`MIN_FREE`] and [`ROOM`], and
     /// returns it with the disk's size.
     async fn sized(
@@ -961,8 +962,8 @@ mod tests {
             dir: dir.to_owned(),
             size: size.clone(),
         };
-        let archive = Archive::new(bucket).with_min_free(MIN_FREE);
-        let store = Store::open_with(dir, INTERVAL, disk, endpoint, Some(archive))
+        let bucket = Bucket::new(bucket).with_min_free(MIN_FREE);
+        let store = Store::open_with(dir, INTERVAL, disk, endpoint, Some(bucket))
             .await
             .expect("a store");
         let used = cache::used(dir).expect("the store's files");
@@ -1024,7 +1025,7 @@ mod tests {
     }
 
     /// Asserts that `store` holds each of `blobs` byte for byte, each read as a reader does:
-    /// held with no provider, from the disk or the archive.
+    /// held with no provider, from the disk or the bucket.
     async fn reads_back(store: &Store, blobs: &[(Hash, Vec<u8>)]) {
         for (hash, bytes) in blobs {
             let _held = store.hold(*hash, []).await.expect("the blob");
@@ -1033,9 +1034,9 @@ mod tests {
         }
     }
 
-    // A store with an archive keeps content three times its disk's room: the fetch writes the
-    // blobs in turn, uploading each and dropping those before it, so the store's files never
-    // pass the disk, and every blob reads back whole, restored where it was dropped.
+    // A store with a bucket keeps content three times its disk's room: the fetch writes the
+    // blobs in turn, uploading each and evicting those before it, so the store's files never
+    // pass the disk, and every blob reads back whole, restored where it was evicted.
     #[tokio::test(flavor = "multi_thread")]
     async fn content_larger_than_the_disk_flows_through() {
         let lookup = MemoryLookup::new();
@@ -1055,7 +1056,7 @@ mod tests {
         );
         for (hash, _) in &blobs {
             let key = object_store::path::Path::from(format!("blobs/{}", hash.to_hex()));
-            assert!(bucket.head(&key).await.is_ok(), "blob {hash} archived");
+            assert!(bucket.head(&key).await.is_ok(), "blob {hash} uploaded");
         }
         router.shutdown().await.expect("the router stops");
         let ((), most) = peak(dir.path(), reads_back(&store, &blobs)).await;
@@ -1171,7 +1172,7 @@ mod tests {
     }
 
     /// Returns once `store` lacks `hash`.
-    async fn dropped(store: &Store, hash: Hash) {
+    async fn evicted(store: &Store, hash: Hash) {
         let gone = async {
             while store.has(hash).await.expect("the blob's status") {
                 tokio::time::sleep(INTERVAL).await;
@@ -1179,30 +1180,26 @@ mod tests {
         };
         tokio::time::timeout(Duration::from_secs(30), gone)
             .await
-            .expect("the blob is dropped");
+            .expect("the blob is evicted");
     }
 
-    // Under pressure, a store drops an archived blob it keeps and keeps one it could not upload.
+    // Under pressure, a store evicts a blob the bucket holds and keeps one it could not upload.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_blob_not_yet_archived_survives_pressure() {
-        let (archived, unarchived) = (generate(1, BLOB), generate(2, BLOB));
+    async fn a_blob_not_yet_uploaded_survives_pressure() {
+        let (uploaded, pending) = (generate(1, BLOB), generate(2, BLOB));
         let bucket = InMemory::new();
         let key =
-            object_store::path::Path::from(format!("blobs/{}", Hash::new(&archived).to_hex()));
+            object_store::path::Path::from(format!("blobs/{}", Hash::new(&uploaded).to_hex()));
         bucket
-            .put(&key, archived.clone().into())
+            .put(&key, uploaded.clone().into())
             .await
-            .expect("archived");
+            .expect("uploaded");
         let dir = tempfile::tempdir().expect("a directory");
         let host = endpoint(1, &MemoryLookup::new()).await;
         let (store, size) = sized(dir.path(), &host, Arc::new(Refusing(bucket))).await;
         let held = [
-            store.add_slice(&archived).temp_tag().await.expect("a blob"),
-            store
-                .add_slice(&unarchived)
-                .temp_tag()
-                .await
-                .expect("a blob"),
+            store.add_slice(&uploaded).temp_tag().await.expect("a blob"),
+            store.add_slice(&pending).temp_tag().await.expect("a blob"),
         ];
         let hashes = [held[0].hash(), held[1].hash()];
         store.tag(&PREFIX, hashes).await.expect("tagged");
@@ -1211,16 +1208,16 @@ mod tests {
             cache::used(dir.path()).expect("the files"),
             Ordering::SeqCst,
         );
-        dropped(&store, hashes[0]).await;
+        evicted(&store, hashes[0]).await;
         collected(&store).await;
         assert!(store.has(hashes[1]).await.expect("the blob's status"));
         ProtocolHandler::shutdown(&store).await;
     }
 
-    // Under pressure, a store spares an archived blob a reader holds, and drops it once the
-    // reader lets go.
+    // Under pressure, a store spares a blob the bucket holds that a reader holds, and evicts it
+    // once the reader lets go.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_blob_being_read_is_not_dropped() {
+    async fn a_blob_being_read_is_not_evicted() {
         let bucket = Arc::new(InMemory::new());
         let dir = tempfile::tempdir().expect("a directory");
         let host = endpoint(1, &MemoryLookup::new()).await;
@@ -1243,12 +1240,12 @@ mod tests {
         collected(&store).await;
         assert!(store.has(hash).await.expect("the blob's status"));
         drop(read);
-        dropped(&store, hash).await;
+        evicted(&store, hash).await;
         ProtocolHandler::shutdown(&store).await;
     }
 
-    // A store with an archive that fetched content three times its disk's room, restarted on an
-    // empty disk, reads every blob back whole from the archive.
+    // A store with a bucket that fetched content three times its disk's room, restarted on an
+    // empty disk, reads every blob back whole from the bucket.
     #[tokio::test(flavor = "multi_thread")]
     async fn after_a_restart_on_an_empty_disk_everything_reads() {
         let lookup = MemoryLookup::new();

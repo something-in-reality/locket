@@ -1,6 +1,6 @@
-//! The archive of a project's store hosts: the bucket `<project>-<locket>` every store host of the
-//! locket in the project keeps its blobs in, and the service account `<locket>-store` its
-//! instances run as, the one member of the bucket's role [`ROLE`].
+//! The bucket of a project's store hosts: the bucket `<project>-<locket>` that backs the blob
+//! store of every store host of the locket in the project, and the service account
+//! `<locket>-store` its instances run as, the one member of the bucket's role [`ROLE`].
 //!
 //! The service account is marked as the locket's by its description; one without the mark, or of
 //! another locket of the chain, is left, so the account `deploy` runs as and the project's own
@@ -28,22 +28,22 @@ use super::{Client, Kind, Locket};
 /// What the plan knows of the locket's service account in a project.
 pub(super) const ACCOUNT: Info = Info::new(Step::ServiceAccount);
 
-/// What the plan knows of the locket's archive in a project: changed in place, and never
+/// What the plan knows of the locket's bucket in a project: changed in place, and never
 /// replaced or removed.
-pub(super) const ARCHIVE: Info = Info::new(Step::Archive);
+pub(super) const BUCKET: Info = Info::new(Step::Bucket);
 
-/// The archive's fields: its location, which only its creation reads, its soft delete's
+/// The bucket's fields: its location, which only its creation reads, its soft delete's
 /// retention in seconds, and the members of [`ROLE`].
 pub(super) const LOCATION: &str = "location";
 pub(super) const SOFT_DELETE: &str = "softDelete";
 pub(super) const MEMBERS: &str = "members";
 
-/// How long Cloud Storage keeps an object or the bucket deleted from the archive restorable: 90
-/// days, the longest it takes. Nothing deletes from the archive in its use, so the retention
+/// How long Cloud Storage keeps an object deleted from the bucket, or the bucket, restorable: 90
+/// days, the longest it takes. Nothing deletes from the bucket in its use, so the retention
 /// costs only after a mistake, and the longest gives the most time to notice it.
 pub(super) const RETENTION: u64 = 90 * 24 * 60 * 60;
 
-/// The role on the archive its service account holds: reading, writing, listing and deleting
+/// The role on the bucket its service account holds: reading, writing, listing and deleting
 /// its objects, and nothing of the bucket's own settings.
 const ROLE: &str = "roles/storage.objectUser";
 
@@ -180,23 +180,23 @@ impl Client<'_> {
         http::call::<Iam, Json>(request).await.map(drop)
     }
 
-    /// Returns the locket's archive among `buckets`, the project's, when the project holds it:
+    /// Returns the locket's bucket among `buckets`, the project's, when the project holds it:
     /// listed with the members of its [`ROLE`] when `declared`, and otherwise a note, so no plan
     /// removes it.
-    pub(super) async fn archive(
+    pub(super) async fn bucket(
         &self,
         buckets: &[Bucket],
         declared: bool,
     ) -> Call<(Option<Listed>, Option<Note>)> {
-        let name = super::archive(&self.project, &self.locket.name);
+        let name = super::bucket(&self.project, &self.locket.name);
         let bucket = buckets
             .iter()
             .find(|bucket| bucket.name == name && self.locket.labels(&bucket.labels));
         match bucket {
-            Some(bucket) if declared => Ok((Some(self.archive_listed(bucket).await?), None)),
+            Some(bucket) if declared => Ok((Some(self.bucket_listed(bucket).await?), None)),
             Some(bucket) => {
                 let text = format!(
-                    "project `{}` holds archive `{}`, which deploy never removes",
+                    "project `{}` holds bucket `{}`, which deploy never removes",
                     self.project, bucket.name
                 );
                 Ok((None, Some(Note { kind: None, text })))
@@ -205,15 +205,15 @@ impl Client<'_> {
         }
     }
 
-    /// Returns `bucket`, the locket's archive, as the plan holds it: its location, its soft
+    /// Returns `bucket`, the locket's, as the plan holds it: its location, its soft
     /// delete's retention in seconds, null for none, and the members of its [`ROLE`].
-    async fn archive_listed(&self, bucket: &Bucket) -> Call<Listed> {
+    async fn bucket_listed(&self, bucket: &Bucket) -> Call<Listed> {
         let retention = bucket.soft_delete.as_ref().and_then(|policy| {
             let seconds = policy.retention.parse::<u64>().ok();
             seconds.filter(|seconds| *seconds > 0)
         });
         Ok(Listed {
-            kind: ResourceKind::GoogleCloud(Kind::Archive),
+            kind: ResourceKind::GoogleCloud(Kind::Bucket),
             id: bucket.name.clone(),
             fields: Fields::from([
                 (String::from(LOCATION), Json::from(bucket.location.clone())),
@@ -241,10 +241,10 @@ impl Client<'_> {
         Ok(members)
     }
 
-    /// Creates the locket's archive in the project at the location `fields` states, with their
+    /// Creates the locket's bucket in the project at the location `fields` states, with their
     /// soft delete, marked as the locket's, and sets the members of its [`ROLE`].
-    pub(super) async fn create_archive(&self, fields: &Fields<Json>) -> Call<Listed> {
-        let name = super::archive(&self.project, &self.locket.name);
+    pub(super) async fn create_bucket(&self, fields: &Fields<Json>) -> Call<Listed> {
+        let name = super::bucket(&self.project, &self.locket.name);
         let location = fields
             .get(LOCATION)
             .and_then(Json::as_str)
@@ -273,12 +273,12 @@ impl Client<'_> {
             .await
             .map_err(|failure| failure.context(&format!("failed to create bucket `{name}`")))?;
         self.set_members(&name, fields).await?;
-        self.read_archive(&name).await
+        self.read_bucket(&name).await
     }
 
-    /// Sets the archive `name` to the fields of `fields` that differ: its soft delete, and the
+    /// Sets the bucket `name` to the fields of `fields` that differ: its soft delete, and the
     /// members of its [`ROLE`].
-    pub(super) async fn update_archive(&self, name: &str, fields: &Fields<Json>) -> Call<Listed> {
+    pub(super) async fn update_bucket(&self, name: &str, fields: &Fields<Json>) -> Call<Listed> {
         if fields.contains_key(SOFT_DELETE) {
             let body = json!({ "softDeletePolicy": soft_delete(fields) });
             let url = self.url(&format!("storage/v1/b/{name}"));
@@ -287,18 +287,18 @@ impl Client<'_> {
         if fields.contains_key(MEMBERS) {
             self.set_members(name, fields).await?;
         }
-        self.read_archive(name).await
+        self.read_bucket(name).await
     }
 
-    /// Returns the archive `name` as the plan holds it.
-    async fn read_archive(&self, name: &str) -> Call<Listed> {
+    /// Returns the bucket `name` as the plan holds it.
+    async fn read_bucket(&self, name: &str) -> Call<Listed> {
         let request = self.http.get(self.url(&format!("storage/v1/b/{name}")));
         let request = self.authorized(request).await?;
         let (bucket, _): (Bucket, _) = http::call::<Storage, _>(request).await?;
-        self.archive_listed(&bucket).await
+        self.bucket_listed(&bucket).await
     }
 
-    /// Sets the members of [`ROLE`] on the archive `name` to those `fields` state, keeping its
+    /// Sets the members of [`ROLE`] on the bucket `name` to those `fields` state, keeping its
     /// policy's other bindings.
     async fn set_members(&self, name: &str, fields: &Fields<Json>) -> Call<()> {
         let members = fields.get(MEMBERS).cloned().unwrap_or_else(|| json!([]));

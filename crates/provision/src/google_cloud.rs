@@ -19,11 +19,11 @@
 //! `<locket>`, with a subnet in each region, MTU 1500; and per host `<locket>-<host>`: an
 //! external premium address in the host's region, a firewall rule that admits from anywhere the
 //! host's [`Port`]s, those its system's firewall admits, and the instance, on that network and
-//! address, tagged by its name, with no metadata. A project a store host archives in
-//! ([`Host::store`]) holds its archive ([`archive`]): the bucket `<project>-<locket>` the store
-//! hosts keep their blobs in, deleted objects restorable for 90 days, which `deploy` never
-//! removes, and the service account `<locket>-store` they run as, with Cloud Storage's
-//! read-write scope, the bucket's one member; any other instance runs as no service account. A
+//! address, tagged by its name, with no metadata. A project a store host runs in, when the
+//! locket declares its bucket there ([`Host::store`]), holds the bucket `<project>-<locket>`
+//! ([`bucket()`]) that backs the store hosts' blob store, deleted objects restorable for 90 days,
+//! which `deploy` never removes, and the service account `<locket>-store` they run as, with
+//! Cloud Storage's read-write scope, the bucket's one member; any other instance runs as no service account. A
 //! locket whose names Compute, Cloud Storage or IAM would refuse is refused when its hosts are
 //! given ([`Locket::refused`]).
 //!
@@ -80,7 +80,7 @@ use crate::provider::Provider;
 use crate::resource::Kind as ResourceKind;
 
 mod address;
-mod archive;
+mod bucket;
 mod firewall;
 mod instance;
 mod network;
@@ -88,7 +88,7 @@ mod staging;
 mod undeclared;
 
 use address::{ADDRESS_TYPE, NETWORK_TIER};
-use archive::{LOCATION, MEMBERS, RETENTION, SOFT_DELETE};
+use bucket::{LOCATION, MEMBERS, RETENTION, SOFT_DELETE};
 use firewall::{ALLOWED, SOURCE_RANGES, TARGET_TAGS, allowed};
 pub use firewall::{Port, Protocol};
 use instance::{
@@ -141,8 +141,8 @@ pub enum Kind {
     },
     /// The service account the locket's store hosts in the project run as.
     ServiceAccount,
-    /// The bucket the locket's store hosts in the project archive their blobs in.
-    Archive,
+    /// The bucket that backs the blob store of the locket's store hosts in the project.
+    Bucket,
     /// The instance of `host`.
     Instance {
         /// The host it is of.
@@ -182,8 +182,8 @@ impl kind::Kind for Kind {
             Kind::Network => &network::INFO,
             Kind::Address { .. } => &address::INFO,
             Kind::Firewall { .. } => &firewall::INFO,
-            Kind::ServiceAccount => &archive::ACCOUNT,
-            Kind::Archive => &archive::ARCHIVE,
+            Kind::ServiceAccount => &bucket::ACCOUNT,
+            Kind::Bucket => &bucket::BUCKET,
             Kind::Instance { .. } => &instance::INFO,
             Kind::Staging { .. } => &staging::INFO,
             Kind::Undeclared { collection, .. } => undeclared::info(*collection),
@@ -191,14 +191,14 @@ impl kind::Kind for Kind {
     }
 
     /// Returns whether `held` agrees with `declared`: a declared running instance by any status
-    /// of [`STARTING`], an archive's location by any, as its creation alone reads it, and any
+    /// of [`STARTING`], a bucket's location by any, as its creation alone reads it, and any
     /// other value by equality.
     fn agrees(&self, field: &str, held: Option<&Json>, declared: &Json) -> bool {
         match (self, field) {
             (Kind::Instance { .. }, STATUS) => held
                 .and_then(Json::as_str)
                 .is_some_and(|status| STARTING.contains(&status)),
-            (Kind::Archive, LOCATION) => true,
+            (Kind::Bucket, LOCATION) => true,
             _ => held == Some(declared),
         }
     }
@@ -217,7 +217,7 @@ impl kind::Kind for Kind {
 
 impl fmt::Display for Kind {
     /// Writes `network`, `address/<region>/<host>`, `firewall/<host>`, `service_account`,
-    /// `archive`, `instance/<host>` or `staging/<host>`, and an undeclared object as `undeclared <kind> <location>/<name>`, its
+    /// `bucket`, `instance/<host>` or `staging/<host>`, and an undeclared object as `undeclared <kind> <location>/<name>`, its
     /// location where it has one.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -225,7 +225,7 @@ impl fmt::Display for Kind {
             Kind::Address { region, host } => write!(f, "address/{region}/{host}"),
             Kind::Firewall { host } => write!(f, "firewall/{host}"),
             Kind::ServiceAccount => write!(f, "service_account"),
-            Kind::Archive => write!(f, "archive"),
+            Kind::Bucket => write!(f, "bucket"),
             Kind::Instance { host } => write!(f, "instance/{host}"),
             Kind::Staging { host } => write!(f, "staging/{host}"),
             Kind::Undeclared {
@@ -341,10 +341,10 @@ impl Locket {
     }
 }
 
-/// Returns the bucket the store hosts of `locket` in `project` archive their blobs in:
+/// Returns the bucket that backs the blob store of the store hosts of `locket` in `project`:
 /// `<project>-<locket>`.
 #[must_use]
-pub fn archive(project: &str, locket: &str) -> String {
+pub fn bucket(project: &str, locket: &str) -> String {
     format!("{project}-{locket}")
 }
 
@@ -421,8 +421,8 @@ fn region(zone: &str) -> &str {
 
 /// Returns the resources `hosts`, of `locket`, declare in `project`, with their fields: the
 /// locket's network, when one names it, each host's address, firewall rule and instance, and,
-/// when a host that archives in the project is among them, the archive and its service account,
-/// the archive in the first such host's region.
+/// when a host the project's bucket backs is among them, the bucket and its service account, the
+/// bucket in the first such host's region.
 ///
 /// # Errors
 ///
@@ -444,7 +444,7 @@ pub(crate) fn resources(
         }
         resources.push((Kind::ServiceAccount, Fields::new()));
         resources.push((
-            Kind::Archive,
+            Kind::Bucket,
             fields(json!({
                 LOCATION: first.zone.region().to_uppercase(),
                 SOFT_DELETE: RETENTION,
@@ -704,7 +704,7 @@ impl Provider for Client<'_> {
     }
 
     /// Lists the locket's network, addresses, firewall rules, instances, service account, the
-    /// archive when `scope` holds it and a note of it otherwise, and what its interrupted
+    /// bucket when `scope` holds it and a note of it otherwise, and what its interrupted
     /// creations staged; nothing of another locket's or of none. Of each instance of
     /// `scope` the project does not hold whose image the locket does not keep, imports the
     /// instance when this machine gives the image, and fails it when the image fails to evaluate
@@ -720,8 +720,8 @@ impl Provider for Client<'_> {
             self.project_buckets(),
             self.service_account(),
         )?;
-        let declared = scope.contains(&&Kind::Archive);
-        let (archive, kept) = self.archive(&buckets, declared).await?;
+        let declared = scope.contains(&&Kind::Bucket);
+        let (bucket, kept) = self.bucket(&buckets, declared).await?;
         let (images, others): (Vec<_>, Vec<_>) = held_images
             .into_iter()
             .partition(|image| self.locket.owns(image.description.as_deref()));
@@ -798,7 +798,7 @@ impl Provider for Client<'_> {
         }
         let listed = (found.listed.into_iter())
             .chain(account)
-            .chain(archive)
+            .chain(bucket)
             .chain(staged)
             .collect::<Vec<_>>();
         let mut notes = found.notes;
@@ -817,7 +817,7 @@ impl Provider for Client<'_> {
             Kind::Address { region, host } => self.create_address(region, host).await,
             Kind::Firewall { host } => self.create_firewall(host, fields).await,
             Kind::ServiceAccount => self.create_service_account().await,
-            Kind::Archive => self.create_archive(fields).await,
+            Kind::Bucket => self.create_bucket(fields).await,
             Kind::Instance { host } => self.create_instance(host, fields).await,
             Kind::Staging { .. } | Kind::Undeclared { .. } => {
                 unreachable!("`{kind}` is listed and never declared: the plan creates none")
@@ -829,7 +829,7 @@ impl Provider for Client<'_> {
         match kind {
             Kind::Firewall { .. } => self.update_firewall(&held.id, fields).await,
             Kind::Instance { .. } => self.update_instance(held, fields).await,
-            Kind::Archive => self.update_archive(&held.id, fields).await,
+            Kind::Bucket => self.update_bucket(&held.id, fields).await,
             Kind::Network | Kind::Address { .. } | Kind::ServiceAccount => {
                 unreachable!("every field of `{kind}` only a new one takes (`Info::replaced_by`)")
             }
@@ -857,7 +857,7 @@ impl Provider for Client<'_> {
             }
             Kind::Firewall { .. } => self.remove(Collection::Firewall, None, id).await,
             Kind::ServiceAccount => self.delete_service_account(id).await,
-            Kind::Archive => unreachable!("a read lists the archive only when it is declared"),
+            Kind::Bucket => unreachable!("a read lists the bucket only when it is declared"),
             Kind::Instance { .. } => {
                 let (zone, name) = scoped()?;
                 self.remove(Collection::Instance, Some(zone), name).await

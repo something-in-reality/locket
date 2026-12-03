@@ -1,5 +1,5 @@
-//! [`Archive`], a bucket that holds every blob a store keeps, under its hash, and [`Bucket`],
-//! the store's uploads to it and restores from it.
+//! [`Bucket`], the object storage that backs an on-disk store, holding every blob the store
+//! keeps under its hash, and [`Backing`], the store's uploads to it and reads through to it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -56,27 +56,6 @@ const LONGEST: Duration = Duration::from_hours(1);
 const CONNECT: Duration = Duration::from_secs(15);
 const READ: Duration = Duration::from_secs(60);
 
-/// Returns the bucket `url` names: `gs://<bucket>`, Cloud Storage's, authenticated as the
-/// instance's service account by the metadata server.
-///
-/// # Errors
-///
-/// - [`Error::Scheme`] for a URL of another scheme, or with a path.
-/// - [`Error::Archive`] if the client cannot be built.
-pub fn bucket(url: &Url) -> Result<Arc<dyn ObjectStore>> {
-    let refused = || Error::Scheme { url: url.clone() };
-    let (scheme, path) = ObjectStoreScheme::parse(url).map_err(|_| refused())?;
-    let bucket = url.host_str().ok_or_else(refused)?;
-    if scheme != ObjectStoreScheme::GoogleCloudStorage || !path.as_ref().is_empty() {
-        return Err(refused());
-    }
-    let store = GoogleCloudStorageBuilder::new()
-        .with_bucket_name(bucket)
-        .with_http_connector(Connector)
-        .build()?;
-    Ok(Arc::new(store))
-}
-
 /// Cloud Storage's HTTP client, and the metadata server's: rustls on ring with the Mozilla roots,
 /// bounded per connection and per read.
 #[derive(Debug)]
@@ -106,44 +85,66 @@ impl HttpConnector for Connector {
     }
 }
 
-/// The archive of an on-disk store: the bucket that holds every blob the store keeps, and the
-/// free space the store keeps on its disk, under which it drops archived blobs.
+/// The bucket that backs an on-disk store: the object storage that holds every blob the store
+/// keeps, of which the store's disk is a cache, and the free space the store keeps on that disk,
+/// under which it evicts blobs the bucket holds.
 #[derive(Debug, Clone)]
-pub struct Archive {
-    bucket: Arc<dyn ObjectStore>,
+pub struct Bucket {
+    store: Arc<dyn ObjectStore>,
     min_free: u64,
 }
 
-impl Archive {
+impl Bucket {
     /// The free space a store keeps by default: 5 GiB.
     pub const MIN_FREE: u64 = 5 << 30;
 
-    /// Returns the archive in `bucket`, keeping [`Archive::MIN_FREE`] free.
+    /// Returns the bucket `store`, keeping [`Bucket::MIN_FREE`] free.
     #[must_use]
-    pub fn new(bucket: Arc<dyn ObjectStore>) -> Archive {
-        Archive {
-            bucket,
-            min_free: Archive::MIN_FREE,
+    pub fn new(store: Arc<dyn ObjectStore>) -> Bucket {
+        Bucket {
+            store,
+            min_free: Bucket::MIN_FREE,
         }
     }
 
-    /// Returns the archive keeping `min_free` bytes free on the store's disk, as nix.conf's
+    /// Returns the bucket `url` names: `gs://<bucket>`, Cloud Storage's, authenticated as the
+    /// instance's service account by the metadata server, keeping [`Bucket::MIN_FREE`] free.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Scheme`] for a URL of another scheme, or with a path.
+    /// - [`Error::Bucket`] if the client cannot be built.
+    pub fn open(url: &Url) -> Result<Bucket> {
+        let refused = || Error::Scheme { url: url.clone() };
+        let (scheme, path) = ObjectStoreScheme::parse(url).map_err(|_| refused())?;
+        let bucket = url.host_str().ok_or_else(refused)?;
+        if scheme != ObjectStoreScheme::GoogleCloudStorage || !path.as_ref().is_empty() {
+            return Err(refused());
+        }
+        let store = GoogleCloudStorageBuilder::new()
+            .with_bucket_name(bucket)
+            .with_http_connector(Connector)
+            .build()?;
+        Ok(Bucket::new(Arc::new(store)))
+    }
+
+    /// Returns the bucket keeping `min_free` bytes free on the store's disk, as nix.conf's
     /// `min-free` does.
     #[must_use]
-    pub fn with_min_free(self, min_free: u64) -> Archive {
-        Archive { min_free, ..self }
+    pub fn with_min_free(self, min_free: u64) -> Bucket {
+        Bucket { min_free, ..self }
     }
 }
 
-/// A bucket that holds every blob a store keeps, each under `blobs/<hash>`.
+/// A store's side of its bucket, which holds every blob the store keeps, each under `blobs/<hash>`.
 ///
 /// What the store keeps, each hash sequence with every blob it lists, is uploaded: all of it the
-/// bucket lacks at the store's start ([`Archiver`]), each content as it is tagged, and each blob
+/// bucket lacks at the store's start ([`Uploader`]), each content as it is tagged, and each blob
 /// as a fetch writes it. A blob the store lacks is restored from the bucket, once the disk has
 /// room for it, and kept only if its BLAKE3 is its key. Nothing is deleted: the bucket only
 /// grows. Writes are create-only; an object already there is written.
 #[derive(Debug, Clone)]
-pub(crate) struct Bucket {
+pub(crate) struct Backing {
     bucket: Arc<dyn ObjectStore>,
     blobs: iroh_blobs::api::Store,
     /// The store's disk, on which a restore waits for room.
@@ -154,39 +155,40 @@ pub(crate) struct Bucket {
     kept: UnboundedSender<HashAndFormat>,
 }
 
-/// The task that reconciles the bucket at the store's start and uploads what [`Bucket::keep`]
+/// The task that reconciles the bucket at the store's start and uploads what [`Backing::keep`]
 /// is given.
 #[derive(Debug)]
-pub(crate) struct Archiver {
-    archive: Bucket,
+pub(crate) struct Uploader {
+    backing: Backing,
     kept: UnboundedReceiver<HashAndFormat>,
 }
 
-impl Bucket {
-    /// Returns the bucket of `archive` for `blobs`, the store on `disk`, and its task.
+impl Backing {
+    /// Returns `bucket` backing `blobs`, the store on `disk`, and its task.
     pub(crate) fn new(
-        archive: Archive,
+        bucket: Bucket,
         blobs: &iroh_blobs::api::Store,
         disk: Disk,
-    ) -> (Bucket, Archiver) {
+    ) -> (Backing, Uploader) {
         let (sender, kept) = unbounded_channel();
-        let archive = Bucket {
-            bucket: archive.bucket,
+        let backing = Backing {
+            bucket: bucket.store,
             blobs: blobs.clone(),
-            cache: Cache::new(disk, archive.min_free),
+            cache: Cache::new(disk, bucket.min_free),
             present: Arc::default(),
             kept: sender,
         };
-        let archiver = Archiver {
-            archive: archive.clone(),
+        let uploader = Uploader {
+            backing: backing.clone(),
             kept,
         };
-        (archive, archiver)
+        (backing, uploader)
     }
 
-    /// Uploads what the bucket lacks of `content`, once the store holds it, on the archive's task.
+    /// Uploads what the bucket lacks of `content`, once the store holds it, on the uploader's
+    /// task.
     pub(crate) fn keep(&self, content: HashAndFormat) {
-        // The archiver ends only as the store closes, which uploads nothing after.
+        // The uploader ends only as the store closes, which uploads nothing after.
         self.kept.send(content).ok();
     }
 
@@ -203,7 +205,7 @@ impl Bucket {
 
     /// Returns whether the bucket is known to hold the blob `hash`: listed at the store's start,
     /// or uploaded or restored since.
-    pub(crate) fn archived(&self, hash: Hash) -> bool {
+    pub(crate) fn uploaded(&self, hash: Hash) -> bool {
         self.present().contains(&hash)
     }
 
@@ -212,7 +214,7 @@ impl Bucket {
     ///
     /// # Errors
     ///
-    /// As [`Bucket::restore`].
+    /// As [`Backing::restore`].
     pub(crate) async fn hold(&self, hash: Hash) -> Result<TempTag> {
         let held = self.blobs.tags().temp_tag(HashAndFormat::raw(hash)).await?;
         self.restore(hash).await?;
@@ -220,7 +222,7 @@ impl Bucket {
         Ok(held)
     }
 
-    /// Holds the blobs `request` asks for, as [`Bucket::hold`] does, and returns the temporary
+    /// Holds the blobs `request` asks for, as [`Backing::hold`] does, and returns the temporary
     /// tags that hold them; a failure is logged at `warn`, and the request is served what the
     /// store holds.
     pub(crate) async fn hold_requested(&self, request: &GetRequest) -> Vec<TempTag> {
@@ -253,7 +255,7 @@ impl Bucket {
         held
     }
 
-    /// Holds each of `hashes` as [`Bucket::hold_requested`] does.
+    /// Holds each of `hashes` as [`Backing::hold_requested`] does.
     pub(crate) async fn hold_many(&self, hashes: impl IntoIterator<Item = Hash>) -> Vec<TempTag> {
         match self.hold_all(hashes).await {
             Ok(held) => held,
@@ -264,7 +266,7 @@ impl Bucket {
         }
     }
 
-    /// Holds each of `hashes` as [`Bucket::hold`] does, [`BLOBS_AT_ONCE`] at a time.
+    /// Holds each of `hashes` as [`Backing::hold`] does, [`BLOBS_AT_ONCE`] at a time.
     async fn hold_all(&self, hashes: impl IntoIterator<Item = Hash>) -> Result<Vec<TempTag>> {
         stream::iter(hashes)
             .map(|hash| self.hold(hash))
@@ -281,7 +283,7 @@ impl Bucket {
     ///
     /// # Errors
     ///
-    /// - [`Error::Archive`] if the bucket fails.
+    /// - [`Error::Bucket`] if the bucket fails.
     /// - [`Error::Full`] if the object cannot fit on the disk.
     /// - [`Error::Mismatch`] if the object's BLAKE3 is not `hash`.
     /// - [`Error::Store`] or [`Error::Disk`] if the store or its disk fails.
@@ -342,10 +344,10 @@ impl Bucket {
     ///
     /// # Errors
     ///
-    /// - [`Error::Archive`] if the bucket fails.
+    /// - [`Error::Bucket`] if the bucket fails.
     /// - [`Error::Store`] if the store fails.
     pub(crate) async fn upload(&self, hash: Hash) -> Result<()> {
-        if self.archived(hash) || !self.complete(hash).await? {
+        if self.uploaded(hash) || !self.complete(hash).await? {
             return Ok(());
         }
         let _uploading = self.cache.uploading();
@@ -392,7 +394,7 @@ impl Bucket {
                 }
             }
         }
-        debug!(%hash, "archived");
+        debug!(%hash, "uploaded");
         self.present().insert(hash);
         Ok(())
     }
@@ -430,11 +432,11 @@ impl Bucket {
     fn present(&self) -> std::sync::MutexGuard<'_, BTreeSet<Hash>> {
         self.present
             .lock()
-            .expect("no thread panics holding the archive's set")
+            .expect("no thread panics holding the bucket's set")
     }
 }
 
-/// What the archiver has yet to do: reconcile the bucket, or upload a content.
+/// What the uploader has yet to do: reconcile the bucket, or upload a content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Pending {
     /// List the bucket and upload what the store's tags reach and it lacks.
@@ -460,8 +462,8 @@ struct Retry {
     waits: ExponentialBackoff,
 }
 
-impl Archiver {
-    /// Reconciles the bucket, then uploads each content [`Bucket::keep`] is given, until the
+impl Uploader {
+    /// Reconciles the bucket, then uploads each content [`Backing::keep`] is given, until the
     /// store closes.
     ///
     /// A transient failure is tried again after a wait from [`FIRST`], doubling up to
@@ -499,8 +501,8 @@ impl Archiver {
     /// passed.
     async fn attempt(&self, task: Pending, pending: &mut BTreeMap<Pending, Retry>) {
         let done = match task {
-            Pending::Reconcile => self.archive.reconcile().await,
-            Pending::Content(content) => self.archive.upload_content(content).await,
+            Pending::Reconcile => self.backing.reconcile().await,
+            Pending::Content(content) => self.backing.upload_content(content).await,
         };
         let Err(error) = done else {
             pending.remove(&task);
@@ -508,7 +510,7 @@ impl Archiver {
         };
         if !error.is_transient() {
             pending.remove(&task);
-            warn!(%task, error = %Report::new(&error), "failed to archive");
+            warn!(%task, error = %Report::new(&error), "failed to upload");
             return;
         }
         let retry = pending.entry(task).or_insert_with(|| Retry {
@@ -522,9 +524,9 @@ impl Archiver {
         let wait = retry.waits.next().expect("the backoff has no limit");
         retry.due = Instant::now() + wait;
         if wait >= LONGEST {
-            warn!(%task, error = %Report::new(&error), ?wait, "archiving keeps failing");
+            warn!(%task, error = %Report::new(&error), ?wait, "uploads keep failing");
         } else {
-            debug!(%task, error = %Report::new(&error), ?wait, "failed to archive");
+            debug!(%task, error = %Report::new(&error), ?wait, "failed to upload");
         }
     }
 }
@@ -557,12 +559,12 @@ mod tests {
 
     use super::*;
 
-    /// Returns an archive of a store in memory over `bucket`, measuring the disk of `dir`.
-    fn archive(bucket: &Arc<InMemory>, dir: &tempfile::TempDir) -> (Bucket, MemStore) {
+    /// Returns `bucket` backing a store in memory, measuring the disk of `dir`.
+    fn backing(bucket: &Arc<InMemory>, dir: &tempfile::TempDir) -> (Backing, MemStore) {
         let blobs = MemStore::new();
         let disk = Disk::Fs(dir.path().to_owned());
-        let (archive, _) = Bucket::new(Archive::new(bucket.clone()), &blobs, disk);
-        (archive, blobs)
+        let (backing, _) = Backing::new(Bucket::new(bucket.clone()), &blobs, disk);
+        (backing, blobs)
     }
 
     /// Writes `bytes` to `bucket` under the key of their hash, and returns the hash.
@@ -571,7 +573,7 @@ mod tests {
         bucket
             .put(&key(hash), Bytes::from_static(bytes).into())
             .await
-            .expect("archived");
+            .expect("uploaded");
         hash
     }
 
@@ -592,7 +594,7 @@ mod tests {
             Arc::new(InMemory::new()),
             tempfile::tempdir().expect("a dir"),
         );
-        let (archive, blobs) = archive(&bucket, &dir);
+        let (backing, blobs) = backing(&bucket, &dir);
         let (tagged, unreached) = (
             put(&bucket, b"tagged").await,
             put(&bucket, b"unreached").await,
@@ -606,7 +608,7 @@ mod tests {
             .with_tag()
             .await
             .expect("tagged");
-        archive.reconcile().await.expect("reconciled");
+        backing.reconcile().await.expect("reconciled");
         assert_eq!(
             holds(
                 &bucket,

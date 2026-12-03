@@ -42,7 +42,7 @@ crates/identity/      seeds, ids, names, sealing, the credential, the persisted 
 crates/ssh/           SSH over a stream: keys a seed derives, sshd per connection, the client session
 crates/nix/           the nix daemon's protocol, evaluation, flakes, profiles, a Mac's switch
 crates/log/           the log's client (writer and fold) and its server on fjall
-crates/object/        the blob store over iroh-blobs: fetch, per-consumer tags, pull only, the archive
+crates/object/        the blob store over iroh-blobs: fetch, per-consumer tags, pull only, the bucket
 crates/protocol/      the records, the topology, admission, the relay preset, the folds and decisions
 crates/provision/     accounts/: the accounts, the plan, each provider, cloud hosts
 crates/closure/       a nix closure as a hash sequence: added from nix's store, installed into it
@@ -103,7 +103,7 @@ accounts/<provider>/token.secret    the provider's one sealed token
 | | `nixpkgs`, `nix-darwin`, `relay` | The inputs and the relay |
 | | `state-version` | One per class of host the locket has; a host states none |
 | | `modules` | Modules whose parts' `locket` module states what the locket holds beside its hosts; none when absent |
-| | `archive` | Where the store keeps every blob besides its hosts' disks: `{ project = "<project>" }`, a Cloud Storage bucket in that Google Cloud project, used by the store hosts running in it; none when absent |
+| | `bucket = { project = "<project>" }` | The object storage that holds the locket's blobs: a Cloud Storage bucket in that Google Cloud project; the disks of the store hosts running in it cache it. Absent: the store hosts' disks hold the blobs. |
 | `[roles]` | `store` | Hosts that hold the object store; the first holds the log. A Mac may be one |
 | | `builder` | NixOS hosts, in order |
 | | `gateway` | The public edge: one Google Cloud host at most |
@@ -275,16 +275,27 @@ builds them. A host's system is not a job.
 | SSH | `locket/ssh/0` | Every host (`ssh::Server`) | Endpoints admission admits |
 | The journal | `locket/journal/0` | A NixOS host (`daemon::systemd::journal::Server`) | Endpoints admission admits |
 
-### Archive
+### Bucket
 
-`[locket] archive` names the project of a store host; each store host running in it keeps its
-blobs in the bucket `<project>-<locket>`, which `deploy` declares with the hosts' service account
-(`provision`'s `google_cloud`), and its disk is a cache of the bucket. The store uploads what it
-keeps, drops archived blobs while free space is under `object::Archive`'s `min_free`, and
-restores a blob its disk lacks from there (`object`). Any other host, and every host of a locket
-that states no archive, has none, and its disk holds all its store keeps. `deploy` never removes
-the bucket: without the key the plan removes the service account, and the project's read notes
-the bucket.
+The object store is one content-addressed blob store with one interface (`object::Store`).
+`[locket] bucket` names the Google Cloud project of a store host; the bucket `<project>-<locket>`
+there is then the system of record for the locket's blobs, and the disk of each store host running
+in that project is a cache of it, evicting blobs the bucket holds and no reader holds, least
+recently read first, while free space is under `object::Bucket`'s `min_free` (`object`). `deploy`
+declares the bucket with the store hosts' service account (`provision`'s `google_cloud`) and never
+removes it: without the key the plan removes the service account, and the project's read notes the
+bucket. Any other host, and every host of a locket that declares no bucket, has none: its disk is
+the backing store.
+
+- Writes are write-behind: a store host holds a blob on its disk before it uploads it, so a peer
+  waiting for it to hold the blob, as `deploy` waits for its closures, sees it held then, and the
+  upload follows, retried after a wait doubling from a second to an hour.
+- A read of a blob the disk has evicted is a read-through: the store host waits for room on its
+  disk, restores the blob from the bucket and only then answers; nothing bounds the wait but
+  Cloud Storage's client, 15 seconds to connect and 60 to each read.
+- A blob the store host's disk loses before its upload ends is lost unless another store host or
+  its producer still holds it. Nothing waits for the upload: neither `deploy` nor a producer
+  that releases a blob once a store host holds it.
 
 ### SSH
 
@@ -319,8 +330,8 @@ runs (`log`, `daemon`, `switch`, `sshd`) is hidden and listed by `locket help --
 | Area | Not built |
 |---|---|
 | Chain | Deploying every locket of a chain in one command; a locket key handed to someone who runs one locket; catching a record two lockets of a chain both derive |
-| Log | Recovering a log whose named host is gone for good, as promoting a replica without the holder's hand-over; reads served by a replica; moving the log to a host the same `deploy` creates; recovering the log from the archive; compaction of the `progress` topic, whose superseded records the log keeps |
-| Hosts | Trial activation on macOS; tunables; removing objects no tag reaches from the archive, which only grows; a single blob larger than the room above `min_free` flowing through a store host's disk, which streaming its ranges into a multipart upload lifts |
+| Log | Recovering a log whose named host is gone for good, as promoting a replica without the holder's hand-over; reads served by a replica; moving the log to a host the same `deploy` creates; recovering the log from the bucket; compaction of the `progress` topic, whose superseded records the log keeps |
+| Hosts | Trial activation on macOS; tunables; removing objects no tag reaches from the bucket, which only grows; a single blob larger than the room above `min_free` flowing through a store host's disk, which streaming its ranges into a multipart upload lifts; an overall bound on a read-through of an evicted blob, whose wait for disk room and download only Cloud Storage's client bounds, per connect and per read |
 | Accounts | Removing a Resend domain whose host's previous system the machine running `deploy` does not hold or whose key no longer opens; a mark on a Resend domain, so two lockets sharing one Resend team remove each other's domains |
 | Apps | Hosts running apps: an origin has no apps and answers 404. It needs the process configuration to name each app's component and inputs. Authority over the apps' topics: any host writes `position` and `<app>/<name>` until the `Declaration`'s next version lists each host's apps. One host per app, which a conditional commit on the app's position would hold. An app's outbound HTTP through the gateway, the host's `wasi:http` outgoing hook dialling the gateway over iroh |
 | Gateway | `status`'s roles column, read from the topology, which does not hold `gateway`. Once the relay or outbound traffic need the role in the log, it enters the `Topology` over two releases |

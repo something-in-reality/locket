@@ -596,7 +596,7 @@ async fn each_locket_reads_its_own_objects() {
              Google",
         ]
     );
-    let (listed, _) = listed_by(ops(), &[&Kind::Archive]).await;
+    let (listed, _) = listed_by(ops(), &[&Kind::Bucket]).await;
     let (theirs, rest): (Vec<String>, Vec<String>) = listed
         .into_iter()
         .partition(|line| !line.starts_with("undeclared "));
@@ -612,7 +612,7 @@ async fn each_locket_reads_its_own_objects() {
             "firewall/forge ops-forge",
             "instance/forge us-central1-a/ops-forge",
             "service_account ops-store@acme-infra.iam.gserviceaccount.com",
-            "archive acme-infra-ops",
+            "bucket acme-infra-ops",
             "staging/forge forge",
         ]
     );
@@ -1485,11 +1485,11 @@ fn store() -> Host {
     }
 }
 
-// A store host declares the project's archive, in its region, whose role names the service
+// A store host declares the project's bucket, in its region, whose role names the service
 // account the store host runs as; a host of no store runs as none. A locket whose service
 // account IAM would refuse is refused with a store host alone.
 #[test]
-fn a_store_host_declares_the_archive_and_its_service_account() {
+fn a_store_host_declares_the_bucket_and_its_service_account() {
     let declaration = declared(vec![store()]);
     let lines: Vec<String> = declaration
         .resources()
@@ -1498,7 +1498,7 @@ fn a_store_host_declares_the_archive_and_its_service_account() {
             matches!(
                 resource.kind,
                 ResourceKind::GoogleCloud(
-                    Kind::ServiceAccount | Kind::Archive | Kind::Instance { .. }
+                    Kind::ServiceAccount | Kind::Bucket | Kind::Instance { .. }
                 )
             )
         })
@@ -1509,7 +1509,7 @@ fn a_store_host_declares_the_archive_and_its_service_account() {
         [
             "google-cloud/acme-infra/service_account {}".to_owned(),
             format!(
-                "google-cloud/acme-infra/archive {{\"location\":\"US-CENTRAL1\",\
+                "google-cloud/acme-infra/bucket {{\"location\":\"US-CENTRAL1\",\
                  \"members\":[\"serviceAccount:{}\"],\"softDelete\":7776000}}",
                 store_email()
             ),
@@ -1543,7 +1543,7 @@ fn a_store_host_declares_the_archive_and_its_service_account() {
 }
 
 // An instance whose service account changes is updated, which its plan line says restarts it;
-// the archive's location agrees whatever it holds, as its creation alone reads it.
+// the bucket's location agrees whatever it holds, as its creation alone reads it.
 #[test]
 fn a_service_account_restarts_its_instance_and_the_location_is_kept() {
     let change = instance_change(json!({ "serviceAccount": store_email() }));
@@ -1560,7 +1560,7 @@ fn a_service_account_restarts_its_instance_and_the_location_is_kept() {
         "{effect:?}"
     );
     assert!(kind::Kind::agrees(
-        &Kind::Archive,
+        &Kind::Bucket,
         LOCATION,
         Some(&json!("EUROPE-WEST4")),
         &json!("US-CENTRAL1"),
@@ -1591,11 +1591,11 @@ async fn serve_empty(server: &MockServer, buckets: Json) {
 }
 
 // A read lists the locket's service account by its mark and, when the locket declares it, its
-// archive by its label, with the members of the archive's role; another locket's archive and an
-// unmarked service account are left. An archive the locket does not declare is a note, so no
+// bucket by its label, with the members of the bucket's role; another locket's bucket and an
+// unmarked service account are left. A bucket the locket does not declare is a note, so no
 // plan removes it.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_read_lists_the_archive_and_its_service_account() {
+async fn a_read_lists_the_bucket_and_its_service_account() {
     let server = MockServer::start().await;
     serve_empty(
         &server,
@@ -1635,7 +1635,7 @@ async fn a_read_lists_the_archive_and_its_service_account() {
         .mount(&server)
         .await;
     let client = client(&server, None);
-    let listing = client.read(&[&Kind::Archive]).await.expect("a read");
+    let listing = client.read(&[&Kind::Bucket]).await.expect("a read");
     assert!(listing.notes.is_empty(), "{:?}", listing.notes);
     let lines: Vec<String> = listing
         .listed
@@ -1650,7 +1650,7 @@ async fn a_read_lists_the_archive_and_its_service_account() {
         [
             format!("service_account {} {{}}", store_email()),
             format!(
-                "archive acme-infra-dev {{\"location\":\"US-CENTRAL1\",\
+                "bucket acme-infra-dev {{\"location\":\"US-CENTRAL1\",\
                  \"members\":[\"serviceAccount:{}\"],\"softDelete\":604800}}",
                 store_email()
             ),
@@ -1662,15 +1662,15 @@ async fn a_read_lists_the_archive_and_its_service_account() {
     let notes: Vec<String> = listing.notes.into_iter().map(|note| note.text).collect();
     assert_eq!(
         notes,
-        ["project `acme-infra` holds archive `acme-infra-dev`, which deploy never removes"]
+        ["project `acme-infra` holds bucket `acme-infra-dev`, which deploy never removes"]
     );
 }
 
-// The archive is created in its region, marked the locket's, private, with soft delete of 90
+// The bucket is created in its region, marked the locket's, private, with soft delete of 90
 // days and aborting incomplete uploads, and its role is set to its members beside the policy's
 // other bindings; the service account is created marked the locket's.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_archive_and_its_service_account_are_created() {
+async fn the_bucket_and_its_service_account_are_created() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path(format!("/v1/projects/{PROJECT}/serviceAccounts")))
@@ -1731,7 +1731,7 @@ async fn the_archive_and_its_service_account_are_created() {
         .expect(1)
         .mount(&server)
         .await;
-    serve_archive(&server, "7776000").await;
+    serve_bucket(&server, "7776000").await;
     let client = client(&server, None);
     let account = client
         .create(&Kind::ServiceAccount, &Fields::new())
@@ -1741,20 +1741,17 @@ async fn the_archive_and_its_service_account_are_created() {
     let resources = resources(&dev(), PROJECT, &[store()]).expect("the resources");
     let fields = &resources
         .iter()
-        .find(|(kind, _)| *kind == Kind::Archive)
-        .expect("the archive")
+        .find(|(kind, _)| *kind == Kind::Bucket)
+        .expect("the bucket")
         .1;
-    let archive = client
-        .create(&Kind::Archive, fields)
-        .await
-        .expect("created");
-    assert_eq!(archive.fields[MEMBERS], json!([member]));
-    assert_eq!(archive.fields[SOFT_DELETE], json!(RETENTION));
+    let bucket = client.create(&Kind::Bucket, fields).await.expect("created");
+    assert_eq!(bucket.fields[MEMBERS], json!([member]));
+    assert_eq!(bucket.fields[SOFT_DELETE], json!(RETENTION));
 }
 
-/// Mounts the archive `acme-infra-dev` as Cloud Storage answers it, with soft delete of
+/// Mounts the bucket `acme-infra-dev` as Cloud Storage answers it, with soft delete of
 /// `retention` seconds.
-async fn serve_archive(server: &MockServer, retention: &str) {
+async fn serve_bucket(server: &MockServer, retention: &str) {
     Mock::given(method("GET"))
         .and(path("/storage/v1/b/acme-infra-dev"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -1767,10 +1764,10 @@ async fn serve_archive(server: &MockServer, retention: &str) {
         .await;
 }
 
-// An archive whose soft delete differs is patched to the declared retention, and its role is
+// A bucket whose soft delete differs is patched to the declared retention, and its role is
 // left as it is.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_archives_soft_delete_is_patched_alone() {
+async fn a_buckets_soft_delete_is_patched_alone() {
     let server = MockServer::start().await;
     Mock::given(method("PATCH"))
         .and(path("/storage/v1/b/acme-infra-dev"))
@@ -1781,7 +1778,7 @@ async fn an_archives_soft_delete_is_patched_alone() {
         .expect(1)
         .mount(&server)
         .await;
-    serve_archive(&server, "7776000").await;
+    serve_bucket(&server, "7776000").await;
     Mock::given(method("GET"))
         .and(path("/storage/v1/b/acme-infra-dev/iam"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -1792,13 +1789,13 @@ async fn an_archives_soft_delete_is_patched_alone() {
         .mount(&server)
         .await;
     let held = Listed {
-        kind: ResourceKind::GoogleCloud(Kind::Archive),
+        kind: ResourceKind::GoogleCloud(Kind::Bucket),
         id: String::from("acme-infra-dev"),
         fields: Fields::new(),
     };
     let fields = Fields::from([(String::from(SOFT_DELETE), json!(RETENTION))]);
     let updated = client(&server, None)
-        .update(&Kind::Archive, &held, &fields)
+        .update(&Kind::Bucket, &held, &fields)
         .await
         .expect("updated");
     assert_eq!(updated.fields[SOFT_DELETE], json!(RETENTION));
@@ -1829,7 +1826,7 @@ async fn a_service_account_is_set_with_the_instance_stopped() {
         ("stop", json!({})),
         (
             "setServiceAccount",
-            json!({ "email": store_email(), "scopes": [archive::SCOPE] }),
+            json!({ "email": store_email(), "scopes": [bucket::SCOPE] }),
         ),
         ("start", json!({})),
     ] {
