@@ -373,34 +373,30 @@ impl Runner {
         let mut waits = Backoff::new(self.first);
         let app = self.app.name().clone();
         loop {
-            let why = match self.call(input, record).await {
-                Ok(Handled::Done { outputs, added }) => {
-                    match self.commit(input, record, &outputs).await {
-                        Ok(Committed::Own) => {
-                            drop(added);
-                            return self.release(&outputs).await;
-                        }
-                        Ok(Committed::Other) => return Ok(()),
-                        Err(error) => format!("{error:#}"),
-                    }
-                }
+            let handled = match self.call(input, record).await {
+                Ok(Handled::Done { outputs, added }) => Ok((outputs, Some(added))),
                 Ok(Handled::Reject(why)) => {
                     warn!(%app, %input, offset = %record.offset, %why, "app rejected record");
-                    match self.commit(input, record, &[]).await {
-                        Ok(_) => return Ok(()),
-                        Err(error) => format!("{error:#}"),
-                    }
+                    Ok((Vec::new(), None))
                 }
-                Ok(Handled::Retry(why)) => why,
                 Err(error @ app::Error::Invalid { .. }) => {
                     let error = Report::new(&error);
                     warn!(%app, %input, offset = %record.offset, %error, "record is no value the app takes");
-                    match self.commit(input, record, &[]).await {
-                        Ok(_) => return Ok(()),
-                        Err(error) => format!("{error:#}"),
-                    }
+                    Ok((Vec::new(), None))
                 }
-                Err(error) => Report::new(&error).to_string(),
+                Ok(Handled::Retry(why)) => Err(why),
+                Err(error) => Err(Report::new(&error).to_string()),
+            };
+            let why = match handled {
+                Ok((outputs, added)) => match self.commit(input, record, &outputs).await {
+                    Ok(Committed::Own) => {
+                        drop(added);
+                        return self.release(&outputs).await;
+                    }
+                    Ok(Committed::Other) => return Ok(()),
+                    Err(error) => format!("{error:#}"),
+                },
+                Err(why) => why,
             };
             let wait = waits.next();
             warn!(%app, %input, offset = %record.offset, %why, ?wait, "handing record to app again");

@@ -302,7 +302,9 @@ answering, systemd's manager starting a transient unit over the connection it ke
 that cannot confirms nothing; it records why, and the switch fails with that cause and goes back.
 A Mac runs `darwin-rebuild`'s commands with no trial (`daemon`). A system that drops or changes a
 filesystem of the running one is committed and booted into, and one is refused while `/pool`
-holds an entry no path it keeps holds, naming each (`protocol::persistence`).
+holds an entry no path it keeps holds whose tree holds data, a file of nonzero length or a link
+but one into `/nix/store`, naming each (`protocol::persistence`); empty directories and files,
+which systemd and NixOS create at boot, lose nothing.
 
 ### Build jobs
 

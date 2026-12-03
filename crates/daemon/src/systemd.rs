@@ -139,12 +139,9 @@ impl Task for Unkept {
         match unkept {
             Ok(unkept) if unkept.is_empty() => {}
             Ok(unkept) => {
-                let listed: Vec<String> = (unkept.iter())
-                    .map(|path| format!("`{}`", path.display()))
-                    .collect();
                 tracing::warn!(
                     "paths the system does not keep, which the next boot loses: {}",
-                    listed.join(", ")
+                    switch::listed(&unkept)
                 );
             }
             Err(error) => {

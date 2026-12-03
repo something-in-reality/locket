@@ -284,14 +284,11 @@ fn checked(host: &impl Activation, running: &Path, system: &Path) -> Result<bool
     if let Some(persistence) = &after.persistence {
         let unkept = persistence.unkept(host.entries(persistence)?);
         if !unkept.is_empty() {
-            let listed: Vec<String> = (unkept.iter())
-                .map(|path| format!("`{}`", path.display()))
-                .collect();
             bail!(
                 "`{}` holds paths the system does not keep: {}; keep each in \
                  `locket.persistence`, or delete it from `{}`",
                 persistence.root.display(),
-                listed.join(", "),
+                listed(&unkept),
                 persistence.root.display()
             );
         }
@@ -318,8 +315,8 @@ pub(crate) fn layout(system: &Path) -> Result<Layout> {
 }
 
 /// Returns each entry below `root` a persistence check reads, as `root` names it below `/`: each
-/// home's entries, `var/lib`'s, and `var`'s but `lib` and its [`VOLATILE`] ones; a directory that
-/// is absent holds none.
+/// home's entries, `var/lib`'s, and `var`'s but `lib` and its [`VOLATILE`] ones, each only where
+/// it holds data a reboot loses ([`holds_data`]); a directory that is absent holds none.
 ///
 /// # Errors
 ///
@@ -344,13 +341,46 @@ pub(crate) fn entries(root: &Path) -> Result<Vec<PathBuf>> {
         name != "lib" && !VOLATILE.iter().any(|volatile| name == *volatile)
     });
     entries.extend(var);
-    Ok(entries
-        .into_iter()
-        .map(|entry| {
+    let mut held = Vec::new();
+    for entry in entries {
+        if holds_data(&entry)? {
             let below = entry.strip_prefix(root).expect("an entry below the root");
-            Path::new("/").join(below)
-        })
-        .collect())
+            held.push(Path::new("/").join(below));
+        }
+    }
+    Ok(held)
+}
+
+/// Returns whether `path` holds data a reboot loses anywhere in its tree: a file of nonzero
+/// length, or a symbolic link, whose target is a name written there, but one into `/nix/store`,
+/// which the system's activation writes. A tree of directories and empty files holds none: systemd
+/// and NixOS create such paths at boot.
+///
+/// # Errors
+///
+/// An entry failing to read.
+fn holds_data(path: &Path) -> Result<bool> {
+    let metadata = fs_err::symlink_metadata(path)?;
+    if metadata.is_symlink() {
+        return Ok(!fs_err::read_link(path)?.starts_with("/nix/store"));
+    }
+    if metadata.is_dir() {
+        for entry in fs_err::read_dir(path)? {
+            if holds_data(&entry?.path())? {
+                return Ok(true);
+            }
+        }
+        return Ok(false);
+    }
+    Ok(metadata.len() > 0)
+}
+
+/// Returns `paths` as a message lists them: each in backticks, separated by commas.
+pub(crate) fn listed(paths: &[PathBuf]) -> String {
+    let listed: Vec<String> = (paths.iter())
+        .map(|path| format!("`{}`", path.display()))
+        .collect();
+    listed.join(", ")
 }
 
 /// Activates `trial`'s system on `host`, reloads the host process, and waits `confirm` for the
@@ -814,14 +844,18 @@ mod tests {
     }
 
     // A check reads each home's entries, `var/lib`'s, and `var`'s but `lib` and the volatile
-    // ones, each as the root names it below `/`; an absent directory holds none.
+    // ones, each as the root names it below `/`, where it holds data: a nonzero file anywhere in
+    // its tree, or a link but one into the store. Empty directories and empty files are not
+    // named, and an absent directory holds none.
     #[test]
-    fn a_check_reads_the_entries_of_homes_and_var() {
+    fn a_check_reads_the_entries_of_homes_and_var_that_hold_data() {
         let root = tempfile::tempdir().expect("a directory");
         for directory in [
-            "home/dyl/code",
-            "home/dyl/.cache",
+            "home/dyl/code/locket/src",
+            "home/dyl/.cache/empty",
             "var/lib/nixos",
+            "var/lib/machines",
+            "var/db",
             "var/log",
             "var/cache",
             "var/tmp",
@@ -829,17 +863,23 @@ mod tests {
         ] {
             fs_err::create_dir_all(root.path().join(directory)).expect("a directory");
         }
-        fs_err::write(root.path().join("home/dyl/.claude.json"), "").expect("a file");
+        let write = |path: &str, text: &str| {
+            fs_err::write(root.path().join(path), text).expect("a file");
+        };
+        write("home/dyl/code/locket/src/main.rs", "fn main() {}");
+        write("home/dyl/.claude.json", "");
+        write("var/lib/logrotate.status", "");
+        write("var/.updated", "");
+        write("var/log/messages", "booted");
+        write("var/cache/index", "cached");
+        let link = |target: &str, path: &str| {
+            std::os::unix::fs::symlink(target, root.path().join(path)).expect("a link");
+        };
+        link("/nix/store/0000-profile", "home/dyl/.nix-profile");
+        link("/home/dyl/code", "home/dyl/src");
         let mut read = entries(root.path()).expect("the entries");
         read.sort();
-        let expected = [
-            "/home/dyl/.cache",
-            "/home/dyl/.claude.json",
-            "/home/dyl/code",
-            "/var/lib/nixos",
-            "/var/log",
-        ]
-        .map(PathBuf::from);
+        let expected = ["/home/dyl/code", "/home/dyl/src", "/var/log"].map(PathBuf::from);
         assert_eq!(read, expected);
         let empty = tempfile::tempdir().expect("a directory");
         assert_eq!(
