@@ -397,3 +397,24 @@ fn previous_release_reads_what_this_build_appends() {
     let released = format!("00{}00{}", string(SYSTEM), string("0.52.0"));
     assert_eq!(hex::encode(status.encode()), released);
 }
+
+// A run is version 1, then the job's offset and the state's variant: `Taken` is variant 0; a
+// `Finished` run's log hash and its result follow its variant 1, an `Ok` of no closures here.
+#[test]
+fn run_is_the_known_answer() {
+    use protocol::job::{Run, State};
+
+    let taken = Run {
+        job: log::Offset::from(3),
+        state: State::Taken,
+    };
+    known(&taken, "000300");
+    let finished = Run {
+        job: log::Offset::from(3),
+        state: State::Finished {
+            log: iroh_blobs::Hash::from_bytes([0x0e; 32]),
+            result: Ok(Vec::new()),
+        },
+    };
+    known(&finished, &format!("000301{}0000", "0e".repeat(32)));
+}

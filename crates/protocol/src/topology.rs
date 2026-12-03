@@ -13,6 +13,7 @@ use crate::app::{self, Position};
 use crate::deploy::Deploy;
 use crate::diagnostic::Diagnostic;
 use crate::error::{Error, Result};
+use crate::job::Run;
 use crate::progress::Progress;
 use crate::status::Status;
 
@@ -158,11 +159,11 @@ pub(crate) enum Writers {
 }
 
 impl Writers {
-    /// Returns the writers of `topic` if hosts author it: `deploy` the builders, `status`,
+    /// Returns the writers of `topic` if hosts author it: `deploy` and `run` the builders, `status`,
     /// `diagnostic`, `progress`, `position` and an app's topic every host.
     pub(crate) fn of(topic: &str) -> Option<Writers> {
         match topic {
-            Deploy::TOPIC => Some(Writers::Role(Role::Builder)),
+            Deploy::TOPIC | Run::TOPIC => Some(Writers::Role(Role::Builder)),
             Status::TOPIC | Diagnostic::TOPIC | Progress::TOPIC | Position::TOPIC => {
                 Some(Writers::Hosts)
             }
