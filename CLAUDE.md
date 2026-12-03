@@ -411,6 +411,9 @@ Stored on purpose: a host's journal cursor and a switch's trial, and the mode of
 
 - Writing follows Rust RFC and std rustdoc idioms. Comments state what the code does: concise,
   technical, affirmative; never history or alternatives.
+- `README.md` holds what a user starts from: the terms, the file `locket new` writes, the roles,
+  the components and the commands. How a component works is its crate's crate-level rustdoc; the
+  locket's files are `declaration`'s; a command's behaviour is its help.
 - Types: parse, don't validate; standard traits (`FromStr`, `Display`, `From`, `TryFrom`) over
   bespoke methods.
 - Formats: TOML for configuration, postcard on the wire and at rest, JSON where nix speaks it.

@@ -16,6 +16,141 @@
 //! - [`directory`] reads the declaration's directory as the store holds it.
 //! - [`accounts`] reads `accounts/`, which the lockets of a chain share.
 //!
+//! # Files
+//!
+//! A locket is a directory:
+//!
+//! ```text
+//! infrastructure/
+//! ├── locket.toml                         # the locket, its roles and its hosts
+//! ├── locket.lock                         # the pinned inputs
+//! ├── modules/
+//! │   ├── shell/                          # a module: a folder of parts, nothing else
+//! │   │   ├── zsh.nix                     # a part with no data
+//! │   │   └── helix/                      # a part with data
+//! │   │       ├── default.nix
+//! │   │       └── home/.config/helix/config.toml
+//! │   └── mail/
+//! │       └── stalwart/
+//! │           ├── default.nix
+//! │           ├── stalwart.toml           # a file its default.nix reads
+//! │           └── secrets/resend-key.secret
+//! ├── users/alice/                        # a user: one part
+//! │   ├── default.nix
+//! │   ├── home/.gitconfig
+//! │   └── secrets/netrc.secret
+//! ├── apps/
+//! │   └── website.nix                     # an app: its source and domain
+//! └── accounts/
+//!     └── github/
+//!         ├── token.secret                # the provider's sealed token
+//!         └── acme.toml                   # an account at a provider
+//! ```
+//!
+//! `locket.toml` states the locket, the roles and the hosts, and nothing else. Everything else is
+//! an entry of a folder beside it, one file or folder per thing, which a host or an account names.
+//! Any other shape under `modules/`, `users/`, `apps/` or `accounts/` is refused, naming the path.
+//! A name with no entry is refused, naming the file to write; [`Locket::unnamed`] lists each entry
+//! nothing names, which `diff` notes.
+//!
+//! A chain is several lockets under one key: `locket new chain` moves `locket.toml` to
+//! `chain/<name>.toml`, and the lockets share `modules/`, `users/`, `apps/` and `accounts/`.
+//!
+//! # The locket's file
+//!
+//! ```toml
+//! [locket]
+//! name          = "home"
+//! nixpkgs       = "github:NixOS/nixpkgs/nixos-unstable"
+//! nix-darwin    = "github:nix-darwin/nix-darwin"
+//! state-version = { nixos = "26.11", darwin = 6 }
+//!
+//! [roles]
+//! store   = ["dev"]       # the object store; the first holds the log
+//! builder = ["dev"]       # NixOS hosts, in order
+//!
+//! [hosts.laptop]
+//! system  = "aarch64-darwin"
+//! modules = ["shell"]
+//! users   = ["alice"]
+//!
+//! [hosts.dev]
+//! system  = { hypervisor = "laptop", memory = "8GiB", disk = "64GiB" }
+//! modules = ["shell"]
+//! users   = ["alice"]
+//! apps    = ["website"]
+//! ```
+//!
+//! `[locket]` states the inputs and the `state-version` of each class of host the locket has, the
+//! release its first hosts of the class were installed with; `deploy` names the one to state where
+//! it is missing. Every role is a list of hosts, and [`Role::definition`] states what each does
+//! and requires. A host lists all its modules, users and apps: `users` are the accounts on the
+//! host, and none means no accounts; `apps` are the apps the host runs, and none means no apps.
+//!
+//! A host's `system` is its platform, or the table of where it runs: on a Mac as a guest
+//! (`hypervisor`, `memory`, `disk`, optional `shares` and `nested-virtualization`), or in a Google
+//! Cloud project (`project`, `zone`, `machine-type`, `disk`), which
+//! `accounts/google-cloud/<project>.toml` declares.
+//!
+//! # Modules and users
+//!
+//! A module, `modules/<module>/`, is a folder of parts and holds nothing else. A part is
+//! `<part>.nix`, or `<part>/default.nix` beside its data: `home/`, plain files placed in each
+//! user's home; `secrets/<name>.secret`; and any file its `default.nix` reads. A user's folder is
+//! one part, whose `home/` goes to that user alone. Each part is `{ inputs?; nixos?; darwin?; }`,
+//! ordinary NixOS and nix-darwin modules:
+//!
+//! ```nix
+//! # modules/shell/zsh.nix
+//! {
+//!   nixos.programs.zsh.enable = true;
+//!   darwin.programs.zsh.enable = true;
+//! }
+//! ```
+//!
+//! # Apps
+//!
+//! An app, `apps/<app>.nix`, states the flake reference of its repository and, optionally, the one
+//! domain it is served at, which a zone of `accounts/cloudflare/` holds. The source is an input of
+//! the generated flake, pinned in the lock and moved by `locket update`:
+//!
+//! ```nix
+//! # apps/website.nix
+//! {
+//!   source = "github:acme/website";
+//!   domain = "www.example.com";
+//! }
+//! ```
+//!
+//! # Secrets
+//!
+//! A secret is derived wherever locket can choose its value, and sealed only where someone else
+//! issues it. `locket seal <PATH>` seals a value under the key into a `.secret` file in the locket
+//! ([`Secret::write`]). A host reads a secret only where its configuration names it, and only its
+//! listed modules' and users' own ([`Readable`]):
+//!
+//! ```nix
+//! {
+//!   nixos = {
+//!     # A service's: a listed module's sealed file, or derived from the host's seed and the name.
+//!     systemd.services.mail.secrets = {
+//!       resend-key = "sealed";       # /run/locket/resend-key, as the credential %d/resend-key
+//!       admin-password = "derived";  # 64 hex digits, the same each time the host is created
+//!       dkim = "ed25519";            # a PKCS#8 PEM key the host derives
+//!     };
+//!     # Each user's: their own users/<user>/secrets/<name>.secret, else a listed module's.
+//!     locket.secrets = {
+//!       git-token = true;                    # /run/locket/<user>/git-token
+//!       docker.path = ".docker/config.json"; # also linked there in the home
+//!     };
+//!   };
+//! }
+//! ```
+//!
+//! A sealed secret reaches only the hosts that name it, sealed again for each. A service's secret
+//! is readable by root, which hands it to the service as a systemd credential; a user's by that
+//! user alone.
+//!
 //! # Examples
 //!
 //! ```no_run

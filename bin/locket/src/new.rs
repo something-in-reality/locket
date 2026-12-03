@@ -14,8 +14,8 @@ use identity::{Name, Root, Seed};
 use crate::settings::{self, Settings};
 
 /// What a new locket's file holds: its name in `locket.toml`, the nixpkgs its hosts build from,
-/// and commented, the state version of each class of host and the shape of a host, which states
-/// its modules and users.
+/// and commented, the state version of each class of host, the roles with what each does, and
+/// the shape of a host, which states its modules and users.
 fn template(name: Option<&Name>) -> String {
     let name = name
         .map(|name| format!("name    = \"{name}\"\n"))
@@ -24,7 +24,10 @@ fn template(name: Option<&Name>) -> String {
         "[locket]\n{name}nixpkgs = \"github:NixOS/nixpkgs/nixos-unstable\"\n\
          # The release each class's first host is installed with; `deploy` tells it.\n\
          # state-version = {{ nixos = \"26.11\" }}\n\n\
-         # [roles]\n# store = [\"server\"]\n#\n# [hosts.server]\n# system  = \"x86_64-linux\"\n\
+         # [roles]\n\
+         # store   = [\"server\"]  # keeps built systems; the first holds the log\n\
+         # builder = [\"server\"]  # builds the NixOS hosts' systems\n\
+         #\n# [hosts.server]\n# system  = \"x86_64-linux\"\n\
          # modules = [\"base\"]\n# users   = [\"alice\"]\n"
     )
 }
@@ -277,6 +280,12 @@ mod tests {
         create(&top, None, &key).expect("a new locket");
         let written = fs_err::read_to_string(top.join(LOCKET)).expect("locket.toml");
         assert!(written.contains("name    = \"home\""), "{written}");
+        for role in ["store", "builder"] {
+            let labelled = written
+                .lines()
+                .any(|line| line.starts_with(&format!("# {role} ")) && line.contains("]  # "));
+            assert!(labelled, "{role} in {written}");
+        }
         let created = fs_err::read(&key).expect("the key");
 
         let other = home.path().join("other");

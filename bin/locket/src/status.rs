@@ -5,6 +5,14 @@
 //! that failed shows the bar stopped at the failed stage and its error; one that never reported
 //! shows why. `--long` adds the system and the description under each host, and `--watch` redraws
 //! the table as records arrive.
+//!
+//! ```text
+//!   ✓ laptop   macOS    store         2h
+//! > ✓ dev      laptop   builder       4m
+//!   ◐ mail     GCP                    ━━━━ ━━━━ ──── ────  switch
+//!   ✗ web      GCP                    ━━━━ ━━━━ ━━━━ ────  error: activation failed
+//!   ○ new      GCP                    not created
+//! ```
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Display, Write as _};

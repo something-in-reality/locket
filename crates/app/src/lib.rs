@@ -9,6 +9,12 @@
 //! request is denied. [`App::handle`] answers one request in a fresh instance, as
 //! wasmtime-wasi-http's [`ProxyHandler`](wasmtime_wasi_http::handler::ProxyHandler) serves it,
 //! within the bounds [`RESPONSE`], [`IDLE`] and [`BODY`]; the app holds only its logic.
+//!
+//! An app is also handed the log's records, through the `locket:app` world (`handler`): one record
+//! to an instance, which reads its state and the locket's blobs as streams and answers with the
+//! entries its host appends to the app's own topics. `locket new app <NAME>` writes an app's
+//! repository, the world's `wit/app.wit` in it. An app's logic is plain functions its own
+//! `cargo test` tests, and its repository depends on nothing of locket.
 
 mod body;
 mod error;

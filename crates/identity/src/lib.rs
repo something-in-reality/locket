@@ -9,6 +9,10 @@
 //! to it, so authority flows down the hierarchy. The locket seed signs each `locket` process's
 //! endpoint id for admission ([`Seed::sign`], [`Id::verify`]).
 //!
+//! No key is generated on a host and none is copied between hosts. A NixOS host holds one file,
+//! its [`Credential`]: its seed, the locket's name and id, the log's id and the relay. A Mac holds
+//! the root and derives its own.
+//!
 //! # Examples
 //!
 //! A locket seals a secret for one of its hosts, and the host opens it with the seed its
