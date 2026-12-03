@@ -3,8 +3,9 @@
 //! A host that runs the declared system shows the age of its `Status`; one on its way shows a
 //! [`changing`] bar of the four [`Stage`]s at the stage and counts its `Progress` reports; one
 //! that failed shows the bar stopped at the failed stage and its error; one that never reported
-//! shows why. `--long` adds the system and the description under each host, and `--watch` redraws
-//! the table as records arrive.
+//! shows why. Each app a host's newest `Load` names as failed is a line under the host, with why.
+//! `--long` adds the system and the description under each host, and `--watch` redraws the table
+//! as records arrive.
 //!
 //! ```text
 //!   ✓ laptop   macOS    store         2h
@@ -24,6 +25,7 @@ use anyhow::{Context as _, Result};
 use declaration::{Declared, Machine};
 use identity::{EndpointId, Host, Id, Name};
 use jiff::Timestamp;
+use protocol::app::Loads;
 use protocol::fold::Ref;
 use protocol::{Counts, Failure, Folds, Phase, Progresses, Stage};
 use tokio::time::sleep;
@@ -116,17 +118,19 @@ struct Row {
     state: String,
     /// What `--long` prints beneath: the system and the description.
     system: String,
+    /// Each app that failed to load on the host, with why, printed beneath.
+    failed: Vec<String>,
 }
 
-/// Returns the row of the host `name`, whose id is `id`, from `folds` and `progresses`; `entry` is
-/// what the local locket's file declares of it.
+/// Returns the row of the host `name`, whose id is `id`, from `folds`, `progresses` and `loads`;
+/// `entry` is what the local locket's file declares of it.
 fn row(
     name: &Name,
     id: Id<Host>,
     here: bool,
     entry: Option<&Declared>,
     folds: &Ref<'_>,
-    progresses: &Progresses,
+    (progresses, loads): (&Progresses, &Loads),
     now: Timestamp,
 ) -> Row {
     let running = folds.running(id);
@@ -211,15 +215,22 @@ fn row(
         roles: held.join(", "),
         state,
         system: long.join(" · "),
+        failed: loads.of(id).map_or_else(Vec::new, |load| {
+            let failed = load.failed.iter();
+            failed
+                .map(|(app, why)| format!("app `{app}` failed to load: {why}"))
+                .collect()
+        }),
     }
 }
 
 /// Returns `rows` as lines: each cell padded to the widest of its column, a column no row fills
-/// left out, and with `long` the system and description of each host on a line beneath.
+/// left out, each app that failed to load on a host on a line beneath it, and with `long` the
+/// system and description of each host on a line beneath.
 fn lines(rows: &[Row], long: bool) -> Vec<String> {
     let cells: [fn(&Row) -> &str; 3] = [|row| &row.host, |row| &row.runs, |row| &row.roles];
     let widths = cells.map(|cell| rows.iter().map(|row| cell(row).chars().count()).max());
-    let dim = Style::new().dimmed();
+    let (dim, red) = (Style::new().dimmed(), AnsiColor::Red.on_default());
     let mut lines = Vec::new();
     for row in rows {
         let margin = if row.here { '>' } else { ' ' };
@@ -234,6 +245,9 @@ fn lines(rows: &[Row], long: bool) -> Vec<String> {
         }
         line.push_str(&row.state);
         lines.push(line);
+        for failed in &row.failed {
+            lines.push(format!("{:INDENT$}{red}{failed}{red:#}", ""));
+        }
         if long && !row.system.is_empty() {
             lines.push(format!("{:INDENT$}{dim}{}{dim:#}", "", row.system));
         }
@@ -241,12 +255,12 @@ fn lines(rows: &[Row], long: bool) -> Vec<String> {
     lines
 }
 
-/// Returns the rows of the hosts of the newest `Declaration` in `folds`, with `progresses`;
-/// `declared` is the local
-/// locket's file's hosts, and `nodename` this machine's host name.
+/// Returns the rows of the hosts of the newest `Declaration` in `folds`, with `progresses` and
+/// `loads`; `declared` is the local locket's file's hosts, and `nodename` this machine's host
+/// name.
 fn rows(
     folds: &Ref<'_>,
-    progresses: &Progresses,
+    records: (&Progresses, &Loads),
     declared: Option<&BTreeMap<Name, Declared>>,
     nodename: &str,
     now: Timestamp,
@@ -260,12 +274,12 @@ fn rows(
         .map(|(name, &id)| {
             let entry = declared.and_then(|declared| declared.get(name));
             let here = darwin::names(nodename, name);
-            row(name, id, here, entry, folds, progresses, now)
+            row(name, id, here, entry, folds, records, now)
         })
         .collect()
 }
 
-/// Folds the `declaration`, `deploy`, `status` and `progress` topics, and prints the table of the
+/// Folds the `declaration`, `deploy`, `status`, `progress` and `load` topics, and prints the table of the
 /// hosts the newest declaration names, once, or with `watch` redrawn as records arrive until
 /// interrupted. Where it runs and each description come from the locket's file, when `status`
 /// runs among the locket's files.
@@ -290,12 +304,13 @@ pub(crate) async fn run(
             let (log, id) = reach.log();
             let host = format!("failed to read the log at `{id}`");
             let mut folds = Folds::fold(&log).await.context(host.clone())?;
-            let mut progresses = log.fold(Progresses::insert).await.context(host)?;
+            let mut progresses = log.fold(Progresses::insert).await.context(host.clone())?;
+            let mut loads = log.fold(Loads::insert).await.context(host)?;
             warn_skipped(&log, id).await?;
-            let table = |folds: &Folds, progresses: &Progresses| {
+            let table = |folds: &Folds, progresses: &Progresses, loads: &Loads| {
                 let rows = rows(
                     &folds.borrow(),
-                    progresses,
+                    (progresses, loads),
                     declared.as_ref(),
                     &nodename,
                     Timestamp::now(),
@@ -303,7 +318,7 @@ pub(crate) async fn run(
                 lines(&rows, long)
             };
             if !watch {
-                let text: String = table(&folds, &progresses.borrow())
+                let text: String = table(&folds, &progresses.borrow(), &loads.borrow())
                     .iter()
                     .map(|line| line.to_owned() + "\n")
                     .collect();
@@ -317,12 +332,19 @@ pub(crate) async fn run(
             let interrupt = tokio::signal::ctrl_c();
             tokio::pin!(interrupt);
             loop {
-                block.show(table(&folds, &progresses.borrow_and_update()));
+                block.show(table(
+                    &folds,
+                    &progresses.borrow_and_update(),
+                    &loads.borrow_and_update(),
+                ));
                 tokio::select! {
                     changed = folds.changed() => {
                         changed.map_err(|_| anyhow::anyhow!("log connection closed"))?;
                     }
                     changed = progresses.changed() => {
+                        changed.map_err(|_| anyhow::anyhow!("log connection closed"))?;
+                    }
+                    changed = loads.changed() => {
                         changed.map_err(|_| anyhow::anyhow!("log connection closed"))?;
                     }
                     () = sleep(REFRESH) => {}
@@ -468,17 +490,27 @@ mod tests {
     }
 
     /// The table of the hosts of `declaration()`, with the log of `deploys`, `statuses` and
-    /// `progresses`, as
-    /// plain lines; `declared` is the locket file's hosts.
+    /// `progresses`, as plain lines; `declared` is the locket file's hosts.
     fn printed(
+        records: (&Deploys, &Statuses, &Progresses),
+        declared: Option<&BTreeMap<Name, Declared>>,
+        long: bool,
+    ) -> Vec<String> {
+        printed_with(records, &Loads::default(), declared, long)
+    }
+
+    /// The table as [`printed`] returns it, with the log of `loads` too.
+    fn printed_with(
         (deploys, statuses, progresses): (&Deploys, &Statuses, &Progresses),
+        loads: &Loads,
         declared: Option<&BTreeMap<Name, Declared>>,
         long: bool,
     ) -> Vec<String> {
         let declaration = declaration();
         let held = folds(&declaration, deploys, statuses);
         let now = NOW.parse().expect("a time");
-        let rows = rows(&held.borrow(), progresses, declared, "dev-3.local", now);
+        let records = (progresses, loads);
+        let rows = rows(&held.borrow(), records, declared, "dev-3.local", now);
         lines(&rows, long)
             .iter()
             .map(|line| anstream::adapter::strip_str(line).to_string())
@@ -630,6 +662,39 @@ mod tests {
         );
     }
 
+    // Each app a host's newest `Load` names as failed is a line beneath the host, with why; a
+    // newer `Load` naming none clears it.
+    #[test]
+    fn an_app_that_failed_to_load_is_a_line_beneath_its_host() {
+        let (deploys, statuses) = log();
+        let mut loads = Loads::default();
+        let failed = protocol::app::Load {
+            failed: BTreeMap::from([(name("site"), "exports no `wasi:http/handler`".to_owned())]),
+        };
+        loads.insert(record(10, 8, SERVER, failed));
+        let table = printed_with(
+            (&deploys, &statuses, &Progresses::default()),
+            &loads,
+            None,
+            false,
+        );
+        assert_eq!(
+            table[2..4],
+            [
+                "  ✓ server   store, builder   6m",
+                "    app `site` failed to load: exports no `wasi:http/handler`",
+            ]
+        );
+        loads.insert(record(11, 9, SERVER, protocol::app::Load::default()));
+        let table = printed_with(
+            (&deploys, &statuses, &Progresses::default()),
+            &loads,
+            None,
+            false,
+        );
+        assert_eq!(table.len(), 4);
+    }
+
     // The state column starts at one position on every row, after the roles column, which a row
     // without roles leaves empty; the columns are three spaces apart and no line ends in a space.
     #[test]
@@ -642,6 +707,7 @@ mod tests {
             roles: roles.to_owned(),
             state,
             system: String::new(),
+            failed: Vec::new(),
         };
         let rows = [
             row(
