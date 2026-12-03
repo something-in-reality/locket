@@ -130,15 +130,8 @@ evaluates each host through the generated flake.
 
 ### Apps
 
-```nix
-{ source = "<flake reference>"; domain = "<domain>"; }   # `domain` optional
-```
-
-- `declaration::app` reads the file with rnix and refuses any other shape. A domain no zone of
-  `accounts/cloudflare/` holds is refused.
-- Each app a host lists is the generated flake's input `app-<app>`, pinned in the lock like a
-  module's input and moved only by `locket update`.
-- locket never creates or changes an app's repository.
+`apps/<app>.nix` is `{ source; domain?; }`: a flake reference, pinned as the generated flake's
+input `app-<app>`, and a domain a zone holds (`declaration`).
 
 ### Options a module sets
 
@@ -200,10 +193,8 @@ and everything else of a managed kind is removed (`provision`'s `google_cloud`).
 
 One totally ordered store of records, each under a topic.
 
-| Operation | One way | Guarantee |
-|---|---|---|
-| Write | `Writer::commit` of a `log::Batch` | Records of any topics stored whole or not at all, each conditional on its topic's newest when asked, held to the log as it stood before the batch, as etcd's `Txn` compares |
-| Read | `Log::fold` | Batches are stored at least once, so every fold is idempotent |
+It is written one way, `log::Writer::commit` of a batch stored whole or not at all, and read one
+way, `log::Log::fold`; batches are stored at least once, so every fold is idempotent (`log`).
 
 - Every decision is a method of `protocol::fold::Ref` and reads time only from records, so a log
   replays to the same decisions.
@@ -249,9 +240,7 @@ a process holding the seed starts is `daemon`'s `seat`.
   host's blob store and from there into nix's store. Any other host, and a store host whose blob
   store holds a closure whole but fails to read a blob (a data file lost under it), installs
   straight into nix's store.
-- Each appends a `Progress` as its stage changes and at coarse steps within one, best-effort
-  through one task per process (`daemon`'s `tasks::progress`), so an append never delays or fails
-  a deployment. `status` shows the furthest toward the newest `Declaration` until the host's
+- Each appends a `Progress`, best-effort (`daemon`), which `status` shows until the host's
   `Status` names its system.
 
 ### The tool deploys itself
