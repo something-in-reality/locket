@@ -77,14 +77,14 @@ impl<'a> Credentials<'a> {
         }
     }
 
-    /// Asks each NixOS host but those of `skipped` at once whether it holds the credential the
-    /// declaration derives for it: `cmp` of the derived credential, on standard input, with the
-    /// one at [`PATH`]. A host with no file there holds a different one.
-    pub(crate) async fn check(&self, skipped: &[Name]) -> BTreeMap<Name, Held> {
+    /// Asks each NixOS host of `hosts` at once whether it holds the credential the declaration
+    /// derives for it: `cmp` of the derived credential, on standard input, with the one at
+    /// [`PATH`]. A host with no file there holds a different one.
+    pub(crate) async fn check(&self, hosts: &[Name]) -> BTreeMap<Name, Held> {
         let hosts = self
             .declaration
             .hosts()
-            .filter(|host| host.class() == Class::Nixos && !skipped.contains(host.name()));
+            .filter(|host| host.class() == Class::Nixos && hosts.contains(host.name()));
         let checks = hosts.map(|host| async move {
             let held = match self.compare(host.name()).await {
                 Ok(0) => Held::Same,
@@ -95,6 +95,25 @@ impl<'a> Credentials<'a> {
             (host.name().clone(), held)
         });
         future::join_all(checks).await.into_iter().collect()
+    }
+
+    /// Checks each NixOS host of `hosts` as [`Credentials::check`] does, and again each second
+    /// those unreached, until each is reached or [`ANSWER`] passes: a guest its hypervisor has
+    /// just started answers once it boots.
+    pub(crate) async fn check_booting(&self, hosts: &[Name]) -> BTreeMap<Name, Held> {
+        let deadline = tokio::time::Instant::now() + ANSWER;
+        let mut checked = self.check(hosts).await;
+        loop {
+            let unreached: Vec<Name> = (checked.iter())
+                .filter(|(_, held)| matches!(held, Held::Unreached(_)))
+                .map(|(host, _)| host.clone())
+                .collect();
+            if unreached.is_empty() || tokio::time::Instant::now() >= deadline {
+                return checked;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            checked.extend(self.check(&unreached).await);
+        }
     }
 
     /// Runs `cmp` of standard input with the file at [`PATH`] on `host`. With no file there it
@@ -205,7 +224,7 @@ mod tests {
 
     // A host whose credential differs is told so, and once it has written the derived one, which
     // restarts its process, holds it; a host that does not answer is unreached; a Mac has no
-    // credential, and a skipped host is not asked.
+    // credential, and a host not named is not asked.
     #[tokio::test]
     async fn a_differing_credential_is_rewritten_and_its_process_restarted() {
         let dir = tempfile::tempdir().expect("a directory");
@@ -246,11 +265,13 @@ mod tests {
             path: held.to_str().expect("UTF-8").to_owned(),
         };
 
-        let checked = credentials.check(&[name("b")]).await;
+        let checked = credentials.check(&[name("a")]).await;
         assert_eq!(checked, BTreeMap::from([(name("a"), Held::Differs)]));
         fs_err::write(&held, "stale").expect("a credential");
 
-        let checked = credentials.check(&[]).await;
+        let checked = credentials
+            .check(&[name("a"), name("b"), name("laptop")])
+            .await;
         let hosts: Vec<&str> = checked.keys().map(Name::as_str).collect();
         assert_eq!(hosts, ["a", "b"]);
         assert_eq!(checked[&name("a")], Held::Differs);
@@ -271,7 +292,38 @@ mod tests {
             fs_err::read_to_string(&restarts).expect("the restart"),
             "--on-active=1 systemctl restart locket.service\n"
         );
-        let checked = credentials.check(&[name("b")]).await;
+        let checked = credentials.check(&[name("a")]).await;
         assert_eq!(checked, BTreeMap::from([(name("a"), Held::Same)]));
+    }
+
+    // A guest its hypervisor has just started is unreached until it boots; checked as it boots,
+    // it is reached once it answers.
+    #[tokio::test]
+    async fn a_booting_host_is_checked_until_it_answers() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = tempfile::tempdir().expect("a directory");
+        let root = Seed::<Root>::generate();
+        let declaration = declaration(dir.path(), &root);
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&attempts);
+        let remote = move |host: &Name, _: &[String]| {
+            if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                bail!("failed to connect to host `{host}`");
+            }
+            let mut command = std::process::Command::new("sh");
+            command.args(["-c", "cat > /dev/null"]);
+            Ok(command)
+        };
+        let credentials = Credentials {
+            declaration: &declaration,
+            root: &root,
+            remote: Box::new(remote),
+            path: PATH.to_owned(),
+        };
+        let checked = credentials.check_booting(&[name("a")]).await;
+        assert_eq!(checked, BTreeMap::from([(name("a"), Held::Same)]));
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
     }
 }

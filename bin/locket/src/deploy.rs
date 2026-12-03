@@ -684,8 +684,12 @@ impl<'a> Context<'a> {
             Ok::<_, anyhow::Error>(folded)
         };
         let checking = async {
-            let created: Vec<Name> = guests.iter().cloned().chain(created.await).collect();
-            credentials.check(&created).await
+            let created: BTreeSet<Name> = guests.iter().cloned().chain(created.await).collect();
+            let hosts: Vec<Name> = (declaration.hosts().map(declaration::Host::name))
+                .filter(|host| !created.contains(*host))
+                .cloned()
+                .collect();
+            credentials.check(&hosts).await
         };
         let (evaluated, folded) = tokio::try_join!(evaluating, folding)?;
         let requirements = evaluated
@@ -854,9 +858,10 @@ impl Plan {
     /// Makes every absent machine this run can make exist, through `context`: switches this Mac
     /// while the log holds no `Status` of it or its host name names another host
     /// ([`create::switch`]), as a bar of `live` laid out for `layout`, its system setting the
-    /// name, and creates each guest of it whose disk is absent ([`create::guest`]); has each
-    /// host whose credential differs write the declared one ([`Credentials::write`]), naming each
-    /// that fails, which the next `deploy` checks again; then takes the log's folds, the plan's,
+    /// name, and checks again the credential of each guest of it the plan did not reach, which
+    /// the switch makes reachable, and creates each guest of it whose disk is absent
+    /// ([`create::guest`]); has each host whose credential differs write the declared one
+    /// ([`Credentials::write`]), naming each that fails, which the next `deploy` checks again; then takes the log's folds, the plan's,
     /// or, when the log did not answer the plan, folded once it answers ([`create::folds`]).
     ///
     /// # Errors
@@ -882,6 +887,7 @@ impl Plan {
             log,
             folds,
         } = context;
+        let mut checked = plan.credentials.clone();
         if let Some(mac) = &mac {
             let id = plan.record.topology().hosts()[mac.host().name()];
             let reported = folds
@@ -891,6 +897,14 @@ impl Plan {
                 let derivation = &plan.record.builds()[&id].derivation;
                 let table = plan.section().table(layout);
                 create::switch(mac, derivation, daemon, live, table).await?;
+                // The Mac's switch writes the files its guests are reached through and starts
+                // them, so a guest the plan did not reach is checked again as it boots.
+                let unreached: Vec<Name> = mac
+                    .guests()
+                    .map(|guest| guest.name().clone())
+                    .filter(|guest| matches!(checked.get(guest), Some(Held::Unreached(_))))
+                    .collect();
+                checked.extend(credentials.check_booting(&unreached).await);
             }
             for guest in &plan.guests {
                 let guest = declaration.host(guest)?;
@@ -898,10 +912,7 @@ impl Plan {
             }
         }
         // A credential unchecked is the plan's line already; the next deploy checks it.
-        let differs = plan
-            .credentials
-            .iter()
-            .filter(|(_, held)| **held == Held::Differs);
+        let differs = checked.iter().filter(|(_, held)| **held == Held::Differs);
         for (host, _) in differs {
             match credentials.write(host).await {
                 Ok(()) => eprintln!("wrote host `{host}`'s credential; its process restarts"),
