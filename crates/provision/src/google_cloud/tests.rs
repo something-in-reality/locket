@@ -3,6 +3,7 @@
 //! fails its mock's expectation.
 
 use std::collections::BTreeMap;
+use std::fs::File;
 use std::io::Write as _;
 
 use futures_util::future::LocalBoxFuture;

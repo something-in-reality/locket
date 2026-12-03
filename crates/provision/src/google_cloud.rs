@@ -49,23 +49,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::fs::File;
-use std::ops::RangeInclusive;
 use std::str::FromStr;
 use std::time::Duration;
 
-use futures_util::future::LocalBoxFuture;
 use google_cloud_auth::credentials::{Credentials, service_account};
 use google_cloud_compute_v1::client;
-use google_cloud_compute_v1::model::{
-    self, AccessConfig, Address, AttachedDisk, AttachedDiskInitializeParams, DisksResizeRequest,
-    Firewall, Instance, InstancesSetMachineTypeRequest, Network, NetworkInterface,
-    ShieldedInstanceConfig, Tags,
-};
+use google_cloud_compute_v1::model::{self, Address, Network};
 use google_cloud_gax::error::Error as SdkError;
 use google_cloud_gax::error::rpc::Code;
-use google_cloud_gax::paginator::Paginator as _;
-
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
 use tokio::sync::OnceCell;
@@ -78,7 +69,19 @@ use crate::plan::{Difference, Fields, Listed, Listing};
 use crate::provider::Provider;
 use crate::resource::Kind as ResourceKind;
 
+mod address;
+mod firewall;
+mod instance;
+mod network;
 mod staging;
+
+use address::{ADDRESS_TYPE, NETWORK_TIER};
+use firewall::{ALLOWED, SOURCE_RANGES, TARGET_TAGS, allowed, rule};
+pub use firewall::{Port, Protocol};
+use instance::{ARCHITECTURE, DISK, MACHINE_TYPE, RUNNING, STARTING, STATUS, ZONE};
+pub use instance::{Architecture, BootImage, Host, Images};
+use network::{AUTO_SUBNETS, MTU, network};
+
 #[cfg(test)]
 mod tests;
 
@@ -104,35 +107,6 @@ const STORAGE: &str = "https://storage.googleapis.com/";
 /// How long an instance's creation has to finish: its image built, uploaded and imported, when the
 /// project holds none.
 const CREATION: Duration = Duration::from_secs(2 * 60 * 60);
-
-/// A network's fields.
-const AUTO_SUBNETS: &str = "autoCreateSubnetworks";
-const MTU: &str = "mtu";
-
-/// An address's fields.
-const ADDRESS_TYPE: &str = "addressType";
-const NETWORK_TIER: &str = "networkTier";
-
-/// A firewall rule's fields.
-const ALLOWED: &str = "allowed";
-const SOURCE_RANGES: &str = "sourceRanges";
-const TARGET_TAGS: &str = "targetTags";
-
-/// An instance's fields.
-const ZONE: &str = "zone";
-const MACHINE_TYPE: &str = "machineType";
-const DISK: &str = "diskSizeGb";
-const ARCHITECTURE: &str = "architecture";
-const STATUS: &str = "status";
-
-/// The status a declared instance is held in.
-const RUNNING: &str = "RUNNING";
-
-/// The statuses of an instance on its way to [`RUNNING`], which agree with it.
-const STARTING: [&str; 3] = [RUNNING, "PROVISIONING", "STAGING"];
-
-/// The machine series whose boot disk is Hyperdisk, which take no Persistent Disk.
-const HYPERDISK: [&str; 9] = ["c4", "c4a", "c4d", "n4", "n4a", "n4d", "m4", "x4", "h4d"];
 
 /// A Google Cloud resource of a project, of the locket, by the host it is of.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, strum::IntoStaticStr)]
@@ -426,186 +400,6 @@ impl fmt::Display for Zone {
     }
 }
 
-/// A transport protocol a host serves on.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, strum::Display, strum::EnumString,
-)]
-#[strum(serialize_all = "lowercase")]
-pub enum Protocol {
-    /// TCP.
-    Tcp,
-    /// UDP.
-    Udp,
-}
-
-/// A port, or a range of ports, a host serves to the internet on: `<port>[-<port>]/<tcp|udp>`, as
-/// `443/tcp` or `60000-61000/udp`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
-#[serde(try_from = "String")]
-pub struct Port {
-    protocol: Protocol,
-    first: u16,
-    last: u16,
-}
-
-impl Port {
-    /// Returns the port `port` of `protocol`.
-    #[must_use]
-    pub fn new(protocol: Protocol, port: u16) -> Port {
-        Port {
-            protocol,
-            first: port,
-            last: port,
-        }
-    }
-
-    /// Returns its protocol.
-    #[must_use]
-    pub fn protocol(&self) -> Protocol {
-        self.protocol
-    }
-
-    /// Returns its ports, first to last.
-    #[must_use]
-    pub fn ports(&self) -> RangeInclusive<u16> {
-        self.first..=self.last
-    }
-
-    /// Returns it as a firewall rule's allowed entry is read: `<protocol>:<port>[-<port>]`.
-    fn allowed(&self) -> String {
-        format!("{}:{}", self.protocol, self.range())
-    }
-
-    /// Returns its ports as Compute writes them: `<port>` or `<first>-<last>`.
-    fn range(&self) -> String {
-        if self.first == self.last {
-            self.first.to_string()
-        } else {
-            format!("{}-{}", self.first, self.last)
-        }
-    }
-}
-
-impl FromStr for Port {
-    type Err = Error;
-
-    /// Reads `<port>[-<port>]/<tcp|udp>`.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Declared`] for any other text.
-    fn from_str(text: &str) -> Result<Port, Error> {
-        let refused = || {
-            Error::declared(format!(
-                "invalid port `{text}`: expected `<port>[-<port>]/<tcp|udp>`, as `443/tcp`"
-            ))
-        };
-        let (ports, protocol) = text.split_once('/').ok_or_else(refused)?;
-        let protocol: Protocol = protocol.parse().map_err(|_| refused())?;
-        if ports.split('-').any(|port| port.parse() == Ok(0_u16)) {
-            return Err(Error::declared(format!(
-                "invalid port `{text}`: port 0 is no port a firewall admits"
-            )));
-        }
-        let number = |text: &str| text.parse::<u16>().ok().filter(|port| *port > 0);
-        let (first, last) = match ports.split_once('-') {
-            Some((first, last)) => (number(first), number(last)),
-            None => (number(ports), number(ports)),
-        };
-        match (first, last) {
-            (Some(first), Some(last)) if first <= last => Ok(Port {
-                protocol,
-                first,
-                last,
-            }),
-            _ => Err(refused()),
-        }
-    }
-}
-
-impl TryFrom<String> for Port {
-    type Error = Error;
-
-    fn try_from(text: String) -> Result<Port, Error> {
-        text.parse()
-    }
-}
-
-impl fmt::Display for Port {
-    /// Writes `<port>[-<port>]/<protocol>`.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}/{}", self.range(), self.protocol)
-    }
-}
-
-/// A machine's architecture, as Compute names it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, strum::Display)]
-pub enum Architecture {
-    /// 64-bit ARM.
-    #[strum(serialize = "ARM64")]
-    Arm64,
-    /// 64-bit x86.
-    #[strum(serialize = "X86_64")]
-    X86_64,
-}
-
-/// A cloud host as its project's resources derive from it: its name, the project and zone its
-/// instance is in, its machine type, the size of its disk in GiB, its architecture, and the ports
-/// its firewall rule admits.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Host {
-    /// The host's name.
-    pub name: String,
-    /// Its project: an account of `accounts/google-cloud/`.
-    pub project: String,
-    /// Its instance's zone.
-    pub zone: Zone,
-    /// Its instance's machine type, as `c4a-standard-4`.
-    pub machine_type: String,
-    /// Its boot disk's size, in GiB.
-    pub disk: u64,
-    /// Its system's architecture.
-    pub architecture: Architecture,
-    /// What its firewall rule admits from anywhere.
-    pub ports: Vec<Port>,
-}
-
-impl Host {
-    /// Returns the host's external address, in its zone's region.
-    pub(crate) fn address(&self) -> Kind {
-        Kind::Address {
-            region: self.zone.region().to_owned(),
-            host: self.name.clone(),
-        }
-    }
-}
-
-/// The image a new instance of a host boots, as [`Images::image`] evaluates it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BootImage {
-    /// The digest of the image's store path, which names it in the project.
-    pub digest: String,
-    /// Why this machine cannot give the image's disk, with the remedy; `None` when it can.
-    pub unavailable: Option<String>,
-}
-
-/// The source of each cloud host's disks: the image its instance boots, which carries no
-/// credential, and the volume that carries its credential.
-///
-/// Each fails as the change that needs the disk fails: unknown when the source may answer on a
-/// later try, refused otherwise.
-pub trait Images {
-    /// Evaluates the image a new instance of the host `host` boots.
-    fn image<'a>(&'a self, host: &'a str) -> LocalBoxFuture<'a, Result<BootImage, Failure>>;
-
-    /// Returns the disk of that image, built: a raw GPT disk, open for reading.
-    fn disk<'a>(&'a self, host: &'a str) -> LocalBoxFuture<'a, Result<File, Failure>>;
-
-    /// Returns the host's credential as a FAT volume labelled `locket`, open for reading, which
-    /// nothing else holds.
-    fn volume<'a>(&'a self, host: &'a str) -> LocalBoxFuture<'a, Result<File, Failure>>;
-}
-
 /// Returns the last segment of `link`, a Compute URL or a bare name.
 fn last(link: &str) -> &str {
     link.rsplit('/').next().unwrap_or(link)
@@ -614,15 +408,6 @@ fn last(link: &str) -> &str {
 /// Returns the region of `zone`, a zone's name.
 fn region(zone: &str) -> &str {
     zone.rsplit_once('-').map_or(zone, |(region, _)| region)
-}
-
-/// Returns `ports` as a firewall rule's `allowed` is compared: each `<protocol>:<ports>`,
-/// sorted.
-fn allowed<'a>(ports: impl IntoIterator<Item = &'a Port>) -> Json {
-    let mut allowed: Vec<String> = ports.into_iter().map(Port::allowed).collect();
-    allowed.sort();
-    allowed.dedup();
-    Json::from(allowed)
 }
 
 /// Returns the resources `hosts`, of `locket`, declare in `project`, with their fields: the
@@ -854,79 +639,6 @@ impl<'a> Client<'a> {
             .await
     }
 
-    /// Returns the locket's network, when the project holds it.
-    async fn networks(&self) -> Call<Vec<Listed>> {
-        let mut pages = self
-            .sdk()
-            .await?
-            .networks
-            .list()
-            .set_project(&self.project)
-            .by_page();
-        let mut listed = Vec::new();
-        while let Some(page) = pages.next().await {
-            let page = called(page)?;
-            listed.extend(
-                page.items
-                    .into_iter()
-                    .filter(|held| self.locket.owns(held.description.as_deref()))
-                    .map(network),
-            );
-        }
-        Ok(listed)
-    }
-
-    /// Returns each address of the locket's, of every region.
-    async fn addresses(&self) -> Call<Vec<Listed>> {
-        let sdk = self.sdk().await?;
-        let mut pages = sdk
-            .addresses
-            .aggregated_list()
-            .set_project(&self.project)
-            .by_page();
-        let mut listed = Vec::new();
-        while let Some(page) = pages.next().await {
-            let page = called(page)?;
-            let addresses = page.items.into_values().flat_map(|scoped| scoped.addresses);
-            listed.extend(addresses.filter_map(|held| self.address(held)));
-        }
-        Ok(listed)
-    }
-
-    /// Returns each firewall rule of the locket's.
-    async fn firewalls(&self) -> Call<Vec<Listed>> {
-        let mut pages = self
-            .sdk()
-            .await?
-            .firewalls
-            .list()
-            .set_project(&self.project)
-            .by_page();
-        let mut listed = Vec::new();
-        while let Some(page) = pages.next().await {
-            let page = called(page)?.items.into_iter();
-            listed.extend(page.filter_map(|held| self.firewall_listed(held)));
-        }
-        Ok(listed)
-    }
-
-    /// Returns each instance of the locket's, of every zone.
-    async fn instances(&self) -> Call<Vec<Listed>> {
-        let sdk = self.sdk().await?;
-        let mut pages = sdk
-            .instances
-            .aggregated_list()
-            .set_project(&self.project)
-            .by_page();
-        let mut listed = Vec::new();
-        while let Some(page) = pages.next().await {
-            let page = called(page)?;
-            let instances = page.items.into_values().flat_map(|scoped| scoped.instances);
-            listed.extend(instances.filter_map(|held| self.instance_listed(held)));
-        }
-        Ok(listed)
-    }
-
     /// Waits for `operation`'s poller to its end, and fails with the error the operation ended
     /// with ([`ended`]).
     async fn done<P>(&self, poller: P) -> Call<()>
@@ -935,218 +647,6 @@ impl<'a> Client<'a> {
     {
         let operation = called(poller.until_done().await)?;
         ended(&operation).map_or(Ok(()), Err)
-    }
-
-    /// Returns the instance `name` in `zone` as held.
-    async fn instance(&self, zone: &str, name: &str) -> Call<Listed> {
-        let held = self
-            .sdk()
-            .await?
-            .instances
-            .get()
-            .set_project(&self.project)
-            .set_zone(zone)
-            .set_instance(name)
-            .send()
-            .await;
-        self.instance_listed(called(held)?)
-            .ok_or_else(|| Failure::Unknown(format!("instance `{name}` is not the locket's")))
-    }
-
-    /// Creates the instance of `host` with `fields`: checks its machine type's architecture,
-    /// reads its address, clears a leftover staging, takes the image its host boots from the
-    /// project or imports it ([`Client::boot_image`]), stages its host's credential volume,
-    /// creates it from both, and deletes what was staged, also when the creation fails.
-    async fn create_instance(&self, host: &str, fields: &Fields<Json>) -> Call<Listed> {
-        let name = &self.locket.named(host);
-        let text = |field: &str| {
-            fields
-                .get(field)
-                .and_then(Json::as_str)
-                .ok_or_else(|| Failure::Refused(format!("`{field}` of instance `{name}` missing")))
-        };
-        let (zone, machine_type, architecture) =
-            (text(ZONE)?, text(MACHINE_TYPE)?, text(ARCHITECTURE)?);
-        let disk = fields
-            .get(DISK)
-            .and_then(Json::as_u64)
-            .ok_or_else(|| Failure::Refused(format!("`{DISK}` of instance `{name}` missing")))?;
-        let sdk = self.sdk().await?;
-        let held = sdk
-            .machine_types
-            .get()
-            .set_project(&self.project)
-            .set_zone(zone)
-            .set_machine_type(machine_type)
-            .send()
-            .await;
-        if let Some(held) = called(held)?
-            .architecture
-            .and_then(|held| held.name().map(str::to_owned))
-            && held != architecture
-        {
-            return Err(Failure::Refused(format!(
-                "machine type `{machine_type}` is {held}; host `{host}` is {architecture}"
-            )));
-        }
-        let ip = sdk
-            .addresses
-            .get()
-            .set_project(&self.project)
-            .set_region(region(zone))
-            .set_address(name)
-            .send()
-            .await;
-        let ip = called(ip)?
-            .address
-            .ok_or_else(|| Failure::Unknown(format!("address `{name}` holds no IP address")))?;
-        self.unstage(host).await?;
-        let created = async {
-            let images = self
-                .images
-                .ok_or_else(|| Failure::Refused(format!("no image of host `{host}` is given")))?;
-            let boot = self
-                .boot_image(images, host, region(zone), architecture, disk)
-                .await?;
-            let volume = images.volume(host).await?;
-            let (disk_type, smallest) = disk_type(machine_type);
-            let volume = self
-                .stage(name, host, region(zone), volume, None, smallest)
-                .await?;
-            let mark = self.locket.mark();
-            let disk_type = format!("zones/{zone}/diskTypes/{disk_type}");
-            let size = |gib: u64| i64::try_from(gib).unwrap_or(i64::MAX);
-            let body = Instance::new()
-                .set_name(name)
-                .set_description(&mark)
-                .set_machine_type(format!("zones/{zone}/machineTypes/{machine_type}"))
-                .set_disks([
-                    AttachedDisk::new()
-                        .set_boot(true)
-                        .set_auto_delete(true)
-                        .set_initialize_params(
-                            AttachedDiskInitializeParams::new()
-                                .set_disk_name(name)
-                                .set_description(&mark)
-                                .set_disk_size_gb(size(disk))
-                                .set_disk_type(&disk_type)
-                                .set_source_image(boot),
-                        ),
-                    AttachedDisk::new()
-                        .set_auto_delete(true)
-                        .set_device_name(VOLUME)
-                        .set_initialize_params(
-                            AttachedDiskInitializeParams::new()
-                                .set_disk_name(self.locket.volume(host))
-                                .set_description(&mark)
-                                .set_disk_size_gb(size(smallest))
-                                .set_disk_type(&disk_type)
-                                .set_source_image(volume),
-                        ),
-                ])
-                .set_network_interfaces([NetworkInterface::new()
-                    .set_network(format!("global/networks/{}", self.locket.name))
-                    .set_nic_type(model::network_interface::NicType::Gvnic)
-                    .set_access_configs([AccessConfig::new()
-                        .set_name("external")
-                        .set_type(model::access_config::Type::OneToOneNat)
-                        .set_nat_ip(ip)
-                        .set_network_tier(model::access_config::NetworkTier::Premium)])])
-                .set_tags(Tags::new().set_items([name]))
-                .set_shielded_instance_config(
-                    ShieldedInstanceConfig::new().set_enable_secure_boot(false),
-                );
-            let insert = sdk
-                .instances
-                .insert()
-                .set_project(&self.project)
-                .set_zone(zone)
-                .set_body(body);
-            self.done(insert.poller()).await
-        }
-        .await;
-        let unstaged = self.unstage(host).await;
-        created?;
-        unstaged?;
-        self.instance(zone, name).await
-    }
-
-    /// Sets the instance held as `held` to `fields`: grows its disk, sets its machine type with it
-    /// stopped and starts it, and starts it when it is not running.
-    async fn update_instance(&self, held: &Listed, fields: &Fields<Json>) -> Call<Listed> {
-        let (zone, name) = held
-            .id
-            .split_once('/')
-            .ok_or_else(|| Failure::Refused(format!("instance `{}` has no zone", held.id)))?;
-        let sdk = self.sdk().await?;
-        if let Some(size) = fields.get(DISK).and_then(Json::as_i64) {
-            let resize = sdk
-                .disks
-                .resize()
-                .set_project(&self.project)
-                .set_zone(zone)
-                .set_disk(name)
-                .set_body(DisksResizeRequest::new().set_size_gb(size));
-            self.done(resize.poller()).await?;
-        }
-        let machine_type = fields.get(MACHINE_TYPE).and_then(Json::as_str);
-        if let Some(machine_type) = machine_type {
-            let stop = sdk
-                .instances
-                .stop()
-                .set_project(&self.project)
-                .set_zone(zone)
-                .set_instance(name);
-            self.done(stop.poller()).await?;
-            let set = sdk
-                .instances
-                .set_machine_type()
-                .set_project(&self.project)
-                .set_zone(zone)
-                .set_instance(name)
-                .set_body(
-                    InstancesSetMachineTypeRequest::new()
-                        .set_machine_type(format!("zones/{zone}/machineTypes/{machine_type}")),
-                );
-            self.done(set.poller()).await?;
-        }
-        if machine_type.is_some() || fields.contains_key(STATUS) {
-            let start = sdk
-                .instances
-                .start()
-                .set_project(&self.project)
-                .set_zone(zone)
-                .set_instance(name);
-            self.done(start.poller()).await?;
-        }
-        self.instance(zone, name).await
-    }
-}
-
-/// Returns the disk type of a disk of `machine_type`, with the smallest size in GiB it takes:
-/// Hyperdisk Balanced, 4 GiB, for a series of [`HYPERDISK`], and otherwise balanced Persistent
-/// Disk, 10 GiB.
-fn disk_type(machine_type: &str) -> (&'static str, u64) {
-    let series = machine_type.split('-').next().unwrap_or_default();
-    if HYPERDISK.contains(&series) {
-        ("hyperdisk-balanced", 4)
-    } else {
-        ("pd-balanced", 10)
-    }
-}
-
-/// Returns the network as the plan holds it.
-fn network(network: Network) -> Listed {
-    Listed {
-        kind: ResourceKind::GoogleCloud(Kind::Network),
-        id: network.name.clone().unwrap_or_default(),
-        fields: Fields::from([
-            (
-                String::from(AUTO_SUBNETS),
-                Json::from(network.auto_create_subnetworks.unwrap_or_default()),
-            ),
-            (String::from(MTU), Json::from(network.mtu.unwrap_or(1460))),
-        ]),
     }
 }
 
@@ -1158,101 +658,6 @@ impl Client<'_> {
             return None;
         }
         self.locket.host(name?).map(str::to_owned)
-    }
-
-    /// Returns the address as the plan holds it, when it is the locket's, with its IP address.
-    fn address(&self, address: Address) -> Option<Listed> {
-        let host = self.owned(address.name.as_deref(), address.description.as_deref())?;
-        let name = address.name.unwrap_or_default();
-        let region = last(address.region.as_deref().unwrap_or_default()).to_owned();
-        let name_of = |value: Option<&str>| Json::from(value.unwrap_or_default());
-        Some(Listed {
-            id: format!("{region}/{name}"),
-            kind: ResourceKind::GoogleCloud(Kind::Address { region, host }),
-            fields: Fields::from([
-                (
-                    String::from(ADDRESS_TYPE),
-                    name_of(address.address_type.as_ref().and_then(|value| value.name())),
-                ),
-                (
-                    String::from(NETWORK_TIER),
-                    name_of(address.network_tier.as_ref().and_then(|value| value.name())),
-                ),
-                (String::from("address"), name_of(address.address.as_deref())),
-            ]),
-        })
-    }
-
-    /// Returns the firewall rule as the plan holds it, when it is the locket's.
-    fn firewall_listed(&self, firewall: Firewall) -> Option<Listed> {
-        let host = self.owned(firewall.name.as_deref(), firewall.description.as_deref())?;
-        let name = firewall.name.unwrap_or_default();
-        let entries = firewall.allowed.iter().flat_map(|allowed| {
-            let protocol = allowed.ip_protocol.clone().unwrap_or_default();
-            let ports = if allowed.ports.is_empty() {
-                vec![String::from("all")]
-            } else {
-                allowed.ports.clone()
-            };
-            ports
-                .into_iter()
-                .map(move |ports| format!("{protocol}:{ports}"))
-        });
-        let mut entries: Vec<String> = entries.collect();
-        entries.sort();
-        let sorted = |mut values: Vec<String>| {
-            values.sort();
-            Json::from(values)
-        };
-        Some(Listed {
-            id: name,
-            kind: ResourceKind::GoogleCloud(Kind::Firewall { host }),
-            fields: Fields::from([
-                (String::from(ALLOWED), Json::from(entries)),
-                (String::from(SOURCE_RANGES), sorted(firewall.source_ranges)),
-                (String::from(TARGET_TAGS), sorted(firewall.target_tags)),
-            ]),
-        })
-    }
-
-    /// Returns the instance as the plan holds it, when it is the locket's: its zone, machine
-    /// type, boot disk's size and architecture, and status.
-    fn instance_listed(&self, instance: Instance) -> Option<Listed> {
-        let host = self.owned(instance.name.as_deref(), instance.description.as_deref())?;
-        let name = instance.name.unwrap_or_default();
-        let zone = last(instance.zone.as_deref().unwrap_or_default()).to_owned();
-        let boot = instance.disks.iter().find(|disk| disk.boot == Some(true));
-        let mut fields = Fields::from([
-            (String::from(ZONE), Json::from(zone.clone())),
-            (
-                String::from(MACHINE_TYPE),
-                Json::from(last(instance.machine_type.as_deref().unwrap_or_default())),
-            ),
-            (
-                String::from(STATUS),
-                Json::from(
-                    instance
-                        .status
-                        .as_ref()
-                        .and_then(|status| status.name())
-                        .unwrap_or_default(),
-                ),
-            ),
-        ]);
-        if let Some(size) = boot.and_then(|disk| disk.disk_size_gb) {
-            fields.insert(String::from(DISK), Json::from(size));
-        }
-        if let Some(architecture) = boot
-            .and_then(|disk| disk.architecture.as_ref())
-            .and_then(|architecture| architecture.name())
-        {
-            fields.insert(String::from(ARCHITECTURE), Json::from(architecture));
-        }
-        Some(Listed {
-            id: format!("{zone}/{name}"),
-            kind: ResourceKind::GoogleCloud(Kind::Instance { host }),
-            fields,
-        })
     }
 }
 
@@ -1470,44 +875,4 @@ impl Client<'_> {
         self.firewall_listed(called(held)?)
             .ok_or_else(|| Failure::Unknown(format!("firewall `{name}` is not the locket's")))
     }
-}
-
-/// Returns the firewall rule that sets `fields`, each of `allowed`, `sourceRanges` and
-/// `targetTags` they hold.
-fn rule(fields: &Fields<Json>) -> Call<Firewall> {
-    let strings = |field: &str| -> Call<Option<Vec<String>>> {
-        fields
-            .get(field)
-            .map(|value| {
-                serde_json::from_value(value.clone()).map_err(|_| {
-                    Failure::Refused(format!("invalid `{field}`: not a list of strings"))
-                })
-            })
-            .transpose()
-    };
-    let mut rule = Firewall::new();
-    if let Some(allowed) = strings(ALLOWED)? {
-        let mut by_protocol: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for entry in allowed {
-            let (protocol, ports) = entry
-                .split_once(':')
-                .ok_or_else(|| Failure::Refused(format!("invalid `{ALLOWED}` entry `{entry}`")))?;
-            by_protocol
-                .entry(protocol.to_owned())
-                .or_default()
-                .push(ports.to_owned());
-        }
-        rule = rule.set_allowed(by_protocol.into_iter().map(|(protocol, ports)| {
-            model::firewall::Allowed::new()
-                .set_ip_protocol(protocol)
-                .set_ports(ports)
-        }));
-    }
-    if let Some(ranges) = strings(SOURCE_RANGES)? {
-        rule = rule.set_source_ranges(ranges);
-    }
-    if let Some(tags) = strings(TARGET_TAGS)? {
-        rule = rule.set_target_tags(tags);
-    }
-    Ok(rule)
 }

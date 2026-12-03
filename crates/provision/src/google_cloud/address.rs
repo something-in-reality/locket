@@ -1,0 +1,59 @@
+//! A host's static external address: how it is created and how a held one is read.
+
+use google_cloud_compute_v1::model::Address;
+use google_cloud_gax::paginator::Paginator as _;
+use serde_json::Value as Json;
+
+use crate::http::Call;
+use crate::plan::{Fields, Listed};
+use crate::resource::Kind as ResourceKind;
+
+use super::{Client, Kind, called, last};
+
+/// An address's fields.
+pub(super) const ADDRESS_TYPE: &str = "addressType";
+pub(super) const NETWORK_TIER: &str = "networkTier";
+
+impl<'a> Client<'a> {
+    /// Returns each address of the locket's, of every region.
+    pub(super) async fn addresses(&self) -> Call<Vec<Listed>> {
+        let sdk = self.sdk().await?;
+        let mut pages = sdk
+            .addresses
+            .aggregated_list()
+            .set_project(&self.project)
+            .by_page();
+        let mut listed = Vec::new();
+        while let Some(page) = pages.next().await {
+            let page = called(page)?;
+            let addresses = page.items.into_values().flat_map(|scoped| scoped.addresses);
+            listed.extend(addresses.filter_map(|held| self.address(held)));
+        }
+        Ok(listed)
+    }
+}
+
+impl Client<'_> {
+    /// Returns the address as the plan holds it, when it is the locket's, with its IP address.
+    pub(super) fn address(&self, address: Address) -> Option<Listed> {
+        let host = self.owned(address.name.as_deref(), address.description.as_deref())?;
+        let name = address.name.unwrap_or_default();
+        let region = last(address.region.as_deref().unwrap_or_default()).to_owned();
+        let name_of = |value: Option<&str>| Json::from(value.unwrap_or_default());
+        Some(Listed {
+            id: format!("{region}/{name}"),
+            kind: ResourceKind::GoogleCloud(Kind::Address { region, host }),
+            fields: Fields::from([
+                (
+                    String::from(ADDRESS_TYPE),
+                    name_of(address.address_type.as_ref().and_then(|value| value.name())),
+                ),
+                (
+                    String::from(NETWORK_TIER),
+                    name_of(address.network_tier.as_ref().and_then(|value| value.name())),
+                ),
+                (String::from("address"), name_of(address.address.as_deref())),
+            ]),
+        })
+    }
+}
