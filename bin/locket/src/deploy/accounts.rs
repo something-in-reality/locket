@@ -342,15 +342,16 @@ fn name(resource: &Resource) -> Name {
 /// Returns the line `diff` prints of `entry`: the fields a new resource is created with, each
 /// field that changes as held and declared, the field's name left out of a resource that holds
 /// that field alone, what a removed resource holds, the known fields of a pending one, or why it
-/// fails, a record's comment left out when it is none; then `from <host>` of a record a host
-/// states or derives, or `from the locket` of one the locket's modules state, whose mark the
-/// fields leave out; then what the change does, or what a pending one waits on.
+/// fails, a field that is none left out, as is a record's comment from a host or the locket;
+/// then `from <host>` of a record a host states or derives, or `from the locket` of one the
+/// locket's modules state, whose mark the fields leave out; then what the change does, or what
+/// a pending one waits on.
 fn planned(entry: &Entry) -> Line {
     let fields = |fields: &BTreeMap<String, serde_json::Value>| {
         let shown = fields
             .iter()
             .filter(|(field, value)| {
-                *field != "comment" || entry.origin().is_none() && !value.is_null()
+                !value.is_null() && (*field != "comment" || entry.origin().is_none())
             })
             .map(|(field, value)| (field.clone(), provision::text(value)));
         Detail::Fields(shown.collect())
@@ -1158,7 +1159,7 @@ pub(super) mod tests {
              [\"0.0.0.0/0\"] · targetTags [\"home-forge\"]\n  \
              + instance forge             architecture ARM64 · diskSizeGb 100 · \
              machineType c4a-standard-4 · status RUNNING · zone us-central1-a\n  \
-             - staging old                bucket none · image home-old\n"
+             - staging old                image home-old\n"
         );
     }
 
