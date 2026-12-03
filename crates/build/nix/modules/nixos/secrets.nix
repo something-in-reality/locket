@@ -1,7 +1,7 @@
 # The host's secrets on NixOS: systemd.services.<name>.secrets, the secrets a service reads, each
 # sealed, derived or an Ed25519 signing key, which order the service after the opener, load into
 # it as credentials, and restart it when a sealed one changes; locket.process, `configuration`'s
-# process with locket.ingress, holding of the secrets the host may read those it reads alone, so
+# process with locket.ingress and locket.running, holding of the secrets the host may read those it reads alone, so
 # its system holds no other; and locket-secrets.service, the one unit that opens them below services.locket.secrets,
 # `/run/locket`.
 { configuration }:
@@ -204,6 +204,7 @@ in
     locket.process =
       configuration.process
       // config.locket.ingress
+      // lib.optionalAttrs (config.locket.running != { }) { apps = config.locket.running; }
       // {
         secrets = {
           services = lib.mapAttrs (_: opened) services;

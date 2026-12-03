@@ -37,13 +37,14 @@ let
   module = parts.module class;
 
   # `host`, less its process, which the secrets' module composes, with the value of each field
-  # build omits where it is absent: on the base system no name and no membership; on NixOS no
-  # hypervisor. options.locket holds no defaults, so this definition is the one definition of
-  # each of its options.
+  # build omits where it is absent: on the base system no name and no membership; no apps; on
+  # NixOS no hypervisor. options.locket holds no defaults, so this definition is the one
+  # definition of each of its options.
   defined = {
     locket = {
       name = null;
       membership = null;
+      apps = { };
     }
     // lib.optionalAttrs (class == "nixos") {
       hypervisor = null;

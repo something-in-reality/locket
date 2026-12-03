@@ -55,6 +55,10 @@ pub(crate) struct Configuration {
     /// Every secret the host may read, each rekeyed for it; `lib.compose` adds those its
     /// configuration names to the process's secrets, and no other reaches the closure.
     readable: Readable<RekeyedSecret>,
+    /// The apps the host runs, by name; `lib.compose` adds each one's component and composes
+    /// them into the process's `apps`. Absent when it runs none.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    apps: BTreeMap<Name, App>,
     /// The host's class, `class` in TOML, and what the class alone reads.
     #[serde(flatten)]
     class: Class,
@@ -62,6 +66,15 @@ pub(crate) struct Configuration {
     /// [`declaration::MEMBERSHIP`]; absent on the base system.
     #[serde(skip_serializing_if = "Option::is_none")]
     membership: Option<Membership>,
+}
+
+/// An app as the host's configuration holds it: the domain it answers at and the topics it is
+/// handed, as its file `apps/<app>.nix` states them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct App {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    domain: Option<String>,
+    inputs: Vec<String>,
 }
 
 /// A host's class, as the module system names it, with the options of that class alone.
@@ -118,10 +131,10 @@ struct Hypervisor {
     shares: Vec<String>,
 }
 
-/// Returns what the process of `host`, a host of `declaration`, reads of it but its secrets, which
-/// `lib.compose` adds: its users, the roles it holds, on the log's host the log's credential, on
-/// the gateway's host what it serves, and on a store host running in the project of `[locket]
-/// bucket` its bucket.
+/// Returns what the process of `host`, a host of `declaration`, reads of it but its secrets, its
+/// listeners and its apps, which `lib.compose` adds: its users, the roles it holds, on the log's
+/// host the log's credential, on the gateway's host what it serves, and on a store host running
+/// in the project of `[locket] bucket` its bucket.
 #[must_use]
 pub fn process(declaration: &Locket, host: &Host) -> Process {
     let roles = declaration.topology().roles();
@@ -136,7 +149,22 @@ pub fn process(declaration: &Locket, host: &Host) -> Process {
         gateway: gateway.map(|_| self::gateway(declaration)),
         listeners: Vec::new(),
         bucket: declaration.bucket(host),
+        apps: BTreeMap::new(),
     }
+}
+
+/// Returns the apps `host`, a host of `declaration`, runs, by name, each with its domain and
+/// inputs.
+fn apps(declaration: &Locket, host: &Host) -> BTreeMap<Name, App> {
+    let apps = host.apps().iter().map(|name| {
+        let declared = &declaration.apps()[name];
+        let app = App {
+            domain: declared.domain().map(|domain| domain.as_str().to_owned()),
+            inputs: declared.inputs().iter().map(ToString::to_string).collect(),
+        };
+        (name.name().clone(), app)
+    });
+    apps.collect()
 }
 
 /// Returns what the gateway of `declaration` serves: each app's `domain`, with the hosts that run
@@ -229,6 +257,7 @@ impl Configuration {
             users: host.users().to_vec(),
             files: host.files().to_vec(),
             readable: host.secrets().clone(),
+            apps: apps(declaration, host),
             class,
             membership: Some(declaration.membership()),
         }
@@ -245,6 +274,7 @@ impl Configuration {
             users: Vec::new(),
             files: Vec::new(),
             readable: Readable::default(),
+            apps: BTreeMap::new(),
             class: Class::Nixos {
                 emulated_systems: BTreeSet::new(),
                 port: protocol::Relay::PORT,
@@ -358,7 +388,8 @@ mod tests {
     }
 
     // The gateway's host alone renders `gateway`: each app's domain with the app and the hosts
-    // that run it; an app without a domain, or that no host runs, has no route.
+    // that run it; an app without a domain, or that no host runs, has no route. Each host renders
+    // the apps it runs with their domains and inputs.
     #[test]
     fn the_gateway_renders_each_apps_domain_and_hosts() {
         let declaration = tempfile::tempdir().expect("a directory");
@@ -414,6 +445,13 @@ mod tests {
         let rendered: toml::Table = rendered.to_string().parse().expect("a document");
         let hosts = &rendered["process"]["gateway"]["routes"]["example.org"]["hosts"];
         assert_eq!(hosts.as_array().map(Vec::len), Some(2), "{rendered}");
+        let rendered = Configuration::host(&declaration, host("dev-5"), stated(host("dev-5")));
+        let rendered: toml::Table = rendered.to_string().parse().expect("a document");
+        let apps: toml::Table =
+            "[site]\ndomain = \"example.org\"\ninputs = []\n\n[idle]\ninputs = []\n"
+                .parse()
+                .expect("a table");
+        assert_eq!(rendered["apps"], toml::Value::Table(apps), "{rendered}");
     }
 
     // A store host running in the project of `[locket] bucket` renders the bucket of that project

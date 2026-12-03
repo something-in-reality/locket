@@ -43,16 +43,19 @@ in
 
   config = lib.mkMerge [
     {
-      # The process, `configuration`'s, opening the primary user's secrets of those
-      # locket.secrets names.
-      locket.process = configuration.process // {
-        secrets = {
-          services = { };
-          users = lib.genAttrs (lib.optional (user != null) user) (
-            user: lib.intersectAttrs cfg.secrets (cfg.readable.users.${user} or { })
-          );
+      # The process, `configuration`'s with locket.running, opening the primary user's secrets of
+      # those locket.secrets names.
+      locket.process =
+        configuration.process
+        // lib.optionalAttrs (config.locket.running != { }) { apps = config.locket.running; }
+        // {
+          secrets = {
+            services = { };
+            users = lib.genAttrs (lib.optional (user != null) user) (
+              user: lib.intersectAttrs cfg.secrets (cfg.readable.users.${user} or { })
+            );
+          };
         };
-      };
 
       assertions = [
         {

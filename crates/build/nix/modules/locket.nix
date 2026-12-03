@@ -96,6 +96,10 @@ in
             type = types.attrsOf types.anything;
             description = "What the host's process reads: its users, the secrets the host reads, each rekeyed for it, and its roles.";
           };
+          apps = mkOption {
+            type = types.attrsOf types.anything;
+            description = "The apps the host runs, by name, each with its `domain` and `inputs` as its file `apps/<app>.nix` states them; apps.nix composes them into `process`.";
+          };
           membership = mkOption {
             type = types.nullOr (types.attrsOf types.anything);
             description = "The locket the host belongs to, its name and its identity, as declaration::Membership reads it; null on the base system.";

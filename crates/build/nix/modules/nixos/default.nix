@@ -14,6 +14,7 @@
     (import ../locket.nix { inherit self; })
     (import ../files.nix { inherit source; })
     (import ../configuration-json.nix { inherit self configuration source; })
+    ../apps.nix
     ./boot.nix
     ./filesystem.nix
     ./image.nix
