@@ -47,7 +47,7 @@ crates/declaration/  the locket's file, the tree walk, secrets, accounts/
 crates/build/        the locket's flake, evaluation, each host's configuration, images and disks;
                      nix/: lib.compose, lib.outputs, options.locket, the NixOS and darwin modules
 crates/app/          the runtime apps run in: wasmtime, WASI 0.3's `wasi:http/service`, one request per instance
-crates/gateway/      the public edge: TLS by ACME, HTTPS routed by name over iroh to an app's host, the origin
+crates/gateway/      the public edge: HTTPS by ACME and TCP to listeners, over iroh to their hosts; the origin
 crates/daemon/       `locket daemon`: one process over a platform, systemd's or launchd's, and its switch
 bin/locket/          the commands: deploy's pipeline, discovery, how a machine is created, a host's line, the settings
 bin/launcher/        `Locket`, launchd's daemon on a Mac: runs the process, forwards SIGTERM; TCC names it
@@ -268,22 +268,32 @@ The declaration keeps five rules:
   that key. No zone or Resend account is read when a host fails to evaluate.
 - **The gateway.** `[roles] gateway` names the locket's public edge; `declaration::Role::Gateway`'s
   definition states what it does, requires of its host and of the locket, enables, and when it is
-  needed, and a refusal prints it: a host running an app with a `domain` needs it; its host is a
-  cloud host, the one kind whose address locket knows, with TCP 80 and 443 opened by no other
-  module (an assertion of `crates/build/nix/modules/nixos/gateway.nix`); a second host is refused,
-  since a name has one address and TLS-ALPN-01 validates at whichever it reaches. The role lives
-  in the locket's file alone: `build::configuration::process` renders the gateway's
-  `process::Gateway` (each app's domain, the app and its hosts' ids) into its closure, whose
-  module opens 80 and 443 and adds each domain to `locket.names`, so the cloud firewall rule and
-  the address records derive as any host's. No record or wire carries it; once the relay or
-  outbound traffic need it in the log, it enters the `Topology` over two releases, as
-  "Stability" states. The daemon serves `gateway::Origin` on ALPN `locket/http/0` on every host
-  and, given `process.gateway`, a `gateway::Gateway` on ports 80 and 443: TLS per domain by the
-  ClientHello's name, each certificate by ACME (TLS-ALPN-01 on 443, Let's Encrypt), cached with
-  the account key below the state directory's `gateway/` and issued again when lost; each request
-  goes as HTTP/1.1 over one iroh stream to the first host of its app that answers, or in process
-  on the gateway's own host, with `Forwarded: for="<client>"`, which an origin believes from a
-  host of the locket alone (`app::Caller::Client`), else the caller is the endpoint.
+  needed, and a refusal prints it: a host running an app with a `domain` or stating
+  `locket.listeners` needs it; its host is a cloud host, the one kind whose address locket knows;
+  a second host is refused, since a name has one address and TLS-ALPN-01 validates at whichever it
+  reaches; beside it, `deploy` refuses a name on another host and a public port on another cloud
+  host but its endpoint's UDP port. The role lives in the locket's file alone:
+  `build::configuration::process` renders the gateway's `process::Gateway` (each host's id by
+  name, each app's domain with the app and its hosts) into its closure, and
+  `crates/build/nix/modules/nixos/gateway.nix` adds every host's `locket.listeners`, read through
+  lib.compose's `systems`, opens 80, 443 and each listener's port, which no other module opens,
+  and adds each domain and listener name to `locket.names`, so the cloud firewall rule and the
+  address records derive as any host's. Evaluation refuses a port two services claim unless each
+  opens with TLS under a name of its own (80 is the gateway's, 443 its apps' too), a listener name
+  that is an app's domain, and a listener in a locket with no gateway. No record or wire carries
+  the role; once the relay or outbound traffic need it in the log, it enters the `Topology` over
+  two releases, as "Stability" states. The daemon serves `gateway::Origin` on ALPN
+  `locket/http/0` and `gateway::Listeners` on `locket/tcp/0` on every host, each to hosts of the
+  locket alone, and, given `process.gateway`, `gateway::Gateway` on each port it serves. HTTPS:
+  TLS per app domain by the ClientHello's name, each certificate by ACME (TLS-ALPN-01 on 443,
+  Let's Encrypt), cached with the account key below the state directory's `gateway/` and issued
+  again when lost; each request goes as HTTP/1.1 over one iroh stream to the first host of its
+  app that answers, or in process on the gateway's own host, with `Forwarded: for="<client>"`,
+  which an origin believes from a host of the locket alone (`app::Caller::Client`). TCP: a
+  connection goes to the listener its ClientHello names where the port's listeners open with TLS,
+  else to the port's one listener, behind a PROXY protocol v2 header naming the client, the
+  gateway's port and, as `PP2_TYPE_AUTHORITY`, the listener, to its loopback port on its host;
+  the service trusts the header from 127.0.0.1.
 - **Commands.** `deploy`, `diff`, `status`, `ssh`, `new`, `seal`, `update` and `image`, flat,
   with `-C <DIR>` the one option, take a locket as an argument where one is needed (`ssh` as
   `<locket>/<host>` when a host's name is not unique on the chain). The plumbing a unit or host

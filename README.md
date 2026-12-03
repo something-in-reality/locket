@@ -195,6 +195,13 @@ Cloud project (`project`, `zone`, `machine-type`, `disk`), whose `accounts/googl
 declares it. `users` are the accounts on the host; none means no accounts. `apps` are the apps
 the host runs; none means no apps.
 
+The role `gateway` is the locket's public edge, one Google Cloud host. It terminates HTTPS for
+each app's `domain`, with certificates from Let's Encrypt, and forwards each request over iroh to
+a host that runs the app. A listener, an entry of a NixOS host's `locket.listeners`, is a service
+the gateway reaches over TCP: a name, the gateway's port, the service's port on its host's
+loopback address, and whether it opens with TLS. The gateway forwards each connection behind a
+PROXY protocol header. Beside a gateway, no other host answers to a name or opens a public port.
+
 A module, `modules/<module>/`, is a folder of parts and holds nothing else. A part is `<part>.nix`,
 or `<part>/default.nix` beside its data: `home/`, plain files placed in each user's home;
 `secrets/<name>.secret`; and any file its `default.nix` reads. A user's folder is one part, whose
