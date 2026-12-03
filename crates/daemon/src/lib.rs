@@ -35,10 +35,11 @@
 //!
 //! A builder takes the build jobs `locket build` submits for its own platform, one at a time, the
 //! oldest first ([`protocol::job`]): it installs each derivation's `.drv` closure from the
-//! submitter and the store hosts, builds it as it builds a host's system, and appends the
+//! store hosts and the submitter, builds it as it builds a host's system, and appends the
 //! outcome with the build log and each output's closure as blobs, which it keeps for its newest
-//! 16 finished jobs. A job withdrawn while it runs ends its build. A builder restarted while it
-//! runs a job runs it again; a host of a release before jobs leaves the `job` topic unread.
+//! 16 finished jobs. A job withdrawn while it runs ends its build, and one whose `.drv` closure
+//! no provider serves finishes failed. A builder restarted while it runs a job runs it again; a
+//! host of a release before jobs leaves the `job` topic unread.
 //!
 //! # The switch
 //!

@@ -368,7 +368,7 @@ async fn closure_installs_from_the_next_provider_after_one_fails_part_way() {
         |_, _| {},
     )
     .await;
-    assert!(matches!(alone, Err(Error::Nix(_))), "{alone:?}");
+    assert!(matches!(alone, Err(Error::Unserved { .. })), "{alone:?}");
     let first = host_daemon
         .query_path_info(&path_infos[0].store_path)
         .await

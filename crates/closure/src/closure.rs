@@ -114,7 +114,10 @@ pub fn content(closure: Closure) -> HashAndFormat {
 ///
 /// # Errors
 ///
-/// The last provider's error, and [`Error::NoProvider`] if `providers` names none but `endpoint`.
+/// - [`Error::Unserved`] with the last provider's failure if no provider served the closure.
+/// - [`Error::NoProvider`] if `providers` names none but `endpoint`.
+/// - [`Error::Nix`] with [`nix::Error::Daemon`] if the connection to the daemon fails, which no
+///   other provider is tried after.
 ///
 /// # Examples
 ///
@@ -178,10 +181,17 @@ pub async fn install(
         };
         match installed.await {
             Ok(()) => return Ok(()),
+            Err(error @ Error::Nix(nix::Error::Daemon(_))) => return Err(error),
             Err(error) => refusal = Some(error),
         }
     }
-    Err(refusal.unwrap_or(Error::NoProvider { closure }))
+    Err(match refusal {
+        Some(source) => Error::Unserved {
+            closure,
+            source: Box::new(source),
+        },
+        None => Error::NoProvider { closure },
+    })
 }
 
 /// Adds `closure` to `daemon`'s store from `blobs`: each path the store lacks, in order, calling
