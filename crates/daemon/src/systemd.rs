@@ -99,7 +99,7 @@ fn ready() -> Result<()> {
 /// Spawns into `tasks` the journal's forwarder of locket's units ([`journal::Journal`]), which
 /// appends to `log`, waits on `folds` after a refusal, and keeps its cursor in `state`.
 fn diagnostics(tasks: &mut JoinSet<Result<Infallible>>, log: &Log, state: &Path, folds: &Folds) {
-    let units = [UNIT, SWITCH_UNIT].map(|unit| format!("--unit={unit}"));
+    let units = [UNIT, SWITCH_UNIT].into_iter().flat_map(journal::unit);
     let journal = journal::Journal::new(units, state.join("journal-cursor"), log);
     tasks.spawn(journal.run(folds.clone()));
 }

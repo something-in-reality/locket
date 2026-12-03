@@ -66,10 +66,8 @@ jiff.workspace = true
 sd-notify.workspace = true
 # The trial's format, and the file of the secrets `locket secrets` opens.
 serde.workspace = true
-# The journal's entries, as `journalctl --output=json` writes them.
-serde_json.workspace = true
-# `journalctl`'s output as lines of a bounded length.
-tokio-util = { workspace = true, features = ["codec"] }
+# The journal of locket's units, which the host forwards to the log.
+systemd.workspace = true
 # The file of the secrets `locket secrets` opens.
 toml.workspace = true
 tracing-journald.workspace = true

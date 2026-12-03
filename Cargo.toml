@@ -136,6 +136,8 @@ semver = { version = "1", features = ["serde"] }
 tracing-journald = "0.3"
 # A service's readiness, to systemd.
 sd-notify = "0.5"
+# The journal, read through libsystemd's sd-journal.
+systemd = { version = "0.11.1", default-features = false, features = ["journal"] }
 # A unix user's and group's ids, by name.
 uzers = { version = "0.12", default-features = false }
 # A service binary's command line.

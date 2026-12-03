@@ -81,6 +81,10 @@
         inherit src;
         strictDeps = true;
         env.LOCKET_OPENSSH = openssh;
+        # libsystemd, whose sd-journal a NixOS host's process reads the journal through, found by
+        # pkg-config; a Mac has no journal.
+        nativeBuildInputs = lib.optionals hostPlatform.isLinux [ pkgs.pkg-config ];
+        buildInputs = lib.optionals hostPlatform.isLinux [ pkgs.systemdLibs ];
       };
       # The dependencies, built once as the package links them and once with the features the
       # tests add.
@@ -104,7 +108,7 @@
             env = args.env // env // { LOCKET_VERSION = version; };
             cargoExtraArgs = "-p ${pname}";
             doCheck = false;
-            nativeBuildInputs = [ pkgs.installShellFiles ];
+            nativeBuildInputs = args.nativeBuildInputs ++ [ pkgs.installShellFiles ];
             postInstall = lib.optionalString (pkgs.stdenv.buildPlatform.canExecute hostPlatform) ''
               installShellCompletion --cmd ${pname} \
                 --bash <(COMPLETE=bash $out/bin/${pname}) \

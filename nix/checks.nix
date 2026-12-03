@@ -159,7 +159,7 @@
             env = args.env // workspace.componentEnv;
             cargoNextestExtraArgs = "--no-tests=pass --ignore-default-filter";
             postCheck = "cargoWithProfile test --locked --doc";
-            nativeBuildInputs = tools;
+            nativeBuildInputs = args.nativeBuildInputs ++ tools;
           }
         );
       }

@@ -1,12 +1,12 @@
 //! [`Journal`]: the host forwards the journal entries of locket's units to the `diagnostic` topic.
 //!
-//! It follows the journal with `journalctl --output=json --follow` after the cursor it saved, as
-//! Vector's journald source does, appends a `Diagnostic` for each entry, the entries the journal
-//! has yielded together in one burst, and saves the cursor of the last entry stored once the log
-//! answers, so a restarted process resumes after the last entry the log holds. An append the log
-//! refuses, as it refuses every host the newest `Declaration` does not name, waits for the log's
-//! folds to change, as a new `Declaration` changes them, and is sent again with the entries after
-//! it, so the journal waits in its place.
+//! It follows the journal through libsystemd's sd-journal after the cursor it saved, as Vector's
+//! journald source follows it with `journalctl`, on a thread of its own, appends a `Diagnostic`
+//! for each entry, the entries the journal has yielded together in one burst, and saves the
+//! cursor of the last entry stored once the log answers, so a restarted process resumes after the
+//! last entry the log holds. An append the log refuses, as it refuses every host the newest
+//! `Declaration` does not name, waits for the log's folds to change, as a new `Declaration`
+//! changes them, and is sent again with the entries after it, so the journal waits in its place.
 //! An append the log fails to answer within its bound is sent again at once, and logs nothing:
 //! the folds log that the log is away, and an entry for each attempt would be forwarded in turn.
 //! The forwarder appends only where a cursor can be saved, as `systemd-journal-upload` checks its
@@ -26,31 +26,31 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::io::Write as _;
 use std::path::PathBuf;
-use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use backon::{BackoffBuilder as _, ExponentialBuilder};
-use futures_util::StreamExt as _;
+use futures_util::{Stream, StreamExt as _};
 use jiff::Timestamp;
 use log::{Batch, Log, Writer};
 use protocol::{Diagnostic, Folds, Priority};
-use serde::Deserialize;
-use serde_json::Value;
-use tokio::io::AsyncRead;
-use tokio::process::Command;
-use tokio_util::codec::{FramedRead, LinesCodec};
+use systemd::journal::{self, JournalRef};
+use tokio::sync::mpsc;
 use tracing::{info, warn};
 
 use super::UNIT;
 
-/// The longest line of `journalctl`'s output the forwarder appends as an entry: above the 48 KiB
+/// The longest entry the forwarder appends, its fields' bytes together: above the 48 KiB
 /// journald's `LineMax=` gives a line of a unit's output, with the entry's other fields, and
 /// below the 16 MiB one message of the log's protocol carries.
 const ENTRY: usize = 1 << 20;
 
 /// The most entries one burst appends: the most the log's store commits as one group.
 const BATCH: usize = 256;
+
+/// The longest the journal's reader waits for a new entry before it checks that the forwarder
+/// still reads it.
+const WAIT: Duration = Duration::from_secs(1);
 
 /// The waits before each further write of a cursor that failed to save: from 1 s, doubling up to
 /// a minute, without end.
@@ -62,86 +62,108 @@ const SAVE: ExponentialBuilder = ExponentialBuilder::new()
 /// What the forwarder says when a cursor fails to save.
 const STOPPED: &str = "journal forwarding stopped";
 
+/// Journal matches that hold together, each a field and its value; the entries of a forwarder are
+/// those any of its conjunctions selects.
+pub(crate) type Conjunction = Vec<(String, String)>;
+
+/// Returns the conjunctions that select the entries of the system unit `unit`, as
+/// `journalctl --unit` selects them: its own, its core dumps, systemd's about it, and those an
+/// authorized daemon writes about it.
+pub(crate) fn unit(unit: &str) -> [Conjunction; 4] {
+    let matches = |matches: &[(&str, &str)]| -> Conjunction {
+        (matches.iter())
+            .map(|(field, value)| ((*field).to_owned(), (*value).to_owned()))
+            .collect()
+    };
+    [
+        matches(&[("_SYSTEMD_UNIT", unit)]),
+        matches(&[
+            ("MESSAGE_ID", "fc2e22bc6ee647b6b90729ab34a250b1"),
+            ("_UID", "0"),
+            ("COREDUMP_UNIT", unit),
+        ]),
+        matches(&[("_PID", "1"), ("UNIT", unit)]),
+        matches(&[("_UID", "0"), ("OBJECT_SYSTEMD_UNIT", unit)]),
+    ]
+}
+
 /// The forwarder: the journal matches it follows, the file it saves its cursor in, and its
 /// writer of `Diagnostic`.
 #[derive(Debug)]
 pub(crate) struct Journal {
-    matches: Vec<String>,
+    matches: Vec<Conjunction>,
     cursor: PathBuf,
     writer: Writer,
 }
 
 impl Journal {
-    /// Returns the forwarder of the entries `matches` select, as `journalctl` reads its match
-    /// arguments, appending to `log` and saving its cursor in `cursor`.
+    /// Returns the forwarder of the entries any of `matches` selects, appending to `log` and
+    /// saving its cursor in `cursor`.
     pub(crate) fn new(
-        matches: impl IntoIterator<Item = impl Into<String>>,
+        matches: impl IntoIterator<Item = Conjunction>,
         cursor: PathBuf,
         log: &Log,
     ) -> Journal {
         Journal {
-            matches: matches.into_iter().map(Into::into).collect(),
+            matches: matches.into_iter().collect(),
             cursor,
             writer: log.writer(),
         }
     }
 
-    /// Follows the journal from the saved cursor, or from its first entry, and forwards its
-    /// entries ([`Journal::forward`]).
+    /// Follows the journal from the saved cursor, or from its first entry, on a thread that reads
+    /// it ([`follow`]), and forwards its entries ([`Journal::forward`]).
     ///
     /// # Errors
     ///
-    /// `journalctl` failing to start or ending, an entry it writes failing to parse, an append
-    /// failing other than by a refusal or the log's bound, and a fold ending.
+    /// The cursor's file failing to read, the journal failing to open or read, an append failing
+    /// other than by a refusal or the log's bound, and a fold ending.
     pub(crate) async fn run(mut self, mut folds: Folds) -> Result<Infallible> {
-        let mut command = Command::new("journalctl");
-        command
-            .args(["--output=json", "--all", "--follow", "--lines=all"])
-            .args(&self.matches)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .kill_on_drop(true);
-        match fs_err::read_to_string(&self.cursor) {
-            Ok(cursor) => {
-                command.arg(format!("--after-cursor={}", cursor.trim()));
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        let after = match fs_err::read_to_string(&self.cursor) {
+            Ok(cursor) => Some(cursor.trim().to_owned()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return Err(error.into()),
-        }
-        let mut journalctl = command.spawn().context("failed to start journalctl")?;
-        let stdout = journalctl
-            .stdout
-            .take()
-            .context("journalctl output not found")?;
-        self.forward(stdout, &mut folds).await?;
-        let status = journalctl.wait().await?;
-        bail!("journalctl exited with {status}")
+        };
+        let (sender, mut receiver) = mpsc::channel(BATCH);
+        let matches = self.matches.clone();
+        std::thread::Builder::new()
+            .name(String::from("journal"))
+            .spawn(move || {
+                if let Err(error) = follow(&matches, after.as_deref(), &sender) {
+                    sender.blocking_send(Err(error)).ok();
+                }
+            })
+            .context("failed to start the journal's reader")?;
+        let entries = futures_util::stream::poll_fn(move |cx| receiver.poll_recv(cx));
+        self.forward(entries, &mut folds).await?;
+        bail!("journal reader ended")
     }
 
-    /// Appends the entries `journal` yields, one JSON object a line, until it ends, once the
-    /// cursor's directory takes a write: the entries it has yielded together go to the log
-    /// together, and the cursor of the last one stored is saved once the log answers, before the
-    /// next burst is appended ([`Journal::save`]). An append the log refuses waits for the next
-    /// change of `folds`, and it and the entries after it are sent again; so is an append
-    /// the log fails to answer, at once. A line longer than [`ENTRY`] is skipped, and logged in
-    /// its place.
-    async fn forward(&mut self, journal: impl AsyncRead + Unpin, folds: &mut Folds) -> Result<()> {
+    /// Appends the entries `journal` yields until it ends, once the cursor's directory takes a
+    /// write: the entries it has yielded together go to the log together, and the cursor of the
+    /// last one stored is saved once the log answers, before the next burst is appended
+    /// ([`Journal::save`]). An append the log refuses waits for the next change of `folds`, and it
+    /// and the entries after it are sent again; so is an append the log fails to answer, at once.
+    /// An entry longer than [`ENTRY`] is skipped, and logged in its place.
+    async fn forward(
+        &mut self,
+        journal: impl Stream<Item = Result<Entry>> + Unpin,
+        folds: &mut Folds,
+    ) -> Result<()> {
         self.save(None).await;
-        let mut yielded = FramedRead::new(journal, LinesCodec::new()).ready_chunks(BATCH);
-        while let Some(lines) = yielded.next().await {
-            let mut entries = Vec::with_capacity(lines.len());
-            for line in lines {
-                let line = line?;
-                if line.len() > ENTRY {
+        let mut yielded = journal.ready_chunks(BATCH);
+        while let Some(read) = yielded.next().await {
+            let mut entries = Vec::with_capacity(read.len());
+            for entry in read {
+                let entry = entry?;
+                if entry.length > ENTRY {
                     warn!(
-                        length = line.len(),
+                        length = entry.length,
                         bound = ENTRY,
                         "skipped journal entry over bound"
                     );
                     continue;
                 }
-                let entry: Entry = serde_json::from_str(&line)
-                    .with_context(|| format!("invalid journal entry `{line}`"))?;
                 entries.push(entry.diagnostic()?);
             }
             let Some((cursor, _)) = entries.last() else {
@@ -214,30 +236,51 @@ impl Journal {
     }
 }
 
-/// One entry as `journalctl --output=json` writes it: each field by name, a string, an array of
-/// bytes when the value is not printable text, or an array of either when the field repeats.
-#[derive(Debug, Deserialize)]
-struct Entry(BTreeMap<String, Value>);
+/// One entry of the journal: its cursor, its time in microseconds since the epoch, each field
+/// by name, a repeated field's last value, as text decoded lossily, and the bytes of its fields
+/// together.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Entry {
+    cursor: String,
+    time: i64,
+    fields: BTreeMap<String, String>,
+    length: usize,
+}
 
 impl Entry {
-    /// Returns the field `name` as text: a repeated field's last value, and bytes decoded lossily.
-    fn text(&self, name: &str) -> Option<String> {
-        fn text(value: &Value) -> Option<String> {
-            match value {
-                Value::String(text) => Some(text.clone()),
-                Value::Array(values) if values.iter().all(Value::is_u64) => {
-                    let bytes: Vec<u8> = values
-                        .iter()
-                        .filter_map(Value::as_u64)
-                        .filter_map(|byte| u8::try_from(byte).ok())
-                        .collect();
-                    Some(String::from_utf8_lossy(&bytes).into_owned())
-                }
-                Value::Array(values) => values.last().and_then(text),
-                _ => None,
-            }
+    /// Returns the entry `journal` is at.
+    fn read(journal: &mut JournalRef) -> Result<Entry> {
+        let cursor = journal
+            .cursor()
+            .context("failed to read a journal cursor")?;
+        let time = journal
+            .timestamp_usec()
+            .context("failed to read a journal entry's time")?;
+        let mut fields = BTreeMap::new();
+        let mut length = 0;
+        journal.restart_data();
+        while let Some(field) = journal
+            .enumerate_data()
+            .context("failed to read a journal entry's fields")?
+        {
+            length += field.data().len();
+            let value = field.value().unwrap_or_default();
+            fields.insert(
+                String::from_utf8_lossy(field.name()).into_owned(),
+                String::from_utf8_lossy(value).into_owned(),
+            );
         }
-        self.0.get(name).and_then(text)
+        Ok(Entry {
+            cursor,
+            time: i64::try_from(time).context("journal entry has no valid time")?,
+            fields,
+            length,
+        })
+    }
+
+    /// Returns the field `name`.
+    fn text(&self, name: &str) -> Option<&str> {
+        self.fields.get(name).map(String::as_str)
     }
 
     /// Returns the entry's cursor and its `Diagnostic`: the unit it is of, `UNIT` for systemd's
@@ -245,14 +288,8 @@ impl Entry {
     /// it states none; its time; and its message, followed by each field of the event as
     /// `tracing-journald` writes them, `F_<NAME>`, as ` <name>=<value>` in the order of the names.
     fn diagnostic(&self) -> Result<(String, Diagnostic)> {
-        let cursor = self
-            .text("__CURSOR")
-            .context("journal entry has no cursor")?;
-        let time = self
-            .text("__REALTIME_TIMESTAMP")
-            .and_then(|time| time.parse().ok())
-            .and_then(|time| Timestamp::from_microsecond(time).ok())
-            .context("journal entry has no valid time")?;
+        let time =
+            Timestamp::from_microsecond(self.time).context("journal entry has no valid time")?;
         let priority = self
             .text("PRIORITY")
             .and_then(|priority| priority.parse().ok())
@@ -261,12 +298,11 @@ impl Entry {
         let unit = self
             .text("UNIT")
             .or_else(|| self.text("_SYSTEMD_UNIT"))
-            .unwrap_or_default();
-        let mut message = self.text("MESSAGE").unwrap_or_default();
-        for name in self.0.keys() {
-            if let Some(field) = name.strip_prefix("F_")
-                && let Some(value) = self.text(name)
-            {
+            .unwrap_or_default()
+            .to_owned();
+        let mut message = self.text("MESSAGE").unwrap_or_default().to_owned();
+        for (name, value) in &self.fields {
+            if let Some(field) = name.strip_prefix("F_") {
                 message.push_str(&format!(" {}={value}", field.to_lowercase()));
             }
         }
@@ -276,7 +312,67 @@ impl Entry {
             time,
             message,
         };
-        Ok((cursor, diagnostic))
+        Ok((self.cursor.clone(), diagnostic))
+    }
+}
+
+/// Reads the system journal's entries any of `matches` selects, after the entry at the cursor
+/// `after` or from the first, and sends each to `entries`, waiting for new ones at the end, as
+/// `journalctl --follow --after-cursor` reads them; every field whole, however long. Returns once
+/// `entries` is closed, within [`WAIT`] while it waits.
+///
+/// # Errors
+///
+/// The journal failing to open, to take a match or the cursor, or to read.
+fn follow(
+    matches: &[Conjunction],
+    after: Option<&str>,
+    entries: &mpsc::Sender<Result<Entry>>,
+) -> Result<()> {
+    let mut journal = journal::OpenOptions::default()
+        .system(true)
+        .local_only(true)
+        .open()
+        .context("failed to open the journal")?;
+    journal
+        .set_data_threshold(0)
+        .context("failed to read the journal's fields whole")?;
+    for (index, conjunction) in matches.iter().enumerate() {
+        if index > 0 {
+            journal.match_or().context("failed to match the journal")?;
+        }
+        for (field, value) in conjunction {
+            journal
+                .match_add(field, value.as_str())
+                .context("failed to match the journal")?;
+        }
+    }
+    // An entry the reader is at that is not yet sent: the first after the cursor's, where the
+    // journal no longer holds the cursor's own.
+    let mut at = false;
+    if let Some(cursor) = after {
+        journal
+            .seek_cursor(cursor)
+            .with_context(|| format!("failed to seek the journal to cursor `{cursor}`"))?;
+        at = journal.next().context("failed to read the journal")? > 0
+            && !journal
+                .test_cursor(cursor)
+                .context("failed to read the journal")?;
+    }
+    loop {
+        if !at && journal.next().context("failed to read the journal")? == 0 {
+            journal
+                .wait(Some(WAIT))
+                .context("failed to wait on the journal")?;
+            if entries.is_closed() {
+                return Ok(());
+            }
+            continue;
+        }
+        at = false;
+        if entries.blocking_send(Entry::read(&mut journal)).is_err() {
+            return Ok(());
+        }
     }
 }
 
@@ -310,14 +406,43 @@ mod tests {
         ((declared, deployed, statused), folds)
     }
 
-    // An entry of the host process, as `journalctl --output=json` wrote it on a NixOS host, reads
-    // as its unit, priority, time and message with the event's fields; systemd's entry about the
-    // unit names the unit it is about.
+    /// Returns the entry at `cursor` of `time`, in microseconds since the epoch, holding `fields`.
+    fn entry(cursor: &str, time: i64, fields: &[(&str, &str)]) -> Entry {
+        let fields: BTreeMap<String, String> = fields
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect();
+        Entry {
+            cursor: cursor.to_owned(),
+            time,
+            length: fields
+                .iter()
+                .map(|(name, value)| name.len() + 1 + value.len())
+                .sum(),
+            fields,
+        }
+    }
+
+    // An entry of the host process, as journald holds one on a NixOS host, reads as its unit,
+    // priority, time and message with the event's fields; systemd's entry about the unit names
+    // the unit it is about.
     #[test]
     fn entries_read_as_diagnostics() {
-        let process = r#"{"__CURSOR":"s=1;i=2","__REALTIME_TIMESTAMP":"1794994200123456","PRIORITY":"4","_SYSTEMD_UNIT":"locket.service","SYSLOG_IDENTIFIER":"locket","MESSAGE":"building","F_HOST":"fade","F_ERROR":"exit 1","TARGET":"daemon::tasks::builder","CODE_LINE":"155"}"#;
-        let entry: Entry = serde_json::from_str(process).expect("an entry");
-        let (cursor, diagnostic) = entry.diagnostic().expect("a diagnostic");
+        let process = entry(
+            "s=1;i=2",
+            1_794_994_200_123_456,
+            &[
+                ("PRIORITY", "4"),
+                ("_SYSTEMD_UNIT", "locket.service"),
+                ("SYSLOG_IDENTIFIER", "locket"),
+                ("MESSAGE", "building"),
+                ("F_HOST", "fade"),
+                ("F_ERROR", "exit 1"),
+                ("TARGET", "daemon::tasks::builder"),
+                ("CODE_LINE", "155"),
+            ],
+        );
+        let (cursor, diagnostic) = process.diagnostic().expect("a diagnostic");
         assert_eq!(cursor, "s=1;i=2");
         assert_eq!(
             diagnostic,
@@ -329,19 +454,63 @@ mod tests {
             }
         );
 
-        let systemd = r#"{"__CURSOR":"s=1;i=3","__REALTIME_TIMESTAMP":"1794994200123457","PRIORITY":"6","_SYSTEMD_UNIT":"init.scope","UNIT":"locket-switch.service","MESSAGE":[102,97,105,108,101,100]}"#;
-        let entry: Entry = serde_json::from_str(systemd).expect("an entry");
-        let (_, diagnostic) = entry.diagnostic().expect("a diagnostic");
+        let systemd = entry(
+            "s=1;i=3",
+            1_794_994_200_123_457,
+            &[
+                ("PRIORITY", "6"),
+                ("_SYSTEMD_UNIT", "init.scope"),
+                ("UNIT", "locket-switch.service"),
+                ("MESSAGE", "failed"),
+            ],
+        );
+        let (_, diagnostic) = systemd.diagnostic().expect("a diagnostic");
         assert_eq!(diagnostic.unit, "locket-switch.service");
+        assert_eq!(diagnostic.priority, Priority::Informational);
         assert_eq!(diagnostic.message, "failed");
     }
 
-    /// Returns the line `journalctl --output=json` writes for the entry `index` with `message`.
-    fn line(index: usize, message: &str) -> String {
-        format!(
-            r#"{{"__CURSOR":"s=1;i={index}","__REALTIME_TIMESTAMP":"{}","_SYSTEMD_UNIT":"locket.service","MESSAGE":"{message}"}}"#,
-            1_794_994_200_000_000 + index
-        ) + "\n"
+    // A unit's entries are its own, its core dumps', and those systemd and authorized daemons
+    // write about it, as `journalctl --unit` selects them.
+    #[test]
+    fn a_units_entries_are_those_journalctl_selects() {
+        let selected: Vec<Vec<String>> = unit("locket.service")
+            .iter()
+            .map(|conjunction| {
+                conjunction
+                    .iter()
+                    .map(|(field, value)| format!("{field}={value}"))
+                    .collect()
+            })
+            .collect();
+        assert_eq!(
+            selected,
+            [
+                vec!["_SYSTEMD_UNIT=locket.service"],
+                vec![
+                    "MESSAGE_ID=fc2e22bc6ee647b6b90729ab34a250b1",
+                    "_UID=0",
+                    "COREDUMP_UNIT=locket.service"
+                ],
+                vec!["_PID=1", "UNIT=locket.service"],
+                vec!["_UID=0", "OBJECT_SYSTEMD_UNIT=locket.service"],
+            ]
+        );
+    }
+
+    /// Returns the entry `index` of `locket.service` with `message`.
+    fn line(index: usize, message: &str) -> Entry {
+        let time = 1_794_994_200_000_000 + i64::try_from(index).expect("a small index");
+        entry(
+            &format!("s=1;i={index}"),
+            time,
+            &[("_SYSTEMD_UNIT", "locket.service"), ("MESSAGE", message)],
+        )
+    }
+
+    /// Returns a journal that yields `entries` at once, then ends.
+    fn yielding(entries: Vec<Entry>) -> impl Stream<Item = Result<Entry>> + Unpin {
+        futures_util::stream::iter(entries.into_iter().map(Ok))
     }
 
     /// Binds an endpoint on loopback alone, with relays disabled: the author of a log's records in
@@ -360,16 +529,16 @@ mod tests {
 
     /// Forwards `journal` to a new log that authorizes every append, and returns each
     /// diagnostic's message and the saved cursor.
-    async fn forwarded(journal: String) -> (Vec<String>, String) {
+    async fn forwarded(journal: Vec<Entry>) -> (Vec<String>, String) {
         let state = tempfile::tempdir().expect("a directory");
         let server =
             Server::open(state.path().join("log"), |_: &EndpointId, _: &str| true).expect("a log");
         let log = server.client(&endpoint().await);
         let cursor = state.path().join("cursor");
-        let mut forwarder = Journal::new(["unused"], cursor.clone(), &log);
+        let mut forwarder = Journal::new([], cursor.clone(), &log);
         let (_senders, mut folds) = folds();
         forwarder
-            .forward(journal.as_bytes(), &mut folds)
+            .forward(yielding(journal), &mut folds)
             .await
             .expect("the journal forwarded to its end");
         let folded = log
@@ -388,7 +557,7 @@ mod tests {
     // and the saved cursor is the last entry's.
     #[tokio::test]
     async fn entries_yielded_together_are_appended_in_order() {
-        let journal: String = (0..1000)
+        let journal: Vec<Entry> = (0..1000)
             .map(|index| line(index, &index.to_string()))
             .collect();
         let (messages, cursor) = forwarded(journal).await;
@@ -400,7 +569,11 @@ mod tests {
     // An entry longer than the bound is skipped, and the entries around it are forwarded.
     #[tokio::test]
     async fn entry_longer_than_the_bound_is_skipped() {
-        let journal = line(0, "before") + &line(1, &"x".repeat(ENTRY)) + &line(2, "after");
+        let journal = vec![
+            line(0, "before"),
+            line(1, &"x".repeat(ENTRY)),
+            line(2, "after"),
+        ];
         let (messages, cursor) = forwarded(journal).await;
         assert_eq!(messages, ["before", "after"]);
         assert_eq!(cursor, "s=1;i=2");
@@ -415,7 +588,6 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn forwarding_stops_while_the_cursor_fails_to_save() {
         use std::os::unix::fs::PermissionsExt as _;
-        use tokio::io::AsyncWriteExt as _;
 
         let state = tempfile::tempdir().expect("a directory");
         let server =
@@ -431,20 +603,24 @@ mod tests {
         writable(false);
         let cursor = full.join("cursor");
 
-        let mut forwarder = Journal::new(["unused"], cursor.clone(), &log);
-        let (mut journal, yielded) = tokio::io::duplex(1 << 16);
+        let mut forwarder = Journal::new([], cursor.clone(), &log);
+        let (journal, mut yielded) = mpsc::unbounded_channel();
         let forwarding = tokio::spawn(async move {
             let (_senders, mut folds) = folds();
+            let yielded = futures_util::stream::poll_fn(move |cx| yielded.poll_recv(cx));
             forwarder.forward(yielded, &mut folds).await
         });
         let mut folded = log
             .fold(Vec::<Record<Diagnostic>>::push)
             .await
             .expect("the fold");
-        let burst = |entries: std::ops::Range<usize>| -> String {
-            entries
-                .map(|index| line(index, &index.to_string()))
-                .collect()
+        // Yields the entries `entries` together.
+        let burst = move |entries: std::ops::Range<usize>| {
+            for index in entries {
+                journal
+                    .send(Ok(line(index, &index.to_string())))
+                    .expect("a burst");
+            }
         };
         // Returns each diagnostic's message once the log holds `count` or more, a stop as
         // `stopped`. A test that never gets there is ended by nextest's slow-timeout.
@@ -487,10 +663,7 @@ mod tests {
                 .expect("an append");
         };
 
-        journal
-            .write_all(burst(0..3).as_bytes())
-            .await
-            .expect("a burst");
+        burst(0..3);
         assert_eq!(holds(1).await, ["stopped"]);
         tokio::time::sleep(Duration::from_secs(2)).await;
         waited().await;
@@ -504,15 +677,9 @@ mod tests {
         saved("s=1;i=2").await;
 
         writable(false);
-        journal
-            .write_all(burst(3..6).as_bytes())
-            .await
-            .expect("a burst");
+        burst(3..6);
         assert_eq!(holds(9).await[5..], ["3", "4", "5", "stopped"]);
-        journal
-            .write_all(burst(6..9).as_bytes())
-            .await
-            .expect("a burst");
+        burst(6..9);
         tokio::time::sleep(Duration::from_secs(3)).await;
         waited().await;
         assert_eq!(
@@ -528,7 +695,7 @@ mod tests {
 
         writable(true);
         assert_eq!(holds(13).await[10..], ["6", "7", "8"]);
-        drop(journal);
+        drop(burst);
         let ended = forwarding.await.expect("the forwarder");
         ended.expect("the journal forwarded to its end");
         assert_eq!(fs_err::read_to_string(cursor).expect("a cursor"), "s=1;i=8");
@@ -536,6 +703,9 @@ mod tests {
 
     /// Writes `messages` to the journal under the identifier `identifier`.
     async fn write(identifier: &str, messages: &[&str]) {
+        use std::process::Stdio;
+        use tokio::process::Command;
+
         let mut cat = Command::new("systemd-cat")
             .args(["--identifier", identifier])
             .stdin(Stdio::piped())
@@ -553,7 +723,10 @@ mod tests {
     /// seconds more, then stops it, as a restart of the process does; returns each diagnostic's
     /// message.
     async fn forward(log: &Log, identifier: &str, cursor: &Path, count: usize) -> Vec<String> {
-        let matches = [format!("SYSLOG_IDENTIFIER={identifier}")];
+        let matches = [vec![(
+            String::from("SYSLOG_IDENTIFIER"),
+            identifier.to_owned(),
+        )]];
         let journal = Journal::new(matches, cursor.to_owned(), log);
         let (_senders, folds) = folds();
         let forwarding = tokio::spawn(journal.run(folds));
@@ -579,7 +752,7 @@ mod tests {
     // A forwarder appends each entry once, and a forwarder started again after it resumes after
     // the last entry the log holds: the log holds every entry once, in the journal's order.
     #[tokio::test]
-    #[ignore = "writes to the journal with systemd-cat and follows it with journalctl"]
+    #[ignore = "writes to the journal with systemd-cat and follows it"]
     async fn forwarder_resumes_from_its_cursor() {
         let state = tempfile::tempdir().expect("a directory");
         let server =
@@ -600,7 +773,7 @@ mod tests {
     // An entry the log refuses, as it refuses a host no `Declaration` names, waits, and is
     // appended once a new `Declaration` arrives and the log takes it.
     #[tokio::test]
-    #[ignore = "writes to the journal with systemd-cat and follows it with journalctl"]
+    #[ignore = "writes to the journal with systemd-cat and follows it"]
     async fn refused_entry_waits_for_the_next_declaration() {
         let state = tempfile::tempdir().expect("a directory");
         let authorized = Arc::new(AtomicBool::new(false));
@@ -613,7 +786,10 @@ mod tests {
         let identifier = format!("locket-test-{}", Timestamp::now().as_nanosecond());
         write(&identifier, &["refused"]).await;
 
-        let matches = [format!("SYSLOG_IDENTIFIER={identifier}")];
+        let matches = [vec![(
+            String::from("SYSLOG_IDENTIFIER"),
+            identifier.to_owned(),
+        )]];
         let journal = Journal::new(matches, state.path().join("cursor"), &log);
         let ((declared, _deployed, _statused), folds) = folds();
         let forwarding = tokio::spawn(journal.run(folds));
