@@ -20,6 +20,7 @@
     ./sshd.nix
     (import ./secrets.nix { inherit configuration; })
     ./accounts.nix
+    ./gateway.nix
     ./configuration.nix
   ];
 }

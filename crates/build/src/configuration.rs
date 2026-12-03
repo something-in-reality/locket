@@ -4,13 +4,13 @@
 //! `process` table, with the secrets the host reads of its `readable` ones, into the closure as
 //! the process's `--config`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use declaration::{Host, Locket, Machine, Membership, Readable, StateVersion};
 use identity::{Name, UserName};
 use nix::Platform;
-use protocol::process::{File, Process, RekeyedSecret, Secrets};
+use protocol::process::{File, Gateway, Process, RekeyedSecret, Route, Secrets};
 use serde::Serialize;
 
 use crate::builder;
@@ -119,17 +119,47 @@ struct Hypervisor {
 }
 
 /// Returns what the process of `host`, a host of `declaration`, reads of it but its secrets, which
-/// `lib.compose` adds: its users, the roles it holds, and on the log's host, the log's
-/// credential.
+/// `lib.compose` adds: its users, the roles it holds, on the log's host the log's credential, and
+/// on the gateway's host what it serves.
 #[must_use]
 pub fn process(declaration: &Locket, host: &Host) -> Process {
     let roles = declaration.topology().roles();
+    let gateway = declaration
+        .gateway()
+        .filter(|gateway| gateway.name() == host.name());
     Process {
         users: host.users().to_vec(),
         secrets: Secrets::default(),
         roles: roles.held(host.name()).collect(),
         log: (roles.log() == host.name()).then(|| declaration.log().clone()),
+        gateway: gateway.map(|_| self::gateway(declaration)),
     }
+}
+
+/// Returns what the gateway of `declaration` serves: each app's `domain`, with the hosts that run
+/// the app.
+fn gateway(declaration: &Locket) -> Gateway {
+    let hosts = declaration.topology().hosts();
+    let mut routes = BTreeMap::new();
+    for (app, declared) in declaration.apps() {
+        let Some(domain) = declared.domain() else {
+            continue;
+        };
+        let runs = |host: &&Host| host.apps().contains(app);
+        let ids: Vec<_> = declaration
+            .hosts()
+            .filter(runs)
+            .map(|host| hosts[host.name()])
+            .collect();
+        if !ids.is_empty() {
+            let route = Route {
+                app: app.as_str().to_owned(),
+                hosts: ids,
+            };
+            routes.insert(domain.as_str().to_owned(), route);
+        }
+    }
+    Gateway { routes }
 }
 
 /// Returns the users both `guest` and its hypervisor `hypervisor` carry, in the guest's order:
@@ -294,6 +324,65 @@ mod tests {
             "base",
             &Configuration::base(Platform::Aarch64Linux, release),
         );
+    }
+
+    // The gateway's host alone renders `gateway`: each app's domain with the app and the hosts
+    // that run it; an app without a domain, or that no host runs, has no route.
+    #[test]
+    fn the_gateway_renders_each_apps_domain_and_hosts() {
+        let declaration = tempfile::tempdir().expect("a directory");
+        copy(&fixture(), declaration.path());
+        let apps = declaration.path().join("apps");
+        fs::create_dir_all(&apps).expect("apps/");
+        for (app, domain) in [
+            ("site", "domain = \"example.org\";"),
+            ("idle", ""),
+            ("unrun", "domain = \"unrun.example.org\";"),
+        ] {
+            let text = format!("{{ source = \"github:o/{app}\"; {domain} }}\n");
+            fs::write(apps.join(format!("{app}.nix")), text).expect("an app");
+        }
+        let accounts = declaration.path().join("accounts");
+        fs::create_dir_all(accounts.join("cloudflare")).expect("the provider");
+        fs::write(accounts.join("cloudflare/example.org.toml"), "").expect("the zone");
+        fs::create_dir_all(accounts.join("google-cloud")).expect("the provider");
+        fs::write(accounts.join("google-cloud/acme-infra.toml"), "").expect("the project");
+        let file = declaration.path().join("chain/dev.toml");
+        let manifest = fs::read_to_string(&file).expect("the locket's file");
+        let manifest = manifest
+            .replacen("[roles]\n", "[roles]\ngateway = [\"edge\"]\n", 1)
+            .replacen(
+                "[hosts.dev-5]\n",
+                "[hosts.dev-5]\napps = [\"site\", \"idle\"]\n",
+                1,
+            )
+            + "\n[hosts.edge]\nsystem = { project = \"acme-infra\", zone = \"us-central1-a\", \
+               machine-type = \"c4a-standard-1\", disk = \"20GiB\" }\napps = [\"site\"]\n";
+        fs::write(&file, manifest).expect("the file");
+        let declaration = Locket::open(&file, &known_root()).expect("the edited fixture");
+        let host = |name: &str| {
+            declaration
+                .host(&name.parse().expect("a name"))
+                .expect("a host")
+        };
+        let id =
+            |name: &str| declaration.topology().hosts()[&name.parse::<Name>().expect("a name")];
+        let gateway = process(&declaration, host("edge"))
+            .gateway
+            .expect("the gateway's");
+        let route = Route {
+            app: "site".to_owned(),
+            hosts: vec![id("dev-5"), id("edge")],
+        };
+        assert_eq!(
+            gateway.routes,
+            BTreeMap::from([("example.org".to_owned(), route)])
+        );
+        assert_eq!(process(&declaration, host("dev-5")).gateway, None);
+        let rendered = Configuration::host(&declaration, host("edge"), stated(host("edge")));
+        let rendered: toml::Table = rendered.to_string().parse().expect("a document");
+        let hosts = &rendered["process"]["gateway"]["routes"]["example.org"]["hosts"];
+        assert_eq!(hosts.as_array().map(Vec::len), Some(2), "{rendered}");
     }
 
     // A guest with nested virtualization renders it among its hypervisor's guests; one without

@@ -8,7 +8,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use identity::{Host, Sealed, Seed, UserName};
+use identity::{Host, Id, Sealed, Seed, UserName};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -43,6 +43,31 @@ pub struct Process {
     /// ([`identity::Seed::seal_log`]), whose key binds the endpoint the log is served on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<Sealed>,
+    /// On the host holding the locket file's `gateway` role alone, what it serves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gateway: Option<Gateway>,
+}
+
+/// What the gateway's host serves: each app's `domain`, by name.
+///
+/// The role lives in the locket's file alone and reaches its host through this, the host's
+/// closure, so no record or wire carries it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Gateway {
+    /// The app served at each domain.
+    #[serde(default)]
+    pub routes: BTreeMap<String, Route>,
+}
+
+/// An app as the gateway reaches it: its name, and the hosts that run it, by name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Route {
+    /// The app's name, its file `apps/<app>.nix`.
+    pub app: String,
+    /// The hosts that run the app, each a host of the locket, in the order of their names.
+    pub hosts: Vec<Id<Host>>,
 }
 
 /// The secrets a host reads, each placed below one directory: a service's at `<name>`, read by
@@ -386,6 +411,15 @@ mod tests {
             },
             roles: BTreeSet::from([Role::Log, Role::Object, Role::Builder]),
             log: Some(locket.seal_log(&"dev-3".parse().expect("a name"))),
+            gateway: Some(Gateway {
+                routes: BTreeMap::from([(
+                    "example.org".to_owned(),
+                    Route {
+                        app: "site".to_owned(),
+                        hosts: vec![seed.id()],
+                    },
+                )]),
+            }),
         };
         let rendered = toml::to_string(&process).expect("a table");
         assert!(
