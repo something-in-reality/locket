@@ -189,6 +189,19 @@ it is the bootstrap; images and guests are `build`'s.
 A project holds a chain's lockets: each object is named after its locket and marked with its id,
 and everything else of a managed kind is removed (`provision`'s `google_cloud`).
 
+A cloud host's `system` table may state `snapshots = { every, keep }`: a snapshot schedule, a
+Compute Engine resource policy attached to its boot disk, whose retention deletes each snapshot,
+also once the disk is gone. A schedule no host declares is kept until its last snapshot expires,
+since a deleted schedule's snapshots stay for good. `restore = "<snapshot>"` makes the host's
+instance from that snapshot: an instance whose disk was not made from it is replaced, and one
+whose disk was is unchanged, so the key may stay or go once the host runs.
+
+A snapshot is crash-consistent: the disk as a power cut would leave it (Hyperdisk takes no
+guest flush). Each store on it recovers as from a crash: the log holds every batch it
+acknowledged (each commit syncs); the blob store is consistent and may lack recent blobs, which
+the log's tags fetch again from other holders or the bucket; Stalwart's RocksDB recovers a
+consistent prefix that may lack mail accepted in the seconds before.
+
 ## The log
 
 One totally ordered store of records, each under a topic.
@@ -219,6 +232,16 @@ way, `log::Log::fold`; batches are stored at least once, so every fold is idempo
 Naming another host first in `store` moves the log: the log's id is `Seed<Log>`'s, not a host's,
 and the store hands the log over to the named host. The modes and the hand-over are `log`'s; where
 a process holding the seed starts is `daemon`'s `seat`.
+
+### Restoring the log
+
+Restoring the log's host from a snapshot takes the log back to the snapshot: the records appended
+after it, a later `Declaration` and every host's statuses since, are gone. The store records the
+machine it runs on, a Compute Engine instance's id, and opened on another machine it takes a new
+log id before it serves (`log::server::Server::machine`), so every replica discards its copy and
+every fold refolds from the first offset, as of a log found empty again. Each host then reconciles
+to the newest `Declaration` the restored log holds, which may be an older system than the one it
+runs; the next `deploy` brings them forward.
 
 ## Deploy
 
@@ -308,7 +331,8 @@ runs (`log`, `daemon`, `switch`, `sshd`) is hidden and listed by `locket help --
 |---|---|
 | Chain | Deploying every locket of a chain in one command; a locket key handed to someone who runs one locket; catching a record two lockets of a chain both derive |
 | Log | Recovering a log whose named host is gone for good, as promoting a replica without the holder's hand-over; reads served by a replica; moving the log to a host the same `deploy` creates; compaction of the `progress` topic, whose superseded records the log keeps |
-| Hosts | Trial activation on macOS; tunables |
+| Hosts | Trial activation on macOS; tunables; moving a host with `snapshots` to another region, whose schedule is replaced while its disk still holds it; `diff` shows the image an instance restored from a snapshot does not take as imported |
+| Mail | Stalwart (`stalwart_1`, RocksDB) acknowledges mail before its write-ahead log is synced (default `WriteOptions`, `wal_bytes_per_sync` 1 MiB, and no setting to sync), so a snapshot or a power cut can lose mail accepted in the seconds before it; synced commits in Stalwart's store, or a store that syncs each commit (PostgreSQL), would close it |
 | Accounts | Removing a Resend domain whose host's previous system the machine running `deploy` does not hold or whose key no longer opens; a mark on a Resend domain, so two lockets sharing one Resend team remove each other's domains |
 | Apps | Hosts running apps: an origin has no apps and answers 404. It needs the process configuration to name each app's component and inputs. Authority over the apps' topics: any host writes `position` and `<app>/<name>` until the `Declaration`'s next version lists each host's apps. One host per app, which a conditional commit on the app's position would hold. An app's outbound HTTP through the gateway, the host's `wasi:http` outgoing hook dialling the gateway over iroh |
 | Gateway | `status`'s roles column, read from the topology, which does not hold `gateway`. Once the relay or outbound traffic need the role in the log, it enters the `Topology` over two releases |
@@ -316,7 +340,8 @@ runs (`log`, `daemon`, `switch`, `sshd`) is hidden and listed by `locket help --
 A third-party service's own outbound connections are not routed by locket: they are its module's
 concern.
 
-Stored on purpose: a host's journal cursor, a switch's trial, and the mode of a log's store.
+Stored on purpose: a host's journal cursor, a switch's trial, and the mode of a log's store and
+the machine it runs on.
 
 ## Invariants
 
