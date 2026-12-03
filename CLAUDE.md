@@ -42,7 +42,7 @@ crates/identity/      seeds, ids, names, sealing, the credential, the persisted 
 crates/ssh/           SSH over a stream: keys a seed derives, sshd per connection, the client session
 crates/nix/           the nix daemon's protocol, evaluation, flakes, profiles, a Mac's switch
 crates/log/           the log's client (writer and fold) and its server on fjall
-crates/object/        the blob store over iroh-blobs: fetch, per-consumer tags, pull only
+crates/object/        the blob store over iroh-blobs: fetch, per-consumer tags, pull only, the archive
 crates/protocol/      the records, the topology, admission, the relay preset, the folds and decisions
 crates/provision/     accounts/: the accounts, the plan, each provider, cloud hosts
 crates/closure/       a nix closure as a hash sequence: added from nix's store, installed into it
@@ -274,6 +274,12 @@ builds them. A host's system is not a job.
 | SSH | `locket/ssh/0` | Every host (`ssh::Server`) | Endpoints admission admits |
 | The journal | `locket/journal/0` | A NixOS host (`daemon::systemd::journal::Server`) | Endpoints admission admits |
 
+### Archive
+
+A cloud store host keeps its blobs in its project's bucket, `<project>-<locket>`, which `deploy`
+declares with the host's service account (`provision`'s `google_cloud`); the store uploads what
+its tags reach and fetches a blob its disk lacks from there (`object`). Any other host has none.
+
 ### SSH
 
 `locket ssh` is the one way into a host: russh's client in the binary speaking to one OpenSSH
@@ -307,8 +313,8 @@ runs (`log`, `daemon`, `switch`, `sshd`) is hidden and listed by `locket help --
 | Area | Not built |
 |---|---|
 | Chain | Deploying every locket of a chain in one command; a locket key handed to someone who runs one locket; catching a record two lockets of a chain both derive |
-| Log | Recovering a log whose named host is gone for good, as promoting a replica without the holder's hand-over; reads served by a replica; moving the log to a host the same `deploy` creates; compaction of the `progress` topic, whose superseded records the log keeps |
-| Hosts | Trial activation on macOS; tunables |
+| Log | Recovering a log whose named host is gone for good, as promoting a replica without the holder's hand-over; reads served by a replica; moving the log to a host the same `deploy` creates; recovering the log from the archive; compaction of the `progress` topic, whose superseded records the log keeps |
+| Hosts | Trial activation on macOS; tunables; removing objects no tag reaches from the archive, which only grows; dropping archived blobs from a store host's disk under pressure |
 | Accounts | Removing a Resend domain whose host's previous system the machine running `deploy` does not hold or whose key no longer opens; a mark on a Resend domain, so two lockets sharing one Resend team remove each other's domains |
 | Apps | Hosts running apps: an origin has no apps and answers 404. It needs the process configuration to name each app's component and inputs. Authority over the apps' topics: any host writes `position` and `<app>/<name>` until the `Declaration`'s next version lists each host's apps. One host per app, which a conditional commit on the app's position would hold. An app's outbound HTTP through the gateway, the host's `wasi:http` outgoing hook dialling the gateway over iroh |
 | Gateway | `status`'s roles column, read from the topology, which does not hold `gateway`. Once the relay or outbound traffic need the role in the log, it enters the `Topology` over two releases |
