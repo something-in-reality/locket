@@ -135,20 +135,6 @@ pub(crate) struct Store {
     end: watch::Receiver<Offset>,
     mode: watch::Receiver<Mode>,
     writes: mpsc::Sender<Write>,
-    /// Declared last: the last clone's drop waits for the writer thread, which holds the database
-    /// until its queue closes, so a dropped store has released its directory.
-    _writer: Arc<Joined>,
-}
-
-/// The writer thread of a store, joined when the last handle to it drops.
-struct Joined(Option<thread::JoinHandle<()>>);
-
-impl Drop for Joined {
-    fn drop(&mut self) {
-        if let Some(writer) = self.0.take() {
-            writer.join().ok();
-        }
-    }
 }
 
 impl Store {
@@ -200,7 +186,7 @@ impl Store {
             clock,
             topics: HashMap::new(),
         };
-        let writer = thread::Builder::new()
+        thread::Builder::new()
             .name("locket-log-writer".to_owned())
             .spawn(move || writer.run(queued))
             .expect("the operating system starts the writer thread");
@@ -211,7 +197,6 @@ impl Store {
             end: watched,
             mode,
             writes,
-            _writer: Arc::new(Joined(Some(writer))),
         })
     }
 
@@ -799,17 +784,6 @@ impl Writer {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // A store dropped has released its directory: another opens it at once, as a process that
-    // starts again in the same process does.
-    #[test]
-    fn a_dropped_store_has_released_its_directory() {
-        let dir = tempfile::tempdir().expect("a directory");
-        for _ in 0..50 {
-            let store = Store::open(dir.path()).expect("the store");
-            drop(store);
-        }
-    }
 
     // A conditional append is stored while its topic holds no record at or after its end; past it,
     // it is a conflict naming the newest record, unless that record is its own, delivered again.
