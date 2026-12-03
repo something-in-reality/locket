@@ -68,6 +68,7 @@ use crate::Error;
 use crate::google;
 use crate::http::{self, Call, Failure};
 use crate::kind::{self, Effects, Info, Step};
+use crate::mark;
 use crate::plan::{Difference, Fields, Listed, Listing};
 use crate::provider::Provider;
 use crate::resource::Kind as ResourceKind;
@@ -91,11 +92,8 @@ use undeclared::{Found, Object};
 #[cfg(test)]
 mod tests;
 
-/// The text of the description that marks an object as a locket's, before the locket's id.
-const MARK: &str = "locket ";
-
-/// The labels of a staging bucket: the locket's id, and the host it stages.
-const LOCKET_LABEL: &str = "locket-cluster";
+/// The label of a staging bucket naming the host it stages, beside the locket's
+/// ([`mark::LABEL`]).
 const HOST_LABEL: &str = "locket-host";
 
 /// The device name of an instance's volume, and the label of the volume's filesystem.
@@ -311,17 +309,17 @@ pub struct Locket {
 impl Locket {
     /// Returns the description that marks an object as the locket's: `locket <id>`.
     fn mark(&self) -> String {
-        format!("{MARK}{}", self.id)
+        mark::locket(&self.id)
     }
 
     /// Returns whether an object of `description` is the locket's.
     fn owns(&self, description: Option<&str>) -> bool {
-        description.and_then(|text| text.strip_prefix(MARK)) == Some(self.id.as_str())
+        description.and_then(mark::id) == Some(self.id.as_str())
     }
 
     /// Returns whether a bucket of `labels` is the locket's.
     fn labels(&self, labels: &BTreeMap<String, String>) -> bool {
-        labels.get(LOCKET_LABEL) == Some(&self.id)
+        labels.get(mark::LABEL) == Some(&self.id)
     }
 
     /// Returns the name of `host`'s address, firewall rule, instance, boot disk and volume's

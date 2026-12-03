@@ -35,7 +35,7 @@ pub(crate) fn ops() -> Locket {
 
 /// Returns the description that marks an object as `locket`'s.
 pub(crate) fn mark(locket: &Locket) -> String {
-    format!("locket {}", locket.id)
+    crate::mark::locket(&locket.id)
 }
 
 /// Returns the fields `value`, an object, holds.

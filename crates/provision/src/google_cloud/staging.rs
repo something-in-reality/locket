@@ -22,9 +22,10 @@ use serde_json::{Value as Json, json};
 use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
 
 use super::undeclared::Bucket;
-use super::{BootImage, Client, HOST_LABEL, Images, Kind, LOCKET_LABEL, called};
+use super::{BootImage, Client, HOST_LABEL, Images, Kind, called};
 use crate::google;
 use crate::http::{self, Api, Call, Failed, Failure, Pace};
+use crate::mark;
 use crate::plan::{Fields, Listed};
 use crate::resource::Kind as ResourceKind;
 
@@ -263,7 +264,7 @@ impl Client<'_> {
         let body = json!({
             "name": bucket,
             "location": region,
-            "labels": { LOCKET_LABEL: self.locket.id, HOST_LABEL: host },
+            "labels": { mark::LABEL: self.locket.id, HOST_LABEL: host },
             "storageClass": "STANDARD",
             "iamConfiguration": { "uniformBucketLevelAccess": { "enabled": true } },
         });

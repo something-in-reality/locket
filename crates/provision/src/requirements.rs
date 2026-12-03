@@ -328,7 +328,7 @@ impl Declared {
             })
             .collect();
         let mark = |host: &Name| {
-            let mark = cloudflare::mark(&locket.id, host.as_str());
+            let mark = crate::mark::host(&locket.id, host.as_str());
             if mark.chars().count() > COMMENT_LENGTH {
                 return Err(Error::declared(format!(
                     "host name `{host}` too long to mark its records: `{mark}` is over \

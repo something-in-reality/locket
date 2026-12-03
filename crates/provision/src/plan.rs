@@ -271,7 +271,7 @@ impl Entry {
             Change::Remove(held) => comment(&held.fields),
             Change::Unchanged | Change::Failed(_) => None,
         };
-        crate::cloudflare::marked(comment?).map(|(_, host)| host)
+        crate::mark::of_host(comment?).map(|(_, host)| host)
     }
 
     /// Returns what an update, a replacement or a removal does beyond setting its fields, as its

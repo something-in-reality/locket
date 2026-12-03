@@ -24,7 +24,7 @@
 //! ```
 //!
 //! A locket's hosts add records to a zone ([`Declared::with_requirements`]), each marked as
-//! the host's by its comment, `locket <id> <host>` ([`mark`]). A zone's client reads the records
+//! the host's by its comment, `locket <id> <host>` ([`mark`](crate::mark)). A zone's client reads the records
 //! no comment marks, which the zone's files hold, and those its own locket marks, with their
 //! comment; it leaves those another locket marks unlisted, so each locket of a chain holds a zone
 //! to its own hosts.
@@ -72,7 +72,7 @@ pub mod r2;
 mod zone;
 
 pub use dns::Type;
-pub(crate) use dns::{COMMENT, COMMENT_LENGTH, CONTENT, Record, mark, marked};
+pub(crate) use dns::{COMMENT, COMMENT_LENGTH, CONTENT, Record};
 use dns::{PROXIED, automatic_when_proxied, normal, overwrite, same_content};
 pub(crate) use zone::Zone;
 use zone::{VALUE, agrees, bot_body, held_bot_management};

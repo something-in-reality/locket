@@ -75,6 +75,7 @@ mod google;
 pub mod google_cloud;
 mod http;
 mod kind;
+mod mark;
 mod pass;
 mod plan;
 mod provider;

@@ -8,7 +8,7 @@ use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 use super::dns::text;
 use super::{
     COMMENT, CONTENT, Call, Client, Failure, Fields, Kind, Listed, Provider as _, ResourceKind,
-    ResultInfo, Zone, agrees, mark, marked, same_content,
+    ResultInfo, Zone, agrees, same_content,
 };
 use crate::fixtures::{answer, given};
 use crate::plan::differences;
@@ -329,8 +329,6 @@ async fn a_client_reads_unmarked_records_and_its_own_lockets_marked_ones() {
     let none = comments(read(&client(&server), "").await.expect("read"));
     let ids: Vec<&str> = none.iter().map(|(id, _)| id.as_str()).collect();
     assert_eq!(ids, ["1", "4"]);
-    assert_eq!(marked("locket own mail"), Some(("own", "mail")));
-    assert_eq!(mark("own", "mail"), "locket own mail");
 }
 
 #[tokio::test]

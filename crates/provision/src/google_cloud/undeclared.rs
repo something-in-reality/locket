@@ -25,7 +25,8 @@ use crate::plan::{Fields, Listed, Note};
 use crate::resource::Kind as ResourceKind;
 
 use super::staging::Storage;
-use super::{Client, Kind, LOCKET_LABEL, MARK, called, last};
+use super::{Client, Kind, called, last};
+use crate::mark;
 
 /// A kind of object locket manages in a project.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, strum::Display)]
@@ -92,7 +93,7 @@ impl<'a> Object<'a> {
             collection,
             location: location.map(|location| last(location).to_owned()),
             name: name.unwrap_or_default().to_owned(),
-            mark: description.and_then(|text| text.strip_prefix(MARK)),
+            mark: description.and_then(mark::id),
             google: labels.keys().any(|key| key.starts_with("goog-")),
         }
     }
@@ -220,7 +221,7 @@ impl Client<'_> {
             let labels: HashMap<String, String> = bucket.labels.clone().into_iter().collect();
             let mut object =
                 Object::new(Collection::Bucket, None, Some(&bucket.name), None, &labels);
-            object.mark = bucket.labels.get(LOCKET_LABEL).map(String::as_str);
+            object.mark = bucket.labels.get(mark::LABEL).map(String::as_str);
             self.sort(object, &mut found);
         }
         found

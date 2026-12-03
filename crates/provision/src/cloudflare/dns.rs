@@ -9,6 +9,7 @@ use serde::Deserialize;
 use serde_json::Value as Json;
 
 use crate::http::{self, Call, Failure};
+use crate::mark;
 use crate::plan::{Fields, Listed, Listing};
 use crate::resource::Kind as ResourceKind;
 
@@ -23,22 +24,8 @@ pub(super) const PROXIED: &str = "proxied";
 /// The field a record's comment is held in, which marks a record a locket's host derives.
 pub(crate) const COMMENT: &str = "comment";
 
-/// The start of a comment that marks a record a locket's host derives.
-pub(super) const MARK: &str = "locket ";
-
 /// The most characters Cloudflare holds of a record's comment on any plan.
 pub(crate) const COMMENT_LENGTH: usize = 100;
-
-/// Returns the comment that marks a record as derived by `host` of the locket `id`:
-/// `locket <id> <host>`.
-pub(crate) fn mark(id: &str, host: &str) -> String {
-    format!("{MARK}{id} {host}")
-}
-
-/// Returns the locket id and the host `comment` marks a record as derived by, when it is a mark.
-pub(crate) fn marked(comment: &str) -> Option<(&str, &str)> {
-    comment.strip_prefix(MARK)?.split_once(' ')
-}
 
 /// The record types Cloudflare proxies.
 pub(super) const PROXIABLE: [Type; 3] = [Type::A, Type::Aaaa, Type::Cname];
@@ -323,7 +310,9 @@ pub(super) fn overwrite(current: Json, fields: &Fields<Json>) -> Call<Json> {
     };
     held.retain(|field, value| !value.is_null() && !ASSIGNED.contains(&field.as_str()));
     if fields.get(COMMENT).is_some_and(Json::is_null) {
-        held.retain(|field, value| field != COMMENT || value.as_str().and_then(marked).is_none());
+        held.retain(|field, value| {
+            field != COMMENT || value.as_str().and_then(mark::of_host).is_none()
+        });
     }
     let set = fields.iter().filter(|(_, value)| !value.is_null());
     held.extend(set.map(|(field, value)| (field.clone(), value.clone())));
@@ -336,7 +325,7 @@ impl Client {
     /// Returns whether the client reads `record`: no comment marks it, or the client's locket
     /// does.
     pub(super) fn reads(&self, record: &CloudflareRecord) -> bool {
-        match record.comment.as_deref().and_then(marked) {
+        match record.comment.as_deref().and_then(mark::of_host) {
             Some((id, _)) => self.owner.as_deref() == Some(id),
             None => true,
         }
@@ -351,7 +340,11 @@ impl Client {
             (String::from(CONTENT), Json::from(content.clone())),
             (
                 String::from(COMMENT),
-                Json::from(record.comment.filter(|comment| marked(comment).is_some())),
+                Json::from(
+                    record
+                        .comment
+                        .filter(|comment| mark::of_host(comment).is_some()),
+                ),
             ),
         ]);
         let optional = [
