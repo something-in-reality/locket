@@ -2199,7 +2199,7 @@ async fn a_project_plans_against_what_it_holds() {
     let plan = plan(&accounts, &observe(&accounts).await);
     expect![[r#"
         google-cloud/acme-infra/service_account/dev-store create
-        google-cloud/acme-infra/provider/forge/backup update jwks: {} -> {"keys":[{"alg":"ES256","crv":"P-256","kid":"forge-backup","kty":"EC","use":"sig","x":"HhhTL9R1TALzBB2cdc6zO4P_2BrHzk_ogsyxyYvFiW4","y":"pGwxHE4v9A3ZajZT5uRURdMt_khuztdcepDGoYiBwKM"}]}
+        google-cloud/acme-infra/provider/forge/backup update jwks: none -> {"keys":[{"alg":"ES256","crv":"P-256","kid":"forge-backup","kty":"EC","use":"sig","x":"HhhTL9R1TALzBB2cdc6zO4P_2BrHzk_ogsyxyYvFiW4","y":"pGwxHE4v9A3ZajZT5uRURdMt_khuztdcepDGoYiBwKM"}]}
         google-cloud/acme-infra/store_bucket/acme-infra-dev update softDelete: 604800 -> 7776000
         google-cloud/acme-infra/host_bucket/forge/backup update members: ["principal://p/subject/forge-backup"] -> ["principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/locket-dev/subject/forge-backup"]
         google-cloud/acme-infra/snapshots/forge update hoursInCycle: 4 -> 24, maxRetentionDays: 14 -> 7
@@ -2283,7 +2283,7 @@ fn a_hosts_bucket_declares_its_pool_provider_and_bucket() {
     .map(|desired| desired.expect("declared"));
     expect![[r#"
         locket-dev {"disabled":false}
-        forge/backup {"disabled":false,"issuer":"https://locket.invalid","jwks":"{\"keys\":[{\"alg\":\"ES256\",\"crv\":\"P-256\",\"kid\":\"forge-backup\",\"kty\":\"EC\",\"use\":\"sig\",\"x\":\"HhhTL9R1TALzBB2cdc6zO4P_2BrHzk_ogsyxyYvFiW4\",\"y\":\"pGwxHE4v9A3ZajZT5uRURdMt_khuztdcepDGoYiBwKM\"}]}","condition":"assertion.sub == 'forge-backup'"}
+        forge/backup {"disabled":false,"issuer":"https://locket.invalid","jwks":{"keys":[{"alg":"ES256","crv":"P-256","kid":"forge-backup","kty":"EC","use":"sig","x":"HhhTL9R1TALzBB2cdc6zO4P_2BrHzk_ogsyxyYvFiW4","y":"pGwxHE4v9A3ZajZT5uRURdMt_khuztdcepDGoYiBwKM"}]},"condition":"assertion.sub == 'forge-backup'"}
         forge/backup {"location":"US-CENTRAL1","softDelete":7776000,"members":["principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/locket-dev/subject/forge-backup"]}
         forge {"region":"us-central1","hoursInCycle":24,"maxRetentionDays":7}
     "#]].assert_eq(&lines.concat());
@@ -2681,7 +2681,7 @@ async fn a_pool_provider_and_bucket_are_listed_and_created() {
     let settings = ProviderState {
         disabled: false,
         issuer: Some(String::from(federation::ISSUER)),
-        jwks: Some(String::from("{\"keys\":[]}")),
+        jwks: Some(federation::Jwks { keys: Vec::new() }),
         condition: Some(String::from("assertion.sub == 'laptop-backup'")),
     };
     let providers = format!("{pools}/locket-dev/providers");
@@ -2809,6 +2809,50 @@ async fn a_pool_provider_and_bucket_are_listed_and_created() {
         .await
         .expect("the bucket");
     assert_eq!(created.state, desired);
+}
+
+// A provider's JWK Set is the keys it holds, not its text: Google's text of the declared set,
+// spaced and its members reordered, is held as the declared set; a set of another key differs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_providers_jwks_is_its_keys_not_its_text() {
+    let declared = federation::jwks(&bucket_key(), "forge-backup");
+    let key = &declared.keys[0];
+    let google = format!(
+        "{{\n  \"keys\": [\n    {{\n      \"kty\": \"EC\",\n      \"alg\": \"ES256\",\n      \
+         \"use\": \"sig\",\n      \"kid\": \"{}\",\n      \"x\": \"{}\",\n      \"y\": \"{}\",\n      \
+         \"crv\": \"P-256\"\n    }}\n  ]\n}}",
+        key.kid, key.x, key.y
+    );
+    let server = MockServer::start().await;
+    serve(
+        &server,
+        &pools(None),
+        json!({ "workloadIdentityPools": [{
+            "name": format!("projects/{NUMBER}/locations/global/workloadIdentityPools/locket-dev"),
+            "description": mark(&dev()), "state": "ACTIVE",
+        }] }),
+    )
+    .await;
+    serve(
+        &server,
+        &pools(Some("locket-dev")),
+        json!({ "workloadIdentityPoolProviders": [{
+            "name": format!("projects/{NUMBER}/locations/global/workloadIdentityPools/locket-dev/providers/forge-backup"),
+            "description": mark::host(&dev().id, "forge"), "state": "ACTIVE", "disabled": false,
+            "oidc": { "issuerUri": federation::ISSUER, "jwksJson": google },
+        }] }),
+    )
+    .await;
+    let listing = PoolProvider::list(&client(&server, None), &[])
+        .await
+        .expect("a list");
+    let held = listing.held[0].state.jwks.as_ref();
+    assert_eq!(held, Some(&declared));
+    let other = p256::ecdsa::SigningKey::from_slice(&[8; 32]).expect("a key");
+    assert_ne!(
+        held,
+        Some(&federation::jwks(other.verifying_key(), "forge-backup"))
+    );
 }
 
 // A bucket's member that IAM made seconds before is refused once as not existing, which the

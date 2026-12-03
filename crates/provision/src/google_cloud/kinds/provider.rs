@@ -25,8 +25,8 @@ pub struct ProviderState {
     pub disabled: bool,
     /// The issuer it takes a token of.
     pub issuer: Option<String>,
-    /// Its JWKS, as JSON text.
-    pub jwks: Option<String>,
+    /// Its JWK Set; `None` for none, or for a text that is not one of EC keys.
+    pub jwks: Option<federation::Jwks>,
     /// Its attribute condition.
     pub condition: Option<String>,
 }
@@ -37,7 +37,7 @@ impl ProviderState {
         Settings {
             disabled: self.disabled,
             issuer: self.issuer.as_deref().unwrap_or_default(),
-            jwks: self.jwks.as_deref().unwrap_or_default(),
+            jwks: self.jwks.as_ref(),
             condition: self.condition.as_deref().unwrap_or_default(),
         }
     }
@@ -56,7 +56,8 @@ fn held(c: &Project<'_>, provider: &federation::Held) -> Option<Held<PoolProvide
         state: ProviderState {
             disabled: provider.disabled,
             issuer: oidc.and_then(|oidc| oidc.issuer_uri.clone()),
-            jwks: oidc.and_then(|oidc| oidc.jwks_json.clone()),
+            jwks: (oidc.and_then(|oidc| oidc.jwks_json.as_deref()))
+                .and_then(|text| serde_json::from_str(text).ok()),
             condition: provider.attribute_condition.clone(),
         },
     })

@@ -22,7 +22,9 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jiff::{SignedDuration, Timestamp};
 use p256::ecdsa::signature::Signer as _;
 use p256::ecdsa::{Signature, SigningKey, VerifyingKey};
-use serde::Deserialize;
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 
 use crate::google;
@@ -64,22 +66,58 @@ pub fn principal(number: u64, pool: &str, subject: &str) -> String {
     )
 }
 
-/// Returns the JWKS of `key`, the one key of the provider `subject`, as JSON text: an EC key of
-/// P-256 for ES256 (RFC 7517, RFC 7518), its key id the subject.
+/// A JWK Set (RFC 7517 §5), as a provider holds one: its text parsed, so two texts of the same
+/// keys, however Google spaces and orders their members, are equal. Displayed as compact JSON.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Jwks {
+    /// Its keys.
+    pub keys: Vec<Jwk>,
+}
+
+/// An elliptic curve public key of a JWK Set (RFC 7517 §4, RFC 7518 §6.2.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Jwk {
+    /// Its algorithm.
+    pub alg: String,
+    /// Its curve.
+    pub crv: String,
+    /// Its key id.
+    pub kid: String,
+    /// Its key type.
+    pub kty: String,
+    /// Its use.
+    #[serde(rename = "use")]
+    pub use_: String,
+    /// Its point's x coordinate, base64url.
+    pub x: String,
+    /// Its point's y coordinate, base64url.
+    pub y: String,
+}
+
+impl fmt::Display for Jwks {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let text = serde_json::to_string(self).map_err(|_| fmt::Error)?;
+        f.write_str(&text)
+    }
+}
+
+/// Returns the JWK Set of `key`, the one key of the provider `subject`: an EC key of P-256 for
+/// ES256, its key id the subject.
 #[must_use]
-pub fn jwks(key: &VerifyingKey, subject: &str) -> String {
+pub fn jwks(key: &VerifyingKey, subject: &str) -> Jwks {
     let point = key.to_sec1_point(false);
     let coordinate = |bytes: Option<&[u8]>| URL_SAFE_NO_PAD.encode(bytes.unwrap_or_default());
-    json!({ "keys": [{
-        "kty": "EC",
-        "crv": "P-256",
-        "x": coordinate(point.x().map(|x| x.as_slice())),
-        "y": coordinate(point.y().map(|y| y.as_slice())),
-        "alg": "ES256",
-        "use": "sig",
-        "kid": subject,
-    }] })
-    .to_string()
+    Jwks {
+        keys: vec![Jwk {
+            alg: String::from("ES256"),
+            crv: String::from("P-256"),
+            kid: subject.to_owned(),
+            kty: String::from("EC"),
+            use_: String::from("sig"),
+            x: coordinate(point.x().map(|x| x.as_slice())),
+            y: coordinate(point.y().map(|y| y.as_slice())),
+        }],
+    }
 }
 
 /// Returns a token of `subject` for `audience`, signed with `key` at `now`: a JWT (RFC 7519),
@@ -191,13 +229,20 @@ struct Status {
     message: String,
 }
 
-/// What a provider is set to: whether it is disabled, its issuer, its JWKS as JSON text, and its
-/// attribute condition.
+/// What a provider is set to: whether it is disabled, its issuer, its JWK Set, and its attribute
+/// condition.
 pub(super) struct Settings<'a> {
     pub(super) disabled: bool,
     pub(super) issuer: &'a str,
-    pub(super) jwks: &'a str,
+    pub(super) jwks: Option<&'a Jwks>,
     pub(super) condition: &'a str,
+}
+
+impl Settings<'_> {
+    /// Returns its JWK Set as the JSON text a provider takes; empty for none.
+    fn jwks_json(&self) -> String {
+        self.jwks.map(Jwks::to_string).unwrap_or_default()
+    }
 }
 
 impl Client<'_> {
@@ -309,7 +354,7 @@ impl Client<'_> {
             "disabled": settings.disabled,
             "attributeMapping": { "google.subject": "assertion.sub" },
             "attributeCondition": settings.condition,
-            "oidc": { "issuerUri": settings.issuer, "jwksJson": settings.jwks },
+            "oidc": { "issuerUri": settings.issuer, "jwksJson": settings.jwks_json() },
         });
         let request = self
             .http
@@ -327,7 +372,7 @@ impl Client<'_> {
         let body = json!({
             "disabled": settings.disabled,
             "attributeCondition": settings.condition,
-            "oidc": { "issuerUri": settings.issuer, "jwksJson": settings.jwks },
+            "oidc": { "issuerUri": settings.issuer, "jwksJson": settings.jwks_json() },
         });
         let mask = "disabled,attributeCondition,oidc.issuerUri,oidc.jwksJson";
         let request = self
@@ -391,8 +436,8 @@ mod tests {
                 "exp": 1_800_003_600,
             })
         );
-        let jwks: Json =
-            serde_json::from_str(&jwks(key.verifying_key(), "laptop-backup")).expect("the JWKS");
+        let jwks =
+            serde_json::to_value(jwks(key.verifying_key(), "laptop-backup")).expect("the JWKS");
         let published = &jwks["keys"][0];
         assert_eq!(published["kid"], "laptop-backup");
         let coordinate = |name: &str| {
