@@ -210,10 +210,10 @@ The declaration keeps five rules:
   before anything changes, creates absent machines, then publishes: it appends the `Declaration`
   and serves each derivation's closure until a store host holds it. A builder installs the derivation closure, builds, appends a `Deploy`. A host installs its
   system's closure, switches, appends a `Status`. A Mac has no builder: it builds its own. A
-  closure is one iroh-blobs hash sequence, verified by BLAKE3. A store host installs from its blob
-  store; streaming each NAR from a provider is its path only for a blob store that holds a closure
-  whole but fails to read a blob of it (a data file lost under it), which no fetch repairs, and
-  every other host's one path. Each appends a `Progress` as its
+  closure is one iroh-blobs hash sequence, verified by BLAKE3. One path installs it: the blob protocol
+  (`object::ALPN`) from the providers, the closure's producer among them, into a store host's blob
+  store and from there, or, on any other host or when a store host's blob store holds a closure
+  whole but fails to read a blob (a data file lost under it), straight into nix's store. Each appends a `Progress` as its
   stage changes and at coarse steps within one, best-effort through one task per process
   (`daemon`'s `tasks::progress`), so an append never delays or fails a deployment; `status` shows
   the furthest toward the newest `Declaration` until the host's `Status` names its system.
