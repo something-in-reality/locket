@@ -62,12 +62,15 @@ use crate::provider::{DynProvider, Provider};
 use crate::resource::Kind as ResourceKind;
 
 mod dns;
+pub mod kinds;
 pub mod r2;
 mod zone;
 
+pub use dns::Record;
 pub use dns::Type;
-pub(crate) use dns::{COMMENT, COMMENT_LENGTH, CONTENT, Record};
+pub(crate) use dns::{COMMENT, COMMENT_LENGTH, CONTENT};
 use dns::{PROXIED, automatic_when_proxied, normal, overwrite, same_content};
+pub use kinds::Cloudflare;
 pub(crate) use zone::Zone;
 use zone::{VALUE, agrees, bot_body, held_bot_management};
 

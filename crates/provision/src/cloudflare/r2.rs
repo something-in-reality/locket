@@ -138,7 +138,7 @@ impl fmt::Display for Kind {
 )]
 #[serde(rename_all = "kebab-case")]
 #[strum(serialize_all = "kebab-case")]
-pub(crate) enum Jurisdiction {
+pub enum Jurisdiction {
     /// No jurisdiction.
     #[default]
     Default,
@@ -185,13 +185,13 @@ pub(crate) enum StorageClass {
 pub(crate) struct Bucket {
     /// The jurisdiction.
     #[serde(skip_serializing_if = "Option::is_none")]
-    jurisdiction: Option<Jurisdiction>,
+    pub(super) jurisdiction: Option<Jurisdiction>,
     /// The location.
     #[serde(skip_serializing_if = "Option::is_none")]
-    location: Option<Location>,
+    pub(super) location: Option<Location>,
     /// The storage class of newly uploaded objects.
     #[serde(skip_serializing_if = "Option::is_none")]
-    storage_class: Option<StorageClass>,
+    pub(super) storage_class: Option<StorageClass>,
 }
 
 /// `<account-id>.toml`: the account's buckets.
@@ -220,11 +220,7 @@ impl Account {
     ///
     /// [`Error::Declared`](crate::Error::Declared) naming the bucket.
     pub(crate) fn validate(&self, path: &str) -> crate::Result<()> {
-        match self
-            .buckets
-            .keys()
-            .find(|name| name.len() < 3 || name.parse::<identity::Name>().is_err())
-        {
+        match self.buckets.keys().find(|name| !valid(name)) {
             Some(name) => Err(crate::Error::declared(format!(
                 "invalid bucket `{name}` of `{path}`: must be 3 to 63 lower-case letters, digits \
                  and hyphens, starting and ending with a letter or digit"
@@ -244,19 +240,32 @@ impl Account {
     /// Returns the jurisdictions the account's buckets are listed in: `default`, and each a
     /// declared bucket names.
     fn jurisdictions(&self) -> BTreeSet<Jurisdiction> {
-        self.buckets
-            .values()
-            .filter_map(|bucket| bucket.jurisdiction)
-            .chain([Jurisdiction::Default])
-            .collect()
+        jurisdictions(self.buckets.values())
     }
+}
+
+/// Returns the jurisdictions `buckets` are listed in: `default`, and each a bucket names.
+pub(super) fn jurisdictions<'a>(
+    buckets: impl IntoIterator<Item = &'a Bucket>,
+) -> BTreeSet<Jurisdiction> {
+    buckets
+        .into_iter()
+        .filter_map(|bucket| bucket.jurisdiction)
+        .chain([Jurisdiction::Default])
+        .collect()
+}
+
+/// Returns whether `name` is a bucket name Cloudflare's grammar allows: 3 to 63 lower-case
+/// letters, digits and hyphens, starting and ending with a letter or digit.
+pub(super) fn valid(name: &str) -> bool {
+    name.len() >= 3 && name.parse::<identity::Name>().is_ok()
 }
 
 /// A held bucket's id: its jurisdiction and its name, written `<jurisdiction>/<name>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Id {
-    jurisdiction: Jurisdiction,
-    name: String,
+pub(super) struct Id {
+    pub(super) jurisdiction: Jurisdiction,
+    pub(super) name: String,
 }
 
 impl fmt::Display for Id {
@@ -318,11 +327,11 @@ impl http::Answer for Cursor {
 
 /// A bucket, as Cloudflare holds it, in the members locket reads.
 #[derive(Debug, Deserialize)]
-struct R2Bucket {
-    name: String,
-    jurisdiction: Option<String>,
-    location: Option<String>,
-    storage_class: Option<String>,
+pub(super) struct R2Bucket {
+    pub(super) name: String,
+    pub(super) jurisdiction: Option<String>,
+    pub(super) location: Option<String>,
+    pub(super) storage_class: Option<String>,
 }
 
 impl http::Answer for R2Bucket {
@@ -379,13 +388,29 @@ impl Client {
     /// Returns the client of the account of id `account`, declared as `declared`, with `token`,
     /// against the API at `api`.
     pub(super) fn at(account: &str, declared: &Account, token: SecretString, api: &str) -> Client {
+        Client::listing(account, declared.jurisdictions(), token, api)
+    }
+
+    /// Returns the client of the account of id `account` listing `jurisdictions`, with `token`,
+    /// against the API at `api`.
+    pub(super) fn listing(
+        account: &str,
+        jurisdictions: BTreeSet<Jurisdiction>,
+        token: SecretString,
+        api: &str,
+    ) -> Client {
         Client {
             http: http::client(),
             token,
             account: account.to_owned(),
-            jurisdictions: declared.jurisdictions(),
+            jurisdictions,
             api: api.to_owned(),
         }
+    }
+
+    /// Returns the jurisdictions the client lists.
+    pub(super) fn jurisdictions(&self) -> &BTreeSet<Jurisdiction> {
+        &self.jurisdictions
     }
 
     /// Returns the request of `method` to the account's buckets, then `path`, in `jurisdiction`,
@@ -398,10 +423,14 @@ impl Client {
             .header(JURISDICTION_HEADER, jurisdiction.to_string())
     }
 
-    /// Lists the buckets of `jurisdiction`, page by page, until a page is empty or holds no
-    /// cursor.
-    async fn list(&self, jurisdiction: Jurisdiction) -> Call<Listing> {
-        let mut listing = Listing::default();
+    /// Reads the buckets of `jurisdiction`, page by page, until a page is empty or holds no
+    /// cursor, with the paths of the members locket does not read.
+    pub(super) async fn buckets(
+        &self,
+        jurisdiction: Jurisdiction,
+    ) -> Call<(Vec<R2Bucket>, http::Unseen)> {
+        let mut buckets = Vec::new();
+        let mut unseen = http::Unseen::new();
         let mut cursor: Option<String> = None;
         loop {
             let query: Vec<(&str, String)> = [("per_page", PER_PAGE.to_string())]
@@ -409,22 +438,75 @@ impl Client {
                 .chain(cursor.take().map(|cursor| ("cursor", cursor)))
                 .collect();
             let request = self.request(Method::GET, "", jurisdiction).query(&query);
-            let (page, unseen): (Page, _) = http::call::<Api, _>(request).await?;
-            listing.unseen.extend(unseen);
+            let (page, unread): (Page, _) = http::call::<Api, _>(request).await?;
+            unseen.extend(unread);
             let empty = page.result.buckets.is_empty();
-            listing.listed.extend(
-                page.result
-                    .buckets
-                    .into_iter()
-                    .map(|bucket| listed(jurisdiction, bucket)),
-            );
+            buckets.extend(page.result.buckets);
             cursor = page
                 .result_info
                 .and_then(|info| info.cursor)
                 .filter(|cursor| !cursor.is_empty());
             if empty || cursor.is_none() {
-                return Ok(listing);
+                return Ok((buckets, unseen));
             }
+        }
+    }
+
+    /// Lists the buckets of `jurisdiction` as listed.
+    async fn list(&self, jurisdiction: Jurisdiction) -> Call<Listing> {
+        let (buckets, unseen) = self.buckets(jurisdiction).await?;
+        Ok(Listing {
+            listed: buckets
+                .into_iter()
+                .map(|bucket| listed(jurisdiction, bucket))
+                .collect(),
+            unseen,
+            ..Listing::default()
+        })
+    }
+
+    /// Creates the bucket `name` in `jurisdiction`, with the location hint and storage class
+    /// given, and returns it as Cloudflare answers it.
+    pub(super) async fn make(
+        &self,
+        name: &str,
+        jurisdiction: Jurisdiction,
+        location: Option<&str>,
+        class: Option<&str>,
+    ) -> Call<R2Bucket> {
+        let mut body = json!({ "name": name });
+        if let Some(location) = location {
+            body["locationHint"] = Json::from(location);
+        }
+        if let Some(class) = class {
+            body["storageClass"] = Json::from(class);
+        }
+        let request = self.request(Method::POST, "", jurisdiction).json(&body);
+        let (created, _): (Answer<R2Bucket>, _) = http::call::<Api, _>(request).await?;
+        Ok(created.result)
+    }
+
+    /// Sets the storage class of the bucket `id` to `class`, and returns it as Cloudflare
+    /// answers it.
+    pub(super) async fn set_class(&self, id: &Id, class: &str) -> Call<R2Bucket> {
+        let request = self
+            .request(Method::PATCH, &format!("/{}", id.name), id.jurisdiction)
+            .header(STORAGE_CLASS_HEADER, class);
+        let (updated, _): (Answer<R2Bucket>, _) = http::call::<Api, _>(request).await?;
+        Ok(updated.result)
+    }
+
+    /// Deletes the bucket `id`. Cloudflare refuses a bucket that holds objects, and the failure
+    /// says so.
+    pub(super) async fn remove(&self, id: &Id) -> Call<()> {
+        let name = &id.name;
+        let request = self.request(Method::DELETE, &format!("/{name}"), id.jurisdiction);
+        match http::call::<Api, Answer<Json>>(request).await {
+            Ok(_) => Ok(()),
+            Err(Failure::Refused(message)) if message.contains(NOT_EMPTY) => Err(Failure::Refused(
+                format!("failed to delete bucket `{name}`: not empty ({message})"),
+            )),
+            Err(failure) => Err(failure),
         }
     }
 }
@@ -460,16 +542,10 @@ impl Provider for Client {
             })?,
             None => Jurisdiction::Default,
         };
-        let mut body = json!({ "name": name });
-        if let Some(location) = fields.get(LOCATION) {
-            body["locationHint"] = location.clone();
-        }
-        if let Some(class) = fields.get(STORAGE_CLASS) {
-            body["storageClass"] = class.clone();
-        }
-        let request = self.request(Method::POST, "", jurisdiction).json(&body);
-        let (created, _): (Answer<R2Bucket>, _) = http::call::<Api, _>(request).await?;
-        Ok(listed(jurisdiction, created.result))
+        let location = fields.get(LOCATION).and_then(Json::as_str);
+        let class = fields.get(STORAGE_CLASS).and_then(Json::as_str);
+        let created = self.make(name, jurisdiction, location, class).await?;
+        Ok(listed(jurisdiction, created))
     }
 
     /// Sets the storage class of the bucket `kind`, held as `held`, and returns it as Cloudflare
@@ -483,26 +559,13 @@ impl Provider for Client {
             .ok_or_else(|| {
                 Failure::Refused(format!("missing `storage_class` of bucket `{name}`"))
             })?;
-        let request = self
-            .request(Method::PATCH, &format!("/{}", id.name), id.jurisdiction)
-            .header(STORAGE_CLASS_HEADER, class);
-        let (updated, _): (Answer<R2Bucket>, _) = http::call::<Api, _>(request).await?;
-        Ok(listed(id.jurisdiction, updated.result))
+        let updated = self.set_class(&id, class).await?;
+        Ok(listed(id.jurisdiction, updated))
     }
 
-    /// Deletes the bucket `kind`, held as `id`. Cloudflare refuses a bucket that holds objects,
-    /// and the failure says so.
-    async fn delete(&self, kind: &Kind, id: &str) -> Call<()> {
-        let Kind::Bucket { name } = kind;
-        let id: Id = id.parse()?;
-        let request = self.request(Method::DELETE, &format!("/{}", id.name), id.jurisdiction);
-        match http::call::<Api, Answer<Json>>(request).await {
-            Ok(_) => Ok(()),
-            Err(Failure::Refused(message)) if message.contains(NOT_EMPTY) => Err(Failure::Refused(
-                format!("failed to delete bucket `{name}`: not empty ({message})"),
-            )),
-            Err(failure) => Err(failure),
-        }
+    /// Deletes the bucket `kind`, held as `id`.
+    async fn delete(&self, _kind: &Kind, id: &str) -> Call<()> {
+        self.remove(&id.parse()?).await
     }
 }
 

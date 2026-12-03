@@ -32,7 +32,7 @@ pub(crate) struct Zone {
 }
 
 /// Reads any value as stated.
-fn stated<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+pub(super) fn stated<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
     serde::de::IgnoredAny::deserialize(deserializer).map(|_| true)
 }
 
@@ -214,9 +214,9 @@ impl Zone {
 /// A zone's setting, as Cloudflare holds it, in the members locket reads.
 #[derive(Debug, Deserialize)]
 pub(super) struct CloudflareSetting {
-    id: String,
+    pub(super) id: String,
     /// The value; a setting that holds none is listed without one.
-    value: Option<Json>,
+    pub(super) value: Option<Json>,
 }
 
 impl http::Answer for CloudflareSetting {
@@ -291,21 +291,18 @@ impl Client {
         }
     }
 
-    /// Returns the settings of the zone, held as `id`, as listed: its list of them, and each of
-    /// `declared` the list leaves out, read by its id; a setting Cloudflare answers absent is not
-    /// listed, and one whose read fails otherwise is that setting's failure.
-    pub(super) async fn settings(&self, id: &str, declared: &[&str]) -> Call<Listing> {
+    /// Reads the settings of the zone, held as `id`: its list of them, and each of `declared` the
+    /// list leaves out, read by its id; a setting Cloudflare answers absent is not read, and one
+    /// whose read fails otherwise is that setting's failure.
+    pub(super) async fn read_settings(&self, id: &str, declared: &[&str]) -> Call<SettingsRead> {
         let path = format!("zones/{id}/settings");
         let (settings, _, unseen): (Vec<CloudflareSetting>, _, _) =
             Client::send(self.request(Method::GET, &path)).await?;
         let listed: BTreeSet<String> = settings.iter().map(|setting| setting.id.clone()).collect();
-        let mut listing = Listing {
-            listed: settings
-                .into_iter()
-                .map(|setting| self.setting(setting))
-                .collect(),
+        let mut read = SettingsRead {
+            found: settings,
+            failed: Vec::new(),
             unseen,
-            ..Listing::default()
         };
         for setting in declared
             .iter()
@@ -313,31 +310,68 @@ impl Client {
         {
             let path = format!("{path}/{setting}");
             match Client::send(self.request(Method::GET, &path)).await {
-                Ok((found, _, unseen)) => listing.extend([Listing {
-                    listed: vec![self.setting(found)],
-                    unseen,
-                    ..Listing::default()
-                }]),
+                Ok((found, _, unseen)) => {
+                    read.found.push(found);
+                    read.unseen.extend(unseen);
+                }
                 Err(Failure::Absent(_)) => {}
-                Err(failure) => listing.failed.push((
-                    ResourceKind::Cloudflare(Kind::Setting {
-                        id: (*setting).to_owned(),
-                    }),
-                    failure,
-                )),
+                Err(failure) => read.failed.push(((*setting).to_owned(), failure)),
             }
         }
-        Ok(listing)
+        Ok(read)
+    }
+
+    /// Returns the settings of the zone, held as `id`, as listed.
+    pub(super) async fn settings(&self, id: &str, declared: &[&str]) -> Call<Listing> {
+        let read = self.read_settings(id, declared).await?;
+        Ok(Listing {
+            listed: read
+                .found
+                .into_iter()
+                .map(|setting| self.setting(setting))
+                .collect(),
+            failed: read
+                .failed
+                .into_iter()
+                .map(|(setting, failure)| {
+                    (
+                        ResourceKind::Cloudflare(Kind::Setting { id: setting }),
+                        failure,
+                    )
+                })
+                .collect(),
+            unseen: read.unseen,
+            ..Listing::default()
+        })
+    }
+
+    /// Reads the bot management of the zone, held as `id`.
+    pub(super) async fn read_bot_management(
+        &self,
+        id: &str,
+    ) -> Call<(BTreeMap<String, Json>, http::Unseen)> {
+        let path = format!("zones/{id}/bot_management");
+        let (held, _, unseen) = Client::send(self.request(Method::GET, &path)).await?;
+        Ok((held, unseen))
     }
 
     /// Returns the bot management of the zone, held as `id`, as listed.
     pub(super) async fn bot_management(&self, id: &str) -> Call<Listing> {
-        let path = format!("zones/{id}/bot_management");
-        let (held, _, unseen) = Client::send(self.request(Method::GET, &path)).await?;
+        let (held, unseen) = self.read_bot_management(id).await?;
         Ok(Listing {
             listed: vec![held_bot_management(id, held)],
             unseen,
             ..Listing::default()
         })
     }
+}
+
+/// What a read of a zone's settings found.
+pub(super) struct SettingsRead {
+    /// The settings read.
+    pub(super) found: Vec<CloudflareSetting>,
+    /// The settings whose read failed, with why.
+    pub(super) failed: Vec<(String, Failure)>,
+    /// The paths of the members locket does not read.
+    pub(super) unseen: http::Unseen,
 }

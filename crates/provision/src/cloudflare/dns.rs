@@ -57,7 +57,7 @@ pub enum Type {
 /// A record, in Cloudflare's fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(test, derive(Deserialize), serde(deny_unknown_fields))]
-pub(crate) struct Record {
+pub struct Record {
     /// The type.
     pub(crate) r#type: Type,
     /// The name, in full, lower case, without a trailing dot; its labels may be Unicode.
@@ -184,14 +184,14 @@ impl Record {
 /// holds the value of a CAA, SRV or HTTPS record, is not ignored and is named unread.
 #[derive(Debug, Deserialize)]
 pub(super) struct CloudflareRecord {
-    id: String,
-    r#type: String,
-    name: String,
-    content: String,
-    ttl: Option<u32>,
-    proxied: Option<bool>,
-    priority: Option<u16>,
-    comment: Option<String>,
+    pub(super) id: String,
+    pub(super) r#type: String,
+    pub(super) name: String,
+    pub(super) content: String,
+    pub(super) ttl: Option<u32>,
+    pub(super) proxied: Option<bool>,
+    pub(super) priority: Option<u16>,
+    pub(super) comment: Option<String>,
 }
 
 impl http::Answer for CloudflareRecord {
@@ -381,13 +381,26 @@ impl Client {
         }
     }
 
-    /// Returns the records of the zone, held as `id`, that the client reads, as listed.
-    pub(super) async fn records(&self, id: &str) -> Call<Listing> {
+    /// Returns the records of the zone, held as `id`, that the client reads, with the paths of
+    /// the members locket does not read.
+    pub(super) async fn read_records(
+        &self,
+        id: &str,
+    ) -> Call<(Vec<CloudflareRecord>, http::Unseen)> {
         let (records, unseen): (Vec<CloudflareRecord>, _) =
             self.list(&format!("zones/{id}/dns_records")).await?;
-        let listed = records
+        let read = records
             .into_iter()
             .filter(|record| self.reads(record))
+            .collect();
+        Ok((read, unseen))
+    }
+
+    /// Returns the records of the zone, held as `id`, that the client reads, as listed.
+    pub(super) async fn records(&self, id: &str) -> Call<Listing> {
+        let (records, unseen) = self.read_records(id).await?;
+        let listed = records
+            .into_iter()
             .map(|record| self.record(record))
             .collect();
         Ok(Listing {
