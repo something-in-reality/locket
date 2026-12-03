@@ -48,7 +48,7 @@ an entry of a folder beside the file:
 |---|---|
 | `modules/<module>/` | A module a host's `modules` lists: NixOS and nix-darwin configuration, files and secrets |
 | `users/<user>/` | A user a host's `users` lists: an account on the host, its files and secrets |
-| `apps/<app>.nix` | An app a host's `apps` lists: its source and its domain |
+| `apps/<app>.nix` | An app a host's `apps` lists: its source, its domain and the topics it is handed |
 | `accounts/<provider>/<account>.toml` | An account, beside the provider's sealed token |
 
 A name with no entry is refused, and `diff` notes an entry nothing names.
@@ -82,7 +82,7 @@ Each component is one layer, built on the ones above it in this table, and one o
 | Control | Build | Makes each host's NixOS or nix-darwin system, and a system's disk image | [`build`], [`nix`] |
 | Control | Hosts | One process per host follows the log, installs its system, switches and reports | [`daemon`] |
 | Control | Accounts | Reads each provider account and changes it to agree with its file | [`provision`] |
-| Workloads | Apps | The runtime of WebAssembly components; hosts do not run apps yet | [`app`] |
+| Workloads | Apps | The runtime of WebAssembly components each host runs, served at their domains through the gateway | [`app`] |
 | Workloads | Gateway | Takes public traffic and forwards it over iroh to the host that serves it | [`gateway`] |
 
 Each crate's documentation describes its component; `cargo doc --no-deps --workspace` builds it.
@@ -113,6 +113,7 @@ A command runs on the nearest locket from the current directory up; `-C <DIR>` s
 - A Mac's switch has no trial.
 - Two lockets that share one Resend team remove each other's domains.
 - A machine that already runs NixOS is not adopted; a host is created by locket.
+- An app that is handed records runs on one host.
 
 ## Built on
 

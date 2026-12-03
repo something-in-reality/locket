@@ -131,8 +131,10 @@ evaluates each host through the generated flake.
 
 ### Apps
 
-`apps/<app>.nix` is `{ source; domain?; }`: a flake reference, pinned as the generated flake's
-input `app-<app>`, and a domain a zone holds (`declaration`).
+`apps/<app>.nix` is `{ source; domain?; inputs?; }`: a flake reference, pinned as the generated
+flake's input `app-<app>`; a domain a zone holds; and the topics `<app>/<topic>` of apps of `apps/`
+the app is handed the records of, none when absent. An app with inputs runs on one host
+(`declaration`).
 
 ### Options a module sets
 
@@ -212,6 +214,7 @@ way, `log::Log::fold`; batches are stored at least once, so every fold is idempo
 | `Progress` | A stage of a host's way to its system (build, fetch, switch, confirm) with its counts: derivations built, as nix's `Builds` activity reports them, and bytes of the closure held |
 | `Entry` | An app's key and value on its own topic `<app>/<name>`, the newest entry of a key as a Kafka Streams changelog topic holds it, and the blobs it names |
 | `Position` | The newest record of one input an app's host has handled, committed in the batch of its entries, and the topics they wrote |
+| `Load` | Each app a host runs that failed to load, with why, appended as its process starts when it differs from the host's newest |
 | `Job` | Derivations `locket build` submits, or its withdrawal |
 | `Run` | A builder's take of a job, then its outcome |
 
@@ -310,7 +313,12 @@ the backing store.
 ### Apps
 
 An app is a WebAssembly component that serves HTTP, handles the log's records into its own topics,
-or both: the runtime is `app`'s, and the tasks that run it and keep its blobs are `daemon`'s.
+or both: the runtime is `app`'s, and the tasks that run it and keep its blobs are `daemon`'s. The
+component is `component.wasm` of the package `packages.<system>.default` the app's flake builds,
+part of each running host's system and so built with it; the host's process configuration names
+it with the app's domain and inputs (`apps.nix`). The process serves each app at its domain
+through the host's origin, a failed app answering `503` and named in the host's `Load`, which
+`status` prints beneath the host.
 
 ### Gateway
 
@@ -334,7 +342,7 @@ runs (`log`, `daemon`, `switch`, `sshd`) is hidden and listed by `locket help --
 | Hosts | Trial activation on macOS; tunables; removing objects no tag reaches from the bucket, which only grows; a single blob larger than the room above `min_free` flowing through a store host's disk, which streaming its ranges into a multipart upload lifts; an overall bound on a read-through of an evicted blob, whose wait for disk room and download only Cloud Storage's client bounds, per connect and per read |
 | Bucket | A producer keeping a blob until it is in the system of record, which a backup needs: a snapshot reuses an unchanged file's blob, so one lost between a store host's disk and its bucket is a hole no later snapshot repairs. The one change: on a store with a bucket, `object`'s observe admission waits until the bucket holds each blob asked for (the set of uploaded blobs a `watch` the wait is woken by), then restores and admits as now, so `Store::await_completion` returns once a store host with a bucket holds the content there, and one without holds it on disk; `await_completion` of this endpoint's own id answers from this store by the same rule; the own-host branch of `daemon::tasks::holds` calls it after the `KEPT` tag. The Taker's `TAKEN` release already follows `tasks::stored`; no record or store is added. `deploy` and an app's producer then wait for the bucket too |
 | Accounts | Removing a Resend domain whose host's previous system the machine running `deploy` does not hold or whose key no longer opens; a mark on a Resend domain, so two lockets sharing one Resend team remove each other's domains |
-| Apps | Hosts running apps: an origin has no apps and answers 404. It needs the process configuration to name each app's component and inputs. Authority over the apps' topics: any host writes `position` and `<app>/<name>` until the `Declaration`'s next version lists each host's apps. One host per app, which a conditional commit on the app's position would hold. An app's outbound HTTP through the gateway, the host's `wasi:http` outgoing hook dialling the gateway over iroh |
+| Apps | Authority over the apps' topics: any host writes `position` and `<app>/<name>` until the `Declaration`'s next version lists each host's apps. An app with inputs on several hosts, each handing records in turn, which a conditional commit on the app's position would hold; until then one host runs it. An app's outbound HTTP through the gateway, the host's `wasi:http` outgoing hook dialling the gateway over iroh |
 | Gateway | `status`'s roles column, read from the topology, which does not hold `gateway`. Once the relay or outbound traffic need the role in the log, it enters the `Topology` over two releases |
 
 A third-party service's own outbound connections are not routed by locket: they are its module's
