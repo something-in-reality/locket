@@ -74,6 +74,17 @@ impl<'a> Accounts<'a> {
         self.instances(|change| matches!(change, Change::Create(_)))
     }
 
+    /// Returns the cloud hosts whose instance the plan creates, replaces or sets: each is down
+    /// or booting while its change is made, and answers once it runs.
+    pub(super) fn restarted(&self) -> BTreeSet<identity::Name> {
+        self.instances(|change| {
+            matches!(
+                change,
+                Change::Create(_) | Change::Update { .. } | Change::Replace { .. }
+            )
+        })
+    }
+
     /// Refuses the plan when it fails the instance of a cloud host: the project's provider says
     /// why, as when this machine cannot give the image the host boots.
     ///
