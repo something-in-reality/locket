@@ -1,10 +1,11 @@
 //! locket: the command that runs a locket's hosts and accounts, and each host's process.
 //!
-//! `main` parses the command line and dispatches to one command, each a module with one `run`.
-//! The help lists the commands a person runs; `locket help --all` adds the plumbing, the
-//! commands a host's units run. Every command finds its locket and the key through
-//! [`Settings`], and reaches the locket through `reach::Reach`: this process's endpoint, which
-//! the locket's key admits to each host, and through it the locket's log. `locket daemon` is a
+//! `main` parses the command line and dispatches to one command: a module of this crate with one
+//! `run`, or a call into the crate the command is about (`diff`, `deploy`, `status` and `build`
+//! into [`deploy`]). The help lists the commands a person runs; `locket help --all` adds the
+//! plumbing, the commands a host's units run. Every command finds its locket and the key through
+//! [`Settings`], and reaches the locket through [`deploy::reach::Reach`]: this process's
+//! endpoint, which the locket's key admits to each host, and through it the locket's log. `locket daemon` is a
 //! host's process: on Linux, the one systemd runs on a NixOS host; on a Mac, the one launchd
 //! runs (`darwin::serve`); the crate `daemon` holds both.
 //!

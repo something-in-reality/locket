@@ -55,6 +55,7 @@ use std::time::Duration;
 
 use anstream::{eprintln, print, println};
 use anyhow::{Context as _, Result, anyhow};
+use backon::{ConstantBuilder, Retryable as _};
 use declaration::{Class, MEMBERSHIP, Membership, Secret};
 use futures_util::future::{join_all, select_ok, try_join_all};
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
@@ -1332,13 +1333,16 @@ async fn hold(
         .and_then(|held| held.map(|(name, _)| name))
 }
 
-/// How often a store host the accounts section restarted is asked again for an answer.
-const RESTARTING: Duration = Duration::from_secs(2);
+/// How a store host the accounts section restarted is asked again for an answer: every two
+/// seconds for as long as [`QUIET`].
+const RESTARTING: ConstantBuilder = ConstantBuilder::new()
+    .with_delay(Duration::from_secs(2))
+    .with_max_times(QUIET.as_secs() as usize / 2 - 1);
 
 /// Returns each object host that answers on the object store's protocol within
 /// [`log::ANSWER`], by name. When a store host is among `restarted`, its instance is down or
-/// booting, and none answering is asked again every [`RESTARTING`] for as long as [`QUIET`],
-/// saying so on standard error once.
+/// booting, and none answering is asked again as [`RESTARTING`] says, saying so on standard
+/// error once.
 async fn reachable(
     declaration: &declaration::Locket,
     reach: &Reach,
@@ -1352,38 +1356,16 @@ async fn reachable(
     if !waits {
         return answering(declaration, reach).await;
     }
-    until(
-        QUIET,
-        RESTARTING,
-        || answering(declaration, reach),
-        || eprintln!("waiting for a store host to answer: the accounts section restarted one"),
-    )
-    .await
-}
-
-/// Returns what `attempt` returns once it succeeds, asking again every `every` for as long as
-/// `bound`; calls `waiting` once, at the first failure. A failure at the bound is returned.
-async fn until<T, F: Future<Output = Result<T>>>(
-    bound: Duration,
-    every: Duration,
-    mut attempt: impl FnMut() -> F,
-    waiting: impl FnOnce(),
-) -> Result<T> {
-    let started = tokio::time::Instant::now();
-    let mut waiting = Some(waiting);
-    loop {
-        let error = match attempt().await {
-            Ok(answered) => return Ok(answered),
-            Err(error) => error,
-        };
-        if started.elapsed() + every > bound {
-            return Err(error.context(format!("no answer within {}", layout::duration(bound))));
-        }
-        if let Some(waiting) = waiting.take() {
-            waiting();
-        }
-        tokio::time::sleep(every).await;
-    }
+    let mut said = false;
+    let answered = (|| answering(declaration, reach))
+        .retry(RESTARTING)
+        .notify(|_, _| {
+            if !std::mem::replace(&mut said, true) {
+                eprintln!("waiting for a store host to answer: the accounts section restarted one");
+            }
+        })
+        .await;
+    answered.with_context(|| format!("no answer within {}", layout::duration(QUIET)))
 }
 
 /// Returns each object host that answers on the object store's protocol within
@@ -1489,54 +1471,6 @@ pub(crate) mod tests {
             "{moved}"
         );
         expect!["relay n0's differs from `https://relay.example.org/`, which this machine's membership pins at `/etc/locket/membership.toml`; moving the relay is not built"].assert_eq(&moved.to_string());
-    }
-
-    // A store host's answer is asked for again every interval until the bound, which fails with
-    // the last refusal; the wait is said once, and an answer at once says nothing.
-    #[tokio::test(start_paused = true)]
-    async fn an_answer_is_waited_for_within_its_bound() {
-        let said = std::cell::Cell::new(0);
-        let calls = std::cell::Cell::new(0);
-        let every = Duration::from_secs(2);
-        let answered = until(
-            Duration::from_mins(1),
-            every,
-            || async {
-                calls.set(calls.get() + 1);
-                if calls.get() < 4 {
-                    Err(anyhow!("refused"))
-                } else {
-                    Ok("answered")
-                }
-            },
-            || said.set(said.get() + 1),
-        )
-        .await;
-        assert_eq!(answered.expect("answered"), "answered");
-        assert_eq!((calls.get(), said.get()), (4, 1));
-
-        let started = tokio::time::Instant::now();
-        let never: Result<()> = until(
-            Duration::from_mins(1),
-            every,
-            || async { Err(anyhow!("refused")) },
-            || {},
-        )
-        .await;
-        expect!["no answer within 1m: refused"]
-            .assert_eq(&format!("{:#}", never.expect_err("none")));
-        assert!(started.elapsed() <= Duration::from_mins(1));
-
-        let said = std::cell::Cell::new(0);
-        until(
-            Duration::from_mins(1),
-            every,
-            || async { Ok(()) },
-            || said.set(1),
-        )
-        .await
-        .expect("at once");
-        assert_eq!(said.get(), 0);
     }
 
     // With no object host reachable, the error names each one's refusal, or, when `[roles]`

@@ -53,7 +53,8 @@ crates/app/           the runtime apps run in: wasmtime, `wasi:http/service`, an
 crates/app/template/  the repository `locket new app` writes: `app-template`, its `wit/`
 crates/gateway/       the public edge: HTTPS by ACME and TCP to listeners, over iroh to their hosts
 crates/daemon/        `locket daemon`: one process over a platform, systemd's or launchd's, and its switch
-bin/locket/           the commands: deploy's pipeline, discovery, how a machine is created, settings
+crates/deploy/        `diff`, `deploy`, `status` and `build`: observe, plan, create, publish; what they print; reach
+bin/locket/           the commands: argument parsing, settings and discovery, and calls into the crates
 bin/launcher/         `Locket`, launchd's daemon on a Mac: runs the process, forwards SIGTERM; TCC names it
 nix/                  locket's package, checks and development shell
 ```
@@ -164,7 +165,7 @@ the file. `declaration` holds each as a TOML table by provider and account, with
 sealed token, and each host's requirements (`declaration::Requirements`); it knows no provider's
 grammar. `provision` depends on `declaration`: `provision::open` reads each provider's grammar
 from the tables and opens its client, and its engine plans and applies every provider's kinds
-(`provision::engine`); `bin/locket`'s accounts section gives it the evaluated locket. An account
+(`provision::engine`); `deploy`'s accounts section gives it the evaluated locket. An account
 is held to its declaration, and its records are stated only by what uses each name, through the
 options above and the Resend domains `accounts/resend/` lists: the rules are `provision`'s.
 
@@ -193,7 +194,7 @@ on a Mac), which follows the log, switches the host and reports what it runs.
 
 One way for each place a host runs: a Mac by `deploy` on it, a machine of its own from
 `locket build image`, a guest by `deploy` on its Mac, a cloud host by `deploy`'s accounts section
-(`bin/locket/src/create.rs`). A new NixOS host boots the base image and converges from it, unless
+(`crates/deploy/src/create.rs`). A new NixOS host boots the base image and converges from it, unless
 it is the bootstrap; images and guests are `build`'s.
 
 ### Google Cloud objects
@@ -431,7 +432,7 @@ the machine it runs on.
 
 | The next | Goes in |
 |---|---|
-| Place a host runs | A variant of `declaration::Machine`, and its row in `bin/locket/src/create.rs` |
+| Place a host runs | A variant of `declaration::Machine`, and its row in `crates/deploy/src/create.rs` |
 | Kind of host | A class in `crates/build/nix/compose.nix` with its `modules/<class>/`, and a `Platform` in `daemon` |
 | Role | A variant of `declaration::Role`, its `Definition` (what it does, what it requires of a host and of the locket, what it enables, when it is needed) and the hosts it admits; a refused host prints that definition |
 | Record | A `log::Payload` with its topic, its writers in `protocol`'s `Writers::of`, and its decisions on `protocol::fold::Ref`, or, for a topic folded apart as `job` and `run` are, pure functions beside its fold |
@@ -441,6 +442,8 @@ the machine it runs on.
 | Device a guest's hypervisor gives it | An option of `crates/build/nix/modules/devices.nix`, its key in `crates/build/nix/modules/darwin/guests.nix`, and its words in `SystemConfiguration::changes` |
 | Kind of value a host derives by name | A context label beside `DERIVED_SECRET` in `identity::seed`, through `Seed<Host>::derived` |
 | Thing a host's configuration requires of the locket | A field of `build::Requirements`, read by `diff` |
+| Decision `diff` or `deploy` takes before it changes anything | A pure function of what `deploy::Context::observe` read, in `deploy::Plan::new` or on `protocol::fold::Ref`/`Topology`, refusing with a variant of `deploy::Refusal`, tested as a unit |
+| Command | Its arguments in `bin/locket/src/main.rs`, its settings in `settings.rs`, and its work in the crate it is about; a command of the deploy pipeline's in `crates/deploy` |
 
 ## Working here
 
@@ -470,7 +473,7 @@ locket ssh laptop -- sh -c 'cd <clone> && nix develop -c cargo check -p daemon -
 - Tests are in-process Rust. Design them so the suite runs in seconds; test behaviour that will
   stay, not code likely to be replaced. No VM tests.
 - A locket is tested in one process, on Linux and macOS and in the build sandbox:
-  `bin/locket/src/deploy/locket.rs` runs `deploy`'s steps against hosts that each run
+  `crates/deploy/src/locket.rs` runs `deploy`'s steps against hosts that each run
   `daemon::test_utils::serve` on a `Platform` of the test's, over a `nix::test_utils::Store`
   (nix's worker protocol, in memory) and iroh on loopback.
 - The real machines alone show NixOS's switch, trial and boot counting, a Mac's launchd and
@@ -525,7 +528,8 @@ locket ssh laptop -- sh -c 'cd <clone> && nix develop -c cargo check -p daemon -
   empty.
 - Transience is `is_transient()` on each error, an exhaustive match delegating to its sources;
   retries, log levels, records and exit codes read nothing else.
-- `anyhow` in `bin/locket` and `daemon` only, `.context` naming the operation and its subject.
+- `anyhow` in `bin/locket`, `deploy` and `daemon` only, `.context` naming the operation and its
+  subject; a refusal a caller or test tells apart is a typed error in the chain (`deploy::Refusal`).
 - An expected condition is a plan line or a warning, never `error:`. A timeout or a lost
   observation is unknown, not failed: once the `Declaration` is appended, records decide.
 - An error is dropped only where its absence is the meaning, said in a comment; a cleanup's error
@@ -574,7 +578,7 @@ In flight, the credential's relay:
 | Release | Does |
 |---|---|
 | This | Reads a `Declaration` stating its relay (version 2) and writes version 1 |
-| Next | `deploy` states the relay (`Declaration::with_relay`), publishes a relay change through the old relay and has `diff` wait on each host's `Status` on the new one; deletes `bin/locket/src/credentials.rs`, its `Remote`, and the `credential` change of `diff` |
+| Next | `deploy` states the relay (`Declaration::with_relay`), publishes a relay change through the old relay and has `diff` wait on each host's `Status` on the new one; deletes `crates/deploy/src/credentials.rs`, its `Remote`, and the `credential` change of `diff` |
 | After | Reads version 2 alone and drops version 1's `Fields`/`First` |
 
 ## Release

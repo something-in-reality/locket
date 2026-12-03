@@ -1609,6 +1609,7 @@ dependencies = [
  "anstream",
  "anstyle",
  "anyhow",
+ "backon",
  "build",
  "closure",
  "daemon",

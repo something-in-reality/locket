@@ -14,6 +14,8 @@ workspace = true
 anstream = { workspace = true, features = ["auto"] }
 anstyle.workspace = true
 anyhow.workspace = true
+# Asking a restarted store host again until it answers.
+backon.workspace = true
 # The image a new machine boots, and the systems `deploy` evaluates.
 build.workspace = true
 # The closure of each host's derivation, which `deploy` adds to its store and a record names.
