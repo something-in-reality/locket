@@ -69,9 +69,7 @@ pub enum Error {
     },
     /// The root given derives another locket id than a host's membership names: the locket was
     /// created under another key.
-    #[error(
-        "mismatched key: it derives locket id {derived}, the locket's is {locked}; set `LOCKET_KEY` to the key the locket was created with"
-    )]
+    #[error("mismatched key: it derives locket id {derived}, not {locked}")]
     Root {
         /// The locket id the membership names.
         locked: Id<Locket>,
@@ -111,6 +109,7 @@ impl Error {
     pub fn help(&self) -> Option<&str> {
         match self {
             Error::Declared { help, .. } => help.as_deref(),
+            Error::Root { .. } => Some("set `LOCKET_KEY` to the key the locket was created with"),
             _ => None,
         }
     }

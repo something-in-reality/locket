@@ -188,7 +188,7 @@ fn role<'de, D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Vec<N
 
         fn visit_str<E: serde::de::Error>(self, host: &str) -> std::result::Result<Self::Value, E> {
             Err(E::custom(format!(
-                "unsupported host `{host}`: a role is a list of hosts, `[\"{host}\"]`"
+                "unsupported host `{host}`: expected a list, `[\"{host}\"]`"
             )))
         }
 
@@ -358,9 +358,10 @@ impl Document {
             self.locket.state_version.of(*class).is_some() && !classes.contains(class)
         }) {
             let class = class.as_str();
-            return Err(Error::declared(format!(
-                "unused `{class}` in `[locket] state-version`: the locket has no {class} host"
-            )));
+            return Err(Error::declared_with_help(
+                format!("unused `{class}` in `[locket] state-version`"),
+                format!("the locket has no {class} host"),
+            ));
         }
         for (host, declared) in &self.hosts {
             let modules = declared
@@ -547,11 +548,11 @@ mod tests {
             ),
             (
                 "store = \"a\"",
-                "unsupported host `a`: a role is a list of hosts, `[\"a\"]`",
+                "unsupported host `a`: expected a list, `[\"a\"]`",
             ),
             (
                 "store = [\"a\"]\nbuilder = \"b\"",
-                "unsupported host `b`: a role is a list of hosts, `[\"b\"]`",
+                "unsupported host `b`: expected a list, `[\"b\"]`",
             ),
             (
                 "store = [\"a\", \"b\", \"a\"]",
@@ -921,7 +922,7 @@ mod tests {
             (
                 "[roles]",
                 "state-version = { darwin = 6 }\n[roles]",
-                "unused `darwin` in `[locket] state-version`: the locket has no darwin host",
+                "unused `darwin` in `[locket] state-version`",
             ),
             (
                 "system = \"aarch64-linux\"",
