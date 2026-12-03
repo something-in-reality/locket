@@ -9,6 +9,7 @@ use std::sync::Arc;
 use identity::UserName;
 use iroh::endpoint::Connection;
 use iroh::protocol::{AcceptError, ProtocolHandler};
+use russh::kex;
 use tokio::io::AsyncWriteExt as _;
 use tokio::process::Command;
 use tracing::{debug, warn};
@@ -152,8 +153,9 @@ impl ProtocolHandler for Server {
 
 /// Returns the `sshd_config` of a server in `directory`.
 ///
-/// It admits `users` by the authorized user key alone and accepts `COLORTERM`. With `root` it also
-/// admits root and opens each session through PAM. Paths are quoted, as they may hold a space.
+/// It admits `users` by the authorized user key alone, takes `mlkem768x25519-sha256` as its one
+/// key exchange, and accepts `COLORTERM`. With `root` it also admits root and opens each session
+/// through PAM. Paths are quoted, as they may hold a space.
 fn sshd_config(directory: &Path, users: &[UserName], root: bool) -> String {
     let allowed = root
         .then_some("root")
@@ -174,6 +176,10 @@ fn sshd_config(directory: &Path, users: &[UserName], root: bool) -> String {
         Some(format!(
             "AllowUsers {}",
             allowed.collect::<Vec<_>>().join(" ")
+        )),
+        Some(format!(
+            "KexAlgorithms {}",
+            kex::MLKEM768X25519_SHA256.as_ref()
         )),
         Some(format!("ModuliFile {OPENSSH}/etc/ssh/moduli")),
         Some("Subsystem sftp internal-sftp".to_owned()),
@@ -205,6 +211,7 @@ mod tests {
             "HostKey \"/var/lib/locket/ssh/ssh_host_ed25519_key\"\n",
             "AuthorizedKeysFile \"/var/lib/locket/ssh/authorized_keys\"\n",
             "AuthenticationMethods publickey\n",
+            "KexAlgorithms mlkem768x25519-sha256\n",
             "AllowUsers root dyl\n",
             "Subsystem sftp internal-sftp\n",
             "AcceptEnv COLORTERM\n",
