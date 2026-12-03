@@ -554,6 +554,7 @@ fn outside(source: Source<'_>, what: &str, name: &Domain) -> Error {
 
 #[cfg(test)]
 mod tests {
+    use expect_test::expect;
     use serde_json::json;
 
     use super::*;
@@ -594,11 +595,8 @@ mod tests {
         let zero = serde_json::from_value::<Requirements>(json!({ "names": [], "dns": {},
             "ports": ["0-80/tcp"], "resend": {} }))
         .expect_err("port 0");
-        assert!(
-            zero.to_string()
-                .contains("invalid port `0-80/tcp`: port 0 is no port a firewall admits"),
-            "{zero}"
-        );
+        expect!["invalid port `0-80/tcp`: port 0 is no port a firewall admits"]
+            .assert_eq(&zero.to_string());
     }
 
     /// The records the locket `dev` states: an A record of `www.example.com`.

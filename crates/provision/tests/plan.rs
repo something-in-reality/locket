@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use expect_test::expect;
 use provision::forge::{self, Forge};
 use provision::{
     Change, Declared, Failure, Held, Keys, Kind, Listed, Listing, Note, Plan, Provider, Resource,
@@ -281,42 +282,35 @@ fn a_declaration_refuses_what_its_grammar_forbids() {
         text: "",
     };
     let cases = [
-        (
-            Source {
-                provider: "google",
-                ..project.clone()
-            },
-            "unknown provider `google` under `accounts/`: expected `cloudflare`, `github`, or \
-             `google-cloud`",
-        ),
-        (
-            Source {
-                text: "regions = \"x\"",
-                ..project.clone()
-            },
-            "failed to parse `accounts/google-cloud/acme-infra.toml`",
-        ),
-        (
-            Source {
-                account: "Locket_012",
-                ..project.clone()
-            },
-            "invalid account `Locket_012` of google-cloud",
-        ),
-        (
-            Source {
-                provider: "resend",
-                account: "012.dev",
-                ..project
-            },
-            "unsupported file `accounts/resend/012.dev.toml`: a host states each Resend domain it \
-             sends from as `locket.resend.<domain>`",
-        ),
+        Source {
+            provider: "google",
+            ..project.clone()
+        },
+        Source {
+            text: "regions = \"x\"",
+            ..project.clone()
+        },
+        Source {
+            account: "Locket_012",
+            ..project.clone()
+        },
+        Source {
+            provider: "resend",
+            account: "012.dev",
+            ..project
+        },
     ];
-    for (source, expected) in cases {
-        let refused = Declared::new([source]).expect_err(expected);
-        assert!(refused.to_string().contains(expected), "{refused}");
+    let mut rendered = String::new();
+    for source in cases {
+        let refused = Declared::new([source]).expect_err("a refused declaration");
+        rendered.push_str(&format!("{refused}\n"));
     }
+    expect![[r#"
+        unknown provider `google` under `accounts/`: expected `cloudflare`, `github`, or `google-cloud`
+        failed to parse `accounts/google-cloud/acme-infra.toml`
+        invalid account `Locket_012` of google-cloud: must be lower-case DNS labels joined by dots
+        unsupported file `accounts/resend/012.dev.toml`: a host states each Resend domain it sends from as `locket.resend.<domain>`
+    "#]].assert_eq(&rendered);
 }
 
 /// Returns what the zone `012.dev` holds: `listed`, its answers holding `unseen` unread.

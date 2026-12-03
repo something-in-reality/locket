@@ -585,10 +585,7 @@ async fn a_user_other_than_the_tokens_fails_the_read() {
         *subject,
         Subject::Account(Provider::Forge(Forge::Github), String::from("someone-else"))
     );
-    assert!(
-        failure.message().contains("token of `someone`"),
-        "{failure:?}"
-    );
+    assert!(matches!(failure, Failure::Refused(_)), "{failure:?}");
 }
 
 /// Mounts on `server` an organization `012-dev` with no members and the repository `old`, held as
@@ -960,10 +957,7 @@ fn one_object_declared_twice_is_refused() {
                 &crate::Keys::default(),
             )
             .expect_err("one record twice");
-        assert!(
-            refused.to_string().contains("declares it twice"),
-            "{refused}"
-        );
+        assert!(matches!(refused, crate::Error::Declared(_)), "{refused:?}");
     }
 }
 

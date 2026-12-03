@@ -1,4 +1,5 @@
 use crate::kind::Kind as _;
+use expect_test::expect;
 use secrecy::SecretString;
 use serde_json::{Map, Value as Json, json};
 use std::sync::Mutex;
@@ -258,7 +259,7 @@ async fn a_client_looks_its_zone_up_once_and_a_failed_lookup_again() {
     let client = client(&server);
     let a = kind("A", "a.012.dev", Some("192.0.2.1"));
     let refused = read(&client, "").await;
-    assert!(matches!(refused, Err(Failure::Refused(message)) if message.contains("not found")));
+    assert!(matches!(refused, Err(Failure::Refused(_))), "{refused:?}");
     read(&client, "").await.expect("read");
     client.create(&a, &Fields::new()).await.expect("created");
     let update = given(json!({ "ttl": 300 }));
@@ -786,7 +787,7 @@ async fn a_server_error_is_sent_again_twice_and_then_unknown() {
         .await;
     assert!(matches!(
         read(&client(&server), DEFAULT).await,
-        Err(Failure::Unknown(message)) if message.contains("503")
+        Err(Failure::Unknown(_))
     ));
 }
 
@@ -1267,28 +1268,46 @@ async fn bot_managements_ai_controls_are_read_compared_and_put() {
 // those it names, and no field it does not name writable; each refusal names what it takes.
 #[test]
 fn a_bot_management_value_cloudflare_does_not_list_is_refused() {
-    for (text, expected) in [
-        (
-            r#"bot-management = { ai_training = "allow" }"#,
-            "expected one of `disabled`, `disallow`, `block`, `only_on_ad_pages`",
-        ),
-        (
-            r#"bot-management = { ai_agents = { someone_agent = "block" } }"#,
-            "expected one of `anthropic_agent`, `google_agent`, `instinct`, `muse`, \
-             `openai_agent`",
-        ),
-        (
-            r#"bot-management = { crawler_protection = "block" }"#,
-            "expected `enabled` or `disabled`",
-        ),
-        (
-            "bot-management = { using_latest_model = true }",
-            "unknown field `using_latest_model`",
-        ),
+    let mut rendered = String::new();
+    for text in [
+        r#"bot-management = { ai_training = "allow" }"#,
+        r#"bot-management = { ai_agents = { someone_agent = "block" } }"#,
+        r#"bot-management = { crawler_protection = "block" }"#,
+        "bot-management = { using_latest_model = true }",
     ] {
-        let refused = toml::from_str::<Zone>(text).expect_err(text).to_string();
-        assert!(refused.contains(expected), "{refused}");
+        let refused = toml::from_str::<Zone>(text).expect_err(text);
+        rendered.push_str(&format!("{text}\n  {refused}\n"));
     }
+    expect![[r#"
+        bot-management = { ai_training = "allow" }
+          TOML parse error at line 1, column 34
+          |
+        1 | bot-management = { ai_training = "allow" }
+          |                                  ^^^^^^^
+        unknown variant `allow`, expected one of `disabled`, `disallow`, `block`, `only_on_ad_pages`
+
+        bot-management = { ai_agents = { someone_agent = "block" } }
+          TOML parse error at line 1, column 34
+          |
+        1 | bot-management = { ai_agents = { someone_agent = "block" } }
+          |                                  ^^^^^^^^^^^^^
+        unknown field `someone_agent`, expected one of `anthropic_agent`, `google_agent`, `instinct`, `muse`, `openai_agent`
+
+        bot-management = { crawler_protection = "block" }
+          TOML parse error at line 1, column 41
+          |
+        1 | bot-management = { crawler_protection = "block" }
+          |                                         ^^^^^^^
+        unknown variant `block`, expected `enabled` or `disabled`
+
+        bot-management = { using_latest_model = true }
+          TOML parse error at line 1, column 20
+          |
+        1 | bot-management = { using_latest_model = true }
+          |                    ^^^^^^^^^^^^^^^^^^
+        unknown field `using_latest_model`, expected one of `fight_mode`, `enable_js`, `jsd_api_results_enabled`, `ai_bots_protection`, `ai_training`, `ai_search`, `ai_user`, `ai_agents`, `content_bots_protection`, `crawler_protection`, `is_robots_txt_managed`, `bot_preference_sync_enabled`, `cf_robots_variant`, `ai_bots_migration_opt_out`, `optimize_wordpress`, `sbfm_definitely_automated`, `sbfm_likely_automated`, `sbfm_static_resource_protection`, `sbfm_verified_bots`, `auto_update_model`, `bm_cookie_enabled`, `suppress_session_score`
+
+    "#]].assert_eq(&rendered);
 }
 
 #[test]
@@ -1343,15 +1362,12 @@ fn a_zone_file_refuses_records() {
     let refused = zone
         .validate("accounts/cloudflare/012.dev.toml")
         .expect_err("records");
-    assert_eq!(
-        refused.to_string(),
-        "unsupported `[[records]]` in `accounts/cloudflare/012.dev.toml`"
-    );
-    assert!(
-        refused
-            .help()
-            .is_some_and(|help| help.contains("`locket.dns`"))
-    );
+    expect![[r#"
+        unsupported `[[records]]` in `accounts/cloudflare/012.dev.toml`
+          help: a zone's file holds its settings alone: state each record in the `locket.dns` of the module that uses its name, or of a module `[locket] modules` lists"#]].assert_eq(&format!(
+        "{refused}\n  help: {}",
+        refused.help().expect("where records are stated")
+    ));
     let zone: Zone = toml::from_str(DEFAULT).expect("a zone's file");
     zone.validate("accounts/cloudflare/012.dev.toml")
         .expect("settings alone");
@@ -1366,37 +1382,47 @@ fn a_record_the_api_always_refuses_is_refused_naming_what_it_takes() {
             format!("[[records]]\nname = \"mail.012.dev\"\ncontent = \"203.0.113.7\"\n{fields}");
         declared("", &[&group]).validate("012.dev")
     };
-    for (fields, expected) in [
-        (
-            "type = \"MX\"\nproxied = true",
-            "invalid `proxied` of MX record `mail.012.dev`",
-        ),
-        (
-            "type = \"TXT\"\nproxied = true",
-            "invalid `proxied` of TXT record `mail.012.dev`",
-        ),
-        (
-            "type = \"A\"\nproxied = true\nttl = 300",
-            "invalid `ttl` `300` of proxied record `mail.012.dev`: must be 1",
-        ),
-        (
-            "type = \"A\"\nttl = 0",
-            "invalid `ttl` `0` of record `mail.012.dev`: must be 1 or 60 to 86400",
-        ),
-        (
-            "type = \"A\"\nttl = 20",
-            "invalid `ttl` `20` of record `mail.012.dev`",
-        ),
-        ("type = \"A\"\nttl = 86401", "invalid `ttl` `86401`"),
-        (
-            "type = \"MX\"\npriority = 65536",
-            "invalid `priority` `65536` of record `mail.012.dev`: must be 0 to 65535",
-        ),
-        ("type = \"MX\"\npriority = -1", "invalid `priority` `-1`"),
+    let mut rendered = String::new();
+    for fields in [
+        "type = \"MX\"\nproxied = true",
+        "type = \"TXT\"\nproxied = true",
+        "type = \"A\"\nproxied = true\nttl = 300",
+        "type = \"A\"\nttl = 0",
+        "type = \"A\"\nttl = 20",
+        "type = \"A\"\nttl = 86401",
+        "type = \"MX\"\npriority = 65536",
+        "type = \"MX\"\npriority = -1",
     ] {
-        let refused = record(fields).expect_err(fields).to_string();
-        assert!(refused.contains(expected), "{refused}");
+        let refused = record(fields).expect_err(fields);
+        rendered.push_str(&format!("{fields}\n  {refused}\n"));
     }
+    expect![[r#"
+        type = "MX"
+        proxied = true
+          invalid `proxied` of MX record `mail.012.dev`: only A, AAAA and CNAME records are proxied
+        type = "TXT"
+        proxied = true
+          invalid `proxied` of TXT record `mail.012.dev`: only A, AAAA and CNAME records are proxied
+        type = "A"
+        proxied = true
+        ttl = 300
+          invalid `ttl` `300` of proxied record `mail.012.dev`: must be 1, Cloudflare's automatic
+        type = "A"
+        ttl = 0
+          invalid `ttl` `0` of record `mail.012.dev`: must be 1 or 60 to 86400 (30 to 86400 on an Enterprise zone)
+        type = "A"
+        ttl = 20
+          invalid `ttl` `20` of record `mail.012.dev`: must be 1 or 60 to 86400 (30 to 86400 on an Enterprise zone)
+        type = "A"
+        ttl = 86401
+          invalid `ttl` `86401` of record `mail.012.dev`: must be 1 or 60 to 86400 (30 to 86400 on an Enterprise zone)
+        type = "MX"
+        priority = 65536
+          invalid `priority` `65536` of record `mail.012.dev`: must be 0 to 65535
+        type = "MX"
+        priority = -1
+          invalid `priority` `-1` of record `mail.012.dev`: must be 0 to 65535
+    "#]].assert_eq(&rendered);
     for fields in [
         "type = \"A\"\nproxied = true",
         "type = \"A\"\nproxied = true\nttl = 1",

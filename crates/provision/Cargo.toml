@@ -83,6 +83,7 @@ secrecy.workspace = true
 strum.workspace = true
 
 [dev-dependencies]
+expect-test.workspace = true
 # A provider's API served on loopback, each exchange stated as the provider documents it.
 wiremock = "0.6.5"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }

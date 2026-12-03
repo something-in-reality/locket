@@ -8,6 +8,7 @@ use std::rc::Rc;
 use serde_json::{Value as Json, json};
 
 use super::{DMARC, DOMAINS, SEND, declaration, mark, pass, words};
+use crate::Error;
 use crate::declared::Declared;
 use crate::forge::{self, Forge};
 use crate::http::{Call, Failure};
@@ -191,10 +192,15 @@ async fn a_failure_stops_its_own_account_alone() {
     );
     let plan = accounts.plan().await;
     let (passed, lines) = pass(&accounts, &plan).await;
+    let Error::Stopped(stopped) = passed.expect_err("stopped") else {
+        panic!("the pass stops");
+    };
     assert_eq!(
-        passed.expect_err("stopped").to_string(),
-        "stopped: cloudflare/012.dev at cloudflare setting: plan failed; \
-         resend/012.dev failed at resend domain"
+        stopped,
+        [
+            "cloudflare/012.dev at cloudflare setting: plan failed",
+            "resend/012.dev failed at resend domain"
+        ]
     );
     assert_eq!(
         lines,
@@ -230,9 +236,12 @@ async fn a_change_the_provider_accepts_and_does_not_make_fails() {
     let bot = plan.entries().last().expect("bot management");
     assert_eq!(bot.detail(), "ai_bots_protection: disabled -> block");
     let (passed, lines) = pass(&accounts, &plan).await;
+    let Error::Stopped(stopped) = passed.expect_err("stopped") else {
+        panic!("the pass stops");
+    };
     assert_eq!(
-        passed.expect_err("stopped").to_string(),
-        "stopped: cloudflare/012.dev failed at cloudflare bot_management"
+        stopped,
+        ["cloudflare/012.dev failed at cloudflare bot_management"]
     );
     assert_eq!(
         lines,
@@ -260,9 +269,12 @@ async fn a_resource_changed_since_the_plan_is_left_alone() {
     let plan = accounts.plan().await;
     assert_eq!(words(&plan), ["resend/mail.012.dev/domain changes"]);
     let (passed, lines) = pass(&accounts, &plan).await;
+    let Error::Stopped(stopped) = passed.expect_err("left") else {
+        panic!("the pass stops");
+    };
     assert_eq!(
-        passed.expect_err("left").to_string(),
-        "stopped: resend/mail.012.dev/domain changed since the plan"
+        stopped,
+        ["resend/mail.012.dev/domain changed since the plan"]
     );
     assert_eq!(
         lines,
@@ -303,9 +315,12 @@ async fn a_removal_answered_absent_is_done_only_once_a_read_confirms_it() {
     let accounts = in_memory(&declaration, &[(Provider::Cloudflare, "012.dev", &still)]);
     let plan = accounts.plan().await;
     let (passed, lines) = pass(&accounts, &plan).await;
+    let Error::Stopped(stopped) = passed.expect_err("stopped") else {
+        panic!("the pass stops");
+    };
     assert_eq!(
-        passed.expect_err("stopped").to_string(),
-        "stopped: cloudflare/012.dev failed at cloudflare dns_record deletion"
+        stopped,
+        ["cloudflare/012.dev failed at cloudflare dns_record deletion"]
     );
     assert_eq!(
         lines,
@@ -366,9 +381,12 @@ async fn two_objects_of_one_name_block_their_kind_alone() {
     let accounts = in_memory(&declaration, &[(Provider::Cloudflare, "012.dev", &zone)]);
     let plan = accounts.plan().await;
     let (passed, lines) = pass(&accounts, &plan).await;
+    let Error::Stopped(stopped) = passed.expect_err("blocked") else {
+        panic!("the pass stops");
+    };
     assert_eq!(
-        passed.expect_err("blocked").to_string(),
-        "stopped: cloudflare/012.dev at cloudflare dns_record: plan failed"
+        stopped,
+        ["cloudflare/012.dev at cloudflare dns_record: plan failed"]
     );
     assert_eq!(
         lines,
@@ -527,9 +545,12 @@ async fn a_field_not_sent_that_changes_fails_the_update() {
     let accounts = in_memory(&declaration, &[(Provider::Cloudflare, "012.dev", &zone)]);
     let plan = accounts.plan().await;
     let (passed, lines) = pass(&accounts, &plan).await;
+    let Error::Stopped(stopped) = passed.expect_err("stopped") else {
+        panic!("the pass stops");
+    };
     assert_eq!(
-        passed.expect_err("stopped").to_string(),
-        "stopped: cloudflare/012.dev failed at cloudflare bot_management"
+        stopped,
+        ["cloudflare/012.dev failed at cloudflare bot_management"]
     );
     assert_eq!(
         lines,
@@ -557,9 +578,12 @@ async fn a_removal_whose_name_holds_another_object_is_left_alone() {
     let plan = accounts.plan().await;
     assert_eq!(words(&plan), ["github/012-dev/repository/old removed"]);
     let (passed, lines) = pass(&accounts, &plan).await;
+    let Error::Stopped(stopped) = passed.expect_err("left") else {
+        panic!("the pass stops");
+    };
     assert_eq!(
-        passed.expect_err("left").to_string(),
-        "stopped: github/012-dev/repository/old changed since the plan"
+        stopped,
+        ["github/012-dev/repository/old changed since the plan"]
     );
     assert_eq!(
         lines,
@@ -720,10 +744,14 @@ async fn a_pending_record_is_made_once_its_address_exists() {
     );
     let plan = accounts.plan().await;
     let (passed, _) = pass(&accounts, &plan).await;
+    let Error::Stopped(stopped) = passed.expect_err("stopped") else {
+        panic!("the pass stops");
+    };
     assert_eq!(
-        passed.expect_err("stopped").to_string(),
-        "stopped: google-cloud/acme-infra failed at google-cloud address, skipped google-cloud \
-         firewall, google-cloud instance; cloudflare/012.dev/dns_record/A/forge.012.dev \
-         still waits on google-cloud/acme-infra/address/us-central1/forge"
+        stopped,
+        [
+            "google-cloud/acme-infra failed at google-cloud address, skipped google-cloud firewall, google-cloud instance",
+            "cloudflare/012.dev/dns_record/A/forge.012.dev still waits on google-cloud/acme-infra/address/us-central1/forge"
+        ]
     );
 }

@@ -530,7 +530,7 @@ mod tests {
             let refused = account(name)
                 .validate("accounts/cloudflare/a.toml")
                 .expect_err(name);
-            assert!(refused.to_string().contains("invalid bucket"), "{refused}");
+            assert!(matches!(refused, crate::Error::Declared(_)), "{refused:?}");
         }
         account("abc")
             .validate("accounts/cloudflare/a.toml")

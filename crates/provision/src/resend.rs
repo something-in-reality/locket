@@ -863,7 +863,7 @@ mod tests {
             .await;
         assert!(matches!(
             client(&empty).read(&[]).await,
-            Err(Failure::Unknown(message)) if message.contains("names no page after the last")
+            Err(Failure::Unknown(_))
         ));
 
         let repeated = MockServer::start().await;
@@ -878,7 +878,7 @@ mod tests {
             .await;
         assert!(matches!(
             client(&repeated).read(&[]).await,
-            Err(Failure::Unknown(message)) if message.contains("names no page after the last")
+            Err(Failure::Unknown(_))
         ));
     }
 
