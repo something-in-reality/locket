@@ -1,6 +1,7 @@
 //! A build job: `locket build` submits a [`Job`], one builder of its platform takes it and
 //! reports how it ran as [`Run`]s, and the folds of both topics ([`Jobs`], [`Runs`]) decide what
-//! a builder takes next ([`next`]) and what it took and has yet to finish ([`held`]).
+//! a builder takes next ([`next`]), what it took and has yet to finish ([`held`]), and whether a
+//! job waits on another of its platform ([`running`]).
 //!
 //! A job names derivations the submitter evaluated, each with the closure of its `.drv` file,
 //! which the submitter provides as blobs until the job ends, as `deploy` provides a host's. A
@@ -211,6 +212,16 @@ pub fn next<'a>(
     })
 }
 
+/// Returns whether a builder runs an open job of `platform`, taken and unfinished: a builder
+/// takes one job at a time, so a job of the platform no builder has taken waits for it.
+#[must_use]
+pub fn running(jobs: &Jobs, runs: &Runs, platform: Platform) -> bool {
+    jobs.submitted.keys().any(|&job| {
+        let open = jobs.open(job).is_some_and(|(_, of, _)| of == platform);
+        open && runs.get(job).is_some_and(|taken| taken.finished.is_none())
+    })
+}
+
 /// Returns each open job `builder` took and has yet to finish, oldest first: what it runs again
 /// after its process starts.
 #[must_use]
@@ -281,6 +292,8 @@ mod tests {
         runs.insert(record(5, 7, taken(2)));
         runs.insert(record(6, 8, taken(2)));
         assert_eq!(next(&jobs, &runs), Some(3));
+        assert!(running(&jobs, &runs, Platform::Aarch64Linux));
+        assert!(!running(&jobs, &runs, Platform::X86_64Linux));
         assert_eq!(runs.newest(), Some(Offset::from(6)));
         let builder = SecretKey::from_bytes(&[7; 32]).public();
         let other = SecretKey::from_bytes(&[8; 32]).public();
@@ -309,6 +322,7 @@ mod tests {
                 .is_some_and(|taken| taken.finished.is_some())
         );
         assert!(held(&jobs, &runs, builder).is_empty());
+        assert!(!running(&jobs, &runs, Platform::Aarch64Linux));
         assert_eq!(runs.finished(builder).count(), 1);
         assert_eq!(runs.finished(other).count(), 0);
     }
