@@ -16,7 +16,7 @@ pub enum Error {
     #[error(transparent)]
     Store(#[from] iroh_blobs::api::Error),
     /// A peer was unreachable.
-    #[error("failed to connect to {provider}")]
+    #[error("failed to connect to `{provider}`")]
     Connect {
         /// The peer.
         provider: EndpointId,

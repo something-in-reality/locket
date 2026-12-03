@@ -256,7 +256,7 @@ impl Store {
                 DownloadProgressItem::ProviderFailed { id, .. } => {
                     failed += 1;
                     let elapsed = tried.map(|since| since.elapsed());
-                    debug!(provider = %id, ?elapsed, content = %content.hash, "a provider failed");
+                    debug!(provider = %id, ?elapsed, content = %content.hash, "provider failed");
                 }
                 DownloadProgressItem::Progress(_) | DownloadProgressItem::PartComplete { .. } => {
                     served = true;
@@ -331,7 +331,7 @@ impl Store {
             let Err(error) = try_join_all(observed).await else {
                 return Ok(());
             };
-            debug!(%peer, %error, "the observation failed; dialling again");
+            debug!(%peer, %error, "observation failed");
             connection.close(0u32.into(), b"observation failed");
             connection = self.redial(peer).await;
         }
@@ -342,7 +342,7 @@ impl Store {
         loop {
             match self.endpoint.connect(peer, ALPN).await {
                 Ok(connection) => return connection,
-                Err(error) => debug!(%peer, %error, "failed to dial again"),
+                Err(error) => debug!(%peer, %error, "failed to redial"),
             }
             tokio::time::sleep(REDIAL).await;
         }
@@ -404,7 +404,7 @@ async fn held(remote: &Remote, connection: Connection, hash: Hash) -> io::Result
     }
     Err(io::Error::new(
         io::ErrorKind::UnexpectedEof,
-        format!("observation of `{hash}` ended before the peer held it"),
+        format!("observation of `{hash}` ended before peer held it"),
     ))
 }
 
