@@ -64,6 +64,7 @@
 //! nixpkgs       = "github:NixOS/nixpkgs/nixos-unstable"
 //! nix-darwin    = "github:nix-darwin/nix-darwin"
 //! state-version = { nixos = "26.11", darwin = 6 }
+//! modules       = ["zones"]   # what the locket holds beside its hosts
 //!
 //! [roles]
 //! store   = ["dev"]       # the object store; the first holds the log
@@ -83,7 +84,8 @@
 //!
 //! `[locket]` states the inputs and the `state-version` of each class of host the locket has, the
 //! release its first hosts of the class were installed with; `deploy` names the one to state where
-//! it is missing. Every role is a list of hosts, and [`Role::definition`] states what each does
+//! it is missing. Its `modules` are the modules whose parts' `locket` module states what the
+//! locket holds beside its hosts, such as a DNS record that uses no host's name; none when absent. Every role is a list of hosts, and [`Role::definition`] states what each does
 //! and requires. A host lists all its modules, users and apps: `users` are the accounts on the
 //! host, and none means no accounts; `apps` are the apps the host runs, and none means no apps.
 //!
@@ -97,8 +99,9 @@
 //! A module, `modules/<module>/`, is a folder of parts and holds nothing else. A part is
 //! `<part>.nix`, or `<part>/default.nix` beside its data: `home/`, plain files placed in each
 //! user's home; `secrets/<name>.secret`; and any file its `default.nix` reads. A user's folder is
-//! one part, whose `home/` goes to that user alone. Each part is `{ inputs?; nixos?; darwin?; }`,
-//! ordinary NixOS and nix-darwin modules:
+//! one part, whose `home/` goes to that user alone. Each part is
+//! `{ inputs?; nixos?; darwin?; locket?; }`: flake inputs, ordinary NixOS and nix-darwin modules,
+//! and, in a module `[locket] modules` lists, a module of what the locket holds beside its hosts:
 //!
 //! ```nix
 //! # modules/shell/zsh.nix
@@ -147,9 +150,32 @@
 //! }
 //! ```
 //!
-//! A sealed secret reaches only the hosts that name it, sealed again for each. A service's secret
-//! is readable by root, which hands it to the service as a systemd credential; a user's by that
-//! user alone.
+//! A host has one kind per name:
+//!
+//! | Kind | Value | File |
+//! |---|---|---|
+//! | `"sealed"` | The own `<part>/secrets/<name>.secret` of exactly one listed module, unique across the module's parts | Yes |
+//! | `"derived"` | `Seed<Host>::derived_secret(name)`: a BLAKE3 label, 64 hex digits | None |
+//! | `"ed25519"` | `Seed<Host>::ed25519_key(name)`, PKCS#8 v1 PEM (RFC 8410). A `locket.dns` record with `dkim = "<name>"` publishes its public key (RFC 8463) | None |
+//!
+//! `locket.secrets.<name>` gives each user the host lists their own
+//! `users/<user>/secrets/<name>.secret`, else a listed module's, and nothing without either. A
+//! sealed secret reaches only the hosts that name it:
+//!
+//! 1. [`Locket::open`] rekeys every candidate for each host ([`Readable`]), with associated data
+//!    `[source, placement]`.
+//! 2. The class's secrets module keeps the named ones in `locket.process.secrets`, each service
+//!    secret once by name as `protocol::process::Secret`; no other reaches the closure.
+//! 3. The opener refuses a secret whose placement is not where it writes it.
+//!
+//! | Secret | Placed at, on NixOS | Readable by |
+//! |---|---|---|
+//! | A service's | `/run/locket/<name>` | root; loaded as the unit's credential, and the unit restarts when a sealed one changes |
+//! | A user's | `/run/locket/<user>/<name>`, linked at `path` in the home | The user alone |
+//!
+//! On NixOS the oneshot `locket-secrets.service` alone opens them, on a ramfs behind
+//! `/run/locket`. A Mac's process opens them at its start, in its state directory. `diff` notes
+//! missing and unread files.
 //!
 //! # Examples
 //!

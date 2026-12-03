@@ -159,30 +159,8 @@ evaluates each host through the generated flake.
 ### Secrets
 
 A host reads only the secrets its configuration names, and only its listed modules' and users'
-own. One kind per name per host.
-
-| Kind | Value | File |
-|---|---|---|
-| `"sealed"` | The own `<part>/secrets/<name>.secret` of exactly one listed module, unique across the module's parts | Yes |
-| `"derived"` | `Seed<Host>::derived_secret(name)`: a BLAKE3 label, 64 hex digits | None |
-| `"ed25519"` | `Seed<Host>::ed25519_key(name)`, PKCS#8 v1 PEM (RFC 8410). A `locket.dns` record with `dkim = "<name>"` publishes its public key (RFC 8463) | None |
-
-`locket.secrets.<name>` gives each user the host lists their own
-`users/<user>/secrets/<name>.secret`, else a listed module's, and nothing without either.
-
-1. `declaration` rekeys every candidate for each host (`Readable`, with associated data
-   `[source, placement]`).
-2. The class's secrets module keeps the named ones in `locket.process.secrets`, each service
-   secret once by name as `process::Secret`; no other reaches the closure.
-3. The opener refuses a secret whose placement is not where it writes it.
-
-| Secret | Placed at | Readable by |
-|---|---|---|
-| A service's | `/run/locket/<name>` | root; loaded as the unit's credential, and the unit restarts when a sealed one changes |
-| A user's | `/run/locket/<user>/<name>`, linked at `path` in the home | The user alone |
-
-On NixOS the oneshot `locket-secrets.service` alone opens them, on a ramfs behind `/run/locket`.
-A Mac's process opens its primary user's at its start. `diff` notes missing and unread files.
+own: `declaration` rekeys each for the host, `build`'s modules keep the named ones in its closure,
+and the host's opener places them (`declaration`).
 
 ### Accounts
 
