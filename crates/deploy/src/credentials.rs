@@ -60,7 +60,7 @@ impl<'a> Credentials<'a> {
             let (locket, endpoint, host) = (Arc::clone(&locket), endpoint.clone(), host.clone());
             async move {
                 let seed = locket.child(&host);
-                let session = crate::ssh::session(&endpoint, &seed, &host, "root").await?;
+                let session = crate::reach::session(&endpoint, &seed, &host, "root").await?;
                 let sink = tokio::io::sink;
                 let exit = session.exec(&argv, &input[..], sink(), sink()).await;
                 // The command has ended: a connection that fails to close carries nothing more.

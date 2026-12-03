@@ -24,8 +24,8 @@ use protocol::{Change, Declaration, Diagnostic, Folds, Outcome, Phase};
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 
+use crate::QUIET;
 use crate::credentials::Held;
-use crate::deploy::QUIET;
 use crate::layout::{self, Count, Detail, Heading, Layout, Line, Mark, Table};
 use crate::live::{Bar, Live};
 
@@ -382,7 +382,7 @@ pub(crate) async fn follow(
             tracing::info!(%newer, "newer declaration supersedes report");
             bars.into_values().for_each(Bar::clear);
             eprintln!("a newer deploy replaced this one");
-            crate::advise("run `locket status` to follow it");
+            crate::shell::advise("run `locket status` to follow it");
             return Ok(Some(outcome));
         }
         let ended = || anyhow!("log connection closed");
@@ -519,7 +519,7 @@ mod tests {
     use protocol::{Deploy, Deploys, Status, Statuses};
 
     use super::*;
-    use crate::deploy::tests::{
+    use crate::tests::{
         A, B, PROCESS, declaration, deploy, id, name, plain, record, status, system,
     };
 

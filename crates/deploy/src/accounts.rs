@@ -341,7 +341,7 @@ pub(super) mod tests {
     const ZONE: &str = "esther-research.org";
 
     /// The TXT record's content, as long as the one that widened every line.
-    pub(in crate::deploy) const VERIFICATION: &str =
+    pub(crate) const VERIFICATION: &str =
         "\"google-site-verification=NhmJ3sOM0Ewtlb2F9DEd5v85qArUdsqt7BOJXXBYGGI\"";
 
     /// Returns the address of the object of `kind` at `key` in `account` of `provider`.
@@ -355,17 +355,17 @@ pub(super) mod tests {
     }
 
     /// Returns the zone's setting `id`.
-    pub(in crate::deploy) fn setting(id: &str) -> Address {
+    pub(crate) fn setting(id: &str) -> Address {
         at("cloudflare", ZONE, "setting", id)
     }
 
     /// Returns the zone's TXT record at its apex, the one of its type at its name.
-    pub(in crate::deploy) fn verification() -> Address {
+    pub(crate) fn verification() -> Address {
         at("cloudflare", ZONE, "dns_record", &format!("TXT/{ZONE}"))
     }
 
     /// Returns the zone's bot management.
-    pub(in crate::deploy) fn bot() -> Address {
+    pub(crate) fn bot() -> Address {
         at("cloudflare", ZONE, "bot_management", ZONE)
     }
 
@@ -391,7 +391,7 @@ pub(super) mod tests {
 
     /// The accounts of the owner's run: one Cloudflare zone, whose TXT record is new, whose bot
     /// management changes two fields and three settings one each, and two objects unchanged.
-    pub(in crate::deploy) fn esther() -> Accounts<'static> {
+    pub(crate) fn esther() -> Accounts<'static> {
         let value = |value: &str| fields(json!({ "value": value }));
         let update = |address, held, declared| {
             Entry::shown(
@@ -429,7 +429,7 @@ pub(super) mod tests {
 
     /// Accounts of one GitHub owner whose plan creates a repository and whose token does not
     /// open, so an apply of them reads nothing and fails the section.
-    pub(in crate::deploy) fn unopened() -> Accounts<'static> {
+    pub(crate) fn unopened() -> Accounts<'static> {
         let files = BTreeMap::from([(
             (String::from("github"), String::from("012-dev")),
             "[repositories.website]\ndescription = \"012.dev\""
@@ -454,7 +454,7 @@ pub(super) mod tests {
     }
 
     /// Accounts with no account.
-    pub(in crate::deploy) fn empty() -> Accounts<'static> {
+    pub(crate) fn empty() -> Accounts<'static> {
         section(Plan::default())
     }
 

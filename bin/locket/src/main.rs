@@ -19,23 +19,16 @@
 //! so (`job`).
 
 mod cost;
-mod create;
-mod credentials;
+#[cfg(target_os = "macos")]
 mod darwin;
-mod deploy;
 mod job;
 mod key;
-mod layout;
-mod live;
 mod logs;
 mod new;
-mod reach;
 mod read;
-mod report;
 mod seal;
 mod settings;
 mod ssh;
-mod status;
 mod terminal;
 mod token;
 mod update;
@@ -50,9 +43,10 @@ use clap::{CommandFactory as _, FromArgMatches as _, Parser, Subcommand};
 use clap_complete::CompleteEnv;
 use identity::Name;
 
-use crate::deploy::Verb;
 use crate::settings::{HostRef, Settings};
 use crate::ssh::Target;
+use deploy::Verb;
+use deploy::shell::{Closed, failed};
 
 /// The styles of the help and of clap's errors.
 const STYLES: Styles = Styles::styled()
@@ -60,71 +54,9 @@ const STYLES: Styles = Styles::styled()
     .usage(AnsiColor::Green.on_default().bold())
     .literal(AnsiColor::Cyan.on_default().bold())
     .placeholder(AnsiColor::Cyan.on_default())
-    .error(AnsiColor::Red.on_default().bold())
+    .error(deploy::shell::ERROR)
     .valid(AnsiColor::Cyan.on_default().bold())
     .invalid(AnsiColor::Yellow.on_default().bold());
-
-/// The label `error:` that opens a failure on standard error, in the style of clap's errors.
-struct Error;
-
-impl std::fmt::Display for Error {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let style = STYLES.get_error();
-        write!(f, "{style}error:{style:#}")
-    }
-}
-
-/// A failure with what its reader can do, which follows it as its own `help:` line, as rustc
-/// prints one.
-#[derive(Debug, thiserror::Error)]
-#[error("{message}")]
-pub(crate) struct Help {
-    message: String,
-    help: String,
-}
-
-impl Help {
-    /// Returns the failure `message` with `help`.
-    pub(crate) fn new(message: impl Into<String>, help: impl Into<String>) -> Help {
-        Help {
-            message: message.into(),
-            help: help.into(),
-        }
-    }
-}
-
-/// Returns the help of the first error in `error`'s chain that carries one.
-fn help(error: &anyhow::Error) -> Option<&str> {
-    error.chain().find_map(|cause| {
-        let declared = cause.downcast_ref::<declaration::Error>();
-        (cause.downcast_ref::<Help>().map(|help| help.help.as_str()))
-            .or_else(|| declared.and_then(declaration::Error::help))
-    })
-}
-
-/// Prints `error` on standard error after `error:` and `subject`: its message, then its causes,
-/// then its help as a line of its own.
-pub(crate) fn failed(subject: &str, error: &anyhow::Error) {
-    anstream::eprintln!("{Error} {subject}{error:?}");
-    if let Some(help) = help(error) {
-        advise(help);
-    }
-}
-
-/// Returns `error` as `failed` prints it: its chain, then its help on a line of its own.
-#[cfg(test)]
-pub(crate) fn rendered(error: &anyhow::Error) -> String {
-    match help(error) {
-        Some(help) => format!("{error:?}\nhelp: {help}"),
-        None => format!("{error:?}"),
-    }
-}
-
-/// Prints `help` to standard error as rustc prints advice: a line of its own after `help:`.
-pub(crate) fn advise(help: &str) {
-    let style = anstyle::Style::new().bold();
-    anstream::eprintln!("{style}help:{style:#} {help}");
-}
 
 /// Where the help sends its reader for the commands it does not list.
 const PLUMBING: &str = "See 'locket help --all' for the commands hosts run.";
@@ -555,17 +487,19 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
             yes,
             reboot,
         } => {
-            let verb = Verb::Deploy { ask: !yes, reboot };
-            return deploy::run(settings, &settings::key()?, locket, verb).await;
+            return run_verb(settings, locket, Verb::Deploy { ask: !yes, reboot }).await;
         }
-        Command::Diff { locket } => {
-            return deploy::run(settings, &settings::key()?, locket, Verb::Diff).await;
-        }
+        Command::Diff { locket } => return run_verb(settings, locket, Verb::Diff).await,
         Command::Status {
             locket,
             watch,
             long,
-        } => status::run(settings, locket.as_ref(), watch, long).await?,
+        } => {
+            let source = settings.source(locket.as_ref())?;
+            let declared = source.hosts()?;
+            let reach = source.reach(&settings::root()?).await?;
+            deploy::status::run(&reach, declared.as_ref(), watch, long).await?;
+        }
         Command::Ssh { host, command } => return ssh::run(settings, host, &command).await,
         Command::New {
             app: Some(NewApp::App { name }),
@@ -620,20 +554,20 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Standard output's reader left, as `locket log | head` does: the commands that print records
-/// stop, and the process exits 0.
-#[derive(Debug, thiserror::Error)]
-#[error("standard output closed")]
-pub(crate) struct Closed;
-
-/// Returns `error`, a failed write to standard output, as [`Closed`] when its reader left, and
-/// as itself otherwise.
-pub(crate) fn output(error: io::Error) -> anyhow::Error {
-    if error.kind() == io::ErrorKind::BrokenPipe {
-        Closed.into()
-    } else {
-        anyhow::Error::from(error).context("failed to write to standard output")
-    }
+/// Runs `verb` over locket `locket`, or the only one, in the directory `settings` finds, under
+/// the key ([`deploy::run`]).
+///
+/// # Errors
+///
+/// The directory failing to be found or read, and the key failing to read.
+async fn run_verb(
+    settings: &Settings,
+    locket: Option<Name>,
+    verb: Verb,
+) -> anyhow::Result<ExitCode> {
+    let top = settings.top()?;
+    let declared = settings.declared(&top, locket.as_ref())?;
+    Ok(deploy::run(&top, declared, &settings::root()?, verb).await)
 }
 
 #[cfg(test)]
@@ -648,15 +582,6 @@ mod tests {
 
     fn command(line: &[&str]) -> Command {
         parse(line).expect("the line parses").command
-    }
-
-    #[test]
-    fn only_a_closed_output_is_closed() {
-        let closed = output(io::ErrorKind::BrokenPipe.into()).context("failed to print");
-        assert!(closed.is::<Closed>());
-        assert!(!output(io::ErrorKind::StorageFull.into()).is::<Closed>());
-        let elsewhere = anyhow::Error::from(io::Error::from(io::ErrorKind::BrokenPipe));
-        assert!(!elsewhere.is::<Closed>());
     }
 
     // The help lists the commands a person runs, in their order, under one heading, and points

@@ -34,10 +34,10 @@ use protocol::job::{self, Job, Jobs, Run, Runs, State, Target};
 use protocol::{Declaration, Topology};
 use tokio::signal::unix::{SignalKind, signal};
 
-use crate::Help;
-use crate::create::Disks;
-use crate::reach::{self, Reach};
 use crate::settings::{self, HostRef, Settings, Source};
+use deploy::create::Disks;
+use deploy::reach::{self, Reach};
+use deploy::shell::Help;
 
 /// How long a submitted job waits for a builder to take it while no builder of its platform runs
 /// another job.
@@ -263,7 +263,7 @@ async fn realise(
     let platform = place.platform;
     let membership = place.source.membership(place.root)?;
     let locket = membership.name();
-    let probe = Reach::at(place.root, place.source).await?;
+    let probe = place.source.reach(place.root).await?;
     let (log, _) = probe.log();
     let newest = probe.close_after(newest(&log)).await;
     let newest = match newest {

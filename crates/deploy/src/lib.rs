@@ -1,7 +1,11 @@
-//! `locket diff` and `locket deploy`: two independent sections, the machines and the accounts,
-//! each planned and printed; `deploy` then asks once whether to make the changes, unless told
-//! not to ask, and publishes each. A failure of one section
-//! is reported and the other runs on, and the exit status says whether either failed.
+//! `locket diff`, `locket deploy` and `locket status`: the deploy pipeline, and what it prints.
+//!
+//! [`run`] runs `diff` or `deploy` ([`Verb`]): two independent sections, the machines and the
+//! accounts, each planned and printed; `deploy` then asks once whether to make the changes,
+//! unless told not to ask, and publishes each. A failure of one section is reported and the
+//! other runs on, and the exit status says whether either failed. [`status::run`] prints the
+//! hosts' table from the log. [`reach`] is how every verb reaches the locket, [`layout`] how
+//! lines fit a terminal, and [`shell`] how a failure prints.
 //!
 //! The accounts section ([`Accounts`]) needs the root seed and `accounts/` alone: it plans what
 //! each account holds against its declaration and makes the changes, before the machines' are
@@ -64,19 +68,27 @@ use tokio::sync::oneshot;
 
 use build::{Evaluate, Requirements, SystemConfiguration};
 
-use crate::Help;
-use crate::create::{self, Disks};
+use crate::create::Disks;
 use crate::credentials::{Credentials, Held};
-use crate::darwin::{self, Mac};
-use crate::layout::{self, Count, Layout, Mark};
+use crate::layout::{Count, Layout, Mark};
 use crate::live::Live;
+use crate::mac::Mac;
 use crate::reach::{Reach, warn_skipped};
-use crate::report::{self, Against, Diagnostics, Followed, Machines, Report, Summary};
-use crate::settings::{self, Settings};
+use crate::report::{Against, Diagnostics, Followed, Machines, Report, Summary};
+use crate::shell::Help;
 
 mod accounts;
+pub mod create;
+mod credentials;
+pub mod layout;
+mod live;
 #[cfg(test)]
 mod locket;
+mod mac;
+pub mod reach;
+mod report;
+pub mod shell;
+pub mod status;
 
 use accounts::Accounts;
 
@@ -100,7 +112,7 @@ const USAGE: u8 = 2;
 /// The verb [`run`] runs: `diff`, which prints the plans, or `deploy`, which prints and publishes
 /// them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Verb {
+pub enum Verb {
     /// Print the plans, and change nothing: `locket diff`.
     Diff,
     /// Print and publish the plans: `locket deploy`, which asks first where `ask` holds and the
@@ -155,44 +167,37 @@ impl Written {
     }
 }
 
-/// Runs `verb` over locket `locket`, or the only one, in the directory `settings` finds: reads
-/// the key at `key`, plans both sections at once, prints them, and under [`Verb::Deploy`] publishes each.
-/// A chain that holds no locket has an empty machines section. Returns the run's exit code: a
-/// failure unless both sections succeed.
-///
-/// # Errors
-///
-/// The locket failing to be found, and the key failing to read, which both sections need.
-pub(crate) async fn run(
-    settings: &Settings,
-    key: &Path,
-    locket: Option<Name>,
+/// Runs `verb` in the directory `infrastructure` under the key `root` over the locket
+/// `declared` names, its name and file, or none: plans both sections at once, prints them, and
+/// under [`Verb::Deploy`] publishes each. A chain that holds no locket has an empty machines
+/// section. Returns the run's exit code: a failure unless both sections succeed.
+pub async fn run(
+    infrastructure: &Path,
+    declared: Option<(Name, PathBuf)>,
+    root: &Seed<Root>,
     verb: Verb,
-) -> Result<ExitCode> {
-    let infrastructure = settings.top()?;
+) -> ExitCode {
     let layout = Layout::stdout();
-    let declared = settings.declared(&infrastructure, locket.as_ref())?;
     let written = declared
         .as_ref()
-        .map(|(_, file)| Written::new(&infrastructure, file));
-    let root = settings::read(key)?;
+        .map(|(_, file)| Written::new(infrastructure, file));
     let live = Live::new(&layout);
-    let accounts = |hosts| Accounts::plan(&infrastructure, &root, hosts, None, &layout, &live);
-    let (declaration, reach, mut daemon) = match open(declared.as_ref(), &root).await {
+    let accounts = |hosts| Accounts::plan(infrastructure, root, hosts, None, &layout, &live);
+    let (declaration, reach, mut daemon) = match open(declared.as_ref(), root).await {
         Ok(Some(opened)) => opened,
         Ok(None) => {
             let accounts = accounts(None).await;
             let sections = sections(Ok(None), accounts, nothing, &written, verb, layout, &live);
-            return Ok(sections.await.0);
+            return sections.await.0;
         }
         Err(error) => {
             let accounts = accounts(None).await;
             let sections = sections(Err(error), accounts, nothing, &written, verb, layout, &live);
-            return Ok(sections.await.0);
+            return sections.await.0;
         }
     };
     let applied = reach.close_after(async {
-        let flake = build::Flake::new(&mut daemon, &declaration, &infrastructure)
+        let flake = build::Flake::new(&mut daemon, &declaration, infrastructure)
             .await
             .context("failed to lock the locket's flake and add it to the store");
         let declaration = &declaration;
@@ -205,9 +210,9 @@ pub(crate) async fn run(
                 return sections.await.0;
             }
         };
-        let credentials = Credentials::new(declaration, &root, reach.endpoint().clone());
-        let disks = Disks::new(&flake, &root);
-        let nodename = darwin::nodename();
+        let credentials = Credentials::new(declaration, root, reach.endpoint().clone());
+        let disks = Disks::new(&flake, root);
+        let nodename = mac::nodename();
         let mac = Mac::find(&disks, &nodename);
         if mac.is_none() && cfg!(target_os = "macos") {
             eprintln!(
@@ -227,7 +232,7 @@ pub(crate) async fn run(
                 requirements: &required.requirements,
             });
             let accounts =
-                Accounts::plan(&infrastructure, &root, hosts, Some(&disks), &layout, &live).await;
+                Accounts::plan(infrastructure, root, hosts, Some(&disks), &layout, &live).await;
             let cloud = accounts.as_ref().map(Accounts::created);
             creates.send(cloud.unwrap_or_default()).ok();
             accounts
@@ -262,7 +267,7 @@ pub(crate) async fn run(
         );
         sections.await.0
     });
-    Ok(applied.await)
+    applied.await
 }
 
 /// Opens the locket `declared` names, its name and directory, under `root`: its declaration,
@@ -275,7 +280,8 @@ async fn open(
     let Some((_, dir)) = declared else {
         return Ok(None);
     };
-    let declaration = settings::open(dir, root)?;
+    let declaration = declaration::Locket::open(dir, root)
+        .with_context(|| format!("failed to read the locket in `{}`", dir.display()))?;
     let installed = Membership::read(MEMBERSHIP)?;
     held(installed.as_ref(), &declaration.membership())?;
     let daemon = Daemon::connect(Daemon::SOCKET).await.with_context(|| {
@@ -284,7 +290,7 @@ async fn open(
             Daemon::SOCKET
         )
     })?;
-    let endpoint = crate::reach::endpoint(&declaration.membership());
+    let endpoint = reach::endpoint(&declaration.membership());
     let reach = Reach::declared(&declaration, root, endpoint).await?;
     Ok(Some((declaration, reach, daemon)))
 }
@@ -319,7 +325,7 @@ fn reported<T>(
 ) -> Option<T> {
     result
         .inspect_err(|error| {
-            crate::failed(&format!("{section}: "), error);
+            shell::failed(&format!("{section}: "), error);
             failed.insert(section);
         })
         .ok()
@@ -397,7 +403,7 @@ async fn sections<'a>(
                 return (ExitCode::FAILURE, Summary::default());
             }
             Err(error) => {
-                crate::failed("", &error);
+                shell::failed("", &error);
                 return (ExitCode::from(USAGE), Summary::default());
             }
         }
@@ -650,7 +656,7 @@ impl<'a> Context<'a> {
             .map(|host| layout::Name::from(host.as_str()))
             .collect();
         let table = layout.table(&names);
-        let nodename = darwin::nodename();
+        let nodename = mac::nodename();
         let guests: BTreeSet<Name> = mac
             .iter()
             .flat_map(Mac::guests)
@@ -2050,9 +2056,8 @@ pub(crate) mod tests {
         let key = infrastructure.path().join("key");
         let hex: String = (0u8..32).map(|byte| format!("{byte:02x}")).collect();
         fs_err::write(&key, hex).expect("the known-answer key");
-        let settings = Settings {
-            directory: Some(infrastructure.path().to_owned()),
-        };
+        let root = Seed::<Root>::read(&key).expect("the key");
+        let top = infrastructure.path();
         for verb in [
             Verb::Diff,
             Verb::Deploy {
@@ -2060,23 +2065,17 @@ pub(crate) mod tests {
                 reboot: false,
             },
         ] {
-            let code = run(&settings, &key, None, verb).await.expect("a run");
+            let code = run(top, None, &root, verb).await;
             assert_eq!(code, ExitCode::SUCCESS, "{verb:?}");
         }
         let cloudflare = infrastructure.path().join("accounts/cloudflare");
         fs_err::create_dir_all(&cloudflare).expect("the provider");
         fs_err::write(cloudflare.join("012.dev.toml"), "").expect("an account");
-        let code = run(
-            &settings,
-            &key,
-            None,
-            Verb::Deploy {
-                ask: true,
-                reboot: false,
-            },
-        )
-        .await
-        .expect("a run");
+        let deploy = Verb::Deploy {
+            ask: true,
+            reboot: false,
+        };
+        let code = run(top, None, &root, deploy).await;
         assert_eq!(code, ExitCode::FAILURE);
     }
 

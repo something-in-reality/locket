@@ -1209,7 +1209,7 @@ fn write(declared: &Path, log: &str, modules: &BTreeMap<String, Vec<String>>, us
 /// Opens the declaration in `declared` under `root`.
 fn open(declared: &Path, root: &Seed<Root>) -> declaration::Locket {
     let path = declared.join("chain").join(format!("{CLUSTER}.toml"));
-    settings::open(&path, root).expect("the declaration")
+    declaration::Locket::open(&path, root).expect("the declaration")
 }
 
 /// Runs `scenario` on a fixture, `deploy`'s warnings and the test's own kept.

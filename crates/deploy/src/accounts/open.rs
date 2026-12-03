@@ -15,13 +15,13 @@ use provision::google_cloud;
 /// The locket's hosts, evaluated: the locket, the records the `locket.dns` of its
 /// `[locket] modules` states, and what each of its hosts requires of the accounts, by name.
 #[derive(Debug, Clone, Copy)]
-pub(in crate::deploy) struct Evaluated<'a> {
+pub(crate) struct Evaluated<'a> {
     /// The locket.
-    pub(in crate::deploy) locket: &'a Locket,
+    pub(crate) locket: &'a Locket,
     /// The records its modules state.
-    pub(in crate::deploy) records: &'a Records,
+    pub(crate) records: &'a Records,
     /// What each host requires.
-    pub(in crate::deploy) requirements: &'a BTreeMap<Name, Requirements>,
+    pub(crate) requirements: &'a BTreeMap<Name, Requirements>,
 }
 
 /// Reads the accounts `accounts/` declares in the declaration `infrastructure`, and opens each

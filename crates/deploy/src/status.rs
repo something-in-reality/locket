@@ -30,12 +30,11 @@ use protocol::fold::Ref;
 use protocol::{Counts, Failure, Folds, Phase, Progresses, Stage};
 use tokio::time::sleep;
 
-use crate::darwin;
 use crate::layout::Layout;
 use crate::live::{Block, Live};
+use crate::mac;
 use crate::reach::{Reach, warn_skipped};
 use crate::report::version;
-use crate::settings::{self, Settings, Source};
 
 /// The columns between one cell and the next.
 const GAP: usize = 3;
@@ -273,32 +272,28 @@ fn rows(
     hosts
         .map(|(name, &id)| {
             let entry = declared.and_then(|declared| declared.get(name));
-            let here = darwin::names(nodename, name);
+            let here = mac::names(nodename, name);
             row(name, id, here, entry, folds, records, now)
         })
         .collect()
 }
 
-/// Folds the `declaration`, `deploy`, `status`, `progress` and `load` topics, and prints the table of the
-/// hosts the newest declaration names, once, or with `watch` redrawn as records arrive until
-/// interrupted. Where it runs and each description come from the locket's file, when `status`
-/// runs among the locket's files.
-pub(crate) async fn run(
-    settings: &Settings,
-    locket: Option<&Name>,
+/// Folds the `declaration`, `deploy`, `status`, `progress` and `load` topics through `reach`,
+/// and prints the table of the hosts the newest declaration names, once, or with `watch` redrawn
+/// as records arrive until interrupted. Where it runs and each description come from `declared`,
+/// the hosts of the locket's file, when `status` runs among the locket's files.
+///
+/// # Errors
+///
+/// The log failing to fold, standard output failing to write, and the interrupt failing to be
+/// listened for.
+pub async fn run(
+    reach: &Reach,
+    declared: Option<&BTreeMap<Name, Declared>>,
     watch: bool,
     long: bool,
 ) -> Result<()> {
-    let source = settings.source(locket)?;
-    let declared = match &source {
-        Source::Files { file, .. } => Some(
-            declaration::hosts(file)
-                .with_context(|| format!("failed to read `{}`", file.display()))?,
-        ),
-        Source::Membership(_) => None,
-    };
-    let nodename = darwin::nodename();
-    let reach = Reach::at(&settings::root()?, &source).await?;
+    let nodename = mac::nodename();
     reach
         .close_after(async {
             let (log, id) = reach.log();
@@ -311,7 +306,7 @@ pub(crate) async fn run(
                 let rows = rows(
                     &folds.borrow(),
                     (progresses, loads),
-                    declared.as_ref(),
+                    declared,
                     &nodename,
                     Timestamp::now(),
                 );
@@ -325,7 +320,7 @@ pub(crate) async fn run(
                 anstream::stdout()
                     .lock()
                     .write_all(text.as_bytes())
-                    .map_err(crate::output)?;
+                    .map_err(crate::shell::output)?;
                 return Ok(());
             }
             let mut block = Block::new(Live::new(&Layout::stdout()));

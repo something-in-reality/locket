@@ -9,7 +9,9 @@ use anyhow::{Context as _, Result, bail};
 use identity::{Root, Seed};
 use zeroize::Zeroizing;
 
-use crate::{Help, settings};
+use deploy::shell::Help;
+
+use crate::settings;
 
 /// The words of a key on a line each of six, numbered from 1.
 const ROW: usize = 6;
@@ -42,7 +44,7 @@ fn words(path: &Path, out: Option<impl io::Write>) -> Result<()> {
     out.write_all(rows(&words).as_bytes())?;
     out.flush()?;
     eprintln!("id {}", key.id());
-    crate::advise("write the words on paper; whoever holds them holds the key");
+    deploy::shell::advise("write the words on paper; whoever holds them holds the key");
     Ok(())
 }
 
@@ -212,7 +214,10 @@ mod tests {
         let at = |text: String| text.replace(&dir.path().display().to_string(), "<dir>");
         let mut rendered = String::new();
         let mut note = |case: &str, error: anyhow::Error| {
-            rendered.push_str(&format!("{case}\n{}\n", at(crate::rendered(&error))));
+            rendered.push_str(&format!(
+                "{case}\n{}\n",
+                at(deploy::shell::rendered(&error))
+            ));
         };
         note(
             "export into a pipe",

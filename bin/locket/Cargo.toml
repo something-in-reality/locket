@@ -12,59 +12,47 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-# What `diff`, `deploy`, `update` and `status` print, styled where standard output is a terminal.
+# What `update` and `cost` print, styled where standard output is a terminal.
 anstream = { workspace = true, features = ["auto"] }
 anstyle.workspace = true
 anyhow.workspace = true
-# The image a new machine boots, and the systems `deploy` evaluates.
+# The images `locket build image` builds, and the inputs `update` locks.
 build.workspace = true
 clap.workspace = true
 # Shell completions, through `COMPLETE=<shell> locket`.
 clap_complete.workspace = true
-# The closure of each host's derivation, which `deploy` adds to its store and a record names.
+# The closure of each output a job builds, fetched from its builder.
 closure.workspace = true
 # `locket daemon` and `locket switch`: each NixOS host's process.
 daemon.workspace = true
 declaration.workspace = true
+# `diff`, `deploy` and `status`, and how a verb reaches the locket.
+deploy.workspace = true
 fs-err.workspace = true
-futures-util.workspace = true
 identity.workspace = true
-# The live lines `deploy` redraws while hosts build and switch.
-indicatif.workspace = true
 iroh.workspace = true
+# The temporary tag that holds each closure `locket build` fetches.
+iroh-blobs.workspace = true
 # The client of a host's journal query.
 irpc.workspace = true
 # The one form a duration prints in, jiff's friendly format.
 jiff.workspace = true
 # A host's P-256 key of a bucket, which `locket token` signs with.
 p256.workspace = true
-# The temporary tag that holds each closure `deploy` adds until a store tags it.
-iroh-blobs.workspace = true
 # The log's client.
 log.workspace = true
 nix.workspace = true
-# The store `deploy` serves each host's derivation closure from, in memory.
+# The store `locket build` fetches its outputs into, in memory.
 object.workspace = true
 protocol.workspace = true
-# The accounts `deploy` plans and changes.
+# The cost `locket cost` reads, and the token `locket token` signs.
 provision.workspace = true
 # The secret `seal` asks for at a terminal, read without echo.
 rpassword.workspace = true
-# The host name of the Mac `deploy` runs on, which names its darwin host.
-rustix = { workspace = true, features = ["system", "termios"] }
-# The fields and values of a planned object.
-serde_json.workspace = true
-# ssh's command line and `ProxyCommand`, their words quoted for the shell.
-shlex.workspace = true
 # ssh to a host over iroh.
 ssh.workspace = true
-# The out-link that roots an image or a darwin system while `build` and `deploy` use it, and the
-# stamped images `deploy` creates machines from.
+# The out-link that roots an image while `build` uses it.
 tempfile.workspace = true
-# `Closed`, standard output's reader leaving.
-thiserror.workspace = true
-# The width of the terminal standard output is.
-terminal_size.workspace = true
 tokio = { workspace = true, features = [
   "fs",
   "io-std",
@@ -77,7 +65,6 @@ tokio = { workspace = true, features = [
   "sync",
   "time",
 ] }
-tracing.workspace = true
 tracing-subscriber.workspace = true
 # The name of this process's user, whom `locket ssh` logs in by default, as `ssh` does.
 uzers.workspace = true
@@ -85,19 +72,5 @@ zeroize.workspace = true
 
 [dev-dependencies]
 expect-test.workspace = true
-# `test-utils`: the hosts of the in-process locket, each a process on a platform of the test's.
-daemon = { workspace = true, features = ["test-utils"] }
-# The text of the derivation fixture's hash, and of a root seed.
-hex.workspace = true
-# `test-utils`: the derivations and systems of the tests, and the stores of the in-process
-# locket.
+# `test-utils`: the systems of the tests.
 nix = { workspace = true, features = ["test-utils"] }
-# `test-utils`: folds of fixed values.
-protocol = { workspace = true, features = ["test-utils"] }
-# `test-utils`: plans the accounts section's tests state.
-provision = { workspace = true, features = ["test-utils"] }
-# What the in-process locket's evaluation writes a system as.
-serde.workspace = true
-toml.workspace = true
-# The daemon of a test store, served over a child's standard streams.
-tokio = { workspace = true, features = ["process", "test-util"] }

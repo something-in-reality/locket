@@ -6,8 +6,8 @@ use anstream::println;
 use anyhow::{Context as _, Result};
 use build::{InputName, Moved, Update};
 
-use crate::layout::{Detail, Layout, Line, Mark};
 use crate::settings::{self, Settings};
+use deploy::layout::{Detail, Layout, Line, Mark};
 
 /// Locks again the inputs `inputs` names, every input when it is empty, and prints a line for
 /// each input that moved: its name, and its revision before and after.

@@ -27,7 +27,7 @@ const DETAIL: usize = 16;
 /// What a line says of its subject, written as one symbol in its colour. A [`Count`] lists marks
 /// in this order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) enum Mark {
+pub enum Mark {
     /// `+`, green: created.
     New,
     /// `~`, yellow: changed.
@@ -99,17 +99,17 @@ impl Display for Mark {
 
 /// How many lines bear each mark.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Count(BTreeMap<Mark, usize>);
+pub struct Count(BTreeMap<Mark, usize>);
 
 impl Count {
     /// Returns how many lines bear `mark`.
-    pub(crate) fn of(&self, mark: Mark) -> usize {
+    pub fn of(&self, mark: Mark) -> usize {
         self.0.get(&mark).copied().unwrap_or_default()
     }
 
     /// Returns the count of each mark in words of `noun`, in its mark's colour and in the order
     /// of marks: `1 host new`, `2 hosts change`, `46 resources unchanged`.
-    pub(crate) fn words<'a>(&'a self, noun: &'a str) -> impl Iterator<Item = String> + 'a {
+    pub fn words<'a>(&'a self, noun: &'a str) -> impl Iterator<Item = String> + 'a {
         self.0.iter().map(move |(mark, count)| {
             let plural = *count != 1;
             let noun = if plural {
@@ -135,7 +135,7 @@ impl FromIterator<Mark> for Count {
 
 /// A heading, written bold.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Heading<T>(pub(crate) T);
+pub struct Heading<T>(pub T);
 
 impl<T: Display> Display for Heading<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -147,14 +147,14 @@ impl<T: Display> Display for Heading<T> {
 /// A line's subject: a kind, written dimmed, and the subject's own name, as `dns record` and
 /// `TXT example.org`, or a host's name alone.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct Name {
+pub struct Name {
     kind: String,
     subject: String,
 }
 
 impl Name {
     /// Returns the name of `subject`, of the kind `kind`.
-    pub(crate) fn new(kind: impl Into<String>, subject: impl Into<String>) -> Name {
+    pub fn new(kind: impl Into<String>, subject: impl Into<String>) -> Name {
         Name {
             kind: kind.into(),
             subject: subject.into(),
@@ -162,7 +162,7 @@ impl Name {
     }
 
     /// Returns the name without its style: the kind and the subject, joined by a space.
-    pub(crate) fn plain(&self) -> String {
+    pub fn plain(&self) -> String {
         [self.kind.as_str(), self.subject.as_str()]
             .into_iter()
             .filter(|part| !part.is_empty())
@@ -199,7 +199,7 @@ impl From<&str> for Name {
 
 /// What a line says after its name.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Detail {
+pub enum Detail {
     /// Text, its words wrapped at the width; each of its lines starts a line.
     Text(String),
     /// Items joined by ` · `, wrapped between items, each cut at its end to the width.
@@ -213,7 +213,7 @@ pub(crate) enum Detail {
 
 impl Detail {
     /// Returns the text `text`.
-    pub(crate) fn text(text: impl Into<String>) -> Detail {
+    pub fn text(text: impl Into<String>) -> Detail {
         Detail::Text(text.into())
     }
 
@@ -268,17 +268,17 @@ impl Detail {
 /// One line of output: its mark, its name, and its details, each starting a line under the
 /// detail column.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Line {
+pub struct Line {
     /// What the line says of its subject.
-    pub(crate) mark: Mark,
+    pub mark: Mark,
     /// The subject.
-    pub(crate) name: Name,
+    pub name: Name,
     details: Vec<Detail>,
 }
 
 impl Line {
     /// Returns the line of `name` with `mark`, and no detail.
-    pub(crate) fn new(mark: Mark, name: Name) -> Line {
+    pub fn new(mark: Mark, name: Name) -> Line {
         Line {
             mark,
             name,
@@ -288,13 +288,13 @@ impl Line {
 
     /// Returns the line with `detail` after its details.
     #[must_use]
-    pub(crate) fn with(mut self, detail: Detail) -> Line {
+    pub fn with(mut self, detail: Detail) -> Line {
         self.details.push(detail);
         self
     }
 
     /// Returns the line's details on one line, unstyled, each of their lines joined by ` · `.
-    pub(crate) fn summary(&self) -> String {
+    pub fn summary(&self) -> String {
         let lines = self.details.iter().flat_map(|detail| detail.lines(None));
         let lines: Vec<String> = lines
             .map(|line| anstream::adapter::strip_str(&line).to_string())
@@ -305,21 +305,21 @@ impl Line {
 
 /// Where a terminal shows output: its width, and the time now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Terminal {
+pub struct Terminal {
     /// The terminal's columns.
-    pub(crate) width: usize,
+    pub width: usize,
     /// The time relative times are read against.
-    pub(crate) now: Timestamp,
+    pub now: Timestamp,
 }
 
 /// Where output is shown: a [`Terminal`], or a stream of unlimited width, as a pipe or a file.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct Layout(pub(crate) Option<Terminal>);
+pub struct Layout(pub Option<Terminal>);
 
 impl Layout {
     /// Returns the layout of standard output: the terminal's width and the time now when it is a
     /// terminal, and unlimited width otherwise.
-    pub(crate) fn stdout() -> Layout {
+    pub fn stdout() -> Layout {
         let size = terminal_size::terminal_size_of(io::stdout());
         Layout(size.map(|(terminal_size::Width(width), _)| Terminal {
             width: usize::from(width),
@@ -329,7 +329,7 @@ impl Layout {
 
     /// Returns `time` as the layout shows it: relative to now on a terminal, as `12 minutes
     /// ago`, and in RFC 3339 to the second otherwise.
-    pub(crate) fn time(&self, time: Timestamp) -> String {
+    pub fn time(&self, time: Timestamp) -> String {
         match self.0 {
             Some(Terminal { now, .. }) => ago(time, now),
             None => format!("{time:.0}"),
@@ -338,7 +338,7 @@ impl Layout {
 
     /// Returns `totals`, each a total in words, joined by ` · ` and wrapped between totals at the
     /// width, indented to the mark column; `no changes` when there is none.
-    pub(crate) fn totals(&self, totals: impl IntoIterator<Item = String>) -> String {
+    pub fn totals(&self, totals: impl IntoIterator<Item = String>) -> String {
         let width = self.0.map(|terminal| terminal.width.saturating_sub(2));
         let lines = pack(totals.into_iter().map(atom), " · ", width);
         if lines.is_empty() {
@@ -353,7 +353,7 @@ impl Layout {
 
     /// Returns the table of lines whose names are `names`: the name column as wide as the longest
     /// name, on a terminal the longest that fits half its width.
-    pub(crate) fn table<'a>(&self, names: impl IntoIterator<Item = &'a Name>) -> Table {
+    pub fn table<'a>(&self, names: impl IntoIterator<Item = &'a Name>) -> Table {
         let width = self.0.map(|terminal| terminal.width);
         let half = width.map(|width| width.saturating_sub(MARGIN + GAP) / 2);
         let names = names.into_iter().map(|name| columns(&name.plain()));
@@ -367,7 +367,7 @@ impl Layout {
 
 /// The columns of a group of lines: the name column's width, and the terminal's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Table {
+pub struct Table {
     name: usize,
     width: Option<usize>,
 }
@@ -377,7 +377,7 @@ impl Table {
     /// its details indented to the detail column. A name wider than its column is cut in its
     /// middle to the terminal's width, and its details start on the next line. A line with an
     /// empty name starts its details at the name column.
-    pub(crate) fn line(&self, line: &Line) -> String {
+    pub fn line(&self, line: &Line) -> String {
         let named = !line.name.is_empty();
         let column = if named {
             MARGIN + self.name + GAP
@@ -410,7 +410,7 @@ impl Table {
 impl Table {
     /// Returns `name` as a line in the table starts it, its kind dimmed, padded to the detail
     /// column: `  dev   `, without the margin.
-    pub(crate) fn padded(&self, name: &Name) -> String {
+    pub fn padded(&self, name: &Name) -> String {
         let (styled, shown) = name.styled(self.width.map(|width| width.saturating_sub(MARGIN)));
         let padding = self.name.saturating_sub(shown) + GAP;
         format!("{styled}{:padding$}", "")
@@ -418,7 +418,7 @@ impl Table {
 }
 
 /// Returns `duration` in jiff's friendly format, as `30s` or `10m`.
-pub(crate) fn duration(duration: Duration) -> String {
+pub fn duration(duration: Duration) -> String {
     SpanPrinter::new().unsigned_duration_to_string(&duration)
 }
 
@@ -458,7 +458,7 @@ fn ago(time: Timestamp, now: Timestamp) -> String {
 }
 
 /// Returns how long before `now` `time` is, in its largest whole unit, compactly: `4m`.
-pub(crate) fn age(time: Timestamp, now: Timestamp) -> String {
+pub fn age(time: Timestamp, now: Timestamp) -> String {
     SpanPrinter::new()
         .designator(Designator::Compact)
         .span_to_string(&elapsed(time, now).negate())

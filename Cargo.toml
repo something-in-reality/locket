@@ -42,6 +42,7 @@ build = { path = "crates/build" }
 closure = { path = "crates/closure" }
 daemon = { path = "crates/daemon" }
 declaration = { path = "crates/declaration" }
+deploy = { path = "crates/deploy" }
 gateway = { path = "crates/gateway" }
 identity = { path = "crates/identity" }
 log = { path = "crates/log" }

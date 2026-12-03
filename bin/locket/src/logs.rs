@@ -10,7 +10,6 @@ use identity::EndpointId;
 use jiff::{SignedDuration, Timestamp};
 use protocol::journal::{self, Protocol, Query};
 
-use crate::reach::Reach;
 use crate::settings::{HostRef, Settings};
 
 /// A time `--since` or `--until` names: a timestamp, or a span before now.
@@ -64,7 +63,7 @@ pub(crate) async fn run(
     until: Option<Moment>,
     follow: bool,
 ) -> Result<()> {
-    let (reach, id) = Reach::admitting(settings, host).await?;
+    let (reach, id) = settings.admitting(host).await?;
     reach
         .close_after(async {
             let client = irpc::Client::<Protocol>::iroh(
@@ -85,7 +84,7 @@ pub(crate) async fn run(
             let mut stdout = io::stdout().lock();
             while let Some(entry) = entries.recv().await.with_context(failed)? {
                 let entry = entry.map_err(|cause| anyhow!(cause)).with_context(failed)?;
-                writeln!(stdout, "{:.0} {entry}", entry.time).map_err(crate::output)?;
+                writeln!(stdout, "{:.0} {entry}", entry.time).map_err(deploy::shell::output)?;
             }
             Ok(())
         })

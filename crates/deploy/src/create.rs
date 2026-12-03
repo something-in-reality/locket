@@ -31,18 +31,18 @@ use nix::{Config, Daemon, Derivation, StorePath, System};
 use protocol::Folds;
 use provision::Failure;
 
-use crate::Help;
-use crate::darwin::Mac;
-use crate::deploy::QUIET;
+use crate::QUIET;
 use crate::layout::{self, Table};
 use crate::live::Live;
+use crate::mac::Mac;
 use crate::reach::warn_skipped;
+use crate::shell::Help;
 
 /// The boot disks of a locket's hosts: each host's image, which `flake` gives, built through the
 /// local nix daemon and its remote builders, and written with the host's credential, which `root`
 /// derives.
 #[derive(Debug)]
-pub(crate) struct Disks<'a> {
+pub struct Disks<'a> {
     flake: &'a build::Flake<'a>,
     root: &'a Seed<Root>,
     /// The cloud hosts whose project keeps no image their new instance boots.
@@ -51,7 +51,7 @@ pub(crate) struct Disks<'a> {
 
 impl<'a> Disks<'a> {
     /// Returns the disks of the hosts of `flake`, under `root`.
-    pub(crate) fn new(flake: &'a build::Flake<'a>, root: &'a Seed<Root>) -> Self {
+    pub fn new(flake: &'a build::Flake<'a>, root: &'a Seed<Root>) -> Self {
         Disks {
             flake,
             root,
@@ -61,12 +61,12 @@ impl<'a> Disks<'a> {
 
     /// Returns whether the project of the cloud host `host` keeps no image its new instance
     /// boots, as an observation found ([`provision::Images::imports`]).
-    pub(crate) fn imports(&self, host: &Name) -> bool {
+    pub fn imports(&self, host: &Name) -> bool {
         self.imports.borrow().contains(host.as_str())
     }
 
     /// Returns the locket's declaration.
-    pub(crate) fn declaration(&self) -> &'a declaration::Locket {
+    pub fn declaration(&self) -> &'a declaration::Locket {
         self.flake.declaration()
     }
 
@@ -78,12 +78,7 @@ impl<'a> Disks<'a> {
     ///
     /// The image failing to evaluate or to build, the host's credential failing to derive, and
     /// the disk failing to write, which includes a file already at `path`.
-    pub(crate) async fn write(
-        &self,
-        host: &Host,
-        daemon: &mut Daemon,
-        path: &Path,
-    ) -> Result<StorePath> {
+    pub async fn write(&self, host: &Host, daemon: &mut Daemon, path: &Path) -> Result<StorePath> {
         let link = tempfile::tempdir()?;
         let image = self.build(host, daemon, link.path()).await?;
         self.stamp(host, image, path).await
@@ -96,12 +91,7 @@ impl<'a> Disks<'a> {
     ///
     /// The host's credential failing to derive, and the disk failing to write, which includes a
     /// file already at `path`.
-    pub(crate) async fn stamp(
-        &self,
-        host: &Host,
-        image: build::Image,
-        path: &Path,
-    ) -> Result<StorePath> {
+    pub async fn stamp(&self, host: &Host, image: build::Image, path: &Path) -> Result<StorePath> {
         let credential = self.flake.declaration().credential(self.root, host)?;
         let built = image.store_path().clone();
         let stamped = path.to_owned();
@@ -118,7 +108,7 @@ impl<'a> Disks<'a> {
     /// # Errors
     ///
     /// The image failing to evaluate or to build.
-    pub(crate) async fn build(
+    pub async fn build(
         &self,
         host: &Host,
         daemon: &mut Daemon,
@@ -139,7 +129,7 @@ impl<'a> Disks<'a> {
     ///
     /// `host` undeclared, nix's settings failing to read, the image failing to evaluate, and the
     /// local nix daemon failing to answer.
-    pub(crate) async fn unbuildable(&self, host: &Name) -> Result<Option<nix::Platform>> {
+    pub async fn unbuildable(&self, host: &Name) -> Result<Option<nix::Platform>> {
         let host = self.declaration().host(host)?;
         let platform = host.platform();
         let config = Config::show()
@@ -160,7 +150,7 @@ impl<'a> Disks<'a> {
     }
 
     /// Evaluates the image a new machine for `host` boots.
-    pub(crate) async fn image(&self, host: &Host) -> Result<Derivation<build::Image>> {
+    pub async fn image(&self, host: &Host) -> Result<Derivation<build::Image>> {
         self.flake
             .boot_image(host)
             .await
