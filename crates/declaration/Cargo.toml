@@ -20,6 +20,8 @@ identity.workspace = true
 protocol.workspace = true
 # The owner's accounts of `accounts/`, whose tokens `deploy` alone opens.
 provision.workspace = true
+# A store host's archive, `gs://<bucket>`.
+url.workspace = true
 # A provider's opened token, redacted from `Debug`.
 secrecy.workspace = true
 # The infrastructure directory less what its ignore files exclude.

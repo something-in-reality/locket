@@ -317,6 +317,13 @@ impl Locket {
     }
 }
 
+/// Returns the bucket the store hosts of `locket` in `project` archive their blobs in:
+/// `<project>-<locket>`.
+#[must_use]
+pub fn archive(project: &str, locket: &str) -> String {
+    format!("{project}-{locket}")
+}
+
 /// A zone of Compute Engine, `<region>-<letter>`, as `us-central1-a`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
 #[serde(try_from = "String")]

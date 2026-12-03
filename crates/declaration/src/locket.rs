@@ -9,7 +9,8 @@ use protocol::Topology;
 use protocol::process::RekeyedSecret;
 use zeroize::Zeroizing;
 
-use provision::Provider;
+use provision::{Provider, google_cloud};
+use url::Url;
 
 use crate::accounts;
 use crate::app::{self, App, AppName};
@@ -199,6 +200,23 @@ impl Locket {
     #[must_use]
     pub fn gateway(&self) -> Option<&Host> {
         self.gateway.as_ref().map(|name| &self.hosts[name])
+    }
+
+    /// Returns the bucket the blob store of `host` archives in: on a store host of a Google Cloud
+    /// project, `gs://<bucket>`, the bucket every store host of the project shares
+    /// ([`google_cloud::archive`]); `None` on any other host.
+    #[must_use]
+    pub fn archive(&self, host: &Host) -> Option<Url> {
+        let Machine::Cloud(cloud) = host.machine() else {
+            return None;
+        };
+        let mut store = self.topology.roles().store();
+        if !store.any(|name| name == host.name()) {
+            return None;
+        }
+        let bucket = google_cloud::archive(cloud.project(), self.name.as_str());
+        let url = Url::parse(&format!("gs://{bucket}"));
+        Some(url.expect("a bucket's name, of a project and a locket, is a URL's host"))
     }
 
     /// Returns the guests of `hypervisor`, in the order of their names.

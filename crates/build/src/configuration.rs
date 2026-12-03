@@ -119,8 +119,8 @@ struct Hypervisor {
 }
 
 /// Returns what the process of `host`, a host of `declaration`, reads of it but its secrets, which
-/// `lib.compose` adds: its users, the roles it holds, on the log's host the log's credential, and
-/// on the gateway's host what it serves.
+/// `lib.compose` adds: its users, the roles it holds, on the log's host the log's credential, on
+/// the gateway's host what it serves, and on a store host of a Google Cloud project its archive.
 #[must_use]
 pub fn process(declaration: &Locket, host: &Host) -> Process {
     let roles = declaration.topology().roles();
@@ -134,6 +134,7 @@ pub fn process(declaration: &Locket, host: &Host) -> Process {
         log: (roles.log() == host.name()).then(|| declaration.log().clone()),
         gateway: gateway.map(|_| self::gateway(declaration)),
         listeners: Vec::new(),
+        archive: declaration.archive(host),
     }
 }
 
@@ -412,6 +413,38 @@ mod tests {
         let rendered: toml::Table = rendered.to_string().parse().expect("a document");
         let hosts = &rendered["process"]["gateway"]["routes"]["example.org"]["hosts"];
         assert_eq!(hosts.as_array().map(Vec::len), Some(2), "{rendered}");
+    }
+
+    // A store host of a Google Cloud project renders the bucket of its project and locket as its
+    // archive; a cloud host that holds no store and a store host that is no cloud host render
+    // none.
+    #[test]
+    fn a_cloud_store_host_renders_its_archive() {
+        let declaration = tempfile::tempdir().expect("a directory");
+        copy(&fixture(), declaration.path());
+        let accounts = declaration.path().join("accounts/google-cloud");
+        fs::create_dir_all(&accounts).expect("the provider");
+        fs::write(accounts.join("acme-infra.toml"), "").expect("the project");
+        let file = declaration.path().join("chain/dev.toml");
+        let manifest = fs::read_to_string(&file).expect("the locket's file");
+        let cloud = "system = { project = \"acme-infra\", zone = \"us-central1-a\", \
+                     machine-type = \"c4a-standard-1\", disk = \"20GiB\" }\n";
+        let manifest = manifest.replacen(
+            "store   = [\"dev-3\", \"local-server\"]",
+            "store   = [\"dev-3\", \"local-server\", \"vault\"]",
+            1,
+        ) + &format!("\n[hosts.vault]\n{cloud}\n[hosts.edge]\n{cloud}");
+        fs::write(&file, manifest).expect("the file");
+        let declaration = Locket::open(&file, &known_root()).expect("the edited fixture");
+        let archive = |name: &str| {
+            let host = declaration
+                .host(&name.parse().expect("a name"))
+                .expect("a host");
+            process(&declaration, host).archive.map(String::from)
+        };
+        assert_eq!(archive("vault").as_deref(), Some("gs://acme-infra-dev"));
+        assert_eq!(archive("edge"), None);
+        assert_eq!(archive("dev-3"), None);
     }
 
     // A guest with nested virtualization renders it among its hypervisor's guests; one without

@@ -49,6 +49,10 @@ pub struct Process {
     /// The host's services the gateway reaches over TCP, `locket.listeners`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub listeners: Vec<Listener>,
+    /// On a store host of a Google Cloud project alone, the bucket it archives its blobs in,
+    /// `gs://<bucket>`, which `object::bucket` opens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive: Option<url::Url>,
 }
 
 /// What the gateway's host serves: each app's `domain`, and each host's listeners.
@@ -434,6 +438,7 @@ mod tests {
                 )]),
             }),
             listeners: Vec::new(),
+            archive: Some("gs://project-dev".parse().expect("a URL")),
         };
         let rendered = toml::to_string(&process).expect("a table");
         assert!(
