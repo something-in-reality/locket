@@ -56,23 +56,20 @@ fn waits(first: Duration) -> ExponentialBackoff {
         .build()
 }
 
-/// The apps a host runs, loaded: the handler of each one's domain, each one with inputs that
-/// loaded with them, and the [`Load`] that records which failed.
+/// The apps a host runs, loaded: the handler of each one's domain, and the [`Load`] that records
+/// which failed.
 #[derive(Default)]
 pub(crate) struct Loaded {
     /// The handler of each app's domain: the app's, or one answering `503` with why it failed.
     pub(crate) domains: BTreeMap<String, gateway::Handler>,
-    /// Each app with inputs that loaded, with its inputs.
-    pub(crate) handed: Vec<(App, Vec<String>)>,
     /// Each app that failed to load, with why.
     pub(crate) load: Load,
 }
 
 /// Loads each app of `apps`, a host's process configuration's, in `engine`.
 ///
-/// An app fails to load when its component fails to compile or link, when it states a domain and
-/// exports no `wasi:http/handler`, and when it states inputs and exports no
-/// `locket:app/handler`.
+/// An app fails to load when its component fails to compile or link, and when it states a domain
+/// and exports no `wasi:http/handler`.
 pub(crate) fn load(engine: &app::Apps, apps: &BTreeMap<Name, process::App>) -> Loaded {
     let mut loaded = Loaded::default();
     for (name, declared) in apps {
@@ -85,20 +82,10 @@ pub(crate) fn load(engine: &app::Apps, apps: &BTreeMap<Name, process::App>) -> L
                         "exports no `wasi:http/handler`, which its domain needs",
                     ));
                 }
-                if !declared.inputs.is_empty() && !app.handles() {
-                    return Err(String::from(
-                        "exports no `locket:app/handler`, which its inputs need",
-                    ));
-                }
                 Ok(app)
             });
         let handler = match app {
-            Ok(app) => {
-                if !declared.inputs.is_empty() {
-                    loaded.handed.push((app.clone(), declared.inputs.clone()));
-                }
-                gateway::app(app)
-            }
+            Ok(app) => gateway::app(app),
             Err(why) => {
                 warn!(app = %name, error = %why, "app failed to load");
                 let handler = gateway::unloaded(format!("app `{name}` failed to load: {why}"));
@@ -189,6 +176,13 @@ impl State for Folded {
 type Queue = BTreeMap<String, BTreeMap<Offset, Record<Entry>>>;
 
 /// An app a host runs: handed each record of its inputs, its outputs committed.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "an app's inputs are not yet read from its component's WIT imports"
+    )
+)]
 pub(crate) struct Runner {
     app: App,
     host: Id<Host>,
@@ -204,6 +198,13 @@ pub(crate) struct Runner {
     first: Duration,
 }
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "an app's inputs are not yet read from its component's WIT imports"
+    )
+)]
 impl Runner {
     /// Returns the runner of `app` on `host`, handed the records of `inputs`, each an app's topic,
     /// after its position on each, with `store` holding the blobs it produces; each failed call
@@ -946,7 +947,6 @@ mod tests {
         let app = |component: &str, domain: &str| process::App {
             component: component.into(),
             domain: Some(domain.to_owned()),
-            inputs: Vec::new(),
         };
         let apps = BTreeMap::from([
             (name("site"), app(COMPONENT, SITE)),
@@ -956,7 +956,6 @@ mod tests {
         let loaded = load(&engine, &apps);
         let failed: Vec<&str> = loaded.load.failed.keys().map(Name::as_str).collect();
         assert_eq!(failed, ["broken"]);
-        assert!(loaded.handed.is_empty());
         let edge_id = edge.id();
         let origin = gateway::Origin::new(loaded.domains, move |id| *id == edge_id);
         let _router = Router::builder(host.clone())

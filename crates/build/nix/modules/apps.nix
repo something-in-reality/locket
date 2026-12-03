@@ -1,5 +1,5 @@
-# The apps a host runs. locket.apps holds each app the host's `apps` names, with its `domain` and
-# `inputs`; locket.running is what the host's process reads of them, composed into
+# The apps a host runs. locket.apps holds each app the host's `apps` names, with its `domain`;
+# locket.running is what the host's process reads of them, composed into
 # locket.process as `apps` (protocol::process::App): each with its component, `component.wasm`
 # of the package `packages.<system>.default` its flake input `app-<app>` builds for the host's
 # platform, which the host's system builds and its closure holds.

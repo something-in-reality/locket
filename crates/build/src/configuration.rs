@@ -68,13 +68,12 @@ pub(crate) struct Configuration {
     membership: Option<Membership>,
 }
 
-/// An app as the host's configuration holds it: the domain it answers at and the topics it is
-/// handed, as its file `apps/<app>.nix` states them.
+/// An app as the host's configuration holds it: the domain it answers at, as its file
+/// `apps/<app>.nix` states it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct App {
     #[serde(skip_serializing_if = "Option::is_none")]
     domain: Option<String>,
-    inputs: Vec<String>,
 }
 
 /// A host's class, as the module system names it, with the options of that class alone.
@@ -153,14 +152,12 @@ pub fn process(declaration: &Locket, host: &Host) -> Process {
     }
 }
 
-/// Returns the apps `host`, a host of `declaration`, runs, by name, each with its domain and
-/// inputs.
+/// Returns the apps `host`, a host of `declaration`, runs, by name, each with its domain.
 fn apps(declaration: &Locket, host: &Host) -> BTreeMap<Name, App> {
     let apps = host.apps().iter().map(|name| {
         let declared = &declaration.apps()[name];
         let app = App {
             domain: declared.domain().map(|domain| domain.as_str().to_owned()),
-            inputs: declared.inputs().iter().map(ToString::to_string).collect(),
         };
         (name.name().clone(), app)
     });
@@ -389,7 +386,7 @@ mod tests {
 
     // The gateway's host alone renders `gateway`: each app's domain with the app and the hosts
     // that run it; an app without a domain, or that no host runs, has no route. Each host renders
-    // the apps it runs with their domains and inputs.
+    // the apps it runs with their domains.
     #[test]
     fn the_gateway_renders_each_apps_domain_and_hosts() {
         let declaration = tempfile::tempdir().expect("a directory");
@@ -447,10 +444,9 @@ mod tests {
         assert_eq!(hosts.as_array().map(Vec::len), Some(2), "{rendered}");
         let rendered = Configuration::host(&declaration, host("dev-5"), stated(host("dev-5")));
         let rendered: toml::Table = rendered.to_string().parse().expect("a document");
-        let apps: toml::Table =
-            "[site]\ndomain = \"example.org\"\ninputs = []\n\n[idle]\ninputs = []\n"
-                .parse()
-                .expect("a table");
+        let apps: toml::Table = "[site]\ndomain = \"example.org\"\n\n[idle]\n"
+            .parse()
+            .expect("a table");
         assert_eq!(rendered["apps"], toml::Value::Table(apps), "{rendered}");
     }
 

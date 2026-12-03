@@ -59,8 +59,7 @@ pub struct Process {
     pub apps: BTreeMap<Name, App>,
 }
 
-/// An app a host runs: its component, the domain it answers at, and the topics it is handed the
-/// records of.
+/// An app a host runs: its component, and the domain it answers at.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct App {
@@ -70,9 +69,6 @@ pub struct App {
     /// The domain the app answers HTTP at, through the gateway.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub domain: Option<String>,
-    /// The topics the app is handed the records of, each another app's `<app>/<name>`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub inputs: Vec<String>,
 }
 
 /// What the gateway's host serves: each app's `domain`, and each host's listeners.
@@ -464,7 +460,6 @@ mod tests {
                 App {
                     component: PathBuf::from("/nix/store/0000-app-site/component.wasm"),
                     domain: Some("example.org".to_owned()),
-                    inputs: vec!["feed/items".to_owned()],
                 },
             )]),
         };

@@ -68,7 +68,7 @@ pub(crate) fn filter() -> EnvFilter {
 /// the host's users, the origin of the host's apps ([`gateway::Origin`]), each app of its
 /// configuration loaded at its domain ([`apps::load`]), and its listeners
 /// ([`gateway::Listeners`]), each to a host of the locket alone, and the blob store when its
-/// roles or its apps' inputs need it. Given its configuration's `gateway`, it binds each TCP port the gateway serves
+/// roles name it. Given its configuration's `gateway`, it binds each TCP port the gateway serves
 /// and serves [`gateway::Gateway`] there, its certificates cached below `gateway` in the state
 /// directory. On a store host it takes the
 /// log's [`Seat`], opening the log's sealed seed where its configuration carries it: with it, it
@@ -82,8 +82,8 @@ pub(crate) fn filter() -> EnvFilter {
 /// tells its service manager it is ready, then folds the `declaration`, `deploy` and `status`
 /// topics, waiting for the log without bound, hands the folds to its admission, and runs the
 /// platform's diagnostics and converge, on a host with a blob store the task that keeps its tags,
-/// the runner of each app with inputs, and on a builder the builder and its jobs, each a task of
-/// one set; it records which apps failed to load ([`apps::record`]) beside them.
+/// and on a builder the builder and its jobs, each a task of one set; it records which apps failed
+/// to load ([`apps::record`]) beside them.
 ///
 /// # Errors
 ///
@@ -140,11 +140,7 @@ pub async fn serve(
     );
     let (leads, leading) = watch::channel(seat.as_ref().is_some_and(Seat::leads));
 
-    let holds = [Role::Object, Role::Builder]
-        .iter()
-        .any(|role| process.roles.contains(role));
-    let inputs = process.apps.values().any(|app| !app.inputs.is_empty());
-    let store = if holds || inputs {
+    let store = if process.roles.contains(&Role::Object) || process.roles.contains(&Role::Builder) {
         let bucket = process
             .bucket
             .as_ref()
@@ -181,11 +177,7 @@ pub async fn serve(
         let engine = app::Apps::new().context("failed to start the apps' runtime")?;
         apps::load(&engine, &process.apps)
     };
-    let apps::Loaded {
-        domains,
-        handed,
-        load,
-    } = loaded;
+    let apps::Loaded { domains, load } = loaded;
     let origin = gateway::Origin::new(domains, host_of(&admission));
     router = router.accept(gateway::ALPN, origin.clone());
     let listeners = gateway::Listeners::new(process.listeners.clone(), host_of(&admission));
@@ -252,12 +244,6 @@ pub async fn serve(
                 warn!(error = %format_args!("{error:#}"), "failed to record the apps' load");
             }
         });
-        for (app, inputs) in handed {
-            let store = store.clone().context("no blob store for the apps")?;
-            let runner =
-                apps::Runner::new(app, &inputs, &log, store, folds.clone(), host, first).await?;
-            tasks.spawn(runner.run());
-        }
         if let Some(store) = &store
             && process.roles.contains(&Role::Object)
         {

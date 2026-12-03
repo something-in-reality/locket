@@ -98,7 +98,7 @@ in
           };
           apps = mkOption {
             type = types.attrsOf types.anything;
-            description = "The apps the host runs, by name, each with its `domain` and `inputs` as its file `apps/<app>.nix` states them; apps.nix composes them into `process`.";
+            description = "The apps the host runs, by name, each with its `domain` as its file `apps/<app>.nix` states them; apps.nix composes them into `process`.";
           };
           membership = mkOption {
             type = types.nullOr (types.attrsOf types.anything);

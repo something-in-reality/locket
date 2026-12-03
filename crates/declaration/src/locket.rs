@@ -107,7 +107,6 @@ impl Locket {
         if gateway.is_none() {
             needs_no_gateway(&hosts, &apps)?;
         }
-        handed(&hosts, &apps)?;
         let ids = document
             .hosts
             .keys()
@@ -332,40 +331,6 @@ fn needs_no_gateway(hosts: &BTreeMap<Name, Host>, apps: &BTreeMap<AppName, App>)
             format!("missing role `{role}` for domain `{domain}` of app `{app}` on host `{host}`"),
             format!("`{role}` {}", role.definition()),
         ));
-    }
-    Ok(())
-}
-
-/// Refuses an input of an app of `apps` that names no app of `apps`, naming the file to write,
-/// and an app with inputs more than one host of `hosts` runs, since each would hand it every
-/// record and commit its outputs.
-fn handed(hosts: &BTreeMap<Name, Host>, apps: &BTreeMap<AppName, App>) -> Result<()> {
-    for (name, app) in apps {
-        if let Some(input) = app
-            .inputs()
-            .iter()
-            .find(|input| !apps.contains_key(input.app()))
-        {
-            return Err(Error::declared_with_help(
-                format!("unknown app of input `{input}` of app `{name}`"),
-                format!("write `{}`", input.app().path().display()),
-            ));
-        }
-        if app.inputs().is_empty() {
-            continue;
-        }
-        let mut runs = hosts.values().filter(|host| host.apps().contains(name));
-        if let (Some(_), Some(second)) = (runs.next(), runs.next()) {
-            return Err(Error::declared_with_help(
-                format!(
-                    "second host `{}` of app `{name}` with inputs",
-                    second.name()
-                ),
-                "an app's records are handed on one host: running it on several, each to hand \
-                 them in turn, needs a conditional commit on the app's position, which is not \
-                 built",
-            ));
-        }
     }
     Ok(())
 }

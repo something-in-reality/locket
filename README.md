@@ -48,7 +48,7 @@ an entry of a folder beside the file:
 |---|---|
 | `modules/<module>/` | A module a host's `modules` lists: NixOS and nix-darwin configuration, files and secrets |
 | `users/<user>/` | A user a host's `users` lists: an account on the host, its files and secrets |
-| `apps/<app>.nix` | An app a host's `apps` lists: its source, its domain and the topics it is handed |
+| `apps/<app>.nix` | An app a host's `apps` lists: its source and its domain |
 | `accounts/<provider>/<account>.toml` | An account, beside the provider's sealed token |
 
 A name with no entry is refused, and `diff` notes an entry nothing names.
@@ -113,7 +113,7 @@ A command runs on the nearest locket from the current directory up; `-C <DIR>` s
 - A Mac's switch has no trial.
 - Two lockets that share one Resend team remove each other's domains.
 - A machine that already runs NixOS is not adopted; a host is created by locket.
-- An app that is handed records runs on one host.
+- A host runs an app's HTTP handler only; it hands an app no records.
 
 ## Built on
 

@@ -361,6 +361,7 @@ pub(crate) async fn run(
 
 #[cfg(test)]
 mod tests {
+    use expect_test::expect;
     use identity::{EndpointId, Id};
     use log::{Offset, Record};
     use nix::System;
@@ -678,13 +679,12 @@ mod tests {
             None,
             false,
         );
-        assert_eq!(
-            table[2..4],
-            [
-                "  ✓ server   store, builder   6m",
-                "    app `site` failed to load: exports no `wasi:http/handler`",
-            ]
-        );
+        expect![[r#"
+            > ✗ dev-3                     ━━━━ ━━━━ ──── ────  error: activation failed
+              ○ dev-5                     not reported
+              ✓ server   store, builder   6m
+                app `site` failed to load: exports no `wasi:http/handler`
+              ○ spare                     no system declared"#]].assert_eq(&table.join("\n"));
         loads.insert(record(11, 9, SERVER, protocol::app::Load::default()));
         let table = printed_with(
             (&deploys, &statuses, &Progresses::default()),
