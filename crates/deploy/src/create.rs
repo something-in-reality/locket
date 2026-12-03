@@ -32,11 +32,9 @@ use protocol::Folds;
 use provision::Failure;
 
 use crate::QUIET;
-use crate::layout::{self, Table};
-use crate::live::Live;
 use crate::mac::Mac;
 use crate::reach::warn_skipped;
-use crate::shell::Help;
+use crate::render::{self, Help, Live, Table};
 
 /// The boot disks of a locket's hosts: each host's image, which `flake` gives, built through the
 /// local nix daemon and its remote builders, and written with the host's credential, which `root`
@@ -259,7 +257,6 @@ pub(crate) async fn switch(
     mac.switch(derivation, daemon, &mut bar)
         .await
         .with_context(|| format!("failed to switch host `{host}`"))?;
-    bar.clear();
     Ok(())
 }
 
@@ -360,7 +357,7 @@ pub(crate) async fn folds(log: &Log, host: &Name, mac: Option<&Mac<'_>>) -> Resu
             .map(|_| build::disk(host).with_file_name("console.log"));
         let message = format!(
             "log host `{host}` did not answer within {}",
-            layout::duration(QUIET)
+            render::duration(QUIET)
         );
         return Err(match console {
             Some(console) => Help::new(

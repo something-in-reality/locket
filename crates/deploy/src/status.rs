@@ -16,12 +16,11 @@
 //! ```
 
 use std::collections::BTreeMap;
-use std::fmt::{self, Display, Write as _};
 use std::io::Write as _;
 use std::time::Duration;
 
 use anstyle::{AnsiColor, Style};
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, anyhow};
 use declaration::{Declared, Machine};
 use identity::{EndpointId, Host, Id, Name};
 use jiff::Timestamp;
@@ -30,120 +29,34 @@ use protocol::fold::Ref;
 use protocol::{Counts, Failure, Folds, Phase, Progresses, Stage};
 use tokio::time::sleep;
 
-use crate::layout::Layout;
-use crate::live::{Block, Live};
 use crate::mac;
 use crate::reach::{Reach, warn_skipped};
+use crate::render::{self, Block, Layout, Live, Mark, Row, bar, changing};
 use crate::report::version;
-
-/// The columns between one cell and the next.
-const GAP: usize = 3;
-
-/// The columns of the margin, the mark and their spaces, which a line beneath a host indents past.
-const INDENT: usize = 4;
-
-/// The columns of a stage's segment in a bar.
-const SEGMENT: usize = 4;
 
 /// How often `--watch` redraws the ages when no record arrives.
 const REFRESH: Duration = Duration::from_secs(30);
 
-/// A host's mark: one symbol in its colour.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Mark {
-    /// `✓`, green: the host runs the system the newest `Declaration` names for it.
-    Running,
-    /// `◐`, yellow: the host is changing to it.
-    Changing,
-    /// `✗`, red: the build or the switch failed.
-    Failed,
-    /// `○`, dimmed: the host has never reported and has no builder record.
-    Absent,
-}
-
-impl Display for Mark {
-    /// Writes the symbol in its colour.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (symbol, style) = match self {
-            Mark::Running => ('✓', AnsiColor::Green.on_default()),
-            Mark::Changing => ('◐', AnsiColor::Yellow.on_default()),
-            Mark::Failed => ('✗', AnsiColor::Red.on_default()),
-            Mark::Absent => ('○', Style::new().dimmed()),
-        };
-        write!(f, "{style}{symbol}{style:#}")
-    }
-}
-
-/// Returns the bar of four segments, one per [`Stage`]: those before `stage` full and green,
-/// `stage`'s filled to `fraction` of it, none when `fraction` is unknown, in yellow or in red
-/// when it `failed`, and those after it empty and dimmed.
-fn bar(stage: Stage, fraction: Option<f32>, failed: bool) -> String {
-    let current = if failed {
-        AnsiColor::Red.on_default()
-    } else {
-        AnsiColor::Yellow.on_default()
-    };
-    let segments = Stage::ALL.map(|each| {
-        let (style, filled) = match each.cmp(&stage) {
-            std::cmp::Ordering::Less => (AnsiColor::Green.on_default(), SEGMENT),
-            std::cmp::Ordering::Equal => {
-                let done = fraction.map_or(0.0, |fraction| fraction.clamp(0.0, 1.0));
-                (current, (done * SEGMENT as f32).round() as usize)
-            }
-            std::cmp::Ordering::Greater => (Style::new().dimmed(), 0),
-        };
-        let (full, empty) = ("━".repeat(filled), "─".repeat(SEGMENT - filled));
-        format!("{style}{full}{empty}{style:#}")
-    });
-    segments.join(" ")
-}
-
-/// Returns the state of a host changing: the [`bar`] at `stage`, filled to the fraction of
-/// `counts`, then the stage's word, then `counts` when they are known.
-fn changing(stage: Stage, counts: Option<Counts>) -> String {
-    let fraction = counts.as_ref().and_then(Counts::fraction);
-    let word = counts.map_or_else(|| stage.to_string(), |counts| format!("{stage}  {counts}"));
-    format!("{}  {word}", bar(stage, fraction, false))
-}
-
-/// A host's cells.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Row {
-    here: bool,
-    mark: Mark,
-    host: String,
-    runs: String,
-    roles: String,
-    state: String,
-    /// What `--long` prints beneath: the system and the description.
-    system: String,
-    /// Each app that failed to load on the host, with why, printed beneath.
-    failed: Vec<String>,
-}
-
 /// Returns the row of the host `name`, whose id is `id`, from `folds`, `progresses` and `loads`;
-/// `entry` is what the local locket's file declares of it.
+/// `entry` is what the local locket's file declares of it, and `long` adds its system and
+/// description beneath it.
 fn row(
-    name: &Name,
-    id: Id<Host>,
-    here: bool,
+    (name, id, here): (&Name, Id<Host>, bool),
     entry: Option<&Declared>,
     folds: &Ref<'_>,
     (progresses, loads): (&Progresses, &Loads),
-    now: Timestamp,
+    (now, long): (Timestamp, bool),
 ) -> Row {
     let running = folds.running(id);
     let record = folds.progress(progresses, id);
-    let progress = record.map(|record| &record.payload);
-    let reported = |least: Stage| match progress {
+    let reported = |least: Stage| match record.map(|record| &record.payload) {
         Some(progress) if progress.stage >= least => (progress.stage, progress.counts),
         _ => (least, None),
     };
     let (mark, state) = match folds.phase(id) {
         Some(Phase::Running) => {
-            let since =
-                running.map_or_else(String::new, |record| crate::layout::age(record.time, now));
-            (Mark::Running, since)
+            let since = running.map(|record| render::age(record.time, now));
+            (Mark::Done, since.unwrap_or_default())
         }
         Some(Phase::Built) => {
             let (stage, counts) = reported(Stage::Fetch);
@@ -163,10 +76,8 @@ fn row(
             });
             let fraction = counts.as_ref().and_then(Counts::fraction);
             let cause = cause.lines().next().unwrap_or_default();
-            (
-                Mark::Failed,
-                format!("{}  error: {cause}", bar(stage, fraction, true)),
-            )
+            let bar = bar(stage, fraction, true);
+            (Mark::Failed, format!("{bar}  error: {cause}"))
         }
         Some(Phase::Pending) if running.is_some() => {
             let (stage, counts) = reported(Stage::Build);
@@ -174,108 +85,70 @@ fn row(
         }
         Some(Phase::Pending) => {
             let machine = entry.map(Declared::machine);
-            let created = matches!(machine, Some(Machine::Guest(_) | Machine::Cloud(_)));
-            let state = if created {
-                "not created"
-            } else {
-                "not reported"
+            let state = match machine {
+                Some(Machine::Guest(_) | Machine::Cloud(_)) => "not created",
+                _ => "not reported",
             };
             (Mark::Absent, String::from(state))
         }
         None => (Mark::Absent, String::from("no system declared")),
     };
-    let target = folds
-        .declaration()
-        .and_then(|newest| newest.payload.builds().get(&id))
-        .map(|build| build.system());
+    let newest = folds.declaration().map(|newest| &newest.payload);
+    let target = newest.and_then(|newest| newest.builds().get(&id).map(|build| build.system()));
     let system = running
         .map(|record| record.payload.system.clone())
-        .or(target)
-        .map(|system| version(name, &system));
+        .or(target);
+    let system = system.map(|system| version(name, &system));
     let description = entry.and_then(Declared::description).map(str::to_owned);
-    let long: Vec<String> = system.into_iter().chain(description).collect();
-    let roles = folds
-        .declaration()
-        .map(|newest| newest.payload.topology().roles());
+    let shown: Vec<String> = system.into_iter().chain(description).collect();
     // The roles as a locket's file states them: the log and the object store are `store`.
-    let mut held: Vec<String> = roles
+    let mut roles: Vec<String> = (newest.map(|newest| newest.topology().roles()))
         .into_iter()
         .flat_map(|roles| roles.held(name))
         .map(|role| declaration::Role::from(role).to_string())
         .collect();
-    held.dedup();
+    roles.dedup();
+    let (dim, red) = (Style::new().dimmed(), AnsiColor::Red.on_default());
+    let failed = loads.of(id).into_iter().flat_map(|load| &load.failed);
+    let failed = failed.map(|(app, why)| format!("{red}app `{app}` failed to load: {why}{red:#}"));
+    let long = (long && !shown.is_empty()).then(|| format!("{dim}{}{dim:#}", shown.join(" · ")));
     Row {
         here,
         mark,
-        host: name.to_string(),
-        runs: entry
-            .map(|entry| entry.machine().to_string())
-            .unwrap_or_default(),
-        roles: held.join(", "),
+        cells: [
+            name.to_string(),
+            entry
+                .map(|entry| entry.machine().to_string())
+                .unwrap_or_default(),
+            roles.join(", "),
+        ],
         state,
-        system: long.join(" · "),
-        failed: loads.of(id).map_or_else(Vec::new, |load| {
-            let failed = load.failed.iter();
-            failed
-                .map(|(app, why)| format!("app `{app}` failed to load: {why}"))
-                .collect()
-        }),
+        beneath: failed.chain(long).collect(),
     }
 }
 
-/// Returns `rows` as lines: each cell padded to the widest of its column, a column no row fills
-/// left out, each app that failed to load on a host on a line beneath it, and with `long` the
-/// system and description of each host on a line beneath.
-fn lines(rows: &[Row], long: bool) -> Vec<String> {
-    let cells: [fn(&Row) -> &str; 3] = [|row| &row.host, |row| &row.runs, |row| &row.roles];
-    let widths = cells.map(|cell| rows.iter().map(|row| cell(row).chars().count()).max());
-    let (dim, red) = (Style::new().dimmed(), AnsiColor::Red.on_default());
-    let mut lines = Vec::new();
-    for row in rows {
-        let margin = if row.here { '>' } else { ' ' };
-        let mut line = format!("{margin} {} ", row.mark);
-        for (cell, width) in cells.iter().zip(widths) {
-            match width {
-                Some(width) if width > 0 => {
-                    write!(line, "{:width$}{:GAP$}", cell(row), "").expect("a string takes writes");
-                }
-                _ => {}
-            }
-        }
-        line.push_str(&row.state);
-        lines.push(line);
-        for failed in &row.failed {
-            lines.push(format!("{:INDENT$}{red}{failed}{red:#}", ""));
-        }
-        if long && !row.system.is_empty() {
-            lines.push(format!("{:INDENT$}{dim}{}{dim:#}", "", row.system));
-        }
-    }
-    lines
-}
-
-/// Returns the rows of the hosts of the newest `Declaration` in `folds`, with `progresses` and
+/// Returns the table of the hosts of the newest `Declaration` in `folds`, with `progresses` and
 /// `loads`; `declared` is the local locket's file's hosts, and `nodename` this machine's host
 /// name.
-fn rows(
+fn table(
     folds: &Ref<'_>,
     records: (&Progresses, &Loads),
     declared: Option<&BTreeMap<Name, Declared>>,
     nodename: &str,
-    now: Timestamp,
-) -> Vec<Row> {
+    shown: (Timestamp, bool),
+) -> Vec<String> {
     let Some(newest) = folds.declaration() else {
         return Vec::new();
     };
     let topology = newest.payload.topology();
-    let hosts = topology.hosts().iter();
-    hosts
+    let rows: Vec<Row> = (topology.hosts().iter())
         .map(|(name, &id)| {
             let entry = declared.and_then(|declared| declared.get(name));
-            let here = mac::names(nodename, name);
-            row(name, id, here, entry, folds, records, now)
+            let host = (name, id, mac::names(nodename, name));
+            row(host, entry, folds, records, shown)
         })
-        .collect()
+        .collect();
+    render::rows(&rows)
 }
 
 /// Folds the `declaration`, `deploy`, `status`, `progress` and `load` topics through `reach`,
@@ -302,46 +175,35 @@ pub async fn run(
             let mut progresses = log.fold(Progresses::insert).await.context(host.clone())?;
             let mut loads = log.fold(Loads::insert).await.context(host)?;
             warn_skipped(&log, id).await?;
-            let table = |folds: &Folds, progresses: &Progresses, loads: &Loads| {
-                let rows = rows(
+            let lines = |folds: &Folds, progresses: &Progresses, loads: &Loads| {
+                let shown = (Timestamp::now(), long);
+                table(
                     &folds.borrow(),
                     (progresses, loads),
                     declared,
                     &nodename,
-                    Timestamp::now(),
-                );
-                lines(&rows, long)
+                    shown,
+                )
             };
             if !watch {
-                let text: String = table(&folds, &progresses.borrow(), &loads.borrow())
-                    .iter()
-                    .map(|line| line.to_owned() + "\n")
-                    .collect();
-                anstream::stdout()
-                    .lock()
-                    .write_all(text.as_bytes())
-                    .map_err(crate::shell::output)?;
-                return Ok(());
+                let lines = lines(&folds, &progresses.borrow(), &loads.borrow());
+                let text: String = lines.iter().map(|line| line.clone() + "\n").collect();
+                let mut stdout = anstream::stdout().lock();
+                return stdout.write_all(text.as_bytes()).map_err(render::output);
             }
             let mut block = Block::new(Live::new(&Layout::stdout()));
             let interrupt = tokio::signal::ctrl_c();
             tokio::pin!(interrupt);
             loop {
-                block.show(table(
-                    &folds,
-                    &progresses.borrow_and_update(),
-                    &loads.borrow_and_update(),
-                ));
+                let (progressed, loaded) =
+                    (progresses.borrow_and_update(), loads.borrow_and_update());
+                block.show(lines(&folds, &progressed, &loaded));
+                drop((progressed, loaded));
+                let closed = |_| anyhow!("log connection closed");
                 tokio::select! {
-                    changed = folds.changed() => {
-                        changed.map_err(|_| anyhow::anyhow!("log connection closed"))?;
-                    }
-                    changed = progresses.changed() => {
-                        changed.map_err(|_| anyhow::anyhow!("log connection closed"))?;
-                    }
-                    changed = loads.changed() => {
-                        changed.map_err(|_| anyhow::anyhow!("log connection closed"))?;
-                    }
+                    changed = folds.changed() => changed.map_err(closed)?,
+                    changed = progresses.changed() => changed.map_err(closed)?,
+                    changed = loads.changed() => changed.map_err(closed)?,
                     () = sleep(REFRESH) => {}
                     interrupted = &mut interrupt => {
                         interrupted.context("failed to listen for an interrupt")?;
@@ -504,13 +366,10 @@ mod tests {
     ) -> Vec<String> {
         let declaration = declaration();
         let held = folds(&declaration, deploys, statuses);
-        let now = NOW.parse().expect("a time");
+        let shown = (NOW.parse().expect("a time"), long);
         let records = (progresses, loads);
-        let rows = rows(&held.borrow(), records, declared, "dev-3.local", now);
-        lines(&rows, long)
-            .iter()
-            .map(|line| anstream::adapter::strip_str(line).to_string())
-            .collect()
+        let table = table(&held.borrow(), records, declared, "dev-3.local", shown);
+        table.iter().map(|line| render::plain(line)).collect()
     }
 
     /// The log for the four hosts of `declaration()`: dev-3 failed to switch, dev-5 never built,
@@ -690,92 +549,5 @@ mod tests {
             false,
         );
         assert_eq!(table.len(), 4);
-    }
-
-    // The state column starts at one position on every row, after the roles column, which a row
-    // without roles leaves empty; the columns are three spaces apart and no line ends in a space.
-    #[test]
-    fn columns_align_on_every_row() {
-        let row = |here, mark, host: &str, runs: &str, roles: &str, state: String| Row {
-            here,
-            mark,
-            host: host.to_owned(),
-            runs: runs.to_owned(),
-            roles: roles.to_owned(),
-            state,
-            system: String::new(),
-            failed: Vec::new(),
-        };
-        let rows = [
-            row(
-                false,
-                Mark::Running,
-                "laptop",
-                "macOS",
-                "store, builder",
-                "2h".into(),
-            ),
-            row(true, Mark::Running, "dev", "laptop", "builder", "4m".into()),
-            row(
-                false,
-                Mark::Changing,
-                "mail",
-                "GCP",
-                "",
-                changing(Stage::Switch, None),
-            ),
-            row(
-                false,
-                Mark::Failed,
-                "web",
-                "GCP",
-                "",
-                format!("{}  error: no space", bar(Stage::Confirm, None, true)),
-            ),
-            row(false, Mark::Absent, "new", "GCP", "", "not created".into()),
-        ];
-        let table: Vec<String> = lines(&rows, false)
-            .iter()
-            .map(|line| anstream::adapter::strip_str(line).to_string())
-            .collect();
-        let expected = [
-            "  ✓ laptop   macOS    store, builder   2h",
-            "> ✓ dev      laptop   builder          4m",
-            "  ◐ mail     GCP                       ━━━━ ━━━━ ──── ────  switch",
-            "  ✗ web      GCP                       ━━━━ ━━━━ ━━━━ ────  error: no space",
-            "  ○ new      GCP                       not created",
-        ];
-        assert_eq!(table, expected);
-    }
-
-    // A bar has a segment for each stage: the stages before the current one full, the current one
-    // filled to its fraction, none when the fraction is unknown, and the stages after it empty.
-    #[test]
-    fn bar_fills_the_stages_in_order() {
-        let plain = |bar: String| anstream::adapter::strip_str(&bar).to_string();
-        let cases = [
-            (Stage::Build, None, "──── ──── ──── ────"),
-            (Stage::Fetch, None, "━━━━ ──── ──── ────"),
-            (Stage::Fetch, Some(0.5), "━━━━ ━━── ──── ────"),
-            (Stage::Switch, Some(1.0), "━━━━ ━━━━ ━━━━ ────"),
-            (Stage::Confirm, Some(2.0), "━━━━ ━━━━ ━━━━ ━━━━"),
-        ];
-        for (stage, fraction, expected) in cases {
-            assert_eq!(plain(bar(stage, fraction, false)), expected);
-        }
-        let counts = Counts::derivations(14, 112);
-        assert_eq!(
-            plain(changing(Stage::Build, Some(counts))),
-            "━─── ──── ──── ────  build  14 / 112"
-        );
-        let counts = Counts::bytes(0, 0);
-        assert_eq!(
-            plain(changing(Stage::Fetch, Some(counts))),
-            "━━━━ ──── ──── ────  fetch  0.0 / 0.0 B"
-        );
-        assert_eq!(
-            plain(changing(Stage::Switch, None)),
-            "━━━━ ━━━━ ──── ────  switch"
-        );
     }
 }

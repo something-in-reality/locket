@@ -4,8 +4,8 @@
 //! accounts, each planned and printed; `deploy` then asks once whether to make the changes,
 //! unless told not to ask, and publishes each. A failure of one section is reported and the
 //! other runs on, and the exit status says whether either failed. [`status::run`] prints the
-//! hosts' table from the log. [`reach`] is how every verb reaches the locket, [`layout`] how
-//! lines fit a terminal, and [`shell`] how a failure prints.
+//! hosts' table from the log. [`reach`] is how every verb reaches the locket, and [`render`]
+//! what they print.
 //!
 //! The accounts section ([`Accounts`]) needs the root seed and `accounts/` alone: it plans what
 //! each account holds against its declaration and makes the changes, before the machines' are
@@ -73,24 +73,21 @@ use build::{Evaluate, Requirements, SystemConfiguration};
 
 use crate::create::Disks;
 use crate::credentials::{Credentials, Held};
-use crate::layout::{Count, Layout, Mark};
-use crate::live::Live;
 use crate::mac::Mac;
 use crate::reach::{Reach, warn_skipped};
-use crate::report::{Against, Diagnostics, Followed, Machines, Report, Summary};
+use crate::render::{Count, Heading, Layout, Line, Live, Mark, Section, Summary, Table};
+use crate::report::{Against, Diagnostics, Followed, Report};
 
 mod accounts;
 pub mod create;
 mod credentials;
 pub mod job;
-pub mod layout;
-mod live;
 #[cfg(test)]
 mod locket;
 mod mac;
 pub mod reach;
+pub mod render;
 mod report;
-pub mod shell;
 pub mod status;
 
 use accounts::Accounts;
@@ -352,7 +349,7 @@ pub enum Refusal {
 }
 
 impl Refusal {
-    /// Returns what the refusal's reader can do, which [`shell::failed`] prints after it.
+    /// Returns what the refusal's reader can do, which [`render::failed`] prints after it.
     #[must_use]
     pub fn help(&self) -> Option<&'static str> {
         match self {
@@ -376,7 +373,7 @@ fn reported<T>(
 ) -> Option<T> {
     result
         .inspect_err(|error| {
-            shell::failed(&format!("{section}: "), error);
+            render::failed(&format!("{section}: "), error);
             failed.insert(section);
         })
         .ok()
@@ -405,23 +402,22 @@ async fn sections<P>(
     let mut failed = BTreeSet::new();
     let machines = reported("machines", machines, &mut failed);
     let accounts = reported("accounts", accounts, &mut failed);
-    let sections = machines
-        .as_ref()
-        .map(|machines| machines.as_ref().map(|(plan, _)| plan.section()));
-    let resources = accounts
-        .as_ref()
-        .map(|accounts| (accounts.render(layout), accounts.count()));
-    let hosts = sections
-        .as_ref()
-        .and_then(|machines| machines.as_ref().map(Machines::count));
-    let counts = hosts.iter().chain(resources.iter().map(|(_, count)| count));
+    let sections =
+        (machines.as_ref()).map(|machines| machines.as_ref().map(|(plan, _)| plan.section(layout)));
+    let resources = (accounts.as_ref()).map(|accounts| (accounts.section(), accounts.count()));
+    let counts = sections.iter().flatten().chain(&resources);
     let changes = counts
+        .map(|(_, count)| count)
         .flat_map(|count| [Mark::New, Mark::Change, Mark::Remove].map(|mark| count.of(mark)))
         .sum::<usize>()
         > 0;
     print!(
         "{}",
-        report::plans(sections.as_ref().map(Option::as_ref), resources, layout)
+        render::plans(
+            sections.as_ref().map(Option::as_ref),
+            resources.as_ref(),
+            layout
+        )
     );
     for note in machines.iter().flatten().flat_map(|(plan, _)| plan.notes()) {
         eprintln!("{note}");
@@ -456,7 +452,7 @@ async fn sections<P>(
                 return (ExitCode::FAILURE, Summary::default());
             }
             Err(error) => {
-                shell::failed("", &error);
+                render::failed("", &error);
                 return (ExitCode::from(USAGE), Summary::default());
             }
         }
@@ -620,13 +616,12 @@ impl Plan {
         reboots.chain(missing).chain(unread).chain(unnamed)
     }
 
-    /// Returns what the machines section shows of the plan: the locket, the log's host, what the
-    /// plan is read against, and each host's line ([`report::planned`]), this Mac's with its host
-    /// name and the host's where they differ.
-    fn section(&self) -> Machines<'_> {
+    /// Returns the machines section of the plan with its count: the locket, and when the deploy
+    /// the plan is read against was made, or why every host is new; then each host's line
+    /// ([`report::planned`]), this Mac's with its host name and the host's where they differ.
+    fn section(&self, layout: &Layout) -> (Section, Count) {
         let newest = self.against.newest().map(|newest| &newest.payload);
-        let hosts = self.record.plan(newest).into_iter();
-        let lines = hosts
+        let lines: Vec<Line> = (self.record.plan(newest).into_iter())
             .map(|(host, _, change, system)| {
                 let guest = self.guests.contains(&host);
                 let changes = self.changes.get(&host).map(Vec::as_slice);
@@ -640,12 +635,23 @@ impl Plan {
                 }
             })
             .collect();
-        Machines {
-            locket: &self.locket,
-            log: &self.log,
-            against: &self.against,
-            lines,
-        }
+        let count = lines.iter().map(|line| line.mark).collect();
+        let against = match &self.against {
+            Against::Nothing => format!(
+                " · log host `{}` did not answer within {} · every host is new",
+                self.log,
+                render::duration(log::ANSWER)
+            ),
+            Against::Newest(None) => String::new(),
+            Against::Newest(Some(newest)) => format!(" · {}", layout.time(newest.time)),
+        };
+        let heading = format!("{}  {}{against}", Heading("machines"), self.locket);
+        (Section(vec![(heading, lines)]), count)
+    }
+
+    /// Returns the table of the machines section's lines.
+    fn table(&self, layout: &Layout) -> Table {
+        self.section(layout).0.table(layout)
     }
 }
 
@@ -702,10 +708,7 @@ impl<'a> Context<'a> {
         let (log, _) = reach.log();
         let log_host = declaration.topology().roles().log().clone();
         let ids = declaration.topology().hosts();
-        let names: Vec<layout::Name> = ids
-            .keys()
-            .map(|host| layout::Name::from(host.as_str()))
-            .collect();
+        let names: Vec<render::Name> = ids.keys().map(|host| host.as_str().into()).collect();
         let table = layout.table(&names);
         let nodename = mac::nodename();
         let guests: BTreeSet<Name> = mac
@@ -718,7 +721,7 @@ impl<'a> Context<'a> {
         let evaluating = async {
             let evaluated = stream::iter(ids)
                 .map(|(host, &id)| async move {
-                    let _bar = live.bar(table, &layout::Name::from(host.as_str()), "evaluating");
+                    let _bar = live.bar(table, &host.as_str().into(), "evaluating");
                     let declared = declaration.host(host)?;
                     let (derivation, requirements) =
                         tokio::join!(evaluate.system(declared), evaluate.requirements(declared));
@@ -980,7 +983,7 @@ impl Plan {
             let id = self.record.topology().hosts()[mac.host().name()];
             (mac.host(), &self.record.builds()[&id].derivation)
         });
-        let table = self.section().table(live.layout());
+        let table = self.table(live.layout());
         create::realise(
             disks,
             mac,
@@ -1046,7 +1049,7 @@ impl Plan {
                 .is_some_and(|folds| folds.borrow().statuses().get(id).is_some());
             if !reported || plan.unnamed.is_some() {
                 let derivation = &plan.record.builds()[&id].derivation;
-                let table = plan.section().table(live.layout());
+                let table = plan.table(live.layout());
                 create::switch(mac, derivation, daemon, live, table).await?;
                 // The Mac's switch writes the files its guests are reached through and starts
                 // them, so a guest the plan did not reach is checked again as it boots.
@@ -1145,7 +1148,7 @@ impl Created<'_> {
             log,
             folds,
         } = self;
-        let table = plan.section().table(live.layout());
+        let table = plan.table(live.layout());
         let log_host = &plan.log;
         let record = &plan.record;
         let newest = plan.against.newest();
@@ -1312,7 +1315,7 @@ async fn hold(
         .map_err(|_| {
             anyhow!(
                 "timed out sending systems to a store host after {}",
-                layout::duration(HOLD)
+                render::duration(HOLD)
             )
         })
         .and_then(|held| held.map(|(name, _)| name))
@@ -1350,7 +1353,7 @@ async fn reachable(
             }
         })
         .await;
-    answered.with_context(|| format!("no answer within {}", layout::duration(QUIET)))
+    answered.with_context(|| format!("no answer within {}", render::duration(QUIET)))
 }
 
 /// Returns each object host that answers on the object store's protocol within
@@ -1368,7 +1371,7 @@ async fn answering(
             Ok(connected) => connected.with_context(|| host.clone()),
             Err(_) => Err(anyhow!(
                 "timed out connecting to store host `{name}` after {}",
-                layout::duration(log::ANSWER)
+                render::duration(log::ANSWER)
             )),
         };
         (name.clone(), id, connected)
@@ -1676,14 +1679,12 @@ pub(crate) mod tests {
         }
     }
 
-    /// Returns `text` without its ANSI styles.
-    pub(crate) fn plain(text: &str) -> String {
-        anstream::adapter::strip_str(text).to_string()
-    }
+    pub(crate) use crate::render::plain;
 
     /// Returns `diff` as `diff` prints it to a pipe, without its styles: its lines.
     fn printed(plan: &Plan) -> Vec<String> {
-        plain(&plan.section().render(&Layout::default()))
+        let layout = Layout::default();
+        plain(&plan.section(&layout).0.render(&layout))
             .lines()
             .map(str::to_owned)
             .collect()
@@ -1803,7 +1804,7 @@ pub(crate) mod tests {
                 ),
             ]
         );
-        let at_80 = plain(&changed.section().render(&terminal(80)));
+        let at_80 = plain(&changed.section(&terminal(80)).0.render(&terminal(80)));
         assert_eq!(
             at_80.lines().skip(2).collect::<Vec<_>>(),
             [
@@ -1870,14 +1871,17 @@ pub(crate) mod tests {
                 format!("  = laptop  {}", shown("laptop", 1)),
             ]
         );
-        assert_eq!(unchanged.section().count().of(Mark::Unchanged), 2);
+        assert_eq!(
+            unchanged.section(&Layout::default()).1.of(Mark::Unchanged),
+            2
+        );
 
         let changed = plan(&[("a", 1), ("laptop", 2)], against());
         assert_eq!(
             printed(&changed)[2],
             format!("  ~ laptop  {}", shown("laptop", 2))
         );
-        let count = changed.section().count();
+        let count = changed.section(&Layout::default()).1;
         assert_eq!((count.of(Mark::Unchanged), count.of(Mark::Change)), (1, 1));
     }
 
@@ -1941,10 +1945,10 @@ pub(crate) mod tests {
             ..plan(&[("a", 1), ("b", 2)], Against::Newest(Some(newest)))
         };
         let accounts = accounts::tests::esther();
-        let section = machines.section();
-        let resources = (accounts.render(&layout), accounts.count());
-        let mut printed = report::plans(Some(Some(&section)), Some(resources), &layout) + "\n";
-        let table = accounts.table(&layout);
+        let section = machines.section(&layout);
+        let resources = (accounts.section(), accounts.count());
+        let mut printed = render::plans(Some(Some(&section)), Some(&resources), &layout) + "\n";
+        let table = resources.0.table(&layout);
         let made = |word, detail: &str| provision::Outcome::Made(word, detail.to_owned());
         let limited = provision::Outcome::Failed(provision::Failure::Limited {
             after: None,
@@ -1971,7 +1975,7 @@ pub(crate) mod tests {
             changes.push(line.mark);
             printed += &(table.line(&line) + "\n");
         }
-        let hosts = machines.section().table(&layout);
+        let hosts = machines.table(&layout);
         let declared = record(10, PROCESS, declaration(&[("a", 1), ("b", 2)]));
         let mut deploys = Deploys::default();
         deploys.insert(deploy(11, B, 10, Ok(2)));
@@ -1998,7 +2002,7 @@ pub(crate) mod tests {
     /// A terminal `width` columns wide, twelve minutes after the deploy of 09:00.
     fn terminal(width: usize) -> Layout {
         let now = "2026-11-18T09:12:00Z".parse().expect("a time");
-        Layout(Some(layout::Terminal { width, now }))
+        Layout(Some(render::Terminal { width, now }))
     }
 
     // On an 80-column terminal the TXT record's long content is cut at the width, a change prints
@@ -2107,11 +2111,12 @@ pub(crate) mod tests {
         let machines = plan(&[], Against::Newest(None));
         let accounts = accounts::tests::empty();
         let layout = terminal(80);
-        let resources = (accounts.render(&layout), accounts.count());
+        let resources = (accounts.section(), accounts.count());
+        let machines = machines.section(&layout);
         assert_eq!(
-            plain(&report::plans(
-                Some(Some(&machines.section())),
-                Some(resources),
+            plain(&render::plans(
+                Some(Some(&machines)),
+                Some(&resources),
                 &layout
             )),
             "machines  dev\n\n  no changes\n"

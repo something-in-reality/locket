@@ -55,7 +55,7 @@ fn plaintext(
 /// it as `secret`, and removes `from`'s file.
 fn moved(root: &Seed<Root>, infrastructure: &Path, from: &Path, secret: &Secret) -> Result<()> {
     if from == Path::new(&secret.to_string()) {
-        bail!(deploy::shell::Help::new(
+        bail!(deploy::render::Help::new(
             format!("secret `{secret}` is its own `--from`"),
             "name the path it moved from"
         ));

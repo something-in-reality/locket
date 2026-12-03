@@ -84,7 +84,7 @@ pub(crate) async fn run(
             let mut stdout = io::stdout().lock();
             while let Some(entry) = entries.recv().await.with_context(failed)? {
                 let entry = entry.map_err(|cause| anyhow!(cause)).with_context(failed)?;
-                writeln!(stdout, "{:.0} {entry}", entry.time).map_err(deploy::shell::output)?;
+                writeln!(stdout, "{:.0} {entry}", entry.time).map_err(deploy::render::output)?;
             }
             Ok(())
         })

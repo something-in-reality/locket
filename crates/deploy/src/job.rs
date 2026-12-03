@@ -38,7 +38,7 @@ use tokio::signal::unix::{SignalKind, signal};
 
 use crate::create::Disks;
 use crate::reach::{self, Reach};
-use crate::shell::Help;
+use crate::render::Help;
 
 /// How long a submitted job waits for a builder to take it while no builder of its platform runs
 /// another job.

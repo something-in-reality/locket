@@ -124,7 +124,7 @@ pub async fn warn_skipped(log: &Log, at: impl Display) -> Result<()> {
         .with_context(|| format!("failed to read the log at `{at}`"))?;
     if let Some((offset, reason)) = &*folded.borrow() {
         eprintln!("declaration {offset} unreadable: {reason}");
-        crate::shell::advise("update locket");
+        crate::render::advise("update locket");
     }
     Ok(())
 }

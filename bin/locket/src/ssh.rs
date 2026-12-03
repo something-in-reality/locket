@@ -84,7 +84,7 @@ pub(crate) async fn run(
             // The command has ended: a connection that fails to close carries nothing more.
             let _ = session.close().await;
             match exit {
-                Err(ssh::Error::Output(error)) => Err(deploy::shell::output(error)),
+                Err(ssh::Error::Output(error)) => Err(deploy::render::output(error)),
                 exit => exit.with_context(|| format!("failed to run the session on host `{host}`")),
             }
         })

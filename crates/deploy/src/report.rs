@@ -1,21 +1,17 @@
 //! The machines' lines, as `diff`, `deploy` and `status` print them.
 //!
-//! - [`plans`]: the plans of the two sections, the machines' ([`Machines`]) each host's line
-//!   against the newest `Declaration` ([`planned`]), this Mac's with its host name
-//!   ([`renamed`]), with their totals.
+//! - [`planned`]: a host's line against the newest `Declaration`, this Mac's with its host name
+//!   ([`renamed`]).
 //! - [`line`]: a host's line from the log's folds: its progress toward the system the newest
 //!   `Declaration` names for it, a failure with its whole error, then the system its newest
 //!   successful `Status` runs and since when. `status` prints it for every host; `deploy` follows
 //!   the locket ([`follow`]) and prints it for each host it waits for ([`Report`]) each time the
 //!   host's progress changes, and when [`QUIET`] passes.
-//! - [`Summary`]: what an `deploy` did, its last line.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::{self, Display};
+use std::collections::BTreeMap;
 
 use anstream::eprintln;
 use anyhow::{Context as _, Result, anyhow};
-use declaration::CHAIN;
 use identity::{EndpointId, Host, Id, Name};
 use log::{Offset, Record};
 use nix::System;
@@ -26,69 +22,10 @@ use tokio::time::{Instant, sleep_until};
 
 use crate::QUIET;
 use crate::credentials::Held;
-use crate::layout::{self, Count, Detail, Heading, Layout, Line, Mark, Table};
-use crate::live::{Bar, Live};
+use crate::render::{self, Bar, Detail, Layout, Line, Live, Mark, Table};
 
 /// The newest diagnostic `deploy` has heard since its declaration from each author it hears.
 pub(crate) type Diagnostics = BTreeMap<EndpointId, Record<Diagnostic>>;
-
-/// What a `deploy` did, as its last line says: the sections that failed, how each host it waited
-/// for ended, and each change to the accounts.
-#[derive(Debug, Default)]
-pub(crate) struct Summary {
-    pub(crate) failed: BTreeSet<&'static str>,
-    pub(crate) hosts: Count,
-    pub(crate) changes: Count,
-}
-
-impl Summary {
-    /// Returns the run's mark: failed when a section, a host or a change failed; in progress when
-    /// a host is; done otherwise.
-    fn mark(&self) -> Mark {
-        let failures = self.hosts.of(Mark::Failed) + self.changes.of(Mark::Failed);
-        if !self.failed.is_empty() || failures > 0 {
-            Mark::Failed
-        } else if self.hosts.of(Mark::Working) > 0 {
-            Mark::Working
-        } else {
-            Mark::Done
-        }
-    }
-}
-
-impl Display for Summary {
-    /// Writes `<mark> <counts>`: each section that failed, then each count that is not zero,
-    /// joined by ` · `, or `no changes`; as `✓ 2 hosts running · 5 changes`.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (hosts, changes) = (&self.hosts, &self.changes);
-        let counts = [
-            counted(hosts.of(Mark::Failed), "host", " failed"),
-            counted(changes.of(Mark::Failed), "change", " failed"),
-            counted(hosts.of(Mark::Done), "host", " running"),
-            counted(hosts.of(Mark::Working), "host", " pending"),
-            counted(changes.of(Mark::Done), "change", ""),
-            counted(changes.of(Mark::Left), "change", " left"),
-        ];
-        let parts: Vec<String> = self
-            .failed
-            .iter()
-            .map(|section| format!("{section} failed"))
-            .chain(counts.into_iter().flatten())
-            .collect();
-        let parts = if parts.is_empty() {
-            String::from("no changes")
-        } else {
-            parts.join(" · ")
-        };
-        write!(f, "{} {parts}", self.mark())
-    }
-}
-
-/// Returns `<count> <noun><state>`, the noun agreeing in number, or `None` when `count` is zero.
-fn counted(count: usize, noun: &str, state: &str) -> Option<String> {
-    let plural = if count == 1 { "" } else { "s" };
-    (count > 0).then(|| format!("{count} {noun}{plural}{state}"))
-}
 
 /// Returns `system` as `host`'s line shows it: its short store path without the
 /// `nixos-system-<host>-` or `darwin-system-` its name starts with, as `26.11 (rb1q4nif)`.
@@ -379,9 +316,9 @@ pub(crate) async fn follow(
             .filter(|newest| *newest > report.declaration);
         if let Some(newer) = superseded {
             tracing::info!(%newer, "newer declaration supersedes report");
-            bars.into_values().for_each(Bar::clear);
+            drop(bars);
             eprintln!("a newer deploy replaced this one");
-            crate::shell::advise("run `locket status` to follow it");
+            render::advise("run `locket status` to follow it");
             return Ok(Some(outcome));
         }
         let ended = || anyhow!("log connection closed");
@@ -405,13 +342,13 @@ pub(crate) async fn follow(
                 eprintln!(
                     "no progress for {}; hosts continue in the background; run `locket status` \
                      to follow them",
-                    layout::duration(QUIET)
+                    render::duration(QUIET)
                 );
                 return Ok(Some(Outcome::Converging));
             }
             interrupted = &mut interrupt => {
                 interrupted.context("failed to listen for an interrupt")?;
-                bars.into_values().for_each(Bar::clear);
+                drop(bars);
                 eprintln!(
                     "interrupted; hosts continue in the background; run `locket status` to \
                      follow them"
@@ -439,78 +376,6 @@ impl Against {
             Against::Newest(Some(newest)) => Some(newest),
         }
     }
-}
-
-/// The machines section of a plan as it is shown: the locket, the log's host, what the plan is
-/// read against, and each host's line.
-#[derive(Debug)]
-pub(crate) struct Machines<'a> {
-    pub(crate) locket: &'a Name,
-    pub(crate) log: &'a Name,
-    pub(crate) against: &'a Against,
-    pub(crate) lines: Vec<Line>,
-}
-
-impl Machines<'_> {
-    /// Returns the table of the section's lines, laid out for `layout`.
-    pub(crate) fn table(&self, layout: &Layout) -> Table {
-        layout.table(self.lines.iter().map(|line| &line.name))
-    }
-
-    /// Returns the section's heading: the locket, and when the deploy the plan is read against
-    /// was made, or why every host is new.
-    fn heading(&self, layout: &Layout) -> String {
-        let against = match self.against {
-            Against::Nothing => format!(
-                " · log host `{}` did not answer within {} · every host is new",
-                self.log,
-                layout::duration(log::ANSWER)
-            ),
-            Against::Newest(None) => String::new(),
-            Against::Newest(Some(newest)) => format!(" · {}", layout.time(newest.time)),
-        };
-        format!("{}  {}{against}", Heading("machines"), self.locket)
-    }
-
-    /// Returns the section's count: the mark of each host's line.
-    pub(crate) fn count(&self) -> Count {
-        self.lines.iter().map(|line| line.mark).collect()
-    }
-
-    /// Returns the section laid out for `layout`: its heading and each host's line.
-    pub(crate) fn render(&self, layout: &Layout) -> String {
-        let table = self.table(layout);
-        let lines: String = self
-            .lines
-            .iter()
-            .map(|line| table.line(line) + "\n")
-            .collect();
-        format!("{}\n{lines}", self.heading(layout))
-    }
-}
-
-/// Returns the plans laid out for `layout`, a blank line between them: `machines`, or that no
-/// locket is declared, then `accounts`, the accounts' section laid out and its count; each
-/// `None` when its section failed. Their totals in words close them.
-pub(crate) fn plans(
-    machines: Option<Option<&Machines<'_>>>,
-    accounts: Option<(String, Count)>,
-    layout: &Layout,
-) -> String {
-    let hosts = machines.flatten().map(Machines::count).unwrap_or_default();
-    let machines = machines.map(|machines| match machines {
-        Some(machines) => machines.render(layout),
-        None => format!("{}  no locket in {CHAIN}/\n", Heading("machines")),
-    });
-    let (accounts, resources) = accounts.unzip();
-    let sections: Vec<String> = [machines, accounts]
-        .into_iter()
-        .flatten()
-        .filter(|section| !section.is_empty())
-        .collect();
-    let resources = resources.unwrap_or_default();
-    let totals = layout.totals(hosts.words("host").chain(resources.words("resource")));
-    format!("{}\n{totals}\n", sections.join("\n"))
 }
 
 #[cfg(test)]

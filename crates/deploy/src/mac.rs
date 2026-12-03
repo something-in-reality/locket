@@ -16,7 +16,7 @@ use identity::Name;
 use nix::{Daemon, Derivation, System};
 
 use crate::create::Disks;
-use crate::live::Bar;
+use crate::render::Bar;
 
 /// This Mac as a darwin host the locket declares, and the disks it writes its guests.
 pub(crate) struct Mac<'a> {

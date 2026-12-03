@@ -134,7 +134,7 @@ impl Settings {
     /// No locket in `chain/`, as well as each error of [`Settings::declared`].
     pub(crate) fn locket(&self, top: &Path, name: Option<&Name>) -> Result<(Name, PathBuf)> {
         self.declared(top, name)?.ok_or_else(|| {
-            anyhow!(deploy::shell::Help::new(
+            anyhow!(deploy::render::Help::new(
                 format!("no locket in `{CHAIN}/`"),
                 "add one with `locket new <NAME>`"
             ))
@@ -173,7 +173,7 @@ impl Settings {
                     .iter()
                     .map(|(name, _)| format!("`{name}`"))
                     .collect();
-                bail!(deploy::shell::Help::new(
+                bail!(deploy::render::Help::new(
                     format!("host `{}` is in lockets {}", host.host, names.join(", ")),
                     format!("name one as `<LOCKET>/{}`", host.host)
                 ))
@@ -307,7 +307,7 @@ const OUTSIDE: &str = "not in a locket: no locket.toml or chain/ here or above";
 
 /// Returns the refusal of a directory no locket holds.
 fn outside() -> anyhow::Error {
-    anyhow!(deploy::shell::Help::new(OUTSIDE, "run `locket new`"))
+    anyhow!(deploy::render::Help::new(OUTSIDE, "run `locket new`"))
 }
 
 /// Returns the key's path: `LOCKET_KEY`, else [`KEY`] below the user's configuration directory.
@@ -318,7 +318,7 @@ pub(crate) fn key() -> Result<PathBuf> {
         std::env::home_dir(),
     )
     .ok_or_else(|| {
-        anyhow!(deploy::shell::Help::new(
+        anyhow!(deploy::render::Help::new(
             "no home directory for the key",
             format!("set `{KEY_VARIABLE}`")
         ))
@@ -352,7 +352,7 @@ pub(crate) fn open(file: &Path, root: &Seed<Root>) -> Result<Locket> {
 pub(crate) fn read(path: &Path) -> Result<Seed<Root>> {
     Seed::<Root>::read(path).map_err(|error| match error {
         identity::Error::Io(error) if error.kind() == io::ErrorKind::NotFound => {
-            anyhow!(deploy::shell::Help::new(
+            anyhow!(deploy::render::Help::new(
                 format!("no key at `{}`", path.display()),
                 "create one with `locket new`"
             ))
@@ -370,7 +370,7 @@ pub(crate) fn read(path: &Path) -> Result<Seed<Root>> {
 fn choose(several: &[Name]) -> Result<Name> {
     let listed: Vec<String> = several.iter().map(|name| format!("`{name}`")).collect();
     let refused = || {
-        anyhow!(deploy::shell::Help::new(
+        anyhow!(deploy::render::Help::new(
             format!("several lockets ({})", listed.join(", ")),
             "name one"
         ))
@@ -620,7 +620,7 @@ log = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
         let settings = at(top);
         let mut rendered = String::new();
         let mut note = |case: &str, error: anyhow::Error| {
-            rendered.push_str(&format!("{case}\n{}\n", deploy::shell::rendered(&error)));
+            rendered.push_str(&format!("{case}\n{}\n", deploy::render::rendered(&error)));
         };
         note("no locket", settings.locket(top, None).expect_err("none"));
         fs_err::write(top.join("chain/home.toml"), locket(None, "a")).expect("a locket");
@@ -640,7 +640,7 @@ log = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
             at(outside.path()).top().expect_err("outside"),
         );
         let key = outside.path().join("key");
-        let shown = deploy::shell::rendered(&read(&key).expect_err("no key"));
+        let shown = deploy::render::rendered(&read(&key).expect_err("no key"));
         rendered.push_str(&format!(
             "no key\n{}\n",
             shown.replace(&key.display().to_string(), "<key>")
