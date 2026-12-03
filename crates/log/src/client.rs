@@ -454,13 +454,13 @@ impl Writer {
                 let puts = puts.iter().map(Put::sent).collect();
                 let committed = self.client.rpc(Commit { puts }).await;
                 committed
-                    .inspect_err(|error| debug!(error = %Report::new(error), "failed to commit batch"))
+                    .inspect_err(
+                        |error| debug!(error = %Report::new(error), "failed to commit batch"),
+                    )
                     .ok()?
             }
             (false, [put]) => self.append(put).await?,
-            (false, _) => Committed::Refused(String::from(
-                "log host takes one record at a time",
-            )),
+            (false, _) => Committed::Refused(String::from("log host takes one record at a time")),
         };
         self.outage.answered();
         Some(committed)
