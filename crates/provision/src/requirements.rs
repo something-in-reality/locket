@@ -628,6 +628,8 @@ mod tests {
             disk: 100,
             architecture: google_cloud::Architecture::Arm64,
             ports: Vec::new(),
+            snapshots: None,
+            restore: None,
         };
         Declared::new([zone, project])
             .expect("the accounts")

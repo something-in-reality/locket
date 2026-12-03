@@ -36,8 +36,14 @@
 //! is made. An interrupted creation leaves them, listed as the host's `staging`, which `deploy`
 //! removes, as the next creation of the instance does first.
 //!
+//! A host's disk may be snapshotted on a schedule, `<locket>-<host>` in its region (`snapshots`
+//! states the rules), and a new instance's disk made from a snapshot its host names instead of
+//! its image.
+//!
 //! An instance's machine type is set by stopping it, and its disk grows in place, its pool at the
-//! next boot; a smaller disk, another zone or another architecture needs a new instance. A held
+//! next boot, and its schedule is attached and detached in place; a smaller disk, another zone,
+//! another architecture or a disk not made from the snapshot its host names needs a new
+//! instance. A held
 //! instance not running is started. Compute's own calls go through its SDK, its operations waited
 //! on to their end; the staging bucket through Cloud Storage's JSON API over locket's client.
 //!
@@ -47,7 +53,8 @@
 //! ```toml
 //! # locket.toml
 //! [hosts.forge]
-//! system = { project = "acme-infra", zone = "us-central1-a", machine-type = "c4a-standard-4", disk = "100GiB" }
+//! system = { project = "acme-infra", zone = "us-central1-a", machine-type = "c4a-standard-4", disk = "100GiB",
+//!            snapshots = { every = "4h", keep = "14d" } }
 //! ```
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -76,15 +83,20 @@ mod address;
 mod firewall;
 mod instance;
 mod network;
+mod snapshots;
 mod staging;
 mod undeclared;
 
 use address::{ADDRESS_TYPE, NETWORK_TIER};
 use firewall::{ALLOWED, SOURCE_RANGES, TARGET_TAGS, allowed};
 pub use firewall::{Port, Protocol};
-use instance::{ARCHITECTURE, DISK, MACHINE_TYPE, RUNNING, STARTING, STATUS, ZONE};
+use instance::{
+    ARCHITECTURE, DISK, MACHINE_TYPE, RESOURCE_POLICIES, RUNNING, SOURCE_SNAPSHOT, STARTING,
+    STATUS, ZONE,
+};
 pub use instance::{Architecture, BootImage, Host, Images};
 use network::{AUTO_SUBNETS, MTU};
+pub use snapshots::{Schedule, SnapshotName};
 pub use undeclared::Collection;
 use undeclared::{Found, Object};
 
@@ -122,6 +134,11 @@ pub enum Kind {
     },
     /// The firewall rule of `host`.
     Firewall {
+        /// The host it is of.
+        host: String,
+    },
+    /// The snapshot schedule of `host`'s boot disk.
+    Snapshots {
         /// The host it is of.
         host: String,
     },
@@ -164,6 +181,7 @@ impl kind::Kind for Kind {
             Kind::Network => &network::INFO,
             Kind::Address { .. } => &address::INFO,
             Kind::Firewall { .. } => &firewall::INFO,
+            Kind::Snapshots { .. } => &snapshots::INFO,
             Kind::Instance { .. } => &instance::INFO,
             Kind::Staging { .. } => &staging::INFO,
             Kind::Undeclared { collection, .. } => undeclared::info(*collection),
@@ -194,14 +212,15 @@ impl kind::Kind for Kind {
 }
 
 impl fmt::Display for Kind {
-    /// Writes `network`, `address/<region>/<host>`, `firewall/<host>`, `instance/<host>` or
-    /// `staging/<host>`, and an undeclared object as `undeclared <kind> <location>/<name>`, its
+    /// Writes `network`, `address/<region>/<host>`, `firewall/<host>`, `snapshots/<host>`,
+    /// `instance/<host>` or `staging/<host>`, and an undeclared object as `undeclared <kind> <location>/<name>`, its
     /// location where it has one.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Kind::Network => write!(f, "network"),
             Kind::Address { region, host } => write!(f, "address/{region}/{host}"),
             Kind::Firewall { host } => write!(f, "firewall/{host}"),
+            Kind::Snapshots { host } => write!(f, "snapshots/{host}"),
             Kind::Instance { host } => write!(f, "instance/{host}"),
             Kind::Staging { host } => write!(f, "staging/{host}"),
             Kind::Undeclared {
@@ -389,7 +408,9 @@ fn region(zone: &str) -> &str {
 }
 
 /// Returns the resources `hosts`, of `locket`, declare in `project`, with their fields: the
-/// locket's network, when one names it, and each host's address, firewall rule and instance.
+/// locket's network, when one names it, and each host's address, firewall rule, snapshot
+/// schedule when it states one, and instance: its boot disk restored from the snapshot it names,
+/// when it names one, and under its schedule.
 ///
 /// # Errors
 ///
@@ -423,17 +444,35 @@ pub(crate) fn resources(
                 TARGET_TAGS: [name],
             })),
         ));
+        let mut schedules = Vec::new();
+        if let Some(schedule) = host.snapshots {
+            resources.push((
+                Kind::Snapshots {
+                    host: host.name.clone(),
+                },
+                snapshots::fields(host.zone.region(), schedule),
+            ));
+            schedules.push(name.clone());
+        }
+        let mut instance = fields(json!({
+            ZONE: host.zone.to_string(),
+            MACHINE_TYPE: host.machine_type,
+            DISK: host.disk,
+            ARCHITECTURE: host.architecture.to_string(),
+            STATUS: RUNNING,
+            RESOURCE_POLICIES: schedules,
+        }));
+        if let Some(snapshot) = &host.restore {
+            instance.insert(
+                String::from(SOURCE_SNAPSHOT),
+                Json::from(snapshot.to_string()),
+            );
+        }
         resources.push((
             Kind::Instance {
                 host: host.name.clone(),
             },
-            fields(json!({
-                ZONE: host.zone.to_string(),
-                MACHINE_TYPE: host.machine_type,
-                DISK: host.disk,
-                ARCHITECTURE: host.architecture.to_string(),
-                STATUS: RUNNING,
-            })),
+            instance,
         ));
     }
     if !resources.is_empty() {
@@ -506,6 +545,8 @@ struct Sdk {
     firewalls: client::Firewalls,
     instances: client::Instances,
     disks: client::Disks,
+    resource_policies: client::ResourcePolicies,
+    snapshots: client::Snapshots,
     images: client::Images,
     subnetworks: client::Subnetworks,
     machine_types: client::MachineTypes,
@@ -611,6 +652,8 @@ impl<'a> Client<'a> {
                     firewalls: built!(client::Firewalls, credentials, endpoint),
                     instances: built!(client::Instances, credentials, endpoint),
                     disks: built!(client::Disks, credentials, endpoint),
+                    resource_policies: built!(client::ResourcePolicies, credentials, endpoint),
+                    snapshots: built!(client::Snapshots, credentials, endpoint),
                     images: built!(client::Images, credentials, endpoint),
                     subnetworks: built!(client::Subnetworks, credentials, endpoint),
                     machine_types: built!(client::MachineTypes, credentials, endpoint),
@@ -651,21 +694,22 @@ impl Provider for Client<'_> {
         }
     }
 
-    /// Lists the locket's network, addresses, firewall rules and instances, and what its
-    /// interrupted creations staged; nothing of another locket's or of none. Of each instance of
+    /// Lists the locket's network, addresses, firewall rules, snapshot schedules and instances,
+    /// and what its interrupted creations staged; nothing of another locket's or of none. Of each instance of
     /// `scope` the project does not hold whose image the locket does not keep, imports the
     /// instance when this machine gives the image, and fails it when the image fails to evaluate
     /// or this machine cannot give it ([`BootImage::unavailable`]), so nothing is made for it.
     async fn read(&self, scope: &[&Kind]) -> Call<Listing> {
-        let (networks, addresses, firewalls, instances, disks, held_images, buckets) = futures_util::try_join!(
+        let (networks, addresses, firewalls, schedules, held_disks, held_images, buckets) = futures_util::try_join!(
             self.networks(),
             self.addresses(),
             self.firewalls(),
-            self.instances(),
-            self.disks(),
+            self.schedules(scope),
+            self.all_disks(),
             self.project_images(),
             self.project_buckets(),
         )?;
+        let (instances, disks) = (self.instances(&held_disks).await?, self.disks(&held_disks));
         let (images, others): (Vec<_>, Vec<_>) = held_images
             .into_iter()
             .partition(|image| self.locket.owns(image.description.as_deref()));
@@ -685,6 +729,7 @@ impl Provider for Client<'_> {
         let found = (networks
             .and(addresses)
             .and(firewalls)
+            .and(schedules)
             .and(instances)
             .and(disks))
         .and(found)
@@ -754,6 +799,7 @@ impl Provider for Client<'_> {
             Kind::Network => self.create_network().await,
             Kind::Address { region, host } => self.create_address(region, host).await,
             Kind::Firewall { host } => self.create_firewall(host, fields).await,
+            Kind::Snapshots { host } => self.create_schedule(host, fields).await,
             Kind::Instance { host } => self.create_instance(host, fields).await,
             Kind::Staging { .. } | Kind::Undeclared { .. } => {
                 unreachable!("`{kind}` is listed and never declared: the plan creates none")
@@ -764,6 +810,7 @@ impl Provider for Client<'_> {
     async fn update(&self, kind: &Kind, held: &Listed, fields: &Fields<Json>) -> Call<Listed> {
         match kind {
             Kind::Firewall { .. } => self.update_firewall(&held.id, fields).await,
+            Kind::Snapshots { .. } => self.update_schedule(held, fields).await,
             Kind::Instance { .. } => self.update_instance(held, fields).await,
             Kind::Network | Kind::Address { .. } => {
                 unreachable!("every field of `{kind}` only a new one takes (`Info::replaced_by`)")
@@ -791,6 +838,11 @@ impl Provider for Client<'_> {
                 self.remove(Collection::Address, Some(region), name).await
             }
             Kind::Firewall { .. } => self.remove(Collection::Firewall, None, id).await,
+            Kind::Snapshots { .. } => {
+                let (region, name) = scoped()?;
+                self.remove(Collection::ResourcePolicy, Some(region), name)
+                    .await
+            }
             Kind::Instance { .. } => {
                 let (zone, name) = scoped()?;
                 self.remove(Collection::Instance, Some(zone), name).await

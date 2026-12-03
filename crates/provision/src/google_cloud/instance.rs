@@ -6,8 +6,9 @@ use std::time::Duration;
 
 use futures_util::future::LocalBoxFuture;
 use google_cloud_compute_v1::model::{
-    self, AccessConfig, AttachedDisk, AttachedDiskInitializeParams, DisksResizeRequest, Instance,
-    InstancesSetMachineTypeRequest, NetworkInterface, ShieldedInstanceConfig, Tags,
+    self, AccessConfig, AttachedDisk, AttachedDiskInitializeParams, Disk,
+    DisksAddResourcePoliciesRequest, DisksRemoveResourcePoliciesRequest, DisksResizeRequest,
+    Instance, InstancesSetMachineTypeRequest, NetworkInterface, ShieldedInstanceConfig, Tags,
 };
 use google_cloud_gax::paginator::Paginator as _;
 use serde_json::Value as Json;
@@ -18,6 +19,7 @@ use crate::plan::{Fields, Listed};
 use crate::resource::Kind as ResourceKind;
 
 use super::firewall::Port;
+use super::snapshots::{Schedule, SnapshotName, path};
 use super::undeclared::{Collection, Found, Object};
 use super::{Client, Kind, VOLUME, Zone, called, last, region};
 
@@ -27,7 +29,7 @@ const CREATION: Duration = Duration::from_secs(2 * 60 * 60);
 
 /// What the plan knows of a host's instance.
 pub(super) const INFO: Info = Info {
-    replaced_by: &[ZONE, ARCHITECTURE],
+    replaced_by: &[ZONE, ARCHITECTURE, SOURCE_SNAPSHOT],
     effects: Effects {
         update: Some("restart for a machine type, grow at next boot for a disk"),
         replace: "replace, deleting its disks",
@@ -43,6 +45,8 @@ pub(super) const MACHINE_TYPE: &str = "machineType";
 pub(super) const DISK: &str = "diskSizeGb";
 pub(super) const ARCHITECTURE: &str = "architecture";
 pub(super) const STATUS: &str = "status";
+pub(super) const RESOURCE_POLICIES: &str = "resourcePolicies";
+pub(super) const SOURCE_SNAPSHOT: &str = "sourceSnapshot";
 
 /// The status a declared instance is held in.
 pub(super) const RUNNING: &str = "RUNNING";
@@ -65,8 +69,9 @@ pub enum Architecture {
 }
 
 /// A cloud host as its project's resources derive from it: its name, the project and zone its
-/// instance is in, its machine type, the size of its disk in GiB, its architecture, and the ports
-/// its firewall rule admits.
+/// instance is in, its machine type, the size of its disk in GiB, its architecture, the ports
+/// its firewall rule admits, its disk's snapshot schedule, and the snapshot a new instance's disk
+/// is restored from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Host {
     /// The host's name.
@@ -83,6 +88,11 @@ pub struct Host {
     pub architecture: Architecture,
     /// What its firewall rule admits from anywhere.
     pub ports: Vec<Port>,
+    /// Its boot disk's snapshot schedule; none when it is not snapshotted.
+    pub snapshots: Option<Schedule>,
+    /// The snapshot its instance's boot disk is made from instead of its image; a held instance
+    /// whose disk was not is replaced.
+    pub restore: Option<SnapshotName>,
 }
 
 impl Host {
@@ -134,8 +144,8 @@ pub(super) fn disk_type(machine_type: &str) -> (&'static str, u64) {
 }
 
 impl<'a> Client<'a> {
-    /// Returns each instance of the locket's, of every zone.
-    pub(super) async fn instances(&self) -> Call<Found> {
+    /// Returns each instance of the locket's, of every zone, its boot disk read from `disks`.
+    pub(super) async fn instances(&self, disks: &[Disk]) -> Call<Found> {
         let sdk = self.sdk().await?;
         let mut pages = sdk
             .instances
@@ -163,7 +173,7 @@ impl<'a> Client<'a> {
                     &held.labels,
                 )
                 .google(grouped);
-                match self.instance_listed(held.clone()) {
+                match self.instance_listed(held.clone(), disks) {
                     Some(listed) => found.listed.push(listed),
                     None => self.sort(object, &mut found),
                 }
@@ -172,11 +182,10 @@ impl<'a> Client<'a> {
         Ok(found)
     }
 
-    /// Returns the instance `name` in `zone` as held.
+    /// Returns the instance `name` in `zone` as held, with its boot disk, of its name.
     pub(super) async fn instance(&self, zone: &str, name: &str) -> Call<Listed> {
-        let held = self
-            .sdk()
-            .await?
+        let sdk = self.sdk().await?;
+        let held = sdk
             .instances
             .get()
             .set_project(&self.project)
@@ -184,14 +193,23 @@ impl<'a> Client<'a> {
             .set_instance(name)
             .send()
             .await;
-        self.instance_listed(called(held)?)
+        let disk = sdk
+            .disks
+            .get()
+            .set_project(&self.project)
+            .set_zone(zone)
+            .set_disk(name)
+            .send()
+            .await;
+        self.instance_listed(called(held)?, &[called(disk)?])
             .ok_or_else(|| Failure::Unknown(format!("instance `{name}` is not the locket's")))
     }
 
     /// Creates the instance of `host` with `fields`: checks its machine type's architecture,
     /// reads its address, clears a leftover staging, takes the image its host boots from the
-    /// project or imports it ([`Client::boot_image`]), stages its host's credential volume,
-    /// creates it from both, and deletes what was staged, also when the creation fails.
+    /// project or imports it ([`Client::boot_image`]), or the snapshot its fields name, stages
+    /// its host's credential volume, creates it from both, its boot disk under the schedules its
+    /// fields name, and deletes what was staged, also when the creation fails.
     pub(super) async fn create_instance(&self, host: &str, fields: &Fields<Json>) -> Call<Listed> {
         let name = &self.locket.named(host);
         let text = |field: &str| {
@@ -240,9 +258,15 @@ impl<'a> Client<'a> {
             let images = self
                 .images
                 .ok_or_else(|| Failure::Refused(format!("no image of host `{host}` is given")))?;
-            let boot = self
-                .boot_image(images, host, region(zone), architecture, disk)
-                .await?;
+            let boot = AttachedDiskInitializeParams::new()
+                .set_resource_policies(policies(region(zone), fields.get(RESOURCE_POLICIES)));
+            let boot = match fields.get(SOURCE_SNAPSHOT).and_then(Json::as_str) {
+                Some(snapshot) => boot.set_source_snapshot(format!("global/snapshots/{snapshot}")),
+                None => boot.set_source_image(
+                    self.boot_image(images, host, region(zone), architecture, disk)
+                        .await?,
+                ),
+            };
             let volume = images.volume(host).await?;
             let (disk_type, smallest) = disk_type(machine_type);
             let volume = self
@@ -260,12 +284,10 @@ impl<'a> Client<'a> {
                         .set_boot(true)
                         .set_auto_delete(true)
                         .set_initialize_params(
-                            AttachedDiskInitializeParams::new()
-                                .set_disk_name(name)
+                            boot.set_disk_name(name)
                                 .set_description(&mark)
                                 .set_disk_size_gb(size(disk))
-                                .set_disk_type(&disk_type)
-                                .set_source_image(boot),
+                                .set_disk_type(&disk_type),
                         ),
                     AttachedDisk::new()
                         .set_auto_delete(true)
@@ -306,8 +328,9 @@ impl<'a> Client<'a> {
         self.instance(zone, name).await
     }
 
-    /// Sets the instance held as `held` to `fields`: grows its disk, sets its machine type with it
-    /// stopped and starts it, and starts it when it is not running.
+    /// Sets the instance held as `held` to `fields`: grows its disk, attaches to its disk the
+    /// schedules declared and not held and detaches those held and not declared, sets its
+    /// machine type with it stopped and starts it, and starts it when it is not running.
     pub(super) async fn update_instance(
         &self,
         held: &Listed,
@@ -327,6 +350,51 @@ impl<'a> Client<'a> {
                 .set_disk(name)
                 .set_body(DisksResizeRequest::new().set_size_gb(size));
             self.done(resize.poller()).await?;
+        }
+        if let Some(declared) = fields.get(RESOURCE_POLICIES) {
+            let held = held.fields.get(RESOURCE_POLICIES);
+            let (declared, held) = (names(Some(declared)), names(held));
+            let added: Vec<&str> = declared
+                .iter()
+                .copied()
+                .filter(|name| !held.contains(name))
+                .collect();
+            let removed: Vec<&str> = held
+                .iter()
+                .copied()
+                .filter(|name| !declared.contains(name))
+                .collect();
+            let link = |names: &[&str]| {
+                names
+                    .iter()
+                    .map(|policy| format!("regions/{}/resourcePolicies/{policy}", region(zone)))
+                    .collect::<Vec<_>>()
+            };
+            if !removed.is_empty() {
+                let remove = sdk
+                    .disks
+                    .remove_resource_policies()
+                    .set_project(&self.project)
+                    .set_zone(zone)
+                    .set_disk(name)
+                    .set_body(
+                        DisksRemoveResourcePoliciesRequest::new()
+                            .set_resource_policies(link(&removed)),
+                    );
+                self.done(remove.poller()).await?;
+            }
+            if !added.is_empty() {
+                let add = sdk
+                    .disks
+                    .add_resource_policies()
+                    .set_project(&self.project)
+                    .set_zone(zone)
+                    .set_disk(name)
+                    .set_body(
+                        DisksAddResourcePoliciesRequest::new().set_resource_policies(link(&added)),
+                    );
+                self.done(add.poller()).await?;
+            }
         }
         let machine_type = fields.get(MACHINE_TYPE).and_then(Json::as_str);
         if let Some(machine_type) = machine_type {
@@ -364,8 +432,9 @@ impl<'a> Client<'a> {
 
 impl Client<'_> {
     /// Returns the instance as the plan holds it, when it is the locket's: its zone, machine
-    /// type, boot disk's size and architecture, and status.
-    pub(super) fn instance_listed(&self, instance: Instance) -> Option<Listed> {
+    /// type, boot disk's size and architecture, and status; and, from its boot disk among
+    /// `disks`, the schedules it is under and the snapshot it was made from.
+    pub(super) fn instance_listed(&self, instance: Instance, disks: &[Disk]) -> Option<Listed> {
         let host = self.owned(instance.name.as_deref(), instance.description.as_deref())?;
         let name = instance.name.unwrap_or_default();
         let zone = last(instance.zone.as_deref().unwrap_or_default()).to_owned();
@@ -396,10 +465,46 @@ impl Client<'_> {
         {
             fields.insert(String::from(ARCHITECTURE), Json::from(architecture));
         }
+        let source = boot.and_then(|disk| disk.source.as_deref()).map(path_of);
+        if let Some(disk) = disks
+            .iter()
+            .find(|disk| Some(path_of(disk.self_link.as_deref().unwrap_or_default())) == source)
+        {
+            let policies: Vec<&str> = disk
+                .resource_policies
+                .iter()
+                .map(|policy| last(path(policy)))
+                .collect();
+            fields.insert(String::from(RESOURCE_POLICIES), Json::from(policies));
+            let snapshot = disk.source_snapshot.as_deref().map(last);
+            fields.insert(String::from(SOURCE_SNAPSHOT), Json::from(snapshot));
+        }
         Some(Listed {
             id: format!("{zone}/{name}"),
             kind: ResourceKind::GoogleCloud(Kind::Instance { host }),
             fields,
         })
     }
+}
+
+/// Returns a disk's path below its project, `zones/<zone>/disks/<name>`, from a link to it.
+fn path_of(link: &str) -> &str {
+    link.find("zones/").map_or(link, |start| &link[start..])
+}
+
+/// Returns the names of the schedules `held`, an instance's field, names.
+fn names(held: Option<&Json>) -> Vec<&str> {
+    held.and_then(Json::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Json::as_str)
+        .collect()
+}
+
+/// Returns the links of the schedules `declared`, an instance's field, names in `region`.
+fn policies(region: &str, declared: Option<&Json>) -> Vec<String> {
+    names(declared)
+        .into_iter()
+        .map(|name| format!("regions/{region}/resourcePolicies/{name}"))
+        .collect()
 }

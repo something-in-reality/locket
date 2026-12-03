@@ -50,6 +50,9 @@ pub(crate) enum Step {
     /// Google Cloud's firewall rules.
     #[strum(to_string = "google-cloud firewall")]
     Firewall,
+    /// Google Cloud's snapshot schedules.
+    #[strum(to_string = "google-cloud snapshots")]
+    Snapshots,
     /// Google Cloud's instances.
     #[strum(to_string = "google-cloud instance")]
     Instance,

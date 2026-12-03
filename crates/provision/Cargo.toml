@@ -69,6 +69,8 @@ google-cloud-compute-v1 = { version = "4.2", default-features = false, features 
   "instances",
   "machine-types",
   "networks",
+  "resource-policies",
+  "snapshots",
   "subnetworks",
 ] }
 google-cloud-gax = { version = "1.15", default-features = false }

@@ -347,6 +347,8 @@ fn cloud(host: &Host, ports: impl IntoIterator<Item = Port>) -> Option<google_cl
         disk: cloud.disk(),
         architecture,
         ports: ports.into_iter().collect(),
+        snapshots: cloud.snapshots(),
+        restore: cloud.restore().cloned(),
     })
 }
 

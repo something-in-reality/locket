@@ -53,10 +53,16 @@ async fn serve(server: &MockServer, whole: bool, reads: u64) {
                 "allowed": [{ "IPProtocol": "udp", "ports": ["23566"] }],
                 "sourceRanges": ["0.0.0.0/0"], "targetTags": [name] })
     };
+    let disk = |name: &str| format!("{zone}/disks/{name}");
     let instance = |name: &str, description: Option<&str>| {
         json!({ "name": name, "description": description, "status": "RUNNING", "zone": zone,
                 "machineType": "zones/us-central1-a/machineTypes/c4a-standard-4",
-                "disks": [{ "boot": true, "diskSizeGb": "100", "architecture": "ARM64" }] })
+                "disks": [{ "boot": true, "diskSizeGb": "100", "architecture": "ARM64",
+                            "source": disk(name) }] })
+    };
+    let held_disk = |name: &str| {
+        json!({ "name": name, "selfLink": disk(name),
+                "users": [format!("zones/us-central1-a/instances/{name}")] })
     };
     let (ours, theirs) = (mark(&dev()), mark(&ops()));
     let mut addresses = vec![address("ops-forge", &theirs)];
@@ -86,7 +92,15 @@ async fn serve(server: &MockServer, whole: bool, reads: u64) {
             ] } } }),
         ),
         ("global/images", json!({ "items": [kept(&ops())] })),
-        ("aggregated/disks", json!({ "items": {} })),
+        (
+            "aggregated/disks",
+            json!({ "items": { "zones/us-central1-a": { "disks": [
+                held_disk("dev-forge"),
+                held_disk("ops-forge"),
+            ] } } }),
+        ),
+        ("aggregated/resourcePolicies", json!({ "items": {} })),
+        ("global/snapshots", json!({ "items": [] })),
     ] {
         Mock::given(method("GET"))
             .and(path(compute(list)))
@@ -120,6 +134,8 @@ fn forge() -> Host {
         disk: 100,
         architecture: Architecture::Arm64,
         ports: vec![google_cloud::Port::new(google_cloud::Protocol::Udp, 23566)],
+        snapshots: None,
+        restore: None,
     }
 }
 
@@ -264,7 +280,7 @@ async fn a_removed_lockets_objects_are_deleted_and_no_others() {
 
 // A project's objects of no locket are removed in the order Compute takes them: the image and
 // the bucket, emptied of each object's version first; the instance and the disk no instance
-// uses; the firewall rule; the address; the subnet of the custom-mode network; the network.
+// uses; the snapshot schedule; the firewall rule; the address; the subnet of the custom-mode network; the network.
 #[tokio::test(flavor = "multi_thread")]
 async fn undeclared_objects_are_deleted_in_dependency_order() {
     let server = MockServer::start().await;
@@ -299,6 +315,14 @@ async fn undeclared_objects_are_deleted_in_dependency_order() {
             "global/images",
             json!({ "items": [{ "name": "old-image" }] }),
         ),
+        (
+            "aggregated/resourcePolicies",
+            json!({ "items": { "regions/us-central1": { "resourcePolicies": [{
+                "name": "old-nightly",
+                "snapshotSchedulePolicy": { "schedule": { "dailySchedule": { "daysInCycle": 1 } } },
+            }] } } }),
+        ),
+        ("global/snapshots", json!({ "items": [] })),
     ] {
         Mock::given(method("GET"))
             .and(path(compute(list)))
@@ -334,6 +358,7 @@ async fn undeclared_objects_are_deleted_in_dependency_order() {
         "global/images/old-image",
         "zones/us-central1-a/instances/old-mail",
         "zones/us-central1-a/disks/old-data",
+        "regions/us-central1/resourcePolicies/old-nightly",
         "global/firewalls/old-ssh",
         "regions/us-central1/addresses/old-mail",
         "regions/us-central1/subnetworks/old-a",
@@ -356,6 +381,7 @@ async fn undeclared_objects_are_deleted_in_dependency_order() {
             "google-cloud/acme-infra/undeclared bucket old-bucket removed",
             "google-cloud/acme-infra/undeclared instance us-central1-a/old-mail removed",
             "google-cloud/acme-infra/undeclared disk us-central1-a/old-data removed",
+            "google-cloud/acme-infra/undeclared resource_policy us-central1/old-nightly removed",
             "google-cloud/acme-infra/undeclared firewall old-ssh removed",
             "google-cloud/acme-infra/undeclared address us-central1/old-mail removed",
             "google-cloud/acme-infra/undeclared subnetwork us-central1/old-a removed",
@@ -380,6 +406,7 @@ async fn undeclared_objects_are_deleted_in_dependency_order() {
             String::from("/storage/v1/b/old-bucket"),
             compute("zones/us-central1-a/instances/old-mail"),
             compute("zones/us-central1-a/disks/old-data"),
+            compute("regions/us-central1/resourcePolicies/old-nightly"),
             compute("global/firewalls/old-ssh"),
             compute("regions/us-central1/addresses/old-mail"),
             compute("regions/us-central1/subnetworks/old-a"),

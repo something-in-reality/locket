@@ -17,6 +17,7 @@ use crate::fixtures::{PROJECT, compute, declared, dev, done, mark, ops};
 use crate::plan::{Change, Held, Plan};
 use crate::resource::{Provider as ResourceProvider, Resource};
 use crate::{Declared, Source, Subject};
+use expect_test::expect;
 
 /// The digest of the image every host boots in the tests.
 const DIGEST: &str = "0c1n8wqpamqvbxd2fbm1nh0yzynvl2fb";
@@ -116,6 +117,8 @@ fn forge() -> Host {
             Port::new(Protocol::Udp, 23566),
             "443/udp".parse().expect("a port"),
         ],
+        snapshots: None,
+        restore: None,
     }
 }
 
@@ -126,6 +129,42 @@ fn error(status: u16, message: &str) -> ResponseTemplate {
     }))
 }
 
+/// The link Compute gives to the disk `name` in `us-central1-a`.
+fn disk_link(name: &str) -> String {
+    format!(
+        "https://www.googleapis.com/compute/v1/projects/{PROJECT}/zones/us-central1-a/disks/{name}"
+    )
+}
+
+/// The link Compute gives to the resource policy `name` in `us-central1`.
+fn policy_link(name: &str) -> String {
+    format!(
+        "https://www.googleapis.com/compute/v1/projects/{PROJECT}/regions/us-central1/resourcePolicies/{name}"
+    )
+}
+
+/// The disk `dev-forge` as Compute answers it, under the schedules `policies`, made from
+/// `snapshot` when given.
+fn held_disk(policies: &[&str], snapshot: Option<&str>) -> Json {
+    let policies: Vec<String> = policies.iter().map(|name| policy_link(name)).collect();
+    json!({
+        "name": "dev-forge", "selfLink": disk_link("dev-forge"),
+        "users": ["zones/us-central1-a/instances/dev-forge"],
+        "resourcePolicies": policies,
+        "sourceSnapshot": snapshot.map(|name| format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}/global/snapshots/{name}")),
+    })
+}
+
+/// Mounts the read of the disk `dev-forge` as `held`, expected once.
+async fn serve_disk(server: &MockServer, held: Json) {
+    Mock::given(method("GET"))
+        .and(path(compute("zones/us-central1-a/disks/dev-forge")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(held))
+        .expect(1)
+        .mount(server)
+        .await;
+}
+
 /// The instance `dev-forge` as Compute answers it, in `status`, of `machine_type`.
 fn held_instance(status: &str, machine_type: &str) -> Json {
     json!({
@@ -133,7 +172,8 @@ fn held_instance(status: &str, machine_type: &str) -> Json {
         "zone": format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}/zones/us-central1-a"),
         "machineType": format!("https://www.googleapis.com/compute/v1/projects/{PROJECT}/zones/us-central1-a/machineTypes/{machine_type}"),
         "status": status,
-        "disks": [{ "boot": true, "diskSizeGb": "100", "architecture": "ARM64", "autoDelete": true }],
+        "disks": [{ "boot": true, "diskSizeGb": "100", "architecture": "ARM64", "autoDelete": true,
+                    "source": disk_link("dev-forge") }],
         "tags": { "items": ["dev-forge"] },
     })
 }
@@ -160,7 +200,7 @@ fn a_host_declares_its_address_firewall_rule_and_instance() {
              \"targetTags\":[\"dev-forge\"]}",
             "google-cloud/acme-infra/instance/forge \
              {\"architecture\":\"ARM64\",\"diskSizeGb\":100,\"machineType\":\"c4a-standard-4\",\
-             \"status\":\"RUNNING\",\"zone\":\"us-central1-a\"}",
+             \"resourcePolicies\":[],\"status\":\"RUNNING\",\"zone\":\"us-central1-a\"}",
         ]
     );
     assert!(declared(Vec::new()).resources().is_empty());
@@ -369,6 +409,7 @@ fn held_named(name: &str, mark: Option<&str>) -> Json {
     instance["name"] = json!(name);
     instance["description"] = json!(mark);
     instance["tags"] = json!({ "items": [name] });
+    instance["disks"][0]["source"] = json!(disk_link(name));
     instance
 }
 
@@ -469,10 +510,56 @@ async fn serve_lists(server: &MockServer) {
         .respond_with(answer(json!({
             "items": {
                 "zones/us-central1-a": { "disks": [
-                    { "name": "dev-forge", "users": ["zones/us-central1-a/instances/dev-forge"] },
-                    { "name": "old-data" },
+                    held_disk(&[], None),
+                    { "name": "old-data", "zone": "us-central1-a" },
                 ] },
             },
+        })))
+        .expect(1)
+        .mount(server)
+        .await;
+    let schedule = |name: &str, mark: Option<&str>| {
+        json!({
+            "name": name, "description": mark, "region": "us-central1", "selfLink": policy_link(name),
+            "snapshotSchedulePolicy": {
+                "schedule": { "hourlySchedule": { "hoursInCycle": 4, "startTime": "00:00" } },
+                "retentionPolicy": { "maxRetentionDays": 14, "onSourceDiskDelete": "APPLY_RETENTION_POLICY" },
+            },
+        })
+    };
+    Mock::given(method("GET"))
+        .and(path(compute("aggregated/resourcePolicies")))
+        .respond_with(answer(json!({
+            "items": {
+                "regions/us-central1": { "resourcePolicies": [
+                    schedule("dev-forge", ours),
+                    schedule("dev-gone", ours),
+                    schedule("dev-old", ours),
+                    schedule("ops-forge", theirs),
+                    schedule("nightly", None),
+                    { "name": "spread", "region": "us-central1",
+                      "groupPlacementPolicy": { "availabilityDomainCount": 2 } },
+                ] },
+            },
+        })))
+        .expect(1)
+        .mount(server)
+        .await;
+    let snapshot = |name: &str, policy: Option<&str>, time: &str| {
+        json!({
+            "name": name, "creationTimestamp": time, "sourceDisk": disk_link("dev-forge"),
+            "sourceSnapshotSchedulePolicy": policy.map(policy_link),
+        })
+    };
+    Mock::given(method("GET"))
+        .and(path(compute("global/snapshots")))
+        .respond_with(answer(json!({
+            "items": [
+                snapshot("dev-forge-us-central1-a-20261203000000-a1", Some("dev-forge"), "2026-12-02T16:00:00.000-08:00"),
+                snapshot("dev-forge-us-central1-a-20261203040000-b2", Some("dev-forge"), "2026-12-02T20:00:00.000-08:00"),
+                snapshot("dev-gone-us-central1-a-20261201000000-c3", Some("dev-gone"), "2026-11-30T16:00:00.000-08:00"),
+                snapshot("by-hand", None, "2026-11-01T00:00:00.000-08:00"),
+            ],
         })))
         .expect(1)
         .mount(server)
@@ -535,6 +622,7 @@ async fn each_locket_reads_its_own_objects() {
         "undeclared address us-central1/website website {}",
         "undeclared firewall locket-forge locket-forge {}",
         "undeclared firewall default-allow-ssh default-allow-ssh {}",
+        "undeclared resource_policy us-central1/nightly nightly {}",
         "undeclared instance us-central1-a/locket-build locket-build {}",
         "undeclared instance us-central1-a/owners-vm owners-vm {}",
         "undeclared disk us-central1-a/old-data old-data {}",
@@ -555,9 +643,12 @@ async fn each_locket_reads_its_own_objects() {
             "firewall/forge dev-forge \
              {\"allowed\":[\"tcp:443\",\"udp:23566\",\"udp:443\"],\"sourceRanges\":[\"0.0.0.0/0\"],\
              \"targetTags\":[\"dev-forge\"]}",
+            "snapshots/old us-central1/dev-old \
+             {\"hoursInCycle\":4,\"maxRetentionDays\":14,\"region\":\"us-central1\"}",
             "instance/forge us-central1-a/dev-forge \
              {\"architecture\":\"ARM64\",\"diskSizeGb\":100,\"machineType\":\"c4a-standard-4\",\
-             \"status\":\"RUNNING\",\"zone\":\"us-central1-a\"}",
+             \"resourcePolicies\":[],\"sourceSnapshot\":null,\"status\":\"RUNNING\",\
+             \"zone\":\"us-central1-a\"}",
             "staging/gone gone {\"bucket\":\"acme-infra-dev-gone\",\"image\":null}",
             "staging/old old {\"bucket\":\"acme-infra-dev-old\",\"image\":\"dev-old\"}",
         ]
@@ -570,6 +661,12 @@ async fn each_locket_reads_its_own_objects() {
             "project `acme-infra` holds `undeclared image dataproc-image`, made by Google",
             "project `acme-infra` holds `undeclared instance us-central1-a/pool-a1b2`, made by \
              Google",
+            "project `acme-infra` keeps `snapshots/forge`, which no host declares, until its \
+             last snapshot expires; it holds 2 snapshots, the newest \
+             `dev-forge-us-central1-a-20261203040000-b2` of 2026-12-02T20:00:00.000-08:00",
+            "project `acme-infra` keeps `snapshots/gone`, which no host declares, until its last \
+             snapshot expires; it holds 1 snapshot, the newest \
+             `dev-gone-us-central1-a-20261201000000-c3` of 2026-11-30T16:00:00.000-08:00",
         ]
     );
     let (listed, _) = listed_by(ops()).await;
@@ -586,6 +683,7 @@ async fn each_locket_reads_its_own_objects() {
             "network ops",
             "address/us-central1/forge us-central1/ops-forge",
             "firewall/forge ops-forge",
+            "snapshots/forge us-central1/ops-forge",
             "instance/forge us-central1-a/ops-forge",
             "staging/forge forge",
         ]
@@ -662,6 +760,8 @@ async fn a_project_plans_against_what_it_holds() {
             "google-cloud/acme-infra/undeclared instance us-central1-a/locket-build removed",
             "google-cloud/acme-infra/undeclared instance us-central1-a/owners-vm removed",
             "google-cloud/acme-infra/undeclared disk us-central1-a/old-data removed",
+            "google-cloud/acme-infra/snapshots/old removed",
+            "google-cloud/acme-infra/undeclared resource_policy us-central1/nightly removed",
             "google-cloud/acme-infra/undeclared firewall default-allow-ssh removed",
             "google-cloud/acme-infra/undeclared firewall locket-forge removed",
             "google-cloud/acme-infra/undeclared address us-central1/locket-forge removed",
@@ -809,9 +909,22 @@ async fn serve_upload(server: &MockServer, times: u64) {
 }
 
 /// Mounts the import of the volume `dev-forge`, the creation of the instance from the image of
-/// [`DIGEST`] and the volume, each marked `dev`'s, and the instance's read.
+/// [`DIGEST`] and the volume, each marked `dev`'s, and the instance's read with its disk's.
 async fn serve_instance(server: &MockServer) {
+    let image = json!({ "sourceImage": format!("projects/acme-infra/global/images/dev-{DIGEST}") });
+    serve_instance_from(server, image, held_disk(&[], None)).await;
+}
+
+/// Mounts what [`serve_instance`] does, the boot disk made from `boot`, the source it states,
+/// and read as `disk`.
+async fn serve_instance_from(server: &MockServer, boot: Json, disk: Json) {
     let ours = mark(&dev());
+    let mut params = json!({
+        "diskName": "dev-forge", "description": ours, "diskSizeGb": "100",
+        "diskType": "zones/us-central1-a/diskTypes/hyperdisk-balanced",
+    });
+    let boot = boot.as_object().expect("an object").clone();
+    params.as_object_mut().expect("an object").extend(boot);
     Mock::given(method("POST"))
         .and(path(compute("global/images")))
         .and(body_partial_json(json!({
@@ -832,11 +945,7 @@ async fn serve_instance(server: &MockServer) {
             "disks": [
                 {
                     "boot": true, "autoDelete": true,
-                    "initializeParams": {
-                        "diskName": "dev-forge", "description": ours, "diskSizeGb": "100",
-                        "diskType": "zones/us-central1-a/diskTypes/hyperdisk-balanced",
-                        "sourceImage": format!("projects/acme-infra/global/images/dev-{DIGEST}"),
-                    },
+                    "initializeParams": params,
                 },
                 {
                     "autoDelete": true, "deviceName": "locket",
@@ -867,6 +976,7 @@ async fn serve_instance(server: &MockServer) {
         .expect(1)
         .mount(server)
         .await;
+    serve_disk(server, disk).await;
 }
 
 /// Returns the body of each image import `server` received.
@@ -1265,6 +1375,7 @@ async fn an_instance_is_resized_with_its_machine_stopped() {
         .expect(1)
         .mount(&server)
         .await;
+    serve_disk(&server, held_disk(&[], None)).await;
     let held = Listed {
         kind: ResourceKind::GoogleCloud(Kind::Instance {
             host: String::from("forge"),
@@ -1304,7 +1415,14 @@ async fn an_instance_is_resized_with_its_machine_stopped() {
         .collect();
     assert_eq!(
         order,
-        ["resize", "stop", "setMachineType", "start", "dev-forge"]
+        [
+            "resize",
+            "stop",
+            "setMachineType",
+            "start",
+            "dev-forge",
+            "dev-forge"
+        ]
     );
 }
 
@@ -1445,3 +1563,324 @@ async fn an_upload_resumes_from_what_storage_holds() {
 
 /// One chunk of an upload, as the tests count it.
 const CHUNK_BYTES: u64 = 8 << 20;
+
+/// The host `forge`, its disk snapshotted every 4 hours and each snapshot kept 14 days.
+fn snapshotted() -> Host {
+    Host {
+        snapshots: Some(Schedule { hours: 4, days: 14 }),
+        ..forge()
+    }
+}
+
+// A schedule is stated as `every`, hours dividing a day or one day, and `keep`, whole days; a
+// snapshot's name is a Compute name.
+#[test]
+fn a_schedule_reads_its_interval_and_retention() {
+    let read = |every: &str, keep: &str| {
+        serde_json::from_value::<Schedule>(json!({ "every": every, "keep": keep }))
+    };
+    let schedules: Vec<Schedule> = [("4h", "14d"), ("1h", "1d"), ("12h", "7d"), ("1d", "30d")]
+        .into_iter()
+        .map(|(every, keep)| read(every, keep).expect(every))
+        .collect();
+    assert_eq!(
+        schedules
+            .iter()
+            .map(|schedule| (schedule.hours, schedule.days))
+            .collect::<Vec<_>>(),
+        [(4, 14), (1, 1), (12, 7), (24, 30)]
+    );
+    let refusals: Vec<String> = [("5h", "14d"), ("24h", "14d"), ("0h", "1d"), ("4h", "2w")]
+        .into_iter()
+        .map(|(every, keep)| read(every, keep).expect_err(every).to_string())
+        .collect();
+    expect![[r#"
+        invalid snapshot interval `5h`: expected `1h` to `12h` dividing a day, or `1d`
+        invalid snapshot interval `24h`: expected `1h` to `12h` dividing a day, or `1d`
+        invalid snapshot interval `0h`: expected `1h` to `12h` dividing a day, or `1d`
+        invalid snapshot retention `2w`: expected whole days, as `14d`"#]]
+    .assert_eq(&refusals.join("\n"));
+    assert!("dev-forge-1".parse::<SnapshotName>().is_ok());
+    for refused in ["Dev", "1dev", "dev-", &"d".repeat(64)] {
+        let refusal = refused.parse::<SnapshotName>().expect_err(refused);
+        assert!(matches!(refusal, Error::Declared(_)), "{refusal:?}");
+    }
+}
+
+// A host with a schedule declares it in its zone's region, and its instance's disk under it; a
+// host that names a snapshot declares its instance's disk made from it.
+#[test]
+fn a_host_declares_its_schedule_and_the_snapshot_it_restores() {
+    let host = Host {
+        restore: Some("dev-forge-1".parse().expect("a snapshot")),
+        ..snapshotted()
+    };
+    let lines: Vec<String> = resources(&dev(), PROJECT, &[host])
+        .expect("the resources")
+        .into_iter()
+        .filter(|(kind, _)| matches!(kind, Kind::Snapshots { .. } | Kind::Instance { .. }))
+        .map(|(kind, fields)| format!("{kind} {}", Json::from_iter(fields)))
+        .collect();
+    expect![[r#"
+        snapshots/forge {"hoursInCycle":4,"maxRetentionDays":14,"region":"us-central1"}
+        instance/forge {"architecture":"ARM64","diskSizeGb":100,"machineType":"c4a-standard-4","resourcePolicies":["dev-forge"],"sourceSnapshot":"dev-forge-1","status":"RUNNING","zone":"us-central1-a"}"#]].assert_eq(&lines.join("\n"));
+}
+
+// An instance whose disk was not made from the snapshot its host names is replaced; one whose
+// disk was is unchanged, as is one made from a snapshot its host no longer names.
+#[test]
+fn a_named_snapshot_replaces_an_instance_not_made_from_it() {
+    let change = |host: Host, held: Json| {
+        let declaration = declared(vec![host]);
+        let resource = Resource {
+            account: String::from(PROJECT),
+            kind: ResourceKind::GoogleCloud(Kind::Instance {
+                host: String::from("forge"),
+            }),
+        };
+        let mut fields = declaration.resources()[&resource].clone();
+        fields.remove(SOURCE_SNAPSHOT);
+        fields.extend(serde_json::from_value::<Fields<Json>>(held).expect("fields"));
+        let held = Listed {
+            kind: resource.kind.clone(),
+            id: String::from("us-central1-a/dev-forge"),
+            fields,
+        };
+        let declared =
+            BTreeMap::from([(resource.clone(), declaration.resources()[&resource].clone())]);
+        let account = BTreeMap::from([(String::from(PROJECT), Ok(Listing::from(vec![held])))]);
+        let plan = Plan::new(
+            &declared,
+            &Held::from([(ResourceProvider::GoogleCloud, Ok(account))]),
+        );
+        plan.entries()[0].change.clone()
+    };
+    let restoring = Host {
+        restore: Some("dev-forge-1".parse().expect("a snapshot")),
+        ..forge()
+    };
+    assert!(matches!(
+        change(restoring.clone(), json!({ SOURCE_SNAPSHOT: null })),
+        Change::Replace { .. }
+    ));
+    assert_eq!(
+        change(restoring, json!({ SOURCE_SNAPSHOT: "dev-forge-1" })),
+        Change::Unchanged
+    );
+    assert_eq!(
+        change(forge(), json!({ SOURCE_SNAPSHOT: "dev-forge-1" })),
+        Change::Unchanged
+    );
+}
+
+// A schedule the locket declares is listed with what it holds of the snapshots it made; one it no
+// longer declares is kept while a snapshot it made remains, and listed for removal once none
+// does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_schedule_is_kept_while_its_snapshots_last() {
+    let server = MockServer::start().await;
+    serve_lists(&server).await;
+    let declared = Kind::Snapshots {
+        host: String::from("forge"),
+    };
+    let listing = client(&server, None)
+        .read(&[&declared])
+        .await
+        .expect("a read");
+    let listed: Vec<String> = (listing.listed.iter())
+        .filter(|listed| {
+            matches!(
+                listed.kind,
+                ResourceKind::GoogleCloud(Kind::Snapshots { .. })
+            )
+        })
+        .map(|listed| format!("{} {}", kind_of(listed), listed.id))
+        .collect();
+    let notes: Vec<String> = (listing.notes.iter())
+        .filter(|note| note.text.contains("snapshot"))
+        .map(|note| note.text.clone())
+        .collect();
+    expect![[r#"
+        snapshots/forge us-central1/dev-forge
+        snapshots/old us-central1/dev-old
+        project `acme-infra` keeps `snapshots/gone`, which no host declares, until its last snapshot expires; it holds 1 snapshot, the newest `dev-gone-us-central1-a-20261201000000-c3` of 2026-11-30T16:00:00.000-08:00
+        holds 2 snapshots, the newest `dev-forge-us-central1-a-20261203040000-b2` of 2026-12-02T20:00:00.000-08:00"#]].assert_eq(&[listed, notes].concat().join("\n"));
+}
+
+// A schedule is created in its host's region, marked the locket's, its snapshots labelled the
+// locket's and its host's and kept after the disk is deleted for their retention; a change of
+// its interval or retention is made in place.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_schedule_is_created_and_changed_in_place() {
+    let server = MockServer::start().await;
+    let policies = compute("regions/us-central1/resourcePolicies");
+    Mock::given(method("POST"))
+        .and(path(policies.as_str()))
+        .and(body_partial_json(json!({
+            "name": "dev-forge", "description": mark(&dev()),
+            "snapshotSchedulePolicy": {
+                "schedule": { "hourlySchedule": { "hoursInCycle": 4, "startTime": "00:00" } },
+                "retentionPolicy": {
+                    "maxRetentionDays": 14, "onSourceDiskDelete": "APPLY_RETENTION_POLICY",
+                },
+                "snapshotProperties": {
+                    "labels": { "locket-cluster": dev().id, "locket-host": "forge" },
+                },
+            },
+        })))
+        .respond_with(done())
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("PATCH"))
+        .and(path(format!("{policies}/dev-forge")))
+        .and(body_partial_json(json!({
+            "name": "dev-forge",
+            "snapshotSchedulePolicy": {
+                "schedule": { "dailySchedule": { "daysInCycle": 1, "startTime": "00:00" } },
+                "retentionPolicy": { "maxRetentionDays": 14 },
+            },
+        })))
+        .respond_with(done())
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("{policies}/dev-forge")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "name": "dev-forge", "description": mark(&dev()), "region": "us-central1",
+            "snapshotSchedulePolicy": {
+                "schedule": { "hourlySchedule": { "hoursInCycle": 4 } },
+                "retentionPolicy": { "maxRetentionDays": 14 },
+            },
+        })))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let client = client(&server, None);
+    let (kind, fields) = resources(&dev(), PROJECT, &[snapshotted()])
+        .expect("the resources")
+        .into_iter()
+        .find(|(kind, _)| matches!(kind, Kind::Snapshots { .. }))
+        .expect("the schedule");
+    let created = client.create(&kind, &fields).await.expect("a schedule");
+    assert_eq!(created.fields, fields);
+    let daily = Fields::from([(String::from(snapshots::HOURS), json!(24))]);
+    client
+        .update(&kind, &created, &daily)
+        .await
+        .expect("a daily schedule");
+}
+
+// A schedule its host declares is attached to the instance's disk, and one it does not is
+// detached first.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_schedule_is_attached_to_the_disk_and_another_detached() {
+    let server = MockServer::start().await;
+    let disk = compute("zones/us-central1-a/disks/dev-forge");
+    for (call, policy) in [
+        ("removeResourcePolicies", "dev-old"),
+        ("addResourcePolicies", "dev-forge"),
+    ] {
+        Mock::given(method("POST"))
+            .and(path(format!("{disk}/{call}")))
+            .and(body_partial_json(json!({
+                "resourcePolicies": [format!("regions/us-central1/resourcePolicies/{policy}")],
+            })))
+            .respond_with(done())
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path(compute("zones/us-central1-a/instances/dev-forge")))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(held_instance("RUNNING", "c4a-standard-4")),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    serve_disk(&server, held_disk(&["dev-forge"], None)).await;
+    let kind = Kind::Instance {
+        host: String::from("forge"),
+    };
+    let held = Listed {
+        kind: ResourceKind::GoogleCloud(kind.clone()),
+        id: String::from("us-central1-a/dev-forge"),
+        fields: Fields::from([(String::from(RESOURCE_POLICIES), json!(["dev-old"]))]),
+    };
+    let fields = Fields::from([(String::from(RESOURCE_POLICIES), json!(["dev-forge"]))]);
+    let updated = client(&server, None)
+        .update(&kind, &held, &fields)
+        .await
+        .expect("updated");
+    assert_eq!(updated.fields[RESOURCE_POLICIES], json!(["dev-forge"]));
+    let calls: Vec<String> = (server.received_requests().await.expect("requests").iter())
+        .filter(|request| request.method.as_str() == "POST")
+        .map(|request| {
+            request
+                .url
+                .path()
+                .rsplit('/')
+                .next()
+                .unwrap_or_default()
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(calls, ["removeResourcePolicies", "addResourcePolicies"]);
+}
+
+// An instance whose host names a snapshot is made from it: no image is evaluated, built or
+// imported, and its disk is under its schedule.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_instance_is_restored_from_its_snapshot() {
+    let server = MockServer::start().await;
+    serve_machine(&server, "ARM64").await;
+    let volume = held_volume("forge");
+    serve_held(
+        &server,
+        &[(json!([]), 1), (json!([volume]), 1)],
+        &[(json!([]), 1), (held_bucket(), 1)],
+    )
+    .await;
+    serve_unstage(&server, 1, 1).await;
+    serve_upload(&server, 1).await;
+    let boot = json!({
+        "sourceSnapshot": "global/snapshots/dev-forge-1",
+        "resourcePolicies": ["regions/us-central1/resourcePolicies/dev-forge"],
+    });
+    serve_instance_from(
+        &server,
+        boot,
+        held_disk(&["dev-forge"], Some("dev-forge-1")),
+    )
+    .await;
+    let host = Host {
+        restore: Some("dev-forge-1".parse().expect("a snapshot")),
+        ..snapshotted()
+    };
+    let fields = resources(&dev(), PROJECT, &[host])
+        .expect("the resources")
+        .into_iter()
+        .find(|(kind, _)| matches!(kind, Kind::Instance { .. }))
+        .expect("the instance")
+        .1;
+    let disks = Disks {
+        failed: Some(Failure::Refused(String::from("no image is evaluated"))),
+        ..Disks::of(DIGEST)
+    };
+    let created = client(&server, Some(&disks))
+        .create(
+            &Kind::Instance {
+                host: String::from("forge"),
+            },
+            &fields,
+        )
+        .await
+        .expect("created");
+    assert_eq!(created.fields[SOURCE_SNAPSHOT], json!("dev-forge-1"));
+    assert_eq!(disks.given.get(), 0, "no disk of the image is built");
+    let imported: Vec<Json> = imports(&server).await;
+    assert_eq!(imported.len(), 1, "{imported:?}");
+    assert_eq!(imported[0]["name"], "dev-forge");
+}
