@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::derivation::{Derivation, Output};
 use crate::error::{Error, Result};
 use crate::profile::Profile;
-use crate::store_path::{STORE_DIR, StorePath};
+use crate::store_path::StorePath;
 
 /// A host's NixOS or nix-darwin system: the store path of its `config.system.build.toplevel`.
 ///
@@ -62,7 +62,7 @@ impl System {
     /// sudoers reads as no arguments allowed.
     #[must_use]
     pub fn sudoers_commands() -> Vec<String> {
-        switch_commands(&format!("{STORE_DIR}/*"))
+        switch_commands(&format!("{}/*", StorePath::DIR))
             .iter()
             .map(|command| {
                 let words: Vec<_> = std::iter::once(command.get_program())

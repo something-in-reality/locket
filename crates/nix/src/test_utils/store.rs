@@ -21,7 +21,7 @@ use crate::file_system_object::FileSystemObject;
 use crate::log::{ActivityType, ResultType};
 use crate::nar_hash::NarHash;
 use crate::path_info::PathInfo;
-use crate::store_path::{STORE_DIR, StorePath};
+use crate::store_path::StorePath;
 use crate::wire::{self, Op, Request};
 use crate::{Derivation, Output};
 
@@ -264,7 +264,7 @@ impl Paths {
 /// Returns the path named `name` whose digest is the first 20 bytes of `hash`.
 fn path(name: &str, hash: &[u8]) -> StorePath {
     let digest = nix_base32::to_nix_base32(&hash[..20]);
-    format!("{STORE_DIR}/{digest}-{name}")
+    format!("{}/{digest}-{name}", StorePath::DIR)
         .parse()
         .expect("a store path")
 }

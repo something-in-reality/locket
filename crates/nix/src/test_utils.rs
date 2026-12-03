@@ -9,7 +9,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 pub use self::store::Store;
-use crate::{Derivation, Output, StorePath, System};
+use crate::{Derivation, Output, StorePath, System, command};
 
 /// Returns the derivation of `drv_path` whose `out` output is `out_path`.
 #[must_use]
@@ -66,9 +66,8 @@ pub fn requisites(store: &Path, path: &StorePath) -> BTreeSet<StorePath> {
 /// Panics if `nix` fails.
 #[must_use]
 pub fn held(store: &Path) -> BTreeSet<StorePath> {
-    let mut nix = Command::new("nix");
-    nix.args(["--extra-experimental-features", "nix-command"])
-        .args(["path-info", "--all", "--store"])
+    let mut nix = command::with_features(command::NIX_COMMAND);
+    nix.args(["path-info", "--all", "--store"])
         .arg(store);
     printed(&mut nix)
 }

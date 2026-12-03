@@ -15,6 +15,7 @@ use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, Bu
 use tokio::net::UnixStream;
 use tokio::process::{Child, Command};
 
+use crate::command;
 use crate::error::{Error, Result};
 use crate::log::{ActivityType, Building, Event, Field, Log, ResultType};
 use crate::nar_hash::NarHash;
@@ -186,8 +187,7 @@ impl Daemon {
     /// [`Error::Daemon`] if `nix` fails to start or the connection fails, and [`Error::Protocol`]
     /// if the daemon does not speak protocol 1.38 or later.
     pub async fn spawn(store: impl AsRef<Path>) -> Result<Daemon> {
-        let mut process = Command::new("nix")
-            .args(["--extra-experimental-features", "nix-command"])
+        let mut process = Command::from(command::with_features(command::NIX_COMMAND))
             .args(["daemon", "--stdio", "--store"])
             .arg(store.as_ref())
             .stdin(Stdio::piped())

@@ -9,13 +9,16 @@ use tokio::process::Command;
 use crate::error::{Error, Result};
 use crate::log::Log;
 
-/// The flags every run carries: the structured log, and the features its subcommands need.
-const FLAGS: [&str; 4] = [
-    "--log-format",
-    "internal-json",
-    "--extra-experimental-features",
-    "nix-command flakes",
-];
+/// The experimental features evaluation and flakes need.
+const FLAKES: &str = "nix-command flakes";
+
+/// The experimental feature of the `nix` command's subcommands alone, which `nix daemon` and
+/// `nix path-info` need.
+pub(crate) const NIX_COMMAND: &str = "nix-command";
+
+/// The option refusing import-from-derivation, so evaluation builds nothing.
+pub(crate) const NO_IMPORT_FROM_DERIVATION: [&str; 3] =
+    ["--option", "allow-import-from-derivation", "false"];
 
 /// How much of a document [`Error::Json`] quotes, in characters.
 const QUOTED: usize = 256;
@@ -41,10 +44,17 @@ impl Output {
     }
 }
 
-/// Returns the `nix` command with the flags every run carries.
+/// Returns the `nix` command with the experimental `features` enabled.
+pub(crate) fn with_features(features: &str) -> std::process::Command {
+    let mut command = std::process::Command::new("nix");
+    command.args(["--extra-experimental-features", features]);
+    command
+}
+
+/// Returns the `nix` command with flakes enabled and its structured log on standard error.
 pub(crate) fn nix() -> Command {
-    let mut command = Command::new("nix");
-    command.args(FLAGS);
+    let mut command = Command::from(with_features(FLAKES));
+    command.args(["--log-format", "internal-json"]);
     command
 }
 
