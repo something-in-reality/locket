@@ -16,13 +16,11 @@ workspace = true
 anstream = { workspace = true, features = ["auto"] }
 anstyle.workspace = true
 anyhow.workspace = true
-# The images `locket build image` builds, and the inputs `update` locks.
+# The inputs `update` locks.
 build.workspace = true
 clap.workspace = true
 # Shell completions, through `COMPLETE=<shell> locket`.
 clap_complete.workspace = true
-# The closure of each output a job builds, fetched from its builder.
-closure.workspace = true
 # `locket daemon` and `locket switch`: each NixOS host's process.
 daemon.workspace = true
 declaration.workspace = true
@@ -31,8 +29,6 @@ deploy.workspace = true
 fs-err.workspace = true
 identity.workspace = true
 iroh.workspace = true
-# The temporary tag that holds each closure `locket build` fetches.
-iroh-blobs.workspace = true
 # The client of a host's journal query.
 irpc.workspace = true
 # The one form a duration prints in, jiff's friendly format.
@@ -42,8 +38,6 @@ p256.workspace = true
 # The log's client.
 log.workspace = true
 nix.workspace = true
-# The store `locket build` fetches its outputs into, in memory.
-object.workspace = true
 protocol.workspace = true
 # The cost `locket cost` reads, and the token `locket token` signs.
 provision.workspace = true
@@ -51,20 +45,7 @@ provision.workspace = true
 rpassword.workspace = true
 # ssh to a host over iroh.
 ssh.workspace = true
-# The out-link that roots an image while `build` uses it.
-tempfile.workspace = true
-tokio = { workspace = true, features = [
-  "fs",
-  "io-std",
-  "io-util",
-  "macros",
-  "net",
-  "process",
-  "rt-multi-thread",
-  "signal",
-  "sync",
-  "time",
-] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 tracing-subscriber.workspace = true
 # The name of this process's user, whom `locket ssh` logs in by default, as `ssh` does.
 uzers.workspace = true
@@ -72,5 +53,6 @@ zeroize.workspace = true
 
 [dev-dependencies]
 expect-test.workspace = true
+tempfile.workspace = true
 # `test-utils`: the systems of the tests.
 nix = { workspace = true, features = ["test-utils"] }

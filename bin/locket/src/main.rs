@@ -16,12 +16,11 @@
 //! log, then each output's store path, fetched into this machine's store, and exits with the
 //! build's status; SIGINT, SIGTERM or SIGHUP withdraws the job and exits 130. A builder of a release before
 //! `locket build` takes no job: the command withdraws a job none takes within a minute and says
-//! so (`job`).
+//! so ([`deploy::job`]).
 
 mod cost;
 #[cfg(target_os = "macos")]
 mod darwin;
-mod job;
 mod key;
 mod logs;
 mod new;
@@ -43,7 +42,7 @@ use clap::{CommandFactory as _, FromArgMatches as _, Parser, Subcommand};
 use clap_complete::CompleteEnv;
 use identity::Name;
 
-use crate::settings::{HostRef, Settings};
+use crate::settings::{HostRef, Settings, Source};
 use crate::ssh::Target;
 use deploy::Verb;
 use deploy::shell::{Closed, failed};
@@ -517,11 +516,11 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
         Command::Build {
             image: Some(BuildImage::Image { host }),
             ..
-        } => return job::run(settings, job::Wanted::Image(host)).await,
+        } => return image(settings, &host).await,
         Command::Build {
             outputs,
             image: None,
-        } => return job::run(settings, job::Wanted::Outputs(outputs)).await,
+        } => return build(settings, &outputs).await,
         Command::Logs {
             host,
             unit,
@@ -568,6 +567,58 @@ async fn run_verb(
     let top = settings.top()?;
     let declared = settings.declared(&top, locket.as_ref())?;
     Ok(deploy::run(&top, declared, &settings::root()?, verb).await)
+}
+
+/// Builds `outputs` of the locket of the directory, or of this machine's membership
+/// ([`deploy::job::outputs`]).
+///
+/// # Errors
+///
+/// The key or the locket failing to read, the nix daemon failing to connect, and the build's.
+async fn build(settings: &Settings, outputs: &[String]) -> anyhow::Result<ExitCode> {
+    let root = settings::root()?;
+    let mut daemon = daemon().await?;
+    let source = settings.source(None)?;
+    let declaration = match &source {
+        Source::Files { file, .. } => Some(settings::open(file, &root)?),
+        Source::Membership(_) => None,
+    };
+    let membership = source.membership(&root)?;
+    deploy::job::outputs(
+        &root,
+        membership,
+        declaration.as_ref(),
+        outputs,
+        &mut daemon,
+    )
+    .await
+}
+
+/// Builds the image of `host` into `<locket>/` below locket's cache directory
+/// ([`deploy::job::image`]).
+///
+/// # Errors
+///
+/// The key or the locket failing to read, the nix daemon failing to connect, and the build's.
+async fn image(settings: &Settings, host: &HostRef) -> anyhow::Result<ExitCode> {
+    let root = settings::root()?;
+    let mut daemon = daemon().await?;
+    let top = settings.top()?;
+    let (locket, file) = settings.locket_of(&top, host)?;
+    let declaration = settings::open(&file, &root)?;
+    let directory = settings::cache()?.join(locket.as_str());
+    let declared = (&declaration, top.as_path());
+    deploy::job::image(&root, declared, &host.host, &directory, &mut daemon).await
+}
+
+/// Connects to the local nix daemon.
+///
+/// # Errors
+///
+/// The daemon failing to connect.
+async fn daemon() -> anyhow::Result<nix::Daemon> {
+    use anyhow::Context as _;
+    (nix::Daemon::connect(nix::Daemon::SOCKET).await).context("failed to connect to the nix daemon")
 }
 
 #[cfg(test)]

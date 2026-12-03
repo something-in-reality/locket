@@ -81,6 +81,7 @@ use crate::report::{Against, Diagnostics, Followed, Machines, Report, Summary};
 mod accounts;
 pub mod create;
 mod credentials;
+pub mod job;
 pub mod layout;
 mod live;
 #[cfg(test)]

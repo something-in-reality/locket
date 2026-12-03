@@ -19,10 +19,12 @@
 use std::fs::DirBuilder;
 use std::io::{self, Write as _};
 use std::os::unix::fs::DirBuilderExt as _;
+use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use declaration::Membership;
 use declaration::{Locket, Machine};
 use identity::{EndpointId, Name, Root, Seed};
 use iroh::protocol::Router;
@@ -34,10 +36,9 @@ use protocol::job::{self, Job, Jobs, Run, Runs, State, Target};
 use protocol::{Declaration, Topology};
 use tokio::signal::unix::{SignalKind, signal};
 
-use crate::settings::{self, HostRef, Settings, Source};
-use deploy::create::Disks;
-use deploy::reach::{self, Reach};
-use deploy::shell::Help;
+use crate::create::Disks;
+use crate::reach::{self, Reach};
+use crate::shell::Help;
 
 /// How long a submitted job waits for a builder to take it while no builder of its platform runs
 /// another job.
@@ -45,15 +46,6 @@ const TAKE: Duration = Duration::from_mins(1);
 
 /// The exit code of a build a signal ended.
 const INTERRUPTED: u8 = 130;
-
-/// What `locket build` builds.
-#[derive(Debug)]
-pub(crate) enum Wanted {
-    /// Flake outputs, as `nix build` names them.
-    Outputs(Vec<String>),
-    /// The image a new machine for a host boots.
-    Image(HostRef),
-}
 
 /// How a build ended without failing.
 #[derive(Debug, PartialEq, Eq)]
@@ -64,44 +56,37 @@ enum Realised {
     Interrupted,
 }
 
-/// Builds `wanted`, prints each output's store path, or the image's written path, and returns
-/// the exit code: 0 built, 130 ended by a signal ([`interrupted`]).
+/// Builds the flake `outputs` of the locket `membership` names, under `root`, through `daemon`,
+/// and prints each output's store path; `declaration` is the locket's file, when at hand.
+/// Returns the exit code: 0 built, 130 ended by a signal ([`interrupted`]).
 ///
 /// # Errors
 ///
 /// A target failing to evaluate, outputs of more than one platform, the log refusing the job or
 /// failing to answer, no builder taking the job, the build failing, and its outputs failing to
 /// reach the local store.
-pub(crate) async fn run(settings: &Settings, wanted: Wanted) -> Result<ExitCode> {
-    let root = settings::root()?;
-    let mut daemon = Daemon::connect(Daemon::SOCKET)
-        .await
-        .context("failed to connect to the nix daemon")?;
-    match wanted {
-        Wanted::Outputs(outputs) => {
-            let source = settings.source(None)?;
-            let (platform, derivations) = evaluate(&outputs).await?;
-            let declaration = match &source {
-                Source::Files { file, .. } => Some(settings::open(file, &root)?),
-                Source::Membership(_) => None,
-            };
-            let place = Place {
-                root: &root,
-                source: &source,
-                declaration: declaration.as_ref(),
-                platform,
-                except: None,
-            };
-            if realise(&place, &derivations, &mut daemon).await? == Realised::Interrupted {
-                return Ok(ExitCode::from(INTERRUPTED));
-            }
-            for derivation in &derivations {
-                println!("{}", derivation.out_path());
-            }
-            Ok(ExitCode::SUCCESS)
-        }
-        Wanted::Image(host) => image(settings, &root, &host, &mut daemon).await,
+pub async fn outputs(
+    root: &Seed<Root>,
+    membership: Membership,
+    declaration: Option<&Locket>,
+    outputs: &[String],
+    daemon: &mut Daemon,
+) -> Result<ExitCode> {
+    let (platform, derivations) = evaluate(outputs).await?;
+    let place = Place {
+        root,
+        membership,
+        declaration,
+        platform,
+        except: None,
+    };
+    if realise(&place, &derivations, daemon).await? == Realised::Interrupted {
+        return Ok(ExitCode::from(INTERRUPTED));
     }
+    for derivation in &derivations {
+        println!("{}", derivation.out_path());
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Evaluates each of `outputs` and returns their platform and derivations, in order.
@@ -139,21 +124,24 @@ async fn evaluate(outputs: &[String]) -> Result<(Platform, Vec<Derivation<StoreP
     ))
 }
 
-/// Builds the image a new machine for `host` boots and writes it with the host's credential to
-/// `<locket>/<host>.raw` below locket's cache directory, in place of the one written before, and
-/// prints its path. The image holds the host's seed, so it and its directories are the user's
-/// alone. Refuses a Mac, a guest and a cloud host, each naming the run that creates it. Returns
-/// the exit code, as [`run`] does.
-async fn image(
-    settings: &Settings,
+/// Builds the image a new machine for `name` boots, a host of `declaration`, whose directory is
+/// `top`, under `root`, through `daemon`, and writes it with the host's credential to
+/// `<name>.raw` in `directory`, in place of the one written before, and prints its path. The
+/// image holds the host's seed, so it and `directory` are the user's alone. Refuses a Mac, a guest
+/// and a cloud host, each naming the run that creates it. Returns the exit code, as [`outputs`]
+/// does.
+///
+/// # Errors
+///
+/// The errors of [`outputs`] but evaluation's, the flake failing to lock, and the image failing
+/// to build or to write.
+pub async fn image(
     root: &Seed<Root>,
-    host: &HostRef,
+    (declaration, top): (&Locket, &Path),
+    name: &Name,
+    directory: &Path,
     daemon: &mut Daemon,
 ) -> Result<ExitCode> {
-    let top = settings.top()?;
-    let (locket, file) = settings.locket_of(&top, host)?;
-    let declaration = settings::open(&file, root)?;
-    let name = &host.host;
     let declared = declaration.host(name)?;
     match declared.machine() {
         Machine::Own(platform) if platform.is_darwin() => {
@@ -175,20 +163,15 @@ async fn image(
             "run `locket deploy`"
         )),
     }
-    let flake = build::Flake::new(daemon, &declaration, &top)
+    let flake = build::Flake::new(daemon, declaration, top)
         .await
         .context("failed to lock the locket's flake")?;
     let disks = Disks::new(&flake, root);
     let derivation = disks.image(declared).await?;
-    let source = Source::Files {
-        top: top.clone(),
-        name: locket.clone(),
-        file,
-    };
     let place = Place {
         root,
-        source: &source,
-        declaration: Some(&declaration),
+        membership: declaration.membership(),
+        declaration: Some(declaration),
         platform: declared.platform(),
         except: Some(name),
     };
@@ -198,11 +181,10 @@ async fn image(
     }
     let image = build::Image::from_derivation(&derivation)
         .with_context(|| format!("failed to read the image `{}`", derivation.out_path()))?;
-    let directory = settings::cache()?.join(locket.as_str());
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)
-        .create(&directory)
+        .create(directory)
         .with_context(|| format!("failed to create `{}`", directory.display()))?;
     let path = directory.join(format!("{name}.raw"));
     // An image not written before is nothing to replace.
@@ -212,7 +194,7 @@ async fn image(
         return Err(error.into());
     }
     let built = disks.stamp(declared, image, &path).await?;
-    let kind = if build::boots_own_image(&declaration, declared) {
+    let kind = if build::boots_own_image(declaration, declared) {
         format!("image of host `{name}`")
     } else {
         format!("base {} image", declared.platform())
@@ -222,12 +204,12 @@ async fn image(
     Ok(ExitCode::SUCCESS)
 }
 
-/// Where a build's builders are found: the key, the locket's source and, when its files are at
-/// hand, its declaration; the derivations' platform; and a host that builds none of them, the
+/// Where a build's builders are found: the key, the locket's membership and, when its files are
+/// at hand, its declaration; the derivations' platform; and a host that builds none of them, the
 /// host whose image they are.
 struct Place<'a> {
     root: &'a Seed<Root>,
-    source: &'a Source,
+    membership: Membership,
     declaration: Option<&'a Locket>,
     platform: Platform,
     except: Option<&'a Name>,
@@ -254,16 +236,16 @@ impl Place<'_> {
 ///
 /// # Errors
 ///
-/// The errors of [`run`] but evaluation's.
+/// The errors of [`outputs`] but evaluation's.
 async fn realise(
     place: &Place<'_>,
     derivations: &[Derivation<StorePath>],
     daemon: &mut Daemon,
 ) -> Result<Realised> {
     let platform = place.platform;
-    let membership = place.source.membership(place.root)?;
+    let membership = &place.membership;
     let locket = membership.name();
-    let probe = place.source.reach(place.root).await?;
+    let probe = Reach::new(membership, place.root, [], reach::endpoint(membership)).await?;
     let (log, _) = probe.log();
     let newest = probe.close_after(newest(&log)).await;
     let newest = match newest {
@@ -287,7 +269,7 @@ async fn realise(
         return locally(derivations, daemon).await;
     };
     let hosts = topology.hosts().values().copied();
-    let reach = Reach::new(&membership, place.root, hosts, reach::endpoint(&membership)).await?;
+    let reach = Reach::new(membership, place.root, hosts, reach::endpoint(membership)).await?;
     reach
         .close_after(remotely(&reach, topology, platform, derivations, daemon))
         .await
@@ -346,7 +328,7 @@ enum Waited<T> {
 ///
 /// # Errors
 ///
-/// The errors of [`run`] but evaluation's.
+/// The errors of [`outputs`] but evaluation's.
 async fn remotely(
     reach: &Reach,
     topology: &Topology,
