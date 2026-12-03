@@ -113,7 +113,8 @@ pub struct Store {
     disk: Option<Disk>,
     /// The bucket backing an on-disk store, when it has one.
     backing: Option<Backing>,
-    /// What the collector of an on-disk store reads, until the store closes.
+    /// What the collector of an on-disk store reads, until the store closes or its last handle
+    /// drops.
     protection: Arc<Mutex<Option<Protection>>>,
 }
 
@@ -153,7 +154,7 @@ impl Store {
         let mut options = Options::new(dir);
         options.gc = Some(GcConfig {
             interval,
-            add_protected: Some(cache::protect(protection.clone())),
+            add_protected: Some(cache::protect(Arc::downgrade(&protection))),
         });
         let blobs = FsStore::load_with_opts(dir.join("blobs.db"), options)
             .await
@@ -754,6 +755,28 @@ mod tests {
             held.push(store.has(*hash).await.expect("the blob's status"));
         }
         held
+    }
+
+    // A store dropped without a shutdown closes: its directory opens again once its runtime has
+    // closed its database, as when the process holding it crashes.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_dropped_store_closes() {
+        let dir = tempfile::tempdir().expect("a directory");
+        drop(open(dir.path()).await);
+        let endpoint = endpoint(2, &MemoryLookup::new()).await;
+        let reopened = async {
+            loop {
+                let disk = Disk::Fs(dir.path().to_owned());
+                match Store::open_with(dir.path(), INTERVAL, disk, &endpoint, None).await {
+                    Ok(store) => return store,
+                    Err(_) => tokio::time::sleep(INTERVAL).await,
+                }
+            }
+        };
+        let store = tokio::time::timeout(Duration::from_secs(10), reopened)
+            .await
+            .expect("the dropped store closes");
+        ProtocolHandler::shutdown(&store).await;
     }
 
     // Tags persist across a restart, and once a tagging omits a hash sequence or a blob, the
