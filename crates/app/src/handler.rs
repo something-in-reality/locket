@@ -102,19 +102,19 @@ pub enum Handled {
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Answer {
     /// An output's name is empty or holds a `/`.
-    #[error("answered with topic `{name}`, which is no name of a topic")]
+    #[error("answered with unknown topic `{name}`")]
     Topic {
         /// The name.
         name: String,
     },
     /// An output names a blob no record of the call named and the app did not add.
-    #[error("answered with blob `{blob}`, which nothing of the call names")]
+    #[error("answered with blob `{blob}` not named by the call")]
     Blob {
         /// The blob.
         blob: Hash,
     },
     /// A blob of an output is not 32 bytes.
-    #[error("answered with a blob of {length} bytes, which is no hash")]
+    #[error("answered with a blob of {length} bytes, not a hash")]
     Hash {
         /// Its length.
         length: usize,
@@ -209,7 +209,7 @@ fn blob_of(hash: Hash) -> types::Blob {
 
 /// The trap of an instance importing `locket:app` outside a call of its handler.
 fn outside() -> wasmtime::Error {
-    wasmtime::Error::msg("`locket:app` is imported only while a record is handled")
+    wasmtime::Error::msg("`locket:app` unavailable outside a record")
 }
 
 impl types::Host for Host {}

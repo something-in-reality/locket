@@ -33,7 +33,7 @@ pub enum Error {
     },
     /// The component imports what no host provides, or exports neither `wasi:http/handler` nor
     /// `locket:app/handler`.
-    #[error("app `{app}` is no app a host runs")]
+    #[error("unknown app `{app}`")]
     Link {
         /// The app.
         app: Name,
