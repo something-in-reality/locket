@@ -75,39 +75,25 @@ impl Serving {
                 match message {
                     None => return,
                     Some(ProviderMessage::GetRequestReceived(request)) => {
-                        let (backing, get) = (backing.clone(), request.inner.request.clone());
-                        let restored = async move {
-                            match backing {
-                                Some(backing) => backing.hold_requested(&get).await,
-                                None => Vec::new(),
-                            }
-                        };
-                        admitting.admit(restored, request.tx, request.rx);
+                        let get = request.inner.request.clone();
+                        let hold =
+                            |backing: Backing| async move { backing.hold_requested(&get).await };
+                        admitting.admit(backing.clone(), hold, request.tx, request.rx);
                     }
                     Some(ProviderMessage::GetManyRequestReceived(request)) => {
-                        let (backing, get) = (backing.clone(), request.inner.request.clone());
-                        let restored = async move {
-                            match backing {
-                                Some(backing) => {
-                                    backing.hold_many(get.hashes.iter().copied()).await
-                                }
-                                None => Vec::new(),
-                            }
+                        let hashes = request.inner.request.hashes.clone();
+                        let hold = |backing: Backing| async move {
+                            backing.hold_many(hashes.iter().copied()).await
                         };
-                        admitting.admit(restored, request.tx, request.rx);
+                        admitting.admit(backing.clone(), hold, request.tx, request.rx);
                     }
                     Some(ProviderMessage::ObserveRequestReceived(request)) => {
-                        let (backing, hash) = (backing.clone(), request.inner.request.hash);
-                        let held = async move {
-                            match backing {
-                                Some(backing) => {
-                                    backing.stored([hash]).await;
-                                    backing.hold_many([hash]).await
-                                }
-                                None => Vec::new(),
-                            }
+                        let hash = request.inner.request.hash;
+                        let hold = move |backing: Backing| async move {
+                            backing.stored([hash]).await;
+                            backing.hold_many([hash]).await
                         };
-                        admitting.admit(held, request.tx, request.rx);
+                        admitting.admit(backing.clone(), hold, request.tx, request.rx);
                     }
                     // EVENTS asks for no other message.
                     Some(_) => {}
@@ -117,15 +103,23 @@ impl Serving {
         (BlobsProtocol::new(blobs, Some(events)), serving)
     }
 
-    /// Admits a request once `restored` holds what it asks for, holding that and tracking
-    /// the request until `updates` ends, which it does as the request ends. A request still
-    /// restoring when the store closes is refused.
-    fn admit(
+    /// Admits a request once `hold` holds what it asks for through `backing`, the store's
+    /// bucket, when it has one, holding that and tracking the request until `updates` ends,
+    /// which it does as the request ends. A request still restoring when the store closes is
+    /// refused.
+    fn admit<F: Future<Output = Vec<TempTag>> + Send + 'static>(
         &self,
-        restored: impl Future<Output = Vec<TempTag>> + Send + 'static,
+        backing: Option<Backing>,
+        hold: impl FnOnce(Backing) -> F + Send + 'static,
         answer: oneshot::Sender<Result<(), AbortReason>>,
         mut updates: mpsc::Receiver<RequestUpdate>,
     ) {
+        let restored = async move {
+            match backing {
+                Some(backing) => hold(backing).await,
+                None => Vec::new(),
+            }
+        };
         let closed = self.closed.clone();
         self.requests.spawn(async move {
             let _held = tokio::select! {
