@@ -103,8 +103,8 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
   `deploy` on its Mac, run by the hypervisor (an input of locket's flake); a cloud host by
   `deploy`'s accounts section, in the project its `system` names, which
   `accounts/google-cloud/<project>.toml` declares. A cloud host holding `builder` needs about 8 GB
-  of memory, to build locket. A Mac's system writes each guest's file for the hypervisor
-  (`crates/build/nix/modules/darwin/guests.nix`, its keys in the hypervisor's CLAUDE.md "Interface")
+  of memory, to build locket, as `declaration::Role::Builder`'s definition states. A Mac's system
+  writes each guest's file for the hypervisor (`crates/build/nix/modules/darwin/guests.nix`, its keys in the hypervisor's CLAUDE.md "Interface")
   from the guest's `system` table, `memory`, `disk`, `shares` and `nested-virtualization`, and from
   the guest's own system its devices, `crates/build/nix/modules/devices.nix`'s options:
   `locket.displays`, the windows of its desktop, a `u32` as the hypervisor reads it, and
@@ -259,6 +259,8 @@ Stored on purpose: a host's journal cursor and a switch's trial, and the mode of
   `bin/locket/src/create.rs`.
 - A kind of host: a class in `crates/build/nix/compose.nix` with its `modules/<class>/`, and a
   `Platform` in `daemon`.
+- A role: a variant of `declaration::Role`, its `Definition` (what it does, what it requires of
+  a host and of the locket) and the hosts it admits; a refused host prints that definition.
 - A record: a `log::Payload` with its topic, its writers in `protocol`'s `Writers::of`, its
   decisions on `protocol::fold::Ref`.
 - A provider: a module of `provision` implementing `Provider`, each kind with its `Info`.

@@ -17,7 +17,7 @@ use declaration::{Declared, Machine};
 use identity::{EndpointId, Host, Id, Name};
 use jiff::Timestamp;
 use protocol::fold::Ref;
-use protocol::{Counts, Failure, Folds, Phase, Progresses, Role, Stage};
+use protocol::{Counts, Failure, Folds, Phase, Progresses, Stage};
 use tokio::time::sleep;
 
 use crate::darwin;
@@ -198,13 +198,10 @@ fn row(
         .declaration()
         .map(|newest| newest.payload.topology().roles());
     // The roles as a locket's file states them: the log and the object store are `store`.
-    let mut held: Vec<&str> = roles
+    let mut held: Vec<String> = roles
         .into_iter()
         .flat_map(|roles| roles.held(name))
-        .map(|role| match role {
-            Role::Log | Role::Object => "store",
-            Role::Builder => "builder",
-        })
+        .map(|role| declaration::Role::from(role).to_string())
         .collect();
     held.dedup();
     Row {

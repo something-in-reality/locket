@@ -34,6 +34,7 @@ mod host;
 mod locket;
 mod manifest;
 mod membership;
+mod role;
 mod secret;
 mod tree;
 
@@ -44,5 +45,6 @@ pub use locket::Locket;
 pub use manifest::{CHAIN, LOCKET, hosts, lock, lockets};
 pub use membership::{MEMBERSHIP, Membership, Pinned};
 pub use provision::google_cloud::Zone;
+pub use role::{Definition, Role};
 pub use secret::{Readable, SECRETS, Secret, unseal};
 pub use tree::directory;

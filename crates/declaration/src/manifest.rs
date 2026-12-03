@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use identity::{Name, RelayUrl};
 use nix::{FileSystemObject, FlakeRef, Platform};
-use protocol::{Role, Roles};
+use protocol::Roles;
 use provision::{ACCOUNTS, Provider};
 use serde::de::{Error as _, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -139,18 +139,10 @@ fn roles<'de, D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Role
     Roles::new(written_roles.store, written_roles.builder).map_err(|error| match error {
         protocol::Error::Twice { role, found } => D::Error::custom(format!(
             "duplicate host `{found}` in role `{}`",
-            written(role)
+            crate::Role::from(role)
         )),
         error => D::Error::custom(error),
     })
-}
-
-/// Returns the word a locket's file states `role` by: `store` for the log and the object store.
-fn written(role: Role) -> &'static str {
-    match role {
-        Role::Log | Role::Object => "store",
-        Role::Builder => "builder",
-    }
 }
 
 /// Reads a role's hosts, a list; a bare host is refused, naming the list form.
@@ -288,7 +280,7 @@ impl Document {
         {
             return Err(Error::declared(format!(
                 "unknown host `{host}` in role `{}`",
-                written(role)
+                crate::Role::from(role)
             )));
         }
         for (host, declared) in &self.hosts {
@@ -301,16 +293,17 @@ impl Document {
                 )));
             }
         }
-        // A Mac builds its own system alone, so it builds for no other host.
-        if let Some(host) = self
+        let mut roles = self
             .roles
-            .builder()
             .iter()
-            .find(|host| Class::from(self.platform(host)) == Class::Darwin)
+            .map(|(role, host)| (crate::Role::from(role), host));
+        if let Some((role, host)) =
+            roles.find(|(role, host)| !role.admits(Class::from(self.platform(host))))
         {
-            return Err(Error::declared(format!(
-                "role `builder` not permitted on Mac `{host}`"
-            )));
+            return Err(Error::declared_with_help(
+                format!("role `{role}` not permitted on host `{host}`"),
+                format!("`{role}` {}", role.definition()),
+            ));
         }
         let darwin = self
             .hosts
@@ -570,11 +563,13 @@ mod tests {
         let held = document.roles.held(&name("laptop")).collect::<Vec<_>>();
         assert_eq!(held, [Role::Log, Role::Object]);
         let roles = "store = [\"a\"]\nbuilder = [\"a\", \"laptop\"]";
-        let refusal = chain(&parse(&with_darwin(roles)).expect_err(roles));
-        assert!(
-            refusal.contains("role `builder` not permitted on Mac `laptop`"),
-            "{refusal}"
+        let refusal = parse(&with_darwin(roles)).expect_err(roles);
+        assert_eq!(
+            refusal.to_string(),
+            "role `builder` not permitted on host `laptop`"
         );
+        let help = format!("`builder` {}", crate::Role::Builder.definition());
+        assert_eq!(refusal.help(), Some(help.as_str()));
         let refusal = chain(
             &parse(&with_darwin("store = [\"a\"]").replacen(
                 "nix-darwin = \"github:nix-darwin/nix-darwin\"\n",

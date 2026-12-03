@@ -361,7 +361,7 @@ fn cases() -> Vec<Case> {
             BUILDER,
             "builder = [\"dev-3\", \"local-server\", \"laptop\"]",
             declared,
-            "role `builder` not permitted on Mac `laptop`",
+            "role `builder` not permitted on host `laptop`",
         ),
         edited(
             "a log apart from the store",
