@@ -99,7 +99,9 @@ pub(crate) fn open(secrets: &Read, seed: &Seed<Host>, link: &Path) -> Result<()>
         remove(&directory)?;
         return Err(error);
     }
-    let swapped = generations.join(".link");
+    // Beside the link, so the rename stays within the link's filesystem: the generations may be
+    // a mount of their own.
+    let swapped = link.with_extension("link");
     match fs_err::remove_file(&swapped) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
         _ => {}
@@ -337,7 +339,7 @@ mod tests {
     }
 
     // A sealed secret whose associated data places it elsewhere is refused, and the generation
-    // it failed to fill is removed; a `.link` left dangling beside the generations is replaced.
+    // it failed to fill is removed; a `<link>.link` left dangling beside the link is replaced.
     #[test]
     fn a_secret_placed_elsewhere_is_refused_and_its_generation_removed() {
         let dir = tempfile::tempdir().expect("a directory");
@@ -358,7 +360,7 @@ mod tests {
         let left = fs_err::read_dir(&generations).expect("the generations");
         assert_eq!(left.count(), 0);
 
-        fs_err::os::unix::fs::symlink(dir.path().join("gone"), generations.join(".link"))
+        fs_err::os::unix::fs::symlink(dir.path().join("gone"), link.with_extension("link"))
             .expect("a dangling link");
         open(&read(&seed), &seed, &link).expect("the secrets");
         assert_eq!(
