@@ -1414,6 +1414,7 @@ dependencies = [
  "nix 0.0.0",
  "object 0.0.0",
  "protocol",
+ "reqwest",
  "sd-notify",
  "serde",
  "ssh",
