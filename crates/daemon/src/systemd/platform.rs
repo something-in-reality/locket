@@ -274,7 +274,8 @@ struct Machine<'a> {
 /// of which [`Systemd::observe`] reads.
 ///
 /// A boot of the system the host runs, when the profile names another, is the boot loader
-/// falling back from the profile's system. An unconfirmed trial of the running system awaits
+/// falling back from the profile's system, unless a trial of the system is recorded: a switch
+/// activated it again, as one back to the booted system does. An unconfirmed trial of the running system awaits
 /// this process's confirmation, which the reconcile's switch to the system gives, and the
 /// switch's next try once its switch has ended. While a switch runs, its trial is otherwise left
 /// for the switch:
@@ -302,7 +303,8 @@ fn observed(machine: &Machine<'_>, recorded: Option<Result<Trial, String>>) -> O
         unconfirmed: false,
         settled: false,
     };
-    if booted == running && profile != booted {
+    let switched = matches!(&recorded, Some(Ok(trial)) if trial.system == *running);
+    if booted == running && profile != booted && !switched {
         let failure = format!("boot loader fell back to {booted}");
         observed
             .failures
@@ -459,6 +461,13 @@ mod tests {
         assert_eq!(
             observed(&switching(&new, &old, &old), recorded(&unconfirmed)),
             observation(&old, &[], true, false)
+        );
+        // A trial of the system the host booted, while the profile names another: a switch back
+        // to it, not a boot the boot loader fell back to.
+        let back = Trial::new(old.clone());
+        assert_eq!(
+            observed(&switching(&old, &old, &new), recorded(&back)),
+            observation(&new, &[], true, false)
         );
         // A trial of the system the profile names, after the boot loader fell back from it: the
         // host has committed the system it booted.
