@@ -225,7 +225,8 @@ a process holding the seed starts is `daemon`'s `seat`.
 ### By pull
 
 1. `deploy` plans and prints what `diff` prints. It asks once on the terminal when something
-   changes; `-y` skips the question, and with no terminal and no `-y` it is refused.
+   changes; `-y` skips the question, and with no terminal and no `-y` it is refused. A plan that
+   reboots a host asks under `-y` too, unless `--reboot` is given.
 2. It builds what the machine running it builds, before anything changes: its Mac's system, and
    the images of the machines it creates.
 3. It creates absent machines.
@@ -255,7 +256,9 @@ number is compared. Upgrading is installing a new `locket` and deploying.
 ### The switch
 
 A NixOS host switches through a transient unit with a trial, confirmed once its process folds the
-log on the target; a Mac runs `darwin-rebuild`'s commands with no trial (`daemon`).
+log on the target; a Mac runs `darwin-rebuild`'s commands with no trial (`daemon`). A system that
+drops or changes a filesystem of the running one is committed and booted into, and one is refused
+while `/pool` holds an entry no path it keeps holds, naming each (`protocol::persistence`).
 
 ### Build jobs
 

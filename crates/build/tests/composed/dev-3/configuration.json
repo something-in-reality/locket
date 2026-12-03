@@ -69,6 +69,53 @@
     "nix-darwin": "",
     "nixpkgs": ""
   },
+  "mounts": {
+    "/": {
+      "options": "x-initrd.mount,mode=0755",
+      "type": "tmpfs",
+      "what": "none"
+    },
+    "/boot": {
+      "options": "umask=0077",
+      "type": "vfat",
+      "what": "/dev/disk/by-partlabel/esp"
+    },
+    "/etc/machine-id": {
+      "options": "x-initrd.mount,bind",
+      "type": "none",
+      "what": "/pool/etc/machine-id"
+    },
+    "/home": {
+      "options": "x-initrd.mount,bind",
+      "type": "none",
+      "what": "/pool/home"
+    },
+    "/home/dyl/.config/locket": {
+      "options": "nofail",
+      "type": "virtiofs",
+      "what": "336f24e74035ee856f5333ad548f8ce1344c"
+    },
+    "/home/dyl/code": {
+      "options": "nofail",
+      "type": "virtiofs",
+      "what": "eff54f52738ef6db9227488a6db8af4ffa98"
+    },
+    "/nix": {
+      "options": "x-initrd.mount,bind",
+      "type": "none",
+      "what": "/pool/nix"
+    },
+    "/pool": {
+      "options": "x-systemd.growfs,x-initrd.mount,noatime",
+      "type": "ext4",
+      "what": "/dev/disk/by-partlabel/pool"
+    },
+    "/var": {
+      "options": "x-initrd.mount,bind",
+      "type": "none",
+      "what": "/pool/var"
+    }
+  },
   "sources": {
     "modules/default/ssh": "",
     "modules/default/ssh/home/.ssh/config": "",

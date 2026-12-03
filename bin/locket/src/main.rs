@@ -138,6 +138,7 @@ and they do not name is removed.
 Examples:
   locket deploy
   locket deploy --yes                  without the question
+  locket deploy --yes --reboot         without the question, rebooting hosts
   locket deploy work                   one locket of a chain
   locket -C ~/infrastructure deploy    from another directory
 
@@ -311,6 +312,9 @@ enum Command {
         /// Make the changes without asking
         #[arg(short, long)]
         yes: bool,
+        /// Reboot the hosts whose new system changes their mounts without asking
+        #[arg(long)]
+        reboot: bool,
     },
     /// Show what would change
     #[command(after_help = DIFF)]
@@ -484,8 +488,12 @@ async fn main() -> ExitCode {
 async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
     let settings = &arguments.settings;
     match arguments.command {
-        Command::Deploy { locket, yes } => {
-            let verb = Verb::Deploy { ask: !yes };
+        Command::Deploy {
+            locket,
+            yes,
+            reboot,
+        } => {
+            let verb = Verb::Deploy { ask: !yes, reboot };
             return deploy::run(settings, &settings::key()?, locket, verb).await;
         }
         Command::Diff { locket } => {
@@ -726,15 +734,25 @@ mod tests {
             command(&["deploy"]),
             Command::Deploy {
                 locket: None,
-                yes: false
+                yes: false,
+                reboot: false,
             }
         ));
         for yes in ["-y", "--yes"] {
             assert!(matches!(
                 command(&["deploy", yes, "work"]),
-                Command::Deploy { locket: Some(locket), yes: true } if locket.as_str() == "work"
+                Command::Deploy { locket: Some(locket), yes: true, reboot: false }
+                    if locket.as_str() == "work"
             ));
         }
+        assert!(matches!(
+            command(&["deploy", "--yes", "--reboot"]),
+            Command::Deploy {
+                yes: true,
+                reboot: true,
+                ..
+            }
+        ));
         assert!(matches!(
             command(&["diff", "work"]),
             Command::Diff { locket: Some(locket) } if locket.as_str() == "work"

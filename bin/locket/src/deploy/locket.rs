@@ -1981,7 +1981,10 @@ async fn a_build_here_that_fails_changes_nothing() {
                 let fails = async |_: &Plan, _: &mut Context<'_>, _: &BTreeSet<Name>| {
                     Err(anyhow!("failed to build the system of host `m`"))
                 };
-                let verb = Verb::Deploy { ask: false };
+                let verb = Verb::Deploy {
+                    ask: false,
+                    reboot: false,
+                };
                 sections(machines, Ok(accounts), fails, &None, verb, layout, &live).await
             })
             .await;
