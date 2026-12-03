@@ -21,21 +21,17 @@
 //!   absent. Objects stream down. No blob is held whole in memory, and no size is bounded.
 //! - **Uploads.** What the store keeps is what its tags reach, each hash sequence with every
 //!   blob it lists. No record of what is uploaded is kept: the store lists `blobs/` at its start
-//!   and hourly, and uploads what its tags reach and the listing lacks; between listings it
-//!   uploads content as [`Store::tag`] newly tags it and as [`Store::fetch`] completes it.
+//!   and uploads what its tags reach and the listing lacks; after it, it uploads content as
+//!   [`Store::tag`] newly tags it and as [`Store::fetch`] completes it.
 //! - **Restores.** A blob the store lacks is restored from the bucket: streamed into the store,
 //!   which hashes it as it imports it, and kept only if its BLAKE3 is its key. [`Store::fetch`]
 //!   restores what the bucket holds of its content before it asks the providers for the rest.
 //!   A peer's get or get-many request is admitted through iroh-blobs' provider events, whose
 //!   intercepted request iroh-blobs serves only once answered: the store restores what it lacks
 //!   of the blobs asked for, holds them until the request ends, and then admits it.
-//! - **Deletion.** What tags keep is what the bucket keeps. An object of `blobs/` that no tag of
-//!   the store reaches is deleted once it has gone unreached for a day, as this process has
-//!   seen it at each hourly listing. The day covers another store host whose tags lag the
-//!   log's, and a store whose disk was lost being tagged again. Each store host sharing the
-//!   bucket uploads again, at its next listing, what its own tags reach and another deleted. While
-//!   a tag names a hash sequence neither the store nor the bucket holds, the blobs it lists are
-//!   unknown and nothing is deleted.
+//! - **Deletion.** None: the bucket only grows. A store's tags are its disk's, which a store host
+//!   that lost its disk, restarted or lags the log does not yet hold, so no store deletes by
+//!   them. The bucket's soft delete keeps an object deleted by other means restorable.
 //! - **Disk.** A restore is bounded by the disk as a fetch is. Every kept blob stays on the
 //!   disk: dropping kept blobs under disk pressure is not built.
 

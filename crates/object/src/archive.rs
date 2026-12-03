@@ -1,11 +1,11 @@
 //! [`Archive`], a bucket that holds every blob a store keeps, under its hash.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::io;
 use std::path::PathBuf;
 use std::str::FromStr as _;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
@@ -39,14 +39,6 @@ const PARTS: usize = 4;
 
 /// The blobs uploaded or restored at once.
 const BLOBS_AT_ONCE: usize = 8;
-
-/// How often the archive is reconciled with the store's tags.
-const RECONCILE: Duration = Duration::from_hours(1);
-
-/// How long a blob no tag reaches stays in the archive, measured by this process: it covers
-/// another store host whose tags have not yet caught up with the log's, and the time a store
-/// whose disk was lost takes to be tagged again.
-const GRACE: Duration = Duration::from_hours(24);
 
 /// How long Cloud Storage's client waits to connect, and for each read of an answer; a transfer
 /// has no bound as a whole, so a blob of any size streams.
@@ -106,10 +98,10 @@ impl HttpConnector for Connector {
 /// A bucket that holds every blob a store keeps, each under `blobs/<hash>`.
 ///
 /// What the store's tags reach, each hash sequence with every blob it lists, is uploaded: all of
-/// it the bucket lacks at the start and hourly ([`Archiver`]), and each content as it is tagged
-/// or fetched whole. A blob the store lacks is restored from the bucket, and kept only if its
-/// BLAKE3 is its key. An object no tag reaches is deleted once [`GRACE`] has passed with none
-/// reaching it. Writes are create-only; an object already there is written.
+/// it the bucket lacks at the store's start ([`Archiver`]), and each content as it is tagged or
+/// fetched whole. A blob the store lacks is restored from the bucket, and kept only if its
+/// BLAKE3 is its key. Nothing is deleted: the bucket only grows. Writes are create-only; an
+/// object already there is written.
 #[derive(Debug, Clone)]
 pub(crate) struct Archive {
     bucket: Arc<dyn ObjectStore>,
@@ -122,7 +114,8 @@ pub(crate) struct Archive {
     kept: UnboundedSender<HashAndFormat>,
 }
 
-/// The task that uploads what [`Archive::keep`] is given and reconciles the bucket hourly.
+/// The task that reconciles the bucket at the store's start and uploads what [`Archive::keep`]
+/// is given.
 #[derive(Debug)]
 pub(crate) struct Archiver {
     archive: Archive,
@@ -350,13 +343,9 @@ impl Archive {
         Ok(())
     }
 
-    /// Lists the bucket's blobs as the set of what it holds, uploads what the store's tags reach
-    /// and the bucket lacks, and deletes each object no tag has reached for [`GRACE`] at `now`, as
-    /// `unreached`, the time this process first saw each unreached, records.
-    ///
-    /// A hash sequence a tag names that neither the store nor the bucket holds lists blobs this
-    /// store cannot know, so while one is tagged nothing is deleted.
-    async fn reconcile(&self, unreached: &mut BTreeMap<Hash, Instant>, now: Instant) -> Result<()> {
+    /// Lists the bucket's blobs as the set of what it holds, and uploads what the store's tags
+    /// reach and the bucket lacks. Nothing is deleted.
+    async fn reconcile(&self) -> Result<()> {
         let listed: BTreeSet<Hash> = self
             .bucket
             .list(Some(&Path::from(BLOBS)))
@@ -367,47 +356,24 @@ impl Archive {
             .try_filter_map(|hash| async move { Ok(hash) })
             .try_collect()
             .await?;
-        *self.present() = listed.clone();
-        let (reached, whole) = self.reached().await?;
-        self.upload_all(reached.iter().copied()).await?;
-        unreached.retain(|hash, _| listed.contains(hash) && !reached.contains(hash));
-        if !whole {
-            return Ok(());
-        }
-        for hash in listed.difference(&reached) {
-            let since = *unreached.entry(*hash).or_insert(now);
-            if now.duration_since(since) >= GRACE {
-                match self.bucket.delete(&key(*hash)).await {
-                    Ok(()) | Err(object_store::Error::NotFound { .. }) => {}
-                    Err(error) => return Err(error.into()),
-                }
-                debug!(%hash, "deleted from the archive");
-                self.present().remove(hash);
-                unreached.remove(hash);
-            }
-        }
-        Ok(())
+        *self.present() = listed;
+        let reached = self.reached().await?;
+        self.upload_all(reached).await
     }
 
-    /// Returns every blob the store's tags reach, each hash sequence's restored from the bucket
-    /// when the store lacks it, and whether every hash sequence was read.
-    async fn reached(&self) -> Result<(BTreeSet<Hash>, bool)> {
-        let (mut reached, mut whole) = (BTreeSet::new(), true);
+    /// Returns every blob the store's tags reach that it holds: each tagged blob, and each blob a
+    /// tagged hash sequence the store holds lists.
+    async fn reached(&self) -> Result<BTreeSet<Hash>> {
+        let mut reached = BTreeSet::new();
         let mut tags = self.blobs.tags().list().await?;
         while let Some(tag) = tags.next().await {
             let tag = tag?;
             reached.insert(tag.hash);
-            if !tag.format.is_hash_seq() {
-                continue;
-            }
-            let _held = self.restore(tag.hash).await?;
-            if self.complete(tag.hash).await? {
+            if tag.format.is_hash_seq() && self.complete(tag.hash).await? {
                 reached.extend(self.sequence(tag.hash).await?);
-            } else {
-                whole = false;
             }
         }
-        Ok((reached, whole))
+        Ok(reached)
     }
 
     /// Returns whether the store holds the blob `hash` whole.
@@ -431,32 +397,20 @@ impl Archive {
 }
 
 impl Archiver {
-    /// Reconciles the bucket now and every [`RECONCILE`], and uploads each content
-    /// [`Archive::keep`] is given; a failure is logged at `warn` and tried again at the next
-    /// reconcile. Runs until the store closes.
+    /// Reconciles the bucket once, then uploads each content [`Archive::keep`] is given; a
+    /// failure is logged at `warn`, and what it left is uploaded at the store's next start. Runs
+    /// until the store closes.
     pub(crate) async fn run(mut self) {
-        let mut unreached = BTreeMap::new();
-        let mut reconciles = tokio::time::interval(RECONCILE);
-        loop {
-            tokio::select! {
-                _ = reconciles.tick() => {
-                    let reconciled = self.archive.reconcile(&mut unreached, Instant::now()).await;
-                    if let Err(error) = reconciled {
-                        warn!(error = %Report::new(&error), "failed to reconcile the archive");
-                    }
-                }
-                content = self.kept.recv() => {
-                    let Some(content) = content else {
-                        return;
-                    };
-                    if let Err(error) = self.archive.upload_content(content).await {
-                        warn!(
-                            content = %content.hash,
-                            error = %Report::new(&error),
-                            "failed to archive",
-                        );
-                    }
-                }
+        if let Err(error) = self.archive.reconcile().await {
+            warn!(error = %Report::new(&error), "failed to reconcile the archive");
+        }
+        while let Some(content) = self.kept.recv().await {
+            if let Err(error) = self.archive.upload_content(content).await {
+                warn!(
+                    content = %content.hash,
+                    error = %Report::new(&error),
+                    "failed to archive",
+                );
             }
         }
     }
@@ -508,46 +462,36 @@ mod tests {
         held
     }
 
-    // A reconcile uploads a tagged blob the bucket lacks, keeps a tagged blob and one unreached
-    // for less than the grace period, and deletes one unreached for the grace period.
+    // A reconcile uploads what the store's tags reach and the bucket lacks, a hash sequence's
+    // blobs among them, and deletes nothing, also what no tag reaches.
     #[tokio::test]
-    async fn reconcile_deletes_what_no_tag_reached_for_the_grace_period() {
+    async fn reconcile_uploads_what_tags_reach_and_deletes_nothing() {
         let (bucket, dir) = (
             Arc::new(InMemory::new()),
             tempfile::tempdir().expect("a dir"),
         );
         let (archive, blobs) = archive(&bucket, &dir);
-        let tagged = put(&bucket, b"tagged").await;
-        let (stale, recent) = (put(&bucket, b"stale").await, put(&bucket, b"recent").await);
+        let (tagged, unreached) = (
+            put(&bucket, b"tagged").await,
+            put(&bucket, b"unreached").await,
+        );
         blobs.add_slice(b"tagged").with_tag().await.expect("tagged");
         let local = blobs.add_slice(b"local").with_tag().await.expect("tagged");
-        let start = Instant::now();
-        let mut unreached = BTreeMap::from([(stale, start)]);
-        let reconciled = archive.reconcile(&mut unreached, start + GRACE).await;
-        reconciled.expect("reconciled");
+        let listed = blobs.add_slice(b"listed").temp_tag().await.expect("a blob");
+        let sequence: HashSeq = [listed.hash()].into_iter().collect();
+        let sequence = blobs
+            .add_bytes_with_opts((sequence.into_inner(), iroh_blobs::BlobFormat::HashSeq))
+            .with_tag()
+            .await
+            .expect("tagged");
+        archive.reconcile().await.expect("reconciled");
         assert_eq!(
-            holds(&bucket, &[tagged, local.hash, stale, recent]).await,
-            [true, true, false, true]
+            holds(
+                &bucket,
+                &[tagged, local.hash, sequence.hash, listed.hash(), unreached]
+            )
+            .await,
+            [true; 5]
         );
-        assert_eq!(unreached.into_keys().collect::<Vec<_>>(), [recent]);
-    }
-
-    // While a tag names a hash sequence neither the store nor the bucket holds, a reconcile
-    // deletes nothing.
-    #[tokio::test]
-    async fn reconcile_deletes_nothing_while_a_sequence_is_unknown() {
-        let (bucket, dir) = (
-            Arc::new(InMemory::new()),
-            tempfile::tempdir().expect("a dir"),
-        );
-        let (archive, blobs) = archive(&bucket, &dir);
-        let stale = put(&bucket, b"stale").await;
-        let unknown = HashAndFormat::hash_seq(Hash::new(b"unknown"));
-        blobs.tags().set("unknown", unknown).await.expect("tagged");
-        let start = Instant::now();
-        let mut unreached = BTreeMap::from([(stale, start)]);
-        let reconciled = archive.reconcile(&mut unreached, start + GRACE).await;
-        reconciled.expect("reconciled");
-        assert_eq!(holds(&bucket, &[stale]).await, [true]);
     }
 }

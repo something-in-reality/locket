@@ -106,7 +106,7 @@ impl Store {
     /// its blobs in `archive` when given.
     ///
     /// The collector takes every blob that no tag or temporary tag holds. A store with an
-    /// archive reconciles it at once and hourly, uploads content as it is tagged or fetched, and
+    /// archive reconciles it at once, uploads content as it is tagged or fetched, and
     /// restores from it what it lacks of content fetched or asked of it.
     ///
     /// # Errors
