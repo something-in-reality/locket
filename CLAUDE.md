@@ -145,10 +145,15 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
   and the process that orders appends can change without a credential changing. Naming another host
   first in `store` moves the log; the host the newest `Declaration` names serves it: it follows the
   log into its own store until the previous holder ends it, then serves it, as Kafka moves a
-  partition's leader.
+  partition's leader. Every other store host's process is a replica: it follows the log's id into
+  its own store without end (`Start::Replicate`), holds no seed, and reads and writes at the log's
+  holder; after a move its stream ends and it dials the log's id again, which the new holder
+  answers. A replica named first holds the log already, so its follow is short.
   - A store leads, is a replica, or has ended (`log::server::Mode`, in the store's meta keyspace).
     Converge creates a named host's store as a replica before it switches to the system carrying
-    the log's seed.
+    the log's seed. Admission answers how an endpoint follows (`log::Follower`): the named host as
+    the successor, which alone reads the end marker and counts as caught up, each other store host
+    as a replica.
   - A process holding the seed starts by one rule (`daemon::seat::start`): an absent store
     bootstraps; any other store asks the log's id first. Opened: follow to the marker, then serve.
     Refused: plain. Unanswered: a replica waits, an ended holder serves the stream to the named
@@ -156,8 +161,9 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
   - A follower folds its own store, so its `Status` for the `Declaration` naming it proves it holds
     that record. Once the log holds that `Status` (`Ref::successor`), the holder ends the log on its
     store in the batch that stops its appends, and sends the remaining records and the end marker.
-    Acknowledged, it becomes a replica and its process ends, restarting plain; unacknowledged for
-    `log::ANSWER`, its process ends and the rule decides again.
+    Acknowledged, it becomes a replica and its process ends, restarting as a replica while it is a
+    store host and plain otherwise; unacknowledged for `log::ANSWER`, its process ends and the rule
+    decides again.
   - The follower leads from the marker in the same process, at the same id and offsets, binding
     the log's key before it acknowledges. A holder keeps its system until it has handed over
     (`Ref::next`).
@@ -224,13 +230,12 @@ The lockets this locket deploys live in `~/code/infrastructure`, a separate repo
   runs (`log`, `proxy`, `daemon`, `switch`, `sshd`) is hidden and listed by `locket help --all`.
 
 Not built: deploying every locket of a chain in one command; a locket key handed to someone who runs
-one locket; recovering a log whose named host is gone for good; moving the log to a host the same
-`deploy` creates; replication of the log beyond one follower during a move, and the other `store`
-hosts as permanent replicas of the log; trial activation on macOS; tunables; compaction of the
-`progress` topic, whose superseded records the log keeps; catching a record two lockets of a chain
-both derive; removing a Resend domain whose host's previous system the machine running `deploy` does
-not hold or whose key no longer opens; a mark on a Resend domain, so two lockets sharing one Resend
-team remove each other's domains.
+one locket; recovering a log whose named host is gone for good, as promoting a replica without the
+holder's hand-over; reads served by a replica; moving the log to a host the same `deploy` creates;
+trial activation on macOS; tunables; compaction of the `progress` topic, whose superseded records
+the log keeps; catching a record two lockets of a chain both derive; removing a Resend domain whose
+host's previous system the machine running `deploy` does not hold or whose key no longer opens; a
+mark on a Resend domain, so two lockets sharing one Resend team remove each other's domains.
 Stored on purpose: a host's journal cursor and a switch's trial, and the mode of a log's store.
 
 ## Invariants
@@ -324,6 +329,16 @@ Stored on purpose: a host's journal cursor and a switch's trial, and the mode of
 - Versions: the release version is one line in `nix/package.nix`; the crates are `0.0.0`. A
   persisted form that changes bumps its `identity::Format` version.
 - Conventional commits; a breaking change carries `!`. No attribution trailers.
+
+## Stability
+
+Hosts upgrade through the log: a host on release N-1 reads release N's `Declaration` to switch to
+N, its `Deploy` for the closure, and on a move a holder reads its successor's `Status`. So every
+change to a record or to the log's wire reaches the hosts in two releases: release N reads
+version K+1 and still writes K, and N+1 writes K+1. Release N serves and reads N-1's records and
+wire, and N-1's daemon reads enough of N's records to switch to N.
+`protocol/tests/golden.rs`'s `previous_release_reads_what_this_build_appends` holds the records on
+that path to the last tagged release's bytes, and is updated at each release.
 
 ## Release
 

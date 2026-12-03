@@ -1,4 +1,4 @@
-//! The log's [`Server`] and its replication to one follower.
+//! The log's [`Server`] and its replication to its followers.
 
 mod store;
 
@@ -25,7 +25,7 @@ use crate::offset::Offset;
 use crate::protocol::{
     Answer, Append, Follow, Followed, Item, Message, Payload, Protocol, Subscribe,
 };
-use crate::{ALPN, MAX_TOPIC};
+use crate::{ALPN, Follower, MAX_TOPIC};
 pub use store::Mode;
 use store::{READ, Store};
 
@@ -42,8 +42,8 @@ const PIPELINE: usize = 256;
 /// Whether an author writes a topic, asked for each append.
 type Writes = dyn Fn(&EndpointId, &str) -> bool + Send + Sync;
 
-/// Whether an endpoint follows the log, asked for each follower's stream.
-type Follows = dyn Fn(&EndpointId) -> bool + Send + Sync;
+/// How an endpoint follows the log, if it does, asked for each follower's stream.
+type Follows = dyn Fn(&EndpointId) -> Option<Follower> + Send + Sync;
 
 /// The log's server: an iroh protocol handler over a fjall store.
 ///
@@ -72,10 +72,11 @@ type Follows = dyn Fn(&EndpointId) -> bool + Send + Sync;
 /// # }
 /// ```
 ///
-/// The log is replicated as Kafka replicates a partition, with one follower. A store leads the
-/// log, follows it as a replica, or has ended it ([`Mode`]). A follower, an endpoint
-/// [`Server::follows`] admits, reads every record from an offset and each as it is stored; once
-/// the log has ended on the leader's store, it reads the end marker and leads from it.
+/// The log is replicated as Kafka replicates a partition. A store leads the log, follows it as a
+/// replica, or has ended it ([`Mode`]). A follower, an endpoint [`Server::follows`] admits, reads
+/// every record from an offset and each as it is stored; once the log has ended on the leader's
+/// store, the successor reads the end marker and leads from it, and each replica follows it
+/// there.
 #[derive(Clone)]
 pub struct Server {
     writes: Arc<Writes>,
@@ -107,18 +108,22 @@ impl Server {
     ) -> Result<Server> {
         Ok(Server {
             writes: Arc::new(writes),
-            follows: Arc::new(|_| false),
+            follows: Arc::new(|_| None),
             store: Store::open(dir.as_ref())?,
             caught_up: watch::Sender::new(0),
             acknowledged: watch::Sender::new(None),
         })
     }
 
-    /// Returns the server with each follower's stream authorized by `follows` as it opens.
+    /// Returns the server with each follower's stream authorized by `follows` as it opens, which
+    /// answers how the endpoint follows the log, or `None` for one that does not.
     ///
     /// Without it the log has no follower.
     #[must_use]
-    pub fn follows(self, follows: impl Fn(&EndpointId) -> bool + Send + Sync + 'static) -> Server {
+    pub fn follows(
+        self,
+        follows: impl Fn(&EndpointId) -> Option<Follower> + Send + Sync + 'static,
+    ) -> Server {
         Server {
             follows: Arc::new(follows),
             ..self
@@ -223,11 +228,11 @@ impl Server {
         }
     }
 
-    /// Hands the log over to its follower, returning whether the follower acknowledged the end
+    /// Hands the log over to its successor, returning whether the successor acknowledged the end
     /// within `bound` of its sending.
     ///
-    /// Once a follower has read every record, ends the log on this store, which then takes no
-    /// append, so the follower reads the end marker; once it acknowledges, this store becomes a
+    /// Once the successor has read every record, ends the log on this store, which then takes no
+    /// append, so the successor reads the end marker; once it acknowledges, this store becomes a
     /// replica. A log already ended here waits for the acknowledgement alone; a replica has
     /// nothing to hand over. Unacknowledged, the store stays ended.
     ///
@@ -244,14 +249,14 @@ impl Server {
                 self.store.end_log().await?
             }
         };
-        info!(%end, "the log ends here; waiting for the follower to acknowledge it");
+        info!(%end, "the log ends here; waiting for the successor to acknowledge it");
         let mut acknowledged = self.acknowledged.subscribe();
         let acked = acknowledged.wait_for(|acked| *acked == Some(end));
         if tokio::time::timeout(bound, acked).await.is_err() {
             return Ok(false);
         }
         self.store.follow().await?;
-        info!(%end, "the follower acknowledged the end; this store follows it");
+        info!(%end, "the successor acknowledged the end; this store follows it");
         Ok(true)
     }
 
@@ -290,11 +295,12 @@ impl Server {
     }
 
     /// Sends `author`, a follower, every record from the offset asked for, then each as it is
-    /// stored, then the end marker once the log has ended on this store; notes its
-    /// acknowledgement.
+    /// stored, then, to the successor, the end marker once the log has ended on this store; notes
+    /// its acknowledgement.
     ///
-    /// A stream that has read every record counts as caught up, which [`Server::hand_over`] waits
-    /// for; one asked from past the log's end, as [`ask`]'s, reads nothing. A store failure ends
+    /// A successor's stream that has read every record counts as caught up, which
+    /// [`Server::hand_over`] waits for; one asked from past the log's end, as [`ask`]'s, reads
+    /// nothing. A replica's stream lasts until this server stops serving it. A store failure ends
     /// the stream.
     async fn follow_stream(&self, author: EndpointId, follow: WithChannels<Follow, Protocol>) {
         let WithChannels {
@@ -303,11 +309,12 @@ impl Server {
             mut rx,
             ..
         } = follow;
-        if !(self.follows)(&author) {
+        let Some(follower) = (self.follows)(&author) else {
             let reason = format!("{author} not permitted to follow the log");
             tx.send(Followed::Refused(reason)).await.ok();
             return;
-        }
+        };
+        let successor = follower == Follower::Successor;
         if tx.send(Followed::Opened(self.store.id())).await.is_err() {
             return;
         }
@@ -333,12 +340,13 @@ impl Server {
             if more {
                 continue;
             }
-            if counted.is_none() && next == last {
+            if successor && counted.is_none() && next == last {
                 counted = Some(Counted::new(&self.caught_up));
             }
             let current = *mode.borrow_and_update();
             if let Mode::Ended(ended) = current
                 && next == ended
+                && successor
             {
                 if tx.send(Followed::End(ended)).await.is_err() {
                     return;
@@ -734,6 +742,88 @@ mod tests {
         endpoint
     }
 
+    // A replica follows the log without its end marker: it holds every record its leader
+    // stores, the leader hands over to its successor alone, and once the successor leads under
+    // the log's key the replica follows it there, holding the records the successor stores.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn replica_follows_the_log_across_a_hand_over() {
+        let lookup = iroh::address_lookup::memory::MemoryLookup::new();
+        let dirs: Vec<_> = (0..3)
+            .map(|_| tempfile::tempdir().expect("a directory"))
+            .collect();
+        let log: Id<identity::Log> = identity::SecretKey::from_bytes(&[1; 32])
+            .public()
+            .to_string()
+            .parse()
+            .expect("an id");
+        let (successor, replica) = (bound(3, &lookup).await, bound(4, &lookup).await);
+        let (named, copying) = (successor.id(), replica.id());
+        let follows = move |endpoint: &EndpointId| match *endpoint {
+            endpoint if endpoint == named => Some(Follower::Successor),
+            endpoint if endpoint == copying => Some(Follower::Replica),
+            _ => None,
+        };
+        let serve = |server: &Server, endpoint: Endpoint| {
+            Router::builder(endpoint)
+                .accept(ALPN, server.clone())
+                .spawn()
+        };
+        let holds = |server: &Server, count: u64| {
+            let mut end = server.store.end();
+            async move {
+                let held = end.wait_for(|end| u64::from(*end) == count);
+                tokio::time::timeout(Duration::from_secs(30), held)
+                    .await
+                    .expect("the replica holds the records")
+                    .expect("the store's end");
+            }
+        };
+
+        let leader = Server::open(dirs[0].path(), |_, _| true)
+            .expect("the store")
+            .follows(follows);
+        let mut writer = leader.client(&successor).writer::<Note>();
+        let notes: Vec<Note> = (0..3).map(Note).collect();
+        assert!(writer.append_all(&notes).await.iter().all(Result::is_ok));
+        let router = serve(&leader, bound(1, &lookup).await);
+        let stores: Vec<_> = dirs[1..]
+            .iter()
+            .map(|dir| {
+                let path = dir.path().join("log");
+                Server::create_replica(&path).expect("the replica");
+                Server::open(&path, |_, _| true)
+                    .expect("the replica's store")
+                    .follows(follows)
+            })
+            .collect();
+        let (next, copy) = (stores[0].clone(), stores[1].clone());
+        let following = tokio::spawn({
+            let copy = copy.clone();
+            async move { copy.follow(&replica, log).await }
+        });
+        holds(&copy, 3).await;
+
+        let handing = tokio::spawn({
+            let leader = leader.clone();
+            async move { leader.hand_over(crate::ANSWER).await }
+        });
+        let ended = next.follow(&successor, log).await.expect("the follow");
+        assert_eq!(ended.end(), Offset::from(3));
+        ended.acknowledge().await;
+        assert!(handing.await.expect("the task").expect("the handover"));
+        assert_eq!(leader.mode(), Mode::Replica);
+        router.shutdown().await.expect("the router stops");
+        assert!(!following.is_finished(), "the replica read no end marker");
+        assert_eq!(copy.mode(), Mode::Replica);
+
+        let router = serve(&next, bound(1, &lookup).await);
+        let mut writer = next.client(&successor).writer::<Note>();
+        assert!(writer.append(&Note(3)).await.is_ok());
+        holds(&copy, 4).await;
+        assert!(!following.is_finished(), "the replica follows the log");
+        router.shutdown().await.expect("the router stops");
+    }
+
     // The end marker is taken again: a follower that leads from the marker and stops before it
     // acknowledges it, and a leader whose log ended on its store and which starts again without
     // the acknowledgement: the leader sends the marker again, the follower, which already leads
@@ -759,9 +849,11 @@ mod tests {
                 .spawn()
         };
 
+        let successor =
+            move |endpoint: &EndpointId| (*endpoint == followed).then_some(Follower::Successor);
         let leader = Server::open(first.path(), |_, _| true)
             .expect("the store")
-            .follows(move |endpoint| *endpoint == followed);
+            .follows(successor);
         let mut writer = leader.client(&follower).writer::<Note>();
         let notes: Vec<Note> = (0..3).map(Note).collect();
         assert!(writer.append_all(&notes).await.iter().all(Result::is_ok));
@@ -784,7 +876,7 @@ mod tests {
                 Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
             }
         };
-        let leader = reopened.follows(move |endpoint| *endpoint == followed);
+        let leader = reopened.follows(successor);
         assert_eq!(leader.mode(), Mode::Ended(end));
         let router = serve(&leader, bound(1, &lookup).await);
         let handing = tokio::spawn({

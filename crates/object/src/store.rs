@@ -242,7 +242,9 @@ impl Store {
     ) -> Result<()> {
         let fetch =
             |source: Box<dyn std::error::Error + Send + Sync>| Error::Fetch { content, source };
-        let download = self.downloader.download(request, [providers, providers].concat());
+        let download = self
+            .downloader
+            .download(request, [providers, providers].concat());
         let mut items = download
             .stream()
             .await

@@ -764,8 +764,8 @@ fn topology_is_the_known_answer() {
     let roles = topology.roles();
     assert_eq!(*roles.log(), name("dev-3"));
     assert_eq!(
-        *roles.object(),
-        BTreeSet::from([name("dev-3"), name("local-server")])
+        roles.store().collect::<Vec<_>>(),
+        [&name("dev-3"), &name("local-server")]
     );
     assert_eq!(roles.builder(), [name("dev-3"), name("local-server")]);
 }

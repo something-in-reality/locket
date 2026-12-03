@@ -426,7 +426,7 @@ mod tests {
         ];
         let topology = Topology::new(
             hosts.map(|(host, text)| (name(host), id(text))).into(),
-            Roles::new(name("server"), Vec::new(), vec![name("server")]).expect("the roles"),
+            Roles::new(vec![name("server")], vec![name("server")]).expect("the roles"),
         )
         .expect("a topology");
         let builds = builds.map(|(host, toplevel)| (id(host), build(toplevel)));

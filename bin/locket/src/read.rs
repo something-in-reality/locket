@@ -136,7 +136,7 @@ mod tests {
     }
 
     fn topology() -> Topology {
-        let roles = Roles::new(name("dev-3"), Vec::new(), Vec::new()).expect("the roles");
+        let roles = Roles::new(vec![name("dev-3")], Vec::new()).expect("the roles");
         Topology::new(
             BTreeMap::from([(name("dev-3"), DEV_3.parse().expect("an id"))]),
             roles,

@@ -343,12 +343,8 @@ mod tests {
                 .into_iter()
                 .map(|(text, id)| (name(text), id))
                 .collect(),
-            Roles::new(
-                name("builder"),
-                Vec::new(),
-                vec![name("builder"), name("other")],
-            )
-            .expect("the roles"),
+            Roles::new(vec![name("builder")], vec![name("builder"), name("other")])
+                .expect("the roles"),
         )
         .expect("a topology");
         let build = |host: Id<Host>, builder: Id<Host>| {
@@ -418,7 +414,7 @@ mod tests {
                 .into_iter()
                 .map(|(text, id)| (name(text), id))
                 .collect(),
-            Roles::new(name("builder"), Vec::new(), vec![name("builder")]).expect("the roles"),
+            Roles::new(vec![name("builder")], vec![name("builder")]).expect("the roles"),
         )
         .expect("a topology");
         let path = |suffix: &str| -> StorePath {
@@ -520,7 +516,7 @@ mod tests {
                 .into_iter()
                 .map(|(text, id)| (name(text), id))
                 .collect(),
-            Roles::new(name("builder"), Vec::new(), vec![name("builder")]).expect("the roles"),
+            Roles::new(vec![name("builder")], vec![name("builder")]).expect("the roles"),
         )
         .expect("a topology");
         let build = Build {
@@ -647,7 +643,7 @@ mod tests {
             .into_iter()
             .map(|(text, id)| (name(text), id))
             .collect(),
-            Roles::new(name("builder"), Vec::new(), vec![name("builder")]).expect("the roles"),
+            Roles::new(vec![name("builder")], vec![name("builder")]).expect("the roles"),
         )
         .expect("a topology");
         let assigned = |derivation: &Derivation<System>, closure: Closure| Build {

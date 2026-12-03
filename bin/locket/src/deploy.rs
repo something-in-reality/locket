@@ -1092,7 +1092,7 @@ async fn reachable(
     reach: &Reach,
 ) -> Result<Vec<(Name, EndpointId)>> {
     let topology = declaration.topology();
-    let attempts = topology.roles().object().iter().map(|name| async move {
+    let attempts = topology.roles().store().map(|name| async move {
         let id = topology.hosts()[name].into();
         let host = format!("failed to connect to store host `{name}`");
         let connecting = reach.endpoint().connect(id, object::ALPN);
@@ -1153,7 +1153,7 @@ pub(crate) mod tests {
             .collect();
         let topology = |builders: &[&str]| {
             let builders = builders.iter().map(|host| name(host)).collect();
-            let roles = protocol::Roles::new(name("a"), vec![name("a")], builders);
+            let roles = protocol::Roles::new(vec![name("a")], builders);
             protocol::Topology::new(hosts.clone(), roles.expect("the roles")).expect("a topology")
         };
         let assigned = |builder: &str| -> BTreeMap<Name, Name> {
@@ -1205,7 +1205,12 @@ pub(crate) mod tests {
     fn a_move_of_the_log_takes_both_hosts_reporting() {
         let newest = record(4, PROCESS, declaration(&[("a", 1)]));
         let roles = |log: &str| {
-            protocol::Roles::new(name(log), vec![name("a")], vec![name("a")]).expect("the roles")
+            let store = if log == "a" {
+                vec![name("a")]
+            } else {
+                vec![name(log), name("a")]
+            };
+            protocol::Roles::new(store, vec![name("a")]).expect("the roles")
         };
         let hosts: BTreeMap<Name, Id<Host>> = HOSTS
             .iter()
@@ -1429,7 +1434,7 @@ pub(crate) mod tests {
                 .iter()
                 .map(|(host, text)| (name(host), id(text)))
                 .collect(),
-            protocol::Roles::new(name("a"), vec![name("a")], vec![name("a")]).expect("the roles"),
+            protocol::Roles::new(vec![name("a")], vec![name("a")]).expect("the roles"),
         )
         .expect("a topology");
         Declaration::new(topology, builds).expect("a declaration")

@@ -132,21 +132,17 @@ fn refuse_split<'de, D: Deserializer<'de>>(_: D) -> std::result::Result<(), D::E
 }
 
 /// Reads `[roles]` through [`Roles::new`]: each `store` host holds the object store and the
-/// first the log. A `store` naming no host or one host twice is refused.
+/// first the log. A `store` naming no host, or a role naming one host twice, is refused in the
+/// file's words.
 fn roles<'de, D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Roles, D::Error> {
-    let written = WrittenRoles::deserialize(deserializer)?;
-    let Some(log) = written.store.first() else {
-        return Err(D::Error::custom(
-            "missing host of role `store`, whose first host holds the log",
-        ));
-    };
-    let mut seen = BTreeSet::new();
-    if let Some(twice) = written.store.iter().find(|host| !seen.insert(*host)) {
-        return Err(D::Error::custom(format!(
-            "duplicate host `{twice}` in role `store`"
-        )));
-    }
-    Roles::new(log.clone(), written.store.clone(), written.builder).map_err(D::Error::custom)
+    let written_roles = WrittenRoles::deserialize(deserializer)?;
+    Roles::new(written_roles.store, written_roles.builder).map_err(|error| match error {
+        protocol::Error::Twice { role, found } => D::Error::custom(format!(
+            "duplicate host `{found}` in role `{}`",
+            written(role)
+        )),
+        error => D::Error::custom(error),
+    })
 }
 
 /// Returns the word a locket's file states `role` by: `store` for the log and the object store.

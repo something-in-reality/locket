@@ -30,21 +30,24 @@ pub enum Role {
     Builder,
 }
 
-/// The hosts of each role, by name: one host holds the log, the object hosts are a set and the
-/// builders an ordered list, each naming a host once.
+/// The hosts of each role, by name: the store hosts, the first of which holds the log, and the
+/// builders, an ordered list, each naming a host once. Every store host holds the object store
+/// and follows the log.
 ///
-/// Its encoding, which a [`Topology`] carries, holds `log` as a host and each other role as a
-/// list; deserializing goes through [`Roles::new`]. A locket's file states every role as a list,
-/// which `declaration` reads.
+/// Its encoding, which a [`Topology`] carries, holds the log's host, the object hosts as a set
+/// and the builders as a list, as every released locket reads it; the order of the store hosts
+/// after the first is not encoded. A locket's file states the store hosts and the builders, which
+/// `declaration` reads through [`Roles::new`].
 ///
 /// # Examples
 ///
 /// ```
 /// use protocol::Roles;
 ///
-/// let roles: Roles = toml::from_str("log = \"a\"\nbuilder = [\"b\", \"a\"]")?;
-/// assert_eq!(roles.builder().len(), 2);
-/// assert!(toml::from_str::<Roles>("log = \"a\"\nbuilder = [\"b\", \"b\"]").is_err());
+/// let roles = Roles::new(vec!["b".parse()?, "a".parse()?], vec!["a".parse()?])?;
+/// assert_eq!(roles.log().as_str(), "b");
+/// assert_eq!(roles.builder().len(), 1);
+/// assert!(Roles::new(vec![], vec![]).is_err());
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,7 +58,7 @@ pub struct Roles {
     builder: Vec<Name>,
 }
 
-/// The roles as encoded, before [`Roles::new`] checks them.
+/// The roles as encoded, before [`Roles::encoded`] checks them.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Declared {
@@ -70,18 +73,31 @@ impl TryFrom<Declared> for Roles {
     type Error = Error;
 
     fn try_from(declared: Declared) -> Result<Self> {
-        Roles::new(declared.log, declared.object, declared.builder)
+        Roles::encoded(declared.log, declared.object, declared.builder)
     }
 }
 
 impl Roles {
-    /// Returns the roles of `log`, the log's host, `object`, the object hosts, and `builder`, the
-    /// builders in order.
+    /// Returns the roles of `store`, the store hosts, the first holding the log, and `builder`,
+    /// the builders in order.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NoStore`] if `store` is empty, and [`Error::Twice`] if `store` or `builder` names
+    /// a host twice.
+    pub fn new(store: Vec<Name>, builder: Vec<Name>) -> Result<Self> {
+        let log = store.first().ok_or(Error::NoStore)?.clone();
+        Roles::encoded(log, store, builder)
+    }
+
+    /// Returns the roles as encoded: `log`, the log's host, `object`, the object hosts, and
+    /// `builder`, the builders in order. A declaration a released locket wrote may hold a log's
+    /// host apart from the object hosts.
     ///
     /// # Errors
     ///
     /// [`Error::Twice`] if `object` or `builder` names a host twice.
-    pub fn new(log: Name, object: Vec<Name>, builder: Vec<Name>) -> Result<Self> {
+    fn encoded(log: Name, object: Vec<Name>, builder: Vec<Name>) -> Result<Self> {
         for (role, hosts) in [(Role::Object, &object), (Role::Builder, &builder)] {
             let mut seen = BTreeSet::new();
             if let Some(twice) = hosts.iter().find(|host| !seen.insert(*host)) {
@@ -104,10 +120,10 @@ impl Roles {
         &self.log
     }
 
-    /// Returns the object hosts.
-    #[must_use]
-    pub fn object(&self) -> &BTreeSet<Name> {
-        &self.object
+    /// Returns the store hosts: the log's host, then each other object host by name.
+    pub fn store(&self) -> impl Iterator<Item = &Name> {
+        let others = self.object.iter().filter(|host| **host != self.log);
+        std::iter::once(&self.log).chain(others)
     }
 
     /// Returns the builders, in declared order.
@@ -168,7 +184,7 @@ impl Writers {
 /// use protocol::{Roles, Topology};
 ///
 /// let server = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b".parse()?;
-/// let roles = Roles::new("server".parse()?, vec!["server".parse()?], vec!["server".parse()?])?;
+/// let roles = Roles::new(vec!["server".parse()?], vec!["server".parse()?])?;
 /// let hosts = BTreeMap::from([("server".parse()?, server)]);
 /// let topology = Topology::new(hosts, roles)?;
 ///
@@ -323,14 +339,14 @@ mod tests {
     #[test]
     fn role_naming_an_unknown_host_is_refused() {
         let hosts = BTreeMap::from([(name("server"), SERVER.parse().expect("an id"))]);
-        let builder = Roles::new(name("server"), vec![], vec![name("server"), name("dev")])
-            .expect("the roles");
+        let builder =
+            Roles::new(vec![name("server")], vec![name("server"), name("dev")]).expect("the roles");
         let refusal = Topology::new(hosts.clone(), builder).expect_err("an unknown builder");
         assert!(
             matches!(&refusal, Error::Host { role: Role::Builder, found } if found.as_str() == "dev"),
             "{refusal}"
         );
-        let object = Roles::new(name("server"), vec![name("dev")], vec![]).expect("the roles");
+        let object = Roles::new(vec![name("server"), name("dev")], vec![]).expect("the roles");
         let refusal = Topology::new(hosts, object).expect_err("an unknown object host");
         assert_eq!(refusal.to_string(), "unknown host `dev` in role `object`");
 
@@ -342,19 +358,37 @@ mod tests {
         assert!(refusal.to_string().contains("role `log`"), "{refusal}");
     }
 
-    // `Roles::new` refuses a list that names a host twice, as serde does.
+    // `Roles::new` refuses a list that names a host twice, as serde does, and no store host.
     #[test]
     fn roles_name_each_host_once() {
-        for (object, builder, role) in [
+        for (store, builder, role) in [
             (vec![name("a"), name("a")], vec![], Role::Object),
-            (vec![], vec![name("a"), name("b"), name("a")], Role::Builder),
+            (
+                vec![name("a")],
+                vec![name("a"), name("b"), name("a")],
+                Role::Builder,
+            ),
         ] {
-            let refusal = Roles::new(name("a"), object, builder).expect_err("a host named twice");
+            let refusal = Roles::new(store, builder).expect_err("a host named twice");
             assert!(
                 matches!(&refusal, Error::Twice { role: refused, found } if *refused == role && found.as_str() == "a"),
                 "{refusal}"
             );
         }
+        let refusal = Roles::new(vec![], vec![name("a")]).expect_err("no store host");
+        assert!(matches!(refusal, Error::NoStore), "{refusal}");
+    }
+
+    // The store hosts are the log's host, then each other object host by name, whether the
+    // roles come from the store's list or from an encoding that holds the log apart.
+    #[test]
+    fn store_hosts_put_the_log_first() {
+        let roles = Roles::new(vec![name("c"), name("b"), name("a")], vec![]).expect("the roles");
+        let store: Vec<_> = roles.store().map(Name::as_str).collect();
+        assert_eq!(store, ["c", "a", "b"]);
+        let apart: Roles = toml::from_str("log = \"l\"\nobject = [\"a\"]").expect("the roles");
+        let store: Vec<_> = apart.store().map(Name::as_str).collect();
+        assert_eq!(store, ["l", "a"]);
     }
 
     // The encoding reads `log` as a host and the others as lists, each naming a host once.

@@ -472,8 +472,7 @@ mod tests {
         /// log's first, as on a locket.
         async fn declaration(&self, target: &System) -> Record<Declaration> {
             let name: Name = "host".parse().expect("a name");
-            let roles =
-                Roles::new(name.clone(), Vec::new(), vec![name.clone()]).expect("the roles");
+            let roles = Roles::new(vec![name.clone()], vec![name.clone()]).expect("the roles");
             let drv_path = format!("{}.drv", target.store_path());
             let build = Build {
                 derivation: nix::test_utils::derivation(

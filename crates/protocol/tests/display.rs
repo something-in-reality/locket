@@ -33,8 +33,7 @@ fn id(text: &str) -> Id<Host> {
 
 #[test]
 fn declaration_names_each_hosts_system_and_builder() {
-    let roles =
-        Roles::new(name("server"), vec![name("server")], vec![name("server")]).expect("the roles");
+    let roles = Roles::new(vec![name("server")], vec![name("server")]).expect("the roles");
     let topology = Topology::new(
         BTreeMap::from([(name("server"), id(SERVER)), (name("dev-3"), id(DEV_3))]),
         roles,

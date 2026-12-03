@@ -1,17 +1,20 @@
-//! [`Seat`]: what the process of a host whose system carries the log's seed does with the log:
-//! leads it, follows it into its own store until its leader ends it there, hands it over, or
-//! neither, dialling the log's id as any other host does.
+//! [`Seat`]: what the process of a store host does with the log: leads it, follows it into its
+//! own store until its leader ends it there, hands it over, keeps a copy of it, or none of these,
+//! dialling the log's id as any other host does.
 //!
-//! The log is served by the host its newest `Declaration` names; a host named follows the log
-//! into its own store until the leader ends it, then leads it. Where the process starts is
-//! decided once, from the store's mode and how the log's id answers ([`start`]). A leader hands
-//! the log over once the host the newest `Declaration` names runs its system
-//! ([`protocol::fold::Ref::successor`]), and the process then ends, to start again as a host
-//! that follows no log; a follower leads in the same process once it reads the end marker.
+//! The log is served by the host its newest `Declaration` names first in `store`, whose system
+//! carries the log's seed; a host named follows the log into its own store until the leader ends
+//! it, then leads it. Where a process holding the seed starts is decided once, from the store's
+//! mode and how the log's id answers ([`start`]). A leader hands the log over once the host the
+//! newest `Declaration` names runs its system ([`protocol::fold::Ref::successor`]), and the
+//! process then ends, to start again; a follower leads in the same process once it reads the end
+//! marker. Every other store host's process replicates the log: it follows the log's id into its
+//! own store without end, so the leader it reaches after a move is the next one, and the store it
+//! holds when it is named makes its follow a short one.
 
 use std::sync::{Mutex, PoisonError};
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, bail};
 use identity::{Id, Seed};
 use iroh::Endpoint;
 use iroh::protocol::Router;
@@ -21,7 +24,7 @@ use protocol::Folds;
 use protocol::Relay;
 use protocol::admission::{self, Admission};
 use tokio::sync::watch;
-use tracing::info;
+use tracing::{debug, info};
 
 use crate::platform::{Bound, Platform};
 
@@ -40,6 +43,9 @@ pub(crate) enum Start {
     HandOver,
     /// Neither: dial the log's id as any other host does.
     Plain,
+    /// Follow the log into the store without end, never leading it: a store host without the
+    /// log's seed.
+    Replicate,
 }
 
 /// Returns where a process that holds the log's seed starts with the log, from `store`: its
@@ -60,13 +66,13 @@ pub(crate) fn start(store: Option<(Mode, Asked)>) -> Start {
     }
 }
 
-/// The log's seat on a host whose system carries the log's seed: the log's store, its id and
-/// key, where the process started with it, the host's endpoint and admission, the relay the log's
-/// endpoint binds on, and the router that serves the log while the host leads it.
+/// The log's seat on a store host: the log's store, its id, the key a host whose system carries
+/// it leads with, where the process started with it, the host's endpoint and admission, the
+/// relay the log's endpoint binds on, and the router that serves the log while the host leads it.
 pub(crate) struct Seat {
     server: Server,
     log: Id<identity::Log>,
-    seed: Seed<identity::Log>,
+    seed: Option<Seed<identity::Log>>,
     start: Start,
     endpoint: Endpoint,
     admission: Admission,
@@ -75,34 +81,40 @@ pub(crate) struct Seat {
 }
 
 impl Seat {
-    /// Opens the log's store below `state`, its writers and its follower the ones `admission`
-    /// answers for, and decides where the process starts with the log ([`start`]), asking the
-    /// log's id, dialled with `endpoint`, the host's, when there is a store. The log's endpoint
-    /// binds on `relay`, with `admission` as its hook.
+    /// Opens the log's store below `state`, its writers and its followers the ones `admission`
+    /// answers for, and decides where the process starts with the log `log`. With the log's
+    /// `seed`, that is [`start`], asking the log's id, dialled with `endpoint`, the host's, when
+    /// there is a store; without it, the store, created as a replica if absent, replicates the
+    /// log. The log's endpoint binds on `relay`, with `admission` as its hook.
     ///
     /// # Errors
     ///
     /// The store failing to open.
     pub(crate) async fn open(
         state: &std::path::Path,
-        seed: Seed<identity::Log>,
+        log: Id<identity::Log>,
+        seed: Option<Seed<identity::Log>>,
         endpoint: &Endpoint,
         admission: &Admission,
         relay: Relay,
     ) -> Result<Seat> {
         let dir = state.join(LOG);
         let existed = Server::exists(&dir);
+        if seed.is_none() {
+            Server::create_replica(&dir)?;
+        }
         let (writes, follows) = (admission.clone(), admission.clone());
         let server = Server::open(&dir, move |author, topic| writes.writes(author, topic))?
             .follows(move |endpoint| follows.follows(endpoint));
-        let log = seed.id();
-        let store = if existed {
-            let asked = log::server::ask(endpoint, log, log::ANSWER).await;
-            Some((server.mode(), asked))
-        } else {
-            None
+        let (store, start) = match &seed {
+            None => (None, Start::Replicate),
+            Some(_) if existed => {
+                let asked = log::server::ask(endpoint, log, log::ANSWER).await;
+                let store = Some((server.mode(), asked));
+                (store, start(store))
+            }
+            Some(_) => (None, start(None)),
         };
-        let start = start(store);
         info!(?store, ?start, "the log's seed held");
         Ok(Seat {
             server,
@@ -123,13 +135,13 @@ impl Seat {
 
     /// Returns the client of the log the process's tasks use, dialled with `endpoint`: the store
     /// in process where the process leads or hands over the log, the log's id folded through the
-    /// store where it follows, and the log's id where it does neither.
+    /// store where it follows to lead, and the log's id where it replicates or does neither.
     pub(crate) fn client(&self, endpoint: &Endpoint) -> Log {
         let dialled = || Log::new(endpoint.clone(), self.log);
         match self.start {
             Start::Lead | Start::HandOver => self.server.client(endpoint),
             Start::Follow => dialled().reading_from(&self.server.client(endpoint)),
-            Start::Plain => dialled(),
+            Start::Plain | Start::Replicate => dialled(),
         }
     }
 
@@ -142,12 +154,13 @@ impl Seat {
     /// the former leader releases it. `leads` holds whether the process leads the log. The log's
     /// endpoint binds through `platform`. Returns once
     /// the log is handed over, after which the process ends, to start again; a seat that neither
-    /// leads nor follows never returns.
+    /// leads nor follows never returns, nor does one that replicates, which follows the log
+    /// without end, asking again every [`log::ANSWER`] while the log refuses it.
     ///
     /// # Errors
     ///
-    /// The log's endpoint failing to bind, the log refusing this host as its follower, and the
-    /// store failing.
+    /// The log's endpoint failing to bind, the log refusing this host as its follower, the log
+    /// ending for a replica, whose host lacks the seed to lead it, and the store failing.
     pub(crate) async fn run(
         &self,
         platform: &impl Platform,
@@ -157,6 +170,7 @@ impl Seat {
     ) -> Result<()> {
         match self.start {
             Start::Plain => std::future::pending().await,
+            Start::Replicate => return self.replicate().await,
             Start::HandOver => {
                 self.bind(platform, leads).await?;
             }
@@ -187,10 +201,32 @@ impl Seat {
         Ok(())
     }
 
+    /// Follows the log into the store without end, asking again every [`log::ANSWER`] while the
+    /// log refuses this host as its follower.
+    async fn replicate(&self) -> Result<()> {
+        loop {
+            match self.server.follow(&self.endpoint, self.log).await {
+                Ok(ended) => bail!(
+                    "the log ended at {} for this host, which lacks the log's seed to lead it",
+                    ended.end()
+                ),
+                Err(log::Error::Refused { reason }) => {
+                    debug!(reason, "the log refuses this host as its follower");
+                    tokio::time::sleep(log::ANSWER).await;
+                }
+                Err(error) => return Err(error).context("failed to follow the log"),
+            }
+        }
+    }
+
     /// Binds the log's endpoint under its seed's key through `platform` on the seat's relay, with
     /// the host's admission as its hook, serves admission and the log there, and sets `leads`.
     async fn bind(&self, platform: &impl Platform, leads: &watch::Sender<bool>) -> Result<()> {
-        let (key, hooks) = (self.seed.endpoint_key(), self.admission.clone());
+        let seed = self
+            .seed
+            .as_ref()
+            .expect("a seat that leads holds the log's seed");
+        let (key, hooks) = (seed.endpoint_key(), self.admission.clone());
         let endpoint = platform
             .bind(Bound::Log, self.relay.clone(), move |builder| {
                 builder.secret_key(key.clone()).hooks(hooks.clone())

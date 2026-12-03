@@ -173,7 +173,7 @@ mod tests {
 
         let mut newest = Some((Offset::from(3), reason));
         let name: Name = "a".parse().expect("a name");
-        let roles = protocol::Roles::new(name.clone(), Vec::new(), Vec::new()).expect("the roles");
+        let roles = protocol::Roles::new(vec![name.clone()], Vec::new()).expect("the roles");
         let host = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b";
         let hosts = BTreeMap::from([(name, host.parse().expect("an id"))]);
         let topology = protocol::Topology::new(hosts, roles).expect("a topology");

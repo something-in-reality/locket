@@ -578,7 +578,7 @@ mod tests {
     /// build of generation `generation` no builder is assigned.
     fn declaration(offset: u64, generation: u8) -> Record<Declaration> {
         let name = |text: &str| text.parse().expect("a name");
-        let roles = Roles::new(name("server"), vec![name("server")], vec![name("server")]);
+        let roles = Roles::new(vec![name("server")], vec![name("server")]);
         let hosts = BTreeMap::from([(name("server"), host(1)), (name("laptop"), laptop())]);
         let topology = Topology::new(hosts, roles.expect("the roles"));
         let out_path = toplevel(generation).store_path().clone();
@@ -670,7 +670,7 @@ mod tests {
     fn leader_keeps_its_system_until_the_named_host_runs_its_own() {
         let mut moved = declaration(4, 2);
         let name = |text: &str| text.parse().expect("a name");
-        let roles = Roles::new(name("laptop"), vec![name("server")], vec![name("server")]);
+        let roles = Roles::new(vec![name("laptop"), name("server")], vec![name("server")]);
         let hosts = BTreeMap::from([(name("server"), host(1)), (name("laptop"), laptop())]);
         let topology = Topology::new(hosts, roles.expect("the roles")).expect("a topology");
         moved.payload =

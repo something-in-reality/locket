@@ -1716,10 +1716,19 @@ struct Held {
 impl Held {
     /// Returns every `Declaration`, `Deploy` and `Status` the log of `fixture` holds.
     async fn read(fixture: &Fixture) -> Held {
+        Held::of(&fixture.reader.log().0).await
+    }
+
+    /// Returns every `Declaration`, `Deploy` and `Status` `log` holds.
+    async fn of(log: &Log) -> Held {
+        async fn all<T: Payload + Clone + Send + Sync + 'static>(log: &Log) -> Vec<Record<T>> {
+            let records = log.fold(Vec::<Record<T>>::push).await.expect("the records");
+            records.borrow().clone()
+        }
         Held {
-            declarations: fixture.records().await,
-            deploys: fixture.records().await,
-            statuses: fixture.records().await,
+            declarations: all(log).await,
+            deploys: all(log).await,
+            statuses: all(log).await,
         }
     }
 
@@ -1743,6 +1752,58 @@ async fn moved_to_b(fixture: &Fixture, before: &Held) {
     before.kept_in(&Held::read(fixture).await);
     assert_eq!(mode(fixture, "a"), Mode::Replica);
     fixture.hosts["a"].start().await;
+}
+
+/// Waits until `host`'s store holds every `Declaration`, `Deploy` and `Status` of the log, each at
+/// its offset, with its time and author: `host` stops while its store is read, and starts again.
+async fn replicated(fixture: &Fixture, host: &str) {
+    let node = &fixture.hosts[host];
+    let dir = node.dir.join("state").join("log");
+    let copied = async {
+        loop {
+            let held = Held::read(fixture).await;
+            node.stop().await;
+            let store = Server::open(&dir, |_, _| true).expect("the store");
+            let copy = Held::of(&store.client(fixture.reader.endpoint())).await;
+            drop(store);
+            node.start().await;
+            if copy == held {
+                return;
+            }
+            tokio::time::sleep(BACKOFF).await;
+        }
+    };
+    tokio::time::timeout(WAIT, copied)
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for `{host}` to hold the log"));
+}
+
+// Each store host after the first keeps a copy of the log: `b` holds every record `a`'s log holds;
+// once `a`'s process ends and starts again, `b` follows it again and holds what a second `deploy`
+// appends; naming `b` first then moves the log to it from the copy it holds, and `a` keeps a copy
+// of `b`'s.
+#[tokio::test]
+async fn store_hosts_replicate_the_log() {
+    scenario(|mut fixture| async move {
+        fixture.deploy().await;
+        fixture.converged().await;
+        replicated(&fixture, "b").await;
+        fixture.hosts["a"].stop().await;
+        fixture.hosts["a"].start().await;
+        fixture.declare("b", &["reader", "extra"]);
+        let deployed = fixture.deploy().await;
+        assert_eq!(deployed.code, ExitCode::SUCCESS);
+        fixture.converged().await;
+        replicated(&fixture, "b").await;
+        let before = Held::read(&fixture).await;
+        fixture.move_log("b");
+        let deployed = fixture.deploy().await;
+        assert_eq!(deployed.code, ExitCode::SUCCESS);
+        moved_to_b(&fixture, &before).await;
+        replicated(&fixture, "a").await;
+        fixture.quiet(&[]);
+    })
+    .await;
 }
 
 // A declaration that names `b` for the log moves it there in one `deploy`: `b` follows `a`'s log

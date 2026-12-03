@@ -55,8 +55,7 @@ fn known<T: Format + PartialEq + std::fmt::Debug>(record: &T, known: &str) {
 #[test]
 fn declaration_is_the_known_answer() {
     let server = name("server");
-    let roles =
-        Roles::new(server.clone(), vec![server.clone()], vec![server.clone()]).expect("the roles");
+    let roles = Roles::new(vec![server.clone()], vec![server.clone()]).expect("the roles");
     let topology =
         Topology::new(BTreeMap::from([(server, id(SERVER))]), roles).expect("a topology");
     let build = Build {
@@ -109,7 +108,7 @@ fn declaration_naming_another_host_fails_to_decode() {
     let server = name("server");
     let topology = Topology::new(
         BTreeMap::from([(server.clone(), id(SERVER))]),
-        Roles::new(server.clone(), vec![], vec![server]).expect("the roles"),
+        Roles::new(vec![server.clone()], vec![server]).expect("the roles"),
     )
     .expect("a topology");
     let build = |builder: &str| Build {
@@ -262,4 +261,57 @@ fn progress_is_the_known_answer() {
         };
         known(&uncounted, &format!("00{GHOST}ac02{index}00"));
     }
+}
+
+// The previous release's daemon reads what this build appends on its way to the next system: the
+// `Declaration` that names it, the `Deploy` that carries its closure, and the `Status` a log's
+// holder waits for before it hands the log over. Each record this build writes is the bytes the
+// last tagged release, v1.1.1, writes and reads for the same value, framed as its known answers
+// frame them. A declaration of two store hosts holds the log's host and both as object hosts, in
+// order of name. Updated at each release, to that release's known answers.
+#[test]
+fn previous_release_reads_what_this_build_appends() {
+    let (server, dev) = (name("server"), name("dev"));
+    let roles =
+        Roles::new(vec![server.clone(), dev.clone()], vec![server.clone()]).expect("the roles");
+    let hosts = BTreeMap::from([(server, id(SERVER)), (dev, id(GHOST))]);
+    let topology = Topology::new(hosts, roles).expect("a topology");
+    let build = Build {
+        derivation: nix::test_utils::derivation(
+            DRV.parse().expect("a store path"),
+            SYSTEM.parse().expect("a store path"),
+        ),
+        closure: Closure::from([0x0e; 32]),
+        builder: Some(id(SERVER)),
+    };
+    let declaration =
+        Declaration::new(topology, BTreeMap::from([(id(SERVER), build)])).expect("a declaration");
+    let (server, dev) = (string("server"), string("dev"));
+    let released = format!(
+        "00\
+         02{dev}{GHOST}{server}{SERVER}\
+         {server}02{dev}{server}01{server}\
+         00\
+         01{SERVER}{drv}{system}{closure}01{SERVER}",
+        drv = string(DRV),
+        system = string(SYSTEM),
+        closure = "0e".repeat(32),
+    );
+    assert_eq!(hex::encode(declaration.encode()), released);
+
+    let deploy = Deploy {
+        host: id(GHOST),
+        declaration: Offset::from(300),
+        result: Ok(Closure::from([0x0c; 32])),
+    };
+    let released = format!("00{GHOST}ac0200{}", "0c".repeat(32));
+    assert_eq!(hex::encode(deploy.encode()), released);
+
+    let status = Status {
+        system: system(),
+        result: Ok(()),
+        locket: Version::new(0, 52, 0),
+    };
+    let released = format!("00{}00{}", string(SYSTEM), string("0.52.0"));
+    assert_eq!(hex::encode(status.encode()), released);
 }

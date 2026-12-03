@@ -17,10 +17,11 @@ use iroh::endpoint::{
 };
 use iroh::protocol::{AcceptError, ProtocolHandler};
 use iroh::{Endpoint, EndpointAddr, SecretKey};
+use log::Follower;
 use tracing::debug;
 
 use crate::fold::{Folds, Ref};
-use crate::topology::{Topology, Writers};
+use crate::topology::{Role, Topology, Writers};
 
 /// The ALPN of the admission protocol.
 pub const ALPN: &[u8] = b"locket/admission/0";
@@ -145,14 +146,20 @@ impl Admission {
         })
     }
 
-    /// Returns whether `endpoint` is the host the newest `Declaration` names for the log.
+    /// Returns how `endpoint` follows the log, if it does: as its successor, the host the newest
+    /// `Declaration` names for the log, or as a replica, each other store host.
     #[must_use]
-    pub fn follows(&self, endpoint: &EndpointId) -> bool {
+    pub fn follows(&self, endpoint: &EndpointId) -> Option<Follower> {
         self.topology(|topology| {
-            topology.is_some_and(|t| {
-                let named = t.hosts().get(t.roles().log());
-                t.host(endpoint).is_some_and(|host| Some(&host) == named)
-            })
+            let topology = topology?;
+            let host = topology.host(endpoint)?;
+            if topology.hosts().get(topology.roles().log()) == Some(&host) {
+                Some(Follower::Successor)
+            } else {
+                topology
+                    .holds(host, Role::Object)
+                    .then_some(Follower::Replica)
+            }
         })
     }
 
@@ -164,7 +171,7 @@ impl Admission {
     }
 
     /// Returns `f` of the newest `Declaration`'s topology, or of `None` before there is one.
-    fn topology(&self, f: impl FnOnce(Option<&Topology>) -> bool) -> bool {
+    fn topology<T>(&self, f: impl FnOnce(Option<&Topology>) -> T) -> T {
         let folds = self.0.folds.get().map(Folds::borrow);
         let declaration = folds.as_ref().and_then(Ref::declaration);
         f(declaration.map(|declaration| declaration.payload.topology()))

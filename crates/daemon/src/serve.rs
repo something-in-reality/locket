@@ -57,11 +57,12 @@ pub(crate) fn filter() -> EnvFilter {
 /// host's endpoint on the relay its credential holds, or n0's ([`Platform::bind`]), with its
 /// [`Admission`] as the hook, serves on one router admission, ssh,
 /// whose sshd reads the files it writes below `ssh` in the platform's state directory and logs in
-/// the host's users, and the blob store when its roles name it. On a host whose configuration
-/// carries the log's sealed seed it opens the seed and takes the log's [`Seat`]: it leads the
-/// log, binding the log's endpoint under the seed's key on any port, with the same hook, and
-/// serving admission and the log there; follows it into its own store, folding that store, until
-/// the leader ends it, then leads it; or neither. A leader hands the log over once the host the
+/// the host's users, and the blob store when its roles name it. On a store host it takes the
+/// log's [`Seat`], opening the log's sealed seed where its configuration carries it: with it, it
+/// leads the log, binding the log's endpoint under the seed's key on any port, with the same
+/// hook, and serving admission and the log there; follows it into its own store, folding that
+/// store, until the leader ends it, then leads it; or neither; without it, it keeps a copy of the
+/// log in its own store, following the log without end. A leader hands the log over once the host the
 /// newest `Declaration` names for it runs its system, and the process then ends, so its service
 /// manager starts it again. Given `secrets`, as on a Mac, it opens the host's secrets below that
 /// link ([`secrets::open`]); a NixOS host's `locket-secrets.service` opens them instead. It
@@ -106,16 +107,17 @@ pub async fn serve(
         .context("failed to bind the host endpoint")?;
     let mut router = Router::builder(endpoint.clone()).accept(admission::ALPN, admission.clone());
 
-    let seat = match &process.log {
-        Some(sealed) => {
-            let seed = credential
-                .seed()
-                .open_log(sealed)
-                .context("failed to open the log's seed")?;
-            let relay = Relay::from(credential.relay().cloned());
-            Some(Seat::open(&state, seed, &endpoint, &admission, relay).await?)
-        }
-        None => None,
+    let seed = process.log.as_ref().map(|sealed| {
+        let opened = credential.seed().open_log(sealed);
+        opened.context("failed to open the log's seed")
+    });
+    let seed = seed.transpose()?;
+    let seat = if seed.is_some() || process.roles.contains(&Role::Object) {
+        let relay = Relay::from(credential.relay().cloned());
+        let log = credential.log();
+        Some(Seat::open(&state, log, seed, &endpoint, &admission, relay).await?)
+    } else {
+        None
     };
     let log = seat.as_ref().map_or_else(
         || Log::new(endpoint.clone(), credential.log()),

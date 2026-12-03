@@ -26,6 +26,9 @@ pub enum Error {
         /// The text offered.
         found: String,
     },
+    /// The roles name no store host, whose first holds the log.
+    #[error("missing host of role `store`, whose first host holds the log")]
+    NoStore,
     /// A role's list names a host twice.
     #[error("duplicate host `{found}` in role `{role}`")]
     Twice {

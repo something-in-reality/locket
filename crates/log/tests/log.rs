@@ -610,7 +610,7 @@ async fn log_moves_to_its_follower_with_every_record_at_its_offset() {
     let follower_id = follower_key.public();
     let leader = Server::open(first.path(), |_, _| true)
         .expect("the store")
-        .follows(move |endpoint| *endpoint == follower_id);
+        .follows(move |endpoint| (*endpoint == follower_id).then_some(log::Follower::Successor));
     let host = endpoint(key(1), &lookup).await;
     lookup.add_endpoint_info(host.addr());
     let router = Router::builder(host)

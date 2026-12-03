@@ -117,8 +117,11 @@ from the first record). Appends are at least once, so every fold is idempotent.
 Every decision a host makes is a function of the log's records and reads time only from them, so a
 log replays to the same decisions. `locket log <topic> --follow` prints records one per line.
 
-Naming another host first in `store` hands the log over: the new host follows it into its own store
-until the previous holder ends it, then serves it at the same id and offsets.
+Every other `store` host keeps a copy of the log, following it as it is written; hosts read and
+write the log at its holder. Naming another host first in `store` hands the log over: the new host
+follows it into its own store until the previous holder ends it, then serves it at the same id and
+offsets, and a host that kept a copy follows only what it lacks. A holder that stops is not
+replaced by a copy until its host is named elsewhere.
 
 ## Object store
 
@@ -330,7 +333,8 @@ an app reads and writes the log and the object store through its imports and hol
 ## Limits
 
 - Every locket of a chain is deployed by its own command.
-- A log whose host is gone for good is not recovered, and the log is on one host.
+- A log whose host is gone for good is not recovered: a copy on another `store` host is not
+  promoted, and hosts read the log at its holder alone.
 - A Mac's switch has no trial.
 - Two lockets that share one Resend team remove each other's domains.
 - A machine that already runs NixOS is not adopted; a host is created by locket.

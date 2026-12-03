@@ -11,6 +11,7 @@ use iroh::address_lookup::memory::MemoryLookup;
 use iroh::endpoint::{Builder, Connection, ConnectionError, presets};
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::{Endpoint, RelayMode};
+use log::Follower;
 use log::server::Server;
 use log::{Log, Offset, Payload, Record};
 use protocol::admission::{self, Admission, Client};
@@ -169,11 +170,12 @@ fn lockets() -> (Seed<Locket>, Seed<Locket>) {
     )
 }
 
-/// Returns the newest declaration, naming `server` (the log, object host and builder) and `dev`.
+/// Returns the newest declaration, naming `server` (the log, a store host and the builder) and
+/// `dev`, the other store host.
 fn declaration(server: Id<Host>, dev: Id<Host>) -> Record<Declaration> {
     let name = |text: &str| text.parse().expect("a name");
     let roles =
-        Roles::new(name("server"), vec![name("server")], vec![name("server")]).expect("the roles");
+        Roles::new(vec![name("server"), name("dev")], vec![name("server")]).expect("the roles");
     let hosts = BTreeMap::from([(name("server"), server), (name("dev"), dev)]);
     Record {
         offset: Offset::from(3),
@@ -192,7 +194,8 @@ fn declaration(server: Id<Host>, dev: Id<Host>) -> Record<Declaration> {
 // log's host restarts. Once the fold holds one, its declared hosts are admitted and write their
 // own records, an undeclared endpoint is closed, and a signed process is admitted beside them. A
 // signed process writes none of the hosts' own records, and a host writes no other topic. The host
-// named for the log alone follows it.
+// named for the log follows it as its successor, the other store host as a replica, and no other
+// endpoint follows it.
 #[tokio::test(flavor = "multi_thread")]
 async fn hosts_are_admitted_by_the_declaration_and_processes_by_signature() {
     let (locket, _) = lockets();
@@ -261,9 +264,10 @@ async fn hosts_are_admitted_by_the_declaration_and_processes_by_signature() {
     for topic in hosts {
         assert!(!admission.writes(&process, topic), "{topic}");
     }
-    assert!(admission.follows(&host), "the host named for the log");
-    for endpoint in [dev, process, stranger.id()] {
-        assert!(!admission.follows(&endpoint), "{endpoint}");
+    assert_eq!(admission.follows(&host), Some(Follower::Successor));
+    assert_eq!(admission.follows(&dev), Some(Follower::Replica));
+    for endpoint in [process, stranger.id()] {
+        assert_eq!(admission.follows(&endpoint), None, "{endpoint}");
     }
 
     router.shutdown().await.expect("the router stops");
