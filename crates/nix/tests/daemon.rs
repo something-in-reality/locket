@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use nix::{
-    Daemon, Derivation, Expression, FileSystemObject, NarHash, PathInfo, StorePath, System, Tree,
+    Building, Daemon, Derivation, Expression, FileSystemObject, NarHash, PathInfo, StorePath,
+    System, Tree,
 };
 use sha2::{Digest as _, Sha256};
 use tempfile::TempDir;
@@ -275,7 +276,11 @@ async fn derivation_builds_through_the_daemon() {
     assert!(!derivation.built(&mut daemon).await.expect("the query"));
     let mut reported = Vec::new();
     let built = derivation
-        .build(&mut daemon, &out_link, |builds| reported.push(builds))
+        .build(&mut daemon, &out_link, |building| {
+            if let Building::Progress(builds) = building {
+                reported.push(builds);
+            }
+        })
         .await
         .expect("the build");
     let last = reported.last().expect("the builds' progress");

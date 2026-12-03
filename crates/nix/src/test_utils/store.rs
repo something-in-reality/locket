@@ -531,7 +531,7 @@ async fn refuse(writer: &mut (impl AsyncWrite + Unpin), message: &str) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Builds, Daemon, System};
+    use crate::{Building, Builds, Daemon, System};
 
     // A derivation copied to another store builds there to the output it names, its `Builds`
     // progress reported from none to one built; a failing build reports its error and one failed.
@@ -563,7 +563,11 @@ mod tests {
         let link = dir.path().join("result");
         let mut reported = Vec::new();
         let system = derivation
-            .build(&mut target, &link, |builds| reported.push(builds))
+            .build(&mut target, &link, |building| {
+                if let Building::Progress(builds) = building {
+                    reported.push(builds);
+                }
+            })
             .await
             .expect("the build");
         let builds = |done, failed| Builds {
@@ -584,7 +588,11 @@ mod tests {
         let failing: Derivation<System> = to.derivation("failing", Err("exit 1".to_owned()));
         let mut reported = Vec::new();
         let failed = failing
-            .build(&mut target, &link, |builds| reported.push(builds))
+            .build(&mut target, &link, |building| {
+                if let Building::Progress(builds) = building {
+                    reported.push(builds);
+                }
+            })
             .await;
         assert_eq!(reported.last(), Some(&builds(0, 1)));
         assert!(

@@ -16,7 +16,7 @@ use tokio::net::UnixStream;
 use tokio::process::{Child, Command};
 
 use crate::error::{Error, Result};
-use crate::log::{ActivityType, Builds, Event, Field, Log, ResultType};
+use crate::log::{ActivityType, Building, Event, Field, Log, ResultType};
 use crate::nar_hash::NarHash;
 use crate::path_info::PathInfo;
 use crate::store_path::StorePath;
@@ -394,15 +394,15 @@ impl Daemon {
         })
     }
 
-    /// Builds output `output` of derivation `drv_path`, calling `builds` with each progress of the
-    /// `Builds` activity the daemon reports.
+    /// Builds output `output` of derivation `drv_path`, calling `building` with each progress of
+    /// the `Builds` activity the daemon reports and each build log line.
     ///
     /// A failed build is [`Error::Build`].
     pub(crate) async fn build_paths_with_results(
         &mut self,
         drv_path: &StorePath,
         output: &str,
-        builds: impl FnMut(Builds),
+        building: impl FnMut(Building),
     ) -> Result<()> {
         // `<drv>!<output>`, built in normal mode.
         let request = Request::new(Op::BuildPathsWithResults)
@@ -410,7 +410,7 @@ impl Daemon {
             .number(0);
         operation!(self, |stream| {
             request.write(&mut stream).await?;
-            let mut log = stderr_reporting(&mut stream, builds).await?;
+            let mut log = stderr_reporting(&mut stream, building).await?;
             let results = wire::number(&mut stream).await?;
             let mut failed = false;
             for _ in 0..results {
@@ -540,11 +540,11 @@ async fn stderr(reader: &mut (impl AsyncRead + Unpin)) -> Result<Log> {
     stderr_reporting(reader, |_| {}).await
 }
 
-/// Reads the daemon's log frames as [`stderr`] does, calling `builds` with each progress of the
-/// `Builds` activity they report.
+/// Reads the daemon's log frames as [`stderr`] does, calling `building` with each progress of the
+/// `Builds` activity and each build log line they report.
 async fn stderr_reporting(
     reader: &mut (impl AsyncRead + Unpin),
-    mut builds: impl FnMut(Builds),
+    mut building: impl FnMut(Building),
 ) -> Result<Log> {
     let mut log = Log::new();
     loop {
@@ -584,8 +584,8 @@ async fn stderr_reporting(
                 let id = wire::number(reader).await?;
                 let kind = ResultType::from(wire::number(reader).await?);
                 let fields = fields(reader).await?;
-                if let Some(progress) = log.event(Event::Result { id, kind, fields }) {
-                    builds(progress);
+                if let Some(reported) = log.event(Event::Result { id, kind, fields }) {
+                    building(reported);
                 }
             }
             found => {

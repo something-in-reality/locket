@@ -8,7 +8,7 @@
 //! - A message is an event at its own level.
 //! - Any other line is an event carrying the line.
 //!
-//! A [`Log`] keeps what a failure reports, and reads [`Builds`] from the `Builds` activity's
+//! A [`Log`] keeps what a failure reports, and reads [`Building`]: the `Builds` activity's
 //! progress.
 
 use std::collections::{HashMap, VecDeque};
@@ -135,6 +135,16 @@ pub struct Builds {
     pub failed: u64,
 }
 
+/// What a build reports as it runs: the progress of nix's `Builds` activity, or a line of a
+/// derivation's build log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Building {
+    /// The `Builds` activity's progress.
+    Progress(Builds),
+    /// A line of a build log, as the builder printed it.
+    Line(String),
+}
+
 /// A field of a result: an integer or a string.
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(untagged)]
@@ -242,9 +252,9 @@ impl Log {
         }
     }
 
-    /// Maps one event onto `tracing`, and returns the `Builds` activity's progress when the event
-    /// reports it.
-    pub(crate) fn event(&mut self, event: Event) -> Option<Builds> {
+    /// Maps one event onto `tracing`, and returns what it reports of a build: the `Builds`
+    /// activity's progress, or a build log line.
+    pub(crate) fn event(&mut self, event: Event) -> Option<Building> {
         match event {
             Event::Start {
                 id,
@@ -286,12 +296,12 @@ impl Log {
                 ) = (activity, kind, fields.as_slice())
                 {
                     trace!(parent: span, done, expected, running, failed, "builds");
-                    return Some(Builds {
+                    return Some(Building::Progress(Builds {
                         done: *done,
                         expected: *expected,
                         running: *running,
                         failed: *failed,
-                    });
+                    }));
                 }
                 if let (
                     ResultType::BuildLogLine | ResultType::PostBuildLogLine,
@@ -305,6 +315,7 @@ impl Log {
                         }
                         self.causes.push_back(line.clone());
                     }
+                    return Some(Building::Line(line.clone()));
                 } else {
                     let result: &'static str = kind.into();
                     trace!(parent: span, result, ?fields);
@@ -376,6 +387,25 @@ mod tests {
             ),
             "{message}"
         );
+    }
+
+    // Each build log line of the captured build is reported as a line, in order.
+    #[test]
+    fn a_build_reports_its_log_lines() {
+        let mut log = Log::new();
+        let reported: Vec<Building> = CAPTURED
+            .lines()
+            .filter_map(|line| line.parse::<Event>().ok())
+            .filter_map(|event| log.event(event))
+            .collect();
+        let lines: Vec<&str> = reported
+            .iter()
+            .filter_map(|building| match building {
+                Building::Line(line) => Some(line.as_str()),
+                Building::Progress(_) => None,
+            })
+            .collect();
+        assert_eq!(lines.first(), Some(&"building 1790850874597165000"));
     }
 
     // A failure reports the line another program wrote, then the error nix logged.

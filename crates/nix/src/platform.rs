@@ -51,6 +51,19 @@ pub enum Platform {
 }
 
 impl Platform {
+    /// The platform this program runs on, whose builds its machine's nix runs natively.
+    pub const CURRENT: Platform = if cfg!(target_os = "macos") {
+        if cfg!(target_arch = "aarch64") {
+            Platform::Aarch64Darwin
+        } else {
+            Platform::X86_64Darwin
+        }
+    } else if cfg!(target_arch = "aarch64") {
+        Platform::Aarch64Linux
+    } else {
+        Platform::X86_64Linux
+    };
+
     /// Returns the Linux platform of this architecture, that of a guest on this platform.
     #[must_use]
     pub fn linux(self) -> Platform {

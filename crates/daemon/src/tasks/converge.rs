@@ -156,8 +156,14 @@ impl<P: Platform> Reconcile for Converge<P> {
                         reports.stage(Stage::Build);
                         let building = |builds| reports.building(builds);
                         let installer = &self.installer;
-                        let built =
-                            installer.build(&build, &providers, &mut daemon, &out_link, building);
+                        let built = installer.build(
+                            &build.derivation,
+                            build.closure,
+                            &providers,
+                            &mut daemon,
+                            &out_link,
+                            building,
+                        );
                         built.await
                     }
                 }

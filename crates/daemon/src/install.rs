@@ -10,9 +10,9 @@ use anyhow::{Context as _, Result};
 use identity::EndpointId;
 use iroh::Endpoint;
 use log::Record;
-use nix::{Builds, Daemon, StorePath, System};
+use nix::{Building, Daemon, Derivation, Output, StorePath};
 use object::Store;
-use protocol::{Build, Closure, Declaration};
+use protocol::{Closure, Declaration};
 
 use crate::tasks::{self, DAEMON};
 
@@ -84,27 +84,27 @@ impl Installer {
             .with_context(|| format!("failed to install `{store_path}` from closure `{closure}`"))
     }
 
-    /// Installs the closure of `build`'s derivation from `providers` unless the store holds its
-    /// system, and builds the system, rooted at `out_link`, calling `builds` with each progress of
-    /// the build's [`Builds`]. Returns inside `Ok` the failure a
-    /// record holds, a builder's `Deploy` or a Mac's `Status`: nix reporting the build failed, the
-    /// build outlasting [`BUILD`], or the derivation's closure failing to install for good: a
-    /// failure that is not [`transient`](tasks::transient).
+    /// Installs `closure`, the closure of `derivation`'s `.drv` file, from `providers` unless the
+    /// store holds its output, and builds the output, rooted at `out_link`, calling `building`
+    /// with each progress of the build and each build log line ([`Building`]). Returns inside
+    /// `Ok` the failure a record holds, a builder's `Deploy` or job result or a Mac's `Status`:
+    /// nix reporting the build failed, the build outlasting [`BUILD`], or the derivation's closure
+    /// failing to install for good: a failure that is not [`transient`](tasks::transient).
     ///
     /// # Errors
     ///
     /// Any other failure, which fails the reconcile: an installation that is
     /// [`transient`](tasks::transient), the daemon refusing an operation or its connection
     /// breaking, its answer outlasting [`DAEMON`], and the out-link failing to write.
-    pub(crate) async fn build(
+    pub(crate) async fn build<T: Output<Error = nix::Error>>(
         &self,
-        build: &Build,
+        derivation: &Derivation<T>,
+        closure: Closure,
         providers: &[EndpointId],
         daemon: &mut Daemon,
         out_link: &Path,
-        builds: impl FnMut(Builds),
-    ) -> Result<Result<System, String>> {
-        let derivation = &build.derivation;
+        building: impl FnMut(Building),
+    ) -> Result<Result<T, String>> {
         let held = daemon.query_path_info(derivation.out_path());
         let held = tokio::time::timeout(DAEMON, held)
             .await
@@ -113,7 +113,7 @@ impl Installer {
             let installed = self
                 .install(
                     derivation.drv_path(),
-                    build.closure,
+                    closure,
                     providers.to_vec(),
                     daemon,
                     |_, _| {},
@@ -125,9 +125,9 @@ impl Installer {
                 Err(error) => return Ok(Err(format!("{error:#}"))),
             }
         }
-        let built = derivation.build(daemon, out_link, builds);
+        let built = derivation.build(daemon, out_link, building);
         match tokio::time::timeout(BUILD, built).await {
-            Ok(Ok(system)) => Ok(Ok(system)),
+            Ok(Ok(built)) => Ok(Ok(built)),
             Ok(Err(error @ nix::Error::Build { .. })) => Ok(Err(error.to_string())),
             Ok(Err(error)) => Err(error.into()),
             Err(_) => Ok(Err(format!(

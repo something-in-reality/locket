@@ -130,9 +130,14 @@ impl Builder {
             let mut reports = self.progress.reports(host, declaration.offset);
             reports.stage(Stage::Build);
             let building = |builds| reports.building(builds);
-            let built = self
-                .installer
-                .build(&build, &providers, daemon, &out_link, building);
+            let built = self.installer.build(
+                &build.derivation,
+                build.closure,
+                &providers,
+                daemon,
+                &out_link,
+                building,
+            );
             let system = build.system();
             let built = tokio::select! {
                 built = built => built?,

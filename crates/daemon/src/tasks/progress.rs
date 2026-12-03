@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use identity::{Host, Id, Report};
 use log::{Batch, Log, Offset, Writer};
-use nix::Builds;
+use nix::Building;
 use protocol::{Counts, Progress, Stage};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
@@ -78,8 +78,12 @@ impl Reports {
         self.report(stage, None);
     }
 
-    /// Reports the build's derivations built of those nix expects to build.
-    pub(crate) fn building(&mut self, builds: Builds) {
+    /// Reports the build's derivations built of those nix expects to build; a build log line is
+    /// not reported.
+    pub(crate) fn building(&mut self, building: Building) {
+        let Building::Progress(builds) = building else {
+            return;
+        };
         let counts = Counts::derivations(builds.done, builds.expected);
         self.report(Stage::Build, Some(counts));
     }

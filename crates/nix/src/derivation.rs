@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::daemon::Daemon;
 use crate::error::{Error, Result};
+use crate::log::Building;
+#[cfg(doc)]
 use crate::log::Builds;
 use crate::store_path::StorePath;
 
@@ -81,7 +83,8 @@ impl<T: Output> Derivation<T> {
     }
 
     /// Realises the `out` output in `daemon`'s store, roots it at `out_link`, and returns it as a
-    /// `T`, calling `builds` with each progress of the realisation's [`Builds`].
+    /// `T`, calling `building` with each progress of the realisation's [`Builds`] and each build
+    /// log line ([`Building`]).
     ///
     /// The store must hold the `.drv` file's closure; an output already
     /// [`built`](Derivation::built) is not rebuilt. The link atomically replaces what `out_link`
@@ -96,11 +99,11 @@ impl<T: Output> Derivation<T> {
         &self,
         daemon: &mut Daemon,
         out_link: &Path,
-        builds: impl FnMut(Builds),
+        building: impl FnMut(Building),
     ) -> Result<T, T::Error> {
         if !self.built(daemon).await? {
             daemon
-                .build_paths_with_results(&self.drv_path, OUT, builds)
+                .build_paths_with_results(&self.drv_path, OUT, building)
                 .await?;
         }
         let out_link = link(out_link, &self.out_path).map_err(|source| Error::Io {
@@ -110,6 +113,16 @@ impl<T: Output> Derivation<T> {
         })?;
         daemon.add_indirect_root(&out_link).await?;
         T::from_derivation(self)
+    }
+}
+
+impl Output for StorePath {
+    type Error = Error;
+
+    /// Returns the `out` output's store path: any output, as a build of the project's checks
+    /// gives one.
+    fn from_derivation(derivation: &Derivation<Self>) -> Result<Self> {
+        Ok(derivation.out_path.clone())
     }
 }
 
