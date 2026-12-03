@@ -4631,6 +4631,8 @@ dependencies = [
 name = "object"
 version = "0.0.0"
 dependencies = [
+ "async-trait",
+ "backon",
  "blake3",
  "bytes",
  "futures-util",

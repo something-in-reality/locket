@@ -1,12 +1,14 @@
 //! [`Archive`], a bucket that holds every blob a store keeps, under its hash.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::io;
 use std::path::PathBuf;
 use std::str::FromStr as _;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use backon::{BackoffBuilder as _, ExponentialBackoff, ExponentialBuilder};
 use bytes::Bytes;
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use identity::Report;
@@ -21,6 +23,7 @@ use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreExt as _, ObjectStoreScheme, PutMode, WriteMultipart};
 use tokio::io::AsyncReadExt as _;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::time::Instant;
 use tracing::{debug, warn};
 use url::Url;
 
@@ -39,6 +42,13 @@ const PARTS: usize = 4;
 
 /// The blobs uploaded or restored at once.
 const BLOBS_AT_ONCE: usize = 8;
+
+/// The wait before a failed upload or reconcile is tried again the first time; each failure
+/// after doubles it, up to [`LONGEST`].
+const FIRST: Duration = Duration::from_secs(1);
+
+/// The longest wait before a failed upload or reconcile is tried again.
+const LONGEST: Duration = Duration::from_hours(1);
 
 /// How long Cloud Storage's client waits to connect, and for each read of an answer; a transfer
 /// has no bound as a whole, so a blob of any size streams.
@@ -396,23 +406,106 @@ impl Archive {
     }
 }
 
-impl Archiver {
-    /// Reconciles the bucket once, then uploads each content [`Archive::keep`] is given; a
-    /// failure is logged at `warn`, and what it left is uploaded at the store's next start. Runs
-    /// until the store closes.
-    pub(crate) async fn run(mut self) {
-        if let Err(error) = self.archive.reconcile().await {
-            warn!(error = %Report::new(&error), "failed to reconcile the archive");
+/// What the archiver has yet to do: reconcile the bucket, or upload a content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Pending {
+    /// List the bucket and upload what the store's tags reach and it lacks.
+    Reconcile,
+    /// Upload what the bucket lacks of the content.
+    Content(HashAndFormat),
+}
+
+impl fmt::Display for Pending {
+    /// Writes `reconcile`, or the content's hash.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Pending::Reconcile => f.write_str("reconcile"),
+            Pending::Content(content) => write!(f, "{}", content.hash),
         }
-        while let Some(content) = self.kept.recv().await {
-            if let Err(error) = self.archive.upload_content(content).await {
-                warn!(
-                    content = %content.hash,
-                    error = %Report::new(&error),
-                    "failed to archive",
-                );
+    }
+}
+
+/// A pending task's retry: when it is due, and the waits after its next failures.
+#[derive(Debug)]
+struct Retry {
+    due: Instant,
+    waits: ExponentialBackoff,
+}
+
+impl Archiver {
+    /// Reconciles the bucket, then uploads each content [`Archive::keep`] is given, until the
+    /// store closes.
+    ///
+    /// A transient failure is tried again after a wait from [`FIRST`], doubling up to
+    /// [`LONGEST`]: logged at `debug`, and at `warn`, naming what fails, once the wait is the
+    /// longest. Any other failure is logged at `warn` and left to the reconcile at the store's
+    /// next start. The tasks waiting to be tried again are held in memory alone.
+    pub(crate) async fn run(mut self) {
+        let mut pending = BTreeMap::new();
+        self.attempt(Pending::Reconcile, &mut pending).await;
+        loop {
+            let due = pending.values().map(|retry: &Retry| retry.due).min();
+            tokio::select! {
+                content = self.kept.recv() => {
+                    let Some(content) = content else {
+                        return;
+                    };
+                    pending.remove(&Pending::Content(content));
+                    self.attempt(Pending::Content(content), &mut pending).await;
+                }
+                () = sleep_until(due), if due.is_some() => {
+                    let now = Instant::now();
+                    let due: Vec<Pending> = (pending.iter())
+                        .filter(|(_, retry)| retry.due <= now)
+                        .map(|(task, _)| *task)
+                        .collect();
+                    for task in due {
+                        self.attempt(task, &mut pending).await;
+                    }
+                }
             }
         }
+    }
+
+    /// Runs `task`, and on a transient failure holds it in `pending` until its next wait has
+    /// passed.
+    async fn attempt(&self, task: Pending, pending: &mut BTreeMap<Pending, Retry>) {
+        let done = match task {
+            Pending::Reconcile => self.archive.reconcile().await,
+            Pending::Content(content) => self.archive.upload_content(content).await,
+        };
+        let Err(error) = done else {
+            pending.remove(&task);
+            return;
+        };
+        if !error.is_transient() {
+            pending.remove(&task);
+            warn!(%task, error = %Report::new(&error), "failed to archive");
+            return;
+        }
+        let retry = pending.entry(task).or_insert_with(|| Retry {
+            due: Instant::now(),
+            waits: ExponentialBuilder::new()
+                .with_min_delay(FIRST)
+                .with_max_delay(LONGEST)
+                .without_max_times()
+                .build(),
+        });
+        let wait = retry.waits.next().expect("the backoff has no limit");
+        retry.due = Instant::now() + wait;
+        if wait >= LONGEST {
+            warn!(%task, error = %Report::new(&error), ?wait, "archiving keeps failing");
+        } else {
+            debug!(%task, error = %Report::new(&error), ?wait, "failed to archive");
+        }
+    }
+}
+
+/// Sleeps until `due`, forever when `None`.
+async fn sleep_until(due: Option<Instant>) {
+    match due {
+        Some(due) => tokio::time::sleep_until(due).await,
+        None => std::future::pending().await,
     }
 }
 

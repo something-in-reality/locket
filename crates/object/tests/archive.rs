@@ -2,10 +2,13 @@
 //! disk was lost restores it, a peer's request waits on the restore, and an object of other
 //! content than its key names is not kept.
 
+use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
+use futures_util::stream::BoxStream;
 use iroh::address_lookup::memory::MemoryLookup;
 use iroh::endpoint::presets;
 use iroh::protocol::{ProtocolHandler, Router};
@@ -16,7 +19,10 @@ use iroh_blobs::{BlobFormat, Hash, HashAndFormat};
 use object::{Error, Prefix, Store};
 use object_store::memory::InMemory;
 use object_store::path::Path;
-use object_store::{ObjectStore, ObjectStoreExt as _};
+use object_store::{
+    CopyOptions, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta, ObjectStore,
+    ObjectStoreExt as _, PutMultipartOptions, PutOptions, PutPayload, PutResult,
+};
 use tempfile::TempDir;
 
 /// The prefix the stores tag under.
@@ -234,5 +240,107 @@ async fn a_store_uploads_at_its_start_what_the_bucket_lacks() {
     .await
     .expect("the store again");
     archived(&bucket, blobs.iter().map(|(hash, _)| *hash)).await;
+    ProtocolHandler::shutdown(&store).await;
+}
+
+/// A bucket in memory whose first `failures` writes fail as a bucket out of reach does.
+#[derive(Debug)]
+struct Flaky {
+    inner: Arc<InMemory>,
+    failures: AtomicU32,
+}
+
+impl fmt::Display for Flaky {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Flaky")
+    }
+}
+
+impl Flaky {
+    /// Fails the write while failures remain.
+    fn fail(&self) -> object_store::Result<()> {
+        let left = self.failures.load(Ordering::SeqCst);
+        if left == 0 {
+            return Ok(());
+        }
+        self.failures.store(left - 1, Ordering::SeqCst);
+        Err(object_store::Error::Generic {
+            store: "Flaky",
+            source: "unreachable".into(),
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl ObjectStore for Flaky {
+    async fn put_opts(
+        &self,
+        location: &Path,
+        payload: PutPayload,
+        opts: PutOptions,
+    ) -> object_store::Result<PutResult> {
+        self.fail()?;
+        self.inner.put_opts(location, payload, opts).await
+    }
+
+    async fn put_multipart_opts(
+        &self,
+        location: &Path,
+        opts: PutMultipartOptions,
+    ) -> object_store::Result<Box<dyn MultipartUpload>> {
+        self.fail()?;
+        self.inner.put_multipart_opts(location, opts).await
+    }
+
+    async fn get_opts(
+        &self,
+        location: &Path,
+        options: GetOptions,
+    ) -> object_store::Result<GetResult> {
+        self.inner.get_opts(location, options).await
+    }
+
+    fn delete_stream(
+        &self,
+        locations: BoxStream<'static, object_store::Result<Path>>,
+    ) -> BoxStream<'static, object_store::Result<Path>> {
+        self.inner.delete_stream(locations)
+    }
+
+    fn list(&self, prefix: Option<&Path>) -> BoxStream<'static, object_store::Result<ObjectMeta>> {
+        self.inner.list(prefix)
+    }
+
+    async fn list_with_delimiter(&self, prefix: Option<&Path>) -> object_store::Result<ListResult> {
+        self.inner.list_with_delimiter(prefix).await
+    }
+
+    async fn copy_opts(
+        &self,
+        from: &Path,
+        to: &Path,
+        options: CopyOptions,
+    ) -> object_store::Result<()> {
+        self.inner.copy_opts(from, to, options).await
+    }
+}
+
+// A content whose upload fails while the bucket is out of reach is uploaded once it answers,
+// by the store itself and without a restart.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_upload_is_tried_again() {
+    let lookup = MemoryLookup::new();
+    let inner = Arc::new(InMemory::new());
+    let bucket = Arc::new(Flaky {
+        inner: inner.clone(),
+        failures: AtomicU32::new(2),
+    });
+    let (_dir, root) = directory();
+    let store = Store::open(&root, &endpoint(1, &lookup).await, Some(bucket))
+        .await
+        .expect("a store");
+    let held = store.add_slice(b"kept").temp_tag().await.expect("a blob");
+    store.tag(&KEPT, [held.hash()]).await.expect("tagged");
+    archived(&inner, [held.hash()]).await;
     ProtocolHandler::shutdown(&store).await;
 }

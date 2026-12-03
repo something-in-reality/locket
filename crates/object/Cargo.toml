@@ -10,6 +10,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+# The waits before a failed upload is tried again.
+backon.workspace = true
 # A blob read in parts and written to the archive.
 bytes.workspace = true
 futures-util.workspace = true
@@ -49,6 +51,8 @@ tokio-util = { workspace = true, features = ["rt"] }
 tracing.workspace = true
 
 [dev-dependencies]
+# A bucket that refuses its first writes, as object_store's trait is written.
+async-trait = "0.1"
 # The file the integration test publishes, generated and compared by its hash.
 blake3.workspace = true
 tempfile.workspace = true

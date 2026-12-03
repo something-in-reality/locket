@@ -22,7 +22,9 @@
 //! - **Uploads.** What the store keeps is what its tags reach, each hash sequence with every
 //!   blob it lists. No record of what is uploaded is kept: the store lists `blobs/` at its start
 //!   and uploads what its tags reach and the listing lacks; after it, it uploads content as
-//!   [`Store::tag`] newly tags it and as [`Store::fetch`] completes it.
+//!   [`Store::tag`] newly tags it and as [`Store::fetch`] completes it. A transient failure is
+//!   tried again after a wait doubling from a second to an hour, held in memory alone, and
+//!   logged at `warn`, naming the content, once the wait is an hour.
 //! - **Restores.** A blob the store lacks is restored from the bucket: streamed into the store,
 //!   which hashes it as it imports it, and kept only if its BLAKE3 is its key. [`Store::fetch`]
 //!   restores what the bucket holds of its content before it asks the providers for the rest.
