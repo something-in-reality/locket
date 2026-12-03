@@ -324,18 +324,24 @@ fn entry_is_the_known_answer() {
     known(&deleted, &format!("00{}0000", string("page")));
 }
 
-// Version 1, the app's name, the handled offset as a varint, then the topics: their count and
-// each as its text.
+// Version 1, the app's name, the input, the handled offset as a varint, then the topics: their
+// count and each as its text.
 #[test]
 fn position_is_the_known_answer() {
     let position = app::Position {
         app: name("site"),
+        input: "feed/items".to_owned(),
         handled: Offset::from(300),
         topics: ["site/pages".to_owned()].into(),
     };
     known(
         &position,
-        &format!("00{}ac0201{}", string("site"), string("site/pages")),
+        &format!(
+            "00{}{}ac0201{}",
+            string("site"),
+            string("feed/items"),
+            string("site/pages")
+        ),
     );
 }
 

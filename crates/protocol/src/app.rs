@@ -33,16 +33,19 @@ impl Format for Entry {
     const NAME: &'static str = "an app's entry";
 }
 
-/// How far an app has handled the log: the offset of the newest record its host has handed it
-/// and committed the outputs of, and the app's topics that commit wrote.
+/// How far an app has handled one of its inputs: the offset of the newest record of `input` its
+/// host has handed it and committed the outputs of, and the app's topics that commit wrote.
 ///
 /// Appended in the batch of the entries it covers, so a host that restarts hands the app the
-/// records after `handled` again, and none twice once committed.
+/// records of `input` after `handled` again, and none twice once committed. Each input has its
+/// own, so a record a topic's fold delivers late is still handed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Position {
     /// The app.
     pub app: Name,
-    /// The offset of the newest record handled.
+    /// The topic handed.
+    pub input: String,
+    /// The offset of the newest record of `input` handled.
     pub handled: Offset,
     /// The app's topics the batch wrote.
     pub topics: BTreeSet<String>,
@@ -108,38 +111,45 @@ impl Changelog {
     }
 }
 
-/// The `position` topic folded: each app's newest position, and every topic its commits wrote.
+/// The `position` topic folded: each app's newest position on each input, and every topic its
+/// commits wrote.
 #[derive(Debug, Clone, Default)]
 pub struct Positions(BTreeMap<Name, Held>);
 
-/// One app's newest handled offset and its topics.
-#[derive(Debug, Clone)]
+/// One app's newest handled offset of each input, and its topics.
+#[derive(Debug, Clone, Default)]
 struct Held {
-    handled: Offset,
+    handled: BTreeMap<String, Offset>,
     topics: BTreeSet<String>,
 }
 
 impl Positions {
-    /// Folds `record` in: the app's handled offset moves forward, and its topics gain the
-    /// record's.
+    /// Folds `record` in: the app's handled offset of its input moves forward, and its topics
+    /// gain the record's.
     pub fn insert(&mut self, record: Record<Position>) {
         let Position {
             app,
+            input,
             handled,
             topics,
         } = record.payload;
-        let held = self.0.entry(app).or_insert_with(|| Held {
-            handled,
-            topics: BTreeSet::new(),
-        });
-        held.handled = held.handled.max(handled);
+        let held = self.0.entry(app).or_default();
+        let offset = held.handled.entry(input).or_insert(handled);
+        *offset = (*offset).max(handled);
         held.topics.extend(topics);
     }
 
-    /// Returns the offset of the newest record `app` has handled, or none before its first.
+    /// Returns the offset of the newest record of `input` that `app` has handled, or none before
+    /// its first.
     #[must_use]
-    pub fn handled(&self, app: &Name) -> Option<Offset> {
-        self.0.get(app).map(|held| held.handled)
+    pub fn handled(&self, app: &Name, input: &str) -> Option<Offset> {
+        self.0.get(app)?.handled.get(input).copied()
+    }
+
+    /// Returns `app`'s topics.
+    pub fn topics_of(&self, app: &Name) -> impl Iterator<Item = &str> {
+        let topics = self.0.get(app).into_iter().flat_map(|held| held.topics.iter());
+        topics.map(String::as_str)
     }
 
     /// Returns every app's topics.
@@ -199,21 +209,26 @@ mod tests {
         assert_eq!(changelog.newest(), Some(Offset::from(4)));
     }
 
-    // An app's handled offset only moves forward, and its topics are every topic its commits
-    // wrote.
+    // An app's handled offset of each input only moves forward, and its topics are every topic
+    // its commits wrote.
     #[test]
-    fn positions_hold_each_apps_newest_offset_and_every_topic() {
+    fn positions_hold_each_inputs_newest_offset_and_every_topic() {
         let app: Name = "site".parse().expect("a name");
-        let position = |handled, topics: &[&str]| Position {
+        let position = |input: &str, handled, topics: &[&str]| Position {
             app: app.clone(),
+            input: input.to_owned(),
             handled: Offset::from(handled),
             topics: topics.iter().map(|name| topic(&app, name)).collect(),
         };
         let mut positions = Positions::default();
-        positions.insert(at(5, position(4, &["pages"])));
-        positions.insert(at(9, position(8, &["visits"])));
-        positions.insert(at(5, position(4, &["pages"])));
-        assert_eq!(positions.handled(&app), Some(Offset::from(8)));
+        positions.insert(at(5, position("feed/a", 4, &["pages"])));
+        positions.insert(at(9, position("feed/a", 8, &["visits"])));
+        positions.insert(at(10, position("feed/b", 3, &[])));
+        positions.insert(at(5, position("feed/a", 4, &["pages"])));
+        assert_eq!(positions.handled(&app, "feed/a"), Some(Offset::from(8)));
+        assert_eq!(positions.handled(&app, "feed/b"), Some(Offset::from(3)));
+        assert_eq!(positions.handled(&app, "feed/c"), None);
+        assert_eq!(positions.topics_of(&app).count(), 2);
         let topics: Vec<&str> = positions.topics().collect();
         assert_eq!(topics, ["site/pages", "site/visits"]);
         assert!(topics.iter().all(|topic| is_app_topic(topic)));
