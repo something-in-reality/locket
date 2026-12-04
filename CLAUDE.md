@@ -105,6 +105,38 @@ log, the object store and each endpoint alike:
 `Declaration::new` refuses two units granted one prefix, a prefix within another unit's, and a core
 topic granted for appending: a topic has one writer.
 
+### The network: `net`
+
+`net` is the one place iroh is configured and the one way a principal joins the network: the
+agent, a unit and a `locket` process each take an endpoint from a credential.
+
+```rust
+/// A principal's endpoint in the locket: its key, the locket's relay, and TLS as `net::tls` sets it.
+pub struct Endpoint { /* iroh's, and what admits its peers */ }
+
+impl Endpoint {
+    pub fn builder<L: Level>(credential: &Credential<L>) -> Builder;
+    /// Connects to `peer` on `alpn`, waiting no longer than `net::ANSWER`.
+    pub async fn connect(&self, peer: EndpointId, alpn: &Alpn) -> Result<Connection>;
+}
+
+impl Builder {
+    /// Serves `handler` on `alpn` to the peers `admit` admits, as `iroh::protocol::Router` accepts.
+    pub fn accept(self, alpn: Alpn, handler: impl ProtocolHandler) -> Builder;
+    pub fn admit(self, admit: impl Admit) -> Builder;
+    pub async fn bind(self) -> Result<Endpoint>;
+}
+
+/// Decides whether a peer may reach a protocol of this endpoint.
+pub trait Admit: Send + Sync + 'static {
+    fn admits(&self, peer: &EndpointId, alpn: &Alpn) -> bool;
+}
+```
+
+`net` holds `Alpn`, the TLS providers, `Backoff` and, for tests, the loopback endpoint. It knows no
+record: `protocol::Admission` implements `Admit`. `log`, `object` and `ssh` are each one protocol
+served on a `net` endpoint and build none of their own.
+
 ### Topics
 
 A topic is a path of names (`log::Topic`). The core's are single names (`declaration`, `deploy`,
@@ -147,11 +179,11 @@ impl Client {
     /// The object store: fetch by hash, add and tag under the unit's prefixes.
     pub fn objects(&self) -> &Store;
     /// The unit's endpoint, to dial a principal.
-    pub fn endpoint(&self) -> &Endpoint;
+    pub fn endpoint(&self) -> &net::Endpoint;
 }
 
 impl Builder {
-    /// Serves `handler` on `alpn` to the locket's principals, as `iroh::protocol::Router` accepts.
+    /// Serves `handler` on `alpn` to the locket's principals, as `net::Builder::accept` does.
     pub fn accept(self, alpn: Alpn, handler: impl ProtocolHandler) -> Builder;
     pub async fn connect(self) -> Result<Client>;
 }
@@ -293,9 +325,11 @@ host that enables `gateway`, and an app is a part.
 ### Layout
 
 ```
-core/identity      seeds (with Seed<Unit>), ids, names, sealing, Credential<L>, Format   kept
-core/ssh, nix, object, closure                                                  kept
-core/log           kept, with Topic, Entry and Table
+core/identity      seeds (with Seed<Unit>), ids, names, sealing, Credential<L>, Format
+core/net           a principal's endpoint, Alpn, Admit, tls, Backoff
+core/nix, closure  kept
+core/ssh, object   kept, served on net
+core/log           kept, served on net, with Topic, Entry and Table
 core/protocol      the core's records, topology, units, grants, admission, folds, decisions
 core/client        a unit's place in the locket
 core/provider      Requirements, Provider, Driver
@@ -324,7 +358,7 @@ that compiles.
 | Step | Builds | Checkpoint, beside the gate |
 |---|---|---|
 | 0 | The ground: `rebuild` holds the kept crates alone | Their tests pass in the new workspace |
-| 1 | `Seed<Unit>` and `Credential<L>`; `log`'s `Topic`, `Entry` and `Table`; `protocol`; `closure`; the log's and the object store's servers decide by `Admission` | The table of principal and action, as a test; golden formats; replay; a log server that admits a host and a unit and refuses a stranger |
+| 1 | `Seed<Unit>` and `Credential<L>`; `net`, and `log`, `object` and `ssh` served on it; `log`'s `Topic`, `Entry` and `Table`; `protocol`; `closure`; the log's and the object store's servers decide by `Admission` | The table of principal and action, as a test; golden formats; replay; a log server that admits a host and a unit and refuses a stranger |
 | 2 | `client` | In process: a unit sets and gets in its table, is refused outside its grant, a second unit reads it by a grant, a handler is reached by principals alone |
 | 3 | `provider`, `declaration`, `build` and its Nix | A fixture locket evaluates: its `configuration.json` holds its units and requirements; an ingress with no implementer is refused; Rust reads what Nix writes |
 | 4 | `agent` | In process, three nodes on a fake platform: converge, trial and confirm, the log handed over, a unit's `Client` joined with the key the node placed |
