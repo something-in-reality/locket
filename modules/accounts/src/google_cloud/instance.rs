@@ -11,6 +11,8 @@ use google_cloud_compute_v1::model::{
 };
 use google_cloud_gax::paginator::Paginator as _;
 
+use provider::Stage;
+
 use crate::http::{Call, Failure, Refusal};
 
 use super::table::{Architecture, Machine, Port, Schedule, SnapshotName, Zone};
@@ -173,18 +175,33 @@ impl Client {
         Ok((called(held)?, called(disk)?))
     }
 
+    /// Returns the output of the first serial port of the instance `name` in `zone`, as the
+    /// project keeps its newest.
+    pub(super) async fn serial_port_output(&self, zone: &str, name: &str) -> Call<String> {
+        let output = (self.sdk().await?.instances)
+            .get_serial_port_output()
+            .set_project(&self.project)
+            .set_zone(zone)
+            .set_instance(name)
+            .set_port(1)
+            .send()
+            .await;
+        Ok(called(output)?.contents.unwrap_or_default())
+    }
+
     /// Creates the instance of `host` as `spec`: checks its machine type's architecture,
     /// reads its address, clears a leftover staging, takes the image `boot` names from the
     /// project or imports it ([`Client::boot_image`]), or the snapshot it names, stages
     /// `volume`, the host's credential volume, creates it from both, its boot disk under the
-    /// schedules `spec` names, and deletes what was staged, also when the creation fails.
-    /// Returns it as the project holds it.
+    /// schedules `spec` names, and deletes what was staged, also when the creation fails,
+    /// reporting each stage it waits on. Returns it as the project holds it.
     pub(super) async fn insert_instance(
         &self,
         host: &str,
         spec: &Spec<'_>,
         boot: Boot<'_>,
         volume: File,
+        report: &mut (dyn FnMut(Stage) + Send),
     ) -> Call<(Instance, Disk)> {
         let name = &self.locket.named(host);
         let Spec {
@@ -239,15 +256,16 @@ impl Client {
                 Boot::Image {
                     disk: image,
                     digest,
-                } => initialize.set_source_image(
-                    self.boot_image(image, digest, host, region(zone), architecture, disk)
-                        .await?,
-                ),
+                } => {
+                    let region = region(zone);
+                    let image =
+                        self.boot_image(image, digest, host, region, architecture, disk, report);
+                    initialize.set_source_image(image.await?)
+                }
             };
             let (disk_type, smallest) = disk_type(machine_type);
-            let volume = self
-                .stage(name, host, region(zone), volume, None, smallest)
-                .await?;
+            let volume = self.stage(name, host, region(zone), volume, None, smallest, report);
+            let volume = volume.await?;
             let mark = self.locket.mark();
             let disk_type = format!("zones/{zone}/diskTypes/{disk_type}");
             let size = |gib: u64| i64::try_from(gib).unwrap_or(i64::MAX);
@@ -295,6 +313,9 @@ impl Client {
                 .set_project(&self.project)
                 .set_zone(zone)
                 .set_body(body);
+            report(Stage::Enters(format!(
+                "waiting on Compute Engine to create instance `{name}`"
+            )));
             self.done(insert.poller()).await
         }
         .await;

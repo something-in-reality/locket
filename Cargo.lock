@@ -3996,6 +3996,7 @@ dependencies = [
  "identity",
  "jiff 1.0.1",
  "log 1.0.0",
+ "net",
  "nix 1.0.0",
  "provider",
  "rpassword",

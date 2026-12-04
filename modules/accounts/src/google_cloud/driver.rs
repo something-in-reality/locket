@@ -6,7 +6,9 @@ use std::io::{self, Seek as _, SeekFrom};
 
 use async_trait::async_trait;
 use identity::{Credential, Name};
-use provider::{Action, Boot, Change, Driver, Host, Image, Machines, Outcome, Reach, Required};
+use provider::{
+    Action, Boot, Change, Driver, Host, Image, Machines, Outcome, Reach, Required, Stage,
+};
 use secrecy::SecretString;
 
 use super::instance::{Boot as Disk, CREATION, Spec};
@@ -31,7 +33,8 @@ const SSH: u16 = 22;
 /// `<locket>-<digest>` once imported, or from the snapshot its table's `restore` names, with the
 /// host's credential on a volume its first boot takes it from; the network, address, firewall
 /// rule and snapshot schedule it is made with are the provider's, applied before
-/// ([`Accounts`](crate::Accounts)). [`Driver::reach`] opens TCP to its SSH server at its address.
+/// ([`Accounts`](crate::Accounts)). [`Driver::reach`] opens TCP to its SSH server at its address,
+/// and [`Driver::console`] reads its serial port's output.
 ///
 /// It is opened by [`Accounts::compute`](crate::Accounts::compute) for one locket.
 #[derive(Debug)]
@@ -197,8 +200,13 @@ impl Compute {
     /// Makes the instance of `host` as `boot` boots it, from its image or the snapshot its table
     /// restores, with its credential on its volume: stages what the project does not keep,
     /// creates the instance on the locket's network at the host's address, and deletes what it
-    /// staged. Returns the instance's id, `<zone>/<name>`.
-    async fn create(&self, host: &Host, boot: Boot<'_>) -> provider::Result<String> {
+    /// staged, reporting each stage. Returns the instance's id, `<zone>/<name>`.
+    async fn create(
+        &self,
+        host: &Host,
+        boot: Boot<'_>,
+        report: &mut (dyn FnMut(Stage) + Send),
+    ) -> provider::Result<String> {
         let (declared, client, name) = self.open(host)?;
         let failed = |failure: Failure| failure.into_error(format!("instance `{name}`"));
         let volume = volume(boot.credential).map_err(|error| failed(unknown(&error)))?;
@@ -216,6 +224,7 @@ impl Compute {
         let disk = match &restore {
             Some(snapshot) => Disk::Snapshot(snapshot),
             None => {
+                report(Stage::Enters(String::from("hashing the disk")));
                 let (disk, hash) = digested(boot.image).await.map_err(&failed)?;
                 digest = hash;
                 Disk::Image {
@@ -226,16 +235,22 @@ impl Compute {
         };
         let made = bounded(
             CREATION,
-            client.insert_instance(host.name.as_str(), &spec, disk, volume),
+            client.insert_instance(host.name.as_str(), &spec, disk, volume, report),
         )
         .await
         .map_err(failed)?;
         Ok(InstanceState::of(&made.0, [&made.1]).zone + "/" + &name)
     }
 
-    /// Deletes `held`, the instance of `project`.
-    async fn delete(&self, project: &str, held: &Held<Instance>) -> provider::Result<()> {
+    /// Deletes `held`, the instance of `project`, reporting the wait.
+    async fn delete(
+        &self,
+        project: &str,
+        held: &Held<Instance>,
+        report: &mut (dyn FnMut(Stage) + Send),
+    ) -> provider::Result<()> {
         let client = self.client(project, &format!("project `{project}`"))?;
+        report(Stage::Enters(waiting("delete", held)));
         let deleted = Instance::delete(&client, held).await;
         deleted.map_err(|failure| failure.into_error(format!("instance `{}`", held.id)))
     }
@@ -295,6 +310,7 @@ impl Driver for Compute {
         host: &Name,
         change: &Change,
         boot: Option<Boot<'_>>,
+        report: &mut (dyn FnMut(Stage) + Send),
     ) -> provider::Result<Outcome> {
         let declared = required.hosts.get(host);
         let outcome = |made: provider::Result<Option<String>>| match made {
@@ -309,7 +325,7 @@ impl Driver for Compute {
         };
         if let (Action::Create, Some(declared)) = (change.action, declared) {
             return Ok(outcome(
-                async { self.create(declared, boot()?).await.map(Some) }.await,
+                async { self.create(declared, boot()?, report).await.map(Some) }.await,
             ));
         }
         let (mut instances, _) = self.instances(&required.hosts).await?;
@@ -332,6 +348,7 @@ impl Driver for Compute {
                 async {
                     let (table, client, _) = self.open(declared)?;
                     let wanted = InstanceState::declared(&self.locket, &table, Some(&held.state));
+                    report(Stage::Enters(waiting("update", &held)));
                     let updated = Instance::update(&client, &held, &wanted).await;
                     let updated = updated.map_err(|failure| {
                         failure.into_error(format!("instance `{}` of `{project}`", held.id))
@@ -343,13 +360,13 @@ impl Driver for Compute {
             (Action::Replace, Some(declared), Some((project, held))) => outcome(
                 async {
                     let boot = boot()?;
-                    self.delete(&project, &held).await?;
-                    self.create(declared, boot).await.map(Some)
+                    self.delete(&project, &held, report).await?;
+                    self.create(declared, boot, report).await.map(Some)
                 }
                 .await,
             ),
             (Action::Delete, None, Some((project, held))) => {
-                outcome(self.delete(&project, &held).await.map(|()| None))
+                outcome(self.delete(&project, &held, report).await.map(|()| None))
             }
             _ => Outcome::Left(String::from("its instance no longer needs the change")),
         })
@@ -379,6 +396,24 @@ impl Driver for Compute {
             })?;
         Ok(Box::new(stream))
     }
+
+    /// Returns the output of the instance's first serial port, which its console writes to, as
+    /// Compute Engine keeps its newest 1 MiB.
+    async fn console(&self, host: &Host) -> provider::Result<String> {
+        let (declared, client, name) = self.open(host)?;
+        let console = client
+            .serial_port_output(&declared.zone.to_string(), &name)
+            .await;
+        console.map_err(|failure| failure.into_error(format!("instance `{name}`")))
+    }
+}
+
+/// Returns what a change of `held` waits on: Compute Engine to `action` the instance.
+fn waiting(action: &str, held: &Held<Instance>) -> String {
+    format!(
+        "waiting on Compute Engine to {action} instance `{}`",
+        held.id
+    )
 }
 
 /// Returns the failure of an I/O error on this machine.

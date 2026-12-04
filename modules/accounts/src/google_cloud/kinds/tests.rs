@@ -988,6 +988,16 @@ async fn create(
     storage: &fake::Project,
     required: &::provider::Required,
 ) -> ::provider::Result<String> {
+    reported(server, storage, required, &mut |_| {}).await
+}
+
+/// Makes the machine of `forge` as [`create`] does, calling `report` with each stage.
+async fn reported(
+    server: &MockServer,
+    storage: &fake::Project,
+    required: &::provider::Required,
+    report: &mut (dyn FnMut(::provider::Stage) + Send),
+) -> ::provider::Result<String> {
     use ::provider::Driver as _;
     let compute = driver(server, storage, required).await;
     let mut disk = tempfile::NamedTempFile::new().expect("a disk");
@@ -1008,7 +1018,7 @@ async fn create(
     };
     let forge = test_utils::name("forge");
     let applied = compute
-        .apply(required, &forge, &create_forge(), Some(boot))
+        .apply(required, &forge, &create_forge(), Some(boot), report)
         .await?;
     match applied {
         ::provider::Outcome::Done(Some(id)) => Ok(id),
@@ -1027,6 +1037,28 @@ fn failure(error: &::provider::Error) -> Option<&Failure> {
         return None;
     };
     source.downcast_ref::<Failure>()
+}
+
+// An instance's console is the output of its first serial port.
+#[tokio::test]
+async fn an_instances_console_is_its_first_serial_port() {
+    use ::provider::Driver as _;
+    let server = MockServer::start().await;
+    let output = json!({ "contents": "[  OK  ] Started locket.service.\n", "next": "34" });
+    Mock::given(method("GET"))
+        .and(path(compute(
+            "zones/us-central1-a/instances/dev-forge/serialPort",
+        )))
+        .and(query_param("port", "1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(output))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let required = new_forge(NEW);
+    let compute = driver(&server, &fake::Project::default(), &required).await;
+    let forge = &required.hosts[&test_utils::name("forge")];
+    let console = compute.console(forge).await.expect("the console");
+    assert_eq!(console, "[  OK  ] Started locket.service.\n");
 }
 
 /// The driver of `dev`'s machines against `server`, reaching Cloud Storage in `storage`.
@@ -1317,11 +1349,22 @@ async fn the_first_instance_of_an_image_imports_it() {
     serve_instance(&server).await;
 
     let project = fake::Project::default();
-    let created = create(&server, &project, &new_forge(NEW))
-        .await
-        .expect("created");
+    let mut stages = Vec::new();
+    let mut report = |stage| stages.push(stage);
+    let created = reported(&server, &project, &new_forge(NEW), &mut report).await;
+    let created = created.expect("created");
     assert_eq!(created, "us-central1-a/dev-forge");
     assert_staged(&project, 2);
+    let entered = |text: &str| stages.contains(&::provider::Stage::Enters(text.to_owned()));
+    assert!(entered(&format!(
+        "waiting on Compute Engine to import image `dev-{DIGEST}`"
+    )));
+    assert!(entered(
+        "waiting on Compute Engine to create instance `dev-forge`"
+    ));
+    assert!(stages.iter().any(
+        |stage| matches!(stage, ::provider::Stage::Sent { sent, total } if sent == total && *total > 0)
+    ));
     let volume = imports(&server)
         .await
         .into_iter()

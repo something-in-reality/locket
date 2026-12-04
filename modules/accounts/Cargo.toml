@@ -97,12 +97,14 @@ google-cloud-iam-v1 = { version = "1.13", default-features = false }
 google-cloud-wkt = { version = "1.11", default-features = false }
 google-cloud-gax = { version = "1.15", default-features = false }
 google-cloud-lro = { version = "1.12", default-features = false }
-# A cloud host's disk as Compute Engine imports one: `disk.raw` in a gzipped tar.
-flate2 = "1"
+# A cloud host's disk as Compute Engine imports one: `disk.raw` in a gzipped tar, compressed by
+# zlib-rs.
+flate2 = { version = "1", features = ["zlib-rs"] }
+# The chunks of a disk's upload, counted as they are sent.
+bytes.workspace = true
 tar = { version = "0.4", default-features = false }
 
 [dev-dependencies]
-bytes.workspace = true
 expect-test.workspace = true
 # A provider's API served on loopback, each exchange stated as the provider documents it.
 wiremock = "0.6.5"
