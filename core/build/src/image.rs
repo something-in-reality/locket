@@ -32,8 +32,8 @@ struct Partition {
 /// A composed system's disk image, built: `system.build.image` in the store, with its ESP's
 /// bounds, read from systemd-repart's description when the image is built.
 ///
-/// [`Flake::image`](crate::Flake::image) evaluates one, the host's own, and
-/// [`Flake::base_image`](crate::Flake::base_image) the base image of its platform;
+/// [`Evaluate::image`](crate::Evaluate::image) evaluates one, the host's own, and
+/// [`Evaluate::base_image`](crate::Evaluate::base_image) the base image of its platform;
 /// [`Derivation::build`](nix::Derivation::build) builds it.
 ///
 /// # Examples
@@ -43,7 +43,7 @@ struct Partition {
 /// ```no_run
 /// use std::path::Path;
 ///
-/// use build::Flake;
+/// use build::{Evaluate as _, Flake};
 ///
 /// # async fn disk(
 /// #     flake: &Flake<'_>,

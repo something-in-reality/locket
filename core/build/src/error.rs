@@ -43,6 +43,12 @@ pub enum Error {
     /// nix refused.
     #[error(transparent)]
     Nix(#[from] nix::Error),
+    /// The configurations handed to [`required`](crate::required) lack a host of the locket.
+    #[error("missing configuration of host `{host}`")]
+    Missing {
+        /// The host.
+        host: identity::Name,
+    },
     /// The locket's file states no `state-version` of a class it has hosts of.
     #[error("missing `state-version` in `{}`", .file.display())]
     StateVersion {

@@ -33,16 +33,16 @@
 //!
 //! Evaluation refuses, in locket's words, a unit name or prefix out of its grammar, two units of
 //! one service, an ingress to a unit the host lacks, and an ingress while no host of the locket
-//! sets `locket.ingress.controller`. [`Flake::required`] gathers the locket's own requirements,
-//! from the `locket` module of `[locket] modules`' parts, and each host's, as
+//! sets `locket.ingress.controller`. [`required`] gathers the locket's own requirements, from the
+//! `locket` module of `[locket] modules`' parts ([`Evaluate::requirements`]), and each host's, as
 //! [`provider::Required`].
 //!
 //! # Images
 //!
 //! | Image | Carries | Booted by |
 //! |---|---|---|
-//! | Base ([`Flake::base_image`]) | No host: the same for every host of its platform and state version | A new NixOS host the locket can deliver a system to |
-//! | Own ([`Flake::image`]) | The host's whole system | A host that must run before any other can build for it: the first store host, and a host no other builds for ([`boots_own_image`]) |
+//! | Base ([`Evaluate::base_image`]) | No host: the same for every host of its platform and state version | A new NixOS host the locket can deliver a system to |
+//! | Own ([`Evaluate::image`]) | The host's whole system | A host that must run before any other can build for it: the first store host, and a host no other builds for ([`boots_own_image`]) |
 //!
 //! An image carries no credential until [`provider::Image::stamp`] writes it into a copy's ESP,
 //! at the bounds [`Image::esp`] reads when it is built; otherwise the system takes it at boot from
@@ -56,7 +56,7 @@ mod inputs;
 mod system;
 
 pub use error::{Error, Result};
-pub use flake::{Evaluate, Flake};
+pub use flake::{Evaluate, Flake, required};
 pub use image::{Image, boots_own_image};
 pub use inputs::{FLAKE, FLAKE_LOCK, InputName, Moved, Update, source, update};
 pub use system::{Mount, Persistence, SecretKind, System, Unit};

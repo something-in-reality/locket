@@ -9,7 +9,7 @@ use identity::{Name, Root, Seed};
 use nix::{
     Daemon, Derivation, Expression, FileSystemObject, FlakeRef, Output, Platform, System, Tree,
 };
-use provider::{Required, Requirements, Value};
+use provider::{Required, Requirements, Value, async_trait};
 
 use crate::configuration::{self, Configuration, LocketConfiguration};
 use crate::error::{Error, Result};
@@ -134,71 +134,6 @@ impl<'a> Flake<'a> {
         FlakeRef::from(&self.flake)
     }
 
-    /// Evaluates `host`'s own image: its system's disk, which boots straight into it.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Nix`] when the evaluation fails.
-    pub async fn image(&self, host: &Host) -> Result<Derivation<Image>> {
-        self.compose(HOSTS, host.name().as_str(), IMAGE).await
-    }
-
-    /// Evaluates the base image on `host`'s platform and of its state version: the system that
-    /// composes no host, which a new host boots with its credential and converges from.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Nix`] when the evaluation fails.
-    pub async fn base_image(&self, host: &Host) -> Result<Derivation<Image>> {
-        let base = base(host.system(), &self.state_versions[host.name()]);
-        self.compose(BASES, &base, IMAGE).await
-    }
-
-    /// Evaluates what the locket requires of the world: its own requirements, which the
-    /// `locket` module of `[locket] modules`' parts states, and each host's, with its machine and
-    /// the public key of each signing key its records name, derived under `root`.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Nix`] when an evaluation fails, which includes a refusal of a host's
-    /// configuration, and [`Error::Declaration`] when `root` is not the locket's key.
-    pub async fn required(&self, root: &Seed<Root>) -> Result<Required> {
-        let systems = FlakeRef::from(&self.systems);
-        let requirements: Requirements = systems.apply(LOCKET, REQUIREMENTS).await?;
-        let mut hosts = BTreeMap::new();
-        for host in self.locket.hosts() {
-            let system = self.configuration(host).await?;
-            let credential = self.locket.credential(root, host)?;
-            let public_keys = (system.requirements.records.iter())
-                .filter_map(|record| match &record.value {
-                    Value::PublicKey { public_key } => Some(public_key),
-                    Value::Text(_) => None,
-                })
-                .map(|name| {
-                    let key = credential.seed().ed25519_key(name).verifying_key();
-                    (name.clone(), key.to_bytes())
-                })
-                .collect();
-            let required = provider::Host {
-                name: host.name().clone(),
-                id: host.id(),
-                system: host.system(),
-                machine: host.machine().cloned(),
-                requirements: system.requirements,
-                public_keys,
-            };
-            hosts.insert(host.name().clone(), required);
-        }
-        Ok(Required {
-            locket: provider::Locket {
-                name: self.locket.name().clone(),
-                id: self.locket.id(),
-            },
-            requirements,
-            hosts,
-        })
-    }
-
     /// Evaluates `attribute` of the system the flake's output `output` holds as `name`.
     async fn compose<T: Output>(
         &self,
@@ -211,15 +146,18 @@ impl<'a> Flake<'a> {
     }
 }
 
-/// Evaluates a host's system: the locket's flake does, and a test's evaluation in its place.
-pub trait Evaluate {
+/// Evaluates what a locket declares: each host's system, its `configuration.json` and its
+/// images, and what the locket requires beside its hosts. The locket's flake does, and a test's
+/// evaluation in its place.
+#[async_trait]
+pub trait Evaluate: Send + Sync {
     /// Evaluates `host`'s system, of the host's class, whose toplevel's store path identifies it
     /// before it is built.
     ///
     /// # Errors
     ///
     /// [`Error::Nix`] when the evaluation fails.
-    fn system(&self, host: &Host) -> impl Future<Output = Result<Derivation<System>>>;
+    async fn system(&self, host: &Host) -> Result<Derivation<System>>;
 
     /// Evaluates `host`'s `configuration.json`, as its toplevel links it.
     ///
@@ -228,9 +166,33 @@ pub trait Evaluate {
     /// [`Error::Nix`] when the evaluation fails, which includes a refusal of the host's
     /// configuration: a unit or prefix out of its grammar, two units of one service, and an
     /// ingress no host implements.
-    fn configuration(&self, host: &Host) -> impl Future<Output = Result<system::System>>;
+    async fn configuration(&self, host: &Host) -> Result<system::System>;
+
+    /// Evaluates `host`'s own image: its system's disk, which boots straight into it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Nix`] when the evaluation fails.
+    async fn image(&self, host: &Host) -> Result<Derivation<Image>>;
+
+    /// Evaluates the base image on `host`'s platform and of its state version: the system that
+    /// composes no host, which a new host boots with its credential and converges from.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Nix`] when the evaluation fails.
+    async fn base_image(&self, host: &Host) -> Result<Derivation<Image>>;
+
+    /// Evaluates what the locket requires beside its hosts: the `locket` module of
+    /// `[locket] modules`' parts.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Nix`] when the evaluation fails.
+    async fn requirements(&self) -> Result<Requirements>;
 }
 
+#[async_trait]
 impl Evaluate for Flake<'_> {
     async fn system(&self, host: &Host) -> Result<Derivation<System>> {
         self.compose(HOSTS, host.name().as_str(), TOPLEVEL).await
@@ -240,6 +202,71 @@ impl Evaluate for Flake<'_> {
         let path = format!("{HOSTS}.\"{}\".{CONFIGURATION}", host.name());
         Ok(FlakeRef::from(&self.systems).apply(&path, READ).await?)
     }
+
+    async fn image(&self, host: &Host) -> Result<Derivation<Image>> {
+        self.compose(HOSTS, host.name().as_str(), IMAGE).await
+    }
+
+    async fn base_image(&self, host: &Host) -> Result<Derivation<Image>> {
+        let base = base(host.system(), &self.state_versions[host.name()]);
+        self.compose(BASES, &base, IMAGE).await
+    }
+
+    async fn requirements(&self) -> Result<Requirements> {
+        Ok(FlakeRef::from(&self.systems)
+            .apply(LOCKET, REQUIREMENTS)
+            .await?)
+    }
+}
+
+/// Returns what `locket` requires of the world: `requirements`, its own, and each host's of its
+/// evaluated `systems`, with its machine and the public key of each signing key its records
+/// name, derived under `root`.
+///
+/// # Errors
+///
+/// [`Error::Declaration`] when `root` is not the locket's key, and [`Error::Missing`] when
+/// `systems` lacks a host of the locket.
+pub fn required(
+    locket: &Locket,
+    root: &Seed<Root>,
+    requirements: Requirements,
+    systems: &BTreeMap<Name, system::System>,
+) -> Result<Required> {
+    let mut hosts = BTreeMap::new();
+    for host in locket.hosts() {
+        let system = systems.get(host.name()).ok_or_else(|| Error::Missing {
+            host: host.name().clone(),
+        })?;
+        let credential = locket.credential(root, host)?;
+        let public_keys = (system.requirements.records.iter())
+            .filter_map(|record| match &record.value {
+                Value::PublicKey { public_key } => Some(public_key),
+                Value::Text(_) => None,
+            })
+            .map(|name| {
+                let key = credential.seed().ed25519_key(name).verifying_key();
+                (name.clone(), key.to_bytes())
+            })
+            .collect();
+        let required = provider::Host {
+            name: host.name().clone(),
+            id: host.id(),
+            system: host.system(),
+            machine: host.machine().cloned(),
+            requirements: system.requirements.clone(),
+            public_keys,
+        };
+        hosts.insert(host.name().clone(), required);
+    }
+    Ok(Required {
+        locket: provider::Locket {
+            name: locket.name().clone(),
+            id: locket.id(),
+        },
+        requirements,
+        hosts,
+    })
 }
 
 /// Returns the locket's flake `locked` with what its outputs read, as a tree to add to the
@@ -444,10 +471,19 @@ pub(crate) mod tests {
         let mac = configuration("laptop").await;
         assert_eq!(mac.units[&name("builder")].service, "locket-builder");
 
-        let required = flake
-            .required(&known_root())
+        let mut systems = BTreeMap::new();
+        for host in locket.hosts() {
+            systems.insert(
+                host.name().clone(),
+                configuration(host.name().as_str()).await,
+            );
+        }
+        let requirements = flake
+            .requirements()
             .await
-            .expect("the requirements");
+            .expect("the locket's requirements");
+        let required =
+            required(&locket, &known_root(), requirements, &systems).expect("the requirements");
         let dmarc = Value::Text(String::from("v=DMARC1; p=reject"));
         assert_eq!(required.requirements.records[0].value, dmarc);
         assert_eq!(required.hosts.len(), 4);
