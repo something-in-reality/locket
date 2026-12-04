@@ -530,6 +530,10 @@ struct Shared {
     present: Option<Present>,
 }
 
+/// The connection held open to a peer presented to, with whether a connection after the one it
+/// was made for has used it.
+type Held = Arc<tokio::sync::Mutex<Option<(Connection, bool)>>>;
+
 /// An endpoint's presentation: its signature, the protocol it is presented on, the endpoint once
 /// bound, and the connection held open to each peer presented to, with whether a connection
 /// after the one it was made for has used it.
@@ -537,7 +541,7 @@ struct Present {
     signature: Signature,
     alpn: Alpn,
     endpoint: Mutex<Option<iroh::Endpoint>>,
-    held: Mutex<BTreeMap<EndpointId, Arc<tokio::sync::Mutex<Option<(Connection, bool)>>>>>,
+    held: Mutex<BTreeMap<EndpointId, Held>>,
 }
 
 impl Present {

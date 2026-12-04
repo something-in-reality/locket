@@ -24,7 +24,6 @@
       url = "github:something-in-reality/hypervisor";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.rust-overlay.follows = "rust-overlay";
-      inputs.crane.follows = "crane";
     };
     flake-parts = {
       url = "github:hercules-ci/flake-parts";
