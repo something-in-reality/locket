@@ -23,9 +23,6 @@ enum Error {
     /// systemd passed no state directory.
     #[error("no state directory: `$STATE_DIRECTORY` is unset")]
     State,
-    /// systemd passed no credential.
-    #[error("failed to read unit credential")]
-    Credential(#[source] client::Error),
     /// A port cannot be bound.
     #[error("failed to bind port {port}")]
     Bind {
@@ -57,17 +54,15 @@ async fn main() -> ExitCode {
     }
 }
 
-/// Reads the configuration, connects the unit, binds the edge's ports on every address, and
-/// serves until the unit is no longer declared.
+/// Reads the configuration, binds the edge's ports on every address, and serves, connecting the
+/// unit, until the unit is no longer declared.
 async fn run() -> Result<(), Error> {
     let mut arguments = std::env::args_os().skip(1);
     let (Some(path), None) = (arguments.next(), arguments.next()) else {
         return Err(Error::Usage);
     };
     let state = std::env::var_os("STATE_DIRECTORY").ok_or(Error::State)?;
-    let config = Config::read(path)?;
-    let client = Client::from_systemd().map_err(Error::Credential)?;
-    let gateway = Gateway::connect(client, config).await?;
+    let gateway = Gateway::new(Config::read(path)?);
     let mut listeners = BTreeMap::new();
     for port in gateway.ports() {
         let bound = TcpListener::bind((Ipv6Addr::UNSPECIFIED, port)).await;
@@ -75,6 +70,8 @@ async fn run() -> Result<(), Error> {
         listeners.insert(port, bound);
     }
     let certificates = Certificates::acme(gateway.names(), &PathBuf::from(state));
-    gateway.serve(listeners, certificates).await;
+    gateway
+        .serve(Client::from_systemd, listeners, certificates)
+        .await?;
     Ok(())
 }

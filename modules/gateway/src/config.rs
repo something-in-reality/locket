@@ -22,32 +22,39 @@ const HTTPS: u16 = 443;
 
 /// A gateway's configuration: the file its NixOS module writes into its host's system, in JSON.
 ///
-/// The edge and a forwarder read one form. The edge's holds every host's ingress; a forwarder's
-/// holds its own host's TCP ingress and no HTTP names.
+/// The edge and a forwarder read one form. The edge's names no edge and holds every host's
+/// ingress; a forwarder's names the edge's unit, the one peer it serves, and holds its own host's
+/// TCP ingress and no HTTP names.
 ///
 /// # Examples
 ///
 /// ```
 /// use gateway::Config;
 ///
-/// let config: Config = serde_json::from_str(r#"{
-///     "edge": { "host": "edge", "unit": "gateway" },
+/// let edge: Config = serde_json::from_str(r#"{
 ///     "http": { "www.example.com": { "host": "web", "unit": "site" } },
 ///     "tcp": [ {
 ///         "name": "mail.example.com", "port": 993, "local": 10993, "implicit-tls": true,
-///         "forwarder": { "host": "mail", "unit": "gateway" }
+///         "proxy-protocol": true, "forwarder": { "host": "mail", "unit": "gateway" }
 ///     } ]
 /// }"#)?;
-/// assert_eq!(config.tcp[0].forwarder.host.as_str(), "mail");
-/// assert!(serde_json::from_str::<Config>(r#"{ "edge": { "host": "edge", "unit": "gateway" },
+/// assert!(edge.edge.is_none());
+/// let forwarder: Config = serde_json::from_str(r#"{
+///     "edge": { "host": "edge", "unit": "gateway" },
+///     "tcp": [ { "name": "mail.example.com", "port": 993, "local": 10993, "proxy-protocol": true } ]
+/// }"#)?;
+/// assert!(forwarder.tcp[0].forwarder.is_none());
+/// assert!(serde_json::from_str::<Config>(r#"{
 ///     "http": { "not a name": { "host": "web", "unit": "site" } } }"#).is_err());
 /// # Ok::<(), serde_json::Error>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
-    /// The edge's unit: `gateway` of the host that sets `locket.gateway.enable`.
-    pub edge: Backend,
+    /// On a forwarder, the edge's unit: `gateway` of the host that sets `locket.gateway.enable`;
+    /// `None` on the edge itself.
+    #[serde(default)]
+    pub edge: Option<Backend>,
     /// Each name the edge takes HTTPS for, with the unit that answers it on [`HTTP`](crate::HTTP).
     #[serde(default)]
     pub http: BTreeMap<DnsName, Backend>,
@@ -80,8 +87,11 @@ pub struct Tcp {
     /// its ClientHello's name.
     #[serde(default)]
     pub implicit_tls: bool,
-    /// The gateway of its host, which delivers it: a forwarder, or the edge for its own host's.
-    pub forwarder: Backend,
+    /// Whether the connection is delivered behind its PROXY protocol version 2 header.
+    pub proxy_protocol: bool,
+    /// The forwarder of its host, which delivers it; `None` for this host's own, delivered here.
+    #[serde(default)]
+    pub forwarder: Option<Backend>,
 }
 
 /// A DNS name as a ClientHello's server name carries it, in lowercase.
@@ -129,8 +139,11 @@ impl Config {
         })
     }
 
-    /// Returns the ports the edge binds: 80, 443 and each TCP ingress's.
+    /// Returns the ports the edge binds: 80, 443 and each TCP ingress's; none on a forwarder.
     pub(crate) fn ports(&self) -> BTreeSet<u16> {
+        if self.edge.is_some() {
+            return BTreeSet::new();
+        }
         let tcp = self.tcp.iter().map(|tcp| tcp.port);
         [REDIRECT, HTTPS].into_iter().chain(tcp).collect()
     }
@@ -239,7 +252,8 @@ mod tests {
             port,
             local: 10_000 + port,
             implicit_tls,
-            forwarder: backend("mail"),
+            proxy_protocol: true,
+            forwarder: Some(backend("mail")),
         }
     }
 
@@ -249,7 +263,7 @@ mod tests {
     #[test]
     fn a_connection_is_routed_by_port_then_name() {
         let config = Config {
-            edge: backend("edge"),
+            edge: None,
             http: BTreeMap::from([(name("www.example.com"), backend("web"))]),
             tcp: vec![
                 tcp("mail.example.com", 25, false),

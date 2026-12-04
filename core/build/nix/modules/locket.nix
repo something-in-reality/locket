@@ -162,6 +162,11 @@ in
                   default = false;
                   description = "Whether the service speaks TLS from the first byte, so the edge routes by the name in its ClientHello.";
                 };
+                proxy-protocol = mkOption {
+                  type = types.bool;
+                  default = true;
+                  description = "Whether the service reads the PROXY protocol version 2 header each connection opens with, which names the client; without it the service reads the client's bytes alone.";
+                };
               };
             }
           );
