@@ -17,12 +17,12 @@ source = "users/dyl/home/.config/git/config"
 [readable.services]
 
 [readable.users.dyl.git-credentials]
-sealed = "AC8FseQXyYcZnZ/IH+cKQrQC9wbVucs8CV17KeCZ6My2GDgGcdY+dGWmjCoCps5IAQ=="
+sealed = "AC+qmxZuL7jEiiWx1L5vUbfvt5CeMWSH49BXkh2/d1t7bxiaRF0Av/GCR9iNccS06Q=="
 associated-data = ["users/dyl/secrets/git-credentials.secret", "dyl/git-credentials"]
 
 [membership]
 name = "dev"
 
 [membership.locket]
-id = "208de09e6948c8f7d7bfe39eec074c41ccb4e248aead2e7b68c5a4923bb4d80b"
-log = "faeb64af5f1ca46a1dd03b87b0493da8a7b5b29d04f81cc060c0420134ce758b"
+id = "aad8bdad1a8c1dc813bc95e5484d1922365c380e137b6f8ea2d35820fd140d9d"
+log = "63de27f615711f75eadd7a9603116e90dbfad39112f08f03da89e320d5bf9999"

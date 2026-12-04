@@ -410,7 +410,7 @@ pub(crate) mod tests {
         let web = configuration("dev-5").await;
         let unit = &web.units[&name("web")];
         assert_eq!(unit.service, "web");
-        let prefixes = |prefixes: &[system::Prefix]| -> Vec<String> {
+        let prefixes = |prefixes: &[log::Prefix]| -> Vec<String> {
             prefixes.iter().map(ToString::to_string).collect()
         };
         assert_eq!(prefixes(&unit.grant.append), ["web"]);

@@ -1,0 +1,46 @@
+[package]
+name = "closure"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# The verified chunks of a NAR as a provider streams it.
+bao-tree.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+# The metadata blob's Format.
+identity.workspace = true
+iroh.workspace = true
+# The endpoint an installation dials providers with.
+net.workspace = true
+# The hash a closure is, its hash sequence, and the get requests an installation streams with.
+iroh-blobs.workspace = true
+# The store a closure is read from and installed into, through its daemon.
+nix.workspace = true
+# The blob store a closure is added to, fetched into and installed from.
+blob.workspace = true
+# `Closure`, the hash a record names a closure by.
+control.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros"] }
+# A NAR as the stream iroh-blobs takes, and a verified blob as the reader the daemon takes.
+tokio-util.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+# `Prefix`, the tests' tags.
+log.workspace = true
+# Endpoints on loopback.
+net = { workspace = true, features = ["test-utils"] }
+hex.workspace = true
+# `test-utils`: the stores nix's daemon serves.
+nix = { workspace = true, features = ["test-utils"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }

@@ -3,7 +3,7 @@ system = "aarch64-linux"
 state-version = "26.11"
 modules = ["modules/default/ssh", "modules/default/time.nix", "modules/nixos/firewall.nix", "modules/nixos/openssh.nix", "modules/nixos/tuning.nix", "modules/dev-3/console.nix", "modules/dev-3/edge.nix", "modules/dev-3/relay", "modules/shell/tmux.nix", "modules/shell/zsh", "users/dyl"]
 users = ["dyl"]
-log = "ADBEqqmrYGSQUITa15fnVGv7qOzf/dZeMJS1XqkpEIs8jjegMV4B9mijxAWODzcf6zA="
+log = "ADBntc39dXvIyXxdL3o2JAWBsZwdEdUNUd7rN0maLCy1LUmy5z6JZp3MZw2uPx+ZSg0="
 
 [[files]]
 owner = "dyl"
@@ -21,28 +21,28 @@ path = ".config/git/config"
 source = "users/dyl/home/.config/git/config"
 
 [readable.services.api-token]
-sealed = "AB2WVGK9tImYK+pw2s1en4ARFW0j2UfnYqgKIBBPrQ=="
+sealed = "AB0Ul/66VKrIS01L1WXouh48uY0LULpRkSGlexaJKA=="
 associated-data = ["modules/shell/zsh/secrets/api-token.secret", "api-token"]
 
 [readable.services.relay-key]
-sealed = "ABy/8qtpJlHJQ4L3Bh1RtSQGOCJzoa2zbn5pSHfI"
+sealed = "ABy/Z07955U79aUq7xvgnyvJGvDEmUTF1xXIR++o"
 associated-data = ["modules/dev-3/relay/secrets/relay-key.secret", "relay-key"]
 
 [readable.users.dyl.api-token]
-sealed = "AB235zY1uarPfFClBnlYzqNU1YqhsRzmCRb54LLEUg=="
+sealed = "AB3g/L6gu51ngQdpwvxwfKoq1LtpT6Nuo+PlEWe73g=="
 associated-data = ["modules/shell/zsh/secrets/api-token.secret", "dyl/api-token"]
 
 [readable.users.dyl.git-credentials]
-sealed = "AC8SIKK/BIPirGq1VrPXdMdZVvcq6Lepe19TosHuzQMSLGvfAtZNUmQNvLl/XLbWMA=="
+sealed = "AC+9iDsnNFARNOs66ZHcnDZq8AgXw+Dj2tMj7ECpb37+v4KDXICPUjTYXtKTkH5yLQ=="
 associated-data = ["users/dyl/secrets/git-credentials.secret", "dyl/git-credentials"]
 
 [readable.users.dyl.relay-key]
-sealed = "ABzRphj79YRWHRXl0d14lsx5W4cJTK5X2zrx4H/P"
+sealed = "ABzH+jtsTEKnMUwWn3UXwVCNSdwuUL77g+sJnLLC"
 associated-data = ["modules/dev-3/relay/secrets/relay-key.secret", "dyl/relay-key"]
 
 [membership]
 name = "dev"
 
 [membership.locket]
-id = "208de09e6948c8f7d7bfe39eec074c41ccb4e248aead2e7b68c5a4923bb4d80b"
-log = "faeb64af5f1ca46a1dd03b87b0493da8a7b5b29d04f81cc060c0420134ce758b"
+id = "aad8bdad1a8c1dc813bc95e5484d1922365c380e137b6f8ea2d35820fd140d9d"
+log = "63de27f615711f75eadd7a9603116e90dbfad39112f08f03da89e320d5bf9999"

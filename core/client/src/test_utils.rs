@@ -1,0 +1,161 @@
+//! [`Locket`], a locket in one process for tests: its log and blob store on loopback, admitting
+//! by the newest `Declaration`.
+
+use std::collections::BTreeMap;
+
+use control::admission::{self, Admission, Handshake};
+use control::{Declaration, Grant, Roles, Topology, Unit};
+use identity::{Credential, Host, Name, Names, Root, Seed};
+use iroh::protocol::Router;
+use log::{Batch, Log};
+use net::{Endpoint, Loopback};
+use tempfile::TempDir;
+use tokio::sync::watch;
+
+/// A locket in one process for tests, on its own loopback network: one host, [`Locket::HOST`],
+/// the store host, holding the log on the log's endpoint and the blob store on its own, each
+/// served by the admission of the newest `Declaration` an operator appends
+/// ([`Locket::declare`]).
+///
+/// # Examples
+///
+/// ```
+/// use client::Client;
+/// use client::control::Grant;
+/// use client::test_utils::Locket;
+///
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let locket = Locket::new().await;
+/// let (unit, credential) = locket.unit("site", Grant::default());
+/// locket.declare([unit]).await;
+/// let client = Client::builder(credential).loopback(locket.network()).connect().await?;
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Debug)]
+pub struct Locket {
+    network: Loopback,
+    credential: Credential<Host>,
+    host: Endpoint,
+    admission: watch::Sender<Admission>,
+    operator: Log,
+    _routers: [Router; 2],
+    _store: TempDir,
+}
+
+impl Locket {
+    /// The locket's name.
+    pub const NAME: &'static str = "test";
+
+    /// The name of its one host.
+    pub const HOST: &'static str = "server";
+
+    /// Returns a locket that has no `Declaration` yet: its log and blob store served, and an
+    /// operator admitted by the handshake.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the log's store or an endpoint cannot be made.
+    pub async fn new() -> Locket {
+        let network = Loopback::default();
+        let root = Seed::<Root>::generate();
+        let names = Names {
+            locket: name(Locket::NAME),
+            host: name(Locket::HOST),
+        };
+        let credential = Credential::new(&root, names, None);
+        let locket = root.child(&name(Locket::NAME));
+        let (admission, admitted) = watch::channel(Admission::new(credential.locket()));
+        let bind =
+            |builder: net::Builder| builder.loopback(&network).admit(admitted.clone()).bind();
+
+        let store = tempfile::tempdir().expect("a temporary directory");
+        let server = log::server::Server::open(store.path(), admitted.clone()).expect("the log");
+        let log = bind(net::Builder::new(locket.log().endpoint_key(), None)).await;
+        let log = log.expect("the log's endpoint");
+        let log = log
+            .router()
+            .accept(log::ALPN, server)
+            .accept(admission::ALPN, Handshake::new(admission.clone()));
+
+        let host = bind(Endpoint::builder(&credential)).await;
+        let host = host.expect("the host's endpoint");
+        let blobs = blob::Store::memory(&host);
+        let tags = blob::Tags::new(blobs.clone(), admitted.clone());
+        let blobs = host
+            .router()
+            .accept(blob::ALPN, blobs)
+            .accept(blob::TAG, tags)
+            .accept(admission::ALPN, Handshake::new(admission.clone()));
+
+        let operator = admission::operator(&locket, None).loopback(&network);
+        let operator = operator.bind().await.expect("the operator's endpoint");
+        Locket {
+            operator: Log::new(operator, credential.log()),
+            network,
+            credential,
+            host,
+            admission,
+            _routers: [log.spawn(), blobs.spawn()],
+            _store: store,
+        }
+    }
+
+    /// Returns the loopback network the locket's endpoints are on.
+    #[must_use]
+    pub fn network(&self) -> &Loopback {
+        &self.network
+    }
+
+    /// Returns the host's endpoint, a principal of the locket, serving the blob store and the
+    /// tag protocol.
+    #[must_use]
+    pub fn host(&self) -> &Endpoint {
+        &self.host
+    }
+
+    /// Returns the host's unit `name`, granted `grant`, and its credential as the host derives
+    /// it.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `name` is not a name.
+    #[must_use]
+    pub fn unit(&self, name: &str, grant: Grant) -> (Unit, Credential<identity::Unit>) {
+        let credential = self.credential.unit(&self::name(name));
+        let unit = Unit {
+            host: self.credential.seed().id(),
+            name: self::name(name),
+            id: credential.seed().id(),
+            grant,
+        };
+        (unit, credential)
+    }
+
+    /// Appends the `Declaration` of the host and `units` as the operator, and returns it once
+    /// the log's admission holds it, as the log's host takes it from its fold.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the units' grants overlap or the log refuses the append.
+    pub async fn declare(&self, units: impl IntoIterator<Item = Unit>) -> Declaration {
+        let hosts = BTreeMap::from([(name(Locket::HOST), self.credential.seed().id())]);
+        let roles = Roles::new(vec![name(Locket::HOST)]).expect("one store host");
+        let topology = Topology::new(hosts, roles, units.into_iter().collect());
+        let topology = topology.expect("units of the host with disjoint grants");
+        let declaration = Declaration::new(topology, BTreeMap::new()).expect("no builds");
+        let mut batch = Batch::new();
+        batch.put(&declaration);
+        let appended = self.operator.writer().commit(&batch).await;
+        appended.expect("the log takes the operator's declaration");
+        self.admission
+            .send_modify(|admission| admission.declare(&declaration));
+        declaration
+    }
+}
+
+/// Returns the name `text`.
+fn name(text: &str) -> Name {
+    text.parse().expect("a name")
+}

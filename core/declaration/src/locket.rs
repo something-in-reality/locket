@@ -241,7 +241,7 @@ impl Locket {
     /// # Errors
     ///
     /// [`Error::Root`] if `root` is not the key the locket was opened under.
-    pub fn credential(&self, root: &Seed<Root>, host: &Host) -> Result<Credential> {
+    pub fn credential(&self, root: &Seed<Root>, host: &Host) -> Result<Credential<identity::Host>> {
         self.pinned.verify(&root.child(&self.name))?;
         let names = Names {
             locket: self.name.clone(),

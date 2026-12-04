@@ -44,13 +44,12 @@ const CONFIG: &str = "sshd_config";
 ///
 /// ```no_run
 /// use identity::{Host, Seed, UserName};
-/// use iroh::Endpoint;
 /// use iroh::protocol::Router;
 ///
-/// # fn serve(endpoint: Endpoint, seed: &Seed<Host>) -> ssh::Result<Router> {
+/// # fn serve(endpoint: net::Endpoint, seed: &Seed<Host>) -> ssh::Result<Router> {
 /// let users = ["dyl".parse::<UserName>().expect("a user")];
 /// let server = ssh::Server::new("/var/lib/locket/ssh", &ssh::Keys::from(seed), &users)?;
-/// Ok(Router::builder(endpoint).accept(ssh::ALPN, server).spawn())
+/// Ok(endpoint.router().accept(ssh::ALPN, server).spawn())
 /// # }
 /// ```
 #[derive(Debug, Clone)]

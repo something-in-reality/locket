@@ -33,7 +33,12 @@ pub trait Driver: Send + Sync {
     /// # Errors
     ///
     /// As [`Driver::observe`].
-    async fn create(&self, host: &Host, image: &Image, credential: &Credential) -> Result<Machine>;
+    async fn create(
+        &self,
+        host: &Host,
+        image: &Image,
+        credential: &Credential<identity::Host>,
+    ) -> Result<Machine>;
 
     /// Opens a stream to the machine's SSH server, the way in before it answers on the locket's
     /// network.
@@ -91,7 +96,12 @@ impl Driver for Existing {
         }))
     }
 
-    async fn create(&self, host: &Host, _: &Image, _: &Credential) -> Result<Machine> {
+    async fn create(
+        &self,
+        host: &Host,
+        _: &Image,
+        _: &Credential<identity::Host>,
+    ) -> Result<Machine> {
         Err(Error::Unreachable {
             host: host.name.clone(),
         })

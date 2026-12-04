@@ -1,37 +1,41 @@
 //! The locket's root of trust: the seed hierarchy, sealing, admission signatures, the boot
-//! [`Credential`], the persisted [`Format`], the TLS providers of every connection
-//! ([`tls`](mod@tls)), atomic file writes ([`file`](mod@file)), an error's chain on one line
-//! ([`Report`]), and the waits between retries ([`Backoff`]).
+//! [`Credential`], the persisted [`Format`], atomic file writes ([`file`](mod@file)), and an
+//! error's chain on one line ([`Report`]).
 //!
-//! One root [`Seed`] derives every persistent key, level by level ([`Root`], [`Locket`],
-//! [`Host`]), each child by [`Name`]; a locket's seed also derives the [`Log`]'s. Every seed has
-//! an ed25519 endpoint key, whose public half is its [`Id`], and an AES-256-SIV sealing key; a
-//! host's seed also derives its SSH host and user keys. Whoever derives a seed opens what is sealed
-//! to it, so authority flows down the hierarchy. The locket seed signs each `locket` process's
-//! endpoint id for admission ([`Seed::sign`], [`Id::verify`]).
+//! One root [`Seed`] derives every persistent key, level by level, each child by [`Name`]:
 //!
-//! No key is generated on a host and none is copied between hosts. A NixOS host holds one file,
-//! its [`Credential`]: its seed, the locket's name and id, the log's id and the relay. A Mac holds
-//! the root and derives its own.
+//! ```text
+//! Seed<Root>           the key
+//! └─ Seed<Locket>      by the locket's name
+//!    ├─ Seed<Host>     by the host's name
+//!    │  └─ Seed<Unit>  by the unit's name
+//!    └─ Seed<Log>      apart from any host
+//! ```
+//!
+//! Every seed has an ed25519 endpoint key, whose public half is its [`Id`], and an AES-256-SIV
+//! sealing key; a host's seed also derives its SSH host and user keys and the values it derives
+//! by name. Whoever derives a seed opens what is sealed to it, so authority flows down the
+//! hierarchy. The locket seed signs each `locket` process's endpoint id for admission
+//! ([`Seed::sign`], [`Id::verify`]).
+//!
+//! No key is generated on a host and none is copied between hosts. A principal on a host holds
+//! one [`Credential`]: its seed, the locket's name and id, the log's id and the relay. A NixOS
+//! host holds a `Credential<Host>`, and derives each of its units' `Credential<Unit>` from it
+//! ([`Credential::unit`]); a Mac holds the root and derives its own.
 //!
 //! # Derivation
 //!
-//! Each derivation is BLAKE3, by name, under a fixed context string. The contexts that have
-//! derived values keep the word `belmont`, since changing one changes every id and unseals
-//! nothing; a new one says `locket`. A seed's id is the public half of its endpoint key, so a
-//! renamed host or locket is another one, created anew. A host admits the hosts the newest
-//! `Declaration` names and any `locket` process the locket's key signed.
+//! Each derivation is BLAKE3 `derive_key`, by name, under a fixed context string that says
+//! `locket`, a date and its purpose. A seed's id is the public half of its endpoint key, so a
+//! renamed host, unit or locket is another one, created anew.
 //!
 //! # The credential
 //!
-//! | Host | Holds | Kept current by |
+//! | Principal | Holds | Kept current by |
 //! |---|---|---|
-//! | NixOS | `/boot/locket`: its seed, the locket's name and id, the log's id, the relay | `deploy`, over `locket ssh root@<host>`: one that differs is rewritten and the process restarted (`diff` shows `~ <host>` with `credential`); an unreachable host is listed and checked by the next `deploy` |
+//! | NixOS host | `/boot/locket`, a `Credential<Host>` | `deploy` |
+//! | Unit | Its `Credential<Unit>`, the systemd credential `locket` of its service | Its host, from its own |
 //! | Mac | Nothing: it derives its own from the key | |
-//!
-//! A NixOS host also holds its credential to the relay the newest `Declaration` states (version
-//! 2): on a difference it writes `/boot/locket` again on that relay and ends, and systemd starts
-//! it on it (`daemon`'s `relay`).
 //!
 //! # Examples
 //!
@@ -52,7 +56,6 @@
 //! # Ok::<(), identity::Error>(())
 //! ```
 
-mod backoff;
 mod credential;
 mod encoding;
 mod error;
@@ -65,15 +68,13 @@ mod name;
 mod report;
 mod sealed;
 mod seed;
-pub mod tls;
 
-pub use backoff::Backoff;
 pub use credential::{Credential, Names};
 pub use encoding::Format;
 pub use error::{Error, Result, Words};
 pub use id::Id;
 pub use iroh_base::{EndpointId, RelayUrl, SecretKey, Signature};
-pub use level::{Host, Level, Locket, Log, Parent, Root};
+pub use level::{Host, Level, Locket, Log, Parent, Root, Unit};
 pub use name::{Name, UserName};
 pub use report::Report;
 pub use sealed::Sealed;

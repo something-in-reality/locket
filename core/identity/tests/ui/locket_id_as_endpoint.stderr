@@ -10,6 +10,9 @@ help: `iroh_base::key::PublicKey` implements trait `From<T>`
   | impl From<Id<Host>> for EndpointId {
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `From<Id<Host>>`
 ...
+  | impl From<Id<Unit>> for EndpointId {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `From<Id<Unit>>`
+...
   | impl From<Id<Log>> for EndpointId {
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `From<Id<Log>>`
   = note: required for `Id<Locket>` to implement `Into<iroh_base::key::PublicKey>`

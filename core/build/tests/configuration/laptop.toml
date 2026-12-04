@@ -45,24 +45,24 @@ path = ".config/git/config"
 source = "users/dyl/home/.config/git/config"
 
 [readable.services.api-token]
-sealed = "AB3KpUz40UHZo86R+Oc7lMJX+soqzkOhF184d6rqlw=="
+sealed = "AB30IJcwieWYzWxLEdBdJyCc/+qhi6M9tXersiAw3w=="
 associated-data = ["modules/shell/zsh/secrets/api-token.secret", "api-token"]
 
 [readable.users.dyl.api-token]
-sealed = "AB0ndLx3wlLh8Ndf9HnsbSX7bn2rsOBrTlFFfwyaiQ=="
+sealed = "AB0d/BWGz2CsMQ46BfG9z2oTaZZRBCuWGLrarEz7YQ=="
 associated-data = ["modules/shell/zsh/secrets/api-token.secret", "dyl/api-token"]
 
 [readable.users.dyl.git-credentials]
-sealed = "AC8OKuBlPBEdtBcBMIsQYCQtTJ5lGr0+s7fid+W/xrY/xYIB0wjAlvDB4EvUoxlTFw=="
+sealed = "AC/Ekvng4i54o4gJ6Tdqg0nea+A/3PMph1K7ibPp8nRRuL5YTw51TJGhjxjUbg2yEA=="
 associated-data = ["users/dyl/secrets/git-credentials.secret", "dyl/git-credentials"]
 
 [readable.users.sam.api-token]
-sealed = "AB1/dZ834PafLG/5t90UaN1LI3zp5eOOletmkhwfhA=="
+sealed = "AB22Pg74YTtEPt/L/GJ7ynTqC2irxPaJrC/7a3ieIg=="
 associated-data = ["modules/shell/zsh/secrets/api-token.secret", "sam/api-token"]
 
 [membership]
 name = "dev"
 
 [membership.locket]
-id = "208de09e6948c8f7d7bfe39eec074c41ccb4e248aead2e7b68c5a4923bb4d80b"
-log = "faeb64af5f1ca46a1dd03b87b0493da8a7b5b29d04f81cc060c0420134ce758b"
+id = "aad8bdad1a8c1dc813bc95e5484d1922365c380e137b6f8ea2d35820fd140d9d"
+log = "63de27f615711f75eadd7a9603116e90dbfad39112f08f03da89e320d5bf9999"

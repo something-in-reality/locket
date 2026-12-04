@@ -42,6 +42,14 @@ pub enum Error {
         /// The version this locket reads.
         expected: u32,
     },
+    /// The credential is another level's: a unit's read as a host's, or a host's as a unit's.
+    #[error("credential of level `{found}`, expected `{expected}`")]
+    Level {
+        /// The level the credential is of.
+        found: String,
+        /// The level it was read as.
+        expected: &'static str,
+    },
     /// The signature does not verify for this key and endpoint id.
     #[error("invalid signature over endpoint id")]
     Signature,

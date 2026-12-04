@@ -17,7 +17,7 @@
 //! # What a system states
 //!
 //! Each system's toplevel links `configuration.json`, which [`System`] reads: its units, each a
-//! systemd service with its [`Grant`], what it requires of the world
+//! systemd service with its [`control::Grant`], what it requires of the world
 //! ([`provider::Requirements`]), and what it was composed from. A module states these as NixOS
 //! options:
 //!
@@ -59,4 +59,4 @@ pub use error::{Error, Result};
 pub use flake::{Evaluate, Flake};
 pub use image::{Image, volume};
 pub use inputs::{FLAKE, FLAKE_LOCK, InputName, Moved, Update, source, update};
-pub use system::{Alpn, Grant, Mount, Persistence, Prefix, SecretKind, System, Unit};
+pub use system::{Mount, Persistence, SecretKind, System, Unit};

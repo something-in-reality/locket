@@ -1,0 +1,714 @@
+//! [`Folds`] of the `declaration`, `job`, `run` and `status` topics, and [`Ref`], whose methods
+//! are the decisions; [`Progresses`], the `progress` topic folded, which decides nothing.
+//!
+//! Each fold's `insert` is idempotent: a record delivered twice folds as once. Each decision reads
+//! the folds alone, and time only from records.
+
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
+
+use identity::{EndpointId, Host, Id};
+use log::{Log, Offset, Record};
+use nix::{Platform, System};
+use tokio::sync::watch;
+
+use crate::closure::Closure;
+use crate::declaration::{Build, Declaration, Declarations};
+use crate::error::{Error, Result};
+use crate::job::{self, Building, Job, Jobs, Runs, Target};
+use crate::progress::{Progress, Stage};
+use crate::status::Status;
+use crate::topology::Topology;
+
+/// The `status` topic folded per author, by endpoint id: its newest `Status`, its newest
+/// successful one, and its newest failed one for each system.
+#[derive(Debug, Clone, Default)]
+pub struct Statuses(BTreeMap<EndpointId, HostStatuses>);
+
+/// One host's `Status`es, folded.
+#[derive(Debug, Clone)]
+struct HostStatuses {
+    newest: Record<Status>,
+    running: Option<Record<Status>>,
+    failed: BTreeMap<System, Record<Status>>,
+}
+
+impl Statuses {
+    /// Folds `record` in, keyed by its author.
+    pub fn insert(&mut self, record: Record<Status>) {
+        let statuses = self.0.entry(record.author).or_insert_with(|| HostStatuses {
+            newest: record.clone(),
+            running: None,
+            failed: BTreeMap::new(),
+        });
+        let held = match &record.payload.result {
+            Ok(()) => statuses.running.get_or_insert_with(|| record.clone()),
+            Err(_) => statuses
+                .failed
+                .entry(record.payload.system.clone())
+                .or_insert_with(|| record.clone()),
+        };
+        if held.offset <= record.offset {
+            *held = record.clone();
+        }
+        if statuses.newest.offset <= record.offset {
+            statuses.newest = record;
+        }
+    }
+
+    /// Returns the `Status`es whose author is `host`'s endpoint.
+    fn of(&self, host: Id<Host>) -> Option<&HostStatuses> {
+        self.0.get(&EndpointId::from(host))
+    }
+
+    /// Returns `host`'s newest `Status`.
+    #[must_use]
+    pub fn get(&self, host: Id<Host>) -> Option<&Record<Status>> {
+        self.of(host).map(|statuses| &statuses.newest)
+    }
+
+    /// Returns `host`'s newest successful `Status`: the system it runs.
+    pub(crate) fn running(&self, host: Id<Host>) -> Option<&Record<Status>> {
+        self.of(host)?.running.as_ref()
+    }
+
+    /// Returns `host`'s newest failed `Status` naming `system`, if it is newer than `since`.
+    fn failure(&self, host: Id<Host>, system: &System, since: Offset) -> Option<&Record<Status>> {
+        let failed = self.of(host)?.failed.get(system)?;
+        (failed.offset > since).then_some(failed)
+    }
+}
+
+/// The `progress` topic folded per host: of the host's own `Progress` records, those naming the
+/// newest declaration any of them names, the furthest: the one at the latest stage, and of those
+/// the newest.
+///
+/// The furthest stands while a record of an earlier stage arrives after it, as one appended late
+/// or a stage tried again. A record naming a declaration at or after its own offset, which it
+/// cannot have been made from, changes nothing. It is not one of the [`Folds`]: a reader folds it
+/// alone and reads it through [`Ref::progress`].
+#[derive(Debug, Clone, Default)]
+pub struct Progresses(BTreeMap<Id<Host>, Record<Progress>>);
+
+impl Progresses {
+    /// Folds `record` in, keyed by the host it reports on, if the host appended it.
+    pub fn insert(&mut self, record: Record<Progress>) {
+        let (host, declaration) = (record.payload.host, record.payload.declaration);
+        if record.author != EndpointId::from(host) || declaration >= record.offset {
+            return;
+        }
+        let rank = |record: &Record<Progress>| (record.payload.declaration, furthest(record));
+        match self.0.entry(host) {
+            Entry::Vacant(vacant) => {
+                vacant.insert(record);
+            }
+            Entry::Occupied(mut held) if rank(held.get()) < rank(&record) => {
+                held.insert(record);
+            }
+            Entry::Occupied(_) => {}
+        }
+    }
+
+    /// Returns `host`'s furthest `Progress` for `declaration`.
+    #[must_use]
+    pub fn get(
+        &self,
+        declaration: &Record<Declaration>,
+        host: Id<Host>,
+    ) -> Option<&Record<Progress>> {
+        let held = self.0.get(&host)?;
+        (held.payload.declaration == declaration.offset).then_some(held)
+    }
+}
+
+/// Returns the order of `record` among one host's `Progress`: by stage, then by offset.
+fn furthest(record: &Record<Progress>) -> (Stage, Offset) {
+    (record.payload.stage, record.offset)
+}
+
+/// Where the system a host moves to comes from ([`Ref::next`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    /// The system's closure, which a builder's run built.
+    Closure(Closure),
+    /// The build no builder of its platform takes, which the host builds itself.
+    Build(Build),
+}
+
+/// The folds of the `declaration`, `job`, `run` and `status` topics, kept current by the log's
+/// client.
+///
+/// Every decision reads them through [`Folds::borrow`]. Clones share the folds.
+///
+/// # Examples
+///
+/// ```no_run
+/// use identity::{Host, Id};
+/// use log::Log;
+/// use control::Folds;
+///
+/// # async fn read(log: Log, host: Id<Host>) -> log::Result<()> {
+/// let mut folds = Folds::fold(&log).await?;
+/// folds.wait_for(|folds| folds.running(host).is_some()).await.ok();
+/// let phase = folds.borrow().phase(host);
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Debug, Clone)]
+pub struct Folds {
+    declarations: Declarations,
+    jobs: watch::Receiver<Jobs>,
+    runs: watch::Receiver<Runs>,
+    statuses: watch::Receiver<Statuses>,
+}
+
+impl Folds {
+    /// Returns the folds `declarations`, `jobs`, `runs` and `statuses`, each from [`Log::fold`].
+    #[must_use]
+    pub fn new(
+        declarations: Declarations,
+        jobs: watch::Receiver<Jobs>,
+        runs: watch::Receiver<Runs>,
+        statuses: watch::Receiver<Statuses>,
+    ) -> Self {
+        Folds {
+            declarations,
+            jobs,
+            runs,
+            statuses,
+        }
+    }
+
+    /// Returns folds that hold `declaration`, `jobs`, `runs` and `statuses` and never change: a
+    /// wait on them ends at once.
+    #[cfg(any(test, feature = "test-utils"))]
+    #[must_use]
+    pub fn of(
+        declaration: Option<Record<Declaration>>,
+        jobs: Jobs,
+        runs: Runs,
+        statuses: Statuses,
+    ) -> Self {
+        Folds::new(
+            watch::channel(declaration).1,
+            watch::channel(jobs).1,
+            watch::channel(runs).1,
+            watch::channel(statuses).1,
+        )
+    }
+
+    /// Folds the `declaration`, `job`, `run` and `status` topics of `log` ([`Log::fold`]).
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Log::fold`].
+    pub async fn fold(log: &Log) -> log::Result<Self> {
+        let (declarations, jobs, runs, statuses) = tokio::try_join!(
+            log.fold(Declaration::newest),
+            log.fold(Jobs::insert),
+            log.fold(Runs::insert),
+            log.fold(Statuses::insert),
+        )?;
+        Ok(Folds::new(declarations, jobs, runs, statuses))
+    }
+
+    /// Returns the folds as they stand, as [`watch::Receiver::borrow`] does.
+    ///
+    /// Each fold stays locked while the value lives, so drop it before any wait.
+    #[must_use]
+    pub fn borrow(&self) -> Ref<'_> {
+        Ref {
+            declaration: self.declarations.borrow(),
+            jobs: self.jobs.borrow(),
+            runs: self.runs.borrow(),
+            statuses: self.statuses.borrow(),
+        }
+    }
+
+    /// Returns once a fold has changed since this value last returned.
+    ///
+    /// # Errors
+    ///
+    /// [`RecvError`](watch::error::RecvError) if a fold ends.
+    pub async fn changed(&mut self) -> Result<(), watch::error::RecvError> {
+        tokio::select! {
+            changed = self.declarations.changed() => changed,
+            changed = self.jobs.changed() => changed,
+            changed = self.runs.changed() => changed,
+            changed = self.statuses.changed() => changed,
+        }
+    }
+
+    /// Returns once `f` of the folds holds, as [`watch::Receiver::wait_for`] does.
+    ///
+    /// # Errors
+    ///
+    /// [`RecvError`](watch::error::RecvError) if a fold ends before `f` holds.
+    pub async fn wait_for(
+        &mut self,
+        mut f: impl FnMut(&Ref<'_>) -> bool,
+    ) -> Result<(), watch::error::RecvError> {
+        loop {
+            if f(&self.borrow()) {
+                return Ok(());
+            }
+            self.changed().await?;
+        }
+    }
+
+    /// Returns once the newest `Declaration` names `system` for no host
+    /// ([`Declaration::names`]), or the declaration fold ends.
+    pub async fn undeclared(&self, system: &System) {
+        let mut newest = self.declarations.clone();
+        let undeclared = newest.wait_for(|newest| {
+            let named = newest.as_ref().map(|newest| newest.payload.names(system));
+            named != Some(true)
+        });
+        let _ = undeclared.await;
+    }
+}
+
+/// The [`Folds`] borrowed, whose methods are the decisions over the log.
+///
+/// Without a `Declaration`, every decision answers that nothing is due.
+#[derive(Debug)]
+pub struct Ref<'a> {
+    declaration: watch::Ref<'a, Option<Record<Declaration>>>,
+    jobs: watch::Ref<'a, Jobs>,
+    runs: watch::Ref<'a, Runs>,
+    statuses: watch::Ref<'a, Statuses>,
+}
+
+impl Ref<'_> {
+    /// Returns the newest `Declaration`.
+    #[must_use]
+    pub fn declaration(&self) -> Option<&Record<Declaration>> {
+        self.declaration.as_ref()
+    }
+
+    /// Returns the `job` topic's fold.
+    #[must_use]
+    pub fn jobs(&self) -> &Jobs {
+        &self.jobs
+    }
+
+    /// Returns the `run` topic's fold.
+    #[must_use]
+    pub fn runs(&self) -> &Runs {
+        &self.runs
+    }
+
+    /// Returns the `status` topic's fold.
+    #[must_use]
+    pub fn statuses(&self) -> &Statuses {
+        &self.statuses
+    }
+
+    /// Refuses `declared`, the topology a new `Declaration` gives the hosts, when it names another
+    /// host for the log than the newest `Declaration` and either host has no `Status`: a host that
+    /// has reported runs a daemon, which follows the log before it leads it and keeps it until
+    /// it is handed over. Without a `Declaration`, nothing is refused.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unreported`] naming the first host without a `Status`.
+    pub fn kept(&self, declared: &Topology) -> Result<()> {
+        let Some(newest) = self.declaration() else {
+            return Ok(());
+        };
+        let holding = newest.payload.topology();
+        let (held, named) = (holding.roles().log(), declared.roles().log());
+        if held == named {
+            return Ok(());
+        }
+        let hosts = [
+            (held, holding.hosts().get(held)),
+            (named, declared.hosts().get(named)),
+        ];
+        for (host, id) in hosts {
+            if id.and_then(|id| self.statuses().get(*id)).is_none() {
+                return Err(Error::Unreported {
+                    host: host.clone(),
+                    held: held.clone(),
+                    named: named.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns where the build of the system the newest `Declaration` names for `host` stands
+    /// ([`job::building`]), or `None` if no job targets it.
+    #[must_use]
+    pub fn build(&self, host: Id<Host>) -> Option<Building<'_>> {
+        let build = self.declaration()?.payload.build(host)?;
+        job::building(&self.jobs, &self.runs, build.drv_path())
+    }
+
+    /// Returns whether `host` builds its own system: the newest `Declaration` names no builder of
+    /// its platform ([`Declaration::builds_itself`]).
+    #[must_use]
+    pub fn builds_itself(&self, host: Id<Host>) -> bool {
+        let declaration = self.declaration();
+        declaration.is_some_and(|newest| newest.payload.builds_itself(host))
+    }
+
+    /// Returns how far `host`'s way to the system the newest `Declaration` names for it has come:
+    /// its furthest `Progress` toward that declaration ([`Progresses::get`]), until its newest
+    /// successful `Status` names the system.
+    ///
+    /// A `Progress` toward an older declaration is ignored. A failed build or switch leaves the
+    /// `Progress` of the stage it stopped at.
+    #[must_use]
+    pub fn progress<'p>(
+        &self,
+        progresses: &'p Progresses,
+        host: Id<Host>,
+    ) -> Option<&'p Record<Progress>> {
+        let declaration = self.declaration()?;
+        let system = declaration.payload.build(host)?.system();
+        let runs = self.running(host);
+        if runs.is_some_and(|status| status.payload.system == system) {
+            return None;
+        }
+        progresses.get(declaration, host)
+    }
+
+    /// Returns `host`'s newest successful `Status`: the system it runs.
+    #[must_use]
+    pub fn running(&self, host: Id<Host>) -> Option<&Record<Status>> {
+        self.statuses.running(host)
+    }
+
+    /// Returns the offset of the record `host`'s switch to its target is tried from: the newest
+    /// `Declaration`, or the run that built the target if it is newer. A host with a builder of
+    /// its platform has none before a run built the target.
+    fn tried(&self, host: Id<Host>) -> Option<Offset> {
+        let declared = self.declaration()?.offset;
+        if self.builds_itself(host) {
+            return Some(declared);
+        }
+        match self.build(host)? {
+            Building::Built { run, .. } => Some(run.offset.max(declared)),
+            _ => None,
+        }
+    }
+
+    /// Returns `host`'s failed switch to its target, the system the newest `Declaration` names
+    /// for it.
+    ///
+    /// A failure is the newest failed `Status` naming the target that is newer than the record the
+    /// switch is tried from: the newest `Declaration`, or the run that built the target if newer.
+    /// Without a run, a host with a builder of its platform has no failure.
+    #[must_use]
+    pub fn failure(&self, host: Id<Host>) -> Option<&Record<Status>> {
+        let system = self.declaration()?.payload.build(host)?.system();
+        self.statuses.failure(host, &system, self.tried(host)?)
+    }
+
+    /// Returns the host the newest `Declaration` names for the log.
+    #[must_use]
+    pub fn log(&self) -> Option<Id<Host>> {
+        Some(self.declaration()?.payload.topology().log())
+    }
+
+    /// Returns the host `holder`, which leads the log, hands it over to.
+    ///
+    /// That is the host the newest `Declaration` names for the log, if it is another host whose
+    /// newest successful `Status` names its declared system. That host folds its own copy of the
+    /// log, so the `Status` shows the copy holds the `Declaration`.
+    #[must_use]
+    pub fn successor(&self, holder: Id<Host>) -> Option<Id<Host>> {
+        let named = self.log().filter(|named| *named != holder)?;
+        let system = self.declaration()?.payload.build(named)?.system();
+        let running = self.running(named)?;
+        (running.payload.system == system).then_some(named)
+    }
+
+    /// Returns the system `host` moves to from its committed system `from`, and its source.
+    ///
+    /// The target is the system the newest `Declaration` names for `host`, if it differs from
+    /// `from` and its switch has not failed ([`Ref::failure`]). It comes as the closure a run
+    /// built ([`Ref::build`]) and is not due before; a host with no builder of its platform
+    /// builds it itself.
+    ///
+    /// A host that `leads` the log moves nowhere while the newest `Declaration` names another
+    /// host for the log: the new system lacks the log's seed, so the host keeps its own until it
+    /// has handed the log over.
+    ///
+    /// A newer `Declaration`, or a newer run that builds the target, retries a failed system; a
+    /// host running its target uncommitted, as after an interrupted switch, switches again.
+    #[must_use]
+    pub fn next(&self, host: Id<Host>, from: &System, leads: bool) -> Option<(System, Source)> {
+        if leads && self.log() != Some(host) {
+            return None;
+        }
+        let build = self.declaration()?.payload.build(host)?;
+        let system = build.system();
+        if system == *from || self.failure(host).is_some() {
+            return None;
+        }
+        if self.builds_itself(host) {
+            return Some((system, Source::Build(build.clone())));
+        }
+        match self.build(host)? {
+            Building::Built { closure, .. } => Some((system, Source::Closure(closure))),
+            _ => None,
+        }
+    }
+
+    /// Returns whether the log lacks `status` from `host`.
+    ///
+    /// A successful status is missing unless the host's newest successful `Status` names its
+    /// system. A failed one is missing unless the log holds a failed switch to its system: newer
+    /// than the record the switch is tried from (see [`Ref::failure`]) if the newest `Declaration`
+    /// names that system for the host, and any otherwise. A failure reported once therefore holds
+    /// until the next `Declaration` or the next run that builds its system.
+    #[must_use]
+    pub fn missing(&self, host: Id<Host>, status: &Status) -> bool {
+        match status.result {
+            Ok(()) => self
+                .running(host)
+                .is_none_or(|held| held.payload.system != status.system),
+            Err(_) => {
+                let build = self
+                    .declaration()
+                    .and_then(|newest| newest.payload.build(host));
+                let named = build.is_some_and(|build| build.system() == status.system);
+                let since = self.tried(host).filter(|_| named).unwrap_or_default();
+                let failure = self.statuses.failure(host, &status.system, since);
+                failure.is_none()
+            }
+        }
+    }
+
+    /// Returns the jobs `locket deploy` submits with `declared`, the `Declaration` it appends:
+    /// one per platform that has a builder in `declared`, of each build no job has built, queued
+    /// or runs, in the order of the hosts' ids. A build whose newest job failed is submitted
+    /// again.
+    #[must_use]
+    pub fn unbuilt(&self, declared: &Declaration) -> Vec<Job> {
+        let mut targets: BTreeMap<Platform, Vec<Target>> = BTreeMap::new();
+        let mut submitted = BTreeSet::new();
+        for build in declared.builds().values() {
+            if declared.builders(build.platform).next().is_none()
+                || !submitted.insert(build.drv_path())
+            {
+                continue;
+            }
+            let building = job::building(&self.jobs, &self.runs, build.drv_path());
+            if matches!(building, None | Some(Building::Failed { .. })) {
+                targets
+                    .entry(build.platform)
+                    .or_default()
+                    .push(build.target());
+            }
+        }
+        let jobs = targets.into_iter();
+        jobs.map(|(platform, targets)| Job::Submitted { platform, targets })
+            .collect()
+    }
+
+    /// Returns the closures `host` tags in its blob store.
+    ///
+    /// A store host tags the closure of every build of the newest `Declaration`, and the closure
+    /// each built ([`Ref::build`]). Any other host tags nothing.
+    #[must_use]
+    pub fn tags(&self, host: Id<Host>) -> BTreeSet<Closure> {
+        let Some(declaration) = self.declaration() else {
+            return BTreeSet::new();
+        };
+        let declaration = &declaration.payload;
+        if !declaration.topology().stores(host) {
+            return BTreeSet::new();
+        }
+        let builds = declaration.builds().iter();
+        let closures = builds.flat_map(|(built, build)| {
+            let system = match self.build(*built) {
+                Some(Building::Built { closure, .. }) => Some(closure),
+                _ => None,
+            };
+            [Some(build.closure), system]
+        });
+        closures.flatten().collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use identity::SecretKey;
+    use nix::test_utils::{derivation, system};
+
+    use super::*;
+    use crate::topology::{Roles, Topology};
+
+    /// The id of the host whose endpoint key is 32 bytes of `seed`.
+    fn host(seed: u8) -> Id<Host> {
+        let endpoint = SecretKey::from_bytes(&[seed; 32]).public();
+        endpoint.to_string().parse().expect("an id")
+    }
+
+    /// The darwin host, which builds its own system.
+    fn laptop() -> Id<Host> {
+        host(2)
+    }
+
+    /// The toplevel of the darwin system of generation `generation`.
+    fn toplevel(generation: u8) -> System {
+        let digest = format!("{generation:0>32}");
+        let path = format!("/nix/store/{digest}-darwin-system-26.11");
+        system(path.parse().expect("a store path"))
+    }
+
+    /// The declaration at `offset` of `server`, the store host, and the laptop, whose build of
+    /// generation `generation` no builder of its platform takes.
+    fn declaration(offset: u64, generation: u8) -> Record<Declaration> {
+        let name = |text: &str| text.parse().expect("a name");
+        let roles = Roles::new(vec![name("server")]);
+        let hosts = BTreeMap::from([(name("server"), host(1)), (name("laptop"), laptop())]);
+        let topology = Topology::new(hosts, roles.expect("the roles"), Vec::new());
+        let out_path = toplevel(generation).store_path().clone();
+        let drv_path = format!("{out_path}.drv").parse().expect("a store path");
+        let build = Build {
+            derivation: derivation(drv_path, out_path),
+            closure: [generation; 32].into(),
+            platform: Platform::Aarch64Darwin,
+        };
+        let builds = BTreeMap::from([(laptop(), build)]);
+        let topology = topology.expect("a topology");
+        Record {
+            offset: Offset::from(offset),
+            time: "2026-12-01T09:00:00Z".parse().expect("a time"),
+            author: SecretKey::from_bytes(&[9; 32]).public(),
+            payload: Declaration::new(topology, builds).expect("a declaration"),
+        }
+    }
+
+    /// The laptop's `Status` at `offset`: of generation `generation`, failed with `error` or
+    /// successful.
+    fn status(offset: u64, generation: u8, error: Option<&str>) -> Record<Status> {
+        let result = error.map(str::to_owned).map_or(Ok(()), Err);
+        Record {
+            offset: Offset::from(offset),
+            time: "2026-12-01T09:00:00Z".parse().expect("a time"),
+            author: EndpointId::from(laptop()),
+            payload: Status::new(toplevel(generation), result),
+        }
+    }
+
+    /// Returns the folds holding `declaration` and `statuses`, and no job.
+    fn folds(declaration: &Record<Declaration>, statuses: &Statuses) -> Folds {
+        let (jobs, runs) = (Jobs::default(), Runs::default());
+        Folds::of(Some(declaration.clone()), jobs, runs, statuses.clone())
+    }
+
+    // A declaration that moves the log is refused while either host has no `Status`; the same
+    // log host, a log without a declaration, and a move between hosts that both reported refuse
+    // nothing.
+    #[test]
+    fn a_move_of_the_log_takes_both_hosts_reporting() {
+        let newest = declaration(4, 2);
+        let name = |text: &str| text.parse().expect("a name");
+        let roles = Roles::new(vec![name("laptop"), name("server")]);
+        let hosts = newest.payload.topology().hosts().clone();
+        let moved =
+            Topology::new(hosts, roles.expect("the roles"), Vec::new()).expect("a topology");
+        let empty = Folds::of(None, Jobs::default(), Runs::default(), Statuses::default());
+        assert!(empty.borrow().kept(&moved).is_ok());
+
+        let mut statuses = Statuses::default();
+        statuses.insert(status(5, 1, None));
+        let held = folds(&newest, &statuses);
+        assert!(held.borrow().kept(newest.payload.topology()).is_ok());
+        let refusal = held.borrow().kept(&moved).expect_err("the move refused");
+        assert!(
+            matches!(&refusal, Error::Unreported { host, .. } if host.as_str() == "server"),
+            "{refusal}"
+        );
+        assert_eq!(
+            refusal.to_string(),
+            "host `server` has not reported to the log; deploy with `server` first in `store` first, so `server` joins, then name `laptop` first in the next deploy"
+        );
+
+        statuses.insert(Record {
+            author: EndpointId::from(host(1)),
+            ..status(6, 1, None)
+        });
+        let both = folds(&newest, &statuses);
+        assert!(both.borrow().kept(&moved).is_ok());
+    }
+
+    // A host that leads the log keeps its system while the newest declaration names another host
+    // for the log, and hands the log over once that host runs the system the declaration names
+    // for it.
+    #[test]
+    fn leader_keeps_its_system_until_the_named_host_runs_its_own() {
+        let mut moved = declaration(4, 2);
+        let name = |text: &str| text.parse().expect("a name");
+        let roles = Roles::new(vec![name("laptop"), name("server")]);
+        let hosts = BTreeMap::from([(name("server"), host(1)), (name("laptop"), laptop())]);
+        let topology =
+            Topology::new(hosts, roles.expect("the roles"), Vec::new()).expect("a topology");
+        moved.payload =
+            Declaration::new(topology, moved.payload.builds().clone()).expect("a declaration");
+        let mut statuses = Statuses::default();
+        statuses.insert(status(1, 1, None));
+        let held = folds(&declaration(4, 2), &statuses);
+        let folded = held.borrow();
+        assert_eq!(folded.log(), Some(host(1)));
+        assert_eq!(folded.successor(host(1)), None);
+        assert!(folded.next(laptop(), &toplevel(1), false).is_some());
+        assert_eq!(folded.next(laptop(), &toplevel(1), true), None);
+        drop(folded);
+
+        let held = folds(&moved, &statuses);
+        let folded = held.borrow();
+        assert_eq!(folded.log(), Some(laptop()));
+        assert!(folded.next(laptop(), &toplevel(1), true).is_some());
+        assert!(folded.next(laptop(), &toplevel(1), false).is_some());
+        assert_eq!(folded.successor(host(1)), None);
+        assert_eq!(folded.successor(laptop()), None);
+
+        statuses.insert(status(5, 2, None));
+        let held = folds(&moved, &statuses);
+        let folded = held.borrow();
+        assert_eq!(folded.successor(host(1)), Some(laptop()));
+        assert_eq!(folded.successor(laptop()), None);
+    }
+
+    // Without a declaration, nothing is due: no system to move to, nothing unbuilt or tagged, no
+    // progress, and a successful status the log lacks is missing.
+    #[test]
+    fn folds_without_a_declaration_decide_nothing_is_due() {
+        let held = Folds::of(None, Jobs::default(), Runs::default(), Statuses::default());
+        let folded = held.borrow();
+        assert_eq!(folded.next(laptop(), &toplevel(1), false), None);
+        assert!(folded.tags(host(1)).is_empty());
+        assert_eq!(folded.phase(laptop()), None);
+        assert!(folded.progress(&Progresses::default(), laptop()).is_none());
+        assert!(folded.missing(laptop(), &Status::new(toplevel(1), Ok(()))));
+    }
+
+    // The folds' waits return once the folds hold what is asked, and end with the folds.
+    #[tokio::test]
+    async fn folds_wait_for_a_record_and_end_with_their_folds() {
+        let (declared, declarations) = watch::channel(None);
+        let (submitted, jobs) = watch::channel(Jobs::default());
+        let (ran, runs) = watch::channel(Runs::default());
+        let (statused, statuses) = watch::channel(Statuses::default());
+        let mut held = Folds::new(declarations, jobs, runs, statuses);
+        let reported = tokio::spawn(async move {
+            let mut more = Statuses::default();
+            more.insert(status(1, 1, None));
+            statused.send_replace(more);
+            (declared, submitted, ran)
+        });
+        held.wait_for(|folds| folds.running(laptop()).is_some())
+            .await
+            .expect("the status");
+        drop(reported.await.expect("the senders"));
+        assert!(held.changed().await.is_err());
+    }
+}

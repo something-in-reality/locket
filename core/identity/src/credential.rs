@@ -1,4 +1,4 @@
-//! [`Credential`], a host's identity at boot.
+//! [`Credential`], a principal's identity on its host.
 
 use std::borrow::Cow;
 use std::path::Path;
@@ -10,14 +10,16 @@ use zeroize::Zeroizing;
 use crate::encoding::Format;
 use crate::error::{Error, Result};
 use crate::id::Id;
-use crate::level::{Host, Locket, Log, Root};
+use crate::level::{Host, Level, Locket, Log, Root, Unit};
 use crate::name::Name;
 use crate::seed::Seed;
 
-/// A host's identity at boot.
+/// A principal's identity on its host: a host's, `Credential<Host>`, or a unit's,
+/// `Credential<Unit>`.
 ///
-/// A credential holds what a host needs before it can read the log: its seed, its names, the
-/// locket's and log's ids, and the relay. Only the root seed mints one. It is unchanged when the
+/// A credential holds what a principal needs before it can read the log: its seed, the names of
+/// its locket and host, the locket's and log's ids, and the relay. Only the root seed mints a
+/// host's, and only a host's derives a unit's ([`Credential::unit`]). It is unchanged when the
 /// log moves to another host.
 ///
 /// A credential is trusted as read, as an SSH host key is: whoever can write a host's ESP holds
@@ -26,26 +28,31 @@ use crate::seed::Seed;
 /// # Examples
 ///
 /// ```
-/// use identity::{Credential, Names, Root, Seed};
+/// use identity::{Credential, Host, Names, Root, Seed, Unit};
 ///
 /// let root = Seed::<Root>::generate();
 /// let locket = root.child(&"dev".parse()?);
 /// let names = Names { locket: "dev".parse()?, host: "dev-3".parse()? };
 /// let credential = Credential::new(&root, names, None);
 ///
-/// let read = Credential::try_from(credential.to_bytes().as_slice())?;
+/// let read = Credential::<Host>::try_from(credential.to_bytes().as_slice())?;
 /// assert_eq!(read.seed().id(), locket.child(&"dev-3".parse()?).id());
 /// assert_eq!(read.locket(), locket.id());
+/// assert_eq!(read.log(), locket.log().id());
+///
+/// let runner = credential.unit(&"runner".parse()?);
+/// let read = Credential::<Unit>::try_from(runner.to_bytes().as_slice())?;
+/// assert_eq!(read.seed().id(), locket.child(&"dev-3".parse()?).unit(&"runner".parse()?).id());
 /// assert_eq!(read.log(), locket.log().id());
 /// # Ok::<(), identity::Error>(())
 /// ```
 #[derive(Debug)]
-pub struct Credential {
-    seed: Seed<Host>,
+pub struct Credential<L: Level> {
+    seed: Seed<L>,
     contents: Contents,
 }
 
-/// What a credential carries beside the host seed.
+/// What a credential carries beside the seed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Contents {
     names: Names,
@@ -54,7 +61,7 @@ struct Contents {
     relay: Option<RelayUrl>,
 }
 
-/// The names a credential carries.
+/// The names a credential carries: its locket's and its host's.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Names {
     /// The locket's name, under which the root seed derives the locket seed.
@@ -63,9 +70,10 @@ pub struct Names {
     pub host: Name,
 }
 
-/// A credential's persisted form: the seed's bytes, then the contents.
+/// A credential's persisted form: the level's name, the seed's bytes, then the contents.
 #[derive(Serialize, Deserialize)]
 struct Persisted<'a> {
+    level: Cow<'a, str>,
     seed: Zeroizing<[u8; 32]>,
     contents: Cow<'a, Contents>,
 }
@@ -74,11 +82,104 @@ impl Format for Persisted<'_> {
     const NAME: &'static str = "a credential";
 }
 
-impl Credential {
+impl<L: Level> Credential<L> {
     /// The credential's name as a file at the root of the ESP ([`Credential::PATH`]) and as a
     /// systemd credential (`$CREDENTIALS_DIRECTORY/locket`).
     pub const NAME: &'static str = "locket";
 
+    /// Reads the credential in the file at `path`.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use identity::{Credential, Host};
+    ///
+    /// let credential = Credential::<Host>::read("/run/credentials/locket.service/locket")?;
+    /// let endpoint_key = credential.seed().endpoint_key();
+    /// # Ok::<(), identity::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] if the file cannot be read, and the errors of [`Credential::try_from`].
+    pub fn read(path: impl AsRef<Path>) -> Result<Self> {
+        let bytes = Zeroizing::new(fs_err::read(path.as_ref())?);
+        Self::try_from(bytes.as_slice())
+    }
+
+    /// Returns the credential's encoding, zeroized on drop.
+    ///
+    /// The encoding holds the seed. It is the only way to write a credential.
+    #[must_use]
+    pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
+        let persisted = Persisted {
+            level: Cow::Borrowed(L::NAME),
+            seed: Zeroizing::new(*self.seed.as_bytes()),
+            contents: Cow::Borrowed(&self.contents),
+        };
+        Zeroizing::new(persisted.encode())
+    }
+
+    /// Returns the principal's seed.
+    #[must_use]
+    pub fn seed(&self) -> &Seed<L> {
+        &self.seed
+    }
+
+    /// Returns the names of the locket and of the host.
+    #[must_use]
+    pub fn names(&self) -> &Names {
+        &self.contents.names
+    }
+
+    /// Returns the locket's id.
+    #[must_use]
+    pub fn locket(&self) -> Id<Locket> {
+        self.contents.locket
+    }
+
+    /// Returns the log's id.
+    #[must_use]
+    pub fn log(&self) -> Id<Log> {
+        self.contents.log
+    }
+
+    /// Returns the relay the locket declares, or `None` for a locket on n0's relays.
+    #[must_use]
+    pub fn relay(&self) -> Option<&RelayUrl> {
+        self.contents.relay.as_ref()
+    }
+
+    /// Returns the credential of the same principal and locket on `relay`, the relay the locket
+    /// now declares, or `None` for n0's relays.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::{Credential, Names, Root, Seed};
+    ///
+    /// let root = Seed::<Root>::generate();
+    /// let names = Names { locket: "dev".parse()?, host: "dev-3".parse()? };
+    /// let credential = Credential::new(&root, names.clone(), None);
+    /// let relay = "https://relay.example.org".parse()?;
+    /// let moved = credential.with_relay(Some(relay));
+    /// let minted = Credential::new(&root, names, moved.relay().cloned());
+    /// assert_eq!(moved.to_bytes(), minted.to_bytes());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn with_relay(self, relay: Option<RelayUrl>) -> Self {
+        Credential {
+            contents: Contents {
+                relay,
+                ..self.contents
+            },
+            ..self
+        }
+    }
+}
+
+impl Credential<Host> {
     /// The credential's file on a NixOS host: [`Credential::NAME`] on the ESP, mounted at
     /// `/boot`.
     pub const PATH: &'static str = "/boot/locket";
@@ -129,70 +230,8 @@ impl Credential {
         }
     }
 
-    /// Reads the credential in the file at `path`.
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// use identity::Credential;
-    ///
-    /// let credential = Credential::read("/run/credentials/locket.service/locket")?;
-    /// let endpoint_key = credential.seed().endpoint_key();
-    /// # Ok::<(), identity::Error>(())
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Io`] if the file cannot be read, and the errors of [`Credential::try_from`].
-    pub fn read(path: impl AsRef<Path>) -> Result<Self> {
-        let bytes = Zeroizing::new(fs_err::read(path.as_ref())?);
-        Self::try_from(bytes.as_slice())
-    }
-
-    /// Returns the credential's encoding, zeroized on drop.
-    ///
-    /// The encoding holds the host's seed. It is the only way to write a credential.
-    #[must_use]
-    pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
-        let persisted = Persisted {
-            seed: Zeroizing::new(*self.seed.as_bytes()),
-            contents: Cow::Borrowed(&self.contents),
-        };
-        Zeroizing::new(persisted.encode())
-    }
-
-    /// Returns the host's seed.
-    #[must_use]
-    pub fn seed(&self) -> &Seed<Host> {
-        &self.seed
-    }
-
-    /// Returns the names of the locket and of the host.
-    #[must_use]
-    pub fn names(&self) -> &Names {
-        &self.contents.names
-    }
-
-    /// Returns the locket's id.
-    #[must_use]
-    pub fn locket(&self) -> Id<Locket> {
-        self.contents.locket
-    }
-
-    /// Returns the log's id.
-    #[must_use]
-    pub fn log(&self) -> Id<Log> {
-        self.contents.log
-    }
-
-    /// Returns the relay the locket declares, or `None` for a locket on n0's relays.
-    #[must_use]
-    pub fn relay(&self) -> Option<&RelayUrl> {
-        self.contents.relay.as_ref()
-    }
-
-    /// Returns the credential of the same host and locket on `relay`, the relay the locket now
-    /// declares, or `None` for n0's relays.
+    /// Derives the credential of this host's unit `name`: the unit's seed
+    /// ([`Seed::unit`]), with this credential's names, ids and relay.
     ///
     /// # Examples
     ///
@@ -201,36 +240,43 @@ impl Credential {
     ///
     /// let root = Seed::<Root>::generate();
     /// let names = Names { locket: "dev".parse()?, host: "dev-3".parse()? };
-    /// let credential = Credential::new(&root, names.clone(), None);
-    /// let relay = "https://relay.example.org".parse()?;
-    /// let moved = credential.with_relay(Some(relay));
-    /// let minted = Credential::new(&root, names, moved.relay().cloned());
-    /// assert_eq!(moved.to_bytes(), minted.to_bytes());
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// let host = Credential::new(&root, names, None);
+    /// let runner = host.unit(&"runner".parse()?);
+    /// assert_eq!(runner.seed().id(), host.seed().unit(&"runner".parse()?).id());
+    /// assert_eq!((runner.locket(), runner.log()), (host.locket(), host.log()));
+    /// # Ok::<(), identity::Error>(())
     /// ```
     #[must_use]
-    pub fn with_relay(self, relay: Option<RelayUrl>) -> Self {
+    pub fn unit(&self, name: &Name) -> Credential<Unit> {
         Credential {
-            contents: Contents {
-                relay,
-                ..self.contents
-            },
-            ..self
+            seed: self.seed.unit(name),
+            contents: self.contents.clone(),
         }
     }
 }
 
-impl TryFrom<&[u8]> for Credential {
+impl<L: Level> TryFrom<&[u8]> for Credential<L> {
     type Error = Error;
 
     /// Decodes a credential from its encoding.
     ///
     /// # Errors
     ///
-    /// [`Error::Version`] if another version of locket wrote the bytes, and [`Error::Decode`] if
-    /// they are not the encoding of a credential.
+    /// [`Error::Version`] if another version of locket wrote the bytes, [`Error::Decode`] if
+    /// they are not the encoding of a credential, and [`Error::Level`] if they are another
+    /// level's credential.
     fn try_from(bytes: &[u8]) -> Result<Self> {
-        let Persisted { seed, contents } = Persisted::decode(bytes)?;
+        let Persisted {
+            level,
+            seed,
+            contents,
+        } = Persisted::decode(bytes)?;
+        if level != L::NAME {
+            return Err(Error::Level {
+                found: level.into_owned(),
+                expected: L::NAME,
+            });
+        }
         Ok(Credential {
             seed: Seed::new(seed),
             contents: contents.into_owned(),
@@ -250,31 +296,45 @@ mod tests {
     }
 
     // Credentials framed by hand from seeds and ids computed by independent BLAKE3 and Ed25519
-    // implementations: version, host seed, names, locket id, log id, relay.
-    const KNOWN: [&str; 2] = [
-        "00017ff809cce0b0cfcb2ebd5f94d649e73813d45917df89ca7d3d394cc407d4a003646576056465762d33\
-         208de09e6948c8f7d7bfe39eec074c41ccb4e248aead2e7b68c5a4923bb4d80b\
-         faeb64af5f1ca46a1dd03b87b0493da8a7b5b29d04f81cc060c0420134ce758b\
+    // implementations: version, level, seed, names, locket id, log id, relay. The host `dev-3`
+    // of `dev`, then its unit `runner`, each with a relay and without.
+    const KNOWN: [&str; 4] = [
+        "0004486f73748f822e972d5a922dba6b380b09421a67a7e2be286bdb2a5c6b77de446568cd54\
+         03646576056465762d33\
+         aad8bdad1a8c1dc813bc95e5484d1922365c380e137b6f8ea2d35820fd140d9d\
+         63de27f615711f75eadd7a9603116e90dbfad39112f08f03da89e320d5bf9999\
          011a68747470733a2f2f72656c61792e6578616d706c652e6f72672f",
-        "00017ff809cce0b0cfcb2ebd5f94d649e73813d45917df89ca7d3d394cc407d4a003646576056465762d33\
-         208de09e6948c8f7d7bfe39eec074c41ccb4e248aead2e7b68c5a4923bb4d80b\
-         faeb64af5f1ca46a1dd03b87b0493da8a7b5b29d04f81cc060c0420134ce758b\
+        "0004486f73748f822e972d5a922dba6b380b09421a67a7e2be286bdb2a5c6b77de446568cd54\
+         03646576056465762d33\
+         aad8bdad1a8c1dc813bc95e5484d1922365c380e137b6f8ea2d35820fd140d9d\
+         63de27f615711f75eadd7a9603116e90dbfad39112f08f03da89e320d5bf9999\
+         00",
+        "0004556e697430210c3ce9c53ae5d8c73b2e5b8911c48251734cc690aa9fb55a5e204ddb5cd2\
+         03646576056465762d33\
+         aad8bdad1a8c1dc813bc95e5484d1922365c380e137b6f8ea2d35820fd140d9d\
+         63de27f615711f75eadd7a9603116e90dbfad39112f08f03da89e320d5bf9999\
+         011a68747470733a2f2f72656c61792e6578616d706c652e6f72672f",
+        "0004556e697430210c3ce9c53ae5d8c73b2e5b8911c48251734cc690aa9fb55a5e204ddb5cd2\
+         03646576056465762d33\
+         aad8bdad1a8c1dc813bc95e5484d1922365c380e137b6f8ea2d35820fd140d9d\
+         63de27f615711f75eadd7a9603116e90dbfad39112f08f03da89e320d5bf9999\
          00",
     ];
 
-    // Offsets of the host seed, after the version, and of the locket's id, after the seed and
-    // the two names.
-    const SEED: usize = 1;
+    // Offsets of the seed, after the version and the level, and of the locket's id, after the
+    // seed and the two names.
+    const SEED: usize = 1 + 5;
     const LOCKET_ID: usize = SEED + 32 + 4 + 6;
 
-    // `KNOWN`'s host with no relay, its log id that of `dev-1`, the host holding the log.
-    const HOST_LOG: &str = "00017ff809cce0b0cfcb2ebd5f94d649e73813d45917df89ca7d3d394cc407d4a003646576056465762d33\
-         208de09e6948c8f7d7bfe39eec074c41ccb4e248aead2e7b68c5a4923bb4d80b\
-         9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93\
+    // `KNOWN`'s host with no relay, its log id that of `dev-1`, a host.
+    const HOST_LOG: &str = "0004486f73748f822e972d5a922dba6b380b09421a67a7e2be286bdb2a5c6b77de446568cd54\
+         03646576056465762d33\
+         aad8bdad1a8c1dc813bc95e5484d1922365c380e137b6f8ea2d35820fd140d9d\
+         8acfefca47b52507ec24d744a6ebe04909f2f0fa45bec56a7b7d700b1d8e39ef\
          00";
 
     // The credential of host `dev-3` in locket `dev` under the known-answer root.
-    fn known(relay: Option<&str>) -> (Seed<Root>, Credential) {
+    fn known(relay: Option<&str>) -> (Seed<Root>, Credential<Host>) {
         let root = fixture::known_root();
         let names = Names {
             locket: name("dev"),
@@ -289,7 +349,7 @@ mod tests {
     #[test]
     fn credential_naming_the_log_host_reads() {
         let bytes = Zeroizing::new(hex::decode(HOST_LOG).expect("the vector is hex"));
-        let read = Credential::try_from(bytes.as_slice()).expect("the vector decodes");
+        let read = Credential::<Host>::try_from(bytes.as_slice()).expect("the vector decodes");
         let (root, minted) = known(None);
         let host = root.child(&name("dev")).child(&name("dev-1")).id();
         assert_eq!(read.log().as_bytes(), host.as_bytes());
@@ -299,15 +359,13 @@ mod tests {
 
     #[test]
     fn credential_matches_the_known_answer() {
-        for (relay, bytes) in [Some("https://relay.example.org"), None]
-            .into_iter()
-            .zip(KNOWN)
-        {
+        let relays = [Some("https://relay.example.org"), None];
+        for (relay, bytes) in relays.into_iter().zip(&KNOWN[..2]) {
             let (root, credential) = known(relay);
-            assert_eq!(hex::encode(&*credential.to_bytes()), bytes);
+            assert_eq!(hex::encode(&*credential.to_bytes()), *bytes);
 
             let bytes = Zeroizing::new(hex::decode(bytes).expect("the vector is hex"));
-            let read = Credential::try_from(bytes.as_slice()).expect("the vector decodes");
+            let read = Credential::<Host>::try_from(bytes.as_slice()).expect("the vector decodes");
             let locket = root.child(&name("dev"));
             assert_eq!(read.seed().id(), locket.child(&name("dev-3")).id());
             assert_eq!(read.contents.names, credential.contents.names);
@@ -318,6 +376,30 @@ mod tests {
                 read.relay().map(|relay| relay.as_str()),
                 relay.map(|_| "https://relay.example.org/")
             );
+        }
+    }
+
+    // A unit's credential is its host's with the unit's seed, and reads as a unit's alone; a
+    // host's reads as a host's alone.
+    #[test]
+    fn unit_credential_matches_the_known_answer() {
+        let relays = [Some("https://relay.example.org"), None];
+        for (relay, bytes) in relays.into_iter().zip(&KNOWN[2..]) {
+            let (root, host) = known(relay);
+            let unit = host.unit(&name("runner"));
+            assert_eq!(hex::encode(&*unit.to_bytes()), *bytes);
+            let bytes = Zeroizing::new(hex::decode(bytes).expect("the vector is hex"));
+            let read = Credential::<Unit>::try_from(bytes.as_slice()).expect("the vector decodes");
+            let expected = root
+                .child(&name("dev"))
+                .child(&name("dev-3"))
+                .unit(&name("runner"));
+            assert_eq!(read.seed().id(), expected.id());
+            assert_eq!((read.locket(), read.log()), (host.locket(), host.log()));
+            let refused = Credential::<Host>::try_from(bytes.as_slice());
+            assert!(matches!(refused, Err(Error::Level { .. })), "{refused:?}");
+            let refused = Credential::<Unit>::try_from(host.to_bytes().as_slice());
+            assert!(matches!(refused, Err(Error::Level { .. })), "{refused:?}");
         }
     }
 
@@ -332,7 +414,8 @@ mod tests {
                 host: name(host),
             };
             let minted = Credential::new(&root, names, None);
-            Credential::try_from(minted.to_bytes().as_slice()).expect("the credential decodes")
+            Credential::<Host>::try_from(minted.to_bytes().as_slice())
+                .expect("the credential decodes")
         };
         let (three, four) = (boot("dev-3"), boot("dev-4"));
 
@@ -357,8 +440,12 @@ mod tests {
     #[test]
     fn malformed_bytes_fail_to_decode() {
         let bytes = known(Some("https://relay.example.org")).1.to_bytes();
-        let refused =
-            |bytes: &[u8]| matches!(Credential::try_from(bytes), Err(Error::Decode { .. }));
+        let refused = |bytes: &[u8]| {
+            matches!(
+                Credential::<Host>::try_from(bytes),
+                Err(Error::Decode { .. })
+            )
+        };
 
         // A locket name that is no DNS label: `dev` becomes `Dev`. The name's first byte
         // follows the version, the seed and the name's length.
@@ -381,13 +468,13 @@ mod tests {
     #[test]
     fn read_returns_the_credential_in_a_file() {
         let dir = tempfile::tempdir().expect("a temporary directory");
-        let path = dir.path().join(Credential::NAME);
-        let refusal = Credential::read(&path).expect_err("no file");
+        let path = dir.path().join(Credential::<Host>::NAME);
+        let refusal = Credential::<Host>::read(&path).expect_err("no file");
         assert!(matches!(refusal, Error::Io(_)), "{refusal}");
 
         let credential = known(Some("https://relay.example.org")).1;
         std::fs::write(&path, &*credential.to_bytes()).expect("writing the credential");
-        let read = Credential::read(&path).expect("the credential");
+        let read = Credential::<Host>::read(&path).expect("the credential");
         assert_eq!(read.to_bytes().as_slice(), credential.to_bytes().as_slice());
     }
 
@@ -404,7 +491,7 @@ mod tests {
             let relay = relay.map(|relay| relay.parse().expect("a relay's URL"));
             let minted = Credential::new(&root, names, relay);
             let bytes = minted.to_bytes();
-            let read = Credential::try_from(bytes.as_slice()).expect("the credential decodes");
+            let read = Credential::<Host>::try_from(bytes.as_slice()).expect("the credential decodes");
             prop_assert_eq!(read.seed().id(), minted.seed().id());
             prop_assert_eq!(&read.contents.names, &minted.contents.names);
             prop_assert_eq!(read.locket(), minted.locket());

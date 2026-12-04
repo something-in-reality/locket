@@ -11,7 +11,7 @@ use std::io::{self, Seek as _, SeekFrom, Write as _};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use identity::Credential;
+use identity::{Credential, Host};
 use nix::{Derivation, Output, StorePath};
 use serde::Deserialize;
 
@@ -59,7 +59,7 @@ struct Partition {
 /// # async fn disk(
 /// #     flake: &Flake<'_>,
 /// #     host: &declaration::Host,
-/// #     credential: identity::Credential,
+/// #     credential: identity::Credential<identity::Host>,
 /// #     dir: &Path,
 /// #     daemon: &mut nix::Daemon,
 /// # ) -> Result<(), Box<dyn std::error::Error>> {
@@ -107,7 +107,7 @@ impl Image {
     /// [`Error::Io`] when the image fails to read, the copy fails to write or to take its place,
     /// which includes a file already at `path`, and [`Error::Fat`] when the ESP fails to read or
     /// write as FAT.
-    pub fn stamp(&self, credential: &Credential, path: impl AsRef<Path>) -> Result<()> {
+    pub fn stamp(&self, credential: &Credential<Host>, path: impl AsRef<Path>) -> Result<()> {
         let path = path.as_ref();
         identity::file::create_new_from(self.disk(), path, 0o600, |disk| {
             write_credential(disk, self.esp.clone(), credential).map_err(|source| Error::Fat {
@@ -144,7 +144,7 @@ impl Output for Image {
 ///
 /// [`Error::Io`] when the file fails to write or a file is already at `path`, and [`Error::Fat`]
 /// when the volume fails to format or write.
-pub fn volume(credential: &Credential, path: impl AsRef<Path>) -> Result<()> {
+pub fn volume(credential: &Credential<Host>, path: impl AsRef<Path>) -> Result<()> {
     let path = path.as_ref();
     identity::file::create_new(path, 0o600, |file| {
         let fat = |file: &mut File| -> io::Result<()> {
@@ -181,14 +181,18 @@ fn esp(partitions: &Path) -> Result<Range<u64>> {
     })
 }
 
-/// Writes `credential` as the file [`Credential::NAME`] at the root of the FAT volume at `bytes`
+/// Writes `credential` as the file [`Credential::<Host>::NAME`] at the root of the FAT volume at `bytes`
 /// in `disk`, replacing any file of that name.
-fn write_credential(disk: &mut File, bytes: Range<u64>, credential: &Credential) -> io::Result<()> {
+fn write_credential(
+    disk: &mut File,
+    bytes: Range<u64>,
+    credential: &Credential<Host>,
+) -> io::Result<()> {
     disk.seek(SeekFrom::Start(0))?;
     let volume = fscommon::StreamSlice::new(disk, bytes.start, bytes.end)?;
     let fat = fatfs::FileSystem::new(volume, fatfs::FsOptions::new())?;
     {
-        let mut file = fat.root_dir().create_file(Credential::NAME)?;
+        let mut file = fat.root_dir().create_file(Credential::<Host>::NAME)?;
         file.truncate()?;
         file.write_all(&credential.to_bytes())?;
         file.flush()?;
@@ -230,10 +234,10 @@ mod tests {
             .iter()
             .map(|entry| entry.expect("an entry").file_name())
             .collect();
-        assert_eq!(names, [Credential::NAME]);
+        assert_eq!(names, [Credential::<Host>::NAME]);
         let mut held = Vec::new();
         fat.root_dir()
-            .open_file(Credential::NAME)
+            .open_file(Credential::<Host>::NAME)
             .expect("the credential's file")
             .read_to_end(&mut held)
             .expect("its bytes");

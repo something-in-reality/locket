@@ -20,7 +20,7 @@ pub enum Error {
         /// The host.
         host: EndpointId,
         /// What the connection refused.
-        source: iroh::endpoint::ConnectError,
+        source: net::Error,
     },
     /// The stream to the host failed to open after it connected.
     #[error("failed to open a stream to {host}")]

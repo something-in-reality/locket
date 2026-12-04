@@ -2,16 +2,14 @@
 //! and [`System::changes`], what differs between two systems'.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 
+use control::Grant;
 use declaration::File;
 use identity::{Name, UserName};
 use nix::{Daemon, StorePath};
 use provider::Requirements;
 use serde::{Deserialize, Serialize};
-use serde_with::{DeserializeFromStr, SerializeDisplay};
 
 use crate::error::{Error, Result};
 
@@ -77,102 +75,6 @@ pub struct Unit {
     /// What the unit may do in the locket.
     #[serde(flatten)]
     pub grant: Grant,
-}
-
-/// What a unit may do in the locket.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Grant {
-    /// The prefixes it appends to and tags blobs under.
-    pub append: Vec<Prefix>,
-    /// The prefixes it reads beside those.
-    pub read: Vec<Prefix>,
-    /// The protocols its endpoint serves to the locket's principals.
-    pub serves: Vec<Alpn>,
-}
-
-/// A prefix of topics: names joined by `/`, each an [`identity::Name`].
-///
-/// # Examples
-///
-/// ```
-/// use build::Prefix;
-///
-/// let prefix: Prefix = "notes/shared".parse()?;
-/// assert_eq!(prefix.to_string(), "notes/shared");
-/// for malformed in ["", "notes/", "/notes", "Notes", "notes//shared"] {
-///     assert!(malformed.parse::<Prefix>().is_err(), "{malformed}");
-/// }
-/// # Ok::<(), build::Error>(())
-/// ```
-#[derive(
-    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, SerializeDisplay, DeserializeFromStr,
-)]
-pub struct Prefix(Vec<Name>);
-
-impl Prefix {
-    /// Returns its names, in order.
-    #[must_use]
-    pub fn names(&self) -> &[Name] {
-        &self.0
-    }
-}
-
-impl FromStr for Prefix {
-    type Err = Error;
-
-    fn from_str(text: &str) -> Result<Self> {
-        let names: Option<Vec<Name>> = text.split('/').map(|name| name.parse().ok()).collect();
-        names.map(Prefix).ok_or_else(|| Error::Value {
-            expected: "prefix, names joined by `/`",
-            found: text.to_owned(),
-        })
-    }
-}
-
-impl fmt::Display for Prefix {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut names = self.0.iter();
-        if let Some(first) = names.next() {
-            write!(f, "{first}")?;
-        }
-        names.try_for_each(|name| write!(f, "/{name}"))
-    }
-}
-
-/// An application protocol, as TLS's ALPN names one: 1 to 255 bytes of printable ASCII.
-#[derive(
-    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, SerializeDisplay, DeserializeFromStr,
-)]
-pub struct Alpn(String);
-
-impl Alpn {
-    /// Returns the protocol's name as its bytes are sent.
-    #[must_use]
-    pub fn as_bytes(&self) -> &[u8] {
-        self.0.as_bytes()
-    }
-}
-
-impl FromStr for Alpn {
-    type Err = Error;
-
-    fn from_str(text: &str) -> Result<Self> {
-        let printable = text.bytes().all(|b| b.is_ascii_graphic());
-        if (1..=255).contains(&text.len()) && printable {
-            Ok(Alpn(text.to_owned()))
-        } else {
-            Err(Error::Value {
-                expected: "ALPN, 1 to 255 bytes of printable ASCII",
-                found: text.to_owned(),
-            })
-        }
-    }
-}
-
-impl fmt::Display for Alpn {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.pad(&self.0)
-    }
 }
 
 /// A filesystem of a NixOS host's fstab.

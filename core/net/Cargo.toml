@@ -1,0 +1,36 @@
+[package]
+name = "net"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# `Builder::loopback`: endpoints on loopback alone that find each other in process.
+test-utils = []
+
+[dependencies]
+# The address lookup of a locket with one relay.
+futures-util.workspace = true
+# A principal's key, the locket's relay and the signature an operator presents.
+identity.workspace = true
+iroh.workspace = true
+# The lazily dialled connection an irpc client sends its requests on.
+irpc.workspace = true
+# The TLS providers of every connection locket makes.
+rustls.workspace = true
+serde.workspace = true
+# `Alpn` through its `Display` and `FromStr`.
+serde_with.workspace = true
+thiserror.workspace = true
+# The bound of a connection's wait, and the presentations an operator holds open.
+tokio = { workspace = true, features = ["sync", "time"] }
+tracing.workspace = true
+
+[dev-dependencies]
+net = { path = ".", features = ["test-utils"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

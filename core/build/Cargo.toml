@@ -10,6 +10,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+# A unit's grant, as the `Declaration` records it.
+control.workspace = true
 declaration.workspace = true
 # A built image's ESP, written as FAT, and the volume that carries a credential.
 fatfs.workspace = true
@@ -22,8 +24,6 @@ provider.workspace = true
 serde.workspace = true
 # A system's `configuration.json`, a lock file, and systemd-repart's description of a disk.
 serde_json.workspace = true
-# `Prefix` and `Alpn` through their `Display` and `FromStr`.
-serde_with.workspace = true
 # The scratch directory nix locks the generated flake in.
 tempfile.workspace = true
 thiserror.workspace = true
@@ -31,5 +31,6 @@ thiserror.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
+log.workspace = true
 expect-test.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }

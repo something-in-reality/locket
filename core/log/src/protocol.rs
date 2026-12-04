@@ -1,8 +1,4 @@
-//! The log's wire protocol: irpc over an iroh connection, on each of [`crate::ALPNS`].
-//!
-//! The previous release's ALPN serves the same requests: its clients append on [`Protocol::Append`],
-//! which commits each payload as a batch of one, and this release's clients send
-//! [`Protocol::Commit`] only where the newest ALPN was negotiated.
+//! The log's wire protocol: irpc over an iroh connection, on [`crate::ALPN`].
 
 use std::ops::Range;
 
@@ -12,30 +8,21 @@ use serde::{Deserialize, Serialize};
 
 use crate::offset::Offset;
 use crate::record::Record;
+use crate::topic::Topic;
 
 /// The requests the log answers.
 #[rpc_requests(message = Message)]
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) enum Protocol {
-    /// Opens a stream of appends to `topic`, as the previous release's clients write.
-    ///
-    /// The log answers each [`Payload`]: [`Answer::Appended`] once stored, [`Answer::Conflict`]
-    /// if a conditional append's topic has moved past its end, or [`Answer::Refused`] if the
-    /// author does not write the topic. A store failure ends the stream unanswered.
-    #[rpc(tx = mpsc::Sender<Answer>, rx = mpsc::Receiver<Payload>)]
-    #[wrap(Append)]
-    Append {
-        /// The topic the stream appends to.
-        topic: String,
-    },
     /// Subscribes to `topic` from `from`.
     ///
-    /// A store failure ends the stream unanswered.
+    /// The log answers [`Item::Refused`] if the subscriber does not read the topic. A store
+    /// failure ends the stream unanswered.
     #[rpc(tx = mpsc::Sender<Item>)]
     #[wrap(Subscribe)]
     Subscribe {
         /// The topic.
-        topic: String,
+        topic: Topic,
         /// The first offset the subscriber reads.
         from: Offset,
         /// The id of the log the subscriber followed, if any.
@@ -43,7 +30,8 @@ pub(crate) enum Protocol {
     },
     /// Follows the log from `from`.
     ///
-    /// The log answers [`Followed::Opened`] or [`Followed::Refused`], then sends every record from
+    /// The log answers [`Followed::Opened`], or [`Followed::Refused`] if the endpoint does not
+    /// follow it, then sends every record from
     /// `from` in offset order, new records as they are stored. Once the log has ended on its
     /// store, it sends [`Followed::End`] after its last record, and the follower answers with the
     /// end once it leads from it. A store failure ends the stream.
@@ -67,32 +55,11 @@ pub(crate) enum Protocol {
     },
 }
 
-/// One append on a stream.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Payload {
-    /// The payload, encoded.
-    pub(crate) bytes: Vec<u8>,
-    /// For a conditional append, the offset the topic's records must end before.
-    pub(crate) end: Option<Offset>,
-}
-
-/// What the log answers one append.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum Answer {
-    /// The payload is stored at this offset.
-    Appended(Offset),
-    /// Nothing is stored: the conditional append's topic holds a record, at this offset, at or
-    /// after its end.
-    Conflict(Offset),
-    /// The append is refused, for the reason given.
-    Refused(String),
-}
-
 /// One record of a batch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Put {
     /// The record's topic.
-    pub(crate) topic: String,
+    pub(crate) topic: Topic,
     /// The payload, encoded.
     pub(crate) bytes: Vec<u8>,
     /// For a conditional record, the offset its topic's records must end before.

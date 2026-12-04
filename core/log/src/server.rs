@@ -10,10 +10,10 @@ use std::time::Duration;
 
 use futures_util::future::{self, Either};
 use identity::{EndpointId, Id, Report};
-use iroh::Endpoint;
 use iroh::endpoint::Connection;
-use iroh::protocol::{AcceptError, ProtocolHandler, RouterBuilder};
+use iroh::protocol::{AcceptError, ProtocolHandler};
 use irpc::WithChannels;
+use net::Endpoint;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 use tracing::{debug, info, warn};
@@ -22,10 +22,9 @@ use crate::client::{BACKOFF, Log};
 use crate::error::{Error, Result};
 use crate::offset::Offset;
 use crate::protocol::{
-    Answer, Append, Commit, Committed, Follow, Followed, Item, Message, Payload, Protocol, Put,
-    Subscribe,
+    Commit, Committed, Follow, Followed, Item, Message, Protocol, Put, Subscribe,
 };
-use crate::{ALPNS, Follower, MAX_TOPIC, dial};
+use crate::{ALPN, Authorizer, Follower};
 pub use store::Mode;
 use store::{READ, Store};
 
@@ -36,36 +35,30 @@ const DELIVERED: Duration = Duration::from_secs(5);
 /// How many requests wait for the server from a client in process.
 const QUEUE: usize = 64;
 
-/// How many appends of one stream wait in the store's queue for their answers.
+/// How many records a follower stores ahead of their acknowledgement by the store.
 const PIPELINE: usize = 256;
-
-/// Whether an author writes a topic, asked for each record of a batch.
-type Writes = dyn Fn(&EndpointId, &str) -> bool + Send + Sync;
-
-/// How an endpoint follows the log, if it does, asked for each follower's stream.
-type Follows = dyn Fn(&EndpointId) -> Option<Follower> + Send + Sync;
 
 /// The log's server: an iroh protocol handler over a fjall store.
 ///
-/// Every endpoint its host admits reads every topic; a topic nobody has written reads as empty.
-/// A batch is stored whole if its author writes each record's topic, asked as it arrives, and
-/// stored not at all otherwise. A record's author is the endpoint of the connection it arrived on, and its time the log's clock, which never
-/// decreases. The server holds every record.
+/// Each request is put to the server's [`Authorizer`] as it arrives, for the endpoint of the
+/// connection it arrived on, its principal: a batch is stored whole if its principal appends to
+/// each record's topic and stored not at all otherwise; a subscription is opened if its principal
+/// reads the topic; a follower's stream is opened as its principal follows the log. A topic
+/// nobody has written reads as empty. A record's author is its principal, and its time the log's
+/// clock, which never decreases. The server holds every record.
 ///
 /// # Examples
 ///
-/// The log's host, serving the log on its endpoint until its store stops writing, with one
-/// writer of every topic:
+/// The log's host, serving the log on its endpoint until its store stops writing, as
+/// `authorizer` admits:
 ///
 /// ```no_run
-/// use iroh::Endpoint;
-/// use iroh::protocol::Router;
+/// use log::Authorizer;
 /// use log::server::Server;
 ///
-/// # async fn serve(endpoint: Endpoint) -> log::Result<()> {
-/// let writer = endpoint.id();
-/// let server = Server::open("/var/lib/locket/log", move |author, _| *author == writer)?;
-/// let router = server.route(Router::builder(endpoint)).spawn();
+/// # async fn serve(endpoint: net::Endpoint, authorizer: impl Authorizer) -> log::Result<()> {
+/// let server = Server::open("/var/lib/locket/log", authorizer)?;
+/// let router = endpoint.router().accept(log::ALPN, server.clone()).spawn();
 /// server.closed().await;
 /// router.shutdown().await.ok();
 /// # Ok(())
@@ -73,14 +66,13 @@ type Follows = dyn Fn(&EndpointId) -> Option<Follower> + Send + Sync;
 /// ```
 ///
 /// The log is replicated as Kafka replicates a partition. A store leads the log, follows it as a
-/// replica, or has ended it ([`Mode`]). A follower, an endpoint [`Server::follows`] admits, reads
+/// replica, or has ended it ([`Mode`]). A follower, an endpoint [`Authorizer::follows`] admits, reads
 /// every record from an offset and each as it is stored; once the log has ended on the leader's
 /// store, the successor reads the end marker and leads from it, and each replica follows it
 /// there.
 #[derive(Clone)]
 pub struct Server {
-    writes: Arc<Writes>,
-    follows: Arc<Follows>,
+    authorizer: Arc<dyn Authorizer>,
     store: Store,
     caught_up: watch::Sender<usize>,
     acknowledged: watch::Sender<Option<Offset>>,
@@ -95,39 +87,20 @@ impl fmt::Debug for Server {
 }
 
 impl Server {
-    /// Opens or creates the store in `dir`, storing each append whose author `writes` its topic.
+    /// Opens or creates the store in `dir`, serving each request `authorizer` admits.
     ///
     /// # Errors
     ///
     /// [`Error::Store`](crate::Error::Store) if the store cannot be opened, and
     /// [`Error::Layout`](crate::Error::Layout) or [`Error::Entry`](crate::Error::Entry) if it
     /// holds other than what it writes.
-    pub fn open(
-        dir: impl AsRef<Path>,
-        writes: impl Fn(&EndpointId, &str) -> bool + Send + Sync + 'static,
-    ) -> Result<Server> {
+    pub fn open(dir: impl AsRef<Path>, authorizer: impl Authorizer) -> Result<Server> {
         Ok(Server {
-            writes: Arc::new(writes),
-            follows: Arc::new(|_| None),
+            authorizer: Arc::new(authorizer),
             store: Store::open(dir.as_ref())?,
             caught_up: watch::Sender::new(0),
             acknowledged: watch::Sender::new(None),
         })
-    }
-
-    /// Returns the server with each follower's stream authorized by `follows` as it opens, which
-    /// answers how the endpoint follows the log, or `None` for one that does not.
-    ///
-    /// Without it the log has no follower.
-    #[must_use]
-    pub fn follows(
-        self,
-        follows: impl Fn(&EndpointId) -> Option<Follower> + Send + Sync + 'static,
-    ) -> Server {
-        Server {
-            follows: Arc::new(follows),
-            ..self
-        }
     }
 
     /// Returns the server with its store on `machine`, an identity of the machine that holds no
@@ -163,14 +136,6 @@ impl Server {
         Store::exists(dir.as_ref())
     }
 
-    /// Returns `router` accepting the log on each of [`ALPNS`].
-    #[must_use]
-    pub fn route(&self, router: RouterBuilder) -> RouterBuilder {
-        ALPNS
-            .iter()
-            .fold(router, |router, alpn| router.accept(*alpn, self.clone()))
-    }
-
     /// Returns the store's mode.
     #[must_use]
     pub fn mode(&self) -> Mode {
@@ -198,7 +163,7 @@ impl Server {
         if let Mode::Ended(_) = self.mode() {
             self.store.follow().await?;
         }
-        let client = dial(endpoint, log).client();
+        let client = endpoint.client(EndpointId::from(log), ALPN);
         let mut backoff = BACKOFF;
         let mut keyspaces = HashMap::new();
         'follow: loop {
@@ -319,7 +284,6 @@ impl Server {
     /// Answers one request of `author`'s.
     async fn handle(self, author: EndpointId, message: Message) {
         match message {
-            Message::Append(append) => self.append(author, append).await,
             Message::Commit(commit) => self.commit(author, commit).await,
             Message::Subscribe(subscribe) => self.subscribe(author, subscribe).await,
             Message::Follow(follow) => self.follow_stream(author, follow).await,
@@ -341,7 +305,7 @@ impl Server {
             mut rx,
             ..
         } = follow;
-        let Some(follower) = (self.follows)(&author) else {
+        let Some(follower) = self.authorizer.follows(&author) else {
             let reason = format!("`{author}` not permitted to follow log");
             tx.send(Followed::Refused(reason)).await.ok();
             return;
@@ -419,56 +383,9 @@ impl Server {
         }
     }
 
-    /// Answers each payload of the previous release's stream of appends `author` sends, in
-    /// order, each committed as a batch of one ([`Server::submit`]). Payloads are queued as they
-    /// arrive, so those sent together commit together. A store failure ends the stream
-    /// unanswered, and the writer sends again on another.
-    async fn append(&self, author: EndpointId, append: WithChannels<Append, Protocol>) {
-        let WithChannels {
-            inner: Append { topic },
-            tx,
-            mut rx,
-            ..
-        } = append;
-        let (queued, mut queue) = mpsc::channel(PIPELINE);
-        let queueing = async {
-            // The queue closes as the stream of payloads ends, which ends the answering.
-            let queued = queued;
-            while let Ok(Some(Payload { bytes, end })) = rx.recv().await {
-                let topic = topic.clone();
-                let answer = self.submit(author, vec![Put { topic, bytes, end }]).await;
-                if queued.send(answer).await.is_err() {
-                    return;
-                }
-            }
-        };
-        let answering = async {
-            let tx = tx;
-            while let Some(answer) = queue.recv().await {
-                let answer = match answer.await {
-                    Ok(Committed::Stored(offsets)) => Answer::Appended(offsets.start),
-                    Ok(Committed::Conflict { newest, .. }) => Answer::Conflict(newest),
-                    Ok(Committed::Refused(reason)) => Answer::Refused(reason),
-                    Err(Error::Unwritable { reason }) => {
-                        debug!(%author, topic, reason, "append refused");
-                        return;
-                    }
-                    Err(error) => {
-                        warn!(%author, topic, error = %Report::new(&error), "failed to store append");
-                        return;
-                    }
-                };
-                if tx.send(answer).await.is_err() {
-                    return;
-                }
-            }
-        };
-        tokio::join!(queueing, answering);
-    }
-
     /// Queues `author`'s batch, `puts`, in the store, and returns the future of its answer.
     ///
-    /// The batch is refused, and nothing stored, if it is empty or `author` does not write a
+    /// The batch is refused, and nothing stored, if it is empty or `author` does not append to a
     /// record's topic; each topic's keyspace opens once every record is authorized.
     async fn submit(
         &self,
@@ -479,17 +396,15 @@ impl Server {
             Some(String::from("an empty batch"))
         } else {
             puts.iter().find_map(|Put { topic, .. }| {
-                refusal(topic).or_else(|| {
-                    let writes = (self.writes)(&author, topic);
-                    (!writes).then(|| format!("`{author}` not permitted to write `{topic}`"))
-                })
+                let appends = self.authorizer.appends(&author, topic);
+                (!appends).then(|| format!("`{author}` not permitted to append to `{topic}`"))
             })
         };
         if let Some(reason) = refusal {
             return Either::Left(future::ready(Ok(Committed::Refused(reason))));
         }
         let stored = puts.into_iter().map(|Put { topic, bytes, end }| {
-            let keyspace = self.store.keyspace(&topic)?;
+            let keyspace = self.store.keyspace(topic.as_str())?;
             Ok(store::Put {
                 keyspace,
                 payload: bytes,
@@ -511,15 +426,17 @@ impl Server {
     /// a replica does after its leader's restore, it sends the reset and the new log's records
     /// from the first offset in the same way.
     ///
-    /// A subscription never creates storage. A store failure ends the stream unanswered, and the
-    /// subscriber subscribes again.
+    /// A subscription a principal that does not read the topic opens is refused. A subscription
+    /// never creates storage. A store failure ends the stream unanswered, and the subscriber
+    /// subscribes again.
     async fn subscribe(&self, author: EndpointId, subscribe: WithChannels<Subscribe, Protocol>) {
         let WithChannels {
             inner: Subscribe { topic, from, log },
             tx,
             ..
         } = subscribe;
-        if let Some(reason) = refusal(&topic) {
+        if !self.authorizer.reads(&author, &topic) {
+            let reason = format!("`{author}` not permitted to read `{topic}`");
             tx.send(Item::Refused(reason)).await.ok();
             return;
         }
@@ -543,10 +460,10 @@ impl Server {
                     return;
                 }
             }
-            let records = match self.store.read(&topic, next, history).await {
+            let records = match self.store.read(topic.as_str(), next, history).await {
                 Ok(records) => records,
                 Err(error) => {
-                    warn!(%author, topic, error = %Report::new(&error), "failed to read store");
+                    warn!(%author, %topic, error = %Report::new(&error), "failed to read store");
                     return;
                 }
             };
@@ -638,7 +555,7 @@ pub enum Asked {
 /// Asks the log at `log`, dialled with `endpoint`, whether it takes the endpoint as its
 /// follower, waiting at most `bound`.
 pub async fn ask(endpoint: &Endpoint, log: Id<identity::Log>, bound: Duration) -> Asked {
-    let client = dial(endpoint, log).client();
+    let client = endpoint.client(EndpointId::from(log), ALPN);
     let from = Offset::from(u64::MAX);
     let asked = async {
         let (_acknowledge, mut followed) =
@@ -650,13 +567,6 @@ pub async fn ask(endpoint: &Endpoint, log: Id<identity::Log>, bound: Duration) -
         Ok(Some(Followed::Refused(_))) => Asked::Refused,
         Ok(_) | Err(_) => Asked::Unanswered,
     }
-}
-
-/// Returns why the log refuses `topic` as a name, if it does: a topic is 1 to [`MAX_TOPIC`]
-/// bytes.
-fn refusal(topic: &str) -> Option<String> {
-    (topic.is_empty() || topic.len() > MAX_TOPIC)
-        .then(|| format!("invalid topic `{topic}`: must be 1 to {MAX_TOPIC} bytes"))
 }
 
 impl ProtocolHandler for Server {
@@ -690,17 +600,12 @@ impl ProtocolHandler for Server {
 
 #[cfg(test)]
 mod tests {
-    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-
     use futures_util::future;
-    use futures_util::stream::BoxStream;
-    use iroh::address_lookup::memory::MemoryLookup;
-    use iroh::address_lookup::{self, AddressLookup};
     use iroh::protocol::Router;
     use irpc::channel::mpsc;
 
     use super::*;
-    use crate::{Batch, Record};
+    use crate::{Batch, Record, Topic};
 
     /// A payload of the test's topic.
     #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -711,21 +616,18 @@ mod tests {
     }
 
     impl crate::Payload for Note {
-        const TOPIC: &'static str = "note";
+        const TOPIC: Topic = Topic::from_static("note");
     }
 
     // Batches committed together are each stored whole at consecutive offsets, and committed in
     // groups: the log's end moves fewer times than once for each four batches.
     #[tokio::test(flavor = "multi_thread")]
     async fn batches_committed_together_commit_in_groups() {
+        let network = net::Loopback::stable();
         const COUNT: u32 = 512;
         let dir = tempfile::tempdir().expect("a directory");
-        let endpoint = Endpoint::builder(iroh::endpoint::presets::Minimal)
-            .relay_mode(iroh::RelayMode::Disabled)
-            .bind()
-            .await
-            .expect("an endpoint");
-        let server = Server::open(dir.path(), |_, _| true).expect("the store");
+        let endpoint = bound(&network, 1).await;
+        let server = Server::open(dir.path(), Admits(everyone, nobody)).expect("the store");
         let mut end = server.store.end();
         let commits = tokio::spawn(async move {
             let mut commits = 0;
@@ -768,8 +670,14 @@ mod tests {
     async fn catch_up_follows_the_records_stored_as_the_subscription_opens() {
         let dir = tempfile::tempdir().expect("a directory");
         let author = identity::SecretKey::from_bytes(&[2; 32]).public();
-        let server =
-            Server::open(dir.path(), move |writer, _| *writer == author).expect("the store");
+        let server = Server::open(
+            dir.path(),
+            Admits(
+                move |writer: &EndpointId, _: &Topic| *writer == author,
+                nobody,
+            ),
+        )
+        .expect("the store");
         let keyspace = server.store.keyspace("note").expect("the topic's keyspace");
         let append = || async {
             let put = store::Put {
@@ -789,7 +697,7 @@ mod tests {
 
         let (tx, mut items) = mpsc::channel(1);
         let subscribe = Subscribe {
-            topic: "note".to_owned(),
+            topic: Topic::from_static("note"),
             from: Offset::default(),
             log: None,
         };
@@ -819,13 +727,41 @@ mod tests {
         subscription.await.expect("the subscription ends");
     }
 
-    /// Serves `server` on `endpoint` on each of `alpns`.
-    fn serve(server: &Server, endpoint: Endpoint, alpns: &[&'static [u8]]) -> Router {
-        let router = Router::builder(endpoint);
-        let router = alpns
-            .iter()
-            .fold(router, |router, alpn| router.accept(*alpn, server.clone()));
-        router.spawn()
+    /// Serves `server` on `endpoint`.
+    fn serve(server: &Server, endpoint: Endpoint) -> Router {
+        endpoint.router().accept(ALPN, server.clone()).spawn()
+    }
+
+    /// An authorizer whose first function answers appends and second following, and that lets
+    /// every principal read.
+    struct Admits<A, F>(A, F);
+
+    impl<A, F> Authorizer for Admits<A, F>
+    where
+        A: Fn(&EndpointId, &Topic) -> bool + Send + Sync + 'static,
+        F: Fn(&EndpointId) -> Option<Follower> + Send + Sync + 'static,
+    {
+        fn appends(&self, principal: &EndpointId, topic: &Topic) -> bool {
+            (self.0)(principal, topic)
+        }
+
+        fn reads(&self, _: &EndpointId, _: &Topic) -> bool {
+            true
+        }
+
+        fn follows(&self, principal: &EndpointId) -> Option<Follower> {
+            (self.1)(principal)
+        }
+    }
+
+    /// Lets every principal append.
+    fn everyone(_: &EndpointId, _: &Topic) -> bool {
+        true
+    }
+
+    /// Lets no principal follow.
+    fn nobody(_: &EndpointId) -> Option<Follower> {
+        None
     }
 
     /// Returns the id of the log whose key is the key of 1.
@@ -837,103 +773,11 @@ mod tests {
             .expect("an id")
     }
 
-    // A log's host serving the previous release's ALPN alone takes a batch of one record, on its
-    // stream of appends, conditional or not, and refuses a batch of two, storing nothing; a host
-    // serving both takes the batch of two.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn previous_release_takes_a_batch_of_one() {
-        let lookup = MemoryLookup::new();
-        let dir = tempfile::tempdir().expect("a directory");
-        let server = Server::open(dir.path(), |_, _| true).expect("the store");
-        let two = Batch::new().put(&Note(1)).put(&Note(2)).clone();
-
-        let router = serve(&server, bound(1, &lookup).await, &ALPNS[1..]);
-        let writer = Log::new(bound(3, &lookup).await, log_id()).writer();
-        let first = Batch::new().put_after(&Note(0), None).clone();
-        let one = writer.commit(&first).await.expect("a batch of one");
-        assert_eq!(one, Offset::from(0)..Offset::from(1));
-        let stale = writer.commit(Batch::new().put_after(&Note(1), None)).await;
-        assert!(
-            matches!(stale, Err(Error::Conflict { expected: None, found }) if found == one.start),
-            "{stale:?}"
-        );
-        let refused = writer.commit(&two).await;
-        assert!(matches!(refused, Err(Error::Refused { .. })), "{refused:?}");
-        assert_eq!(*server.store.end().borrow(), Offset::from(1));
-        router.shutdown().await.expect("the router stops");
-
-        let router = serve(&server, bound(1, &lookup).await, &ALPNS);
-        let writer = Log::new(bound(4, &lookup).await, log_id()).writer();
-        let both = writer.commit(&two).await.expect("a batch of two");
-        assert_eq!(both, Offset::from(1)..Offset::from(3));
-        router.shutdown().await.expect("the router stops");
-    }
-
-    /// Binds an endpoint under `key` on loopback alone, found through `lookup`.
-    async fn bound(key: u8, lookup: &MemoryLookup) -> Endpoint {
-        bound_at(key, lookup, lookup.clone(), LOOPBACK).await
-    }
-
-    /// Any port of the loopback address.
-    const LOOPBACK: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
-
-    /// Binds an endpoint under `key` at `at`, on loopback, found through `lookup` and finding
-    /// others through `resolver`.
-    async fn bound_at(
-        key: u8,
-        lookup: &MemoryLookup,
-        resolver: impl AddressLookup,
-        at: SocketAddr,
-    ) -> Endpoint {
-        let endpoint = Endpoint::builder(iroh::endpoint::presets::Minimal)
-            .secret_key(identity::SecretKey::from_bytes(&[key; 32]))
-            .relay_mode(iroh::RelayMode::Disabled)
-            .clear_ip_transports()
-            .bind_addr(at)
-            .expect("a loopback address")
-            .address_lookup(resolver)
-            .bind()
-            .await
-            .expect("an endpoint");
-        lookup.add_endpoint_info(endpoint.addr());
-        endpoint
-    }
-
-    /// Returns the address `endpoint` is bound at, where the log's endpoint binds again after a
-    /// restart ([`rebound`]).
-    fn address(endpoint: &Endpoint) -> SocketAddr {
-        endpoint.bound_sockets()[0]
-    }
-
-    /// Binds the endpoint of `key` again at `at`, once the endpoint bound there before has
-    /// released it.
-    ///
-    /// A log host's endpoint keeps its address, its relay's URL, across restarts, so a dial begun
-    /// while the host is down reaches it once it is back; `at` stands for that address.
-    async fn rebound(key: u8, lookup: &MemoryLookup, at: SocketAddr) -> Endpoint {
-        while std::net::UdpSocket::bind(at).is_err() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        bound_at(key, lookup, lookup.clone(), at).await
-    }
-
-    /// The address lookup of `lookup` that counts each resolve, which iroh asks at each dial
-    /// that has no open connection to the endpoint.
-    #[derive(Debug)]
-    struct Counted {
-        lookup: MemoryLookup,
-        resolves: watch::Sender<usize>,
-    }
-
-    impl AddressLookup for Counted {
-        fn resolve(
-            &self,
-            endpoint: EndpointId,
-        ) -> Option<BoxStream<'static, Result<address_lookup::Item, address_lookup::Error>>>
-        {
-            self.resolves.send_modify(|count| *count += 1);
-            self.lookup.resolve(endpoint)
-        }
+    /// Binds an endpoint under `key` on `network`.
+    async fn bound(network: &net::Loopback, key: u8) -> Endpoint {
+        let key = identity::SecretKey::from_bytes(&[key; 32]);
+        let builder = net::Builder::new(key, None).loopback(network);
+        builder.bind().await.expect("an endpoint")
     }
 
     // A replica follows the log without its end marker: it holds every record its leader
@@ -941,12 +785,12 @@ mod tests {
     // the log's key the replica follows it there, holding the records the successor stores.
     #[tokio::test(flavor = "multi_thread")]
     async fn replica_follows_the_log_across_a_hand_over() {
-        let lookup = MemoryLookup::new();
+        let network = net::Loopback::stable();
         let dirs: Vec<_> = (0..3)
             .map(|_| tempfile::tempdir().expect("a directory"))
             .collect();
         let log = log_id();
-        let (successor, replica) = (bound(3, &lookup).await, bound(4, &lookup).await);
+        let (successor, replica) = (bound(&network, 3).await, bound(&network, 4).await);
         let (named, copying) = (successor.id(), replica.id());
         let follows = move |endpoint: &EndpointId| match *endpoint {
             endpoint if endpoint == named => Some(Follower::Successor),
@@ -964,9 +808,7 @@ mod tests {
             }
         };
 
-        let leader = Server::open(dirs[0].path(), |_, _| true)
-            .expect("the store")
-            .follows(follows);
+        let leader = Server::open(dirs[0].path(), Admits(everyone, follows)).expect("the store");
         let writer = leader.client(&successor).writer();
         let notes = Batch::new()
             .put(&Note(0))
@@ -974,17 +816,14 @@ mod tests {
             .put(&Note(2))
             .clone();
         writer.commit(&notes).await.expect("the batch");
-        let endpoint = bound(1, &lookup).await;
-        let at = address(&endpoint);
-        let router = serve(&leader, endpoint, &ALPNS);
+        let endpoint = bound(&network, 1).await;
+        let router = serve(&leader, endpoint);
         let stores: Vec<_> = dirs[1..]
             .iter()
             .map(|dir| {
                 let path = dir.path().join("log");
                 Server::create_replica(&path).expect("the replica");
-                Server::open(&path, |_, _| true)
-                    .expect("the replica's store")
-                    .follows(follows)
+                Server::open(&path, Admits(everyone, follows)).expect("the replica's store")
             })
             .collect();
         let (next, copy) = (stores[0].clone(), stores[1].clone());
@@ -1008,7 +847,7 @@ mod tests {
         assert!(!following.is_finished(), "the replica read no end marker");
         assert_eq!(copy.mode(), Mode::Replica);
 
-        let router = serve(&next, rebound(1, &lookup, at).await, &ALPNS);
+        let router = serve(&next, bound(&network, 1).await);
         let writer = next.client(&successor).writer();
         writer
             .commit(Batch::new().put(&Note(3)))
@@ -1024,29 +863,23 @@ mod tests {
     // again from the first offset; each holds the snapshot's records and those stored after.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_restored_log_is_followed_again_from_its_first_offset() {
-        let lookup = MemoryLookup::new();
+        let network = net::Loopback::stable();
         let (store, snapshot, replica_dir) = (
             tempfile::tempdir().expect("a directory"),
             tempfile::tempdir().expect("a directory"),
             tempfile::tempdir().expect("a directory"),
         );
         let log = log_id();
-        let (resolves, mut resolved) = watch::channel(0);
-        let counted = Counted {
-            lookup: lookup.clone(),
-            resolves,
-        };
-        let process = bound(3, &lookup).await;
-        let replica = bound_at(4, &lookup, counted, LOOPBACK).await;
+        let process = bound(&network, 3).await;
+        let replica = bound(&network, 4).await;
         let copying = replica.id();
         let follows =
             move |endpoint: &EndpointId| (*endpoint == copying).then_some(Follower::Replica);
         let leader = |dir: &Path, machine| {
-            Server::open(dir, |_, _| true)
+            Server::open(dir, Admits(everyone, follows))
                 .expect("the store")
                 .machine(Some(machine))
                 .expect("the machine")
-                .follows(follows)
         };
         let notes = |fold: &watch::Receiver<Vec<Record<Note>>>| {
             fold.borrow()
@@ -1072,14 +905,11 @@ mod tests {
         };
 
         let first = leader(store.path(), "first");
-        let endpoint = bound(1, &lookup).await;
-        let at = address(&endpoint);
-        let router = serve(&first, endpoint, &ALPNS);
+        let endpoint = bound(&network, 1).await;
+        let router = serve(&first, endpoint);
         let path = replica_dir.path().join("log");
         Server::create_replica(&path).expect("the replica");
-        let copy = Server::open(&path, |_, _| true)
-            .expect("the replica's store")
-            .follows(follows);
+        let copy = Server::open(&path, Admits(everyone, follows)).expect("the replica's store");
         let following = tokio::spawn({
             let copy = copy.clone();
             async move { copy.follow(&replica, log).await }
@@ -1090,15 +920,14 @@ mod tests {
             .commit(Batch::new().put(&Note(0)))
             .await
             .expect("a batch");
-        resolved.borrow_and_update();
         router.shutdown().await.expect("the router stops");
         drop((router, first));
         copied(store.path(), snapshot.path()).await;
         // The replica dials the log while it is down.
-        resolved.changed().await.expect("the replica's lookup");
+        tokio::time::sleep(Duration::from_millis(200)).await;
 
         let first = leader(store.path(), "first");
-        let router = serve(&first, rebound(1, &lookup, at).await, &ALPNS);
+        let router = serve(&first, bound(&network, 1).await);
         writer
             .commit(Batch::new().put(&Note(1)))
             .await
@@ -1109,7 +938,7 @@ mod tests {
             .expect("the fold");
         assert_eq!(notes(&fold), [0, 1]);
         let copied_fold = copy
-            .client(&bound(5, &lookup).await)
+            .client(&bound(&network, 5).await)
             .fold(Vec::<Record<Note>>::push)
             .await
             .expect("the replica's fold");
@@ -1119,7 +948,7 @@ mod tests {
         released(store.path()).await;
 
         let restored = leader(snapshot.path(), "second");
-        let router = serve(&restored, rebound(1, &lookup, at).await, &ALPNS);
+        let router = serve(&restored, bound(&network, 1).await);
         writer
             .commit(Batch::new().put(&Note(2)))
             .await
@@ -1181,21 +1010,19 @@ mod tests {
     // at that end, acknowledges it, and the leader hands over.
     #[tokio::test(flavor = "multi_thread")]
     async fn end_marker_delivered_again_is_acknowledged_again() {
-        let lookup = MemoryLookup::new();
+        let network = net::Loopback::stable();
         let (first, second) = (
             tempfile::tempdir().expect("a directory"),
             tempfile::tempdir().expect("a directory"),
         );
         let replica = second.path().join("log");
         let log = log_id();
-        let follower = bound(3, &lookup).await;
+        let follower = bound(&network, 3).await;
         let followed = follower.id();
 
         let successor =
             move |endpoint: &EndpointId| (*endpoint == followed).then_some(Follower::Successor);
-        let leader = Server::open(first.path(), |_, _| true)
-            .expect("the store")
-            .follows(successor);
+        let leader = Server::open(first.path(), Admits(everyone, successor)).expect("the store");
         let writer = leader.client(&follower).writer();
         let notes = Batch::new()
             .put(&Note(0))
@@ -1205,9 +1032,9 @@ mod tests {
         writer.commit(&notes).await.expect("the batch");
         let end = leader.store.end_log().await.expect("the log ends");
         assert_eq!(end, Offset::from(3));
-        let router = serve(&leader, bound(1, &lookup).await, &ALPNS);
+        let router = serve(&leader, bound(&network, 1).await);
         Server::create_replica(&replica).expect("the replica");
-        let copy = Server::open(&replica, |_, _| true).expect("the replica's store");
+        let copy = Server::open(&replica, Admits(everyone, nobody)).expect("the replica's store");
         let ended = copy.follow(&follower, log).await.expect("the follow");
         assert_eq!(ended.end(), end);
         drop(ended);
@@ -1217,14 +1044,14 @@ mod tests {
         drop((router, leader, writer));
         // The store unlocks once the tasks and the writer thread that hold it have ended.
         let reopened = loop {
-            match Server::open(first.path(), |_, _| true) {
+            match Server::open(first.path(), Admits(everyone, successor)) {
                 Ok(reopened) => break reopened,
                 Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
             }
         };
-        let leader = reopened.follows(successor);
+        let leader = reopened;
         assert_eq!(leader.mode(), Mode::Ended(end));
-        let router = serve(&leader, bound(1, &lookup).await, &ALPNS);
+        let router = serve(&leader, bound(&network, 1).await);
         let handing = tokio::spawn({
             let leader = leader.clone();
             async move { leader.hand_over(crate::ANSWER).await }

@@ -7,6 +7,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::offset::Offset;
+use crate::topic::Topic;
 
 /// The payloads of one topic: a persisted [`Format`], named by its topic.
 ///
@@ -27,12 +28,12 @@ use crate::offset::Offset;
 /// }
 ///
 /// impl Payload for Note {
-///     const TOPIC: &'static str = "note";
+///     const TOPIC: log::Topic = log::Topic::from_static("note");
 /// }
 /// ```
 pub trait Payload: Format + Send + 'static {
     /// The topic the payloads are appended to.
-    const TOPIC: &'static str;
+    const TOPIC: Topic;
 }
 
 /// A payload of `T`'s format, undecoded.
@@ -55,7 +56,7 @@ pub trait Payload: Format + Send + 'static {
 /// }
 ///
 /// impl Payload for Note {
-///     const TOPIC: &'static str = "note";
+///     const TOPIC: log::Topic = log::Topic::from_static("note");
 /// }
 ///
 /// let read = Undecoded::<Note>::decode(&Note("hello".into()).encode())?;
@@ -102,7 +103,7 @@ impl<T: Format> Format for Undecoded<T> {
 }
 
 impl<T: Payload> Payload for Undecoded<T> {
-    const TOPIC: &'static str = T::TOPIC;
+    const TOPIC: Topic = T::TOPIC;
 }
 
 /// A payload as the log stores it, with its offset, time and author.
