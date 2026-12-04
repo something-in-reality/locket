@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use identity::EndpointId;
-use iroh::Endpoint;
+use net::Endpoint;
 use russh::client::{self, Handle, Msg};
 use russh::keys::{PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
 use russh::{Channel, ChannelMsg, Disconnect, Preferred, Pty, Sig, kex};
@@ -58,7 +58,7 @@ pub async fn open(
     host: EndpointId,
 ) -> Result<impl AsyncRead + AsyncWrite + Unpin + Send + 'static + use<>> {
     let connection = endpoint
-        .connect(host, crate::ALPN)
+        .connect(host, &crate::ALPN)
         .await
         .map_err(|source| Error::Connect { host, source })?;
     let (send, recv) = connection
@@ -80,7 +80,7 @@ pub async fn open(
 /// ```no_run
 /// use identity::{Locket, Seed};
 ///
-/// # async fn run(endpoint: iroh::Endpoint, locket: Seed<Locket>) -> ssh::Result<()> {
+/// # async fn run(endpoint: net::Endpoint, locket: Seed<Locket>) -> ssh::Result<()> {
 /// let host = locket.child(&"dev-3".parse().expect("a name"));
 /// let stream = ssh::open(&endpoint, host.id().into()).await?;
 /// let session = ssh::Session::connect(stream, &ssh::Keys::from(&host), "root").await?;

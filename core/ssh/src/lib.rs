@@ -52,7 +52,7 @@ pub use server::Server;
 pub use session::{Exit, Session, open};
 
 /// The ALPN of ssh: one SSH connection on each stream.
-pub const ALPN: &[u8] = b"locket/ssh/0";
+pub const ALPN: net::Alpn = net::Alpn::from_static("locket/ssh/1");
 
 /// The store path of the OpenSSH in locket's closure.
 const OPENSSH: &str = env!("LOCKET_OPENSSH");

@@ -16,6 +16,8 @@ futures-util.workspace = true
 # The log of a bucket's failures.
 identity.workspace = true
 iroh.workspace = true
+# The endpoint the store is served on and dials from, and the TLS of its bucket's client.
+net.workspace = true
 # The store, on disk and in memory, and the protocol that serves it.
 iroh-blobs = { workspace = true, features = ["fs-store"] }
 # The error iroh-blobs' tag requests answer with.
@@ -27,7 +29,7 @@ object_store = { version = "0.14.2", default-features = false, features = [
   "reqwest",
   "aws-lc-rs",
 ] }
-# Cloud Storage's HTTP client: rustls on `identity::tls`'s provider with the Mozilla roots, as
+# Cloud Storage's HTTP client: rustls on `net::tls`'s provider with the Mozilla roots, as
 # `provision`'s.
 reqwest = { version = "0.13", default-features = false, features = [
   "rustls-no-provider",
@@ -57,6 +59,8 @@ async-trait = "0.1"
 # The file the integration test publishes, generated and compared by its hash.
 blake3.workspace = true
 tempfile.workspace = true
+# Endpoints on loopback.
+net = { workspace = true, features = ["test-utils"] }
 # `test-util`: paused time, under which a stalled restore passes its bound at once.
 tokio = { workspace = true, features = ["fs", "macros", "rt-multi-thread", "sync", "test-util", "time"] }
 # The events a store emits as it opens, collected.

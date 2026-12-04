@@ -6,14 +6,15 @@ use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use identity::{Backoff, EndpointId, Format, Id, Report};
-use iroh::Endpoint;
+use identity::{EndpointId, Format, Id, Report};
 use irpc::channel::mpsc;
+use net::Endpoint;
+use net::{ANSWER, Backoff};
 use tokio::sync::watch;
 use tokio::time::Instant;
 use tracing::{debug, error, info, warn};
 
-use crate::dial::dial;
+use crate::ALPN;
 use crate::error::{Error, Result};
 use crate::offset::Offset;
 use crate::protocol::{self, Commit, Committed, Item, Protocol, Subscribe};
@@ -22,13 +23,6 @@ use crate::topic::Topic;
 
 /// How many items a stream buffers between the log and its reader.
 const BUFFER: usize = 64;
-
-/// The default bound on a wait for the log's answer ([`Log::timeout`]).
-///
-/// It is the 30 s after which iroh gives up a relay path that carries no traffic, so past it the
-/// transport itself counts the log's host lost. `locket` and a host's tasks bound their own waits
-/// on the log by it.
-pub const ANSWER: Duration = Duration::from_secs(30);
 
 /// The waits before each reconnect: from 100 ms, doubling up to 30 s, without end.
 pub(crate) const BACKOFF: Backoff =
@@ -48,7 +42,7 @@ pub(crate) const BACKOFF: Backoff =
 ///
 /// ```no_run
 /// use identity::{Format, Id};
-/// use iroh::Endpoint;
+/// use net::Endpoint;
 /// use log::{Batch, Log, Payload, Record};
 /// use serde::{Deserialize, Serialize};
 ///
@@ -85,7 +79,10 @@ impl Log {
     /// Returns the client of log `log`, dialled with `endpoint`.
     #[must_use]
     pub fn new(endpoint: Endpoint, log: Id<identity::Log>) -> Log {
-        Log::from_client(dial(&endpoint, log).client(), EndpointId::from(log))
+        Log::from_client(
+            endpoint.client(EndpointId::from(log), ALPN),
+            EndpointId::from(log),
+        )
     }
 
     /// Returns the client of the log at endpoint `log` through `client`, read from its first

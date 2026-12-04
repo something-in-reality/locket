@@ -7,13 +7,12 @@ mod common;
 use std::path::Path;
 use std::time::Duration;
 
-use iroh::address_lookup::memory::MemoryLookup;
-use iroh::endpoint::presets;
-use iroh::protocol::{ProtocolHandler, Router};
-use iroh::{Endpoint, RelayMode, SecretKey};
+use iroh::SecretKey;
+use iroh::protocol::ProtocolHandler;
 use iroh_blobs::api::TempTag;
 use iroh_blobs::get::request::get_blob;
 use iroh_blobs::{Hash, HashAndFormat};
+use net::{Endpoint, Loopback};
 use object::{Error, Prefix, Store};
 
 use self::common::{directory, generate};
@@ -24,21 +23,10 @@ const MODELS: Prefix = Prefix::from_static("model");
 /// The size of the file a store publishes: a model's, hundreds of megabytes.
 const FILE: usize = 300 << 20;
 
-/// Binds an endpoint under the key of `seed` on loopback alone, with relays disabled, finding
-/// others through `lookup`, which finds it.
-async fn endpoint(seed: u8, lookup: &MemoryLookup) -> Endpoint {
-    let endpoint = Endpoint::builder(presets::Minimal)
-        .secret_key(SecretKey::from_bytes(&[seed; 32]))
-        .relay_mode(RelayMode::Disabled)
-        .clear_ip_transports()
-        .bind_addr("127.0.0.1:0")
-        .expect("a loopback address")
-        .address_lookup(lookup.clone())
-        .bind()
-        .await
-        .expect("an endpoint");
-    lookup.add_endpoint_info(endpoint.addr());
-    endpoint
+/// Binds an endpoint under the key of `seed` on `network`.
+async fn endpoint(seed: u8, network: &Loopback) -> Endpoint {
+    let builder = net::Builder::new(SecretKey::from_bytes(&[seed; 32]), None);
+    builder.loopback(network).bind().await.expect("an endpoint")
 }
 
 // A publisher adds a file of 300 MiB to its store and serves it. A second store tags the file
@@ -53,7 +41,7 @@ async fn file_moves_between_stores_and_outlives_its_publisher() {
     tokio::fs::write(&published, &bytes).await.expect("a file");
     drop(bytes);
 
-    let lookup = MemoryLookup::new();
+    let lookup = Loopback::default();
     let publisher = endpoint(1, &lookup).await;
     let (publisher_dir, publisher_root) = directory();
     let publisher_store = Store::open(&publisher_root, &publisher, None)
@@ -66,7 +54,8 @@ async fn file_moves_between_stores_and_outlives_its_publisher() {
         .expect("the file added");
     let model = held.hash();
     assert_eq!(model.as_bytes(), expected.as_bytes());
-    let publisher_router = Router::builder(publisher.clone())
+    let publisher_router = publisher
+        .router()
         .accept(object::ALPN, publisher_store.clone())
         .spawn();
 
@@ -75,7 +64,8 @@ async fn file_moves_between_stores_and_outlives_its_publisher() {
     let keeper_store = Store::open(&keeper_root, &keeper, None)
         .await
         .expect("a store");
-    let keeper_router = Router::builder(keeper.clone())
+    let keeper_router = keeper
+        .router()
         .accept(object::ALPN, keeper_store.clone())
         .spawn();
     let observed = tokio::spawn({
@@ -127,7 +117,7 @@ async fn file_moves_between_stores_and_outlives_its_publisher() {
 // observation, which dials it again, completes.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_observation_outlives_its_peers_restart() {
-    let lookup = MemoryLookup::new();
+    let lookup = Loopback::default();
     let publisher = endpoint(1, &lookup).await;
     let publisher_store = Store::memory(&publisher);
     let held = publisher_store
@@ -136,12 +126,14 @@ async fn an_observation_outlives_its_peers_restart() {
         .await
         .expect("the file added");
     let file = held.hash();
-    let publisher_router = Router::builder(publisher.clone())
+    let publisher_router = publisher
+        .router()
         .accept(object::ALPN, publisher_store.clone())
         .spawn();
 
     let keeper = endpoint(2, &lookup).await;
-    let keeper_router = Router::builder(keeper.clone())
+    let keeper_router = keeper
+        .router()
         .accept(object::ALPN, Store::memory(&keeper))
         .spawn();
     let observed = tokio::spawn({
@@ -159,7 +151,8 @@ async fn an_observation_outlives_its_peers_restart() {
 
     let keeper = endpoint(2, &lookup).await;
     let keeper_store = Store::memory(&keeper);
-    let keeper_router = Router::builder(keeper.clone())
+    let keeper_router = keeper
+        .router()
         .accept(object::ALPN, keeper_store.clone())
         .spawn();
     keeper_store
@@ -180,7 +173,7 @@ async fn an_observation_outlives_its_peers_restart() {
 // stays pending while the store lacks the blob and completes once it holds it whole.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_store_answers_its_own_observation() {
-    let host = endpoint(1, &MemoryLookup::new()).await;
+    let host = endpoint(1, &Loopback::default()).await;
     let store = Store::memory(&host);
     let blob = generate(4, 1 << 20);
     let observed = tokio::spawn({
@@ -205,7 +198,7 @@ async fn a_store_answers_its_own_observation() {
 // store dials nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn fetch_without_another_provider_is_refused() {
-    let lookup = MemoryLookup::new();
+    let lookup = Loopback::default();
     let host = endpoint(1, &lookup).await;
     let content = HashAndFormat::hash_seq(Hash::new(b"lacking"));
     let fetched = Store::memory(&host).fetch(content, [host.id()]).await;
@@ -249,7 +242,7 @@ async fn a_store_stopped_during_a_get_closes_after_it() {
     // The runtime is the test's thread alone, so every task's events reach `messages`.
     let _default = tracing::subscriber::set_default(subscriber);
 
-    let lookup = MemoryLookup::new();
+    let lookup = Loopback::default();
     let publisher = endpoint(1, &lookup).await;
     let store = Store::memory(&publisher);
     // A sequence of many blobs, so the get reads the store again for each.
@@ -263,13 +256,14 @@ async fn a_store_stopped_during_a_get_closes_after_it() {
         .temp_tag()
         .await
         .expect("a hash sequence");
-    let router = Router::builder(publisher.clone())
+    let router = publisher
+        .router()
         .accept(object::ALPN, store.clone())
         .spawn();
 
     let fetcher = endpoint(2, &lookup).await;
     let connection = fetcher
-        .connect(publisher.id(), object::ALPN)
+        .connect(publisher.id(), &object::ALPN)
         .await
         .expect("a connection");
     let fetched = Store::memory(&fetcher);
@@ -326,7 +320,7 @@ async fn store_that_was_not_shut_down_says_so_and_fetches_again() {
     tracing::subscriber::set_global_default(tracing_subscriber::registry().with(messages.clone()))
         .expect("the test's subscriber");
 
-    let lookup = MemoryLookup::new();
+    let lookup = Loopback::default();
     let publisher = endpoint(1, &lookup).await;
     let publisher_store = Store::memory(&publisher);
     let mut held = Vec::new();
@@ -340,7 +334,8 @@ async fn store_that_was_not_shut_down_says_so_and_fetches_again() {
         .await
         .expect("a hash sequence");
     let content = HashAndFormat::hash_seq(root.hash());
-    let publisher_router = Router::builder(publisher.clone())
+    let publisher_router = publisher
+        .router()
         .accept(object::ALPN, publisher_store.clone())
         .spawn();
 
@@ -369,12 +364,10 @@ async fn store_that_was_not_shut_down_says_so_and_fetches_again() {
         .fetch(content, [publisher.id()])
         .await
         .expect("the sequence fetched again");
-    let keeper_router = Router::builder(keeper.clone())
-        .accept(object::ALPN, store)
-        .spawn();
+    let keeper_router = keeper.router().accept(object::ALPN, store).spawn();
     let reader = endpoint(3, &lookup).await;
     let connection = reader
-        .connect(keeper.id(), object::ALPN)
+        .connect(keeper.id(), &object::ALPN)
         .await
         .expect("a connection");
     let sequence = get_blob(connection.clone(), content.hash)
@@ -395,7 +388,7 @@ async fn store_that_was_not_shut_down_says_so_and_fetches_again() {
 // over to the live provider after it, and holds the content within a few seconds.
 #[tokio::test(flavor = "multi_thread")]
 async fn fetch_fails_over_from_a_dead_provider() {
-    let lookup = MemoryLookup::new();
+    let lookup = Loopback::default();
     let dead = endpoint(9, &lookup).await;
     let dead_id = dead.id();
     dead.close().await;
@@ -407,7 +400,8 @@ async fn fetch_fails_over_from_a_dead_provider() {
         .await
         .expect("a blob");
     let content = HashAndFormat::raw(held.hash());
-    let _router = Router::builder(publisher.clone())
+    let _router = publisher
+        .router()
         .accept(object::ALPN, publisher_store.clone())
         .spawn();
 
@@ -430,7 +424,7 @@ async fn fetch_fails_over_from_a_dead_provider() {
 // with `Unserved`, the refusal a caller tries again; once the provider is reachable it fetches.
 #[tokio::test(flavor = "multi_thread")]
 async fn fetch_from_a_provider_not_yet_reachable_is_unserved() {
-    let publisher_lookup = MemoryLookup::new();
+    let publisher_lookup = Loopback::default();
     let publisher = endpoint(1, &publisher_lookup).await;
     let publisher_store = Store::memory(&publisher);
     let held = publisher_store
@@ -439,11 +433,12 @@ async fn fetch_from_a_provider_not_yet_reachable_is_unserved() {
         .await
         .expect("a blob");
     let content = HashAndFormat::raw(held.hash());
-    let _router = Router::builder(publisher.clone())
+    let _router = publisher
+        .router()
         .accept(object::ALPN, publisher_store.clone())
         .spawn();
 
-    let lookup = MemoryLookup::new();
+    let lookup = Loopback::default();
     let keeper = endpoint(2, &lookup).await;
     let store = Store::memory(&keeper);
     store.tag(&MODELS, [content]).await.expect("tagged");
@@ -452,7 +447,7 @@ async fn fetch_from_a_provider_not_yet_reachable_is_unserved() {
         matches!(refused, Err(Error::Unserved { .. })),
         "{refused:?}"
     );
-    lookup.add_endpoint_info(publisher.addr());
+    lookup.join(&publisher);
     store
         .fetch(content, [publisher.id()])
         .await

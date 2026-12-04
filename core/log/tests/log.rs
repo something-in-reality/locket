@@ -7,12 +7,10 @@ use std::time::Duration;
 
 use futures_util::FutureExt as _;
 use identity::{EndpointId, Format, Id, SecretKey};
-use iroh::address_lookup::memory::MemoryLookup;
-use iroh::endpoint::presets;
 use iroh::protocol::Router;
-use iroh::{Endpoint, RelayMode};
 use log::server::Server;
 use log::{Authorizer, Batch, Error, Follower, Log, Offset, Payload, Record, Topic, Writer};
+use net::{Endpoint, Loopback};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
@@ -76,36 +74,24 @@ fn log_host(seed: u8) -> Id<identity::Log> {
     key(seed).public().to_string().parse().expect("an id")
 }
 
-/// Binds an endpoint under `key` on loopback alone, with relays disabled, finding others through
-/// `lookup`.
-async fn endpoint(key: SecretKey, lookup: &MemoryLookup) -> Endpoint {
-    Endpoint::builder(presets::Minimal)
-        .secret_key(key)
-        .relay_mode(RelayMode::Disabled)
-        .clear_ip_transports()
-        .bind_addr("127.0.0.1:0")
-        .expect("a loopback address")
-        .address_lookup(lookup.clone())
-        .bind()
-        .await
-        .expect("an endpoint")
+/// Binds an endpoint under `key` on `network`.
+async fn endpoint(network: &Loopback, key: SecretKey) -> Endpoint {
+    let builder = net::Builder::new(key, None).loopback(network);
+    builder.bind().await.expect("an endpoint")
 }
 
-/// Serves a log over the store in `dir` on an endpoint under `key`, which `lookup` finds, and
-/// returns the router and the server.
+/// Serves a log over the store in `dir` on an endpoint under `key`, and returns the router, the
+/// server and the endpoint.
 async fn serve(
+    network: &Loopback,
     key: SecretKey,
-    lookup: &MemoryLookup,
     dir: &std::path::Path,
     appends: impl Fn(&EndpointId, &Topic) -> bool + Send + Sync + 'static,
-) -> (Router, Server) {
-    let host = endpoint(key, lookup).await;
-    lookup.add_endpoint_info(host.addr());
+) -> (Router, Server, Endpoint) {
+    let host = endpoint(network, key).await;
     let server = Server::open(dir, Admits(appends, nobody)).expect("the store");
-    let router = Router::builder(host)
-        .accept(log::ALPN, server.clone())
-        .spawn();
-    (router, server)
+    let router = host.router().accept(log::ALPN, server.clone()).spawn();
+    (router, server, host)
 }
 
 /// An authorizer whose first function answers appends and second following, and that lets every
@@ -175,17 +161,17 @@ fn texts(notes: &[Record<Note>]) -> Vec<&str> {
 // process, as its own endpoint.
 #[tokio::test]
 async fn fold_resolves_after_the_history_and_follows_appends() {
+    let network = Loopback::default();
     let (writer, reader) = (key(2), key(3));
     let writer_id = writer.public();
-    let lookup = MemoryLookup::new();
     let store = tempfile::tempdir().expect("a directory");
     let host_id = key(1).public();
-    let (router, server) = serve(key(1), &lookup, store.path(), move |author, _| {
+    let (router, server, host) = serve(&network, key(1), store.path(), move |author, _| {
         [writer_id, host_id].contains(author)
     })
     .await;
 
-    let appending = Log::new(endpoint(writer, &lookup).await, log_host(1));
+    let appending = Log::new(endpoint(&network, writer).await, log_host(1));
     let notes = appending.writer();
     let newer = appending.writer();
     let one = put(&notes, &Note("one".into())).await.expect("an append");
@@ -195,7 +181,7 @@ async fn fold_resolves_after_the_history_and_follows_appends() {
     let two = put(&notes, &Note("two".into())).await.expect("an append");
     assert!(one < two, "{one} then {two}");
 
-    let reading = Log::new(endpoint(reader, &lookup).await, log_host(1));
+    let reading = Log::new(endpoint(&network, reader).await, log_host(1));
     let mut folded = reading
         .fold(Vec::<Record<Note>>::push)
         .await
@@ -241,12 +227,9 @@ async fn fold_resolves_after_the_history_and_follows_appends() {
     assert_eq!(texts(&later), texts(&after));
     assert_eq!(later.first().map(|note| note.offset), Some(three));
 
-    let local = put(
-        &server.client(router.endpoint()).writer(),
-        &Note("local".into()),
-    )
-    .await
-    .expect("an append in process");
+    let local = put(&server.client(&host).writer(), &Note("local".into()))
+        .await
+        .expect("an append in process");
     let stored = reached(&mut folded, "the local note", |notes| {
         notes.iter().any(|note| note.offset == local)
     })
@@ -267,12 +250,12 @@ async fn fold_resolves_after_the_history_and_follows_appends() {
 // fails stores nothing, its first record included.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stale_conditional_record_is_refused() {
-    let lookup = MemoryLookup::new();
+    let network = Loopback::default();
     let store = tempfile::tempdir().expect("a directory");
-    let (router, _server) = serve(key(1), &lookup, store.path(), |_, _| true).await;
+    let (router, _server, _host) = serve(&network, key(1), store.path(), |_, _| true).await;
     let (one, two) = (
-        Log::new(endpoint(key(2), &lookup).await, log_host(1)).writer(),
-        Log::new(endpoint(key(3), &lookup).await, log_host(1)).writer(),
+        Log::new(endpoint(&network, key(2)).await, log_host(1)).writer(),
+        Log::new(endpoint(&network, key(3)).await, log_host(1)).writer(),
     );
     let after = |note: &str, newest| Batch::new().put_after(&Note(note.into()), newest).clone();
 
@@ -312,7 +295,7 @@ async fn a_stale_conditional_record_is_refused() {
     let fourth = fourth.expect("a fresh record").start;
     assert!(first < second && second < third && third < fourth);
 
-    let notes = Log::new(endpoint(key(4), &lookup).await, log_host(1));
+    let notes = Log::new(endpoint(&network, key(4)).await, log_host(1));
     let marks = notes
         .fold(Vec::<Record<Mark>>::push)
         .await
@@ -335,7 +318,7 @@ async fn a_stale_conditional_record_is_refused() {
 // keyspace, which a waiting fold then holds.
 #[tokio::test(flavor = "multi_thread")]
 async fn record_is_authorized_as_it_arrives() {
-    let lookup = MemoryLookup::new();
+    let network = Loopback::default();
     let store = tempfile::tempdir().expect("a directory");
     let allowed = Arc::new(AtomicBool::new(false));
     let writes = {
@@ -344,8 +327,8 @@ async fn record_is_authorized_as_it_arrives() {
             *topic == Unwritten::TOPIC && allowed.load(Ordering::SeqCst)
         }
     };
-    let (router, _server) = serve(key(1), &lookup, store.path(), writes).await;
-    let log = Log::new(endpoint(key(2), &lookup).await, log_host(1));
+    let (router, _server, _host) = serve(&network, key(1), store.path(), writes).await;
+    let log = Log::new(endpoint(&network, key(2)).await, log_host(1));
 
     // fjall creates one directory under `keyspaces` per keyspace as it creates the keyspace.
     let keyspaces = || {
@@ -410,13 +393,13 @@ async fn record_is_authorized_as_it_arrives() {
 // `S::default()`: the value becomes the new log's records alone, and the writer reconnects to it.
 #[tokio::test(flavor = "multi_thread")]
 async fn fold_restarts_when_the_log_is_found_empty_again() {
-    let lookup = MemoryLookup::new();
+    let network = Loopback::default();
     let (first, second) = (
         tempfile::tempdir().expect("a directory"),
         tempfile::tempdir().expect("a directory"),
     );
-    let (router, _server) = serve(key(1), &lookup, first.path(), |_, _| true).await;
-    let log = Log::new(endpoint(key(2), &lookup).await, log_host(1));
+    let (router, _server, _host) = serve(&network, key(1), first.path(), |_, _| true).await;
+    let log = Log::new(endpoint(&network, key(2)).await, log_host(1));
     let writer = log.writer();
     put(&writer, &Note("one".into())).await.expect("an append");
     put(&writer, &Note("two".into())).await.expect("an append");
@@ -424,7 +407,7 @@ async fn fold_restarts_when_the_log_is_found_empty_again() {
     assert_eq!(texts(&folded.borrow_and_update()), ["one", "two"]);
 
     router.shutdown().await.expect("the router stops");
-    let (router, _server) = serve(key(1), &lookup, second.path(), |_, _| true).await;
+    let (router, _server, _host) = serve(&network, key(1), second.path(), |_, _| true).await;
     let again = put(&writer, &Note("again".into()))
         .await
         .expect("an append to the new log");
@@ -441,10 +424,10 @@ async fn fold_restarts_when_the_log_is_found_empty_again() {
 // consecutive offsets, records of several topics interleaved.
 #[tokio::test(flavor = "multi_thread")]
 async fn batch_is_stored_in_order() {
-    let lookup = MemoryLookup::new();
+    let network = Loopback::default();
     let store = tempfile::tempdir().expect("a directory");
-    let (router, _server) = serve(key(1), &lookup, store.path(), |_, _| true).await;
-    let log = Log::new(endpoint(key(2), &lookup).await, log_host(1));
+    let (router, _server, _host) = serve(&network, key(1), store.path(), |_, _| true).await;
+    let log = Log::new(endpoint(&network, key(2)).await, log_host(1));
 
     let mut batch = Batch::new();
     for index in 0..200 {
@@ -468,10 +451,10 @@ async fn batch_is_stored_in_order() {
 // one format on two such topics stay apart, and the typed topic of the same name holds them.
 #[tokio::test(flavor = "multi_thread")]
 async fn topic_named_at_run_time_is_its_own_topic() {
-    let lookup = MemoryLookup::new();
+    let network = Loopback::default();
     let store = tempfile::tempdir().expect("a directory");
-    let (router, _server) = serve(key(1), &lookup, store.path(), |_, _| true).await;
-    let log = Log::new(endpoint(key(2), &lookup).await, log_host(1));
+    let (router, _server, _host) = serve(&network, key(1), store.path(), |_, _| true).await;
+    let log = Log::new(endpoint(&network, key(2)).await, log_host(1));
     let (first, second) = (
         Topic::from_static("app/first"),
         Topic::from_static("app/second"),
@@ -519,9 +502,10 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Count {
 // without it. One such record therefore ends no fold and fails no host's start.
 #[tokio::test]
 async fn fold_skips_a_record_that_fails_to_decode() {
+    let network = Loopback::default();
     use tracing_subscriber::layer::SubscriberExt as _;
 
-    let host = endpoint(key(1), &MemoryLookup::new()).await;
+    let host = endpoint(&network, key(1)).await;
     let errors = Arc::new(AtomicUsize::new(0));
     let count = Count(tracing::Level::ERROR, Arc::clone(&errors));
     let _subscriber = tracing::subscriber::set_default(tracing_subscriber::registry().with(count));
@@ -555,6 +539,7 @@ async fn fold_skips_a_record_that_fails_to_decode() {
 // its journal to the log appends nothing that its appends cause.
 #[tokio::test]
 async fn appends_emit_no_event_the_journal_receives() {
+    let network = Loopback::default();
     use tracing_subscriber::layer::SubscriberExt as _;
 
     let events = Arc::new(AtomicUsize::new(0));
@@ -564,11 +549,10 @@ async fn appends_emit_no_event_the_journal_receives() {
     tracing::info!("counted");
     assert_eq!(events.load(Ordering::SeqCst), 1);
 
-    let lookup = MemoryLookup::new();
     let store = tempfile::tempdir().expect("a directory");
-    let (router, server) = serve(key(1), &lookup, store.path(), |_, _| true).await;
-    let remote = Log::new(endpoint(key(2), &lookup).await, log_host(1));
-    let own = server.client(router.endpoint());
+    let (router, server, host) = serve(&network, key(1), store.path(), |_, _| true).await;
+    let remote = Log::new(endpoint(&network, key(2)).await, log_host(1));
+    let own = server.client(&host);
     let writers = [remote.writer(), own.writer()];
     let mut notes = remote
         .fold(Vec::<Record<Note>>::push)
@@ -642,7 +626,7 @@ async fn every(log: &Log) -> Vec<Record<Vec<u8>>> {
 // the followers is refused.
 #[tokio::test(flavor = "multi_thread")]
 async fn log_moves_to_its_follower_with_every_record_at_its_offset() {
-    let lookup = MemoryLookup::new();
+    let network = Loopback::default();
     let (first, second) = (
         tempfile::tempdir().expect("a directory"),
         tempfile::tempdir().expect("a directory"),
@@ -653,12 +637,9 @@ async fn log_moves_to_its_follower_with_every_record_at_its_offset() {
     let successor =
         move |endpoint: &EndpointId| (*endpoint == follower_id).then_some(Follower::Successor);
     let leader = Server::open(first.path(), Admits(everyone, successor)).expect("the store");
-    let host = endpoint(key(1), &lookup).await;
-    lookup.add_endpoint_info(host.addr());
-    let router = Router::builder(host)
-        .accept(log::ALPN, leader.clone())
-        .spawn();
-    let log = Log::new(endpoint(writer_key, &lookup).await, log_host(1));
+    let host = endpoint(&network, key(1)).await;
+    let router = host.router().accept(log::ALPN, leader.clone()).spawn();
+    let log = Log::new(endpoint(&network, writer_key).await, log_host(1));
     let notes = log.writer();
     let marks = log.writer();
     for index in 0..300 {
@@ -671,9 +652,8 @@ async fn log_moves_to_its_follower_with_every_record_at_its_offset() {
     }
     let mut folded = log.fold(Vec::<Record<Note>>::push).await.expect("the fold");
 
-    let follower_endpoint = endpoint(follower_key, &lookup).await;
-    lookup.add_endpoint_info(follower_endpoint.addr());
-    let outsider = endpoint(key(4), &lookup).await;
+    let follower_endpoint = endpoint(&network, follower_key).await;
+    let outsider = endpoint(&network, key(4)).await;
     assert_eq!(
         log::server::ask(&outsider, log_host(1), log::ANSWER).await,
         log::server::Asked::Refused
@@ -725,11 +705,8 @@ async fn log_moves_to_its_follower_with_every_record_at_its_offset() {
     assert!(held.iter().all(|record| record.author == writer_id));
 
     router.shutdown().await.expect("the router stops");
-    let moved = endpoint(key(1), &lookup).await;
-    lookup.add_endpoint_info(moved.addr());
-    let router = Router::builder(moved)
-        .accept(log::ALPN, follower.clone())
-        .spawn();
+    let moved = endpoint(&network, key(1)).await;
+    let router = moved.router().accept(log::ALPN, follower.clone()).spawn();
     let after = put(&notes, &Note("after".into())).await.expect("an append");
     assert_eq!(
         u64::from(after),
@@ -750,14 +727,14 @@ async fn log_moves_to_its_follower_with_every_record_at_its_offset() {
 // log's order, from the first or after an offset.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_table_holds_each_keys_newest_value() {
+    let network = Loopback::default();
     use bytes::Bytes;
     use futures_util::StreamExt as _;
     use log::Entry;
 
-    let lookup = MemoryLookup::new();
     let store = tempfile::tempdir().expect("a directory");
-    let (router, _server) = serve(key(1), &lookup, store.path(), everyone).await;
-    let log = Log::new(endpoint(key(2), &lookup).await, log_host(1));
+    let (router, _server, _host) = serve(&network, key(1), store.path(), everyone).await;
+    let log = Log::new(endpoint(&network, key(2)).await, log_host(1));
     let topic = Topic::from_static("runner/site/notes");
     let notes = log.table(topic.clone()).await.expect("the table");
     assert!(notes.keys().is_empty());
@@ -781,7 +758,7 @@ async fn a_table_holds_each_keys_newest_value() {
     assert_eq!(notes.get("index"), None);
     assert_eq!(notes.keys(), ["page"]);
 
-    let other = Log::new(endpoint(key(3), &lookup).await, log_host(1));
+    let other = Log::new(endpoint(&network, key(3)).await, log_host(1));
     let read = other.table(topic).await.expect("the table");
     assert_eq!(read.keys(), ["page"]);
     assert_eq!(read.get("page"), Some(Bytes::from_static(b"two")));
@@ -807,6 +784,7 @@ async fn a_table_holds_each_keys_newest_value() {
 // the refusal; another topic reads as before.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_read_the_authorizer_refuses_is_refused() {
+    let network = Loopback::default();
     struct Reads(Topic);
 
     impl Authorizer for Reads {
@@ -823,15 +801,11 @@ async fn a_read_the_authorizer_refuses_is_refused() {
         }
     }
 
-    let lookup = MemoryLookup::new();
     let store = tempfile::tempdir().expect("a directory");
-    let host = endpoint(key(1), &lookup).await;
-    lookup.add_endpoint_info(host.addr());
+    let host = endpoint(&network, key(1)).await;
     let server = Server::open(store.path(), Reads(Note::TOPIC)).expect("the store");
-    let router = Router::builder(host)
-        .accept(log::ALPN, server.clone())
-        .spawn();
-    let log = Log::new(endpoint(key(2), &lookup).await, log_host(1));
+    let router = host.router().accept(log::ALPN, server.clone()).spawn();
+    let log = Log::new(endpoint(&network, key(2)).await, log_host(1));
     put(&log.writer(), &Mark(1)).await.expect("an append");
     let refused = log.fold(Vec::<Record<Mark>>::push).await;
     assert!(matches!(refused, Err(Error::Refused { .. })), "{refused:?}");

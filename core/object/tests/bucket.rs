@@ -10,13 +10,12 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use futures_util::stream::BoxStream;
-use iroh::address_lookup::memory::MemoryLookup;
-use iroh::endpoint::presets;
-use iroh::protocol::{ProtocolHandler, Router};
-use iroh::{Endpoint, RelayMode, SecretKey};
+use iroh::SecretKey;
+use iroh::protocol::ProtocolHandler;
 use iroh_blobs::api::TempTag;
 use iroh_blobs::hashseq::HashSeq;
 use iroh_blobs::{Hash, HashAndFormat};
+use net::{Endpoint, Loopback};
 use object::{Bucket, Error, Prefix, Store};
 use object_store::memory::InMemory;
 use object_store::path::Path;
@@ -39,21 +38,10 @@ fn backed_by(bucket: &Arc<impl ObjectStore>) -> Bucket {
     Bucket::new(bucket.clone()).with_min_free(0)
 }
 
-/// Binds an endpoint under the key of `seed` on loopback alone, with relays disabled, finding
-/// others through `lookup`, which finds it.
-async fn endpoint(seed: u8, lookup: &MemoryLookup) -> Endpoint {
-    let endpoint = Endpoint::builder(presets::Minimal)
-        .secret_key(SecretKey::from_bytes(&[seed; 32]))
-        .relay_mode(RelayMode::Disabled)
-        .clear_ip_transports()
-        .bind_addr("127.0.0.1:0")
-        .expect("a loopback address")
-        .address_lookup(lookup.clone())
-        .bind()
-        .await
-        .expect("an endpoint");
-    lookup.add_endpoint_info(endpoint.addr());
-    endpoint
+/// Binds an endpoint under the key of `seed` on `network`.
+async fn endpoint(seed: u8, network: &Loopback) -> Endpoint {
+    let builder = net::Builder::new(SecretKey::from_bytes(&[seed; 32]), None);
+    builder.loopback(network).bind().await.expect("an endpoint")
 }
 
 /// Returns `blobs` as a hash sequence, the bytes of the sequence and of each blob by its hash.
@@ -106,7 +94,7 @@ async fn uploaded(bucket: &InMemory, hashes: impl IntoIterator<Item = Hash>) {
 // from the bucket and holds each blob byte for byte.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_store_whose_disk_was_lost_reads_through_its_bucket() {
-    let lookup = MemoryLookup::new();
+    let lookup = Loopback::default();
     let bucket = Arc::new(InMemory::new());
     let (content, blobs) = sequence(&[b"small".to_vec(), generate(1, LARGE)]);
 
@@ -145,7 +133,7 @@ async fn a_store_whose_disk_was_lost_reads_through_its_bucket() {
 // peer's request.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_peers_request_waits_on_the_restore() {
-    let lookup = MemoryLookup::new();
+    let lookup = Loopback::default();
     let bucket = Arc::new(InMemory::new());
     let (content, blobs) = sequence(&[b"metadata".to_vec(), generate(2, 300 << 10)]);
     for (hash, bytes) in &blobs {
@@ -160,9 +148,7 @@ async fn a_peers_request_waits_on_the_restore() {
     let store = Store::open(&root, &host, Some(backed_by(&bucket)))
         .await
         .expect("a store");
-    let router = Router::builder(host.clone())
-        .accept(object::ALPN, store.clone())
-        .spawn();
+    let router = host.router().accept(object::ALPN, store.clone()).spawn();
     let peer = Store::memory(&endpoint(2, &lookup).await);
     peer.fetch(content, [host.id()])
         .await
@@ -178,7 +164,7 @@ async fn a_peers_request_waits_on_the_restore() {
 // refused as the mismatch, and the store lacks the blob.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_object_of_other_content_is_not_kept() {
-    let lookup = MemoryLookup::new();
+    let lookup = Loopback::default();
     let bucket = Arc::new(InMemory::new());
     let hash = Hash::new(b"wanted");
     bucket
@@ -202,7 +188,7 @@ async fn an_object_of_other_content_is_not_kept() {
 // is reopened over holds the content it tagged before it had one.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_store_uploads_at_its_start_what_the_bucket_lacks() {
-    let lookup = MemoryLookup::new();
+    let lookup = Loopback::default();
     let endpoint = endpoint(1, &lookup).await;
     let (content, blobs) = sequence(&[b"one".to_vec(), b"two".to_vec()]);
     let (_dir, root) = directory();
@@ -307,7 +293,7 @@ impl ObjectStore for Flaky {
 // by the store itself and without a restart.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_upload_is_tried_again() {
-    let lookup = MemoryLookup::new();
+    let lookup = Loopback::default();
     let inner = Arc::new(InMemory::new());
     let bucket = Arc::new(Flaky {
         inner: inner.clone(),
@@ -327,7 +313,7 @@ async fn a_failed_upload_is_tried_again() {
 // peer's and its own, only once the bucket holds the blob.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_blob_is_seen_held_once_the_bucket_holds_it() {
-    let lookup = MemoryLookup::new();
+    let lookup = Loopback::default();
     let inner = Arc::new(InMemory::new());
     let bucket = Arc::new(Flaky {
         inner: inner.clone(),
@@ -338,9 +324,7 @@ async fn a_blob_is_seen_held_once_the_bucket_holds_it() {
     let store = Store::open(&root, &host, Some(backed_by(&bucket)))
         .await
         .expect("a store");
-    let router = Router::builder(host.clone())
-        .accept(object::ALPN, store.clone())
-        .spawn();
+    let router = host.router().accept(object::ALPN, store.clone()).spawn();
     let peer = Store::memory(&endpoint(2, &lookup).await);
     let held = store.add_slice(b"kept").temp_tag().await.expect("a blob");
     let hash = held.hash();

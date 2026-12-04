@@ -24,6 +24,8 @@ identity.workspace = true
 iroh.workspace = true
 irpc.workspace = true
 jiff.workspace = true
+# The endpoint the log is served on and dialled from, and the bound of every wait for it.
+net.workspace = true
 serde.workspace = true
 # `Topic` through its `Display` and `FromStr`.
 serde_with.workspace = true
@@ -36,6 +38,8 @@ tracing.workspace = true
 postcard = { workspace = true, features = ["alloc"] }
 # The integration test serves the log in process, and the compile-fail programs name its server.
 log = { path = ".", features = ["server"] }
+# Endpoints on loopback.
+net = { workspace = true, features = ["test-utils"] }
 tempfile.workspace = true
 trybuild.workspace = true
 # The tests of the client's bound pause the clock.

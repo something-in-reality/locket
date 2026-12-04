@@ -4,7 +4,6 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use iroh::EndpointId;
-use iroh::endpoint::ConnectError;
 use iroh_blobs::{Hash, HashAndFormat};
 use url::Url;
 
@@ -23,7 +22,7 @@ pub enum Error {
         /// The peer.
         provider: EndpointId,
         /// What the connection refused.
-        source: ConnectError,
+        source: net::Error,
     },
     /// No provider served any of the content, as when none is reachable yet.
     #[error("no provider served `{}`", content.hash)]

@@ -75,7 +75,16 @@ mod store;
 
 pub use bucket::Bucket;
 pub use error::{Error, Result};
-/// The ALPN the store is served on: iroh-blobs' own protocol.
-pub use iroh_blobs::ALPN;
+/// The ALPN the store is served on: iroh-blobs' own protocol, `iroh_blobs::ALPN`.
+pub const ALPN: net::Alpn = net::Alpn::from_static("/iroh-bytes/4");
+
+#[cfg(test)]
+mod tests {
+    // The store's ALPN is iroh-blobs' own.
+    #[test]
+    fn alpn_is_iroh_blobs() {
+        assert_eq!(super::ALPN.as_bytes(), iroh_blobs::ALPN);
+    }
+}
 pub use prefix::Prefix;
 pub use store::Store;

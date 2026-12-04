@@ -10,10 +10,11 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
-use identity::{Backoff, Report};
+use identity::Report;
 use iroh_blobs::api::TempTag;
 use iroh_blobs::protocol::GetRequest;
 use iroh_blobs::{Hash, HashAndFormat};
+use net::Backoff;
 use object_store::client::{ClientOptions, HttpClient, HttpConnector};
 use object_store::gcp::GoogleCloudStorageBuilder;
 use object_store::path::Path;
@@ -63,7 +64,7 @@ const RESTORE: Duration = Duration::from_mins(5);
 /// it has taken [`RESTORE`] and a second for every `RATE` bytes of the blob.
 const RATE: u64 = 1 << 20;
 
-/// Cloud Storage's HTTP client, and the metadata server's: rustls on [`identity::tls::provider`]
+/// Cloud Storage's HTTP client, and the metadata server's: rustls on [`net::tls::provider`]
 /// with the Mozilla roots, bounded per connection and per read.
 #[derive(Debug)]
 struct Connector;
@@ -73,7 +74,7 @@ impl HttpConnector for Connector {
         let roots =
             rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         let client = reqwest::Client::builder()
-            .tls_backend_preconfigured(identity::tls::client(roots))
+            .tls_backend_preconfigured(net::tls::client(roots))
             .connect_timeout(CONNECT)
             .read_timeout(READ)
             .build()

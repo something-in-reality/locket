@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 
 use futures_util::StreamExt as _;
 use futures_util::future::try_join_all;
+use iroh::EndpointId;
 use iroh::endpoint::Connection;
 use iroh::protocol::{AcceptError, ProtocolHandler};
-use iroh::{Endpoint, EndpointId};
 use iroh_blobs::api::TempTag;
 use iroh_blobs::api::blobs::{AddProgress, Bitfield};
 use iroh_blobs::api::downloader::{DownloadProgressItem, Downloader};
@@ -24,10 +24,12 @@ use iroh_blobs::store::GcConfig;
 use iroh_blobs::store::fs::FsStore;
 use iroh_blobs::store::fs::options::Options;
 use iroh_blobs::store::mem::MemStore;
-use iroh_blobs::{ALPN, BlobFormat, BlobsProtocol, Hash, HashAndFormat};
+use iroh_blobs::{BlobFormat, BlobsProtocol, Hash, HashAndFormat};
+use net::Endpoint;
 use tokio::task::JoinSet;
 use tracing::debug;
 
+use crate::ALPN;
 use crate::bucket::{BLOBS_AT_ONCE, Backing, Bucket, Uploader};
 use crate::cache::{self, Disk, Protection};
 use crate::error::{Error, Result};
@@ -74,15 +76,15 @@ const REDIAL: Duration = Duration::from_secs(1);
 /// One store publishes a file, and another keeps it under its own tags and exports it:
 ///
 /// ```no_run
-/// use iroh::protocol::Router;
-/// use iroh::{Endpoint, EndpointId};
+/// use iroh::EndpointId;
+/// use net::Endpoint;
 /// use object::{Prefix, Store};
 ///
 /// const MODELS: Prefix = Prefix::from_static("model");
 ///
 /// # async fn publish(endpoint: Endpoint) -> object::Result<()> {
 /// let store = Store::open("/var/lib/models/blobs", &endpoint, None).await?;
-/// let router = Router::builder(endpoint).accept(object::ALPN, store.clone()).spawn();
+/// let router = endpoint.router().accept(object::ALPN, store.clone()).spawn();
 /// let held = store.add_path("/srv/model.bin").temp_tag().await?;
 /// store.tag(&MODELS, [held.hash()]).await?;
 /// # Ok(())
@@ -195,7 +197,7 @@ impl Store {
             protocol,
             serving,
             endpoint: endpoint.clone(),
-            downloader: blobs.downloader(endpoint),
+            downloader: blobs.downloader(endpoint.get_ref()),
             disk,
             backing,
             protection: Arc::default(),
@@ -549,7 +551,7 @@ impl Store {
         }
         let mut connection =
             self.endpoint
-                .connect(peer, ALPN)
+                .connect(peer, &ALPN)
                 .await
                 .map_err(|source| Error::Connect {
                     provider: peer,
@@ -586,7 +588,7 @@ impl Store {
     /// Returns a connection to `peer`, dialled every [`REDIAL`] until it answers.
     async fn redial(&self, peer: EndpointId) -> Connection {
         loop {
-            match self.endpoint.connect(peer, ALPN).await {
+            match self.endpoint.connect(peer, &ALPN).await {
                 Ok(connection) => return connection,
                 Err(error) => debug!(%peer, %error, "failed to redial"),
             }
@@ -668,21 +670,19 @@ impl ProtocolHandler for Store {
 #[cfg(test)]
 mod tests {
     use std::fmt;
-    use std::net::SocketAddr;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use futures_util::stream::BoxStream;
     use object_store::memory::InMemory;
     use object_store::{ObjectStore, ObjectStoreExt as _};
 
-    use iroh::address_lookup::memory::MemoryLookup;
-    use iroh::endpoint::presets;
+    use iroh::SecretKey;
     use iroh::protocol::Router;
-    use iroh::{RelayMode, SecretKey};
     use iroh_blobs::api::Tag;
     use iroh_blobs::api::TempTag;
     use iroh_blobs::protocol::{GetRequest, PushRequest};
     use iroh_blobs::store::readonly_mem::ReadonlyMemStore;
+    use net::Loopback;
 
     use super::*;
 
@@ -691,7 +691,7 @@ mod tests {
 
     /// Opens the store in `dir`, collecting every [`INTERVAL`].
     async fn open(dir: &Path) -> Store {
-        let endpoint = endpoint(1, &MemoryLookup::new()).await;
+        let endpoint = endpoint(1, &Loopback::default()).await;
         let disk = Disk::Fs(dir.to_owned());
         Store::open_with(dir, INTERVAL, disk, &endpoint, None)
             .await
@@ -755,7 +755,7 @@ mod tests {
     async fn a_dropped_store_closes() {
         let dir = tempfile::tempdir().expect("a directory");
         drop(open(dir.path()).await);
-        let endpoint = endpoint(2, &MemoryLookup::new()).await;
+        let endpoint = endpoint(2, &Loopback::default()).await;
         let reopened = async {
             loop {
                 let disk = Disk::Fs(dir.path().to_owned());
@@ -812,7 +812,7 @@ mod tests {
             Prefix::from_static("model"),
             Prefix::from_static("models"),
         ];
-        let store = Store::memory(&endpoint(1, &MemoryLookup::new()).await);
+        let store = Store::memory(&endpoint(1, &Loopback::default()).await);
         let (closure, _, _held) = sequence(&store, [b"metadata", b"nar"]).await;
         let blob = store.add_slice(b"model").temp_tag().await.expect("a blob");
         let model = HashAndFormat::raw(blob.hash());
@@ -856,7 +856,7 @@ mod tests {
     // consumer next tags, which deletes it and keeps the content by its record alone.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_per_content_tag_gives_way_to_the_record() {
-        let store = Store::memory(&endpoint(1, &MemoryLookup::new()).await);
+        let store = Store::memory(&endpoint(1, &Loopback::default()).await);
         let (sequence, _, _held) = sequence(&store, [b"metadata", b"nar"]).await;
         let name = Tag::from(format!("{PREFIX}{}", sequence.hash));
         store.tags().set(&name, sequence).await.expect("a tag");
@@ -876,14 +876,12 @@ mod tests {
     async fn sizes_arrive_before_content() {
         const LARGE: usize = 300 << 10;
         const SMALL: usize = 70 << 10;
-        let lookup = MemoryLookup::new();
+        let lookup = Loopback::default();
         let publisher = endpoint(1, &lookup).await;
         let published = Store::memory(&publisher);
         let (large, small) = (vec![1; LARGE], vec![2; SMALL]);
         let (content, blobs, _held) = sequence(&published, [&large, &small]).await;
-        let router = Router::builder(publisher.clone())
-            .accept(ALPN, published)
-            .spawn();
+        let router = publisher.router().accept(ALPN, published).spawn();
 
         let store = Store::memory(&endpoint(2, &lookup).await);
         store
@@ -913,17 +911,18 @@ mod tests {
     // stopped past its first window, and the store lacks the blob.
     #[tokio::test(flavor = "multi_thread")]
     async fn store_refuses_a_push() {
-        let lookup = MemoryLookup::new();
+        let lookup = Loopback::default();
         let host = endpoint(1, &lookup).await;
         let store = Store::memory(&host);
-        let router = Router::builder(host.clone())
-            .accept(ALPN, store.clone())
-            .spawn();
+        let router = host.router().accept(ALPN, store.clone()).spawn();
         let pusher = endpoint(2, &lookup).await;
         let blob = vec![7; 4 << 20];
         let hash = Hash::new(&blob);
         let source = ReadonlyMemStore::new([blob]);
-        let connection = pusher.connect(host.id(), ALPN).await.expect("a connection");
+        let connection = pusher
+            .connect(host.id(), &ALPN)
+            .await
+            .expect("a connection");
         let pushed = source
             .remote()
             .execute_push(connection, PushRequest::from(GetRequest::blob(hash)))
@@ -938,9 +937,9 @@ mod tests {
     // nor falls to another provider.
     #[tokio::test(flavor = "multi_thread")]
     async fn fetch_is_served_across_a_providers_restart() {
-        let lookup = MemoryLookup::new();
+        let lookup = Loopback::stable();
         let provider = endpoint(1, &lookup).await;
-        let (id, address) = (provider.id(), provider.bound_sockets()[0]);
+        let id = provider.id();
         let (router, _held) = provide(provider, b"before").await;
         let store = Store::memory(&endpoint(2, &lookup).await);
         store
@@ -955,7 +954,7 @@ mod tests {
             async move { store.fetch(Hash::new(b"after"), [id]).await }
         });
         tokio::time::sleep(Duration::from_millis(100)).await;
-        let provider = endpoint_on(1, &lookup, address).await;
+        let provider = endpoint(1, &lookup).await;
         let (router, _held) = provide(provider, b"after").await;
         fetched
             .await
@@ -969,7 +968,7 @@ mod tests {
     async fn provide(endpoint: Endpoint, blob: &[u8]) -> (Router, TempTag) {
         let store = Store::memory(&endpoint);
         let held = store.add_slice(blob).temp_tag().await.expect("a blob");
-        (Router::builder(endpoint).accept(ALPN, store).spawn(), held)
+        (endpoint.router().accept(ALPN, store).spawn(), held)
     }
 
     /// The bytes of each blob the disk tests write.
@@ -1045,7 +1044,7 @@ mod tests {
             .expect("a sequence");
         assert_eq!(root.hash(), content.hash);
         held.push(root);
-        (Router::builder(endpoint).accept(ALPN, store).spawn(), held)
+        (endpoint.router().accept(ALPN, store).spawn(), held)
     }
 
     /// Returns what `work` returns, and the most bytes the files under `dir` held while it ran,
@@ -1079,7 +1078,7 @@ mod tests {
     // pass the disk, and every blob reads back whole, restored where it was evicted.
     #[tokio::test(flavor = "multi_thread")]
     async fn content_larger_than_the_disk_flows_through() {
-        let lookup = MemoryLookup::new();
+        let lookup = Loopback::default();
         let (content, blobs) = blobs(12);
         let (router, _published) = publish(endpoint(2, &lookup).await, content, &blobs).await;
         let dir = tempfile::tempdir().expect("a directory");
@@ -1111,7 +1110,7 @@ mod tests {
     // rather than waited for.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_blob_that_cannot_fit_is_refused() {
-        let lookup = MemoryLookup::new();
+        let lookup = Loopback::default();
         let large = generate(1, 3 * ROOM as usize);
         let hash = Hash::new(&large);
         let provider = endpoint(2, &lookup).await;
@@ -1121,7 +1120,7 @@ mod tests {
             .temp_tag()
             .await
             .expect("a blob");
-        let router = Router::builder(provider).accept(ALPN, published).spawn();
+        let router = provider.router().accept(ALPN, published).spawn();
         let dir = tempfile::tempdir().expect("a directory");
         let host = endpoint(1, &lookup).await;
         let (store, _) = sized(dir.path(), &host, Arc::new(InMemory::new())).await;
@@ -1234,7 +1233,7 @@ mod tests {
             .await
             .expect("uploaded");
         let dir = tempfile::tempdir().expect("a directory");
-        let host = endpoint(1, &MemoryLookup::new()).await;
+        let host = endpoint(1, &Loopback::default()).await;
         let (store, size) = sized(dir.path(), &host, Arc::new(Refusing(bucket))).await;
         let held = [
             store.add_slice(&uploaded).temp_tag().await.expect("a blob"),
@@ -1259,7 +1258,7 @@ mod tests {
     async fn a_blob_being_read_is_not_evicted() {
         let bucket = Arc::new(InMemory::new());
         let dir = tempfile::tempdir().expect("a directory");
-        let host = endpoint(1, &MemoryLookup::new()).await;
+        let host = endpoint(1, &Loopback::default()).await;
         let (store, size) = sized(dir.path(), &host, bucket.clone()).await;
         let blob = generate(1, BLOB);
         let hash = Hash::new(&blob);
@@ -1287,7 +1286,7 @@ mod tests {
     // empty disk, reads every blob back whole from the bucket.
     #[tokio::test(flavor = "multi_thread")]
     async fn after_a_restart_on_an_empty_disk_everything_reads() {
-        let lookup = MemoryLookup::new();
+        let lookup = Loopback::default();
         let (content, blobs) = blobs(12);
         let (router, _published) = publish(endpoint(2, &lookup).await, content, &blobs).await;
         let bucket = Arc::new(InMemory::new());
@@ -1313,34 +1312,9 @@ mod tests {
         ProtocolHandler::shutdown(&store).await;
     }
 
-    /// Binds an endpoint under the key of `seed` on loopback alone, with relays disabled, finding
-    /// others through `lookup`, which finds it.
-    async fn endpoint(seed: u8, lookup: &MemoryLookup) -> Endpoint {
-        endpoint_on(seed, lookup, "127.0.0.1:0".parse().expect("an address")).await
-    }
-
-    /// Binds an endpoint as [`endpoint`] does, on `address`, again while the endpoint that held
-    /// it releases it.
-    async fn endpoint_on(seed: u8, lookup: &MemoryLookup, address: SocketAddr) -> Endpoint {
-        let mut attempts = 0;
-        let endpoint = loop {
-            let bound = Endpoint::builder(presets::Minimal)
-                .secret_key(SecretKey::from_bytes(&[seed; 32]))
-                .relay_mode(RelayMode::Disabled)
-                .clear_ip_transports()
-                .bind_addr(address)
-                .expect("a loopback address")
-                .address_lookup(lookup.clone())
-                .bind()
-                .await;
-            match bound {
-                Ok(endpoint) => break endpoint,
-                Err(_) if attempts < 100 => attempts += 1,
-                Err(error) => panic!("an endpoint: {error}"),
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        };
-        lookup.add_endpoint_info(endpoint.addr());
-        endpoint
+    /// Binds an endpoint under the key of `seed` on `network`.
+    async fn endpoint(seed: u8, network: &Loopback) -> Endpoint {
+        let builder = net::Builder::new(SecretKey::from_bytes(&[seed; 32]), None);
+        builder.loopback(network).bind().await.expect("an endpoint")
     }
 }

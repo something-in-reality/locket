@@ -10,10 +10,10 @@ use std::time::Duration;
 
 use futures_util::future::{self, Either};
 use identity::{EndpointId, Id, Report};
-use iroh::Endpoint;
 use iroh::endpoint::Connection;
 use iroh::protocol::{AcceptError, ProtocolHandler};
 use irpc::WithChannels;
+use net::Endpoint;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 use tracing::{debug, info, warn};
@@ -24,7 +24,7 @@ use crate::offset::Offset;
 use crate::protocol::{
     Commit, Committed, Follow, Followed, Item, Message, Protocol, Put, Subscribe,
 };
-use crate::{Authorizer, Follower, dial};
+use crate::{ALPN, Authorizer, Follower};
 pub use store::Mode;
 use store::{READ, Store};
 
@@ -53,14 +53,12 @@ const PIPELINE: usize = 256;
 /// `authorizer` admits:
 ///
 /// ```no_run
-/// use iroh::Endpoint;
-/// use iroh::protocol::Router;
 /// use log::Authorizer;
 /// use log::server::Server;
 ///
-/// # async fn serve(endpoint: Endpoint, authorizer: impl Authorizer) -> log::Result<()> {
+/// # async fn serve(endpoint: net::Endpoint, authorizer: impl Authorizer) -> log::Result<()> {
 /// let server = Server::open("/var/lib/locket/log", authorizer)?;
-/// let router = Router::builder(endpoint).accept(log::ALPN, server.clone()).spawn();
+/// let router = endpoint.router().accept(log::ALPN, server.clone()).spawn();
 /// server.closed().await;
 /// router.shutdown().await.ok();
 /// # Ok(())
@@ -165,7 +163,7 @@ impl Server {
         if let Mode::Ended(_) = self.mode() {
             self.store.follow().await?;
         }
-        let client = dial(endpoint, log).client();
+        let client = endpoint.client(EndpointId::from(log), ALPN);
         let mut backoff = BACKOFF;
         let mut keyspaces = HashMap::new();
         'follow: loop {
@@ -557,7 +555,7 @@ pub enum Asked {
 /// Asks the log at `log`, dialled with `endpoint`, whether it takes the endpoint as its
 /// follower, waiting at most `bound`.
 pub async fn ask(endpoint: &Endpoint, log: Id<identity::Log>, bound: Duration) -> Asked {
-    let client = dial(endpoint, log).client();
+    let client = endpoint.client(EndpointId::from(log), ALPN);
     let from = Offset::from(u64::MAX);
     let asked = async {
         let (_acknowledge, mut followed) =
@@ -602,17 +600,12 @@ impl ProtocolHandler for Server {
 
 #[cfg(test)]
 mod tests {
-    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-
     use futures_util::future;
-    use futures_util::stream::BoxStream;
-    use iroh::address_lookup::memory::MemoryLookup;
-    use iroh::address_lookup::{self, AddressLookup};
     use iroh::protocol::Router;
     use irpc::channel::mpsc;
 
     use super::*;
-    use crate::{ALPN, Batch, Record, Topic};
+    use crate::{Batch, Record, Topic};
 
     /// A payload of the test's topic.
     #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -630,13 +623,10 @@ mod tests {
     // groups: the log's end moves fewer times than once for each four batches.
     #[tokio::test(flavor = "multi_thread")]
     async fn batches_committed_together_commit_in_groups() {
+        let network = net::Loopback::stable();
         const COUNT: u32 = 512;
         let dir = tempfile::tempdir().expect("a directory");
-        let endpoint = Endpoint::builder(iroh::endpoint::presets::Minimal)
-            .relay_mode(iroh::RelayMode::Disabled)
-            .bind()
-            .await
-            .expect("an endpoint");
+        let endpoint = bound(&network, 1).await;
         let server = Server::open(dir.path(), Admits(everyone, nobody)).expect("the store");
         let mut end = server.store.end();
         let commits = tokio::spawn(async move {
@@ -739,9 +729,7 @@ mod tests {
 
     /// Serves `server` on `endpoint`.
     fn serve(server: &Server, endpoint: Endpoint) -> Router {
-        Router::builder(endpoint)
-            .accept(ALPN, server.clone())
-            .spawn()
+        endpoint.router().accept(ALPN, server.clone()).spawn()
     }
 
     /// An authorizer whose first function answers appends and second following, and that lets
@@ -785,71 +773,11 @@ mod tests {
             .expect("an id")
     }
 
-    /// Binds an endpoint under `key` on loopback alone, found through `lookup`.
-    async fn bound(key: u8, lookup: &MemoryLookup) -> Endpoint {
-        bound_at(key, lookup, lookup.clone(), LOOPBACK).await
-    }
-
-    /// Any port of the loopback address.
-    const LOOPBACK: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
-
-    /// Binds an endpoint under `key` at `at`, on loopback, found through `lookup` and finding
-    /// others through `resolver`.
-    async fn bound_at(
-        key: u8,
-        lookup: &MemoryLookup,
-        resolver: impl AddressLookup,
-        at: SocketAddr,
-    ) -> Endpoint {
-        let endpoint = Endpoint::builder(iroh::endpoint::presets::Minimal)
-            .secret_key(identity::SecretKey::from_bytes(&[key; 32]))
-            .relay_mode(iroh::RelayMode::Disabled)
-            .clear_ip_transports()
-            .bind_addr(at)
-            .expect("a loopback address")
-            .address_lookup(resolver)
-            .bind()
-            .await
-            .expect("an endpoint");
-        lookup.add_endpoint_info(endpoint.addr());
-        endpoint
-    }
-
-    /// Returns the address `endpoint` is bound at, where the log's endpoint binds again after a
-    /// restart ([`rebound`]).
-    fn address(endpoint: &Endpoint) -> SocketAddr {
-        endpoint.bound_sockets()[0]
-    }
-
-    /// Binds the endpoint of `key` again at `at`, once the endpoint bound there before has
-    /// released it.
-    ///
-    /// A log host's endpoint keeps its address, its relay's URL, across restarts, so a dial begun
-    /// while the host is down reaches it once it is back; `at` stands for that address.
-    async fn rebound(key: u8, lookup: &MemoryLookup, at: SocketAddr) -> Endpoint {
-        while std::net::UdpSocket::bind(at).is_err() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        bound_at(key, lookup, lookup.clone(), at).await
-    }
-
-    /// The address lookup of `lookup` that counts each resolve, which iroh asks at each dial
-    /// that has no open connection to the endpoint.
-    #[derive(Debug)]
-    struct Counted {
-        lookup: MemoryLookup,
-        resolves: watch::Sender<usize>,
-    }
-
-    impl AddressLookup for Counted {
-        fn resolve(
-            &self,
-            endpoint: EndpointId,
-        ) -> Option<BoxStream<'static, Result<address_lookup::Item, address_lookup::Error>>>
-        {
-            self.resolves.send_modify(|count| *count += 1);
-            self.lookup.resolve(endpoint)
-        }
+    /// Binds an endpoint under `key` on `network`.
+    async fn bound(network: &net::Loopback, key: u8) -> Endpoint {
+        let key = identity::SecretKey::from_bytes(&[key; 32]);
+        let builder = net::Builder::new(key, None).loopback(network);
+        builder.bind().await.expect("an endpoint")
     }
 
     // A replica follows the log without its end marker: it holds every record its leader
@@ -857,12 +785,12 @@ mod tests {
     // the log's key the replica follows it there, holding the records the successor stores.
     #[tokio::test(flavor = "multi_thread")]
     async fn replica_follows_the_log_across_a_hand_over() {
-        let lookup = MemoryLookup::new();
+        let network = net::Loopback::stable();
         let dirs: Vec<_> = (0..3)
             .map(|_| tempfile::tempdir().expect("a directory"))
             .collect();
         let log = log_id();
-        let (successor, replica) = (bound(3, &lookup).await, bound(4, &lookup).await);
+        let (successor, replica) = (bound(&network, 3).await, bound(&network, 4).await);
         let (named, copying) = (successor.id(), replica.id());
         let follows = move |endpoint: &EndpointId| match *endpoint {
             endpoint if endpoint == named => Some(Follower::Successor),
@@ -888,8 +816,7 @@ mod tests {
             .put(&Note(2))
             .clone();
         writer.commit(&notes).await.expect("the batch");
-        let endpoint = bound(1, &lookup).await;
-        let at = address(&endpoint);
+        let endpoint = bound(&network, 1).await;
         let router = serve(&leader, endpoint);
         let stores: Vec<_> = dirs[1..]
             .iter()
@@ -920,7 +847,7 @@ mod tests {
         assert!(!following.is_finished(), "the replica read no end marker");
         assert_eq!(copy.mode(), Mode::Replica);
 
-        let router = serve(&next, rebound(1, &lookup, at).await);
+        let router = serve(&next, bound(&network, 1).await);
         let writer = next.client(&successor).writer();
         writer
             .commit(Batch::new().put(&Note(3)))
@@ -936,20 +863,15 @@ mod tests {
     // again from the first offset; each holds the snapshot's records and those stored after.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_restored_log_is_followed_again_from_its_first_offset() {
-        let lookup = MemoryLookup::new();
+        let network = net::Loopback::stable();
         let (store, snapshot, replica_dir) = (
             tempfile::tempdir().expect("a directory"),
             tempfile::tempdir().expect("a directory"),
             tempfile::tempdir().expect("a directory"),
         );
         let log = log_id();
-        let (resolves, mut resolved) = watch::channel(0);
-        let counted = Counted {
-            lookup: lookup.clone(),
-            resolves,
-        };
-        let process = bound(3, &lookup).await;
-        let replica = bound_at(4, &lookup, counted, LOOPBACK).await;
+        let process = bound(&network, 3).await;
+        let replica = bound(&network, 4).await;
         let copying = replica.id();
         let follows =
             move |endpoint: &EndpointId| (*endpoint == copying).then_some(Follower::Replica);
@@ -983,8 +905,7 @@ mod tests {
         };
 
         let first = leader(store.path(), "first");
-        let endpoint = bound(1, &lookup).await;
-        let at = address(&endpoint);
+        let endpoint = bound(&network, 1).await;
         let router = serve(&first, endpoint);
         let path = replica_dir.path().join("log");
         Server::create_replica(&path).expect("the replica");
@@ -999,15 +920,14 @@ mod tests {
             .commit(Batch::new().put(&Note(0)))
             .await
             .expect("a batch");
-        resolved.borrow_and_update();
         router.shutdown().await.expect("the router stops");
         drop((router, first));
         copied(store.path(), snapshot.path()).await;
         // The replica dials the log while it is down.
-        resolved.changed().await.expect("the replica's lookup");
+        tokio::time::sleep(Duration::from_millis(200)).await;
 
         let first = leader(store.path(), "first");
-        let router = serve(&first, rebound(1, &lookup, at).await);
+        let router = serve(&first, bound(&network, 1).await);
         writer
             .commit(Batch::new().put(&Note(1)))
             .await
@@ -1018,7 +938,7 @@ mod tests {
             .expect("the fold");
         assert_eq!(notes(&fold), [0, 1]);
         let copied_fold = copy
-            .client(&bound(5, &lookup).await)
+            .client(&bound(&network, 5).await)
             .fold(Vec::<Record<Note>>::push)
             .await
             .expect("the replica's fold");
@@ -1028,7 +948,7 @@ mod tests {
         released(store.path()).await;
 
         let restored = leader(snapshot.path(), "second");
-        let router = serve(&restored, rebound(1, &lookup, at).await);
+        let router = serve(&restored, bound(&network, 1).await);
         writer
             .commit(Batch::new().put(&Note(2)))
             .await
@@ -1090,14 +1010,14 @@ mod tests {
     // at that end, acknowledges it, and the leader hands over.
     #[tokio::test(flavor = "multi_thread")]
     async fn end_marker_delivered_again_is_acknowledged_again() {
-        let lookup = MemoryLookup::new();
+        let network = net::Loopback::stable();
         let (first, second) = (
             tempfile::tempdir().expect("a directory"),
             tempfile::tempdir().expect("a directory"),
         );
         let replica = second.path().join("log");
         let log = log_id();
-        let follower = bound(3, &lookup).await;
+        let follower = bound(&network, 3).await;
         let followed = follower.id();
 
         let successor =
@@ -1112,7 +1032,7 @@ mod tests {
         writer.commit(&notes).await.expect("the batch");
         let end = leader.store.end_log().await.expect("the log ends");
         assert_eq!(end, Offset::from(3));
-        let router = serve(&leader, bound(1, &lookup).await);
+        let router = serve(&leader, bound(&network, 1).await);
         Server::create_replica(&replica).expect("the replica");
         let copy = Server::open(&replica, Admits(everyone, nobody)).expect("the replica's store");
         let ended = copy.follow(&follower, log).await.expect("the follow");
@@ -1131,7 +1051,7 @@ mod tests {
         };
         let leader = reopened;
         assert_eq!(leader.mode(), Mode::Ended(end));
-        let router = serve(&leader, bound(1, &lookup).await);
+        let router = serve(&leader, bound(&network, 1).await);
         let handing = tokio::spawn({
             let leader = leader.clone();
             async move { leader.hand_over(crate::ANSWER).await }

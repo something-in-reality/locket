@@ -73,7 +73,6 @@
 //! `deploy` refuse to move a log that answers unless both hosts have reported a `Status`.
 
 mod client;
-mod dial;
 mod error;
 mod offset;
 mod protocol;
@@ -86,16 +85,16 @@ mod topic;
 use identity::EndpointId;
 use tokio::sync::watch;
 
-pub use client::{ANSWER, Batch, Log, Writer};
-pub(crate) use dial::dial;
+pub use client::{Batch, Log, Writer};
 pub use error::{Error, Result};
+pub use net::ANSWER;
 pub use offset::Offset;
 pub use record::{Payload, Record, Undecoded};
 pub use table::{Entry, Table};
 pub use topic::{MAX_TOPIC, Topic};
 
 /// The ALPN the log's protocol runs on.
-pub const ALPN: &[u8] = b"locket/log/1";
+pub const ALPN: net::Alpn = net::Alpn::from_static("locket/log/1");
 
 /// Who may do what on the log, as the log's server asks it of each request's principal, the
 /// endpoint the request arrived from.

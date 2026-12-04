@@ -14,6 +14,8 @@ fs-err.workspace = true
 # The SSH keys a host's seed derives.
 identity.workspace = true
 iroh.workspace = true
+# The endpoint a session dials a host's sshd from.
+net.workspace = true
 # The SSH client: a session over a stream to a host's sshd.
 russh.workspace = true
 # The process's effective user, which decides whom sshd logs in; the terminal a session attaches.
