@@ -376,7 +376,7 @@ mod tests {
     use std::sync::Arc;
 
     use control::job::{Job, Run, State, Target};
-    use control::{Build, Declaration, Grant, Progresses, Roles, Stage, Topology, Unit};
+    use control::{Build, Closure, Declaration, Grant, Progresses, Roles, Stage, Topology, Unit};
     use identity::{Id, Name};
     use log::Batch;
     use log::server::Server;
@@ -654,7 +654,7 @@ mod tests {
                 .parse()
                 .expect("a path");
             let out = target.store_path().clone();
-            let closure = closure::from_hash(iroh_blobs::Hash::new(b"derivation"));
+            let closure = Closure::from(iroh_blobs::Hash::new(b"derivation"));
             let build = Build {
                 derivation: nix::test_utils::derivation(drv_path.clone(), out.clone()),
                 closure,
@@ -694,7 +694,7 @@ mod tests {
                 job,
                 state: State::Finished {
                     log: iroh_blobs::Hash::EMPTY,
-                    result: Ok(vec![closure::from_hash(iroh_blobs::Hash::new(b"system"))]),
+                    result: Ok(vec![Closure::from(iroh_blobs::Hash::new(b"system"))]),
                 },
             };
             let runs = writer.commit(Batch::new().put(&taken).put(&built)).await;
