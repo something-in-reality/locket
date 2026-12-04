@@ -47,7 +47,8 @@ impl fmt::Display for Address {
 /// One kind's objects of an account, erased.
 pub(super) trait Listed: Any + fmt::Debug {
     fn clone_box(&self) -> Box<dyn Listed>;
-    /// Holds `held`, a `Held<K>` of the listed kind, in place of the object at its key.
+    /// Holds `held`, a `Held<K>` of the listed kind, in place of the object of its id, which the
+    /// list may have keyed otherwise ([`Kind::matched`](super::Kind::matched)).
     fn put(&mut self, held: Box<dyn Any>);
     /// Drops the object whose key prints as `key`.
     fn remove(&mut self, key: &str);
@@ -77,6 +78,7 @@ impl<K: Kind> Listed for Stored<K> {
         let held = held
             .downcast::<Held<K>>()
             .expect("an effect holds an object of its kind");
+        self.held.retain(|_, object| object.id != held.id);
         self.held.insert(held.key.clone(), *held);
     }
 

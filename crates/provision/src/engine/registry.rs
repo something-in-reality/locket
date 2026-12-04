@@ -182,6 +182,11 @@ impl<K: Kind> Ops<K::Provider> for Op<K> {
                 return Ok((planned, Vec::new()));
             }
         };
+        let mut matched: Vec<Held<K>> = stored.held.values().cloned().collect();
+        K::matched(&mut matched, &desired);
+        let held: BTreeMap<K::Key, Held<K>> = (matched.into_iter())
+            .map(|held| (held.key.clone(), held))
+            .collect();
         planned.notes = (stored.notes.iter().cloned())
             .chain(K::notes(cx))
             .map(&note)
@@ -201,7 +206,7 @@ impl<K: Kind> Ops<K::Provider> for Op<K> {
             if stored.failed.contains_key(&key) {
                 continue;
             }
-            let held = stored.held.get(&key);
+            let held = held.get(&key);
             let (change, state) = match (known, held) {
                 (Known::After(awaited), _) => match cx.observed.unread(&awaited) {
                     Some(failure) => (Change::Failed(failure), None),
@@ -224,7 +229,7 @@ impl<K: Kind> Ops<K::Provider> for Op<K> {
         }
 
         let mut backward = Vec::new();
-        for (key, held) in &stored.held {
+        for (key, held) in &held {
             if declared.contains(key) || stored.failed.contains_key(key) {
                 continue;
             }
