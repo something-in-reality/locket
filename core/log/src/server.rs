@@ -169,7 +169,8 @@ impl Server {
     ///   the other store hosts for their newest record naming a leader: it follows a store host
     ///   that answers with a later one, and else leads once one answers, or at once without
     ///   another store host or, holding no record naming a leader, as a new log's store, without
-    ///   an answer. So a store restored from an old snapshot leads on no stale record.
+    ///   an answer; while none answers it asks again on the client's backoff. So a store
+    ///   restored from an old snapshot leads on no stale record.
     ///
     /// # Errors
     ///
@@ -188,6 +189,7 @@ impl Server {
             .filter(|store| *store != host)
             .collect();
         let mut state = self.store.state();
+        let mut unanswered = BACKOFF;
         loop {
             let current = *state.borrow_and_update();
             if current.hands_over(host) {
@@ -205,14 +207,18 @@ impl Server {
             let followed = if current.role == Role::Leader || named == Some(host) {
                 match self.asked(endpoint, &stores, named, current.named).await {
                     Asked::Lead => {
+                        unanswered = BACKOFF;
                         let from = self.store.lead().await?;
                         info!(%from, "leading log");
                         continue;
                     }
-                    Asked::Follow(store) => Some(store),
+                    Asked::Follow(store) => {
+                        unanswered = BACKOFF;
+                        Some(store)
+                    }
                     Asked::Unanswered => {
                         debug!("no other store host answered");
-                        tokio::time::sleep(self.bound).await;
+                        tokio::time::sleep(unanswered.next()).await;
                         continue;
                     }
                 }
