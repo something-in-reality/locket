@@ -19,7 +19,7 @@
 //! - [`Profile::set`] sets a profile with `nix-env`; [`Profile::set_command`] returns that command
 //!   for a caller to run with another user's privileges.
 //! - [`Config::show`] reads the platforms this machine's nix builds for, locally and on its
-//!   `builders`.
+//!   `builders`, and its `max-jobs`.
 //!
 //! # Examples
 //!
