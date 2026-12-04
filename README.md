@@ -1,6 +1,14 @@
 # locket
 
-A declarative control plane for macOS and NixOS machines.
+Run your own machines and accounts from one key.
+
+- Identity and secrets from one key.
+- A replicated log as the control plane.
+- Content-addressed storage.
+- Builds as jobs.
+- Machines from drivers.
+- Ingress and a relay.
+- A WebAssembly runtime for apps.
 
 - **Locket**: a set of hosts and accounts, declared and deployed as one.
 - **Key**: the root secret. Every identity is derived from it.
