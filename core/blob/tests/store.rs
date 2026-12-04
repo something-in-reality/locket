@@ -8,12 +8,15 @@ use std::path::Path;
 use std::time::Duration;
 
 use blob::{Content, Error, Kept, Store};
+use futures_util::StreamExt as _;
 use iroh::protocol::ProtocolHandler;
 use iroh::{EndpointId, SecretKey};
 use iroh_blobs::api::TempTag;
+use iroh_blobs::api::remote::GetProgressItem;
 use iroh_blobs::get::request::get_blob;
 use iroh_blobs::{Hash, HashAndFormat};
 use net::{Endpoint, Loopback};
+use tracing_subscriber::layer::SubscriberExt as _;
 
 use self::common::{directory, generate};
 
@@ -241,10 +244,6 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Messages {
 // reads a closed store and the store reports no failure of its own. The fetch ends unfinished.
 #[tokio::test]
 async fn a_store_stopped_during_a_get_closes_after_it() {
-    use futures_util::StreamExt as _;
-    use iroh_blobs::api::remote::GetProgressItem;
-    use tracing_subscriber::layer::SubscriberExt as _;
-
     let messages = Messages::default();
     let subscriber = tracing_subscriber::registry().with(messages.clone());
     // The runtime is the test's thread alone, so every task's events reach `messages`.
@@ -319,8 +318,6 @@ fn copy(from: &Path, to: &Path) {
 // sequence than it holds, and after a fetch serves every blob of it.
 #[tokio::test(flavor = "multi_thread")]
 async fn store_that_was_not_shut_down_says_so_and_fetches_again() {
-    use tracing_subscriber::layer::SubscriberExt as _;
-
     let messages = Messages::default();
     tracing::subscriber::set_global_default(tracing_subscriber::registry().with(messages.clone()))
         .expect("the test's subscriber");
@@ -413,16 +410,11 @@ async fn fetch_fails_over_from_a_dead_provider() {
 
     let keeper = endpoint(2, &lookup).await;
     let store = Store::memory(&keeper);
-    let started = std::time::Instant::now();
-    store
-        .fetch(content, [dead_id, publisher.id()])
+    let fetched = store.fetch(content, [dead_id, publisher.id()]);
+    tokio::time::timeout(Duration::from_secs(5), fetched)
         .await
+        .expect("the fetch fails over within a few seconds")
         .expect("the content fetched from the live provider");
-    assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "{:?}",
-        started.elapsed()
-    );
 }
 
 // A fetch whose one provider is not yet reachable, an endpoint no address is known for, fails
