@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::str::FromStr;
 
-use identity::{Id, Locket, Log, Name, RelayUrl, Root, Seed, file};
+use identity::{Host, Id, Locket, Name, RelayUrl, Root, Seed, file};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
@@ -12,26 +12,31 @@ use crate::manifest::Manifest;
 /// The path each host's system installs its membership at, on both classes.
 pub const MEMBERSHIP: &str = "/etc/locket/membership.toml";
 
-/// A locket's public identity: its id, the log's id, and its relay if it declares one.
+/// A locket's public identity: its id, its store hosts' ids, and its relay if it declares one.
 ///
 /// It is the `[locket]` table of a host's [`Membership`]. With it a verb reaches a host by name:
 /// the host's id derives from the locket's seed, which [`Pinned::verify`] holds to the id, and its
-/// endpoint binds on [`Pinned::relay`].
+/// endpoint binds on [`Pinned::relay`]. A host's running system names the store hosts it was
+/// built for, which serve the log ([`Pinned::stores`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pinned {
     pub(crate) id: Id<Locket>,
-    pub(crate) log: Id<Log>,
+    pub(crate) stores: Vec<Id<Host>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) relay: Option<RelayUrl>,
 }
 
 impl Pinned {
-    /// Returns the identity of the locket whose seed is `locket` and whose relay is `relay`.
-    pub(crate) fn derive(locket: &Seed<Locket>, relay: Option<RelayUrl>) -> Self {
+    /// Returns the identity of the locket whose seed is `locket`, whose store hosts are `stores`
+    /// and whose relay is `relay`.
+    pub(crate) fn derive(locket: &Seed<Locket>, stores: &[Name], relay: Option<RelayUrl>) -> Self {
         Pinned {
             id: locket.id(),
-            log: locket.log().id(),
+            stores: stores
+                .iter()
+                .map(|store| locket.child(store).id())
+                .collect(),
             relay,
         }
     }
@@ -54,10 +59,10 @@ impl Pinned {
         }
     }
 
-    /// Returns the log's id.
+    /// Returns the store hosts' ids, in `[roles] store`'s order, the first leading the log.
     #[must_use]
-    pub fn log(&self) -> Id<Log> {
-        self.log
+    pub fn stores(&self) -> &[Id<Host>] {
+        &self.stores
     }
 
     /// Returns the relay the locket's endpoints use, or `None` for n0's.
@@ -94,7 +99,7 @@ impl Membership {
     pub fn open(manifest: impl AsRef<Path>, root: &Seed<Root>) -> Result<Self> {
         let (name, document) = Manifest::read(manifest.as_ref())?;
         let locket = root.child(&name);
-        let pinned = Pinned::derive(&locket, document.locket.relay);
+        let pinned = Pinned::derive(&locket, &document.roles.store, document.locket.relay);
         Ok(Membership::new(name, pinned))
     }
 
@@ -153,7 +158,7 @@ mod tests {
 
 [locket]
 id = "208de09e6948c8f7d7bfe39eec074c41ccb4e248aead2e7b68c5a4923bb4d80b"
-log = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
+stores = ["493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"]
 relay = "https://relay.example.org/"
 "#;
 
@@ -164,9 +169,10 @@ relay = "https://relay.example.org/"
         let membership: Membership = DOCUMENT.parse().expect("a membership");
         assert_eq!(membership.name().as_str(), "dev");
         let locket = membership.locket();
+        let stores: Vec<String> = locket.stores().iter().map(ToString::to_string).collect();
         assert_eq!(
-            locket.log().to_string(),
-            "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
+            stores,
+            ["493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"]
         );
         assert_eq!(
             locket.relay().map(|relay| relay.as_str()),

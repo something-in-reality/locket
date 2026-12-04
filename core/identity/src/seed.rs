@@ -12,7 +12,7 @@ use zeroize::Zeroizing;
 use crate::error::{Error, Result, Words};
 use crate::file;
 use crate::id::{self, Id};
-use crate::level::{Host, Level, Locket, Log, Parent, Root, Unit};
+use crate::level::{Host, Level, Locket, Parent, Root, Unit};
 use crate::name::Name;
 use crate::sealed::Sealed;
 
@@ -29,8 +29,8 @@ use crate::sealed::Sealed;
 /// distinct keys. Derivation is one-way: no seed is computable from its children or keys.
 ///
 /// A seed is neither `Clone` nor `Serialize`. Its bytes leave the crate only in a
-/// [`Credential`](crate::Credential), a new root seed file ([`Seed::create_new`]) or the sealed
-/// log seed ([`Seed::seal_log`]). `Debug` names its level alone.
+/// [`Credential`](crate::Credential) or a new root seed file ([`Seed::create_new`]). `Debug` names
+/// its level alone.
 ///
 /// # Examples
 ///
@@ -226,53 +226,9 @@ impl Seed<Locket> {
     pub fn sign(&self, endpoint: &EndpointId) -> Signature {
         self.endpoint_key().sign(&id::admission(endpoint))
     }
-
-    /// Derives the log's seed.
-    ///
-    /// The log's seed derives under a context of its own, so no host's name derives it. Its id
-    /// names the log, whichever host serves it.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use identity::{Root, Seed};
-    ///
-    /// let locket = Seed::<Root>::generate().child(&"dev".parse()?);
-    /// assert_eq!(locket.log().id(), locket.log().id());
-    /// assert_ne!(locket.log().id().to_string(), locket.child(&"log".parse()?).id().to_string());
-    /// # Ok::<(), identity::Error>(())
-    /// ```
-    #[must_use]
-    pub fn log(&self) -> Seed<Log> {
-        Seed::new(derive(LOG, &[self.bytes.as_slice()]))
-    }
-
-    /// Seals the log's seed to host `host`, which opens it with [`Seed::open_log`].
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use identity::{Root, Seed};
-    ///
-    /// let locket = Seed::<Root>::generate().child(&"dev".parse()?);
-    /// let sealed = locket.seal_log(&"dev-3".parse()?);
-    /// let opened = locket.child(&"dev-3".parse()?).open_log(&sealed)?;
-    /// assert_eq!(opened.id(), locket.log().id());
-    /// assert!(locket.child(&"dev-4".parse()?).open_log(&sealed).is_err());
-    /// # Ok::<(), identity::Error>(())
-    /// ```
-    #[must_use]
-    pub fn seal_log(&self, host: &Name) -> Sealed {
-        self.child(host)
-            .seal(&[LOG.as_bytes()], self.log().as_bytes())
-    }
 }
 
 // Every key, id and sealed value derives from these bytes.
-
-/// The BLAKE3 `derive_key` context of the log's seed, and the associated data its sealed copy is
-/// bound to.
-const LOG: &str = "locket 2026-12-04 log seed";
 
 /// The BLAKE3 `derive_key` context of a unit's seed, which its host derives by the unit's name.
 const UNIT: &str = "locket 2026-12-04 unit seed";
@@ -397,21 +353,6 @@ impl Seed<Host> {
     /// value it derives by name.
     fn derived(&self, context: &'static str, name: &str) -> Zeroizing<[u8; 32]> {
         derive(context, &[self.bytes.as_slice(), name.as_bytes()])
-    }
-
-    /// Opens the log's seed sealed to this host by [`Seed::seal_log`].
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Open`] if `sealed` is not the log's seed sealed to this host.
-    pub fn open_log(&self, sealed: &Sealed) -> Result<Seed<Log>> {
-        let opened = self.open(&[LOG.as_bytes()], sealed)?;
-        let mut bytes = Zeroizing::new([0; 32]);
-        if opened.len() != bytes.len() {
-            return Err(Error::Open);
-        }
-        bytes.copy_from_slice(&opened);
-        Ok(Seed::new(bytes))
     }
 }
 
@@ -661,8 +602,8 @@ mod tests {
         text.parse().expect("a DNS label")
     }
 
-    // Computed with Python's `blake3` and `cryptography`; pins the locket's, host's, unit's and
-    // log's seed contexts and their endpoint key contexts.
+    // Computed with Python's `blake3` and `cryptography`; pins the locket's, host's and unit's
+    // seed contexts and their endpoint key contexts.
     #[test]
     fn derivation_matches_the_known_answer() {
         let locket = fixture::known_root().child(&name("dev"));
@@ -678,10 +619,6 @@ mod tests {
         assert_eq!(
             host.unit(&name("runner")).id().to_string(),
             "d1d6f88725faddd36bfb746c44a553c6b3efe0de78add93003cde3c0171b365e"
-        );
-        assert_eq!(
-            locket.log().id().to_string(),
-            "63de27f615711f75eadd7a9603116e90dbfad39112f08f03da89e320d5bf9999"
         );
     }
 

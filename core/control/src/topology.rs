@@ -63,7 +63,7 @@ impl Roles {
         Ok(Roles { store })
     }
 
-    /// Returns the host that holds the log, the first store host.
+    /// Returns the host that leads the log, the first store host.
     #[must_use]
     pub fn log(&self) -> &Name {
         &self.store[0]
@@ -252,7 +252,7 @@ impl Topology {
         named.map(|(name, _)| name)
     }
 
-    /// Returns the host that holds the log.
+    /// Returns the host that leads the log.
     #[must_use]
     pub fn log(&self) -> Id<Host> {
         self.hosts[self.roles.log()]

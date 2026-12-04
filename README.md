@@ -31,7 +31,7 @@ nixpkgs = "github:NixOS/nixpkgs/nixos-unstable"
 # state-version = { nixos = "26.11" }
 
 # [roles]
-# store   = ["server"]  # keeps built systems; the first holds the log
+# store   = ["server"]  # keeps built systems; the first leads the log
 # builder = ["server"]  # builds the NixOS hosts' systems
 #
 # [hosts.server]
@@ -60,7 +60,7 @@ A role is what a host does for the whole locket. `[roles]` lists each role's hos
 
 | Role | A host of it | May be | Needed |
 |---|---|---|---|
-| `store` | Keeps built systems as blobs. The first listed holds the log; the others keep a copy of it. | Any host | Always |
+| `store` | Keeps built systems as blobs. The first listed leads the log; the others keep a copy of it. | Any host | Always |
 | `builder` | Builds the systems of its platform's hosts, and what `locket build` submits for it. | A NixOS host or a Mac | One per platform the locket's hosts run |
 | `gateway` | The public edge: serves HTTPS for each app's domain, and forwards TCP to each service a host lists in `locket.listeners`. | One Google Cloud host | When an app states a domain, or a host lists a service |
 

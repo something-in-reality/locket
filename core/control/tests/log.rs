@@ -81,15 +81,19 @@ async fn the_log_admits_by_the_admission() {
     let network = Loopback::default();
     let dir = tempfile::tempdir().expect("a directory");
     let host = endpoint(&network, server.endpoint_key(), &admitted).await;
-    let store = Server::open(dir.path(), admitted.clone()).expect("the store");
+    let store = Server::open(dir.path(), host.id(), admitted.clone()).expect("the store");
+    tokio::spawn({
+        let (store, host, id) = (store.clone(), host.clone(), server.id());
+        async move { store.run(&host, [id]).await }
+    });
     let router = host.router().accept(log::ALPN, store);
     let _router = router
         .accept(admission::ALPN, Handshake::new(admission))
         .spawn();
-    let id = host.id().to_string().parse().expect("an id");
+    let id = server.id();
     let client = async |key: SecretKey| {
         let endpoint = endpoint(&network, key, &admitted).await;
-        Log::new(endpoint, id).timeout(Some(BOUND))
+        Log::new(endpoint, [id]).timeout(Some(BOUND))
     };
 
     let dev = client(dev.endpoint_key()).await;
@@ -134,7 +138,7 @@ async fn the_log_admits_by_the_admission() {
     }
 
     let operator = admission::operator(&locket, None).loopback(&network);
-    let operator = Log::new(operator.bind().await.expect("an endpoint"), id).timeout(Some(BOUND));
+    let operator = Log::new(operator.bind().await.expect("an endpoint"), [id]).timeout(Some(BOUND));
     let declared = operator
         .writer()
         .commit(Batch::new().put(&declaration))
@@ -147,7 +151,7 @@ async fn the_log_admits_by_the_admission() {
     assert_eq!(read.get("page"), Some(Bytes::from_static(b"two")));
 
     let stranger = endpoint(&network, SecretKey::from_bytes(&[8; 32]), &admitted).await;
-    let stranger = Log::new(stranger, id).timeout(Some(BOUND));
+    let stranger = Log::new(stranger, [id]).timeout(Some(BOUND));
     let refused = |error: &log::Error| matches!(error, log::Error::Net(net::Error::Refused { .. }));
     let requests = async {
         let appended = stranger
@@ -175,15 +179,19 @@ async fn an_operator_appends_through_a_log_that_has_read_no_declaration() {
     let network = Loopback::default();
     let dir = tempfile::tempdir().expect("a directory");
     let host = endpoint(&network, server.endpoint_key(), &admitted).await;
-    let store = Server::open(dir.path(), admitted.clone()).expect("the store");
+    let store = Server::open(dir.path(), host.id(), admitted.clone()).expect("the store");
+    tokio::spawn({
+        let (store, host, id) = (store.clone(), host.clone(), server.id());
+        async move { store.run(&host, [id]).await }
+    });
     let router = host.router().accept(log::ALPN, store);
     let _router = router
         .accept(admission::ALPN, Handshake::new(admission))
         .spawn();
-    let id = host.id().to_string().parse().expect("an id");
+    let id = server.id();
 
     let dev = endpoint(&network, dev.endpoint_key(), &admitted).await;
-    let dev = Log::new(dev, id).timeout(Some(BOUND));
+    let dev = Log::new(dev, [id]).timeout(Some(BOUND));
     let system = nix::test_utils::system(
         "/nix/store/11111111111111111111111111111111-nixos-system-dev-26.11"
             .parse::<StorePath>()
@@ -203,7 +211,7 @@ async fn an_operator_appends_through_a_log_that_has_read_no_declaration() {
     let topology = Topology::new(hosts, roles, Vec::new()).expect("a topology");
     let declaration = Declaration::new(topology, BTreeMap::new()).expect("a declaration");
     let operator = admission::operator(&locket, None).loopback(&network);
-    let operator = Log::new(operator.bind().await.expect("an endpoint"), id).timeout(Some(BOUND));
+    let operator = Log::new(operator.bind().await.expect("an endpoint"), [id]).timeout(Some(BOUND));
     operator
         .writer()
         .commit(Batch::new().put(&declaration))

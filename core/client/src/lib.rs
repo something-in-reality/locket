@@ -199,7 +199,7 @@ impl Builder {
             None => endpoint,
         };
         let endpoint = endpoint.bind().await.map_err(Error::Bind)?;
-        let log = Log::new(endpoint.clone(), self.credential.log());
+        let log = Log::new(endpoint.clone(), self.credential.stores().iter().copied());
         let declarations = log.fold(Declaration::newest).await;
         let mut declarations = declarations.map_err(|error| match error {
             log::Error::Net(net::Error::Refused { .. }) => Error::Undeclared { unit: id },

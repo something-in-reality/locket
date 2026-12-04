@@ -13,9 +13,8 @@ use tempfile::TempDir;
 use tokio::sync::watch;
 
 /// A locket in one process for tests, on its own loopback network: one host, [`Locket::HOST`],
-/// the store host, holding the log on the log's endpoint and the blob store on its own, each
-/// served by the admission of the newest `Declaration` an operator appends
-/// ([`Locket::declare`]).
+/// the store host, serving the log and the blob store on its endpoint, by the admission of the
+/// newest `Declaration` an operator appends ([`Locket::declare`]).
 ///
 /// # Examples
 ///
@@ -40,7 +39,7 @@ pub struct Locket {
     host: Endpoint,
     admission: watch::Sender<Admission>,
     operator: Log,
-    _routers: [Router; 2],
+    _router: Router,
     _store: TempDir,
 }
 
@@ -64,33 +63,25 @@ impl Locket {
             locket: name(Locket::NAME),
             host: name(Locket::HOST),
         };
-        let credential = Credential::new(&root, names, None);
+        let credential = Credential::new(&root, names, &[name(Locket::HOST)], None);
         let locket = root.child(&name(Locket::NAME));
         let (admission, admitted) = watch::channel(Admission::new(credential.locket()));
-        let bind = |builder: net::Builder, open_to_units| {
-            let admit = admission::host(admitted.clone(), open_to_units);
-            builder.loopback(&network).admit(admit).bind()
-        };
-
+        let admit = admission::host(admitted.clone(), [log::ALPN, blob::ALPN, blob::TAG]);
+        let host = Endpoint::builder(&credential).loopback(&network).admit(admit);
+        let host = host.bind().await.expect("the host's endpoint");
         let store = tempfile::tempdir().expect("a temporary directory");
-        let server = log::server::Server::open(store.path(), admitted.clone()).expect("the log");
-        let log = bind(
-            net::Builder::new(locket.log().endpoint_key(), None),
-            vec![log::ALPN],
-        )
-        .await;
-        let log = log.expect("the log's endpoint");
-        let log = log
-            .router()
-            .accept(log::ALPN, server)
-            .accept(admission::ALPN, Handshake::new(admission.clone()));
-
-        let host = bind(Endpoint::builder(&credential), vec![blob::ALPN, blob::TAG]).await;
-        let host = host.expect("the host's endpoint");
+        let server = log::server::Server::open(store.path(), host.id(), admitted.clone());
+        let server = server.expect("the log");
+        let stores = credential.stores().to_vec();
+        tokio::spawn({
+            let (server, host) = (server.clone(), host.clone());
+            async move { server.run(&host, stores).await }
+        });
         let blobs = blob::Store::memory(&host);
         let tags = blob::Tags::new(blobs.clone(), admitted.clone());
-        let blobs = host
+        let router = host
             .router()
+            .accept(log::ALPN, server)
             .accept(blob::ALPN, blobs)
             .accept(blob::TAG, tags)
             .accept(admission::ALPN, Handshake::new(admission.clone()));
@@ -98,12 +89,12 @@ impl Locket {
         let operator = admission::operator(&locket, None).loopback(&network);
         let operator = operator.bind().await.expect("the operator's endpoint");
         Locket {
-            operator: Log::new(operator, credential.log()),
+            operator: Log::new(operator, credential.stores().iter().copied()),
             network,
             credential,
             host,
             admission,
-            _routers: [log.spawn(), blobs.spawn()],
+            _router: router.spawn(),
             _store: store,
         }
     }

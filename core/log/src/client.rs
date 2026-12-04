@@ -1,12 +1,14 @@
 //! [`Log`], a log server's client, and its [`Writer`].
 
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::future::Future;
 use std::ops::Range;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use identity::{EndpointId, Format, Id, Report};
+use futures_util::future;
+use identity::{EndpointId, Format, Host, Id, Report};
 use irpc::channel::mpsc;
 use net::Endpoint;
 use net::{ANSWER, Backoff};
@@ -17,24 +19,33 @@ use tracing::{debug, error, info, warn};
 use crate::ALPN;
 use crate::error::{Error, Result};
 use crate::offset::Offset;
-use crate::protocol::{self, Commit, Committed, Item, Protocol, Subscribe};
+use crate::protocol::{self, Commit, Committed, Item, Leader, Protocol, Subscribe};
 use crate::record::{Payload, Record};
 use crate::topic::Topic;
 
 /// How many items a stream buffers between the log and its reader.
 const BUFFER: usize = 64;
 
+/// The longest a client waits for a store host's newest record naming a leader.
+const ASK: Duration = Duration::from_secs(2);
+
 /// The waits before each reconnect: from 100 ms, doubling up to 30 s, without end.
 pub(crate) const BACKOFF: Backoff =
     Backoff::new(Duration::from_millis(100), Duration::from_secs(30));
 
-/// A log server's client, dialled with this endpoint on [`ALPN`](crate::ALPN).
+/// The log's client, dialling the store hosts with this endpoint on [`ALPN`](crate::ALPN).
 ///
-/// The client reconnects on its own, on an exponential backoff: a writer sends its unanswered
-/// batch again, and a fold resumes after the last record it folded. Each wait
-/// for the log is bounded by [`Log::timeout`], [`ANSWER`] by default. The log having answered
-/// nothing for [`ANSWER`] is logged once at `warn`, naming its host, and its answering again once
-/// at `info`.
+/// The client dials the store host it takes to lead the log, first the first it knows. A store
+/// that takes no append names the leader it knows, and the client dials that one; on a store host
+/// that does not answer, or that names none, the client asks every store host it knows for its
+/// newest record naming a leader and dials the leader the newest names. It reconnects on its
+/// own, on an exponential backoff: a writer sends its unanswered batch again, and a fold resumes
+/// after the last record it folded. Each wait for the log is bounded by [`Log::timeout`],
+/// [`ANSWER`] by default. The log having answered nothing for [`ANSWER`] is logged once at
+/// `warn`, and its answering again once at `info`.
+///
+/// A client whose store hosts have all left `store` while it was away finds no log, until it is
+/// given one that has not.
 ///
 /// # Examples
 ///
@@ -57,8 +68,8 @@ pub(crate) const BACKOFF: Backoff =
 ///     const TOPIC: log::Topic = log::Topic::from_static("note");
 /// }
 ///
-/// # async fn run(endpoint: Endpoint, id: Id<identity::Log>) -> log::Result<()> {
-/// let log = Log::new(endpoint, id);
+/// # async fn run(endpoint: Endpoint, stores: Vec<Id<identity::Host>>) -> log::Result<()> {
+/// let log = Log::new(endpoint, stores);
 /// let offsets = log.writer().commit(Batch::new().put(&Note("hello".into()))).await?;
 /// let mut notes = log.fold(Vec::<Record<Note>>::push).await?;
 /// assert!(notes.borrow().iter().any(|note| note.offset == offsets.start));
@@ -68,33 +79,49 @@ pub(crate) const BACKOFF: Backoff =
 /// ```
 #[derive(Debug, Clone)]
 pub struct Log {
-    client: Server,
-    reads: Server,
+    stores: Arc<Stores>,
     from: Offset,
     timeout: Option<Duration>,
     outage: Arc<Outage>,
 }
 
 impl Log {
-    /// Returns the client of log `log`, dialled with `endpoint`.
+    /// Returns the client of the log of `stores`, the store hosts it knows, the first leading
+    /// until a store names another, dialled with `endpoint`.
     #[must_use]
-    pub fn new(endpoint: Endpoint, log: Id<identity::Log>) -> Log {
-        Log::from_client(
-            endpoint.client(EndpointId::from(log), ALPN),
-            EndpointId::from(log),
-        )
+    pub fn new(endpoint: Endpoint, stores: impl IntoIterator<Item = Id<Host>>) -> Log {
+        let stores = stores.into_iter().map(EndpointId::from).collect();
+        Log::with(Stores::new(Some(endpoint), None, stores))
     }
 
-    /// Returns the client of the log at endpoint `log` through `client`, read from its first
-    /// record, bounded by [`ANSWER`].
-    pub(crate) fn from_client(client: irpc::Client<Protocol>, log: EndpointId) -> Log {
-        let client = Server { client, id: log };
+    /// Returns the client of the log dialled with `endpoint`, reaching the store of `host`
+    /// through `client` and every other store host by dialling.
+    pub(crate) fn local(
+        endpoint: Endpoint,
+        host: EndpointId,
+        client: irpc::Client<Protocol>,
+    ) -> Log {
+        Log::with(Stores::new(
+            Some(endpoint),
+            Some((host, client)),
+            vec![host],
+        ))
+    }
+
+    /// Returns the client of the log of the one store `host`, reached through `client`.
+    #[cfg(test)]
+    pub(crate) fn from_client(client: irpc::Client<Protocol>, host: EndpointId) -> Log {
+        Log::with(Stores::new(None, Some((host, client)), vec![host]))
+    }
+
+    /// Returns the client of the log of `stores`, read from its first record, bounded by
+    /// [`ANSWER`].
+    fn with(stores: Stores) -> Log {
         Log {
-            reads: client.clone(),
-            client,
+            stores: Arc::new(stores),
             from: Offset::default(),
             timeout: Some(ANSWER),
-            outage: Arc::new(Outage::new(log)),
+            outage: Arc::new(Outage::new()),
         }
     }
 
@@ -120,21 +147,11 @@ impl Log {
         }
     }
 
-    /// Returns the log that commits as this one does and folds through `replica`, a client of a
-    /// store that follows this log.
-    #[must_use]
-    pub fn reading_from(&self, replica: &Log) -> Log {
-        Log {
-            reads: replica.reads.clone(),
-            ..self.clone()
-        }
-    }
-
     /// Returns a writer of batches to the log.
     #[must_use]
     pub fn writer(&self) -> Writer {
         Writer {
-            client: self.client.clone(),
+            stores: Arc::clone(&self.stores),
             timeout: self.timeout,
             outage: Arc::clone(&self.outage),
         }
@@ -196,30 +213,118 @@ impl Log {
     }
 }
 
-/// A log server's client and the server's endpoint.
-#[derive(Debug, Clone)]
-struct Server {
-    client: irpc::Client<Protocol>,
-    id: EndpointId,
+/// The store hosts a client knows, the one it takes to lead the log, and a client of each it
+/// has dialled: its own host's store in process where it has one.
+#[derive(Debug)]
+struct Stores {
+    endpoint: Option<Endpoint>,
+    local: Option<(EndpointId, irpc::Client<Protocol>)>,
+    known: Mutex<Known>,
 }
 
-impl Server {
-    /// Returns the error a request that failed with `error` ends with: [`net::Error::Refused`] if
-    /// the server's endpoint refused this one, and `None` for a failure the client outlasts.
-    fn refusal(&self, error: &irpc::Error) -> Option<Error> {
-        net::is_refused(error).then(|| {
-            Error::Net(net::Error::Refused {
-                peer: self.id,
-                alpn: ALPN,
-            })
-        })
+/// What a client knows of the store hosts.
+#[derive(Debug)]
+struct Known {
+    stores: Vec<EndpointId>,
+    leader: Option<EndpointId>,
+    clients: HashMap<EndpointId, irpc::Client<Protocol>>,
+}
+
+impl Stores {
+    /// Returns the store hosts `stores`, the first taken to lead, dialled with `endpoint`, and
+    /// `local`'s reached through its client.
+    fn new(
+        endpoint: Option<Endpoint>,
+        local: Option<(EndpointId, irpc::Client<Protocol>)>,
+        stores: Vec<EndpointId>,
+    ) -> Stores {
+        Stores {
+            endpoint,
+            local,
+            known: Mutex::new(Known {
+                leader: stores.first().copied(),
+                stores,
+                clients: HashMap::new(),
+            }),
+        }
     }
+
+    /// Returns what the client knows, locked.
+    fn known(&self) -> MutexGuard<'_, Known> {
+        self.known.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Returns the client of `store`, or `None` for another store than the local one without an
+    /// endpoint to dial it.
+    fn client(&self, known: &mut Known, store: EndpointId) -> Option<irpc::Client<Protocol>> {
+        if let Some((host, local)) = &self.local
+            && *host == store
+        {
+            return Some(local.clone());
+        }
+        let endpoint = self.endpoint.as_ref()?;
+        let client = known.clients.entry(store);
+        Some(
+            client
+                .or_insert_with(|| endpoint.client(store, ALPN))
+                .clone(),
+        )
+    }
+
+    /// Returns the store host the client takes to lead, and its client, if it knows one.
+    fn leader(&self) -> Option<(EndpointId, irpc::Client<Protocol>)> {
+        let mut known = self.known();
+        let leader = known.leader?;
+        Some((leader, self.client(&mut known, leader)?))
+    }
+
+    /// Takes `leader`, which a store named, to lead, and knows it as a store host.
+    fn named(&self, leader: EndpointId) {
+        let mut known = self.known();
+        if !known.stores.contains(&leader) {
+            known.stores.push(leader);
+        }
+        known.leader = Some(leader);
+    }
+
+    /// Asks every store host the client knows for its newest record naming a leader, each within
+    /// [`ASK`], and takes the leader the newest names.
+    async fn find(&self) {
+        let asked: Vec<_> = {
+            let mut known = self.known();
+            let stores = known.stores.clone();
+            (stores.into_iter())
+                .filter_map(|store| self.client(&mut known, store))
+                .collect()
+        };
+        let answers = future::join_all(asked.into_iter().map(|client| async move {
+            let answer = tokio::time::timeout(ASK, client.rpc(Leader)).await;
+            answer.ok().and_then(Result::ok).flatten()
+        }))
+        .await;
+        let newest = answers.into_iter().flatten().max_by_key(|named| named.at);
+        if let Some(named) = newest {
+            debug!(leader = %named.leader, at = %named.at, "found log's leader");
+            self.named(named.leader);
+        }
+    }
+}
+
+/// Returns the error a request to `server` that failed with `error` ends with:
+/// [`net::Error::Refused`] if the server's endpoint refused this one, and `None` for a failure the
+/// client outlasts.
+fn refusal(server: EndpointId, error: &irpc::Error) -> Option<Error> {
+    net::is_refused(error).then(|| {
+        Error::Net(net::Error::Refused {
+            peer: server,
+            alpn: ALPN,
+        })
+    })
 }
 
 /// The log's outage as one client sees it.
 #[derive(Debug)]
 struct Outage {
-    log: EndpointId,
     unanswered: Mutex<Unanswered>,
     /// Each change of whether the log is away, in order.
     #[cfg(test)]
@@ -234,10 +339,9 @@ struct Unanswered {
 }
 
 impl Outage {
-    /// Returns the outage of the log on `log`, answering until a writer or fold finds otherwise.
-    fn new(log: EndpointId) -> Self {
+    /// Returns the outage of a log, answering until a writer or fold finds otherwise.
+    fn new() -> Self {
         Outage {
-            log,
             unanswered: Mutex::default(),
             #[cfg(test)]
             changes: Mutex::default(),
@@ -268,7 +372,7 @@ impl Outage {
     }
 
     /// Returns the outage's state, locked.
-    fn unanswered(&self) -> std::sync::MutexGuard<'_, Unanswered> {
+    fn unanswered(&self) -> MutexGuard<'_, Unanswered> {
         self.unanswered
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -283,12 +387,11 @@ impl Outage {
         self.changes.lock().expect("the changes").push(away);
         if away {
             warn!(
-                "the log at {} has not answered for {ANSWER:?}; folds hold what they read, and \
-                 appends fail until it answers",
-                self.log
+                "the log has not answered for {ANSWER:?}; folds hold what they read, and appends \
+                 fail until it answers"
             );
         } else {
-            info!(log = %self.log, "log answers again");
+            info!("log answers again");
         }
     }
 }
@@ -387,7 +490,7 @@ impl Batch {
 /// A writer of batches to the log, created by [`Log::writer`].
 #[derive(Debug, Clone)]
 pub struct Writer {
-    client: Server,
+    stores: Arc<Stores>,
     timeout: Option<Duration>,
     outage: Arc<Outage>,
 }
@@ -397,7 +500,9 @@ impl Writer {
     /// the batch's order, as RocksDB's `DB::write` takes a `WriteBatch`.
     ///
     /// A batch whose answer is lost is sent again after the backoff, so it is stored at least
-    /// once; a batch with a conditional record delivered again is answered with its offsets.
+    /// once; a batch with a conditional record delivered again is answered with its offsets. A
+    /// store that takes no append stores nothing, and the batch is sent to the leader it names
+    /// after the backoff.
     ///
     /// # Errors
     ///
@@ -417,45 +522,59 @@ impl Writer {
         let mut backoff = BACKOFF;
         let committed = async {
             loop {
-                if let Some(committed) = self.send(batch).await? {
-                    return Ok::<_, Error>(committed);
+                let (sent, named) = match self.send(batch).await? {
+                    Some((_, Committed::Stored(offsets))) => return Ok(offsets),
+                    Some((_, Committed::Conflict { index, newest })) => {
+                        return Err(Error::Conflict {
+                            expected: batch.puts.get(index).and_then(|put| put.end?.previous()),
+                            found: newest,
+                        });
+                    }
+                    Some((_, Committed::Refused(reason))) => {
+                        return Err(Error::Refused { reason });
+                    }
+                    Some((sent, Committed::NotLeader(named))) => (sent, named),
+                    None => {
+                        self.stores.find().await;
+                        wait(&mut backoff, self.outage.lost()).await;
+                        continue;
+                    }
+                };
+                match named.filter(|named| *named != sent) {
+                    Some(leader) => self.stores.named(leader),
+                    None => self.stores.find().await,
                 }
-                wait(&mut backoff, self.outage.lost()).await;
+                tokio::time::sleep(backoff.next()).await;
             }
         };
-        let committed = within(Instant::now(), self.timeout, committed)
+        within(Instant::now(), self.timeout, committed)
             .await
-            .map_err(|bound| Error::TimedOut { topic, bound })??;
-        match committed {
-            Committed::Stored(offsets) => Ok(offsets),
-            Committed::Conflict { index, newest } => Err(Error::Conflict {
-                expected: batch.puts.get(index).and_then(|put| put.end?.previous()),
-                found: newest,
-            }),
-            Committed::Refused(reason) => Err(Error::Refused { reason }),
-        }
+            .map_err(|bound| Error::TimedOut { topic, bound })?
     }
 
-    /// Sends `batch` once and returns the log's answer, or `None` if the log is not reached or
-    /// leaves the request unanswered.
+    /// Sends `batch` once to the store host the client takes to lead, and returns that host and
+    /// its answer, or `None` if no store host is reached or the request is left unanswered.
     ///
     /// # Errors
     ///
-    /// [`Error::Net`] if the log's endpoint refuses this one.
-    async fn send(&self, batch: &Batch) -> Result<Option<Committed>> {
+    /// [`Error::Net`] if the store host's endpoint refuses this one.
+    async fn send(&self, batch: &Batch) -> Result<Option<(EndpointId, Committed)>> {
+        let Some((leader, client)) = self.stores.leader() else {
+            return Ok(None);
+        };
         let puts = batch.puts.iter().map(Put::sent).collect();
-        match self.client.client.rpc(Commit { puts }).await {
+        match client.rpc(Commit { puts }).await {
             Ok(committed) => {
                 self.outage.answered();
-                Ok(Some(committed))
+                Ok(Some((leader, committed)))
             }
-            Err(error) => match self.client.refusal(&error) {
-                Some(refused) => Err(refused),
-                None => {
-                    debug!(error = %Report::new(&error), "failed to commit batch");
-                    Ok(None)
+            Err(error) => {
+                if let Some(refused) = refusal(leader, &error) {
+                    return Err(refused);
                 }
-            },
+                debug!(%leader, error = %Report::new(&error), "failed to commit batch");
+                Ok(None)
+            }
         }
     }
 }
@@ -486,7 +605,9 @@ enum Event {
 /// A subscription to one topic across reconnects.
 #[derive(Debug)]
 pub(crate) struct Subscription {
-    client: Server,
+    stores: Arc<Stores>,
+    /// The store host the subscription's stream is from.
+    server: Option<EndpointId>,
     timeout: Option<Duration>,
     outage: Arc<Outage>,
     topic: Topic,
@@ -503,7 +624,8 @@ impl Subscription {
     /// It subscribes on its first receive.
     pub(crate) fn new(log: &Log, topic: Topic) -> Self {
         Subscription {
-            client: log.reads.clone(),
+            stores: Arc::clone(&log.stores),
+            server: None,
             timeout: log.timeout,
             outage: Arc::clone(&log.outage),
             topic,
@@ -532,9 +654,10 @@ impl Subscription {
             .map_err(|bound| Error::TimedOut { topic, bound })?
     }
 
-    /// Notes that the log is away, then waits the backoff's next delay, or until the outage is
-    /// due to be logged when that is sooner.
+    /// Notes that the log is away, asks the store hosts for the leader, then waits the backoff's
+    /// next delay, or until the outage is due to be logged when that is sooner.
     async fn lost(&mut self) {
+        self.stores.find().await;
         wait(&mut self.backoff, self.outage.lost()).await;
     }
 
@@ -557,12 +680,20 @@ impl Subscription {
                     from: self.from,
                     log: self.log,
                 };
-                match self.client.client.server_streaming(request, BUFFER).await {
-                    Ok(items) => self.items.insert(items),
+                let Some((leader, client)) = self.stores.leader() else {
+                    self.lost().await;
+                    continue;
+                };
+                match client.server_streaming(request, BUFFER).await {
+                    Ok(items) => {
+                        self.server = Some(leader);
+                        self.items.insert(items)
+                    }
                     Err(error) => {
-                        if let Some(refused) = self.client.refusal(&error) {
+                        if let Some(refused) = refusal(leader, &error) {
                             return Err(refused);
                         }
+                        debug!(%leader, "failed to subscribe");
                         debug!(topic = %self.topic, error = %Report::new(&error), "subscribing");
                         self.lost().await;
                         continue;
@@ -587,7 +718,8 @@ impl Subscription {
                 }
                 Ok(Some(Item::Refused(reason))) => return Err(Error::Refused { reason }),
                 Err(error) => {
-                    if let Some(refused) = self.client.refusal(&error.into()) {
+                    let refused = self.server.and_then(|server| refusal(server, &error.into()));
+                    if let Some(refused) = refused {
                         return Err(refused);
                     }
                     debug!(topic = %self.topic, "subscription stream failed");

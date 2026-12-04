@@ -72,10 +72,6 @@ in
         type = types.nullOr (types.attrsOf types.anything);
         description = "The locket the host belongs to, as declaration::Membership reads it; null on the base system.";
       };
-      log = mkOption {
-        type = types.nullOr types.str;
-        description = "On the first store host alone, the log's seed sealed to it.";
-      };
       machine = mkOption {
         type = types.nullOr (types.attrsOf (types.attrsOf types.anything));
         description = "Where its driver makes the host, `{ <kind> = { .. }; }` as its `machine` states it, the grammar the kind's; null for a machine that exists. A module of the kind reads it.";

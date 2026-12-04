@@ -506,7 +506,7 @@ accounts/                           the `accounts` module's directory, read by i
 | | `nixpkgs`, `nix-darwin`, `relay` | The inputs and the relay |
 | | `state-version` | One per class of host the locket has; a host states none |
 | | `modules` | Modules whose parts' `locket` module states what the locket requires beside its hosts |
-| `[roles]` | `store` | The hosts that hold the log and the blob store; the first holds the log. Every other role is a NixOS option |
+| `[roles]` | `store` | The hosts that hold the log and the blob store; the first leads the log. Every other role is a NixOS option |
 | `[hosts.<host>]` | `system` | Its platform |
 | | `machine = { <kind> = { .. } }` | Where its driver makes it; absent for a machine that exists |
 | | `description`, `modules`, `users` | A line on what it is for; the modules and users it takes |
@@ -558,14 +558,14 @@ and the host's opener places them.
 ```
 Seed<Root>           the key
 └─ Seed<Locket>      by the locket's name
-   ├─ Seed<Host>     by the host's name
-   │  └─ Seed<Unit>  by the unit's name; its host derives it
-   └─ Seed<Log>      apart from any host; sealed to the first `store` host; its id names the log
+   └─ Seed<Host>     by the host's name
+      └─ Seed<Unit>  by the unit's name; its host derives it
 ```
 
 Derivation and the credential each principal holds (`Credential<L>`, of which a host's derives
 each of its units') are `identity`'s; a principal's endpoint is built from its credential alone
-(`net::Endpoint::builder`).
+(`net::Endpoint::builder`). The log has no key: a credential carries the store hosts' ids when it
+was placed, and a host's membership those of the system it runs.
 
 ## Hosts
 
@@ -632,9 +632,16 @@ way, `log::Log::fold`; batches are stored at least once, so every fold is idempo
 
 ### Moving the log
 
-Naming another host first in `store` moves the log: the log's id is `Seed<Log>`'s, not a host's,
-and the store hands the log over to the named host. The modes and the hand-over are `log`'s; where
-a process holding the seed starts is `daemon`'s `seat`.
+Each store host serves the log at its own id (`log::server::Server`): one leads and takes appends,
+the others are replicas that follow and serve reads (`log::server::Role`). A principal dials the
+first store host it knows, its credential's and its host's membership's, and a store that takes
+no append names the leader it knows (`log::Log`). A `Declaration` that names another host first
+in `store` moves the log: it is the last record the leader takes, stored in the batch that stops
+its appends (`log::Authorizer::leader`, `control::Admission`'s), and the former leader then
+follows the host named, which leads once it holds that record. `control::fold::Ref::kept` refuses
+naming first a host that was not a store host of the newest `Declaration`. A store host that
+starts as the leader, or holding the record naming it, asks the other store hosts first and
+follows one that holds a later record naming a leader (`log::server::Server::run`).
 
 ### Restoring the log
 
@@ -709,7 +716,7 @@ job.
 
 | Protocol | ALPN | Served by | To |
 |---|---|---|---|
-| The log | `locket/log/1` (`log::ALPN`) | The log's host, under `Seed<Log>`'s key | Endpoints admission admits, each request by `control::Admission` |
+| The log | `locket/log/1` (`log::ALPN`) | Every store host, at its own id; the leader takes appends | Endpoints admission admits, each request by `control::Admission` |
 | Admission | `locket/admission/1` (`control::admission::ALPN`) | Every endpoint of the locket | Any peer: an operator presents the locket's signature |
 | Blobs | `blob::ALPN`, iroh-blobs' own | Every host; pull only | Endpoints admission admits |
 | Tags | `locket/tag/1` (`blob::TAG`) | A store host | A unit, under its granted prefixes |
@@ -809,7 +816,7 @@ unit or host runs (`log`, `daemon`, `switch`, `sshd`, `token`) is hidden and lis
 | Area | Not built |
 |---|---|
 | Chain | Deploying every locket of a chain in one command; a locket key handed to someone who runs one locket; catching a record two lockets of a chain both derive |
-| Log | Recovering a log whose named host is gone for good, as promoting a replica without the holder's hand-over; reads served by a replica; moving the log to a host the same `deploy` creates; compaction of the `progress` topic, whose superseded records the log keeps |
+| Log | Recovering a log whose leader is gone for good, which takes no `Declaration` naming another; finding the log for a principal whose known store hosts have all left `store` while it was away, until its credential is placed again; moving the log to a host the same `deploy` creates; compaction of the `progress` topic, whose superseded records the log keeps |
 | Hosts | Trial activation on macOS; tunables; moving a host with `snapshots` to another region, whose schedule is replaced while its disk still holds it |
 | Mail | Stalwart (`stalwart_1`, RocksDB) acknowledges mail before its write-ahead log is synced (default `WriteOptions`, `wal_bytes_per_sync` 1 MiB, and no setting to sync), so a snapshot or a power cut can lose mail accepted in the seconds before it; synced commits in Stalwart's store, or a store that syncs each commit (PostgreSQL), would close it |
 | Apps | A watcher's commit whose answer the log loses and whose fold lags: committed twice, which a conditional append on the log's server would close. A watcher's writes to a container committed with its position. An app's outbound HTTP through the gateway |
@@ -818,8 +825,8 @@ unit or host runs (`log`, `daemon`, `switch`, `sshd`, `token`) is hidden and lis
 A third-party service's own outbound connections are not routed by locket: they are its module's
 concern.
 
-Stored on purpose: a host's journal cursor, a switch's trial, and the mode of a log's store and
-the machine it runs on.
+Stored on purpose: a host's journal cursor, a switch's trial, and the role of a log's store, its
+newest record naming a leader, and the machine it runs on.
 
 ## Invariants
 
@@ -962,7 +969,7 @@ locket ssh laptop -- sh -c 'cd <clone> && nix develop -c cargo check -p daemon -
 ## Stability
 
 Hosts upgrade through the log: a host on release N-1 reads release N's `Declaration` to switch to
-N, the `Run` that built its closure, and on a move a holder reads its successor's `Status`. So every
+N and the `Run` that built its closure. So every
 change to a record or to the log's wire reaches the hosts in two releases:
 
 | Release | Reads | Writes |

@@ -400,7 +400,7 @@ fn converge(folded: &Folded, switch: &[Switch], missing: &[Missing]) {
     for case in switch {
         let running = nix::test_utils::system(case.running.clone());
         let next = folds
-            .next(case.host, &running, false)
+            .next(case.host, &running)
             .map(|(system, closure)| (system.store_path().clone(), closure));
         let expected = case
             .system

@@ -41,17 +41,12 @@ in
         LimitNOFILE = 524288;
         # The process notifies systemd once it serves.
         Type = "notify";
-        # `--config`: the users ssh runs as, and on the first store host the log's sealed seed. A
-        # change to anything else of the host, a secret among them, leaves the unit unchanged.
+        # `--config`: the users ssh runs as. A change to anything else of the host, a secret among
+        # them, leaves the unit unchanged.
         ExecStart = utils.escapeSystemdExecArgs [
           (lib.getExe' config.services.locket.package "locket-daemon")
           "--config"
-          (toml.generate "locket.toml" (
-            {
-              inherit (config.locket) users;
-            }
-            // lib.optionalAttrs (config.locket.log != null) { inherit (config.locket) log; }
-          ))
+          (toml.generate "locket.toml" { inherit (config.locket) users; })
         ];
         # A switch reloads the process: its `SIGHUP` starts converge's reconcile over, which
         # observes the host again. The process reads `--config` at its start alone, and the reload
@@ -60,7 +55,6 @@ in
         StateDirectory = "locket";
         # The seed the host's endpoint key derives from.
         LoadCredential = "locket:/boot/locket";
-        # The process also ends once it has handed the log over, and starts again without it.
         Restart = "always";
         RestartSec = "5s";
       };

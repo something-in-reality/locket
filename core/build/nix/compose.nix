@@ -28,13 +28,12 @@ let
   };
 
   # The configuration as the read-only options under `locket` hold it, with the value of each
-  # field `build` leaves out where it is absent: on the base system no name, membership or log,
-  # and on a machine that exists no `machine`.
+  # field `build` leaves out where it is absent: on the base system no name or membership, and on
+  # a machine that exists no `machine`.
   defined.locket = {
     name = null;
     membership = null;
     machine = null;
-    log = null;
   }
   // configuration;
 

@@ -5,10 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use identity::{EndpointId, Host, Id, Locket, RelayUrl, SecretKey, Seed, Signature};
+use identity::{EndpointId, Format as _, Host, Id, Locket, RelayUrl, SecretKey, Seed, Signature};
 use iroh::endpoint::{Connection, VarInt};
 use iroh::protocol::{AcceptError, ProtocolHandler};
-use log::{Follower, Payload as _, Topic};
+use log::{Payload as _, Topic};
 use net::Alpn;
 use tokio::sync::watch;
 use tracing::debug;
@@ -202,17 +202,16 @@ impl Admission {
         served.is_some_and(|unit| unit.grant.serves.contains(alpn))
     }
 
-    /// Returns how `endpoint` follows the log, if it does: as its successor, the host the newest
-    /// `Declaration` names for the log, or as a replica, each other store host.
+    /// Returns whether `endpoint` follows the log: it is a store host of the newest
+    /// `Declaration`.
     #[must_use]
-    pub fn follows(&self, endpoint: &EndpointId) -> Option<Follower> {
-        let topology = self.topology.as_ref()?;
-        let host = topology.host(endpoint)?;
-        if topology.log() == host {
-            Some(Follower::Successor)
-        } else {
-            topology.stores(host).then_some(Follower::Replica)
-        }
+    pub fn follows(&self, endpoint: &EndpointId) -> bool {
+        let Some(topology) = &self.topology else {
+            return false;
+        };
+        topology
+            .host(endpoint)
+            .is_some_and(|host| topology.stores(host))
     }
 }
 
@@ -298,8 +297,16 @@ impl log::Authorizer for Admission {
         Admission::reads(self, principal, topic)
     }
 
-    fn follows(&self, principal: &EndpointId) -> Option<Follower> {
+    fn follows(&self, principal: &EndpointId) -> bool {
         Admission::follows(self, principal)
+    }
+
+    /// Returns the host a `Declaration` names first in `store`, which leads the log after it.
+    /// A record of another topic, or one this build cannot read, names none.
+    fn leader(&self, topic: &Topic, payload: &[u8]) -> Option<EndpointId> {
+        let declaration = (*topic == Declaration::TOPIC).then(|| Declaration::decode(payload));
+        let declaration = declaration?.ok()?;
+        Some(EndpointId::from(declaration.topology().log()))
     }
 }
 
