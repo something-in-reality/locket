@@ -32,6 +32,7 @@ use tracing::{info, warn};
 use super::supervisor::{Ended, Restart, Task};
 use super::transient;
 use crate::install::Installer;
+use crate::platform::BUILDER;
 
 /// How many of its newest finished jobs a builder keeps the blobs of.
 const KEPT: usize = 16;
@@ -66,7 +67,7 @@ impl Jobs {
         log: &Log,
         installer: Installer,
     ) -> Result<Jobs> {
-        let dir = state.join("builder").join("jobs");
+        let dir = state.join(BUILDER).join("jobs");
         fs_err::create_dir_all(&dir)?;
         let jobs = log.fold::<Job, JobFold, _>(JobFold::insert).await?;
         let runs = log.fold::<Run, Runs, _>(Runs::insert).await?;

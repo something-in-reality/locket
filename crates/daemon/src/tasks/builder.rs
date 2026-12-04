@@ -33,6 +33,7 @@ use super::folded;
 use super::progress::Appender;
 use super::supervisor::{Restart, Task, changed};
 use crate::install::{self, Installer};
+use crate::platform::BUILDER;
 
 /// The longest a built system's closure takes to enter the blob store.
 const ADD: Duration = Duration::from_hours(2);
@@ -68,7 +69,7 @@ impl Builder {
         progress: Appender,
         installer: Installer,
     ) -> Result<Builder> {
-        let dir = state.join("builder");
+        let dir = state.join(BUILDER);
         fs_err::create_dir_all(dir.join("systems"))?;
         Ok(Builder {
             host,

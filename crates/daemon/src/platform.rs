@@ -23,6 +23,33 @@ use crate::tasks::supervisor::Supervisor;
 /// The first wait after a failed reconcile, which doubles up to an hour.
 const BACKOFF: Duration = Duration::from_secs(15);
 
+/// The blob store, in the state directory ([`Platform::state`]).
+pub(crate) const BLOBS: &str = "blobs";
+
+/// The log's store, in the state directory.
+pub(crate) const LOG: &str = "log";
+
+/// ssh's server, in the state directory.
+pub(crate) const SSH: &str = "ssh";
+
+/// The gateway's certificates and ACME account, in the state directory.
+pub(crate) const GATEWAY: &str = "gateway";
+
+/// A builder's systems and jobs, in the state directory.
+pub(crate) const BUILDER: &str = "builder";
+
+/// The journal's forwarder's cursor, in the state directory of a NixOS host.
+#[cfg(target_os = "linux")]
+pub(crate) const JOURNAL_CURSOR: &str = "journal-cursor";
+
+/// A switch's trial, in the state directory of a NixOS host.
+#[cfg(target_os = "linux")]
+pub(crate) const TRIAL: &str = "trial";
+
+/// Why the host's process has not confirmed the trial, in the state directory of a NixOS host.
+#[cfg(target_os = "linux")]
+pub(crate) const UNCONFIRMED: &str = "unconfirmed";
+
 /// What a host's process does differently on each platform: where its state directory is, how
 /// it tells its service manager it serves, which diagnostics it forwards, what it reports of the
 /// machine, and how it switches the machine to a system. What the process runs on is alike on
@@ -34,7 +61,8 @@ const BACKOFF: Duration = Duration::from_secs(15);
     expect(unreachable_pub, reason = "exported under `test-utils`")
 )]
 pub trait Platform: Send + Sync + 'static {
-    /// Returns the process's state directory.
+    /// Returns the process's state directory, whose entries are [`BLOBS`], [`LOG`], [`SSH`],
+    /// [`GATEWAY`], [`BUILDER`], [`JOURNAL_CURSOR`], [`TRIAL`] and [`UNCONFIRMED`].
     fn state(&self) -> &Path;
 
     /// Tells the service manager the process serves.
