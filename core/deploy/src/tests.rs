@@ -529,6 +529,7 @@ async fn a_machines_change_is_planned_beside_its_host_and_a_provider_plans_its_o
             satisfies: BTreeSet::new(),
             notes: vec![String::from("zone `example.com` is held by this account")],
             unchanged: 2,
+            refused: Vec::new(),
         },
         ..Accounts::default()
     };
