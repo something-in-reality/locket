@@ -136,7 +136,7 @@ async fn records_list_in_their_normal_form() {
     let listing = record::Kind::list(&access, &[]).await.expect("listed");
     expect![[r#"
         A/www.012.dev 192.0.2.1 #a-www {"content":"192.0.2.1","ttl":1,"proxied":false,"priority":null,"comment":"locket own web"}
-        CNAME/alias.012.dev target.example.net #cname-Alias.012.dev. {"content":"target.example.net","ttl":1,"proxied":false,"priority":null,"comment":null}
+        CNAME/alias.012.dev #cname-Alias.012.dev. {"content":"target.example.net","ttl":1,"proxied":false,"priority":null,"comment":null}
         TXT/012.dev v=spf1 -all #txt-012.dev {"content":"v=spf1 -all","ttl":1,"proxied":false,"priority":null,"comment":null}
         AAAA/v6.012.dev 2001:db8::1 #aaaa-v6.012.dev {"content":"2001:db8::1","ttl":1,"proxied":false,"priority":null,"comment":null}
         MX/012.dev mail.012.dev #mx-012.dev {"content":"mail.012.dev","ttl":1,"proxied":false,"priority":10,"comment":null}
@@ -934,6 +934,63 @@ async fn a_zone_and_the_account_plan_through_the_engine() {
         cloudflare/0123456789abcdef0123456789abcdef/r2_bucket/scratch delete
     "#]]
     .assert_eq(&render(&plan(&accounts, &observed)));
+}
+
+// A CNAME a host marks, which a Resend domain now requires of the locket with the same content,
+// is one record whose mark is updated in place, though the zone is read before Resend lists it.
+#[tokio::test]
+async fn a_cname_a_resend_domain_takes_over_is_updated_in_place() {
+    let server = MockServer::start().await;
+    zone(&server).await;
+    let mut cname = dns("CNAME", "rsend.012.dev", "send.forge.rmta.net");
+    cname["comment"] = json!(format!("locket {ID} forge"));
+    Mock::given(method("GET"))
+        .and(path("/zones/z1/dns_records"))
+        .respond_with(page(json!([cname])))
+        .mount(&server)
+        .await;
+    let zone = |accounts: &mut Accounts<'_>| {
+        let access = Access::new(
+            "012.dev",
+            &File::default(),
+            token(),
+            &api(&server),
+            Some(ID),
+        );
+        accounts
+            .add::<Cloudflare>("012.dev", File::default(), Ok(access))
+            .expect("the zone");
+    };
+    let mut read = Accounts::new(Some(locket(Records::new(), BTreeMap::new())));
+    zone(&mut read);
+    let mut domain = sending("ap-northeast-1");
+    domain.state.records.push(resend::Record {
+        r#type: String::from("CNAME"),
+        name: String::from("rsend"),
+        value: String::from("send.forge.rmta.net"),
+        priority: None,
+    });
+    let observed = observe(&read).await.with("acme", vec![domain]);
+    let mut planned = Accounts::new(Some(locket(Records::new(), BTreeMap::new())));
+    zone(&mut planned);
+    let file: resend::File = toml::from_str(TEAM).expect("a team's file");
+    planned
+        .add::<Resend>("acme", file, unread())
+        .expect("the team");
+    let plan = plan(&planned, &observed);
+    let records: Vec<String> = (render(&plan).lines())
+        .filter(|line| line.contains("dns_record"))
+        .map(str::to_owned)
+        .collect();
+    expect![[r#"
+        [
+            "cloudflare/012.dev/dns_record/TXT/resend._domainkey.012.dev create",
+            "cloudflare/012.dev/dns_record/MX/send.012.dev create",
+            "cloudflare/012.dev/dns_record/TXT/send.012.dev create",
+            "cloudflare/012.dev/dns_record/CNAME/rsend.012.dev update comment: locket 8ejkmcpqxot1uwisza345h769ybndrfg8ejkmcpqxot1uwisza34 forge -> locket 8ejkmcpqxot1uwisza345h769ybndrfg8ejkmcpqxot1uwisza34",
+        ]
+    "#]]
+    .assert_debug_eq(&records);
 }
 
 /// Returns a Cloudflare answer holding `result`.

@@ -1,8 +1,9 @@
 //! A zone's DNS records.
 //!
-//! A record is keyed by its type and name where the declaration states one record of its type at
-//! its name, and so a CNAME always, and otherwise by its type, name and content: a changed
-//! content of the one record is an update of it. The records the declaration requires are
+//! A record is keyed by its type and name where it is a CNAME, of which a name holds one, held or
+//! declared alike, or where the declaration states one record of its type at its name, and
+//! otherwise by its type, name and content: a changed content of the one record is an update of
+//! it. The records the declaration requires are
 //! [`required`](super::required)'s. A record's state is its content,
 //! TTL, proxying, priority and the mark in its comment, normalised as it is parsed: a name in
 //! Punycode, lower case, without a trailing dot, a host name or an address as it is compared,
@@ -55,9 +56,9 @@ pub enum Key {
 
 impl Key {
     /// Returns the key of a record of `type` at `name` holding `content`, the one record of its
-    /// type at its name where `one` holds.
+    /// type at its name where it is a CNAME or `one` holds.
     fn of(r#type: &str, name: &str, content: &str, one: bool) -> Key {
-        if one {
+        if one || r#type == "CNAME" {
             Key::One {
                 r#type: r#type.to_owned(),
                 name: name.to_owned(),
@@ -191,7 +192,7 @@ impl crate::engine::Kind for Kind {
     const NAME: &'static str = "dns_record";
 
     /// The records [`required`] of the zone, each the one of its type at its name where the
-    /// zone requires one, or it is a CNAME.
+    /// zone requires one ([`Key::of`]).
     fn desired(cx: &Context<'_, Cloudflare>) -> Result<Vec<(Key, Known<State>)>, Refused> {
         if cx.file.zone(cx.account).map_err(Refused::new)?.is_none() {
             return Ok(Vec::new());
@@ -208,7 +209,7 @@ impl crate::engine::Kind for Kind {
         Ok(required
             .iter()
             .map(|claim| {
-                let one = claim.r#type == "CNAME" || sites[&(&*claim.r#type, &*claim.name)] == 1;
+                let one = sites[&(&*claim.r#type, &*claim.name)] == 1;
                 let content = match &claim.state {
                     Known::Now(state) => state.content.as_str(),
                     Known::After(_) => "",
@@ -228,9 +229,9 @@ impl crate::engine::Kind for Kind {
         }
     }
 
-    /// Lists the records the zone's client reads. Of the records of a type at a name the zone
-    /// declares one of, the one holding the declared content, or else the first, is keyed as
-    /// that one; any other by its content.
+    /// Lists the records the zone's client reads, a CNAME by its type and name ([`Key::of`]). Of
+    /// the records of a type at a name the zone declares one of, the one holding the declared
+    /// content, or else the first, is keyed as that one; any other by its content.
     async fn list(
         c: &crate::engine::Client<'_, Self>,
         declared: &[(Key, Known<State>)],
