@@ -740,10 +740,9 @@ locket ssh laptop -- sh -c 'cd <clone> && nix develop -c cargo check -p locket-d
 
 - Tools load through direnv.
 - Agents and the owner run cargo through `nix/cg`: in the worktree's dev shell, one run at a time
-  on the machine, a build directory per worktree, `~/.cargo/build/locket-<worktree>`, given as
-  `--config build.build-dir`, and dependencies shared between worktrees through the dev shell's
-  sccache, which hashes the `CARGO_*` environment. Plain `cargo` in the dev shell shares sccache
-  and neither the lock nor the build directory.
+  on the machine, and a build directory per worktree, `~/.cargo/build/locket-<worktree>`, given
+  as `--config build.build-dir`. Plain `cargo` in the dev shell takes neither the lock nor that
+  directory.
 - Tests are in-process Rust. Design them so the suite runs in seconds; test behaviour that will
   stay, not code likely to be replaced. No VM tests.
 - A locket is tested in one process, on Linux and macOS and in the build sandbox:

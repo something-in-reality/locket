@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 # Runs cargo with the given arguments in the dev shell of the worktree it is called from: one run
-# at a time on this machine, a build directory per worktree, and dependencies shared between
-# worktrees through the dev shell's sccache. The build directory is given as `--config`: sccache
-# hashes the `CARGO_*` environment, so one given as `CARGO_BUILD_BUILD_DIR` never hits.
+# at a time on this machine, and a build directory per worktree.
 set -euo pipefail
 top=$(git rev-parse --show-toplevel)
 builds="$HOME/.cargo/build"
