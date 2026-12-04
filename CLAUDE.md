@@ -62,9 +62,11 @@ Seed<Root>           the key
    └─ Seed<Log>      apart from any host
 ```
 
-`deploy` computes a unit's id from its host's seed, as it computes the host's. The host places the
-unit's seed with its secrets, as the systemd credential `key` of the unit's service, beside
-`membership`: the locket's id, log and relay. No unit holds its host's seed.
+`deploy` computes a unit's id from its host's seed, as it computes the host's. A principal on a
+host holds one `identity::Credential<L>`: its seed, the locket's name and id, the log's id and the
+relay. The host's is `Credential<Host>`, as on `main`; a unit's is `Credential<Unit>`, which the
+host derives from its own and places with its secrets as the systemd credential `locket` of the
+unit's service. No unit holds its host's seed. Every derivation label says `locket`.
 
 ### Units and grants
 
@@ -105,9 +107,9 @@ topic granted for appending: a topic has one writer.
 
 ### Topics
 
-A topic is a path of names. The core's are single names (`declaration`, `deploy`, `status`,
-`progress`, `diagnostic`, `job`, `run`) and their records are `protocol`'s. Every other topic lies
-under a granted prefix and holds entries:
+A topic is a path of names (`log::Topic`). The core's are single names (`declaration`, `deploy`,
+`status`, `progress`, `diagnostic`, `job`, `run`) and their records are `protocol`'s. Every other
+topic lies under a granted prefix and holds entries (`log::Entry`):
 
 ```rust
 /// A key's value on a topic, or its removal.
@@ -122,28 +124,25 @@ Kafka Streams names the pair. All state a module or an app keeps on the log is a
 therefore reads another's topic by a grant and without the other's crate, and what a value means is
 its writer's to state.
 
+`log::Log::table` folds such a topic (`log::Table`). The entry's format is the log's own, so its
+server reads each entry's key: a later server keeps a topic's newest entry of each key, answers a
+key without the reader's replay and compacts the rest, with no change of format. Until then a
+table is its reader's fold from the topic's first record, and a topic keeps every entry.
+
 ### What a unit is written against: `client`
 
 ```rust
-/// A unit's credentials: its seed and the locket's membership.
-pub struct Credentials { /* .. */ }
-
-impl Credentials {
-    /// Reads `key` and `membership` from systemd's credentials directory.
-    pub fn from_systemd() -> io::Result<Credentials>;
-}
-
 /// A unit's place in the locket.
 pub struct Client { /* .. */ }
 
 impl Client {
-    pub fn builder(credentials: Credentials) -> Builder;
+    /// A client of the unit whose credential systemd passes, `locket` in its credentials directory.
+    pub fn from_systemd() -> io::Result<Builder>;
+    pub fn builder(credential: Credential<Unit>) -> Builder;
     pub fn id(&self) -> Id<Unit>;
     /// The hosts and units of the newest `Declaration`, kept current.
     pub fn topology(&self) -> watch::Receiver<Topology>;
-    /// The table of `topic`.
-    pub async fn table(&self, topic: Topic) -> Result<Table>;
-    /// The log, for a batch across topics.
+    /// The log: a topic's table, and a batch across topics.
     pub fn log(&self) -> &Log;
     /// The object store: fetch by hash, add and tag under the unit's prefixes.
     pub fn objects(&self) -> &Store;
@@ -155,6 +154,12 @@ impl Builder {
     /// Serves `handler` on `alpn` to the locket's principals, as `iroh::protocol::Router` accepts.
     pub fn accept(self, alpn: Alpn, handler: impl ProtocolHandler) -> Builder;
     pub async fn connect(self) -> Result<Client>;
+}
+
+// log
+impl Log {
+    /// The table of `topic`.
+    pub async fn table(&self, topic: Topic) -> Result<Table>;
 }
 
 impl Table {
@@ -288,9 +293,10 @@ host that enables `gateway`, and an app is a part.
 ### Layout
 
 ```
-core/identity      seeds (with Seed<Unit>), ids, names, sealing, Format        kept
-core/ssh, nix, log, object, closure                                             kept
-core/protocol      the core's records, topology, units, grants, admission, Entry, folds, decisions
+core/identity      seeds (with Seed<Unit>), ids, names, sealing, Credential<L>, Format   kept
+core/ssh, nix, object, closure                                                  kept
+core/log           kept, with Topic, Entry and Table
+core/protocol      the core's records, topology, units, grants, admission, folds, decisions
 core/client        a unit's place in the locket
 core/provider      Requirements, Provider, Driver
 core/declaration   the locket's file, the tree walk, secrets, membership
@@ -318,7 +324,7 @@ that compiles.
 | Step | Builds | Checkpoint, beside the gate |
 |---|---|---|
 | 0 | The ground: `rebuild` holds the kept crates alone | Their tests pass in the new workspace |
-| 1 | `Seed<Unit>`; `protocol`; `closure`; the log's and the object store's servers decide by `Admission` | The table of principal and action, as a test; golden formats; replay; a log server that admits a host and a unit and refuses a stranger |
+| 1 | `Seed<Unit>` and `Credential<L>`; `log`'s `Topic`, `Entry` and `Table`; `protocol`; `closure`; the log's and the object store's servers decide by `Admission` | The table of principal and action, as a test; golden formats; replay; a log server that admits a host and a unit and refuses a stranger |
 | 2 | `client` | In process: a unit sets and gets in its table, is refused outside its grant, a second unit reads it by a grant, a handler is reached by principals alone |
 | 3 | `provider`, `declaration`, `build` and its Nix | A fixture locket evaluates: its `configuration.json` holds its units and requirements; an ingress with no implementer is refused; Rust reads what Nix writes |
 | 4 | `agent` | In process, three nodes on a fake platform: converge, trial and confirm, the log handed over, a unit's `Client` joined with the key the node placed |
