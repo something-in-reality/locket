@@ -50,7 +50,7 @@ A principal is an ed25519 endpoint id.
 
 | Principal | Key | Named in |
 |---|---|---|
-| Operator: a `locket` process | Its own, signed by the locket's key | The admission handshake |
+| Operator: a `locket` process | The locket's key, pending the test of two processes at one id; else its own, signed by the locket's key | Its id is the locket's; else the admission handshake |
 | Host: its daemon | `Seed<Host>` | The `Declaration`'s topology |
 | Unit: a systemd service of a host | `Seed<Unit>`, from `Seed<Host>::unit(name)` | The `Declaration`'s units |
 
@@ -314,7 +314,6 @@ feature. The core holds the driver of a machine that exists already.
 | Table | Key | States |
 |---|---|---|
 | `[locket]` | `name`, `nixpkgs`, `nix-darwin`, `relay`, `state-version`, `modules` | As on `main` |
-| | `bucket = { <kind> = { .. } }` | The object storage behind the blob store, placed by the provider of that kind. The store opens it by its URL through `object_store`, credentials from its environment, and names no provider |
 | `[roles]` | `store` | The hosts that hold the log and the blob store: known before anything is evaluated, so stated here. Every other role is a NixOS option |
 | `[hosts.<host>]` | `system` | Its platform |
 | | `machine = { <kind> = { .. } }` | Where its driver makes it; absent for a machine that exists |
@@ -339,8 +338,15 @@ binaries: the operator's holds no switch and a host's no evaluation.
 
 A build is a job (`control::Job`, `control::Run`), and there is one path: `deploy` submits each
 host's system as a job and `locket build` submits what it is given; a builder of the job's platform
-takes it and appends its outcome; with no such builder the host builds its own system, and
-`locket build` builds where it runs.
+takes it and appends its outcome. A builder is a host that sets `locket.builder.enable`, on Linux
+or a Mac, and builds for its own platform; a `Declaration` with a host whose platform no builder
+has is refused, as is a job for such a platform. No host builds outside a job.
+
+The blob store is the store hosts' disk and nothing behind it: sized by the machine's table,
+kept by the machine's snapshots. A host's journal entries of the locket's units reach the locket
+one way, forwarded to `diagnostic`, which `locket logs` reads; no protocol queries a journal.
+The log has two roles, leader and replica: the `Declaration` that names a new first store host is
+the last record the old leader accepts, and the replica it names leads once it holds that record.
 
 ### Layout
 
@@ -349,7 +355,7 @@ core/identity      seeds (with Seed<Unit>), ids, names, sealing, Credential<L>, 
 core/net           a principal's endpoint, Alpn, Admit, Backoff
 core/nix           kept
 core/log           kept, served on net, with Topic, Entry and Table
-core/blob          `main`'s object, served on net: the blob store, its bucket by URL
+core/blob          `main`'s object, served on net: the blob store
 core/ssh           kept, served on net
 core/control       the control plane's state: the core's records, topology, units, grants,
                    admission, jobs, and the pure decisions folded from them
