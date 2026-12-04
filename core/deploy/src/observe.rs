@@ -1,23 +1,20 @@
-//! [`observe`]: what a run reads of the world before it plans, [`Observed`]: the log's folds, the
-//! configuration of each system the log's newest `Declaration` names, and each host's machine.
+//! [`observe`]: what a run reads of the locket before it plans, [`Observed`]: the log's folds, and
+//! the configuration of each system the log's newest `Declaration` names.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::Result;
 use control::{Declaration, Folds};
-use futures_util::future::join_all;
 use identity::Name;
 use log::{Record, Undecoded};
 use nix::Daemon;
-use provider::Driver;
 use tracing::debug;
 
-use crate::evaluate::Declared;
 use crate::reach::Reach;
 use crate::render;
 
-/// What a run read of the world.
+/// What a run read of the locket.
 #[derive(Debug)]
 pub struct Observed {
     /// The log's folds, or `None` when no store host answered within [`log::ANSWER`].
@@ -25,25 +22,10 @@ pub struct Observed {
     /// The configuration of each system the newest `Declaration` names, by host, where nix's
     /// store holds its derivation.
     pub held: BTreeMap<Name, build::System>,
-    /// Each host's machine, by name.
-    pub machines: BTreeMap<Name, Result<Machine>>,
 }
 
-/// A host's machine, as its driver observed it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Machine {
-    /// It exists, as its driver read it.
-    Made(provider::Machine),
-    /// It exists where this machine does not reach it: a machine of another computer, reached on
-    /// the locket's network ([`provider::Error::Unreachable`]).
-    Elsewhere,
-    /// It does not exist.
-    Absent,
-}
-
-/// Observes the world for `declared`: folds the log `reach` reaches, the configurations of the
-/// systems its newest `Declaration` names from nix's store at `nix`, and each host's machine
-/// through its driver of `drivers`.
+/// Folds the log `reach` reaches, and reads the configurations of the systems its newest
+/// `Declaration` names from nix's store at `nix`.
 ///
 /// A log that does not answer is observed as `None`, and a `Declaration` this build cannot read
 /// is warned of.
@@ -51,14 +33,8 @@ pub enum Machine {
 /// # Errors
 ///
 /// The log refusing the operator.
-pub async fn observe(
-    reach: &Reach,
-    declared: &Declared,
-    drivers: &BTreeMap<Name, &dyn Driver>,
-    nix: &Path,
-) -> Result<Observed> {
-    let (log, machines) = tokio::join!(fold(reach), machines(declared, drivers));
-    let log = log?;
+pub async fn observe(reach: &Reach, nix: &Path) -> Result<Observed> {
+    let log = fold(reach).await?;
     let newest = log.as_ref().and_then(|folds| {
         let borrowed = folds.borrow();
         borrowed.declaration().map(|newest| newest.payload.clone())
@@ -67,11 +43,7 @@ pub async fn observe(
         Some(newest) => held(&newest, nix).await,
         None => BTreeMap::new(),
     };
-    Ok(Observed {
-        log,
-        held,
-        machines,
-    })
+    Ok(Observed { log, held })
 }
 
 /// Folds the log, or returns `None` when it does not answer; warns of a newest `Declaration`
@@ -121,27 +93,4 @@ async fn held(newest: &Declaration, nix: &Path) -> BTreeMap<Name, build::System>
         }
     }
     held
-}
-
-/// Observes each host's machine of `declared` through its driver of `drivers`.
-pub async fn machines(
-    declared: &Declared,
-    drivers: &BTreeMap<Name, &dyn Driver>,
-) -> BTreeMap<Name, Result<Machine>> {
-    let observed = declared
-        .required
-        .hosts
-        .iter()
-        .map(|(name, host)| async move {
-            let driver = drivers[name];
-            let machine = match driver.observe(host).await {
-                Ok(Some(machine)) => Ok(Machine::Made(machine)),
-                Ok(None) => Ok(Machine::Absent),
-                Err(provider::Error::Unreachable { .. }) => Ok(Machine::Elsewhere),
-                Err(error) => Err(anyhow::Error::from(error)
-                    .context(format!("failed to observe the machine of host `{name}`"))),
-            };
-            (name.clone(), machine)
-        });
-    join_all(observed).await.into_iter().collect()
 }

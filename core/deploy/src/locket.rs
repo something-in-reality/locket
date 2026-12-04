@@ -20,6 +20,7 @@ use crate::{Consent, Deploy, Exit, Linked, Reach, Refusal, Verb, follow, publish
 const YES: Verb = Verb::Deploy(Consent {
     changes: true,
     reboots: true,
+    deletes: true,
 });
 
 /// A locket of hosts in one process, `a` its store host running the builder unit: its files,
@@ -122,8 +123,9 @@ impl Fixture {
 // Against an empty log every host plans new. `deploy` appends one `Declaration` and the job that
 // builds its systems, serves their closures until `a` holds them, and follows each host until it
 // runs its system: the builder unit of `a` builds each, and each host installs and switches.
-// `status` then shows every host running, `a` with its roles, and `diff` plans no change. A
-// second deploy with `b` changed changes `b` alone.
+// `status` then shows every host running, `a` with its roles, and `diff` plans no change; a deploy
+// of it submits no job, each build being one a run built. A deploy with `b` changed changes `b`
+// alone.
 #[tokio::test(flavor = "multi_thread")]
 async fn converge() {
     let fixture = Fixture::new(&["a", "b", "c"]).await;
@@ -153,6 +155,13 @@ async fn converge() {
         "{rows:?}"
     );
     assert!(fixture.diff().await.ends_with("  no changes\n"));
+    let jobs = fixture.hosts.records::<control::job::Job>().await.len();
+    let exit = fixture.deploy().run(&fixture.reach, YES).await;
+    assert_eq!(exit.expect("the deploy runs"), Exit::Converged);
+    assert_eq!(
+        fixture.hosts.records::<control::job::Job>().await.len(),
+        jobs
+    );
 
     let before = fixture.running();
     fixture.change("b", &[]);
@@ -202,8 +211,38 @@ async fn failed_switch() {
     assert_eq!(fixture.hosts.hosts["a"].running(), nix::System::from(&a));
 }
 
-// A store host that a run restarted is asked again until it answers: with `a` stopped as the
-// declaration is published, the publish returns once `a` serves again.
+// A store host fetches a published closure from the operator, whose endpoint admits it to the
+// blob protocol.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_store_host_fetches_a_published_closure_from_the_operator() {
+    let fixture = Fixture::new(&["a", "b"]).await;
+    let planned = fixture.deploy().plan(&fixture.reach).await.expect("a plan");
+    let mut daemon = nix::Daemon::connect(fixture.hosts.store().socket())
+        .await
+        .expect("the operator's store");
+    let published = publish::publish(
+        &fixture.reach,
+        &planned.declared,
+        &planned.plan,
+        &mut daemon,
+        false,
+    );
+    let published = published.await.expect("the declaration is published");
+    let a = fixture.hosts.hosts["a"].id.into();
+    for build in published.declaration.builds().values() {
+        let held = fixture
+            .reach
+            .blobs()
+            .await_completion(build.closure.content(), a);
+        let held = tokio::time::timeout(std::time::Duration::from_secs(10), held).await;
+        held.expect("`a` holds the closure").expect("observed");
+    }
+    fixture.hosts.converged().await;
+}
+
+// A store host that does not answer fails the publish at once, unless the run changed its
+// machine: then it is asked again until it answers, and with `a` stopped as the declaration is
+// published, the publish returns once `a` serves again.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restarted_store_host_is_waited_for() {
     let fixture = Fixture::new(&["a", "b"]).await;
@@ -214,6 +253,14 @@ async fn a_restarted_store_host_is_waited_for() {
         .expect("the operator's store");
     let a = &fixture.hosts.hosts["a"];
     a.stop().await;
+    let published = publish::publish(
+        &fixture.reach,
+        &planned.declared,
+        &planned.plan,
+        &mut daemon,
+        false,
+    );
+    published.await.expect_err("no store host answers");
     let restart = async {
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         a.start().await;

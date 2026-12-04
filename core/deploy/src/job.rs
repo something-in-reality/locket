@@ -32,7 +32,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use crate::evaluate::{self, EXISTING};
 use crate::reach::Reach;
 use crate::render::Help;
-use crate::{Deploy, Exit, create};
+use crate::{Deploy, Exit, machines};
 
 /// How long a submitted job waits for a builder to take it while no builder of its platform runs
 /// another job.
@@ -269,7 +269,7 @@ pub async fn image(deploy: &Deploy<'_>, name: &Name, directory: &Path) -> Result
         .await
         .context("failed to connect to nix's daemon")?;
     let hosts = [name.clone()];
-    let images = create::images(
+    let images = machines::images(
         &declared,
         deploy.evaluate,
         deploy.locket,

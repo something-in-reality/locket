@@ -4,7 +4,7 @@ use anyhow::Result;
 use futures_util::future::join_all;
 use provider::{Action, Change, Outcome, Provider, Required};
 
-use crate::render::{Count, Detail, Heading, Layout, Line, Mark, Name, Section, Table};
+use crate::render::{Count, Detail, Heading, Line, Mark, Name, Section, Table};
 
 /// Each linked provider with its plan, or why it failed to plan.
 pub struct Provided<'a> {
@@ -61,13 +61,13 @@ impl Provided<'_> {
             .collect()
     }
 
-    /// Returns the table every provider's lines align in.
+    /// Returns the name of every provider's line, which the table of the run's changes aligns.
     #[must_use]
-    pub fn table(&self, layout: &Layout) -> Table {
+    pub fn names(&self) -> Vec<Name> {
         let sections = self.sections();
-        let lines = sections.iter().flat_map(|(section, _)| &section.0);
-        let names = lines.flat_map(|(_, lines)| lines).map(|line| &line.name);
-        layout.table(names)
+        let lines = sections.into_iter().flat_map(|(section, _)| section.0);
+        let lines = lines.flat_map(|(_, lines)| lines);
+        lines.map(|line| line.name).collect()
     }
 }
 
@@ -122,7 +122,7 @@ fn planned(change: &Change) -> Line {
 
 /// Returns the line of `change` once it ended with `outcome`: done, left with why, or failed with
 /// its error's chain.
-fn outcome_line(change: &Change, outcome: &Outcome) -> Line {
+pub(crate) fn outcome_line(change: &Change, outcome: &Outcome) -> Line {
     let name = Name::from(change.object.as_str());
     match outcome {
         Outcome::Done(None) => Line::new(Mark::Done, name),

@@ -7,19 +7,21 @@
 //!
 //! | Stage | Does |
 //! |---|---|
-//! | [`evaluate`] | Evaluates each host's system and configuration, the topology and what the locket requires |
-//! | [`observe`] | Folds the log and reads each host's machine through its driver |
+//! | [`evaluate`] | Evaluates each host's system and configuration, the topology, what the locket requires, and what `diff` notes of its files |
+//! | [`observe`] | Folds the log and reads the configurations of the systems it names |
+//! | [`machines`] | Plans each driver's machines against the requirements, builds the images they boot, and makes a change |
 //! | [`provide`] | Plans each provider against the requirements, and applies a plan |
 //! | [`plan`] | Decides, purely, what the declaration changes against what was observed: [`Plan`] |
-//! | [`create`] | Builds the images of absent machines and has their drivers make them |
 //! | [`publish`] | Adds each system's closure, appends the `Declaration` and its jobs, and serves the closures until a store host holds them |
 //! | [`follow`] | Follows the hosts until each runs its system or fails |
 //!
 //! [`Verb::Diff`] evaluates, observes, plans and prints the plan; [`Verb::Deploy`] asks when the
-//! plan changes something, then builds the images, applies each provider's plan, observes the
-//! machines again, creates those absent, publishes and follows. Before anything changes a run
-//! refuses ([`Refusal`]) a requirement no provider satisfies, a machine kind no driver makes, a
-//! `Declaration` the log's newest refuses ([`control::fold::Ref::kept`]) and a relay that moves.
+//! plan changes something, a host reboots or a machine is deleted, then builds the images the
+//! created and replaced machines boot, deletes machines, applies each provider's plan, creates,
+//! updates and replaces machines, publishes and follows. Before anything changes a run refuses
+//! ([`Refusal`]) a requirement no provider satisfies, a machine kind no driver makes, a driver
+//! that fails to plan, a `Declaration` the log's newest refuses ([`control::fold::Ref::kept`])
+//! and a relay that moves.
 //! [`status`] prints how each host stands, and [`job`] submits what `locket build` is given.
 //! [`render`] holds what each prints.
 //!
@@ -27,10 +29,10 @@
 //! locket's signature on the admission handshake, the log of its store hosts, and the blob store
 //! it serves its closures from.
 
-pub mod create;
 pub mod evaluate;
 pub mod follow;
 pub mod job;
+pub mod machines;
 pub mod observe;
 pub mod plan;
 pub mod provide;
@@ -44,7 +46,7 @@ mod locket;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -54,10 +56,11 @@ use anyhow::{Context as _, Result};
 use build::Evaluate;
 use declaration::Locket;
 use identity::{Name, RelayUrl, Root, Seed};
-use provider::{Driver, Provider, Requirement};
+use provider::{Action, Driver, Provider, Requirement};
 use tokio::signal::unix::SignalKind;
 
 pub use evaluate::Declared;
+pub use machines::Driven;
 pub use observe::Observed;
 pub use plan::Plan;
 pub use provide::Provided;
@@ -234,7 +237,7 @@ pub enum Refusal {
     #[error("standard input is not a terminal")]
     Unasked {
         /// The flags that deploy without the question, as help.
-        help: &'static str,
+        help: String,
     },
 }
 
@@ -245,7 +248,7 @@ impl Refusal {
         let feature = |feature: &str| format!("build `locket` with its cargo feature `{feature}`");
         match self {
             Refusal::Superseded => Some(String::from("run `locket diff` again")),
-            Refusal::Unasked { help } => Some((*help).to_owned()),
+            Refusal::Unasked { help } => Some(help.clone()),
             Refusal::Unmet { feature: f, .. } | Refusal::Unmade { feature: f, .. } => {
                 f.map(feature)
             }
@@ -275,32 +278,49 @@ pub enum Verb {
     Deploy(Consent),
 }
 
-/// What the command line consented to without the question: the changes (`--yes`), and a
-/// reboot (`--reboot`).
+/// What the command line consented to without the question: the changes (`--yes`), a reboot
+/// (`--reboot`), and a machine's deletion (`--delete`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Consent {
     /// The plan's changes.
     pub changes: bool,
     /// A host's reboot into its new system.
     pub reboots: bool,
+    /// A machine's deletion, with its disks.
+    pub deletes: bool,
 }
 
 impl Consent {
-    /// Returns the question to ask before a plan that `changes` and reboots `reboots`, with the
-    /// help that names the flags that skip it; `None` when nothing is asked.
-    fn question(self, changes: bool, reboots: &[Name]) -> Option<(String, &'static str)> {
-        if reboots.is_empty() || self.reboots {
-            return (changes && !self.changes).then(|| {
-                let help = "pass `--yes` to deploy without the question";
-                (String::from("make these changes?"), help)
-            });
+    /// Returns the question to ask before a plan that `changes`, reboots `reboots` and deletes
+    /// the machines of `deletes`, with the help that names the flags that skip it; `None` when
+    /// nothing is asked.
+    fn question(
+        self,
+        changes: bool,
+        reboots: &[Name],
+        deletes: &[Name],
+    ) -> Option<(String, String)> {
+        let listed = |hosts: &[Name]| {
+            let hosts: Vec<String> = hosts.iter().map(|host| format!("`{host}`")).collect();
+            hosts.join(", ")
+        };
+        let reboots = (!reboots.is_empty() && !self.reboots).then_some(reboots);
+        let deletes = (!deletes.is_empty() && !self.deletes).then_some(deletes);
+        if !changes || (self.changes && reboots.is_none() && deletes.is_none()) {
+            return None;
         }
-        let hosts: Vec<String> = reboots.iter().map(|host| format!("`{host}`")).collect();
-        let question = format!("make these changes, rebooting {}?", hosts.join(", "));
-        Some((
-            question,
-            "pass `--yes --reboot` to deploy and reboot without the question",
-        ))
+        let mut question = String::from("make these changes");
+        let mut flags = vec!["--yes"];
+        if let Some(reboots) = reboots {
+            question += &format!(", rebooting {}", listed(reboots));
+            flags.push("--reboot");
+        }
+        if let Some(deletes) = deletes {
+            question += &format!(", deleting the machines of {}", listed(deletes));
+            flags.push("--delete");
+        }
+        let help = format!("pass `{}` to deploy without the question", flags.join(" "));
+        Some((question + "?", help))
     }
 }
 
@@ -329,13 +349,13 @@ impl std::fmt::Debug for Deploy<'_> {
     }
 }
 
-/// What a run planned: what it declared, each host's driver, each provider's plan, and the plan
-/// of the machines.
+/// What a run planned: what it declared, each driver's and each provider's plan, and the plan of
+/// the hosts.
 pub struct Planned<'a> {
     /// What the run declared.
     pub declared: Declared,
-    /// Each host's driver, by name.
-    pub drivers: BTreeMap<Name, &'a dyn Driver>,
+    /// Each driver's plan of its machines.
+    pub driven: Driven<'a>,
     /// Each provider's plan.
     pub provided: Provided<'a>,
     /// The plan of the machines.
@@ -345,6 +365,7 @@ pub struct Planned<'a> {
 impl std::fmt::Debug for Planned<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Planned")
+            .field("driven", &self.driven)
             .field("provided", &self.provided)
             .field("plan", &self.plan)
             .finish_non_exhaustive()
@@ -366,23 +387,25 @@ impl Planned<'_> {
 }
 
 impl<'a> Deploy<'a> {
-    /// Plans the locket against what `reach` reaches: evaluates it, observes the log and each
-    /// host's machine while each provider plans, and decides the plan.
+    /// Plans the locket against what `reach` reaches: evaluates it, observes the log while each
+    /// driver and each provider plans, and decides the plan.
     ///
     /// # Errors
     ///
     /// Evaluation failing, the log refusing the operator, and a [`Refusal`].
     pub async fn plan(&self, reach: &Reach) -> Result<Planned<'a>> {
         let declared = evaluate::evaluate(self.locket, self.root, self.evaluate).await?;
-        let drivers = plan::drivers(&declared, self.linked)?;
-        let (observed, provided) = tokio::join!(
-            observe::observe(reach, &declared, &drivers, Path::new(&self.nix)),
-            provide::plan(&self.linked.providers, &declared.required),
+        plan::made(&declared, self.linked)?;
+        let required = &declared.required;
+        let (observed, driven, provided) = tokio::join!(
+            observe::observe(reach, Path::new(&self.nix)),
+            machines::plan(&self.linked.drivers, required),
+            provide::plan(&self.linked.providers, required),
         );
-        let plan = Plan::new(&declared, &observed?, &provided, self.linked)?;
+        let plan = Plan::new(&declared, &observed?, &driven, &provided, self.linked)?;
         Ok(Planned {
             declared,
-            drivers,
+            driven,
             provided,
             plan,
         })
@@ -392,21 +415,29 @@ impl<'a> Deploy<'a> {
     /// returns how the run ended.
     ///
     /// A provider whose plan fails is printed as its section's error and fails the run; the
-    /// machines' outcome decides the exit code over it. `diff` exits 0 or 1.
+    /// machines' outcome decides the exit code over it. A driver whose plan fails refuses the
+    /// deploy. `diff` exits 0 or 1.
     ///
     /// # Errors
     ///
-    /// Evaluation failing, a [`Refusal`], the log refusing the append, and the closures failing
-    /// to add.
+    /// Evaluation failing, a [`Refusal`], an image failing to build, the log refusing the
+    /// append, and the closures failing to add.
     pub async fn run(&self, reach: &Reach, verb: Verb) -> Result<Exit> {
         let Planned {
             declared,
-            drivers,
+            driven,
             provided,
             plan,
         } = self.plan(reach).await?;
         let layout = Layout::stdout();
         let mut failed = BTreeSet::new();
+        for (driver, plan) in &driven.plans {
+            if let Err(error) = plan {
+                render::failed(&format!("{}: ", driver.kind()), error);
+                failed.insert(driver.kind());
+            }
+        }
+        let unplanned = !failed.is_empty();
         for (provider, plan) in &provided.plans {
             if let Err(error) = plan {
                 render::failed(&format!("{}: ", provider.name()), error);
@@ -425,7 +456,10 @@ impl<'a> Deploy<'a> {
                 Exit::Failed
             });
         };
-        if let Some((question, help)) = consent.question(changes, &plan.reboots)
+        if unplanned {
+            return Ok(Exit::Failed);
+        }
+        if let Some((question, help)) = consent.question(changes, &plan.reboots, &plan.deletions())
             && !ask(question, help).await?
         {
             eprintln!("deploy cancelled");
@@ -434,24 +468,59 @@ impl<'a> Deploy<'a> {
         let mut daemon = nix::Daemon::connect(&self.nix)
             .await
             .context("failed to connect to nix's daemon")?;
-        let absent = plan.absent();
-        let mut images =
-            create::images(&declared, self.evaluate, self.locket, &absent, &mut daemon).await?;
+        let images = machines::images(
+            &declared,
+            self.evaluate,
+            self.locket,
+            &driven.booted(),
+            &mut daemon,
+        )
+        .await?;
         let mut summary = Summary {
             failed,
             ..Summary::default()
         };
         let mut interrupt = tokio::signal::unix::signal(SignalKind::interrupt())
             .context("failed to listen for an interrupt")?;
-        let table = provided.table(&layout);
+        let mut names = provided.names();
+        names.extend(
+            driven
+                .changes()
+                .map(|(_, _, change)| change.object.as_str().into()),
+        );
+        let table = layout.table(&names);
         let mut marks = Vec::new();
-        let mut changed = false;
+        let stores = declared.topology.roles().store();
+        let restarted = (driven.changes())
+            .any(|(_, host, change)| change.action != Action::Delete && stores.contains(host));
+        let machines = |deletes: bool| {
+            let changes = driven.changes();
+            changes.filter(move |(_, _, change)| (change.action == Action::Delete) == deletes)
+        };
+        for (driver, host, change) in machines(true) {
+            let applied = machines::apply(
+                driver,
+                &declared.required,
+                host,
+                change,
+                &images,
+                self.locket,
+                self.root,
+                &table,
+            );
+            match applied.await {
+                Ok(mark) => marks.push(mark),
+                Err(error) => {
+                    render::failed(&format!("{}: ", driver.kind()), &error);
+                    summary.failed.insert(driver.kind());
+                }
+            }
+        }
         for (provider, plan) in &provided.plans {
             let Ok(plan) = plan else { continue };
             if plan.changes.is_empty() {
                 continue;
             }
-            changed = true;
             let applied = provide::apply(*provider, &declared.required, plan, &table).await;
             match applied {
                 Ok(applied) => marks.extend(applied),
@@ -461,28 +530,28 @@ impl<'a> Deploy<'a> {
                 }
             }
         }
-        summary.changes = marks.into_iter().collect();
-        let machines = observe::machines(&declared, &drivers).await;
-        let absent: Vec<Name> = machines
-            .iter()
-            .filter(|(_, machine)| matches!(machine, Ok(observe::Machine::Absent)))
-            .map(|(host, _)| host.clone())
-            .collect();
-        images
-            .extend(&declared, self.evaluate, self.locket, &absent, &mut daemon)
-            .await?;
-        let created = create::machines(
-            &declared,
-            &drivers,
-            self.locket,
-            self.root,
-            &images,
-            &absent,
-        )
-        .await?;
-        changed |= !created.is_empty();
+        for (driver, host, change) in machines(false) {
+            let applied = machines::apply(
+                driver,
+                &declared.required,
+                host,
+                change,
+                &images,
+                self.locket,
+                self.root,
+                &table,
+            );
+            match applied.await {
+                Ok(mark) => marks.push(mark),
+                Err(error) => {
+                    render::failed(&format!("{}: ", driver.kind()), &error);
+                    summary.failed.insert(driver.kind());
+                }
+            }
+        }
         drop(images);
-        let published = publish::publish(reach, &declared, &plan, &mut daemon, changed).await?;
+        summary.changes = marks.into_iter().collect();
+        let published = publish::publish(reach, &declared, &plan, &mut daemon, restarted).await?;
         let waited = follow::follow(reach, &published, &layout, interrupt.recv()).await?;
         summary.hosts = waited.marks;
         eprintln!("{summary}");
@@ -504,7 +573,7 @@ impl<'a> Deploy<'a> {
 ///
 /// [`Refusal::Unasked`], with `help`, when standard input is no terminal; standard input failing
 /// to read.
-async fn ask(question: String, help: &'static str) -> Result<bool> {
+async fn ask(question: String, help: String) -> Result<bool> {
     let read = tokio::task::spawn_blocking(move || {
         let stdin = std::io::stdin();
         if !stdin.is_terminal() {

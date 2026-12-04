@@ -1,16 +1,15 @@
 //! [`Plan`]: what a declaration changes against what a run observed, decided purely, and what
 //! `diff` prints of it.
 
-use std::collections::BTreeMap;
-
 use control::{Change, Declaration, fold::Ref};
 use identity::{Host, Id, Name};
 use log::Record;
 use nix::System;
-use provider::Driver;
+use provider::Action;
 
 use crate::evaluate::Declared;
-use crate::observe::{Machine, Observed};
+use crate::machines::Driven;
+use crate::observe::Observed;
 use crate::provide::Provided;
 use crate::render::{self, Count, Detail, Heading, Layout, Line, Mark, Section};
 use crate::{Linked, Refusal};
@@ -46,8 +45,8 @@ pub struct HostPlan {
     pub change: Change,
     /// Its system: the declared one, or the held one of a removed host.
     pub system: System,
-    /// Its machine as observed, `None` where its observation failed or it is removed.
-    pub machine: Option<Machine>,
+    /// The change its driver planned of its machine.
+    pub machine: Option<provider::Change>,
     /// What differs from the held system's configuration, where this machine holds it.
     pub changes: Vec<String>,
 }
@@ -62,36 +61,35 @@ pub struct Plan {
     pub against: Against,
     /// Each host, in the order of their names; a removed host after the declared ones.
     pub hosts: Vec<HostPlan>,
+    /// The machines deleted of hosts neither declared nor named by the newest `Declaration`.
+    pub orphans: Vec<(Name, provider::Change)>,
     /// The hosts that reboot into their new systems.
     pub reboots: Vec<Name>,
     /// What `diff` notes beside the plan.
     pub notes: Vec<String>,
 }
 
-/// Returns each host's driver of `linked`, by the kind of its machine.
+/// Checks that a driver of `linked` makes each host's machine of `declared`.
 ///
 /// # Errors
 ///
 /// [`Refusal::Unmade`] for a host whose kind no linked driver makes, naming the feature that
 /// links one.
-pub fn drivers<'a>(
-    declared: &Declared,
-    linked: &Linked<'a>,
-) -> Result<BTreeMap<Name, &'a dyn Driver>, Refusal> {
-    let drivers = declared.hosts.iter().map(|(name, host)| {
-        let driver = linked.driver(&host.kind).ok_or_else(|| Refusal::Unmade {
+pub fn made(declared: &Declared, linked: &Linked<'_>) -> Result<(), Refusal> {
+    let unmade = (declared.hosts.iter()).find(|(_, host)| linked.driver(&host.kind).is_none());
+    match unmade {
+        Some((name, host)) => Err(Refusal::Unmade {
             host: name.clone(),
             kind: host.kind.clone(),
             feature: linked.feature_making(&host.kind),
-        })?;
-        Ok((name.clone(), driver))
-    });
-    drivers.collect()
+        }),
+        None => Ok(()),
+    }
 }
 
 impl Plan {
-    /// Returns the plan of `declared` against `observed`, with `provided`'s plans of the
-    /// providers `linked`.
+    /// Returns the plan of `declared` against `observed`, with `driven`'s plans of the machines
+    /// and `provided`'s of the providers `linked`.
     ///
     /// # Errors
     ///
@@ -102,6 +100,7 @@ impl Plan {
     pub fn new(
         declared: &Declared,
         observed: &Observed,
+        driven: &Driven<'_>,
         provided: &Provided<'_>,
         linked: &Linked<'_>,
     ) -> Result<Plan, Refusal> {
@@ -115,7 +114,15 @@ impl Plan {
             }
         }
         let folds = observed.log.as_ref().map(|folds| folds.borrow());
-        Plan::against(declared, observed, folds.as_ref())
+        let mut plan = Plan::against(declared, observed, folds.as_ref())?;
+        for planned in &mut plan.hosts {
+            planned.machine = driven.change(&planned.host).cloned();
+        }
+        let orphans = (driven.changes())
+            .filter(|(_, host, _)| !plan.hosts.iter().any(|planned| planned.host == **host));
+        plan.orphans = (orphans.map(|(_, host, change)| (host.clone(), change.clone()))).collect();
+        plan.notes.extend(driven.notes().cloned());
+        Ok(plan)
     }
 
     /// Returns the plan of `declared` against `observed` and the log's folds `folds`, `None`
@@ -166,16 +173,12 @@ impl Plan {
                      `deploy` asks first, with `--yes` too, unless given `--reboot`"
                 ));
             }
-            let machine = observed
-                .machines
-                .get(name)
-                .and_then(|machine| machine.as_ref().ok());
             hosts.push(HostPlan {
                 host: name.clone(),
                 id: host.id,
                 change,
                 system,
-                machine: machine.cloned(),
+                machine: None,
                 changes,
             });
         }
@@ -195,10 +198,12 @@ impl Plan {
             })
         });
         hosts.extend(removed);
+        notes.extend(declared.notes.iter().cloned());
         Ok(Plan {
             locket: declared.locket.clone(),
             against,
             hosts,
+            orphans: Vec::new(),
             reboots,
             notes,
         })
@@ -207,19 +212,20 @@ impl Plan {
     /// Returns whether the plan changes a host's system or machine.
     #[must_use]
     pub fn changes(&self) -> bool {
-        self.hosts
-            .iter()
-            .any(|planned| line(planned).mark != Mark::Unchanged)
+        let lines = self.hosts.iter().map(line);
+        !self.orphans.is_empty() || lines.into_iter().any(|line| line.mark != Mark::Unchanged)
     }
 
-    /// Returns the hosts whose machines are absent, which `deploy` creates.
+    /// Returns the hosts whose machines the plan deletes, which `deploy` asks for.
     #[must_use]
-    pub fn absent(&self) -> Vec<Name> {
-        let absent = self
-            .hosts
-            .iter()
-            .filter(|planned| planned.machine == Some(Machine::Absent));
-        absent.map(|planned| planned.host.clone()).collect()
+    pub fn deletions(&self) -> Vec<Name> {
+        let hosts = (self.hosts.iter()).filter_map(|planned| {
+            let change = planned.machine.as_ref()?;
+            Some((&planned.host, change))
+        });
+        let all = hosts.chain(self.orphans.iter().map(|(host, change)| (host, change)));
+        let deleted = all.filter(|(_, change)| change.action == Action::Delete);
+        deleted.map(|(host, _)| host.clone()).collect()
     }
 
     /// Returns the plan's section: its heading, the locket and what it is read against, and a
@@ -235,7 +241,10 @@ impl Plan {
             Against::Newest(None) => String::new(),
         };
         let heading = format!("{}  {}{against}", Heading("machines"), self.locket);
-        let lines: Vec<Line> = self.hosts.iter().map(line).collect();
+        let mut lines: Vec<Line> = self.hosts.iter().map(line).collect();
+        lines.extend(self.orphans.iter().map(|(host, change)| {
+            Line::new(Mark::Remove, host.as_str().into()).with(Detail::Items(machine(change)))
+        }));
         let count = lines.iter().map(|line| line.mark).collect();
         (Section(vec![(heading, lines)]), count)
     }
@@ -255,26 +264,26 @@ impl Plan {
     }
 }
 
-/// Returns the line of `planned`: a host whose machine is absent new with its kind, a new host
-/// new, a changed one its changes, and each host its system's version; the short hash last.
+/// Returns the line of `planned`: a host whose machine is created new with its kind, a new host
+/// new, a changed one its changes, and each host its system's version, the short hash last; then
+/// its machine's change but a creation's, and the change's differences.
 #[must_use]
 pub fn line(planned: &HostPlan) -> Line {
     let hash = planned.system.store_path().short().to_string();
     let hash = hash
         .rsplit_once(' ')
         .map_or(hash.as_str(), |(_, hash)| hash);
-    let absent = planned.machine == Some(Machine::Absent);
-    let differences = match &planned.machine {
-        Some(Machine::Made(machine)) => machine.differences.as_slice(),
-        _ => &[],
-    };
-    let mark = match planned.change {
-        _ if absent => Mark::New,
-        Change::Unchanged if !differences.is_empty() => Mark::Change,
-        change => Mark::from(change),
+    let action = planned.machine.as_ref().map(|change| change.action);
+    let created = action == Some(Action::Create);
+    let mark = match (planned.change, action) {
+        (_, Some(Action::Create)) => Mark::New,
+        (_, Some(Action::Replace)) => Mark::Replace,
+        (_, Some(Action::Delete)) => Mark::Remove,
+        (Change::Unchanged, Some(Action::Update)) => Mark::Change,
+        (change, _) => Mark::from(change),
     };
     let detail = match (planned.change, planned.changes.as_slice()) {
-        _ if absent => Detail::Text(format!("new machine {hash}")),
+        _ if created => Detail::Text(format!("new machine {hash}")),
         (Change::New, _) => Detail::Text(format!("new {hash}")),
         (Change::Changes, [changes @ .., last]) => {
             let last = format!("{last} {hash}");
@@ -283,10 +292,21 @@ pub fn line(planned: &HostPlan) -> Line {
         _ => Detail::Text(version(&planned.host, &planned.system)),
     };
     let line = Line::new(mark, planned.host.as_str().into()).with(detail);
-    match differences {
-        [] => line,
-        differences => line.with(Detail::Items(differences.to_vec())),
+    match planned.machine.as_ref().map(machine) {
+        Some(items) if !items.is_empty() => line.with(Detail::Items(items)),
+        _ => line,
     }
+}
+
+/// Returns the items of a machine's `change`: what it does to the driver's object, but for a
+/// creation, which the line says, then its differences.
+fn machine(change: &provider::Change) -> Vec<String> {
+    let action =
+        (change.action != Action::Create).then(|| format!("{} `{}`", change.action, change.object));
+    action
+        .into_iter()
+        .chain(change.differences.iter().cloned())
+        .collect()
 }
 
 impl From<Change> for Mark {

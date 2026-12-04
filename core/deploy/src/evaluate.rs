@@ -1,6 +1,6 @@
 //! [`evaluate`]: a locket's files to what a run declares, [`Declared`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context as _, Result};
 use build::Evaluate;
@@ -25,6 +25,9 @@ pub struct Declared {
     pub relay: Option<RelayUrl>,
     /// What the locket requires of the world.
     pub required: Required,
+    /// What `diff` notes of the locket's files: each entry nothing names, and each module's
+    /// sealed secret no host reads.
+    pub notes: Vec<String>,
 }
 
 /// A host's evaluated system.
@@ -108,11 +111,54 @@ pub async fn evaluate(
     let ids = hosts.iter().map(|(name, host)| (name.clone(), host.id));
     let roles = Roles::new(locket.store().to_vec())?;
     let topology = Topology::new(ids.collect(), roles, units.collect())?;
+    let notes = notes(locket, &hosts)?;
     Ok(Declared {
+        notes,
         locket: locket.name().clone(),
         hosts,
         topology,
         relay: locket.membership().locket().relay().cloned(),
         required,
     })
+}
+
+/// Returns what `diff` notes of `locket` with its hosts' systems `hosts`: each user missing a
+/// secret `locket.secrets` names, each secret file no host reads, and each entry nothing names
+/// ([`Locket::unnamed`]).
+pub(crate) fn notes(locket: &Locket, hosts: &BTreeMap<Name, Evaluated>) -> Result<Vec<String>> {
+    let mut notes = Vec::new();
+    let mut read = BTreeSet::new();
+    for (name, evaluated) in hosts {
+        let readable = locket.host(name)?.secrets();
+        let configuration = &evaluated.configuration;
+        let services = (configuration.secrets.iter())
+            .filter(|(_, kind)| **kind == build::SecretKind::Sealed)
+            .filter_map(|(secret, _)| readable.services.get(&secret.parse().ok()?));
+        read.extend(services.map(|rekeyed| &rekeyed.associated_data[0]));
+        for user in &configuration.users {
+            let own = readable.users.get(user);
+            for secret in &configuration.user_secrets {
+                let opened = secret.parse().ok().and_then(|secret| own?.get(&secret));
+                match opened {
+                    Some(rekeyed) => {
+                        read.insert(&rekeyed.associated_data[0]);
+                    }
+                    None => notes.push(format!(
+                        "user `{user}` of host `{name}` has no secret `{secret}`, which \
+                         `locket.secrets` names; seal `users/{user}/secrets/{secret}.secret`"
+                    )),
+                }
+            }
+        }
+    }
+    let unread = (locket.secrets().iter()).filter(|secret| !read.contains(&secret.to_string()));
+    notes.extend(unread.map(|secret| {
+        format!(
+            "secret `{secret}` is read by no host of locket `{}`",
+            locket.name()
+        )
+    }));
+    let unnamed = locket.unnamed()?;
+    notes.extend((unnamed.iter()).map(|path| format!("nothing names `{}`", path.display())));
+    Ok(notes)
 }

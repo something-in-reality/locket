@@ -19,7 +19,7 @@ use crate::plan::{Against, Plan};
 use crate::reach::Reach;
 use crate::{HOLD, QUIET, Refusal, render};
 
-/// How often a store host that does not answer is asked again, while the run changed a machine.
+/// How often a store host that does not answer is asked again, when the run changed its machine.
 const RESTARTING: Duration = Duration::from_secs(2);
 
 /// A `Declaration` appended: its offset, the hosts `deploy` waits for, and the log's folds.
@@ -38,8 +38,8 @@ pub struct Published {
 /// Publishes `declared` as `plan` planned it: adds each system's closure from nix's `daemon` to
 /// the blob store `reach` serves, appends the `Declaration` and the jobs that build its systems,
 /// and serves the closures until a store host holds them, for at most [`HOLD`]. When the run
-/// `changed` a machine, a log that does not answer is asked again every two seconds for up to
-/// [`QUIET`].
+/// `restarted` a store host's machine, a log that does not answer is asked again every two
+/// seconds for up to [`QUIET`]; otherwise it fails at once.
 ///
 /// A store host that does not hold the closures in time is reported, and the hosts' records
 /// decide what follows.
@@ -55,7 +55,7 @@ pub async fn publish(
     declared: &Declared,
     plan: &Plan,
     daemon: &mut Daemon,
-    changed: bool,
+    restarted: bool,
 ) -> Result<Published> {
     let mut builds = BTreeMap::new();
     let mut held = Vec::new();
@@ -75,7 +75,7 @@ pub async fn publish(
         .map_err(Refusal::from)?
         .with_relay(declared.relay.clone());
     reach.declare(&declaration);
-    let folds = fold(reach, changed).await?;
+    let folds = fold(reach, restarted).await?;
     let (newest, jobs, awaited) = {
         let borrowed = folds.borrow();
         let newest = borrowed.declaration().map(|newest| newest.offset);
@@ -127,17 +127,19 @@ pub async fn publish(
     })
 }
 
-/// Folds the log; when `changed`, a log that does not answer is asked again every
+/// Folds the log; when `restarted`, a log that does not answer is asked again every
 /// [`RESTARTING`] for up to [`QUIET`], said once on standard error.
-async fn fold(reach: &Reach, changed: bool) -> Result<Folds> {
+async fn fold(reach: &Reach, restarted: bool) -> Result<Folds> {
     let deadline = Instant::now() + QUIET;
     let mut said = false;
     loop {
         match Folds::fold(reach.log()).await {
             Ok(folds) => return Ok(folds),
-            Err(error) if changed && error.is_transient() && Instant::now() < deadline => {
+            Err(error) if restarted && error.is_transient() && Instant::now() < deadline => {
                 if !said {
-                    eprintln!("waiting for a store host to answer: this deploy changed a machine");
+                    eprintln!(
+                        "waiting for a store host to answer: this deploy changed its machine"
+                    );
                     said = true;
                 }
                 tokio::time::sleep(RESTARTING).await;
@@ -164,8 +166,8 @@ async fn hold(
     }
     let observed = stores.iter().map(|(name, id)| {
         Box::pin(async move {
-            let held = (closures.iter())
-                .map(|closure| blobs.await_completion(closure.content(), *id));
+            let held =
+                (closures.iter()).map(|closure| blobs.await_completion(closure.content(), *id));
             try_join_all(held)
                 .await
                 .with_context(|| format!("failed to send systems to store host `{name}`"))?;

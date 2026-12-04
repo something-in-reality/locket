@@ -7,7 +7,7 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 use build::Evaluate;
-use control::job::{Jobs, Runs};
+use control::job::{Job, Jobs, Run, Runs, State};
 use control::{Build, Closure, Declaration, Folds, Grant, Roles, Statuses, Topology};
 use declaration::{Host, Locket};
 use expect_test::expect;
@@ -16,11 +16,12 @@ use log::{Offset, Record};
 use nix::test_utils::Store;
 use nix::{Derivation, Platform, System};
 use provider::{
-    Action, Driver, Existing, Image, Machine, Outcome, Provider, Required, Requirements,
+    Action, Boot, Driver, Existing, Machines, Outcome, Provider, Required, Requirements,
 };
 
 use crate::evaluate::{self, Declared};
-use crate::observe::{self, Observed};
+use crate::machines::{self, Driven};
+use crate::observe::Observed;
 use crate::provide::{self, Provided};
 use crate::render::{self, Layout};
 use crate::{Consent, Exit, Feature, Linked, Plan, Refusal, follow, plan};
@@ -154,10 +155,21 @@ impl Evaluate for Fake {
     }
 }
 
-/// A driver of the kind `cloud` whose machines exist where `made` names them.
+/// A driver of the kind `cloud` whose machines exist where `made` names them, each with the size
+/// its table stated.
 #[derive(Debug, Default)]
 pub(crate) struct Cloud {
-    pub(crate) made: Mutex<BTreeMap<Name, Machine>>,
+    pub(crate) made: Mutex<BTreeMap<Name, String>>,
+}
+
+/// Returns the size `host`'s table of kind `cloud` states.
+fn size(host: &provider::Host) -> Option<String> {
+    let table = host
+        .machine
+        .as_ref()
+        .filter(|table| table.kind == "cloud")?;
+    let size = table.value.get("size").and_then(toml::Value::as_str);
+    Some(size.unwrap_or_default().to_owned())
 }
 
 #[async_trait]
@@ -166,28 +178,63 @@ impl Driver for Cloud {
         "cloud"
     }
 
-    async fn observe(&self, host: &provider::Host) -> provider::Result<Option<Machine>> {
-        Ok(self
-            .made
-            .lock()
-            .expect("the machines")
-            .get(&host.name)
-            .cloned())
+    async fn plan(&self, required: &Required) -> provider::Result<Machines> {
+        let made = self.made.lock().expect("the machines");
+        let change = |action, differences: Vec<String>, host: &Name| provider::Change {
+            action,
+            object: format!("cloud/{host}"),
+            differences,
+        };
+        let mut changes = BTreeMap::new();
+        for host in required.hosts.values() {
+            let Some(size) = size(host) else { continue };
+            match made.get(&host.name) {
+                None => changes.insert(
+                    host.name.clone(),
+                    change(Action::Create, vec![], &host.name),
+                ),
+                Some(made) if *made != size => {
+                    let difference = format!("size: {made} -> {size}");
+                    changes.insert(
+                        host.name.clone(),
+                        change(Action::Update, vec![difference], &host.name),
+                    )
+                }
+                Some(_) => None,
+            };
+        }
+        for host in made.keys() {
+            if !required.hosts.contains_key(host) {
+                let deletes = vec![String::from("deletes its disks")];
+                changes.insert(host.clone(), change(Action::Delete, deletes, host));
+            }
+        }
+        Ok(Machines {
+            changes,
+            notes: Vec::new(),
+        })
     }
 
-    async fn create(
+    async fn apply(
         &self,
-        host: &provider::Host,
-        _: &Image,
-        _: &identity::Credential<identity::Host>,
-    ) -> provider::Result<Machine> {
-        let machine = Machine {
-            id: format!("instance-{}", host.name),
-            differences: Vec::new(),
-        };
+        required: &Required,
+        host: &Name,
+        change: &provider::Change,
+        boot: Option<Boot<'_>>,
+    ) -> provider::Result<Outcome> {
         let mut made = self.made.lock().expect("the machines");
-        made.insert(host.name.clone(), machine.clone());
-        Ok(machine)
+        match change.action {
+            Action::Delete => {
+                made.remove(host);
+                Ok(Outcome::Done(None))
+            }
+            _ => {
+                assert_eq!(boot.is_some(), change.action == Action::Create);
+                let size = size(&required.hosts[host]).expect("a machine of kind `cloud`");
+                made.insert(host.clone(), size);
+                Ok(Outcome::Done(Some(format!("instance-{host}"))))
+            }
+        }
     }
 
     async fn reach(&self, host: &provider::Host) -> provider::Result<provider::Reach> {
@@ -274,6 +321,7 @@ pub(crate) fn masked(text: &str) -> String {
 /// a store of its own.
 struct Planned {
     dir: tempfile::TempDir,
+    _store: tempfile::TempDir,
     root: Seed<Root>,
     locket: Locket,
     fake: Fake,
@@ -284,7 +332,8 @@ impl Planned {
         let dir = tempfile::tempdir().expect("a directory");
         let root = Seed::<Root>::generate();
         let locket = locket(dir.path(), &root, hosts, &["a"]);
-        let store = Store::serve(&dir.path().join("nix.sock"));
+        let socket = tempfile::tempdir().expect("a directory");
+        let store = Store::serve(&socket.path().join("nix.sock"));
         let declares = hosts.iter().map(|(host, _)| {
             let units: &[&str] = if *host == "a" { &["builder"] } else { &[] };
             (*host, Declares::new(format!("{host} 1"), units))
@@ -292,6 +341,7 @@ impl Planned {
         let fake = Fake::new(store, &declares.collect::<Vec<_>>());
         Planned {
             dir,
+            _store: socket,
             root,
             locket,
             fake,
@@ -323,30 +373,28 @@ impl Planned {
     }
 }
 
-/// Returns what a run observed: `newest` in the log, and each host of `declared` made.
-async fn observed(declared: &Declared, newest: Option<Record<Declaration>>) -> Observed {
+/// Returns what a run observed: `newest` in the log.
+fn observed(newest: Option<Record<Declaration>>) -> Observed {
     let folds = Folds::of(
         newest,
         Jobs::default(),
         Runs::default(),
         Statuses::default(),
     );
-    let existing: &dyn Driver = &Existing;
-    let drivers = declared
-        .hosts
-        .keys()
-        .map(|host| (host.clone(), existing))
-        .collect();
     Observed {
         log: Some(folds),
         held: BTreeMap::new(),
-        machines: observe::machines(declared, &drivers).await,
     }
 }
 
 /// Returns the plans of no provider.
 fn unprovided() -> Provided<'static> {
     Provided { plans: Vec::new() }
+}
+
+/// Returns the plans of no driver.
+fn undriven() -> Driven<'static> {
+    Driven { plans: Vec::new() }
 }
 
 // Against the log's newest `Declaration` each host is a line: `a`, whose system is the one the
@@ -376,11 +424,17 @@ async fn plan_is_one_line_per_host_against_the_newest_declaration() {
     );
     let declared = evaluate::evaluate(&locket, &planned.root, &planned.fake).await;
     let declared = declared.expect("the locket evaluates");
-    let observed = observed(&declared, Some(record)).await;
-    let plan = Plan::new(&declared, &observed, &unprovided(), &Linked::default());
+    let observed = observed(Some(record));
+    let plan = Plan::new(
+        &declared,
+        &observed,
+        &undriven(),
+        &unprovided(),
+        &Linked::default(),
+    );
     let plan = plan.expect("a plan");
     assert!(plan.changes());
-    assert!(plan.absent().is_empty());
+    assert!(plan.deletions().is_empty());
     let rendered = render::plain(&plan.render(&unprovided(), &Layout::default()));
     expect![[r#"
         machines  test · 2026-11-18T09:00:00Z
@@ -401,8 +455,14 @@ async fn an_unchanged_plan_is_no_changes_and_an_unanswered_log_plans_every_host_
     let planned = Planned::new(&[("a", ""), ("b", "")]);
     let declared = planned.declared().await;
     let record = planned.record(&declared);
-    let observed = observed(&declared, Some(record)).await;
-    let plan = Plan::new(&declared, &observed, &unprovided(), &Linked::default());
+    let observed = observed(Some(record));
+    let plan = Plan::new(
+        &declared,
+        &observed,
+        &undriven(),
+        &unprovided(),
+        &Linked::default(),
+    );
     let plan = plan.expect("a plan");
     assert!(!plan.changes());
     let rendered = render::plain(&plan.render(&unprovided(), &Layout::default()));
@@ -417,7 +477,13 @@ async fn an_unchanged_plan_is_no_changes_and_an_unanswered_log_plans_every_host_
 
     let mut unanswered = observed;
     unanswered.log = None;
-    let plan = Plan::new(&declared, &unanswered, &unprovided(), &Linked::default());
+    let plan = Plan::new(
+        &declared,
+        &unanswered,
+        &undriven(),
+        &unprovided(),
+        &Linked::default(),
+    );
     let rendered = render::plain(
         &plan
             .expect("a plan")
@@ -433,18 +499,26 @@ async fn an_unchanged_plan_is_no_changes_and_an_unanswered_log_plans_every_host_
     .assert_eq(&masked(&rendered));
 }
 
-// A machine its driver observes absent is new, with its system, and is what `deploy` creates; a
-// provider's plan is a section of its own, a line per change and its notes, counted beside the
-// hosts.
+// A machine its driver plans to create is new, with its system, and boots an image; one it
+// updates is a change of the host beside its system, the change's differences below; one of a
+// host removed from the locket's file is deleted, after the hosts, and asked for. A provider's
+// plan is a section of its own, a line per change and its notes, counted beside the hosts.
 #[tokio::test]
-async fn an_absent_machine_is_new_and_a_provider_plans_its_own_section() {
+async fn a_machines_change_is_planned_beside_its_host_and_a_provider_plans_its_own_section() {
     let planned = Planned::new(&[
         ("a", ""),
         ("web", "machine = { cloud = { size = \"small\" } }"),
+        ("db", "machine = { cloud = { size = \"large\" } }"),
     ]);
     planned.fake.set("web", Declares::new("web 1", &[]));
+    planned.fake.set("db", Declares::new("db 1", &[]));
     let declared = planned.declared().await;
+    let record = planned.record(&declared);
     let cloud = Cloud::default();
+    let made = [("db", "small"), ("old", "small")];
+    *cloud.made.lock().expect("the machines") = made
+        .map(|(host, size)| (name(host), size.to_owned()))
+        .into();
     let accounts = Accounts {
         plan: provider::Plan {
             changes: vec![provider::Change {
@@ -463,29 +537,99 @@ async fn an_absent_machine_is_new_and_a_provider_plans_its_own_section() {
         drivers: vec![&Existing, &cloud],
         unlinked: Vec::new(),
     };
-    let drivers = plan::drivers(&declared, &linked).expect("each kind's driver");
-    let folds = Folds::of(None, Jobs::default(), Runs::default(), Statuses::default());
-    let observed = Observed {
-        log: Some(folds),
-        held: BTreeMap::new(),
-        machines: observe::machines(&declared, &drivers).await,
-    };
+    plan::made(&declared, &linked).expect("each kind's driver");
+    let driven = machines::plan(&linked.drivers, &declared.required).await;
+    assert_eq!(driven.booted(), [name("web")]);
     let provided = provide::plan(&linked.providers, &declared.required).await;
-    let plan = Plan::new(&declared, &observed, &provided, &linked).expect("a plan");
-    assert_eq!(plan.absent(), [name("web")]);
+    let observed = observed(Some(record));
+    let plan = Plan::new(&declared, &observed, &driven, &provided, &linked).expect("a plan");
+    assert_eq!(plan.deletions(), [name("old")]);
     let rendered = render::plain(&plan.render(&provided, &Layout::default()));
     expect![[r#"
-        machines  test
-          + a    new (…)
+        machines  test · 2026-11-18T09:00:00Z
+          = a    26.11 (…)
+          ~ db   26.11 (…)
+                 update `cloud/db` · size: small -> large
           + web  new machine (…)
+          - old  delete `cloud/old` · deletes its disks
 
         accounts
           + dns/example.com/A/web
           · note: zone `example.com` is held by this account
 
-          2 hosts new · 1 resource new · 2 resources unchanged
+          1 host new · 1 host changes · 1 host removed · 1 host unchanged · 1 resource new · 2 resources unchanged
     "#]]
     .assert_eq(&masked(&rendered));
+
+    let image = provider::Image {
+        path: planned.dir.path().join("web.raw"),
+        system: PLATFORM,
+        esp: 0..1,
+    };
+    let images = machines::Images::of([(name("web"), image)].into());
+    let table = Layout::default().table(std::iter::empty());
+    for (driver, host, change) in driven.changes() {
+        let applied = machines::apply(
+            driver,
+            &declared.required,
+            host,
+            change,
+            &images,
+            &planned.locket,
+            &planned.root,
+            &table,
+        );
+        assert_eq!(
+            applied.await.expect("the change is made"),
+            render::Mark::Done
+        );
+    }
+    let again = machines::plan(&linked.drivers, &declared.required).await;
+    assert_eq!(again.changes().count(), 0);
+}
+
+// What `diff` notes of the locket's files: a user missing a secret `locket.secrets` names, a
+// module's secret no service and no user of a host reads, and an entry nothing names. A user's
+// own secret that `locket.secrets` names is read.
+#[tokio::test]
+async fn a_missing_and_an_unread_secret_and_an_unnamed_entry_are_noted() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let root = Seed::<Root>::generate();
+    for secret in [
+        "modules/shell/zsh/secrets/api-token.secret",
+        "users/dyl/secrets/git-token.secret",
+    ] {
+        let secret: declaration::Secret = secret.parse().expect("a secret");
+        secret
+            .write(&root, dir.path(), b"sealed")
+            .expect("the secret");
+    }
+    for part in ["modules/shell/zsh", "users/dyl"] {
+        fs_err::write(dir.path().join(part).join("default.nix"), "{ }").expect("a part");
+    }
+    fs_err::create_dir_all(dir.path().join("users/eve")).expect("a user");
+    fs_err::write(dir.path().join("users/eve/.keep"), "").expect("a file");
+    let locket = locket(
+        dir.path(),
+        &root,
+        &[("a", "modules = [\"shell\"]\nusers = [\"dyl\"]")],
+        &["a"],
+    );
+    let socket = tempfile::tempdir().expect("a directory");
+    let store = Store::serve(&socket.path().join("nix.sock"));
+    let fake = Fake::new(store, &[("a", Declares::new("a 1", &["builder"]))]);
+    let mut declared = evaluate::evaluate(&locket, &root, &fake)
+        .await
+        .expect("evaluated");
+    let configuration = &mut declared.hosts.get_mut(&name("a")).expect("a").configuration;
+    configuration.users = vec!["dyl".parse().expect("a user")];
+    configuration.user_secrets = ["git-token", "netrc"].map(String::from).into();
+    let notes = evaluate::notes(&locket, &declared.hosts).expect("the notes");
+    expect![[r#"
+        user `dyl` of host `a` has no secret `netrc`, which `locket.secrets` names; seal `users/dyl/secrets/netrc.secret`
+        secret `modules/shell/zsh/secrets/api-token.secret` is read by no host of locket `test`
+        nothing names `users/eve`"#]]
+    .assert_eq(&notes.join("\n"));
 }
 
 // A requirement no provider satisfies, and a machine of a kind no driver makes, are refused
@@ -504,7 +648,7 @@ async fn an_unmet_requirement_and_an_unmade_kind_are_refused_naming_the_feature(
         drivers: vec![&Existing],
         unlinked: vec![HYPERVISOR, ACCOUNTS],
     };
-    let refused = plan::drivers(&declared, &linked).map(|_| ());
+    let refused = plan::made(&declared, &linked);
     let Err(Refusal::Unmade {
         host,
         kind,
@@ -526,8 +670,8 @@ async fn an_unmet_requirement_and_an_unmade_kind_are_refused_naming_the_feature(
         .insert("mail.example.com".parse().expect("a name"));
     planned.fake.set("a", requires);
     let declared = planned.declared().await;
-    let observed = observed(&declared, None).await;
-    let refused = Plan::new(&declared, &observed, &unprovided(), &linked).map(|_| ());
+    let observed = observed(None);
+    let refused = Plan::new(&declared, &observed, &undriven(), &unprovided(), &linked).map(|_| ());
     let Err(Refusal::Unmet {
         requirements,
         feature,
@@ -552,8 +696,15 @@ async fn a_log_moved_to_an_unreplicated_host_and_a_moved_relay_are_refused() {
     let units = moved.topology.units().to_vec();
     moved.topology =
         Topology::new(moved.topology.hosts().clone(), roles, units).expect("a topology");
-    let observed = observed(&declared, Some(record)).await;
-    let refused = Plan::new(&moved, &observed, &unprovided(), &Linked::default()).map(|_| ());
+    let observed = observed(Some(record));
+    let refused = Plan::new(
+        &moved,
+        &observed,
+        &undriven(),
+        &unprovided(),
+        &Linked::default(),
+    )
+    .map(|_| ());
     assert!(
         matches!(
             refused,
@@ -564,32 +715,44 @@ async fn a_log_moved_to_an_unreplicated_host_and_a_moved_relay_are_refused() {
 
     let mut relayed = declared;
     relayed.relay = Some("https://relay.example.com".parse().expect("a relay"));
-    let refused = Plan::new(&relayed, &observed, &unprovided(), &Linked::default()).map(|_| ());
+    let refused = Plan::new(
+        &relayed,
+        &observed,
+        &undriven(),
+        &unprovided(),
+        &Linked::default(),
+    )
+    .map(|_| ());
     assert!(matches!(refused, Err(Refusal::Relay { .. })), "{refused:?}");
 }
 
 // `deploy` asks before a plan that changes something, `make these changes?`, unless given
-// `--yes`; before one that reboots a host it asks naming the hosts, under `--yes` too, unless
-// also given `--reboot`. Nothing changing asks nothing.
+// `--yes`; before one that reboots a host, or deletes a machine, it asks naming the hosts, under
+// `--yes` too, unless also given `--reboot` or `--delete`. Nothing changing asks nothing.
 #[test]
-fn a_reboot_is_asked_for_unless_told() {
-    let ask = |changes, reboots: &[&str], consent: Consent| {
-        let reboots: Vec<Name> = reboots.iter().map(|host| name(host)).collect();
-        consent.question(changes, &reboots)
+fn a_reboot_and_a_deletion_are_asked_for_unless_told() {
+    let hosts = |hosts: &[&str]| -> Vec<Name> { hosts.iter().map(|host| name(host)).collect() };
+    let ask = |changes, reboots: &[&str], deletes: &[&str], consent: Consent| {
+        consent.question(changes, &hosts(reboots), &hosts(deletes))
     };
     let none = Consent::default();
     let yes = Consent {
         changes: true,
-        reboots: false,
+        ..none
     };
-    let both = Consent {
+    let all = Consent {
         changes: true,
         reboots: true,
+        deletes: true,
     };
-    assert_eq!(ask(false, &[], none), None);
-    assert_eq!(ask(true, &[], yes), None);
-    assert_eq!(ask(true, &["a", "b"], both), None);
-    let asked = [ask(true, &[], none), ask(true, &["a", "b"], yes)];
+    assert_eq!(ask(false, &[], &[], none), None);
+    assert_eq!(ask(true, &[], &[], yes), None);
+    assert_eq!(ask(true, &["a", "b"], &["c"], all), None);
+    let asked = [
+        ask(true, &[], &[], none),
+        ask(true, &["a", "b"], &[], yes),
+        ask(true, &["a"], &["c"], yes),
+    ];
     let asked: Vec<String> = asked
         .into_iter()
         .flatten()
@@ -599,7 +762,9 @@ fn a_reboot_is_asked_for_unless_told() {
         make these changes?
         help: pass `--yes` to deploy without the question
         make these changes, rebooting `a`, `b`?
-        help: pass `--yes --reboot` to deploy and reboot without the question"#]]
+        help: pass `--yes --reboot` to deploy without the question
+        make these changes, rebooting `a`, deleting the machines of `c`?
+        help: pass `--yes --reboot --delete` to deploy without the question"#]]
     .assert_eq(&asked.join("\n"));
 }
 
@@ -607,7 +772,11 @@ fn a_reboot_is_asked_for_unless_told() {
 // standard input is no terminal.
 #[tokio::test]
 async fn a_deploy_without_a_terminal_to_ask_is_refused() {
-    let asked = crate::ask(String::from("make these changes?"), "pass `--yes`").await;
+    let asked = crate::ask(
+        String::from("make these changes?"),
+        String::from("pass `--yes`"),
+    );
+    let asked = asked.await;
     let error = asked.expect_err("no terminal to ask at");
     assert!(matches!(
         error.downcast_ref::<Refusal>(),
@@ -656,7 +825,7 @@ fn refusals_render() {
         Refusal::Superseded,
         Refusal::Unread,
         Refusal::Unasked {
-            help: "pass `--yes` to deploy without the question",
+            help: String::from("pass `--yes` to deploy without the question"),
         },
     ];
     let rendered: Vec<String> = refusals
@@ -692,23 +861,49 @@ async fn a_host_line_is_its_phase_and_the_system_it_runs() {
         author: EndpointId::from(id),
         payload: control::Status::new(system.clone(), result),
     };
+    let build = record.payload.build(id).expect("the build of `a`").clone();
+    fn at<T>(offset: u64, time: jiff::Timestamp, author: EndpointId, payload: T) -> Record<T> {
+        let offset = Offset::from(offset);
+        Record {
+            offset,
+            time,
+            author,
+            payload,
+        }
+    }
+    let (time, author) = (record.time, EndpointId::from(id));
+    let mut jobs = Jobs::default();
+    let submitted = Job::Submitted {
+        platform: build.platform,
+        targets: vec![build.target()],
+    };
+    jobs.insert(at(1, time, author, submitted));
+    let mut runs = Runs::default();
+    let run = |state| Run {
+        job: Offset::from(1),
+        state,
+    };
+    runs.insert(at(2, time, author, run(State::Taken)));
+    let finished = State::Finished {
+        log: iroh_blobs::Hash::EMPTY,
+        result: Ok(vec![build.closure]),
+    };
+    runs.insert(at(3, time, author, run(finished)));
     let mut lines = Vec::new();
-    let mut statuses = Statuses::default();
     for status in [
         None,
         Some(status(Ok(()))),
         Some(status(Err(String::from("activation failed")))),
     ] {
-        if let Some(status) = status {
-            statuses = Statuses::default();
-            statuses.insert(status);
-        }
-        let folds = Folds::of(
-            Some(record.clone()),
-            Jobs::default(),
-            Runs::default(),
-            statuses.clone(),
-        );
+        let mut statuses = Statuses::default();
+        let built = match status {
+            Some(status) => {
+                statuses.insert(status);
+                (jobs.clone(), runs.clone())
+            }
+            None => (Jobs::default(), Runs::default()),
+        };
+        let folds = Folds::of(Some(record.clone()), built.0, built.1, statuses);
         let line = follow::line(&name("a"), id, &folds.borrow(), &Layout::default());
         lines.push(render::plain(
             &Layout::default().table([&line.name]).line(&line),
