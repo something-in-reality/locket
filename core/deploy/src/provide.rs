@@ -32,6 +32,15 @@ impl Provided<'_> {
             .collect()
     }
 
+    /// Returns the name of each provider whose plan holds an object it refuses.
+    pub fn refused(&self) -> impl Iterator<Item = &'static str> {
+        let plans = self.plans.iter();
+        plans.filter_map(|(provider, plan)| {
+            let plan = plan.as_ref().ok()?;
+            (!plan.refused.is_empty()).then(|| provider.name())
+        })
+    }
+
     /// Returns whether a plan changes something.
     #[must_use]
     pub fn changes(&self) -> bool {
@@ -49,6 +58,10 @@ impl Provided<'_> {
         plans
             .map(|(name, plan)| {
                 let mut lines: Vec<Line> = plan.changes.iter().map(planned).collect();
+                lines.extend(plan.refused.iter().map(|refused| {
+                    Line::new(Mark::Failed, Name::from(refused.object.as_str()))
+                        .with(Detail::text(refused.reason.as_str()))
+                }));
                 lines.extend(plan.notes.iter().map(|note| {
                     Line::new(Mark::Left, Name::default())
                         .with(Detail::text(format!("note: {note}")))

@@ -37,7 +37,7 @@ pub use async_trait::async_trait;
 pub use driver::{Boot, Driver, Existing, Machines, Reach, ReadWrite};
 pub use error::{BoxError, Error, Result};
 pub use image::{Image, volume};
-pub use plan::{Action, Change, Outcome, Plan};
+pub use plan::{Action, Change, Outcome, Plan, Refused};
 pub use required::{Host, Locket, Required, Requirement, Table};
 pub use requirements::{Bucket, DomainName, Ports, Record, RecordType, Requirements, Value};
 

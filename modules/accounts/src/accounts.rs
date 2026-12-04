@@ -268,7 +268,7 @@ impl Provider for Accounts<'_> {
     /// # Errors
     ///
     /// [`provider::Error::Refused`] when `required` asks what no account may hold, as two hosts
-    /// naming one name, or an account's file refuses it; and the first account or object that
+    /// naming one name, or an account's file refuses it; and the first account that
     /// fails to read, [`provider::Error::Unavailable`] where it did not answer.
     async fn plan(&self, required: &Required) -> provider::Result<Plan> {
         let locket = Locket::new(required, &self.files, self.root)?;
@@ -282,11 +282,15 @@ impl Provider for Accounts<'_> {
             return Err(failed.failure.into_error(what));
         }
         let mut changes = Vec::new();
+        let mut refused = Vec::new();
         for entry in &planned.entries {
-            if let engine::Change::Failed(failure) = &entry.change {
-                return Err(failure.clone().into_error(format!("`{}`", entry.address)));
+            match &entry.change {
+                engine::Change::Failed(failure) => refused.push(provider::Refused {
+                    object: entry.address.to_string(),
+                    reason: failure.to_string(),
+                }),
+                _ => changes.push(entry.change()),
             }
-            changes.push(entry.change());
         }
         notes.extend(
             (planned.notes.into_iter())
@@ -297,6 +301,7 @@ impl Provider for Accounts<'_> {
             satisfies,
             notes,
             unchanged: planned.unchanged,
+            refused,
         })
     }
 

@@ -437,6 +437,7 @@ impl<'a> Deploy<'a> {
                 failed.insert(driver.kind());
             }
         }
+        failed.extend(provided.refused());
         let unplanned = !failed.is_empty();
         for (provider, plan) in &provided.plans {
             if let Err(error) = plan {

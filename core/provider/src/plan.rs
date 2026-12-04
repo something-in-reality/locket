@@ -17,6 +17,17 @@ pub struct Plan {
     pub notes: Vec<String>,
     /// The objects the plan leaves as they are.
     pub unchanged: usize,
+    /// The declared objects the provider cannot plan. A plan with one is shown and never applied.
+    pub refused: Vec<Refused>,
+}
+
+/// A declared object a provider cannot plan, as one another locket holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refused {
+    /// The object, in the provider's words: `<provider>/<account>/<kind>/<key>`.
+    pub object: String,
+    /// Why the provider refuses it.
+    pub reason: String,
 }
 
 impl Plan {
