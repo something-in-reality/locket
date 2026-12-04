@@ -84,6 +84,8 @@ pub(super) enum Boot<'a> {
         disk: File,
         /// The digest of its contents.
         digest: &'a str,
+        /// Held while the image is found or imported, so instances made at once import it once.
+        importing: &'a tokio::sync::Mutex<()>,
     },
     /// A snapshot of the project.
     Snapshot(&'a str),
@@ -256,8 +258,10 @@ impl Client {
                 Boot::Image {
                     disk: image,
                     digest,
+                    importing,
                 } => {
                     let region = region(zone);
+                    let _importing = importing.lock().await;
                     let image =
                         self.boot_image(image, digest, host, region, architecture, disk, report);
                     initialize.set_source_image(image.await?)

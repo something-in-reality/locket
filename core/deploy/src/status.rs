@@ -175,11 +175,8 @@ fn nodename() -> String {
 pub async fn run(reach: &Reach, locket: Option<&Locket>, shown: Shown) -> Result<()> {
     let nodename = nodename();
     let log = reach.log();
-    let mut folds = Folds::fold(log).await.context("failed to fold the log")?;
-    let mut progresses = log
-        .fold(Progresses::insert)
-        .await
-        .context("failed to fold the log")?;
+    let folded = tokio::try_join!(Folds::fold(log), log.fold(Progresses::insert));
+    let (mut folds, mut progresses) = folded.context("failed to fold the log")?;
     let lines = |folds: &Folds, progresses: &Progresses| {
         let at = (Timestamp::now(), shown.long);
         table(&folds.borrow(), progresses, locket, &nodename, at)

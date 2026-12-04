@@ -276,6 +276,7 @@ impl Access {
 
 impl Provider for Cloudflare {
     const NAME: &'static str = "cloudflare";
+    const WIDTH: usize = 4;
     type Account = File;
     type Client<'a> = Access;
 

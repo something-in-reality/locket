@@ -42,6 +42,7 @@ pub(crate) struct Github;
 
 impl engine::Provider for Github {
     const NAME: &'static str = "github";
+    const WIDTH: usize = 1;
     type Account = Owner;
     type Client<'a> = Client;
 

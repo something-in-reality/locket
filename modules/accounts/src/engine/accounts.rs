@@ -20,6 +20,9 @@ pub(super) trait Account: Send + Sync {
 
     fn name(&self) -> &str;
 
+    /// Returns the most changes of the account made at once ([`Provider::WIDTH`]).
+    fn width(&self) -> usize;
+
     /// Returns the account's file, a `P::Account`.
     fn file(&self) -> &dyn Any;
 
@@ -81,6 +84,10 @@ struct Bound<'c, P: Provider> {
 impl<P: Provider> Account for Bound<'_, P> {
     fn provider(&self) -> &'static str {
         P::NAME
+    }
+
+    fn width(&self) -> usize {
+        P::WIDTH
     }
 
     fn name(&self) -> &str {

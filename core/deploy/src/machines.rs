@@ -1,13 +1,15 @@
-//! [`plan`], [`images`] and [`apply`]: each driver's plan of the machines of its kind, the images
-//! the machines it creates or replaces boot, and its changes made; and [`Changed`], the machines
+//! [`plan`], [`image`] and [`apply`]: each driver's plan of the machines of its kind, the image
+//! a machine it creates or replaces boots, and its changes made; and [`Changed`], the machines
 //! a run changed, whose consoles show why one does not answer.
 //!
 //! A machine a driver creates boots the base image of its host's platform, stamped with the
 //! host's credential ([`provider::Boot`]), and converges from the log: its daemon joins, and its
 //! builder builds its system once the newest `Declaration` names it a builder. This machine
-//! builds each image through nix's daemon before anything changes.
+//! builds each image through nix's daemon, all at once, while the run deletes machines and
+//! applies the providers' plans.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
@@ -17,33 +19,9 @@ use futures_util::future::join_all;
 use identity::{Name, Root, Seed};
 use nix::{Building, Daemon, Platform};
 use provider::{Action, Boot, Change, Driver, Image, Machines, Required, Stage};
-use tempfile::TempDir;
 
 use crate::provide;
-use crate::render::{self, Help, Live, Mark, Table};
-
-/// The images of the hosts a run creates, each held in nix's store by an out-link in a directory
-/// of its own, which dropping the value removes.
-#[derive(Debug)]
-pub(crate) struct Images {
-    _dir: TempDir,
-    images: BTreeMap<Name, Image>,
-}
-
-impl Images {
-    /// Returns the image of `host`, once built.
-    #[must_use]
-    pub(crate) fn get(&self, host: &Name) -> Option<&Image> {
-        self.images.get(host)
-    }
-
-    /// Returns `images`, as built elsewhere.
-    #[cfg(test)]
-    pub(crate) fn of(images: BTreeMap<Name, Image>) -> Images {
-        let dir = tempfile::tempdir().expect("a directory");
-        Images { _dir: dir, images }
-    }
-}
+use crate::render::{self, Help, Line, Live, Table};
 
 /// Returns the refusal of an image of `host` on `platform` that failed to build: one of another
 /// kernel than this machine's names the builder that builds it.
@@ -58,45 +36,51 @@ fn failed(host: &Name, platform: Platform) -> anyhow::Error {
     Help::new(message, help).into()
 }
 
-/// Builds the image each machine `driven` creates or replaces boots, the base image of its
-/// platform as `evaluate` evaluates it for `locket`, through nix's `daemon`. Each shows a bar in
-/// `live`'s `table` while it evaluates and builds.
+/// Builds the image `change` of `host`'s machine boots where it creates or replaces one: the
+/// base image of its platform as `evaluate` evaluates it for `locket`, through a connection of
+/// its own to nix's daemon at `nix`, held in nix's store by an out-link in `dir`. A bar in
+/// `live`'s `table` shows it while it evaluates and builds.
 ///
 /// # Errors
 ///
-/// A host outside `locket`, and an image failing to evaluate or to build, naming its host.
-pub(crate) async fn images(
+/// A host outside `locket`, and the image failing to evaluate or to build, naming its host.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn image(
     evaluate: &dyn Evaluate,
     locket: &Locket,
-    driven: &Driven<'_>,
-    daemon: &mut Daemon,
+    nix: &Path,
+    dir: &Path,
+    name: &Name,
+    change: &Change,
     live: &Live,
     table: Table,
-) -> Result<Images> {
-    let dir = tempfile::tempdir().context("failed to create a directory for the images")?;
-    let mut images = BTreeMap::new();
-    for (_, name, change) in driven.changes().filter(|(_, _, change)| boots(change)) {
-        let host = locket.host(name)?;
-        let mut bar = live.bar(
-            table,
-            &change.object.as_str().into(),
-            "evaluating its image",
-        );
-        let failed = || failed(name, host.system());
-        let derivation = evaluate.base_image(host).await.with_context(failed)?;
-        bar.phase("building the base image");
-        let link = dir.path().join(name.as_str());
-        let mut shown = Shown::default();
-        let built = derivation.build(daemon, &link, |building| bar.step(&shown.with(building)));
-        let built = built.await.with_context(failed)?;
-        let image = Image {
-            path: built.disk(),
-            system: host.system(),
-            esp: built.esp(),
-        };
-        images.insert(name.clone(), image);
+) -> Result<Option<Image>> {
+    if !boots(change) {
+        return Ok(None);
     }
-    Ok(Images { _dir: dir, images })
+    let host = locket.host(name)?;
+    let mut bar = live.bar(
+        table,
+        &change.object.as_str().into(),
+        "evaluating its image",
+    );
+    let failed = || failed(name, host.system());
+    let derivation = evaluate.base_image(host).await.with_context(failed)?;
+    bar.phase("building the base image");
+    let mut daemon = Daemon::connect(nix)
+        .await
+        .context("failed to connect to nix's daemon")?;
+    let link = dir.join(name.as_str());
+    let mut shown = Shown::default();
+    let built = derivation.build(&mut daemon, &link, |building| {
+        bar.step(&shown.with(building))
+    });
+    let built = built.await.with_context(failed)?;
+    Ok(Some(Image {
+        path: built.disk(),
+        system: host.system(),
+        esp: built.esp(),
+    }))
 }
 
 /// What an image's bar shows of its build: the derivations built of those to build, and the
@@ -212,40 +196,31 @@ pub async fn plan<'a>(drivers: &[&'a dyn Driver], required: &Required) -> Driven
     }
 }
 
-/// Has `driver` make `change` of `host`'s machine, booting its image of `images` with its
-/// credential of `locket` under `root` where it creates or replaces one. A bar in `live`'s
-/// `table` shows each stage the driver enters and the bytes it sends, and settles into the
-/// outcome; returns its mark.
+/// Has `driver` make `change` of `host`'s machine, booting `image` with its credential of
+/// `locket` under `root` where it creates or replaces one. A bar in `live`'s `table` shows each
+/// stage the driver enters and the bytes it sends while it runs; returns the outcome's line.
 ///
 /// # Errors
 ///
-/// A created host without its image, its credential failing to derive, and the driver failing
-/// to read the machine again.
+/// Its credential failing to derive, and the driver failing to read the machine again.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn apply(
     driver: &dyn Driver,
     required: &Required,
     host: &Name,
     change: &Change,
-    images: &Images,
+    image: Option<Image>,
     locket: &Locket,
     root: &Seed<Root>,
     live: &Live,
     table: Table,
-) -> Result<Mark> {
-    let credential = match boots(change) {
-        true => Some(locket.credential(root, locket.host(host)?)?),
-        false => None,
-    };
-    let boot = match &credential {
-        Some(credential) => Some(Boot {
-            image: images
-                .get(host)
-                .with_context(|| format!("missing image of host `{host}`"))?,
-            credential,
-        }),
+) -> Result<Line> {
+    let credential = match image {
+        Some(_) => Some(locket.credential(root, locket.host(host)?)?),
         None => None,
     };
+    let boot = image.as_ref().zip(credential.as_ref());
+    let boot = boot.map(|(image, credential)| Boot { image, credential });
     let phase = match change.action {
         Action::Create => "creating",
         Action::Update => "updating",
@@ -261,9 +236,7 @@ pub(crate) async fn apply(
         .apply(required, host, change, boot, &mut report)
         .await;
     let outcome = outcome.with_context(|| format!("failed to change the machine of `{host}`"))?;
-    let line = provide::outcome_line(change, &outcome);
-    bar.finish(&line);
-    Ok(line.mark)
+    Ok(provide::outcome_line(change, &outcome))
 }
 
 /// The hosts whose machines a run creates, updates or replaces, each with its driver: those that

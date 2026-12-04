@@ -568,12 +568,12 @@ machine that never answers prints its console's newest lines (`provider::Driver:
   A guest's hardware is its `machine` table and nothing of its system: every guest has sound
   output and input and the hypervisor's display device; its displays are opened on its Mac with
   `hypervisor display <guest>`.
-- A cloud host is `machine = { google-cloud = { .. } }`, made by `accounts::Compute` from the
-  base image, kept in the project as `<locket>-<digest>`, which a second host of the same image
-  boots without an upload, or from the snapshot its table restores. Its console is the instance's
-  first serial port. It holds a made instance to its table in place, replaces one it cannot, and deletes the
-  marked instance of a host the locket no longer has. An instance the locket neither names nor
-  marks is never planned.
+- A cloud host is `machine = { google-cloud = { .. } }`, made by `accounts::Compute` from the base
+  image, kept in the project as `<locket>-<digest>`, which one instance made imports and every other
+  of the same image boots without an upload, or from the snapshot its table restores. Its console is
+  the instance's first serial port. It holds a made instance to its table in place, replaces one it
+  cannot, and deletes the marked instance of a host the locket no longer has. An instance the locket
+  neither names nor marks is never planned.
 
 ### Accounts
 
@@ -591,7 +591,9 @@ the bucket's name through `locket-token` and the locket's workload identity pool
 - What is declared of an account and is no host's requirement (a zone's settings, an
   organization's repositories, a team's domains) is its account file's own.
 - Each kind of object is an engine kind (`accounts`'s `engine`), planned and applied once over
-  typed state.
+  typed state. The accounts are applied at once, each in its kinds' order, the changes of one
+  kind at once up to its provider's `WIDTH`: 1 for GitHub and Resend, which ask for requests in
+  series.
 - A project holds a chain's lockets: each object is named after its locket and marked with its id;
   everything else of a managed kind is removed, and an object another locket marks is never
   changed, a declared object at its name refused naming that locket.
@@ -629,8 +631,10 @@ may lack mail accepted in the seconds before.
    refuses, among them a log moved to a host that held none of it; a relay other than the newest
    `Declaration`'s. A machine its driver could not read is skipped, with why, on its plan line and
    after the run; its host's system is declared and not waited for, and the run exits 75.
-3. It builds the images of the machines it creates or replaces, deletes machines, applies each
-   provider's plan, then creates, updates and replaces machines.
+3. It deletes machines, applies each provider's plan, then creates, updates and replaces
+   machines, each stage's changes at once, while it builds the image of each machine it creates
+   or replaces; a change whose image fails to build is not made, and the others go on. Each
+   stage prints its outcomes in the plan's order.
 4. It publishes: appends the `Declaration` conditional on the newest one it planned against
    (`Refusal::Superseded`, or `Refusal::Unread` where the plan read no log), submits each system
    no job has built, queued or runs, or whose job failed, as a `Job` per platform

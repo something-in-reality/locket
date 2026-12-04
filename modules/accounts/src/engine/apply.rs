@@ -43,9 +43,9 @@ const STOPPED: &str = "an earlier change it waits on failed";
 /// and the accounts that could not be read again, none of whose changes is made.
 ///
 /// The accounts are read and planned again; a change is made only where `shown` holds the new
-/// plan's entry, and any other is reported. The accounts go on together, each in order. A
-/// failed change stops its account's later changes of its kind and of each kind after it
-/// ([`Kind::AFTER`](super::Kind::AFTER)). A change made is checked against a new plan: a
+/// plan's entry, and any other is reported. The accounts go on together, each in order, the
+/// changes of one kind made at once ([`execute`]). A failed change stops its account's changes
+/// yet to start of its kind and of each kind after it ([`Kind::AFTER`](super::Kind::AFTER)). A change made is checked against a new plan: a
 /// difference left fails it as [`Failure::Kept`]. A [`Change::Pending`] is made once a later plan
 /// no longer shows it waiting. Each change is reported as it finishes.
 pub(crate) async fn apply(
@@ -115,8 +115,27 @@ pub(crate) async fn apply(
 /// One change finished: the account, the entry, what it changed and how it ended.
 type Done<'a> = (Key, &'a Entry, Vec<Effect>, Outcome);
 
-/// Makes `entries`, each account's in order and the accounts together, and records what they
-/// changed in `observed`. The kind of each change that fails is added to `stopped`.
+/// An account's changes yet to start, and those running, at most `width`: of one kind, all
+/// creations, updates and replacements or all deletions and retirements.
+struct Queue<'a> {
+    waiting: VecDeque<&'a Entry>,
+    running: usize,
+    width: usize,
+    batch: Option<Batch>,
+}
+
+/// What changes run together: a kind, and whether they remove their objects.
+type Batch = (&'static str, bool);
+
+/// Returns the batch `entry` runs in.
+fn batch(entry: &Entry) -> Batch {
+    let removes = matches!(entry.change, Change::Delete | Change::Retire);
+    (entry.address.kind, removes)
+}
+
+/// Makes `entries` and records what they changed in `observed`. The accounts go on together; an
+/// account's changes run in its order, those of one batch at once up to its provider's width
+/// ([`Provider::WIDTH`](super::Provider::WIDTH)), each batch once the one before it has ended. The kind of each change that fails is added to `stopped`.
 async fn execute<'a>(
     accounts: &'a Accounts<'_>,
     entries: Vec<&'a Entry>,
@@ -124,10 +143,17 @@ async fn execute<'a>(
     stopped: &mut Stopped,
     report: &mut impl FnMut(&Address, &Outcome),
 ) {
-    let mut queues: BTreeMap<Key, VecDeque<&'a Entry>> = BTreeMap::new();
+    let mut queues: BTreeMap<Key, Queue<'a>> = BTreeMap::new();
     for entry in entries {
         let key = (entry.address.provider, entry.address.account.clone());
-        queues.entry(key).or_default().push_back(entry);
+        let account = accounts.find(entry.address.provider, &entry.address.account);
+        let queue = queues.entry(key).or_insert_with(|| Queue {
+            waiting: VecDeque::new(),
+            running: 0,
+            width: account.map_or(1, |account| account.width()),
+            batch: None,
+        });
+        queue.waiting.push_back(entry);
     }
     let mut running: FuturesUnordered<BoxFuture<'a, Done<'a>>> = FuturesUnordered::new();
     let start = |running: &FuturesUnordered<BoxFuture<'a, Done<'a>>>,
@@ -148,7 +174,7 @@ async fn execute<'a>(
         }));
     };
     for (key, queue) in &mut queues {
-        if let Some(entry) = next(accounts, queue, stopped, report) {
+        for entry in ready(accounts, queue, stopped, report) {
             start(&running, key.clone(), entry);
         }
     }
@@ -166,33 +192,45 @@ async fn execute<'a>(
         let queue = queues
             .get_mut(&key)
             .expect("a running change has its account's queue");
+        queue.running -= 1;
         if matches!(outcome, Outcome::Failed(_)) {
             stopped
                 .entry(key.clone())
                 .or_default()
                 .insert(entry.address.kind);
         }
-        if let Some(entry) = next(accounts, queue, stopped, report) {
-            start(&running, key, entry);
+        for entry in ready(accounts, queue, stopped, report) {
+            start(&running, key.clone(), entry);
         }
     }
 }
 
-/// Returns the first change of `queue` that waits on no failed change of `stopped`, reporting
-/// each it passes [`Outcome::Left`].
-fn next<'a>(
+/// Takes from `queue` the changes that start now: those of its running batch, or of the next
+/// batch once none runs, up to its width running; each change that waits on a failed one of
+/// `stopped` is passed, reported [`Outcome::Left`].
+fn ready<'a>(
     accounts: &Accounts<'_>,
-    queue: &mut VecDeque<&'a Entry>,
+    queue: &mut Queue<'a>,
     stopped: &Stopped,
     report: &mut impl FnMut(&Address, &Outcome),
-) -> Option<&'a Entry> {
-    while let Some(entry) = queue.pop_front() {
-        if !stops(accounts, stopped, &entry.address) {
-            return Some(entry);
+) -> Vec<&'a Entry> {
+    let mut ready = Vec::new();
+    while queue.running < queue.width
+        && let Some(&entry) = queue.waiting.front()
+    {
+        if queue.running > 0 && queue.batch != Some(batch(entry)) {
+            break;
         }
-        report(&entry.address, &Outcome::Left(String::from(STOPPED)));
+        queue.waiting.pop_front();
+        if stops(accounts, stopped, &entry.address) {
+            report(&entry.address, &Outcome::Left(String::from(STOPPED)));
+            continue;
+        }
+        queue.batch = Some(batch(entry));
+        queue.running += 1;
+        ready.push(entry);
     }
-    None
+    ready
 }
 
 /// What the apply did with one object, as it reports it.

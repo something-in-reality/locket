@@ -74,6 +74,7 @@ fn declared<'a>(cx: &Context<'a, GoogleCloud>) -> Result<(&'a Locket, Vec<&'a Ho
 
 impl Provider for GoogleCloud {
     const NAME: &'static str = "google-cloud";
+    const WIDTH: usize = 4;
     type Account = Project;
     type Client<'a> = Client;
 

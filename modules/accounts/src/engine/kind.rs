@@ -20,6 +20,10 @@ pub(crate) trait Provider: Sized + Send + Sync + 'static {
     /// The provider's name: its directory under `accounts/`.
     const NAME: &'static str;
 
+    /// The most changes of one account made at once: 1 where the provider asks for requests in
+    /// series.
+    const WIDTH: usize;
+
     /// An account's file, `accounts/<provider>/<account>.toml`, as its provider reads it.
     type Account: Send + Sync + 'static;
 

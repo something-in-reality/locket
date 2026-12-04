@@ -54,6 +54,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use build::Evaluate;
 use declaration::Locket;
+use futures_util::future::join_all;
 use identity::{Name, RelayUrl, Root, Seed};
 use provider::{Action, Driver, Provider, Requirement};
 use tokio::signal::unix::SignalKind;
@@ -65,7 +66,7 @@ pub use plan::Plan;
 pub use provide::Provided;
 pub use reach::Reach;
 
-use crate::render::{Layout, Live, Mark, Summary};
+use crate::render::{Layout, Line, Live, Mark, Summary};
 
 /// How long `deploy` serves the closures it publishes until a store host holds them.
 pub const HOLD: Duration = Duration::from_secs(300);
@@ -471,9 +472,6 @@ impl<'a> Deploy<'a> {
             eprintln!("deploy cancelled");
             return Ok(Exit::Failed);
         }
-        let mut daemon = nix::Daemon::connect(&self.nix)
-            .await
-            .context("failed to connect to nix's daemon")?;
         let mut names = provided.names();
         names.extend(
             driven
@@ -482,82 +480,91 @@ impl<'a> Deploy<'a> {
         );
         let table = layout.table(&names);
         let live = Live::new(&layout);
-        let images = machines::images(
-            self.evaluate,
-            self.locket,
-            &driven,
-            &mut daemon,
-            &live,
-            table,
-        )
-        .await?;
         let mut summary = Summary {
             failed,
             ..Summary::default()
         };
         let mut interrupt = tokio::signal::unix::signal(SignalKind::interrupt())
             .context("failed to listen for an interrupt")?;
-        let mut marks = Vec::new();
         let changed = driven.changed(&declared.required);
-        let machines = |deletes: bool| {
+        let links = tempfile::tempdir().context("failed to create a directory for the images")?;
+        let (required, dir, live) = (&declared.required, links.path(), &live);
+        // Machines are deleted, the providers' plans applied, then machines made, each stage's
+        // changes at once while every image builds; each stage prints in the plan's order.
+        let changes = |deletes: bool| {
             let changes = driven.changes();
             changes.filter(move |(_, _, change)| (change.action == Action::Delete) == deletes)
         };
-        for (driver, host, change) in machines(true) {
+        let apply = |driver, host, change, image| async move {
             let applied = machines::apply(
                 driver,
-                &declared.required,
+                required,
                 host,
                 change,
-                &images,
+                image,
                 self.locket,
                 self.root,
-                &live,
+                live,
                 table,
             );
             match applied.await {
-                Ok(mark) => marks.push(mark),
-                Err(error) => {
-                    render::failed(&format!("{}: ", driver.kind()), &error);
-                    summary.failed.insert(driver.kind());
-                }
+                Ok(line) => (driver.kind(), vec![line], Ok(())),
+                Err(error) => (driver.kind(), Vec::new(), Err(error)),
             }
-        }
-        for (provider, plan) in &provided.plans {
-            let Ok(plan) = plan else { continue };
-            if plan.changes.is_empty() {
-                continue;
-            }
-            let applied = provide::apply(*provider, &declared.required, plan, &table).await;
-            match applied {
-                Ok(applied) => marks.extend(applied),
-                Err(error) => {
-                    render::failed(&format!("{}: ", provider.name()), &error);
-                    summary.failed.insert(provider.name());
-                }
-            }
-        }
-        for (driver, host, change) in machines(false) {
-            let applied = machines::apply(
-                driver,
-                &declared.required,
+        };
+        let building = changes(false).map(|(driver, host, change)| async move {
+            let image = machines::image(
+                self.evaluate,
+                self.locket,
+                Path::new(&self.nix),
+                dir,
                 host,
                 change,
-                &images,
-                self.locket,
-                self.root,
-                &live,
+                live,
                 table,
             );
-            match applied.await {
-                Ok(mark) => marks.push(mark),
-                Err(error) => {
-                    render::failed(&format!("{}: ", driver.kind()), &error);
-                    summary.failed.insert(driver.kind());
+            (driver, host, change, image.await)
+        });
+        let provide = (provided.plans.iter())
+            .filter_map(|(provider, plan)| Some((*provider, plan.as_ref().ok()?)))
+            .filter(|(_, plan)| !plan.changes.is_empty())
+            .map(|(provider, plan)| async move {
+                let (lines, applied) = provide::apply(provider, required, plan, live, table).await;
+                (provider.name(), lines, applied)
+            });
+        let mut marks = Vec::new();
+        let mut settle = |applied: Vec<(&'static str, Vec<Line>, Result<()>)>| {
+            for (section, lines, applied) in applied {
+                for line in lines {
+                    live.print(&table.line(&line));
+                    marks.push(line.mark);
+                }
+                if let Err(error) = applied {
+                    render::failed(&format!("{section}: "), &error);
+                    summary.failed.insert(section);
                 }
             }
-        }
-        drop(images);
+        };
+        let deleting = async {
+            let deleted =
+                changes(true).map(|(driver, host, change)| apply(driver, host, change, None));
+            settle(join_all(deleted).await);
+            settle(join_all(provide).await);
+        };
+        let (built, ()) = tokio::join!(join_all(building), deleting);
+        let made = built
+            .into_iter()
+            .map(|(driver, host, change, image)| async move {
+                match image {
+                    Ok(image) => apply(driver, host, change, image).await,
+                    Err(error) => (driver.kind(), Vec::new(), Err(error)),
+                }
+            });
+        settle(join_all(made).await);
+        drop(links);
+        let mut daemon = nix::Daemon::connect(&self.nix)
+            .await
+            .context("failed to connect to nix's daemon")?;
         summary.changes = marks.into_iter().collect();
         let published = publish::publish(reach, &declared, &plan, &mut daemon, &changed).await?;
         let waited = follow::follow(reach, &published, &changed, &layout, interrupt.recv()).await?;

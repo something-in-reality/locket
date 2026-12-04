@@ -113,6 +113,7 @@ pub(crate) struct Sending {
 
 impl Provider for Resend {
     const NAME: &'static str = "resend";
+    const WIDTH: usize = 1;
     type Account = File;
     type Client<'a> = Client;
 

@@ -1,10 +1,12 @@
 //! [`plan`] and [`apply`]: each provider's plan of what the locket requires, and its changes made.
 
+use std::collections::BTreeMap;
+
 use anyhow::Result;
 use futures_util::future::join_all;
 use provider::{Action, Change, Outcome, Provider, Required};
 
-use crate::render::{Count, Detail, Heading, Line, Mark, Name, Section, Table};
+use crate::render::{Count, Detail, Heading, Line, Live, Mark, Name, Section, Table};
 
 /// Each linked provider with its plan, or why it failed to plan.
 pub struct Provided<'a> {
@@ -98,31 +100,32 @@ pub async fn plan<'a>(providers: &[&'a dyn Provider], required: &Required) -> Pr
     }
 }
 
-/// Applies `provider`'s `plan` for `required`, printing each change's outcome in `table` as it
-/// ends, and returns the mark of each.
+/// Applies `provider`'s `plan` for `required` while a bar in `live`'s `table` counts the changes
+/// ended; returns the line of each change's outcome in the plan's order, and how the apply ended.
 ///
 /// # Errors
 ///
-/// The provider failing to read its accounts again.
-pub async fn apply(
+/// The provider failing to read its accounts again, beside the outcomes it reported.
+pub(crate) async fn apply(
     provider: &dyn Provider,
     required: &Required,
     plan: &provider::Plan,
-    table: &Table,
-) -> Result<Vec<Mark>> {
-    let mut marks = Vec::new();
+    live: &Live,
+    table: Table,
+) -> (Vec<Line>, Result<()>) {
+    let bar = live.bar(table, &provider.name().into(), "applying");
+    let total = plan.changes.len();
+    let mut lines = BTreeMap::new();
     let mut report = |change: &Change, outcome: &Outcome| {
-        let line = outcome_line(change, outcome);
-        marks.push(line.mark);
-        anstream::println!("{}", table.line(&line));
+        lines.insert(change.object.clone(), outcome_line(change, outcome));
+        bar.step(&format!("{} / {total}", lines.len()));
     };
-    provider
-        .apply(required, plan, &mut report)
-        .await
-        .map_err(|error| {
-            anyhow::Error::from(error).context(format!("failed to apply `{}`", provider.name()))
-        })?;
-    Ok(marks)
+    let applied = provider.apply(required, plan, &mut report).await;
+    let lines = (plan.changes.iter()).filter_map(|change| lines.remove(&change.object));
+    let applied = applied.map_err(|error| {
+        anyhow::Error::from(error).context(format!("failed to apply `{}`", provider.name()))
+    });
+    (lines.collect(), applied)
 }
 
 /// Returns the line of a planned `change`: its action's mark, the object, and each difference.

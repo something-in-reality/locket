@@ -621,26 +621,24 @@ async fn machine_changes_print_beside_their_hosts_and_a_provider_in_its_own_sect
         system: PLATFORM,
         esp: 0..1,
     };
-    let images = machines::Images::of([(name("web"), image)].into());
     let layout = Layout::default();
     let live = Live::new(&layout);
     let table = layout.table(std::iter::empty());
     for (driver, host, change) in driven.changes() {
+        let image = (*host == name("web")).then(|| image.clone());
         let applied = machines::apply(
             driver,
             &declared.required,
             host,
             change,
-            &images,
+            image,
             &planned.locket,
             &planned.root,
             &live,
             table,
         );
-        assert_eq!(
-            applied.await.expect("the change is made"),
-            render::Mark::Done
-        );
+        let line = applied.await.expect("the change is made");
+        assert_eq!(line.mark, render::Mark::Done);
     }
     let again = machines::plan(&linked.drivers, &declared.required).await;
     assert_eq!(again.changes().count(), 0);

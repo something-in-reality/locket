@@ -29,6 +29,8 @@ struct World {
     keep: bool,
     /// Objects another locket marks, as `<kind>/<key>`, each with that locket's id.
     foreign: BTreeMap<String, String>,
+    /// What each creation waits at, once as many as it counts wait there.
+    meet: Option<Arc<tokio::sync::Barrier>>,
 }
 
 thread_local! {
@@ -103,6 +105,7 @@ struct RecordFile {
 
 impl Provider for Mem {
     const NAME: &'static str = "mem";
+    const WIDTH: usize = 4;
     type Account = File;
     type Client<'a> = Mock;
 
@@ -210,6 +213,10 @@ macro_rules! calls {
             key: &String,
             desired: &Self::State,
         ) -> Call<Held<Self>> {
+            let meet = c.world.borrow().meet.clone();
+            if let Some(meet) = meet {
+                meet.wait().await;
+            }
             make(c, "create", key, desired, None)
         }
         async fn update(
@@ -534,8 +541,8 @@ fn changed_object_replaces_the_one_of_its_id() {
     assert_eq!(Vec::from_iter(stored.held.keys()), ["matched"]);
 }
 
-// A change that fails stops the later changes of its kind and of the kinds after it in its
-// account; a kind not after it, and the other accounts, go on.
+// A change that fails stops the later changes of the kinds after it in its account; a kind not
+// after it, and the other accounts, go on. The changes of one kind are made at once.
 #[tokio::test]
 async fn failure_stops_what_waits_on_it_and_the_rest_goes_on() {
     let files = ["stops", "goes"].map(|account| {
@@ -543,7 +550,7 @@ async fn failure_stops_what_waits_on_it_and_the_rest_goes_on() {
             .borrow_mut()
             .seed("zone", "a", &ZoneState { active: true });
         let file = r#"
-zones = ["a"]
+zones = ["a", "b"]
 [records.r1]
 zone = "a"
 value = "v"
@@ -564,32 +571,66 @@ s = "on"
     world("stops")
         .borrow_mut()
         .fail
-        .insert("create record/r2".into());
+        .insert("create zone/b".into());
     let accounts = accounts(&files);
     let plan = planned(&accounts).await;
     let (mut reports, observed) = applied(&accounts, &plan).await;
     reports.sort_by(|(a, _), (b, _)| a.cmp(b));
     let (stopped, reports): (Vec<_>, Vec<_>) =
-        (reports.into_iter()).partition(|(address, _)| address == "mem/stops/record/r3");
+        (reports.into_iter()).partition(|(address, _)| address.starts_with("mem/stops/record/"));
     assert!(
-        matches!(stopped.as_slice(), [(_, Outcome::Left(_))]),
+        stopped
+            .iter()
+            .all(|(_, outcome)| matches!(outcome, Outcome::Left(_)))
+            && stopped.len() == 3,
         "{stopped:?}"
     );
-    let refused = Outcome::Failed(answered("create record/r2"));
+    let refused = Outcome::Failed(answered("create zone/b"));
     assert_eq!(
         reports,
         [
-            made("mem/goes/record/r1", "created", "2"),
-            made("mem/goes/record/r2", "created", "3"),
-            made("mem/goes/record/r3", "created", "4"),
-            made("mem/goes/setting/s", "created", "5"),
-            made("mem/stops/record/r1", "created", "2"),
-            (String::from("mem/stops/record/r2"), refused),
-            made("mem/stops/setting/s", "created", "3"),
+            made("mem/goes/record/r1", "created", "3"),
+            made("mem/goes/record/r2", "created", "4"),
+            made("mem/goes/record/r3", "created", "5"),
+            made("mem/goes/setting/s", "created", "6"),
+            made("mem/goes/zone/b", "created", "2"),
+            made("mem/stops/setting/s", "created", "2"),
+            (String::from("mem/stops/zone/b"), refused),
         ]
     );
     assert!(observed.get::<Record>("stops", &"r3".to_owned()).is_none());
     assert!(observed.get::<Record>("goes", &"r3".to_owned()).is_some());
+}
+
+// The changes of one kind in an account are made at once: two creations that each wait for the
+// other both end.
+#[tokio::test(start_paused = true)]
+async fn changes_of_one_kind_are_made_at_once() {
+    world("meets")
+        .borrow_mut()
+        .seed("zone", "a", &ZoneState { active: true });
+    world("meets").borrow_mut().meet = Some(Arc::new(tokio::sync::Barrier::new(2)));
+    let file = r#"
+zones = ["a"]
+[records.r1]
+zone = "a"
+value = "v"
+ttl = 1
+[records.r2]
+zone = "a"
+value = "v"
+ttl = 2
+"#;
+    let accounts = accounts(&[("meets", file)]);
+    let plan = planned(&accounts).await;
+    let applied = tokio::time::timeout(Duration::from_secs(3600), applied(&accounts, &plan));
+    let (reports, _) = applied.await.expect("the creations meet");
+    let mut made: Vec<&str> = (reports.iter())
+        .filter(|(_, outcome)| matches!(outcome, Outcome::Made("created", _)))
+        .map(|(address, _)| address.as_str())
+        .collect();
+    made.sort_unstable();
+    assert_eq!(made, ["mem/meets/record/r1", "mem/meets/record/r2"]);
 }
 
 // A list that fails, or outlasts its limit, fails its kind and each kind after it: each object

@@ -6,6 +6,7 @@ use std::io::{self, Seek as _, SeekFrom};
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use futures_util::future::join_all;
 use identity::{Credential, Name};
 use provider::{
     Action, Boot, Change, Driver, Host, Image, Machines, Outcome, Reach, Required, Stage,
@@ -29,7 +30,7 @@ use crate::locket::GOOGLE_CLOUD;
 /// as is one whose host has never reported ([`Required::unreported`]), and the instance of a
 /// host the locket no longer has is deleted, its disks with it.
 /// [`Driver::apply`] makes the instance from the host's image, kept in the project as
-/// `<locket>-<digest>` once imported, or from the snapshot its table's `restore` names, with the
+/// `<locket>-<digest>` once imported, by one of the instances made at once, or from the snapshot its table's `restore` names, with the
 /// host's credential on a volume its first boot takes it from; the network, address, firewall
 /// rule and snapshot schedule it is made with are the provider's, applied before
 /// ([`Accounts`](crate::Accounts)). An instance is reached on the locket's network
@@ -42,6 +43,7 @@ pub struct Compute {
     projects: BTreeMap<String, Project>,
     key: Result<SecretString, Failure>,
     endpoints: Endpoints,
+    importing: tokio::sync::Mutex<()>,
 }
 
 /// The instances the locket's mark carries, by host, each with its project.
@@ -64,6 +66,7 @@ impl Compute {
             projects,
             key,
             endpoints,
+            importing: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -109,23 +112,28 @@ impl Compute {
         Ok((declared, client, name))
     }
 
-    /// Reads the instances of every project: those the locket's mark carries, by host, and what
-    /// the projects say of the rest.
+    /// Reads the instances of every project, the projects at once: those the locket's mark
+    /// carries, by host, and what the projects say of the rest.
     ///
     /// # Errors
     ///
-    /// A project failing to read, and an instance of a host of `hosts` another locket marks.
+    /// The first project in order failing to read, and an instance of a host of `hosts` another
+    /// locket marks.
     async fn instances(
         &self,
         hosts: &BTreeMap<Name, Host>,
     ) -> provider::Result<(Instances, Vec<String>)> {
         let mut instances = Instances::new();
         let mut notes = Vec::new();
-        for project in self.projects.keys() {
+        let listings = self.projects.keys().map(|project| async move {
             let client = self.client(project, &format!("project `{project}`"))?;
             let listed = Instance::list(&client, &[]).await;
             let listing =
                 listed.map_err(|failure| failure.into_error(format!("project `{project}`")))?;
+            Ok::<_, provider::Error>((project, listing))
+        });
+        for listing in join_all(listings).await {
+            let (project, listing) = listing?;
             if let Some((key, failure)) = listing.failed.into_iter().next() {
                 return Err(failure.into_error(format!("instance `{key}` of project `{project}`")));
             }
@@ -240,6 +248,7 @@ impl Compute {
                 Disk::Image {
                     disk,
                     digest: &digest,
+                    importing: &self.importing,
                 }
             }
         };
