@@ -189,6 +189,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 name = "app"
 version = "0.0.0"
 dependencies = [
+ "app",
  "bytes",
  "expect-test",
  "futures-util",
@@ -1430,7 +1431,6 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "app",
- "bytes",
  "clap",
  "closure",
  "ed25519-dalek",
@@ -1439,9 +1439,6 @@ dependencies = [
  "futures-util",
  "gateway",
  "http",
- "http-body-util",
- "hyper",
- "hyper-util",
  "identity",
  "iroh",
  "iroh-blobs",
@@ -1453,7 +1450,6 @@ dependencies = [
  "p256",
  "protocol",
  "reqwest",
- "rustls",
  "sd-notify",
  "serde",
  "serde_json",
@@ -1463,7 +1459,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "tokio-rustls",
  "toml",
  "tracing",
  "tracing-journald",
@@ -4547,6 +4542,7 @@ dependencies = [
  "anstream",
  "base64 0.23.1",
  "hex",
+ "nix 0.0.0",
  "nix-base32",
  "serde",
  "serde_json",

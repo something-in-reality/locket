@@ -29,7 +29,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use app::{App, Context, Entry, Handled, Output};
 use futures_util::future::{BoxFuture, FutureExt as _, select_ok};
-use identity::{EndpointId, Host, Id, Name, Report};
+use identity::{Backoff, EndpointId, Host, Id, Name, Report};
 use iroh_blobs::{Hash, HashAndFormat};
 use log::{Batch, Log, Offset, Record, Writer};
 use object::{Prefix, Store};
@@ -40,7 +40,7 @@ use tokio::sync::{Mutex, watch};
 use tokio::task::{JoinError, JoinSet};
 use tracing::{debug, info, warn};
 
-use super::supervisor::{Backoff, Ended, Restart, Task};
+use super::supervisor::{Ended, LONGEST, Restart, Task};
 use crate::install;
 
 /// The prefix of the blobs a store host keeps for the apps.
@@ -370,7 +370,7 @@ impl Runner {
     ///
     /// A fold ending, and the store failing to set its tags.
     async fn handle(&self, input: &str, record: &Record<Entry>) -> Result<()> {
-        let mut waits = Backoff::new(self.first);
+        let mut waits = Backoff::new(self.first, LONGEST);
         let app = self.app.name().clone();
         loop {
             let handled = match self.call(input, record).await {
