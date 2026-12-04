@@ -435,6 +435,7 @@ core/provider/      Requirements, Required, Provider and Driver, Existing
 core/declaration/   the locket's file, the tree walk, secrets, accounts/ handed over
 core/build/         the generated flake, evaluation, each host's configuration.json, images
 core/build/nix/     lib.compose, lib.locket, lib.outputs, lib.modules, the core's options, the NixOS and darwin modules
+modules/hypervisor/ the driver `hypervisor` of guests on a Mac; a guest's NixOS module and its Mac's darwin module
 bin/launcher/       `Locket`, launchd's daemon on a Mac: runs the process, forwards SIGTERM; TCC names it
 nix/                locket's packages, checks and development shell
 ```
@@ -551,7 +552,17 @@ on a Mac), which follows the log, switches the host and reports what it runs.
 One way for each place a host runs: a Mac by `deploy` on it, a machine of its own from
 `locket build image`, a guest by `deploy` on its Mac, a cloud host by `deploy`'s accounts section
 (`core/deploy/src/create.rs`). A new NixOS host boots the base image and converges from it, unless
-it is the bootstrap; images and guests are `build`'s.
+it is the bootstrap; images are `build`'s.
+
+A guest is a host whose `machine = { hypervisor = { host, memory, disk } }` names its Mac
+(`hypervisor::Guest`). Its Mac alone makes and reaches it (`hypervisor::Hypervisor`): the disk is
+the image copied with the guest's credential on its ESP, at `/var/lib/locket/guests/<name>/disk.raw`,
+and the guest's sshd is reached by `hypervisor connect`; elsewhere the guest is reached on the
+locket's network alone. The Mac's system reads each guest's system through `systems` and writes
+the hypervisor's file of it and its launchd agent (`modules/hypervisor/nix/darwin.nix`); the
+guest's system imports the hypervisor's guest module and states its devices and shares
+(`locket.displays`, `locket.sound`, `locket.shares`; `nix/module.nix`), each refused on a host
+that is no guest.
 
 ### Google Cloud objects
 
@@ -802,7 +813,8 @@ the machine it runs on.
 | Provider | A module of `provision` implementing `engine::Provider`, a file per `engine::Kind`, and its arm in `provision::open` |
 | Kind of object a provider holds | A file implementing `engine::Kind` and its `Kinds::with` line in its provider's `kinds()` |
 | Secret a NixOS unit reads | `modules/<module>/<part>/secrets/<name>.secret` and `systemd.services.<unit>.secrets.<name> = "sealed"`, or `"derived"`, `"ed25519"` or `"p256"` with no file (`core/build/nix/modules/nixos/secrets.nix`) |
-| Device a guest's hypervisor gives it | An option of `core/build/nix/modules/devices.nix`, its key in `core/build/nix/modules/darwin/guests.nix`, and its words in `SystemConfiguration::changes` |
+| Device a guest's hypervisor gives it | An option of `modules/hypervisor/nix/module.nix`, beside its default in `devices` there, and its key in the guest's file in `modules/hypervisor/nix/darwin.nix` |
+| A module's evaluation check | `modules/<module>/nix/checks.nix`, a function of `{ self, inputs, lib, pkgs }` to checks by name, which `nix/checks.nix` adds |
 | Kind of value a host derives by name | A context label beside `DERIVED_SECRET` in `identity::seed`, through `Seed<Host>::derived` |
 | Thing a host's configuration requires of the locket | A field of `build::Requirements`, read by `diff` |
 | Decision `diff` or `deploy` takes before it changes anything | A pure function of what `deploy::observe` read, in `deploy::Plan::new` or on `control::fold::Ref`/`Topology`, refusing with a variant of `deploy::Refusal`, tested as a unit |
