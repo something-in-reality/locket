@@ -108,6 +108,7 @@
         # A host's daemon, and the core's unit `builder`, which the core's NixOS modules run.
         locket-daemon = binary "locket-daemon" { };
         locket-builder = binary "locket-builder" { };
+        locket-gateway = binary "locket-gateway" { };
       }
       // lib.optionalAttrs hostPlatform.isDarwin {
         # The launcher, `bin/Locket`, its one file built by `launcher-nixpkgs`'s rustc alone, so
