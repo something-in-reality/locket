@@ -452,12 +452,13 @@ core/blob/          the blob store over iroh-blobs: fetch, per-consumer tags und
 core/control/       the control plane's state: the records, the topology with units and grants, admission, jobs, the folds and decisions
 core/closure/       a nix closure as a hash sequence: added from nix's store, installed into it
 core/client/        a unit's place in the locket: its endpoint from its credential, its fold of `declaration`, the log, its blob store
-core/provider/      Requirements, Required, Provider and Driver, Existing
+core/provider/      Requirements, Required, Provider and Driver, Existing; `Image`, stamped with a host's credential, and the volume that carries one
 core/declaration/   the locket's file, the tree walk, secrets, accounts/ handed over
 core/build/         the generated flake, evaluation, each host's configuration.json, images
 core/build/nix/     lib.compose, lib.locket, lib.outputs, lib.modules, the core's options, the NixOS and darwin modules
 modules/gateway/    `locket-gateway`, the unit `gateway`: the edge, HTTPS by ACME and TCP by name or port, and the forwarder to a host's loopback ports
 modules/hypervisor/ the driver `hypervisor` of guests on a Mac; a guest's NixOS module and its Mac's darwin module
+modules/runner/     `locket-runner`, the unit `runner`: the host's apps, WASI components, in one wasmtime engine over its client; `template/`, the app a person starts from
 bin/launcher/       `Locket`, launchd's daemon on a Mac: runs the process, forwards SIGTERM; TCC names it
 nix/                locket's packages, checks and development shell
 ```
@@ -578,8 +579,8 @@ One way for each place a host runs: a Mac by `deploy` on it, a machine of its ow
 (`core/deploy/src/create.rs`). A new NixOS host boots the base image and converges from it, unless
 it is the bootstrap; images are `build`'s.
 
-A guest is a host whose `machine = { hypervisor = { host, memory, disk } }` names its Mac
-(`hypervisor::Guest`). Its Mac alone makes and reaches it (`hypervisor::Hypervisor`): the disk is
+A guest is a host whose `machine = { hypervisor = { host, memory, disk } }` names its Mac,
+`nested-virtualization` optional (`hypervisor::Guest`). Its Mac alone makes and reaches it (`hypervisor::Hypervisor`): the disk is
 the image copied with the guest's credential on its ESP, at `/var/lib/locket/guests/<name>/disk.raw`,
 and the guest's sshd is reached by `hypervisor connect`; elsewhere the guest is reached on the
 locket's network alone. The Mac's system reads each guest's system through `systems` and writes
@@ -625,9 +626,7 @@ way, `log::Log::fold`; batches are stored at least once, so every fold is idempo
 | `Status` | What a host runs, or failed to switch to |
 | `Diagnostic` | A journal entry |
 | `Progress` | A stage of a host's way to its system (build, fetch, switch, confirm) with its counts: derivations built, as nix's `Builds` activity reports them, and bytes of the closure held |
-| `Entry` | An app's key and value on its own topic `<app>/<name>`, the newest entry of a key as a Kafka Streams changelog topic holds it, and the blobs it names |
-| `Position` | An app's acknowledgement of one record of an input, on its topic `<app>/position` in the batch of the entries handling it wrote: the record, the input's committed offset, and the topics written |
-| `Load` | Every app a host runs and each that failed to load, with why, appended as its process starts when it differs from the host's newest |
+| `Entry` | A key's value or its removal on a topic of a unit's prefix: an app's bucket `<app>/<bucket>`, and its watcher's position of each bucket it watches on `<app>` |
 | `Job` | Derivations to build on one platform: each host's system, which `deploy` submits, or what `locket build` submits; or its withdrawal |
 | `Run` | A builder's take of a job, then its outcome: each output's closure, or why it failed |
 
@@ -714,7 +713,7 @@ job.
 | Admission | `locket/admission/1` (`control::admission::ALPN`) | Every endpoint of the locket | Any peer: an operator presents the locket's signature |
 | Blobs | `blob::ALPN`, iroh-blobs' own | Every host; pull only | Endpoints admission admits |
 | Tags | `locket/tag/1` (`blob::TAG`) | A store host | A unit, under its granted prefixes |
-| HTTP for an ingress name | `locket/http/1` (`gateway::HTTP`) | The unit the name's ingress states | Any principal, by the unit's grant; the edge forwards to it |
+| HTTP for an ingress name | `locket/http/1` (`gateway::HTTP`) | The unit the name's ingress states; `runner` (`runner::ALPN`) for an app | Any principal, by the unit's grant; the edge forwards to it |
 | TCP for an ingress port | `locket/tcp/1` (`gateway::TCP`) | The unit `gateway` of a host with a TCP ingress, not the edge | The edge's unit `gateway` alone |
 | SSH | `locket/ssh/1` | Every host (`ssh::Server`) | Endpoints admission admits |
 | The journal | `locket/journal/1` | A NixOS host (`daemon`) | Endpoints admission admits |
@@ -739,33 +738,41 @@ held once that host's disk holds it whole.
 
 ### Apps
 
-An app is a WebAssembly component that serves HTTP, is a function from a record of the log to
-records of its own topics, or both: the runtime is `app`'s, and the tasks that run it and keep its
-blobs are `daemon`'s. The component is `component.wasm` of the package `packages.<system>.default`
-the app's flake builds, part of each running host's system and so built with it; the host's
-process configuration names it with the app's domain (`apps.nix`). The process serves each app at
-its domain through the host's origin, a failed app answering `503` and named in the host's
-`Load`, which `status` prints beneath the host.
+An app is a WebAssembly component of standard WASI worlds, run by the host's unit `runner`
+(`modules/runner`, crate `runner`, program `locket-runner`): one process and one wasmtime engine
+for every app of the host, each instance in a store of its own bounded by its app's memory and
+yielding at each epoch. `locket.runner.apps.<name>` states an app: its `component`, `component.wasm`
+of the package its flake builds; its `ingress` host names, which become `locket.ingress.http`
+names to the unit; its `config` and `secrets`, which `wasi:config/store` gives it; the buckets it
+`watch`es; the prefixes it `read`s; and its `outgoing` grants, `http` and `sockets`. The unit
+appends to each app's prefix and `runner/<host>`, reads the apps' `read` prefixes, and serves
+`locket/http/1`. Its configuration is `/etc/locket/runner.toml` (`runner::Config`); a change to it
+reloads the service, whose `ExecReload` runs `locket-runner check` before it sends `SIGHUP`, so a
+component that does not load fails the switch; the system's build runs the same check
+(`system.checks`). `runner::check` refuses a component that imports what the runner does not
+implement or its options do not grant, naming the import.
 
-An app's topics are WIT: each is an interface of the app's package `<app>:topics` holding the type
-of its values and `handle: async func(key: list<u8>, value: option<T>, blobs: list<blob>) ->
-result<_, refusal>`, as `wasi:http/handler` is for requests. An app imports its own topics and
-calls `handle` to append; it exports each topic it reads, of any app, and is handed each record
-there. Its inputs and outputs are read from the component at load, its world otherwise the
-`locket:app` world of `template/wit/deps/locket-app/app.wit`, which gives it the locket's blobs. A
-value crosses into and out of an instance as its WIT type, checked by the canonical ABI, and is
-stored as its WAVE text, parsed as the type the handing app takes; a value that does not parse is
-acknowledged unhandled. An app is refused that imports another app's topic, or a topic while its
-name is no WIT namespace.
-
-An app holds no state between records: a record and the blobs it names are all it is handed, and
-an app that needs memory reads it as an input, its own topic fed back. Records are therefore
-independent, and the hosts that run an app, each with a pool of workers, take its records as
-builders take jobs: a worker hands an unacknowledged record to a new instance and commits what it
-appended with the record's `Position` in one batch on `<app>/position`, conditional on that
-topic's newest record; a conflict refolds, dropping the answer if the record is acknowledged then
-and committing again otherwise. A record is handed at least once and its records are committed
-once, in no order across records.
+- HTTP: each bidirectional stream of `locket/http/1` is one HTTP/1.1 connection, each request
+  routed by `Host` to the app whose ingress names it, in a new instance. `Forwarded` is kept
+  from a unit named `gateway` in the topology, the edge's unit, whose grant serves nothing; from
+  any other caller, and where the edge states none, it names the calling endpoint.
+- State: `wasi:keyvalue@0.2.0-draft`, the version `wasmtime serve` implements. Bucket `b` of app
+  `a` is the table of topic `a/b`, `""` names `default`, and a name with `/` is that topic, opened
+  read-only where `read` holds it. Writes return once the table holds them; `increment` keeps a
+  value's decimal text under a lock of its topic, the runner being the topic's one writer.
+- Watchers: each watched bucket's entries are handed in order, one at a time, each to a new
+  instance whose writes are held and committed in one batch with the bucket's position, the entry
+  of key `<topic>` on topic `<app>`, which no bucket names. A trap is retried after a backoff; a
+  value an `increment` read that changed before the commit hands the entry again, as does the
+  runner stopping while it handles one. A commit whose answer the log loses is retried after a
+  backoff unless the runner's fold of `<app>` then holds its position; if the log stored it and
+  the fold has not received it, the entry's writes are committed twice, `increment`s adding again.
+- Files: `wasi:blobstore@0.2.0-draft`, its values streamed through `wasi:io` 0.2. Container `c`
+  of app `a` is the table of topic `a/blobs/c`, each object's entry its content's hash, size and
+  time of writing; each store host keeps a container's contents under its topic, tagged before
+  the entry names them. A watcher's writes to a container are not committed with its position.
+- A request's body is at most `runner::BODY`, 16 MiB; an object at most its app's memory.
+- stdout and stderr are lines to the journal with the field `app`.
 
 ### Gateway
 
@@ -805,7 +812,7 @@ unit or host runs (`log`, `daemon`, `switch`, `sshd`, `token`) is hidden and lis
 | Log | Recovering a log whose named host is gone for good, as promoting a replica without the holder's hand-over; reads served by a replica; moving the log to a host the same `deploy` creates; compaction of the `progress` topic, whose superseded records the log keeps |
 | Hosts | Trial activation on macOS; tunables; moving a host with `snapshots` to another region, whose schedule is replaced while its disk still holds it |
 | Mail | Stalwart (`stalwart_1`, RocksDB) acknowledges mail before its write-ahead log is synced (default `WriteOptions`, `wal_bytes_per_sync` 1 MiB, and no setting to sync), so a snapshot or a power cut can lose mail accepted in the seconds before it; synced commits in Stalwart's store, or a store that syncs each commit (PostgreSQL), would close it |
-| Apps | Authority over the apps' topics: any host writes `<app>/position` and `<app>/<name>` until the `Declaration`'s next version lists each host's apps. Ordered handling per key, absent because a stateless app's records are independent: an app that needs it, such as one folding its own topic fed back, would need a partition of each input by key with one worker per partition. An HTTP handler appending to a topic: its instance has no call to append to. A topic's type defined outside its interface or `locket:app/types`, whose interface a consumer imports with no instance to link. Refusing at load a consumer whose topic's WIT differs from its producer's, which needs the producer's type where the consumer loads, as a record of it in the log: a record that does not parse as the consumer's type is acknowledged unhandled, and one parses when the two types differ only in option fields it leaves out. An app's outbound HTTP through the gateway, the host's `wasi:http` outgoing hook dialling the gateway over iroh |
+| Apps | A watcher's commit whose answer the log loses and whose fold lags: committed twice, which a conditional append on the log's server would close. A watcher's writes to a container committed with its position. An app's outbound HTTP through the gateway |
 | Gateway | `status`'s roles column, read from the topology, which does not hold `gateway`. Once the relay or outbound traffic need the role in the log, it enters the `Topology` over two releases |
 
 A third-party service's own outbound connections are not routed by locket: they are its module's

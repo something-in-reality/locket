@@ -118,6 +118,7 @@
           args
           // {
             cargoClippyExtraArgs = "--all-targets -- --deny warnings";
+            env = args.env // workspace.templateEnv;
           }
         );
         # The dependency graph deny.toml holds.
@@ -135,6 +136,7 @@
             cargoNextestExtraArgs = "--no-tests=pass --ignore-default-filter --no-fail-fast";
             postCheck = "cargoWithProfile test --locked --doc";
             nativeBuildInputs = args.nativeBuildInputs ++ tools;
+            env = args.env // workspace.templateEnv;
           }
         );
       }

@@ -90,14 +90,6 @@ pub enum Error {
         /// Where it departs from the configuration.
         source: serde_json::Error,
     },
-    /// A disk's ESP, or a volume carrying a credential, failed to read or write as FAT.
-    #[error("failed to write the credential into the FAT volume of `{}`", .path.display())]
-    Fat {
-        /// The disk.
-        path: PathBuf,
-        /// What the FAT filesystem refused.
-        source: std::io::Error,
-    },
 }
 
 impl Error {
