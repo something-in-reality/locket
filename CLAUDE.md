@@ -408,15 +408,17 @@ the log's folds.
 
 | Word | Meaning | In the code |
 |---|---|---|
-| locket | Hosts that share one log, and the file that states them. | `declaration::Locket`, resolved onto its hosts; `Declaration`, the log's record of one |
+| locket | Hosts that share one log, and the file that states them. | `declaration::Locket`, resolved onto its hosts |
 | host | A machine in a locket. | `Seed<Host>` |
 | chain | Several lockets under one key, one file each in `chain/`. | `Seed<Locket>` per locket |
-| account | A provider account the lockets hold: a DNS zone, a cloud project. | `provision::Accounts`, opened by `provision::open` from `declaration::accounts` |
+| unit | A systemd service of a host that joins the locket under its own key and grant. | `locket.units.<name>`; `build::Unit` |
+| requirement | What a host, or the locket beside its hosts, needs from outside the locket. | `provider::Requirements`, gathered as `provider::Required` |
+| provider, driver | What holds accounts outside the locket to the requirements; what makes the machines of one kind. | `provider::Provider`, `provider::Driver` |
 | key | The one secret a person holds, `~/.config/locket/key` or `LOCKET_KEY`. | `Seed<Root>` |
 
 ## Layout
 
-In dependency order:
+In dependency order; "The rebuild" lists the crates still to land:
 
 ```
 core/identity/      seeds, ids, names, sealing, the credential, the persisted Format, Report, Backoff
@@ -424,20 +426,13 @@ core/ssh/           SSH over a stream: keys a seed derives, sshd per connection,
 core/nix/           the nix daemon's protocol, evaluation, flakes, profiles, a Mac's switch
 core/log/           the log's client (writer and fold) and its server on fjall
 core/object/        the blob store over iroh-blobs: fetch, per-consumer tags, pull only, the bucket
-core/protocol/      the records, the topology, admission, the relay preset, the folds and decisions
 core/closure/       a nix closure as a hash sequence: added from nix's store, installed into it
-core/declaration/   the locket's file, the tree walk, secrets, accounts/ as TOML tables, and what a host requires of them: names, DNS records, ports
-core/provision/     each provider's grammar read from those tables, the plan, each provider, cloud hosts
-core/build/         the locket's flake, evaluation, each host's configuration, images and disks
-core/build/nix/     lib.compose, lib.locket, lib.outputs, options.locket, the NixOS and darwin modules
-core/app/           the runtime apps run in: wasmtime, `wasi:http/service`, an app's topics as WIT
-core/app/template/  the repository `locket new app` writes: `app-template`, its `wit/`
-core/gateway/       the public edge: HTTPS by ACME and TCP to listeners, over iroh to their hosts
-core/daemon/        `locket daemon`: one process over a platform, systemd's or launchd's, and its switch
-core/deploy/        `diff`, `deploy`, `status` and `build`: observe, plan, create, publish; what they print; reach
-bin/locket/           the commands: argument parsing, settings and discovery, and calls into the crates
-bin/launcher/         `Locket`, launchd's daemon on a Mac: runs the process, forwards SIGTERM; TCC names it
-nix/                  locket's package, checks and development shell
+core/provider/      Requirements, Required, Provider and Driver, Existing
+core/declaration/   the locket's file, the tree walk, secrets, accounts/ handed over
+core/build/         the generated flake, evaluation, each host's configuration.json, images
+core/build/nix/     lib.compose, lib.locket, lib.outputs, lib.modules, the core's options, the NixOS and darwin modules
+bin/launcher/       `Locket`, launchd's daemon on a Mac: runs the process, forwards SIGTERM; TCC names it
+nix/                locket's packages, checks and development shell
 ```
 
 The lockets this locket deploys live in `~/code/infrastructure`, a separate repository.
@@ -466,16 +461,14 @@ modules/<module>/                   parts and nothing else; a host's `modules` n
   <part>/home/                      plain files placed in homes
   <part>/secrets/<name>.secret      the part's own secrets, each sealed under the key
 users/<user>/                       one part; a host's `users` names it
-apps/<app>.nix                      an app; a host's `apps` names it
-accounts/<provider>/<account>.toml  an account; a cloud host's `project` or a domain in use names it
-accounts/<provider>/token.secret    the provider's one sealed token
+accounts/                           the `accounts` module's directory, read by it alone
 ```
 
-- `accounts/`, `apps/`, `modules/` and `users/` are shared by a chain's lockets.
+- `accounts/`, `modules/` and `users/` are shared by a chain's lockets.
+- `declaration::Accounts` hands `accounts/` over whole and opens a sealed file there
+  (`accounts/<names>/<name>.secret`) for the module that holds the accounts.
 - `locket` finds the nearest `locket.toml` or `chain/` from the current directory or `-C`. A
   command on a host with no files reads `/etc/locket/membership.toml`.
-- `locket new` writes `locket.toml`; `new chain` moves it to `chain/<name>.toml`, and nothing
-  derived from the name changes.
 
 ### The locket's file
 
@@ -484,17 +477,15 @@ accounts/<provider>/token.secret    the provider's one sealed token
 | `[locket]` | `name` | The locket's name, in `locket.toml` alone |
 | | `nixpkgs`, `nix-darwin`, `relay` | The inputs and the relay |
 | | `state-version` | One per class of host the locket has; a host states none |
-| | `modules` | Modules whose parts' `locket` module states what the locket holds beside its hosts; none when absent |
-| | `bucket = { project = "<project>" }` | The object storage that holds the locket's blobs: a Cloud Storage bucket in that Google Cloud project; the disks of the store hosts running in it cache it. Absent: the store hosts' disks hold the blobs. |
-| `[roles]` | `store` | Hosts that hold the object store; the first holds the log. A Mac may be one |
-| | `builder` | NixOS hosts, in order |
-| | `gateway` | The public edge: one Google Cloud host at most |
-| `[hosts.<host>]` | `system` | Its platform, or the table of the Mac (`hypervisor`) or Google Cloud project it runs in |
-| | `description` | |
-| | `modules`, `users`, `apps` | Every one it takes; absent is none |
+| | `modules` | Modules whose parts' `locket` module states what the locket requires beside its hosts |
+| | `bucket = { <kind> = { .. } }` | The object storage behind the blob store, under the kind of its provider |
+| `[roles]` | `store` | The hosts that hold the log and the blob store; the first holds the log. Every other role is a NixOS option |
+| `[hosts.<host>]` | `system` | Its platform |
+| | `machine = { <kind> = { .. } }` | Where its driver makes it; absent for a machine that exists |
+| | `description`, `modules`, `users` | A line on what it is for; the modules and users it takes |
 
-The topology keeps the log's host and the object set, derived from `store`;
-`store = { log = [...], object = [...] }` is the form a later split takes.
+A table under a kind (`provider::Table`) is that provider's or driver's grammar: the core reads
+the kind and hands the table over.
 
 ### Parts
 
@@ -506,54 +497,31 @@ The topology keeps the log's host and the object set, derived from `store`;
 |---|---|---|
 | `inputs` | Flake inputs, written into the generated flake and handed to each module | `build` |
 | `nixos`, `darwin` | The module of a host's class | `lib.compose`, for each part a host takes |
-| `locket` | What the locket holds beside its hosts | `lib.locket`, by `lib.evalModules`, for each part of `[locket] modules` |
+| `locket` | What the locket requires beside its hosts, `locket.requires` | `lib.locket`, by `lib.evalModules`, for each part of `[locket] modules` |
 
-`declaration::tree` walks the parts and refuses any other shape, naming the path. `build`
-evaluates each host through the generated flake.
+### What a module states
 
-### Apps
+The options of "What a module states to the core", with these the core adds:
 
-`apps/<app>.nix` is `{ source; domain?; }`: a flake reference, pinned as the generated flake's
-input `app-<app>`, and a domain a zone holds (`declaration`).
+| Option | States |
+|---|---|
+| `systemd.services.<service>.secrets.<name> = "credential"` | The unit's `Credential<Unit>`, which the core sets as `locket` of each unit's service, placed at `/run/locket/units/<unit>` |
+| `locket.ingress.controller` | Set by the module that implements every host's ingress, on its host; an ingress while no host sets it is refused |
+| `locket.builder.enable`, `locket.builder.package` | The core's unit `builder`, the service `locket-builder` |
+| `locket.secrets.<name>` | A user's secret, `true` or `{ path; }` |
 
-### Options a module sets
-
-| Option | States | Becomes |
-|---|---|---|
-| `systemd.services.<unit>.secrets.<name>` | A secret the unit reads at `%d/<name>` | See "Secrets" |
-| `locket.secrets.<name>` | A user's secret, `true` or `{ path; }` | See "Secrets" |
-| `locket.names` | Names the host answers to | Address records |
-| `locket.dns` | Records; in a `locket` module, those that use no host's name | Records in the zone that contains each |
-| `locket.buckets.<name>` | A Cloud Storage bucket the host writes to | The bucket, and its provider in the locket's workload identity pool (`provision::google_cloud::federation`) |
-| `networking.firewall` ports | The ports the host admits | A cloud host's firewall rule |
-| `locket.persistence` | Paths a NixOS host keeps across boots of its tmpfs root, and those never copied off it | Binds from `/pool` (impermanence); see "The switch" |
-| `locket.listeners` | TCP services behind the gateway | See "Gateway" |
-| `locket.displays`, `locket.sound` | A guest's devices | Its hypervisor's file for it |
-
-`core/build/nix/modules/nixos/accounts.nix` reads a host's into `locket.requirements.accounts`;
-each kind's `desired` in `provision` derives the objects from it, through `provision::Locket`.
+`lib.compose` imports every `modules/*/nix/module.nix` of locket's source into every NixOS host
+and hands each module `systems`, every host's system by name. Each host's toplevel links
+`configuration.json` (`build::System`): `units`, `requirements`, `modules`, `users`, `files`,
+`secrets`, `inputs`, `sources`, and on NixOS `mounts` and `persistence`. Evaluating it refuses a
+unit name or prefix out of its grammar, two units of one service, an ingress to a unit the host
+lacks, and an unimplemented ingress.
 
 ### Secrets
 
 A host reads only the secrets its configuration names, and only its listed modules' and users'
 own: `declaration` rekeys each for the host, `build`'s modules keep the named ones in its closure,
-and the host's opener places them (`declaration`).
-
-### Accounts
-
-One file per account, `accounts/<provider>/<account>.toml`; a directory there is refused, naming
-the file. `declaration` holds each as a TOML table by provider and account, with the provider's
-sealed token, and each host's requirements (`declaration::Requirements`); it knows no provider's
-grammar. `provision` depends on `declaration`: `provision::open` reads each provider's grammar
-from the tables and opens its client, and its engine plans and applies every provider's kinds
-(`provision::engine`); `deploy`'s accounts section gives it the evaluated locket. An account
-is held to its declaration, and its records are stated only by what uses each name, through the
-options above and the Resend domains `accounts/resend/` lists: the rules are `provision`'s.
-
-| File | Key | States |
-|---|---|---|
-| `accounts/google-cloud/<project>.toml` | `number` | The project's number, which every NixOS host's configuration carries as `locket.google-cloud.<project>.number` |
-| `accounts/google-cloud/<project>.toml` | `billing-export` | The BigQuery dataset, `<project>.<dataset>`, its billing account exports detailed usage cost to; `locket cost` reads the project's cost from it, and nothing stores it |
+and the host's opener places them.
 
 ## Identity
 
@@ -807,7 +775,7 @@ the machine it runs on.
 | Decisions are pure | `core/protocol/clippy.toml` refuses `now()`; `protocol/tests/replay.rs` |
 | Illegal states do not compile | `core/*/tests/ui`, held by `trybuild` |
 | A persisted value has one encoding | `protocol/tests/golden.rs` and each format's known-answer test |
-| Nix reads what Rust writes, and Rust what Nix writes | `build/tests/configuration/`, `BLESS=1`; `build/tests/composed/`, the `configuration` check's `composed` |
+| Nix reads what Rust writes, and Rust what Nix writes | `build/tests/configuration/`, `BLESS=1`; `build/tests/composed/<host>/configuration.json`, the `configuration` check's `passthru.composed` |
 | Failures are records | `deploy::locket::{failed_build, failed_switch}`; the log client's and the daemon's tests |
 | A trial confirms only a process that can take the next deploy | `daemon`'s `systemd::platform` tests `trial_is_confirmed_by_the_reconcile_that_reaches_its_switch` and `trial_stays_unconfirmed_while_systemd_refuses_a_call`, over a fake systemd that refuses what systemd refuses |
 | Derived, not stored | `deploy::locket::wiped_state`; the builder's out-link test |
