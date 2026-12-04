@@ -2211,10 +2211,13 @@ async fn a_project_plans_against_what_it_holds() {
     }
 }
 
+/// What a kind of state `S` declares: each object's key and its state.
+type Desired<S> = Vec<(Key, Known<S>)>;
+
 /// Returns what kind `K` declares in the project of `locket`'s hosts.
 fn desired_of<K: Kind<Provider = GoogleCloud, Key = Key>>(
     locket: crate::locket::Locket,
-) -> Result<Vec<(Key, Known<K::State>)>, Refused> {
+) -> Result<Desired<K::State>, Refused> {
     let mut accounts = Accounts::new(locket);
     accounts.add::<GoogleCloud>(
         PROJECT,
