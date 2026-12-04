@@ -51,3 +51,4 @@ log = "63de27f615711f75eadd7a9603116e90dbfad39112f08f03da89e320d5bf9999"
 disk = "64GiB"
 host = "laptop"
 memory = "12GiB"
+nested-virtualization = true

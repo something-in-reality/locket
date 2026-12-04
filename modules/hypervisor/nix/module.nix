@@ -81,7 +81,22 @@ in
       description = "Whether the guest has its Mac's speakers and microphone.";
     };
     shares = mkOption {
-      type = types.listOf (types.strMatching "[^/].*");
+      type = types.listOf (
+        types.addCheck types.str (
+          path:
+          lib.all (
+            segment:
+            !lib.elem segment [
+              ""
+              "."
+              ".."
+            ]
+          ) (lib.splitString "/" path)
+        )
+        // {
+          description = "relative path without empty, `.` or `..` segments";
+        }
+      );
       default = [ ];
       example = [ "code" ];
       description = "Folders below the home of the user who runs the hypervisor on the guest's Mac, which the guest mounts at the same path below that user's home.";

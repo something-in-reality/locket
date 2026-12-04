@@ -452,7 +452,7 @@ core/blob/          the blob store over iroh-blobs: fetch, per-consumer tags und
 core/control/       the control plane's state: the records, the topology with units and grants, admission, jobs, the folds and decisions
 core/closure/       a nix closure as a hash sequence: added from nix's store, installed into it
 core/client/        a unit's place in the locket: its endpoint from its credential, its fold of `declaration`, the log, its blob store
-core/provider/      Requirements, Required, Provider and Driver, Existing
+core/provider/      Requirements, Required, Provider and Driver, Existing; `Image`, stamped with a host's credential, and the volume that carries one
 core/declaration/   the locket's file, the tree walk, secrets, accounts/ handed over
 core/build/         the generated flake, evaluation, each host's configuration.json, images
 core/build/nix/     lib.compose, lib.locket, lib.outputs, lib.modules, the core's options, the NixOS and darwin modules
@@ -579,8 +579,8 @@ One way for each place a host runs: a Mac by `deploy` on it, a machine of its ow
 (`core/deploy/src/create.rs`). A new NixOS host boots the base image and converges from it, unless
 it is the bootstrap; images are `build`'s.
 
-A guest is a host whose `machine = { hypervisor = { host, memory, disk } }` names its Mac
-(`hypervisor::Guest`). Its Mac alone makes and reaches it (`hypervisor::Hypervisor`): the disk is
+A guest is a host whose `machine = { hypervisor = { host, memory, disk } }` names its Mac,
+`nested-virtualization` optional (`hypervisor::Guest`). Its Mac alone makes and reaches it (`hypervisor::Hypervisor`): the disk is
 the image copied with the guest's credential on its ESP, at `/var/lib/locket/guests/<name>/disk.raw`,
 and the guest's sshd is reached by `hypervisor connect`; elsewhere the guest is reached on the
 locket's network alone. The Mac's system reads each guest's system through `systems` and writes
