@@ -400,7 +400,7 @@ mod tests {
         };
         let build = Build {
             derivation: nix::test_utils::derivation(path(".drv"), path("")),
-            closure: Closure::from(*iroh_blobs::Hash::new(b"built").as_bytes()),
+            closure: closure::from_hash(iroh_blobs::Hash::new(b"built")),
             builder: Some(builder),
         };
         let payload =
@@ -500,7 +500,7 @@ mod tests {
         .expect("a topology");
         let build = Build {
             derivation: sleeps,
-            closure: Closure::from(*iroh_blobs::Hash::new(b"sleeps").as_bytes()),
+            closure: closure::from_hash(iroh_blobs::Hash::new(b"sleeps")),
             builder: Some(builder),
         };
         let declaration = |offset: u64, builds: BTreeMap<Id<Host>, Build>| Record {
@@ -639,7 +639,7 @@ mod tests {
                         held,
                         assigned(
                             &in_store,
-                            Closure::from(*iroh_blobs::Hash::new(b"held").as_bytes()),
+                            closure::from_hash(iroh_blobs::Hash::new(b"held")),
                         ),
                     ),
                 ]),

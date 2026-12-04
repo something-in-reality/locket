@@ -391,7 +391,7 @@ mod tests {
     use log::Batch;
     use log::server::Server;
     use nix::StorePath;
-    use protocol::{Build, Closure, Declaration, Deploy, Folds, Roles, Topology};
+    use protocol::{Build, Declaration, Deploy, Folds, Roles, Topology};
 
     use std::sync::Arc;
     use std::time::Duration;
@@ -650,7 +650,7 @@ mod tests {
                     drv_path.parse().expect("a store path"),
                     target.store_path().clone(),
                 ),
-                closure: Closure::from(*iroh_blobs::Hash::new(b"derivation").as_bytes()),
+                closure: closure::from_hash(iroh_blobs::Hash::new(b"derivation")),
                 builder: Some(self.host),
             };
             let hosts = BTreeMap::from([(name, self.host)]);
@@ -681,7 +681,7 @@ mod tests {
             let deploy = Deploy {
                 host: self.host,
                 declaration: declaration.offset,
-                result: Ok(Closure::from(*iroh_blobs::Hash::new(b"system").as_bytes())),
+                result: Ok(closure::from_hash(iroh_blobs::Hash::new(b"system"))),
             };
             let appended = self.log().writer().commit(Batch::new().put(&deploy)).await;
             appended.expect("the deploy");

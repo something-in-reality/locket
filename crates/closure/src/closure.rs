@@ -12,7 +12,7 @@ use iroh::endpoint::Connection;
 use iroh_blobs::api::TempTag;
 use iroh_blobs::get::request::{GetBlobItem, get_blob};
 use iroh_blobs::hashseq::HashSeq;
-use iroh_blobs::{BlobFormat, Hash, HashAndFormat};
+use iroh_blobs::{Hash, HashAndFormat};
 use nix::{Daemon, PathInfo, StorePath};
 use object::Store;
 use protocol::Closure;
@@ -84,10 +84,9 @@ pub async fn add(
         sent?;
         held.push(added?);
     }
-    let sequence: HashSeq = held.iter().map(TempTag::hash).collect();
-    let added = store.add_bytes_with_opts((sequence.into_inner(), BlobFormat::HashSeq));
+    let added = store.add_hash_seq(held.iter().map(TempTag::hash));
     let held = added.temp_tag().await?;
-    Ok((Closure::from(*held.hash().as_bytes()), held))
+    Ok((from_hash(held.hash()), held))
 }
 
 /// Returns `closure` as iroh-blobs content, a hash sequence, by which a blob store tags, fetches
@@ -95,6 +94,12 @@ pub async fn add(
 #[must_use]
 pub fn content(closure: Closure) -> HashAndFormat {
     HashAndFormat::hash_seq(Hash::from_bytes(closure.into()))
+}
+
+/// Returns the closure whose hash sequence is `hash`, the inverse of [`content`].
+#[must_use]
+pub fn from_hash(hash: Hash) -> Closure {
+    Closure::from(*hash.as_bytes())
 }
 
 /// Adds `closure` to `daemon`'s store: each path the store lacks, from its NAR, in order. Calls
@@ -200,7 +205,7 @@ async fn install_from(
     daemon: &mut Daemon,
     progress: &mut impl FnMut(u64, u64),
 ) -> Result<()> {
-    let sequence = blobs.bytes(Hash::from_bytes(closure.into())).await?;
+    let sequence = blobs.bytes(content(closure).hash).await?;
     let (metadata, nars) = layout(closure, sequence)?;
     let Metadata(path_infos) =
         Metadata::decode(&blobs.bytes(metadata).await?).map_err(|error| Error::Metadata {

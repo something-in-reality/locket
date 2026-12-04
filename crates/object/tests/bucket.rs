@@ -2,8 +2,9 @@
 //! lost reads it back through the bucket, a peer's request waits on the restore, and an object of other
 //! content than its key names is not kept.
 
+mod common;
+
 use std::fmt;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -15,7 +16,7 @@ use iroh::protocol::{ProtocolHandler, Router};
 use iroh::{Endpoint, RelayMode, SecretKey};
 use iroh_blobs::api::TempTag;
 use iroh_blobs::hashseq::HashSeq;
-use iroh_blobs::{BlobFormat, Hash, HashAndFormat};
+use iroh_blobs::{Hash, HashAndFormat};
 use object::{Bucket, Error, Prefix, Store};
 use object_store::memory::InMemory;
 use object_store::path::Path;
@@ -23,7 +24,8 @@ use object_store::{
     CopyOptions, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta, ObjectStore,
     ObjectStoreExt as _, PutMultipartOptions, PutOptions, PutPayload, PutResult,
 };
-use tempfile::TempDir;
+
+use self::common::{directory, generate};
 
 /// The prefix the stores tag under.
 const KEPT: Prefix = Prefix::from_static("kept");
@@ -31,26 +33,10 @@ const KEPT: Prefix = Prefix::from_static("kept");
 /// A blob of more than one part of an upload, which streams up in parts.
 const LARGE: usize = 9 << 20;
 
-/// Returns `size` bytes of the keyed BLAKE3 output stream of `seed`.
-fn generate(seed: u8, size: usize) -> Vec<u8> {
-    let mut bytes = vec![0; size];
-    blake3::Hasher::new_keyed(&[seed; 32])
-        .finalize_xof()
-        .fill(&mut bytes);
-    bytes
-}
-
 /// Returns `bucket` as a store's bucket, keeping no space free: these tests' disks are the
 /// host's.
 fn backed_by(bucket: &Arc<impl ObjectStore>) -> Bucket {
     Bucket::new(bucket.clone()).with_min_free(0)
-}
-
-/// Returns a new directory and its canonical path.
-fn directory() -> (TempDir, PathBuf) {
-    let dir = tempfile::tempdir().expect("a directory");
-    let root = dir.path().canonicalize().expect("the directory's path");
-    (dir, root)
 }
 
 /// Binds an endpoint under the key of `seed` on loopback alone, with relays disabled, finding
@@ -70,11 +56,6 @@ async fn endpoint(seed: u8, lookup: &MemoryLookup) -> Endpoint {
     endpoint
 }
 
-/// Returns the key of `hash` in the bucket.
-fn key(hash: Hash) -> Path {
-    Path::from(format!("blobs/{}", hash.to_hex()))
-}
-
 /// Returns `blobs` as a hash sequence, the bytes of the sequence and of each blob by its hash.
 fn sequence(blobs: &[Vec<u8>]) -> (HashAndFormat, Vec<(Hash, Vec<u8>)>) {
     let listed: HashSeq = blobs.iter().map(Hash::new).collect();
@@ -85,23 +66,18 @@ fn sequence(blobs: &[Vec<u8>]) -> (HashAndFormat, Vec<(Hash, Vec<u8>)>) {
     (HashAndFormat::hash_seq(root), all)
 }
 
-/// Adds `blobs` to `store`, each held by a temporary tag until the tags drop.
+/// Adds the blobs [`sequence`] returned, then their hash sequence, `root`, each held by a
+/// temporary tag until the tags drop.
 async fn add(store: &Store, blobs: &[(Hash, Vec<u8>)], root: Hash) -> Vec<TempTag> {
+    let listed = &blobs[1..];
     let mut held = Vec::new();
-    for (hash, bytes) in blobs {
-        let format = if *hash == root {
-            BlobFormat::HashSeq
-        } else {
-            BlobFormat::Raw
-        };
-        let tag = store
-            .add_bytes_with_opts((bytes.clone(), format))
-            .temp_tag()
-            .await
-            .expect("a blob");
-        assert_eq!(tag.hash(), *hash);
-        held.push(tag);
+    for (_, bytes) in listed {
+        held.push(store.add_slice(bytes).temp_tag().await.expect("a blob"));
     }
+    let sequence = store.add_hash_seq(listed.iter().map(|(hash, _)| *hash));
+    let sequence = sequence.temp_tag().await.expect("a hash sequence");
+    assert_eq!(sequence.hash(), root);
+    held.push(sequence);
     held
 }
 
@@ -112,7 +88,7 @@ async fn uploaded(bucket: &InMemory, hashes: impl IntoIterator<Item = Hash>) {
         loop {
             let mut held = true;
             for hash in &hashes {
-                held &= bucket.head(&key(*hash)).await.is_ok();
+                held &= bucket.head(&Bucket::key(*hash)).await.is_ok();
             }
             if held {
                 return;
@@ -174,7 +150,7 @@ async fn a_peers_request_waits_on_the_restore() {
     let (content, blobs) = sequence(&[b"metadata".to_vec(), generate(2, 300 << 10)]);
     for (hash, bytes) in &blobs {
         bucket
-            .put(&key(*hash), bytes.clone().into())
+            .put(&Bucket::key(*hash), bytes.clone().into())
             .await
             .expect("uploaded");
     }
@@ -206,7 +182,7 @@ async fn an_object_of_other_content_is_not_kept() {
     let bucket = Arc::new(InMemory::new());
     let hash = Hash::new(b"wanted");
     bucket
-        .put(&key(hash), b"other".to_vec().into())
+        .put(&Bucket::key(hash), b"other".to_vec().into())
         .await
         .expect("uploaded");
     let (_dir, root) = directory();
@@ -371,7 +347,7 @@ async fn a_blob_is_seen_held_once_the_bucket_holds_it() {
     store.tag(&KEPT, [hash]).await.expect("tagged");
     let in_bucket = async |observed: object::Result<()>| {
         observed.expect("the observation");
-        inner.head(&key(hash)).await.is_ok()
+        inner.head(&Bucket::key(hash)).await.is_ok()
     };
     let seen = async {
         tokio::join!(
