@@ -1,7 +1,10 @@
-package app:template;
+package component:app-template;
 
-// The app's world: `wasi:keyvalue`'s store, atomics and batch, and the watcher it exports.
-// `wasi:http/service` comes from the `wasip3` crate.
+// What the component imports beside WASI 0.3 and `wasi:http`, whose `handler` it exports through
+// the `wasip3` crate. `src/lib.rs` calls each import through `bindings`; one it never calls is not
+// imported.
 world app {
-  include wasi:keyvalue/watch-service@0.2.0-draft;
+  include wasi:keyvalue/imports@0.2.0-draft;
+  include wasi:blobstore/imports@0.2.0-draft;
+  include wasi:config/imports@0.2.0-rc.1;
 }

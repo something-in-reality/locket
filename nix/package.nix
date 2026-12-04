@@ -31,14 +31,18 @@
           ../core/declaration/tests
           ../core/build/tests
           ../modules/runner/wit
+          ../modules/runner/template
         ];
       };
 
-      # The runner's app template, as its own flake builds it, evaluated with locket's inputs: the
-      # component the runner's tests load from `LOCKET_RUNNER_TEMPLATE`, read at compile time.
-      template =
-        ((import ../modules/runner/template/flake.nix).outputs inputs).packages.${system}.default;
-      templateEnv.LOCKET_RUNNER_TEMPLATE = "${template}/component.wasm";
+      # The component of the flake `flake`, evaluated with locket's inputs.
+      component = flake: "${((import flake).outputs inputs).packages.${system}.default}/component.wasm";
+      # The components the runner's tests load, read at compile time: the app template, which
+      # `locket new app` writes, and the runner's test app.
+      appsEnv = {
+        LOCKET_RUNNER_TEMPLATE = component ../modules/runner/template/flake.nix;
+        LOCKET_RUNNER_APP = component ../modules/runner/tests/app/flake.nix;
+      };
 
       # The OpenSSH sshd locket runs: built with its configuration directory in the store, where
       # `pkgs.openssh` reads /etc/ssh. The `ssh` crate names it at compile time, so
@@ -109,7 +113,7 @@
           args
           openssh
           binary
-          templateEnv
+          appsEnv
           ;
       };
 
