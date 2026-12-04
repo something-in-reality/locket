@@ -12,8 +12,9 @@ use iroh::protocol::ProtocolHandler;
 use iroh_blobs::api::TempTag;
 use iroh_blobs::get::request::get_blob;
 use iroh_blobs::{Hash, HashAndFormat};
+use log::Prefix;
 use net::{Endpoint, Loopback};
-use object::{Error, Prefix, Store};
+use object::{Error, Store};
 
 use self::common::{directory, generate};
 

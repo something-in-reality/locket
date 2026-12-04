@@ -1,7 +1,7 @@
 //! A blob store over iroh-blobs, on a host's endpoint.
 //!
 //! [`Store`] is an iroh-blobs store served on [`ALPN`], with what a host adds: a fetch bounded by
-//! the disk, what each consumer keeps under its [`Prefix`], and a wait for a peer to hold
+//! the disk, what each consumer keeps under its [`log::Prefix`], and a wait for a peer to hold
 //! content. Blobs move by pull alone. What a blob means is its consumer's: a nix closure's layout
 //! is the `closure` crate's.
 //!
@@ -69,14 +69,14 @@ mod bucket;
 mod cache;
 mod error;
 mod kept;
-mod prefix;
 mod serving;
 mod store;
+mod tags;
 
 pub use bucket::Bucket;
 pub use error::{Error, Result};
-pub use prefix::Prefix;
 pub use store::Store;
+pub use tags::{Authorizer, TAG, Tags};
 
 /// The ALPN the store is served on: iroh-blobs' own protocol, `iroh_blobs::ALPN`.
 pub const ALPN: net::Alpn = net::Alpn::from_static("/iroh-bytes/4");

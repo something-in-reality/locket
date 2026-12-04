@@ -34,8 +34,8 @@ use crate::bucket::{BLOBS_AT_ONCE, Backing, Bucket, Uploader};
 use crate::cache::{self, Disk, Protection};
 use crate::error::{Error, Result};
 use crate::kept::{self, Record};
-use crate::prefix::Prefix;
 use crate::serving::Serving;
+use log::Prefix;
 
 /// How often an on-disk store without a bucket collects what it no longer keeps.
 const COLLECT: Duration = Duration::from_hours(1);
@@ -78,7 +78,8 @@ const REDIAL: Duration = Duration::from_secs(1);
 /// ```no_run
 /// use iroh::EndpointId;
 /// use net::Endpoint;
-/// use object::{Prefix, Store};
+/// use log::Prefix;
+/// use object::Store;
 ///
 /// const MODELS: Prefix = Prefix::from_static("model");
 ///
@@ -105,7 +106,7 @@ pub struct Store {
     /// The requests `protocol` serves.
     serving: Serving,
     /// The endpoint the store is served on and dials from.
-    endpoint: Endpoint,
+    pub(crate) endpoint: Endpoint,
     /// iroh-blobs' downloader over the store and the endpoint.
     downloader: Downloader,
     /// The disk of an on-disk store, which bounds what a fetch writes.
@@ -802,8 +803,8 @@ mod tests {
         assert_eq!(holds(&store, &files).await, [false]);
     }
 
-    // Three consumers tag in one store, each under its prefix, and one prefix's text begins
-    // another's. Each tagging of nothing empties its own consumer's record and leaves the other
+    // Four consumers tag in one store, each under its prefix: one prefix's text begins another's,
+    // and one lies below another. Each tagging of nothing empties its own consumer's record and leaves the other
     // consumers' records and a tag set outside every prefix.
     #[tokio::test(flavor = "multi_thread")]
     async fn consumers_records_survive_each_others_taggings() {
@@ -811,6 +812,7 @@ mod tests {
             Prefix::from_static("closure"),
             Prefix::from_static("model"),
             Prefix::from_static("models"),
+            Prefix::from_static("model/large"),
         ];
         let store = Store::memory(&endpoint(1, &Loopback::default()).await);
         let (closure, _, _held) = sequence(&store, [b"metadata", b"nar"]).await;
@@ -822,7 +824,7 @@ mod tests {
             .set(&other, Hash::new(b"other"))
             .await
             .expect("a tag");
-        let kept = [vec![closure], vec![model], vec![model]];
+        let kept = [vec![closure], vec![model], vec![model], vec![closure]];
         for (prefix, contents) in prefixes.iter().zip(&kept) {
             store.tag(prefix, contents.clone()).await.expect("tagged");
         }
@@ -858,7 +860,7 @@ mod tests {
     async fn a_per_content_tag_gives_way_to_the_record() {
         let store = Store::memory(&endpoint(1, &Loopback::default()).await);
         let (sequence, _, _held) = sequence(&store, [b"metadata", b"nar"]).await;
-        let name = Tag::from(format!("{PREFIX}{}", sequence.hash));
+        let name = Tag::from(format!("{PREFIX}/{}", sequence.hash));
         store.tags().set(&name, sequence).await.expect("a tag");
         let tagged = store.tagged(&PREFIX).await.expect("the record");
         assert_eq!(tagged, BTreeSet::from([sequence]));

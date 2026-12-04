@@ -4,7 +4,8 @@
 //! record's blob alone on the disk, and the collector reads the records to know what to hold
 //! ([`crate::cache`]). Any other tag keeps its own content: a tag set outside the store's
 //! interface, and a tag `<prefix>/<hash>` of the per-content form, which the consumer's next
-//! [`write`] deletes.
+//! [`write`] deletes. A tag below `<prefix>/` holding another `/` is a longer prefix's, another
+//! consumer's.
 
 use std::collections::BTreeSet;
 
@@ -17,7 +18,7 @@ use iroh_blobs::{Hash, HashAndFormat};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::prefix::{Prefix, SEPARATOR};
+use log::Prefix;
 
 /// The contents one consumer keeps.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,11 +38,14 @@ pub(crate) async fn read(
     blobs: &iroh_blobs::api::Store,
     prefix: &Prefix,
 ) -> Result<(Record, bool)> {
-    let name = prefix.record();
+    let name = record(prefix);
     let (mut kept, mut stale) = (BTreeSet::new(), false);
-    let mut tags = blobs.tags().list_prefix(prefix.to_string()).await?;
+    let mut tags = blobs.tags().list_prefix(name.clone()).await?;
     while let Some(tag) = tags.next().await {
         let tag = tag?;
+        if !owned(&name, &tag.name) {
+            continue;
+        }
         if tag.name == name {
             kept.extend(decode(blobs, tag.hash).await?.0);
         } else {
@@ -66,17 +70,17 @@ pub(crate) async fn write(
     prefix: &Prefix,
     record: &Record,
 ) -> Result<()> {
-    let name = prefix.record();
+    let name = self::record(prefix);
     let held = blobs.add_bytes(record.encode()).temp_tag().await?;
     blobs
         .tags()
         .set(&name, HashAndFormat::raw(held.hash()))
         .await?;
-    let mut tags = blobs.tags().list_prefix(prefix.to_string()).await?;
+    let mut tags = blobs.tags().list_prefix(name.clone()).await?;
     let mut stale = Vec::new();
     while let Some(tag) = tags.next().await {
         let tag = tag?;
-        if tag.name != name {
+        if tag.name != name && owned(&name, &tag.name) {
             stale.push(tag.name);
         }
     }
@@ -162,12 +166,27 @@ pub(crate) async fn sequence(blobs: &iroh_blobs::api::Store, hash: Hash) -> Resu
     Ok(sequence.map_err(iroh_blobs::api::Error::other)?)
 }
 
+/// What ends a prefix in a tag, before a hash.
+const SEPARATOR: u8 = b'/';
+
+/// Returns the tag of the record of `prefix`'s consumer: the prefix and its separator.
+fn record(prefix: &Prefix) -> Tag {
+    Tag::from(format!("{prefix}/"))
+}
+
+/// Returns whether `tag` is the consumer's whose record is `record`: the record, or a tag below it
+/// without another separator.
+fn owned(record: &Tag, tag: &Tag) -> bool {
+    let rest = tag.0.strip_prefix(record.0.as_ref());
+    rest.is_some_and(|rest| !rest.contains(&SEPARATOR))
+}
+
 /// Returns whether `tag` names a record: a [`Prefix`] and its separator alone.
 fn is_record(tag: &Tag) -> bool {
     std::str::from_utf8(&tag.0)
         .ok()
-        .and_then(|name| name.strip_suffix(SEPARATOR))
-        .is_some_and(|segment| segment.parse::<Prefix>().is_ok())
+        .and_then(|name| name.strip_suffix(char::from(SEPARATOR)))
+        .is_some_and(|prefix| prefix.parse::<Prefix>().is_ok())
 }
 
 /// Returns the record the blob `hash` holds.

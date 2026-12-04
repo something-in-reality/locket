@@ -38,11 +38,17 @@ pub enum Error {
         /// What iroh-blobs' downloader refused.
         source: Box<dyn std::error::Error + Send + Sync>,
     },
-    /// The text is not a [`Prefix`](crate::Prefix).
-    #[error("invalid tag prefix `{found}`: must be one non-empty segment without `/`")]
-    Prefix {
-        /// The text read as a prefix.
-        found: String,
+    /// A peer's store refused or failed to keep content under a prefix ([`Store::tag_at`]).
+    ///
+    /// [`Store::tag_at`]: crate::Store::tag_at
+    #[error("failed to tag under `{prefix}` at `{store}`")]
+    Tag {
+        /// The peer's store.
+        store: EndpointId,
+        /// The prefix.
+        prefix: log::Prefix,
+        /// Its answer, or what the exchange failed at.
+        source: Box<dyn std::error::Error + Send + Sync>,
     },
     /// Content has no provider other than the caller.
     #[error("no provider for `{}` besides this endpoint", content.hash)]
@@ -125,11 +131,11 @@ impl Error {
                 object_store::Error::Generic { .. } | object_store::Error::JoinError { .. }
             ),
             Error::Store(_)
-            | Error::Prefix { .. }
             | Error::Full { .. }
             | Error::Disk { .. }
             | Error::Mismatch { .. }
             | Error::Record(_)
+            | Error::Tag { .. }
             | Error::Scheme { .. } => false,
         }
     }

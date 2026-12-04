@@ -27,6 +27,8 @@ irpc.workspace = true
 jiff.workspace = true
 # `Record`, `Offset`, `Payload`, `Topic` and `Authorizer`: the log's vocabulary.
 log.workspace = true
+# `Authorizer`, which admission is for the tag protocol.
+object.workspace = true
 # `Alpn`, `Admit`, and an operator's endpoint.
 net.workspace = true
 # `Derivation`, `StorePath` and `System`, which records carry.

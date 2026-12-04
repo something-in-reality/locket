@@ -51,7 +51,8 @@ pub enum Principal<'a> {
 /// | Connect to a unit on an ALPN | Any principal, on an ALPN its grant serves | [`serves`](Admission::serves) |
 ///
 /// Before a `Declaration`, operators alone are principals. The log's server, the object store and
-/// each endpoint ask it alike: it is a [`net::Admit`] and a [`log::Authorizer`], each asked of a
+/// each endpoint ask it alike: it is a [`net::Admit`], a [`log::Authorizer`] and an
+/// [`object::Authorizer`], each asked of a
 /// `watch::Receiver<Admission>` that [`Handshake`] and the agent's fold of the log keep current.
 ///
 /// # Examples
@@ -232,6 +233,12 @@ impl net::Admit for Admission {
     /// Admits any peer to the admission handshake, and a principal to every other protocol.
     fn admits(&self, peer: &EndpointId, alpn: &Alpn) -> bool {
         *alpn == ALPN || self.connects(peer)
+    }
+}
+
+impl object::Authorizer for Admission {
+    fn tags(&self, principal: &EndpointId, prefix: &Prefix) -> bool {
+        Admission::tags(self, principal, prefix)
     }
 }
 

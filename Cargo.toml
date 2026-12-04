@@ -37,6 +37,7 @@ all = { level = "warn", priority = -1 }
 identity = { path = "core/identity" }
 net = { path = "core/net" }
 log = { path = "core/log" }
+object = { path = "core/object" }
 nix = { path = "core/nix" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
