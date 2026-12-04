@@ -355,7 +355,7 @@
             ]
             [
               "root"
-              (!(daemon ? UserName))
+              ((daemon.UserName or null) == null)
             ]
             [
               "launcher"
