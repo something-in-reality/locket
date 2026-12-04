@@ -1,14 +1,19 @@
-//! [`Driver`]: what makes a host's machine exist, and [`Existing`], the driver of one that does.
+//! [`Driver`]: what makes a host's machine exist and holds it to its table, and [`Existing`], the
+//! driver of one that exists already.
+
+use std::collections::BTreeMap;
 
 use async_trait::async_trait;
-use identity::Credential;
+use identity::{Credential, Name};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::error::{Error, Result};
 use crate::image::Image;
-use crate::required::Host;
+use crate::plan::{Change, Outcome};
+use crate::required::{Host, Required};
 
-/// Makes the machines of one kind exist.
+/// Makes the machines of one kind exist, and holds them to their hosts' tables: creates, sets in
+/// place, replaces and deletes them.
 ///
 /// A driver is registered by the cargo feature of `bin/locket` that links it, under its
 /// [`kind`](Driver::kind); a host whose `machine` names that kind is the driver's.
@@ -17,45 +22,60 @@ pub trait Driver: Send + Sync {
     /// Returns the kind, as a host's `machine = { <kind> = { .. } }` names it.
     fn kind(&self) -> &'static str;
 
-    /// Returns the host's machine, or `None` where it has none.
+    /// Reads the machines of its kind and returns the change each needs, by host: the machine of
+    /// a host of `required` whose machine is of the kind, created where absent and set in place or
+    /// replaced where it differs from its table; and a machine carrying the mark of `required`'s
+    /// locket of a host `required` no longer has, deleted.
     ///
     /// # Errors
     ///
-    /// [`Error::Unavailable`] when what holds the machine does not answer, [`Error::Refused`]
-    /// when it or the host's table refuses the read.
-    async fn observe(&self, host: &Host) -> Result<Option<Machine>>;
+    /// [`Error::Unavailable`] when what holds the machines does not answer, [`Error::Refused`]
+    /// when it or a host's table refuses the read.
+    async fn plan(&self, required: &Required) -> Result<Machines>;
 
-    /// Makes the host's machine, booting `image` with `credential` placed where its first boot
-    /// reads it, and returns it.
+    /// Makes `change`, which [`Driver::plan`] planned of `host`'s machine; a machine it creates or
+    /// replaces boots `boot`. The machine is read again: a change it no longer needs is
+    /// [`Outcome::Left`].
     ///
     /// # Errors
     ///
-    /// As [`Driver::observe`].
-    async fn create(
+    /// As [`Driver::plan`], when the machine cannot be read again; a change that fails is an
+    /// [`Outcome::Failed`].
+    async fn apply(
         &self,
-        host: &Host,
-        image: &Image,
-        credential: &Credential<identity::Host>,
-    ) -> Result<Machine>;
+        required: &Required,
+        host: &Name,
+        change: &Change,
+        boot: Option<Boot<'_>>,
+    ) -> Result<Outcome>;
 
     /// Opens a stream to the machine's SSH server, the way in before it answers on the locket's
     /// network.
     ///
     /// # Errors
     ///
-    /// As [`Driver::observe`]; [`Error::Unreachable`] for a machine the locket's network alone
+    /// As [`Driver::plan`]; [`Error::Unreachable`] for a machine the locket's network alone
     /// reaches.
     async fn reach(&self, host: &Host) -> Result<Reach>;
 }
 
-/// A host's machine, as its driver observed it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Machine {
-    /// Its id where it runs: an instance's, a guest's or the host's name.
-    pub id: String,
-    /// What differs between the machine and the host's table, each
-    /// `<field>: <held> -> <declared>`; empty when it is as declared.
-    pub differences: Vec<String>,
+/// The machines of a driver's kind, as it plans them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Machines {
+    /// The change of each machine that needs one, by its host.
+    pub changes: BTreeMap<Name, Change>,
+    /// What `deploy` prints beside the changes and acts on in no way.
+    pub notes: Vec<String>,
+}
+
+/// What a machine a driver creates or replaces boots: an image, and the host's credential, placed
+/// where its first boot reads it.
+#[derive(Debug, Clone, Copy)]
+pub struct Boot<'a> {
+    /// The image.
+    pub image: &'a Image,
+    /// The host's credential.
+    pub credential: &'a Credential<identity::Host>,
 }
 
 /// A byte stream, both ways.
@@ -78,22 +98,20 @@ impl Driver for Existing {
         "existing"
     }
 
-    async fn observe(&self, host: &Host) -> Result<Option<Machine>> {
-        Ok(Some(Machine {
-            id: host.name.to_string(),
-            differences: Vec::new(),
-        }))
+    async fn plan(&self, _: &Required) -> Result<Machines> {
+        Ok(Machines::default())
     }
 
-    async fn create(
+    async fn apply(
         &self,
-        host: &Host,
-        _: &Image,
-        _: &Credential<identity::Host>,
-    ) -> Result<Machine> {
-        Err(Error::Unreachable {
-            host: host.name.clone(),
-        })
+        _: &Required,
+        _: &Name,
+        _: &Change,
+        _: Option<Boot<'_>>,
+    ) -> Result<Outcome> {
+        Ok(Outcome::Left(String::from(
+            "a machine that exists is never changed",
+        )))
     }
 
     async fn reach(&self, host: &Host) -> Result<Reach> {
@@ -125,12 +143,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_existing_machine_is_observed_and_never_created() {
+    async fn an_existing_machine_is_never_changed() {
         let driver: Box<dyn Driver> = Box::new(Existing);
-        let machine = driver.observe(&host()).await.unwrap().unwrap();
-        assert_eq!(machine.id, "laptop");
+        let host = host();
+        let required = Required {
+            locket: crate::Locket {
+                name: "dev".parse().unwrap(),
+                id: Seed::<Root>::generate().child(&"dev".parse().unwrap()).id(),
+            },
+            requirements: Requirements::default(),
+            hosts: BTreeMap::from([(host.name.clone(), host.clone())]),
+        };
+        assert_eq!(driver.plan(&required).await.unwrap(), Machines::default());
         assert!(matches!(
-            driver.reach(&host()).await,
+            driver.reach(&host).await,
             Err(Error::Unreachable { .. })
         ));
     }
