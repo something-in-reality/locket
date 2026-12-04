@@ -1,7 +1,7 @@
 # What the host's system states to the rest of the locket, system.build.configuration, linked
 # from its toplevel as `configuration.json`: `units`, each unit by name with its service and grant;
 # `requirements`, provider::Requirements; what it was composed from: its `modules`, `users` and
-# `files`, each secret its services read by its kind, each input of the locket's flake by its
+# `files`, each secret its services read by its kind, the names its users read as `user-secrets`, each input of the locket's flake by its
 # short revision, and `sources`, the store path of each part and managed file by its path in the
 # declaration; and what each class adds under `locket.configuration`. build::System reads it.
 #
@@ -114,7 +114,8 @@ in
       ) cfg.opened.services;
       inputs = lib.mapAttrs (_: revision) inputs;
       sources = lib.genAttrs paths (path: "${source path}");
-    };
+    }
+    // lib.optionalAttrs (cfg.secrets != { }) { user-secrets = lib.attrNames cfg.secrets; };
     assertions = map (message: {
       assertion = false;
       inherit message;
