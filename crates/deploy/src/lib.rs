@@ -60,10 +60,11 @@ use declaration::{Class, MEMBERSHIP, Membership, Secret};
 use futures_util::future::{join_all, select_ok, try_join_all};
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use identity::{EndpointId, Host, Id, Name, RelayUrl, Root, Seed};
+use iroh::Endpoint;
 use iroh::protocol::Router;
 use iroh_blobs::api::TempTag;
 use log::{Batch, Log, Record};
-use nix::{Daemon, Derivation, System};
+use nix::{Daemon, Derivation, StorePath, System};
 use object::Store;
 use protocol::fold::Ref;
 use protocol::{Build, Change, Closure, Declaration, Diagnostic, Folds, Outcome};
@@ -653,11 +654,11 @@ async fn observe<'a>(opened: Opened<'a>, evaluate: &impl Evaluate, live: &Live) 
     };
     let newest = (folds.as_ref())
         .and_then(|folds| (folds.borrow().declaration()).map(|newest| newest.payload.clone()));
-    let store = Store::memory(reach.endpoint());
+    let mut provided = Provided::new(reach.endpoint());
     let adding = async {
-        let (hosts, held) = add(hosts, newest.as_ref(), &store, daemon).await?;
+        let hosts = add(hosts, newest.as_ref(), &mut provided, daemon).await?;
         let configurations = configurations(&hosts, newest.as_ref(), daemon).await;
-        Ok::<_, anyhow::Error>((hosts, held, configurations))
+        Ok::<_, anyhow::Error>((hosts, configurations))
     };
     let (accounts, added) = tokio::join!(accounts(Some(required)), adding);
     let guests: BTreeSet<Name> = (mac.iter())
@@ -669,7 +670,7 @@ async fn observe<'a>(opened: Opened<'a>, evaluate: &impl Evaluate, live: &Live) 
     let created: BTreeSet<Name> =
         (created.chain(accounts.iter().flat_map(Accounts::created))).collect();
     let machines = async {
-        let (hosts, held, configurations) = added?;
+        let (hosts, configurations) = added?;
         let observed = Observed {
             hosts,
             configurations,
@@ -689,8 +690,7 @@ async fn observe<'a>(opened: Opened<'a>, evaluate: &impl Evaluate, live: &Live) 
             reach,
             credentials,
             daemon,
-            store,
-            held,
+            provided,
             mac,
             disks,
             log,
@@ -776,7 +776,7 @@ async fn evaluated(
 
 /// Returns each of `hosts` with its build, kept from `newest`, the newest `Declaration`, where
 /// that builds the same system ([`reuse`]), which the store hosts hold, and otherwise added to
-/// `store` in order through `daemon`, with the tags holding what was added.
+/// `provided` in order through `daemon`.
 ///
 /// # Errors
 ///
@@ -790,22 +790,18 @@ async fn add(
         Requirements,
     )>,
     newest: Option<&Declaration>,
-    store: &Store,
+    provided: &mut Provided,
     daemon: &mut Daemon,
-) -> Result<(Vec<(Name, Id<Host>, Build, Requirements)>, Vec<TempTag>)> {
+) -> Result<Vec<(Name, Id<Host>, Build, Requirements)>> {
     let mut built = Vec::new();
-    let mut held = Vec::new();
     for (host, id, builder, derivation, required) in hosts {
         let named = newest.and_then(|newest| newest.builds().get(&id));
         let build = match reuse(named, &derivation, builder) {
             Some(build) => build,
             None => {
-                let drv = derivation.drv_path();
-                let added = closure::add(store, drv, daemon).await;
-                let added = added.with_context(|| format!("failed to add `{drv}` to the store"));
-                let (closure, tag) =
-                    added.with_context(|| format!("failed to add host `{host}` to the store"))?;
-                held.push(tag);
+                let closure = provided.add(derivation.drv_path(), daemon).await;
+                let closure =
+                    closure.with_context(|| format!("failed to add host `{host}` to the store"))?;
                 Build {
                     derivation,
                     closure,
@@ -815,7 +811,7 @@ async fn add(
         };
         built.push((host, id, build, required));
     }
-    Ok((built, held))
+    Ok(built)
 }
 
 /// Returns the configurations of the system `newest` names and of the one declared, for each of
@@ -951,7 +947,7 @@ impl Plan {
 }
 
 /// What the machines section acts through once planned: the locket, its reach and its hosts'
-/// credentials, the local nix daemon, the closures it added, held in a store in memory, this Mac
+/// credentials, the local nix daemon, the closures it provides, this Mac
 /// as its darwin host, the disks it writes images with, and the log with its folds when the log
 /// answered the plan.
 struct Machines<'a> {
@@ -959,8 +955,7 @@ struct Machines<'a> {
     reach: &'a Reach,
     credentials: &'a Credentials<'a>,
     daemon: &'a mut Daemon,
-    store: Store,
-    held: Vec<TempTag>,
+    provided: Provided,
     mac: Option<Mac<'a>>,
     disks: Option<&'a Disks<'a>>,
     log: Log,
@@ -1039,14 +1034,12 @@ impl Machines<'_> {
         // not hold is not its to serve, so its failure to add is dropped.
         let kept = kept(record, newest.map(|newest| &newest.payload));
         for build in &kept {
-            let drv = build.derivation.drv_path();
-            if let Ok((_, tag)) = closure::add(&self.store, drv, self.daemon).await {
-                self.held.push(tag);
-            }
+            self.provided
+                .add(build.derivation.drv_path(), self.daemon)
+                .await
+                .ok();
         }
-        let router = Router::builder(self.reach.endpoint().clone())
-            .accept(object::ALPN, self.store.clone())
-            .spawn();
+        let router = self.provided.serve(self.reach.endpoint());
         let closures = added(record, &kept);
         let planned = newest.map(|newest| newest.offset);
         let committed = (self.log.writer())
@@ -1066,7 +1059,7 @@ impl Machines<'_> {
 
         // A delivery not seen is no failure: the hosts fetch from this process's store while the
         // follow runs, and their records decide the outcome.
-        match hold(&self.store, &store_hosts, &closures).await {
+        match hold(&self.provided.store, &store_hosts, &closures).await {
             Ok(store_host) => {
                 tracing::info!(%store_host, closures = closures.len(), "store host holds closures");
             }
@@ -1083,7 +1076,7 @@ impl Machines<'_> {
         let mut report = Report::new(appended, waiting.into_iter());
         let followed = Followed { folds, diagnostics };
         let outcome = report::follow(&mut report, live, table, followed, interrupt).await?;
-        drop(self.held);
+        drop(self.provided);
         // The outcome is the records'; a router that fails to stop changes none of them.
         router.shutdown().await.ok();
         let left = unreported.iter().map(|_| Mark::Working);
@@ -1146,6 +1139,39 @@ impl Machines<'_> {
             return Err(Refusal::Unread.into());
         }
         Ok(folds)
+    }
+}
+
+/// Closures this process provides on its endpoint from a store in memory, each added from nix's
+/// store and held until this is dropped, served once [`Provided::serve`] spawns the router.
+pub(crate) struct Provided {
+    store: Store,
+    held: Vec<TempTag>,
+}
+
+impl Provided {
+    /// Returns an empty store on `endpoint`.
+    pub(crate) fn new(endpoint: &Endpoint) -> Provided {
+        Provided {
+            store: Store::memory(endpoint),
+            held: Vec::new(),
+        }
+    }
+
+    /// Adds the closure of `drv` from `daemon`'s store, and returns it.
+    pub(crate) async fn add(&mut self, drv: &StorePath, daemon: &mut Daemon) -> Result<Closure> {
+        let added = closure::add(&self.store, drv, daemon).await;
+        let (closure, tag) =
+            added.with_context(|| format!("failed to add `{drv}` to the store"))?;
+        self.held.push(tag);
+        Ok(closure)
+    }
+
+    /// Serves the store on `endpoint` until the router returned shuts down or drops.
+    pub(crate) fn serve(&self, endpoint: &Endpoint) -> Router {
+        Router::builder(endpoint.clone())
+            .accept(object::ALPN, self.store.clone())
+            .spawn()
     }
 }
 
@@ -1458,20 +1484,21 @@ pub(crate) mod tests {
         };
         let derivation = instantiate("x86_64");
         let other = instantiate("aarch64");
-        let endpoint = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+        let endpoint = Endpoint::builder(iroh::endpoint::presets::Minimal)
             .relay_mode(iroh::RelayMode::Disabled)
             .bind()
             .await
             .expect("an endpoint");
-        let store = Store::memory(&endpoint);
-        let (closure, _tag) = closure::add(&store, derivation.drv_path(), &mut evaluated.daemon)
-            .await
-            .expect("the closure");
+        let mut provided = Provided::new(&endpoint);
+        let closure = provided
+            .add(derivation.drv_path(), &mut evaluated.daemon)
+            .await;
+        let closure = closure.expect("the closure");
 
         let mut installed = TestStore::new().await;
         closure::install(
             closure,
-            Some(&store),
+            Some(&provided.store),
             &endpoint,
             [],
             &mut installed.daemon,

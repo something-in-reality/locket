@@ -27,20 +27,18 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use declaration::Membership;
 use declaration::{Locket, Machine};
 use identity::{EndpointId, Name, Root, Seed};
-use iroh::protocol::Router;
 use iroh_blobs::{Hash, HashAndFormat};
 use log::{Batch, Log, Offset, Record};
 use nix::{Building, Daemon, Derivation, Output as _, Platform, StorePath};
-use object::Store;
 use protocol::job::{self, Job, Jobs, Run, Runs, State, Target};
 use protocol::{Declaration, Topology};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::time::Instant;
 
-use crate::Waited;
 use crate::create::Disks;
 use crate::reach::{self, Reach};
 use crate::render::Help;
+use crate::{Provided, Waited};
 
 /// How long a submitted job waits for a builder to take it while no builder of its platform runs
 /// another job.
@@ -97,33 +95,22 @@ pub async fn outputs(
 ///
 /// An output failing to evaluate, and outputs of more than one platform.
 async fn evaluate(outputs: &[String]) -> Result<(Platform, Vec<Derivation<StorePath>>)> {
-    let mut evaluated: Vec<(Derivation<StorePath>, Platform)> = Vec::new();
+    let mut derivations = Vec::new();
+    let mut platform = None;
     for output in outputs {
-        let derivation = nix::installable::<StorePath>(output)
-            .await
-            .with_context(|| format!("failed to evaluate `{output}`"))?;
-        evaluated.push(derivation);
+        let evaluated = nix::installable::<StorePath>(output).await;
+        let (derivation, of) =
+            evaluated.with_context(|| format!("failed to evaluate `{output}`"))?;
+        let first = *platform.get_or_insert(of);
+        if of != first {
+            bail!(Help::new(
+                format!("`{output}` builds on {of} and `{}` on {first}", outputs[0]),
+                "build one platform's outputs at a time"
+            ));
+        }
+        derivations.push(derivation);
     }
-    let platform = evaluated.first().map(|(_, platform)| *platform);
-    let platform = platform.context("no output to build")?;
-    if let Some(((_, other), output)) =
-        (evaluated.iter().zip(outputs)).find(|((_, of), _)| *of != platform)
-    {
-        bail!(Help::new(
-            format!(
-                "`{output}` builds on {other} and `{}` on {platform}",
-                outputs[0]
-            ),
-            "build one platform's outputs at a time"
-        ));
-    }
-    Ok((
-        platform,
-        evaluated
-            .into_iter()
-            .map(|(derivation, _)| derivation)
-            .collect(),
-    ))
+    Ok((platform.context("no output to build")?, derivations))
 }
 
 /// Builds the image a new machine for `name` boots, a host of `declaration`, whose directory is
@@ -329,22 +316,17 @@ async fn remotely(
     daemon: &mut Daemon,
 ) -> Result<Realised> {
     let (log, _) = reach.log();
-    let store = Store::memory(reach.endpoint());
-    let _router = Router::builder(reach.endpoint().clone())
-        .accept(object::ALPN, store.clone())
-        .spawn();
-    let mut held = Vec::new();
+    let mut provided = Provided::new(reach.endpoint());
     let mut targets = Vec::new();
     for derivation in derivations {
-        let (closure, tag) = closure::add(&store, derivation.drv_path(), daemon)
-            .await
-            .with_context(|| format!("failed to add `{}` to the store", derivation.drv_path()))?;
-        held.push(tag);
+        let closure = provided.add(derivation.drv_path(), daemon).await?;
+        let derivation = derivation.clone();
         targets.push(Target {
-            derivation: derivation.clone(),
+            derivation,
             closure,
         });
     }
+    let _router = provided.serve(reach.endpoint());
     let folds = tokio::try_join!(
         log.fold::<Job, Jobs, _>(Jobs::insert),
         log.fold::<Run, Runs, _>(Runs::insert),
@@ -412,11 +394,11 @@ async fn remotely(
     };
     let fetched = async {
         if build_log != Hash::EMPTY {
-            store
+            (provided.store)
                 .fetch(HashAndFormat::raw(build_log), [builder])
                 .await
                 .with_context(|| format!("failed to fetch the build log from `{name}`"))?;
-            let bytes = store
+            let bytes = (provided.store)
                 .get_bytes(build_log)
                 .await
                 .context("failed to read the build log")?;
@@ -438,7 +420,6 @@ async fn remotely(
                     format!("failed to fetch `{}` from `{name}`", derivation.out_path())
                 })?;
         }
-        drop(held);
         anyhow::Ok(Realised::Built)
     };
     match crate::wait(fetched, None, interrupted).await {
