@@ -1,26 +1,21 @@
-//! `locket-builder`: the core's unit `builder` ([`Builder`]), which runs the locket's build jobs
-//! of its host's platform ([`control::job`](client::control::job)), on a NixOS host under systemd and on a Mac under
-//! launchd.
+//! `locket-builder`, the core's unit `builder` ([`Builder`]): it runs the locket's build jobs
+//! ([`control::job`](client::control::job)) of its host's platform, on a NixOS host under systemd
+//! and on a Mac under launchd.
 //!
-//! The builder folds the `declaration`, `job` and `run` topics. Its platform is its host's, as the
-//! newest `Declaration` names it, by which `control` matches jobs to builders. It runs again each
-//! job it took and has yet to finish, then takes the oldest open job of its platform, appending its `Taken` run conditional
-//! on the `run` topic's newest record: of builders racing for a job one takes it, and a conflict
-//! sends the others back to the folds. For each target it installs the `.drv` file's closure from
-//! the topology's providers and the job's submitter into nix's store, unless the store holds the
-//! output or the `.drv` file, and builds it through the nix daemon, writing each line of the
-//! build's log to a file of the job. It then adds the log and each output's closure to its blob
-//! store and appends the `Finished` run.
+//! [`Builder::run`] folds the `declaration`, `job` and `run` topics. The builder's platform is its
+//! host's, as the newest `Declaration` names it. It resumes each job it took and has yet to
+//! finish, then takes the oldest open job of its platform by appending a `Taken` run conditional
+//! on the `run` topic's newest record, so of builders racing for a job one takes it.
 //!
-//! A job withdrawn while it runs is left, its run finished with the withdrawal. A job whose
-//! `.drv` closure no provider serves, as when its submitter has gone, finishes failed with that
-//! cause. The builder holds a finished run's log and outputs in its blob store for
-//! `client::blob::UNNAMED` once its `Run` is appended
-//! ([`client::blob::Store::keep_unnamed`]): the run names them,
-//! and each store host keeps what the log names of a host's system and fetches it from the
-//! builder, one of the topology's providers, meanwhile.
+//! For each target it installs the `.drv` file's closure from the topology's providers and the
+//! job's submitter, unless nix's store holds the output or the `.drv` file, and builds it through
+//! the nix daemon, writing the build log to a file of the job. It then adds the log and each
+//! output's closure to its blob store, appends the `Finished` run, and holds them for
+//! `client::blob::UNNAMED` ([`client::blob::Store::keep_unnamed`]) while the store hosts fetch
+//! what the run names. A job withdrawn while it runs finishes with the withdrawal; a job whose
+//! `.drv` closure no provider serves finishes failed with that cause.
 //!
-//! The builder's directory holds the running job's files alone: its log and its outputs' links,
+//! The builder's directory holds the running job's files alone: its log, and its outputs' links,
 //! which root each output in nix's store until its closure is added.
 
 mod error;
