@@ -281,13 +281,36 @@
             ]
           ];
 
-        # The Mac composes through nix-darwin: its configuration holds no unit and its users'
-        # homes are below /Users.
+        # The Mac composes through nix-darwin: its configuration holds no unit, its users' homes
+        # are below /Users, and launchd runs the launcher as root, whose child is `locket-daemon`,
+        # logging to /Library/Logs.
         darwin =
           let
             laptop = fixture.laptop.config;
+            daemon = laptop.launchd.daemons.locket.serviceConfig;
+            command = lib.last daemon.ProgramArguments;
           in
           holds "darwin" [
+            [
+              "launchd label"
+              (daemon.Label == "org.nixos.locket")
+            ]
+            [
+              "root"
+              (!(daemon ? UserName))
+            ]
+            [
+              "launcher"
+              (lib.hasInfix "-locket-launcher/bin/Locket /nix/store/" command)
+            ]
+            [
+              "daemon"
+              (lib.hasInfix "/bin/locket-daemon --config /nix/store/" command)
+            ]
+            [
+              "log path"
+              (daemon.StandardErrorPath == "/Library/Logs/locket.log")
+            ]
             [
               "units"
               (composed.laptop.units == { })

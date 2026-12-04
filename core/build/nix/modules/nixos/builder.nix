@@ -39,6 +39,8 @@ in
         ExecStart = lib.getExe' cfg.package "locket-builder";
         User = "locket-builder";
         Group = "locket-builder";
+        # The builder's blob store, and the running job's log and out-links.
+        StateDirectory = "locket-builder";
         Restart = "always";
         RestartSec = "5s";
       };
