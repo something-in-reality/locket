@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
   "core/*",
+  "modules/*",
   "bin/launcher",
 ]
 
@@ -52,6 +53,8 @@ toml = "1.2.1"
 ignore = "0.4"
 # Inline snapshots of the text a person reads.
 expect-test = "1"
+# A disk image's partitions, read from its GUID partition table.
+gpt = "4"
 # A built image's ESP and the credential's volume, as FAT.
 fatfs = { version = "0.3.6", default-features = false, features = ["std", "alloc"] }
 fscommon = "0.1"
