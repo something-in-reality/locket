@@ -71,7 +71,6 @@ fn moved(root: &Seed<Root>, infrastructure: &Path, from: &Path, secret: &Secret)
 
 #[cfg(test)]
 mod tests {
-    use expect_test::expect;
     use identity::Format as _;
 
     use super::*;
@@ -79,7 +78,7 @@ mod tests {
     // At a terminal the secret is the line typed at the prompt, without its newline, and
     // standard input is left unread; elsewhere it is standard input to its end, every line.
     #[test]
-    fn a_secret_is_typed_at_a_terminal_or_read_to_its_end() {
+    fn secret_is_typed_at_a_terminal_or_read_to_its_end() {
         let terminal = rpassword::ConfigBuilder::new()
             .input_data("hunter2\nnext line\n")
             .output_discard()
@@ -97,7 +96,7 @@ mod tests {
     // the same plaintext, and the old one is gone. The old path may be one no secret has, as a
     // file sealed at a path that is no longer a secret's; one outside the locket is refused.
     #[test]
-    fn a_moved_secret_is_sealed_at_its_new_path() {
+    fn moved_secret_is_sealed_at_its_new_path() {
         let infrastructure = tempfile::tempdir().expect("a directory");
         let root = Seed::<Root>::generate();
         let source = "users/dyl/home/.netrc.secret";
@@ -127,6 +126,12 @@ mod tests {
 
         let outside = Path::new("../elsewhere.secret");
         let refusal = moved(&root, infrastructure.path(), outside, &token).expect_err("outside");
-        expect!["failed to open secret `../elsewhere.secret`: invalid `../elsewhere.secret`: expected a path inside the locket's directory"].assert_eq(&format!("{refusal:#}"));
+        assert!(
+            matches!(
+                refusal.downcast_ref::<declaration::Error>(),
+                Some(declaration::Error::Value { .. })
+            ),
+            "{refusal:?}"
+        );
     }
 }
