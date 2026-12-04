@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use identity::{Credential, Id, Name, Names, Root, Sealed, Seed};
+use identity::{Credential, Id, Name, Names, Root, Seed};
 use nix::{FileSystemObject, FlakeRef};
 use zeroize::Zeroizing;
 
@@ -46,7 +46,6 @@ pub struct Locket {
     store: Vec<Name>,
     hosts: BTreeMap<Name, Host>,
     secrets: Vec<Secret>,
-    log: Sealed,
     directory: FileSystemObject,
 }
 
@@ -110,8 +109,7 @@ impl Locket {
         }
         let store = document.roles.store.clone();
         Ok(Locket {
-            log: locket.seal_log(&store[0]),
-            pinned: Pinned::derive(&locket, declared.relay.clone()),
+            pinned: Pinned::derive(&locket, &store, declared.relay.clone()),
             nixpkgs: declared.nixpkgs.clone(),
             nix_darwin: declared.nix_darwin.clone(),
             modules: manifest
@@ -179,17 +177,11 @@ impl Locket {
         &self.modules
     }
 
-    /// Returns the hosts that hold the log and the blob store, `[roles] store`: the first holds
+    /// Returns the hosts that hold the log and the blob store, `[roles] store`: the first leads
     /// the log.
     #[must_use]
     pub fn store(&self) -> &[Name] {
         &self.store
-    }
-
-    /// Returns the log's seed sealed to the first `store` host.
-    #[must_use]
-    pub fn log(&self) -> &Sealed {
-        &self.log
     }
 
     /// Returns every host, in the order of their names.
@@ -227,7 +219,7 @@ impl Locket {
         Accounts::new(&self.top, &self.directory)
     }
 
-    /// Mints the credential `host` boots with, under `root`.
+    /// Mints the credential `host` boots with, under `root`, naming the `store` hosts.
     ///
     /// # Errors
     ///
@@ -238,6 +230,11 @@ impl Locket {
             locket: self.name.clone(),
             host: host.name.clone(),
         };
-        Ok(Credential::new(root, names, self.pinned.relay.clone()))
+        Ok(Credential::new(
+            root,
+            names,
+            &self.store,
+            self.pinned.relay.clone(),
+        ))
     }
 }
