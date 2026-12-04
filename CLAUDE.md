@@ -436,6 +436,7 @@ core/declaration/   the locket's file, the tree walk, secrets, accounts/ handed 
 core/build/         the generated flake, evaluation, each host's configuration.json, images
 core/build/nix/     lib.compose, lib.locket, lib.outputs, lib.modules, the core's options, the NixOS and darwin modules
 bin/launcher/       `Locket`, launchd's daemon on a Mac: runs the process, forwards SIGTERM; TCC names it
+modules/accounts/   the Provider of Cloudflare's, GitHub's, Google Cloud's and Resend's accounts; the Driver `google-cloud`; cost; `locket-token`
 nix/                locket's packages, checks and development shell
 ```
 
@@ -549,21 +550,46 @@ on a Mac), which follows the log, switches the host and reports what it runs.
 ### How a machine comes to exist
 
 One way for each place a host runs: a Mac by `deploy` on it, a machine of its own from
-`locket build image`, a guest by `deploy` on its Mac, a cloud host by `deploy`'s accounts section
-(`core/deploy/src/create.rs`). A new NixOS host boots the base image and converges from it, unless
-it is the bootstrap; images and guests are `build`'s.
+`locket build image`, a guest by `deploy` on its Mac, a cloud host by the driver of its machine's
+kind (`accounts::Compute` for `google-cloud`). A new NixOS host boots the base image and converges
+from it, unless it is the bootstrap; images and guests are `build`'s.
+
+### Accounts
+
+`modules/accounts` is one `provider::Provider`, `accounts::Accounts`, over every account of
+`accounts/`, and one `provider::Driver`, `accounts::Compute`, of the machines of kind
+`google-cloud`. The provider maps what the locket requires onto its accounts in one place
+(`accounts`'s `locket`): a name to an address record in the zone that holds it, of its host's
+Compute address; a record to a record there; a host's ports to its instance's firewall rule; a
+bucket to a bucket of the locket's project with the workload identity pool and provider its
+service's tokens pass; `[locket] bucket = { google-cloud = { project } }` to the bucket
+`<project>-<locket>` and its store hosts' service account. What a requirement asks that no account
+holds is a note and left out of the plan's `satisfies`, which `deploy` refuses; what no account may
+hold as stated (one name of two hosts, a record twice) refuses the plan. A zone's settings, an
+organization's repositories and a Resend team's domains are their account files' own. Each kind of
+object is an engine kind (`accounts`'s `engine`), planned and applied once over typed state.
+
+The driver makes an instance from the host's image, kept in the project as `<locket>-<digest>`, or
+from the snapshot its table restores, with the host's credential on a volume its first boot takes;
+the provider holds a made instance to its table in place, deletes one to replace it, and deletes
+the instance of a host the locket no longer has.
+
+A host's service writes a bucket through `modules/accounts/nix/module.nix`: the host's `"p256"`
+secret of the bucket's name, and an `external_account` credential whose executable, `locket-token`,
+signs a token Google's STS exchanges. The project and its number are `locket.google-cloud`'s,
+set by a part.
 
 ### Google Cloud objects
 
 A project holds a chain's lockets: each object is named after its locket and marked with its id,
-and everything else of a managed kind is removed (`provision`'s `google_cloud`).
+everything else of a managed kind is removed, and another locket's objects are left.
 
-A cloud host's `system` table may state `snapshots = { every, keep }`: a snapshot schedule, a
-Compute Engine resource policy attached to its boot disk, whose retention deletes each snapshot,
-also once the disk is gone. A schedule no host declares is kept until its last snapshot expires,
-since a deleted schedule's snapshots stay for good. `restore = "<snapshot>"` makes the host's
-instance from that snapshot: an instance whose disk was not made from it is replaced, and one
-whose disk was is unchanged, so the key may stay or go once the host runs.
+A host's `machine = { google-cloud = { .. } }` may state `snapshots = { every, keep }`: a snapshot
+schedule, a Compute Engine resource policy attached to its boot disk, whose retention deletes each
+snapshot, also once the disk is gone. A schedule no host declares is kept until its last snapshot
+expires, since a deleted schedule's snapshots stay for good. `restore = "<snapshot>"` makes the
+host's instance from that snapshot: an instance whose disk was not made from it is replaced, and
+one whose disk was is unchanged, so the key may stay or go once the host runs.
 
 A snapshot is crash-consistent: the disk as a power cut would leave it (Hyperdisk takes no
 guest flush). Each store on it recovers as from a crash: the log holds every batch it
@@ -623,7 +649,7 @@ runs; the next `deploy` brings them forward.
    the images of the machines it creates.
 3. It creates absent machines. A request naming a service account it has just made is sent
    again, for up to a minute, while Google's other APIs refuse the account as nonexistent
-   (`provision::http::SETTLING`). A
+   (`accounts`'s `http::SETTLING`). A
    store host whose instance it created, replaced or set is asked again every 2 seconds, for up
    to `deploy::QUIET`, while it does not answer.
 4. It publishes: appends the `Declaration` and serves each derivation's closure until a store
@@ -689,7 +715,7 @@ the credentials of its environment and no provider named (`blob::Bucket::open`).
 then the system of record for the locket's blobs, and the disk of each store host that reaches it
 is a cache of it, evicting blobs the bucket holds and no reader holds, least recently read first,
 while free space is under `blob::Bucket`'s `min_free` (`blob`). `deploy`
-declares the bucket with the store hosts' service account (`provision`'s `google_cloud`) and never
+declares the bucket with the store hosts' service account (`accounts`'s `google_cloud`) and never
 removes it: without the key the plan removes the service account, and the project's read notes the
 bucket. Any other host, and every host of a locket that declares no bucket, has none: its disk is
 the backing store.
@@ -799,7 +825,7 @@ the machine it runs on.
 | Kind of host | A class in `core/build/nix/compose.nix` with its `modules/<class>/`, and a `Platform` in `daemon` |
 | Role | A variant of `declaration::Role`, its `Definition` (what it does, what it requires of a host and of the locket, what it enables, when it is needed) and the hosts it admits; a refused host prints that definition |
 | Record | A `log::Payload` with its topic, its writers by `control::Admission`'s core rule, and its decisions on `control::fold::Ref`, or, for a topic folded apart as `progress` is, pure functions beside its fold |
-| Provider | A module of `provision` implementing `engine::Provider`, a file per `engine::Kind`, and its arm in `provision::open` |
+| Provider of an account `accounts/` holds | A module of `modules/accounts` implementing `engine::Provider`, a file per `engine::Kind`, its name in `accounts::provider` and its arm in `Accounts::engine` |
 | Kind of object a provider holds | A file implementing `engine::Kind` and its `Kinds::with` line in its provider's `kinds()` |
 | Secret a NixOS unit reads | `modules/<module>/<part>/secrets/<name>.secret` and `systemd.services.<unit>.secrets.<name> = "sealed"`, or `"derived"`, `"ed25519"` or `"p256"` with no file (`core/build/nix/modules/nixos/secrets.nix`) |
 | Device a guest's hypervisor gives it | An option of `core/build/nix/modules/devices.nix`, its key in `core/build/nix/modules/darwin/guests.nix`, and its words in `SystemConfiguration::changes` |
