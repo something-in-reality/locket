@@ -1122,12 +1122,7 @@ mod tests {
     ) -> Option<(http::StatusCode, String)> {
         use http_body_util::BodyExt as _;
 
-        let provider = identity::tls::provider();
-        let config = rustls::ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .expect("TLS")
-            .with_root_certificates(roots.clone())
-            .with_no_client_auth();
+        let config = identity::tls::client(roots.clone());
         let tls = tokio_rustls::TlsConnector::from(Arc::new(config));
         let tcp = tokio::net::TcpStream::connect(https)
             .await

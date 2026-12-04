@@ -215,11 +215,7 @@ async fn a_request_reaches_its_app_on_the_host_that_runs_it() {
     let (http_address, https_address) = (at[&80], at[&443]);
     let serving = tokio::spawn(edge.serve(bound));
 
-    let mut config = rustls::ClientConfig::builder_with_provider(identity::tls::provider())
-        .with_safe_default_protocol_versions()
-        .expect("TLS")
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let mut config = identity::tls::client(roots);
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     let client = Client {
         tls: TlsConnector::from(Arc::new(config.clone())),

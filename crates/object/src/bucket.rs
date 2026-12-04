@@ -74,13 +74,8 @@ impl HttpConnector for Connector {
     fn connect(&self, _: &ClientOptions) -> object_store::Result<HttpClient> {
         let roots =
             rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let tls = rustls::ClientConfig::builder_with_provider(identity::tls::provider())
-            .with_safe_default_protocol_versions()
-            .expect("the provider supports rustls' default protocol versions")
-            .with_root_certificates(roots)
-            .with_no_client_auth();
         let client = reqwest::Client::builder()
-            .tls_backend_preconfigured(tls)
+            .tls_backend_preconfigured(identity::tls::client(roots))
             .connect_timeout(CONNECT)
             .read_timeout(READ)
             .build()

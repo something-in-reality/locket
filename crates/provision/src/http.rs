@@ -31,13 +31,8 @@ pub(crate) fn agent() -> String {
 /// with the Mozilla roots, each request bounded and naming locket as its agent.
 pub(crate) fn client() -> reqwest::Client {
     let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let tls = rustls::ClientConfig::builder_with_provider(identity::tls::provider())
-        .with_safe_default_protocol_versions()
-        .expect("the provider supports rustls' default protocol versions")
-        .with_root_certificates(roots)
-        .with_no_client_auth();
     reqwest::Client::builder()
-        .tls_backend_preconfigured(tls)
+        .tls_backend_preconfigured(identity::tls::client(roots))
         .user_agent(agent())
         .connect_timeout(CONNECT)
         .timeout(REQUEST)

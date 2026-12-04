@@ -2,7 +2,7 @@
 # process default, and the providers are built and installed in `identity::tls` alone.
 # `allow-invalid`: a crate that does not depend on the path's crate has nothing to refuse.
 disallowed-methods = [
-  { path = "rustls::ClientConfig::builder", reason = "takes the process default provider; use `builder_with_provider` with a provider of `identity::tls`", allow-invalid = true },
+  { path = "rustls::ClientConfig::builder", reason = "takes the process default provider; use `identity::tls::client`", allow-invalid = true },
   { path = "rustls::ServerConfig::builder", reason = "takes the process default provider; use `builder_with_provider` with a provider of `identity::tls`", allow-invalid = true },
   { path = "rustls::crypto::CryptoProvider::install_default", reason = "the process default is `identity::tls::install`'s", allow-invalid = true },
   { path = "rustls::crypto::aws_lc_rs::default_provider", reason = "the providers are `identity::tls`'s", allow-invalid = true },

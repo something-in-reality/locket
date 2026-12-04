@@ -15,10 +15,11 @@ use crate::error::{Error, Result};
 /// A locket's relay, as the [`Preset`] of each of its endpoints, a host's and a `locket`
 /// process's alike.
 ///
-/// Every endpoint's TLS is [`identity::tls::quic_provider`]'s. Without a declared relay the locket runs on iroh's [`presets::N0`]: n0's
-/// relays and address lookup. With one, every endpoint homes on that relay alone, so an endpoint's
-/// address is its id and the relay's URL: the preset resolves every id without a lookup service
-/// and publishes nothing. Endpoints still move to a direct path through the relay, as with n0's.
+/// Every endpoint's TLS is [`identity::tls::quic_provider`]'s. Without a declared relay the
+/// locket runs on iroh's [`presets::N0`]: n0's relays and address lookup. With one, every endpoint
+/// homes on that relay alone, so an endpoint's address is its id and the relay's URL: the preset
+/// resolves every id without a lookup service and publishes nothing. Endpoints still move to a
+/// direct path through the relay, as with n0's.
 ///
 /// # Examples
 ///

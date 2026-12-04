@@ -5492,7 +5492,6 @@ dependencies = [
  "jiff 1.0.1",
  "log 0.0.0",
  "nix 0.0.0",
- "rustls",
  "semver",
  "serde",
  "serde_json",

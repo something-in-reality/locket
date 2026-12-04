@@ -1,11 +1,12 @@
-//! The TLS providers of every connection locket makes: [`provider`] over TCP, [`quic_provider`]
-//! for iroh's endpoints, and [`install`], which makes [`provider`] rustls's process default for
-//! the dependencies that build their own TLS.
+//! The TLS providers of every connection locket makes: [`provider`] over TCP, with [`client`] its
+//! client configuration, [`quic_provider`] for iroh's endpoints, and [`install`], which makes
+//! [`provider`] rustls's process default for the dependencies that build their own TLS.
 
 use std::sync::Arc;
 
 use rustls::crypto::CryptoProvider;
 use rustls::crypto::aws_lc_rs::{self, kx_group};
+use rustls::{ClientConfig, RootCertStore};
 
 /// Returns the TLS provider of every connection locket makes and accepts over TCP: the gateway's
 /// HTTPS and ACME, the providers' APIs and the bucket's.
@@ -22,6 +23,17 @@ pub fn provider() -> Arc<CryptoProvider> {
         kx_groups: vec![kx_group::X25519MLKEM768, kx_group::X25519],
         ..aws_lc_rs::default_provider()
     })
+}
+
+/// Returns the configuration of a TLS client over TCP: [`provider`] with rustls's default protocol
+/// versions, trusting `roots`, without a client certificate.
+#[must_use]
+pub fn client(roots: RootCertStore) -> ClientConfig {
+    ClientConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .expect("the provider supports rustls's default protocol versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth()
 }
 
 /// Returns the TLS provider of iroh's endpoints, their QUIC and their relay connections:
