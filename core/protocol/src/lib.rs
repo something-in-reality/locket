@@ -68,6 +68,13 @@ pub use semver::Version;
 pub use status::Status;
 pub use topology::{Role, Roles, Topology};
 
+/// The prefix a store host and a builder tag the closures of builds under: the `deploy` topic's
+/// path, which no unit is granted, so no unit's tag replaces it.
+pub const CLOSURES: Prefix = Prefix::from_static("deploy");
+
+/// The prefix a builder tags each job's outputs and build log under: the `run` topic's path.
+pub const RUNS: Prefix = Prefix::from_static("run");
+
 /// The core's topics, each a single name whose records are this crate's, and which no unit is
 /// granted for appending.
 pub const TOPICS: [Topic; 7] = [
