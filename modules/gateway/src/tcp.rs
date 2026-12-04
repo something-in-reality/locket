@@ -58,7 +58,8 @@ where
 
 /// The [`ProtocolHandler`] of [`TCP`]: each bidirectional stream from the edge's unit opens with
 /// the PROXY header of a client's connection, whose destination port and authority name a TCP
-/// ingress of the configuration, and is then that connection, delivered behind the header.
+/// ingress of this host, and is then that connection, delivered behind the header where the
+/// ingress takes one.
 #[derive(Debug, Clone)]
 pub(crate) struct Forwarder {
     config: Arc<Config>,
@@ -93,14 +94,17 @@ impl Forwarder {
             .proxied_address()
             .map(|address| address.destination.port());
         let name = header.authority();
-        let mut ingress = self.config.tcp.iter();
+        let ingress = self.config.tcp.iter();
         let ingress = ingress
+            .filter(|tcp| tcp.forwarder.is_none())
             .find(|tcp| Some(tcp.port) == port && Some(tcp.name.as_str()) == name)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no TCP ingress of header"))?;
         let mut encoded = Vec::new();
-        header
-            .encode_v2(&mut encoded)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        if ingress.proxy_protocol {
+            header
+                .encode_v2(&mut encoded)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        }
         let service = deliver(ingress.local, &encoded).await?;
         splice(proxied, service).await;
         Ok(())
@@ -113,7 +117,8 @@ impl ProtocolHandler for Forwarder {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
         let peer = connection.remote_id();
         let edge = self.topology.get();
-        let edge = edge.and_then(|topology| self.config.edge.resolve(&topology.borrow()));
+        let edge = edge.zip(self.config.edge.as_ref());
+        let edge = edge.and_then(|(topology, edge)| edge.resolve(&topology.borrow()));
         if edge != Some(peer) {
             debug!(%peer, "refused {TCP}: not the edge");
             connection.close(NOT_EDGE, b"not the edge");

@@ -25,7 +25,7 @@ use tracing::{debug, warn};
 
 use crate::config::Route;
 use crate::tls::{self, Configs};
-use crate::{Config, DnsName, HTTP, TCP, Tcp, tcp};
+use crate::{Backend, Config, DnsName, HTTP, TCP, Tcp, tcp};
 
 /// The pause after a failed accept, as in axum's `serve`: the error is most often a full table of
 /// file descriptors, which a pause lets drain.
@@ -54,28 +54,58 @@ pub(crate) struct Edge(Arc<Shared>);
 /// What each of the edge's connections reads.
 #[derive(Debug)]
 struct Shared {
-    id: EndpointId,
     config: Arc<Config>,
-    topology: watch::Receiver<Topology>,
     certificates: Configs,
+    connected: watch::Receiver<Option<Arc<Connected>>>,
+}
+
+/// The edge's place in the locket once its unit's client has connected: the topology its
+/// backends resolve in, and a pool of connections of each protocol it forwards on.
+#[derive(Debug)]
+pub(crate) struct Connected {
+    topology: watch::Receiver<Topology>,
     http: ConnectionPool,
     tcp: ConnectionPool,
 }
 
-impl Edge {
-    /// Returns the edge of `config` on `client`'s endpoint, terminating TLS by `certificates`.
-    pub(crate) fn new(client: &Client, config: Arc<Config>, certificates: Configs) -> Edge {
+impl Connected {
+    /// Returns the place of `client`.
+    pub(crate) fn new(client: &Client) -> Connected {
         let endpoint = client.endpoint().get_ref();
         let mut options = connection_pool::Options::default();
         options.connect_timeout = net::ANSWER;
-        Edge(Arc::new(Shared {
-            id: client.id().into(),
-            config,
+        Connected {
             topology: client.topology(),
-            certificates,
             http: ConnectionPool::new(endpoint.clone(), HTTP.as_bytes(), options.clone()),
             tcp: ConnectionPool::new(endpoint.clone(), TCP.as_bytes(), options),
+        }
+    }
+
+    /// Returns the endpoint of `backend` in the newest topology, or `None` while it declares no
+    /// such unit.
+    fn resolve(&self, backend: &Backend) -> Option<EndpointId> {
+        backend.resolve(&self.topology.borrow())
+    }
+}
+
+impl Edge {
+    /// Returns the edge of `config`, terminating TLS by `certificates`, reaching the locket once
+    /// `connected` holds the unit's place in it.
+    pub(crate) fn new(
+        config: Arc<Config>,
+        certificates: Configs,
+        connected: watch::Receiver<Option<Arc<Connected>>>,
+    ) -> Edge {
+        Edge(Arc::new(Shared {
+            config,
+            certificates,
+            connected,
         }))
+    }
+
+    /// Returns the unit's place in the locket, or `None` while its client connects.
+    fn connected(&self) -> Option<Arc<Connected>> {
+        self.0.connected.borrow().clone()
     }
 
     /// Accepts each connection of `listener`, bound to `port`, serving it on its own task; a
@@ -123,35 +153,39 @@ impl Edge {
         }
     }
 
-    /// Forwards `stream`, from `client` to `edge`, to `ingress` behind its PROXY header: to its
-    /// loopback port where its forwarder is this unit, else over a new stream of [`TCP`] to its
-    /// forwarder.
+    /// Forwards `stream`, from `client` to `edge`, to `ingress`: to its loopback port, behind
+    /// its PROXY header where it takes one, for this host's own; else over a new stream of
+    /// [`TCP`] to its forwarder, behind the header that routes it there.
     async fn forward<S>(&self, stream: S, client: SocketAddr, edge: SocketAddr, ingress: &Tcp)
     where
         S: AsyncRead + AsyncWrite + Unpin,
     {
         let header = tcp::header(client, edge, ingress.name.as_str());
-        let forwarder = ingress.forwarder.resolve(&self.0.topology.borrow());
-        let Some(forwarder) = forwarder else {
-            return warn!(name = %ingress.name, forwarder = %ingress.forwarder, "forwarder not declared");
-        };
         let forwarded = async {
-            if forwarder == self.0.id {
-                let local = tcp::deliver(ingress.local, &header).await?;
+            let Some(forwarder) = &ingress.forwarder else {
+                let header = if ingress.proxy_protocol {
+                    &header[..]
+                } else {
+                    &[]
+                };
+                let local = tcp::deliver(ingress.local, header).await?;
                 tcp::splice(stream, local).await;
-            } else {
-                let connection = self.0.tcp.get_or_connect(forwarder).await?;
-                let (mut send, receive) = connection.open_bi().await?;
-                send.write_all(&header).await?;
-                // The pool keeps the connection while its reference lives: until the splice ends.
-                tcp::splice(stream, tokio::io::join(receive, send)).await;
-            }
+                return Ok(());
+            };
+            let connected = self.connected().ok_or("unit `gateway` not connected")?;
+            let peer = connected
+                .resolve(forwarder)
+                .ok_or("forwarder not declared")?;
+            let connection = connected.tcp.get_or_connect(peer).await?;
+            let (mut send, receive) = connection.open_bi().await?;
+            send.write_all(&header).await?;
+            // The pool keeps the connection while its reference lives: until the splice ends.
+            tcp::splice(stream, tokio::io::join(receive, send)).await;
             Ok::<_, BoxError>(())
         };
         if let Err(error) = forwarded.await {
-            let forwarder = &ingress.forwarder;
             let error = Report::new(error.as_ref());
-            warn!(name = %ingress.name, %forwarder, %error, "failed to forward connection");
+            warn!(name = %ingress.name, %error, "failed to forward connection");
         }
     }
 
@@ -222,10 +256,14 @@ impl Edge {
             return answer(StatusCode::MISDIRECTED_REQUEST, refused);
         }
         let backend = &self.0.config.http[name];
-        let Some(unit) = backend.resolve(&self.0.topology.borrow()) else {
+        let Some(connected) = self.connected() else {
+            let refused = "unit `gateway` not connected".to_owned();
+            return answer(StatusCode::SERVICE_UNAVAILABLE, refused);
+        };
+        let Some(unit) = connected.resolve(backend) else {
             return answer(StatusCode::BAD_GATEWAY, format!("{backend} not declared"));
         };
-        match self.send(unit, forwarded(request, name, client)).await {
+        match send(&connected, unit, forwarded(request, name, client)).await {
             Ok(response) => {
                 let mut response = response.map(boxed);
                 strip(response.headers_mut());
@@ -238,26 +276,26 @@ impl Edge {
             }
         }
     }
+}
 
-    /// Sends `request` to `unit` over a new stream of [`HTTP`] on the pool's connection.
-    async fn send(
-        &self,
-        unit: EndpointId,
-        request: Request<Incoming>,
-    ) -> Result<Response<Incoming>, BoxError> {
-        let connection = self.0.http.get_or_connect(unit).await?;
-        let (send, receive) = connection.open_bi().await?;
-        let stream = TokioIo::new(tokio::io::join(receive, send));
-        let (mut sender, exchange) = hyper::client::conn::http1::handshake(stream).await?;
-        tokio::spawn(async move {
-            // The pool keeps the connection while this reference lives: until the exchange ends.
-            let _connection = connection;
-            if let Err(error) = exchange.await {
-                debug!(%unit, error = %Report::new(&error), "stream of {HTTP} ended");
-            }
-        });
-        Ok(sender.send_request(request.map(boxed)).await?)
-    }
+/// Sends `request` to `unit` over a new stream of [`HTTP`] on `connected`'s pooled connection.
+async fn send(
+    connected: &Connected,
+    unit: EndpointId,
+    request: Request<Incoming>,
+) -> Result<Response<Incoming>, BoxError> {
+    let connection = connected.http.get_or_connect(unit).await?;
+    let (send, receive) = connection.open_bi().await?;
+    let stream = TokioIo::new(tokio::io::join(receive, send));
+    let (mut sender, exchange) = hyper::client::conn::http1::handshake(stream).await?;
+    tokio::spawn(async move {
+        // The pool keeps the connection while this reference lives: until the exchange ends.
+        let _connection = connection;
+        if let Err(error) = exchange.await {
+            debug!(%unit, error = %Report::new(&error), "stream of {HTTP} ended");
+        }
+    });
+    Ok(sender.send_request(request.map(boxed)).await?)
 }
 
 /// Returns the name `request` is for, without a port: its URI's host when the request target is

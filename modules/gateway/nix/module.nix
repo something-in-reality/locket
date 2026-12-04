@@ -5,6 +5,12 @@
 # port is one ingress's, or several's that each open with TLS under a name of their own, which the
 # edge routes by the ClientHello's; 80 is the edge's, and 443 is shared by the HTTP names and such
 # ingress. The program's configuration is `gateway::Config`, in JSON.
+#
+# `locket.gateway.relay` runs iroh's relay server, `iroh-relay`, on the edge, at the name of the
+# locket's relay URL, `[locket] relay`: an ingress of the edge's own host on 443 by its ClientHello's
+# name, without a PROXY header, to the relay's HTTPS port on the loopback, which takes its own
+# certificate by ACME (TLS-ALPN-01); and its QUIC address discovery on UDP 7842, the port iroh's
+# clients reach a relay's on.
 {
   config,
   lib,
@@ -19,6 +25,31 @@ let
   cfg = config.locket.gateway;
   inherit (config.locket) ingress;
   service = "locket-gateway";
+  relay = cfg.relay;
+
+  # The name of the locket's relay URL, `https://<name>/`, or null where it states none or another
+  # form.
+  stated = config.locket.membership.locket.relay or null;
+  named = if stated == null then null else builtins.match "https://([^/:]+)/" stated;
+  name = if named == null then null else lib.head named;
+  # The relay's HTTPS port and captive portal on the loopback, and its QUIC address discovery's.
+  https = 3443;
+  portal = 3340;
+  quic = 7842;
+  relayConfig = (pkgs.formats.toml { }).generate "iroh-relay.toml" {
+    http_bind_addr = "127.0.0.1:${toString portal}";
+    enable_quic_addr_discovery = true;
+    enable_metrics = false;
+    tls = {
+      https_bind_addr = "127.0.0.1:${toString https}";
+      quic_bind_addr = "[::]:${toString quic}";
+      hostname = name;
+      cert_mode = "LetsEncrypt";
+      cert_dir = "/var/lib/iroh-relay";
+      inherit (relay) contact;
+      prod_tls = true;
+    };
+  };
 
   # The hosts that set locket.gateway.enable; a darwin system has no such option.
   edges = lib.attrNames (
@@ -29,21 +60,24 @@ let
 
   # The unit `gateway` of `host`, or the unit `unit` of `host`, as gateway::Backend reads it.
   backend = host: unit: { inherit host unit; };
-  # `host`'s TCP ingress, each delivered by the unit `gateway` of `host`.
+  # `host`'s TCP ingress, each delivered by the unit `gateway` of `host`, or here for this host's.
   forwarded =
     host:
-    map (tcp: {
-      inherit (tcp)
-        name
-        port
-        local
-        implicit-tls
-        ;
-      forwarder = backend host "gateway";
-    });
+    map (
+      tcp:
+      {
+        inherit (tcp)
+          name
+          port
+          local
+          implicit-tls
+          proxy-protocol
+          ;
+      }
+      // lib.optionalAttrs (host != config.locket.name) { forwarder = backend host "gateway"; }
+    );
 
-  configuration = {
-    edge = backend (lib.head edges) "gateway";
+  configuration = lib.optionalAttrs (!cfg.enable) { edge = backend (lib.head edges) "gateway"; } // {
     http = lib.optionalAttrs cfg.enable (
       lib.concatMapAttrs (host: offer: lib.mapAttrs (_: http: backend host http.unit) offer.http) offered
     );
@@ -122,6 +156,15 @@ in
       defaultText = lib.literalExpression "inputs.locket.packages.\${pkgs.stdenv.hostPlatform.system}.locket-gateway";
       description = "The package whose `locket-gateway` the unit `gateway` runs.";
     };
+    relay = {
+      enable = lib.mkEnableOption "the locket's iroh relay on the edge, at the name of `[locket] relay`";
+      contact = mkOption {
+        type = types.str;
+        example = "admin@example.org";
+        description = "The email address Let's Encrypt holds for the relay's certificate.";
+      };
+      package = lib.mkPackageOption pkgs "iroh-relay" { };
+    };
   };
 
   config = lib.mkMerge [
@@ -140,7 +183,6 @@ in
           lib.attrValues offered
         )
       );
-      locket.persistence.directories = [ "/var/lib/${service}" ];
       assertions = [
         {
           assertion = lib.length edges == 1;
@@ -159,6 +201,80 @@ in
           lib.concatMapStringsSep " and " (claim: claim.by) (claimed port)
         }\nhelp: set `implicit-tls` and a name of its own on each ingress sharing a port";
       }) ports;
+    })
+
+    (lib.mkIf relay.enable {
+      locket.ingress.tcp = lib.optional (name != null) {
+        inherit name;
+        port = 443;
+        local = https;
+        implicit-tls = true;
+        proxy-protocol = false;
+      };
+      networking.firewall.allowedUDPPorts = [ quic ];
+      assertions = [
+        {
+          assertion = cfg.enable;
+          message = "relay on host `${config.locket.name}`, which is not the gateway\nhelp: set `locket.gateway.relay.enable` on the host that sets `locket.gateway.enable`";
+        }
+        {
+          assertion = name != null;
+          message = "relay URL ${
+            if stated == null then "missing" else "`${stated}` not of the form `https://<name>/`"
+          } in locket's `[locket] relay`\nhelp: state `relay = \"https://relay.<domain>\"` under `[locket]`";
+        }
+      ];
+      users.users.iroh-relay = {
+        isSystemUser = true;
+        group = "iroh-relay";
+      };
+      users.groups.iroh-relay = { };
+      systemd.services.iroh-relay = {
+        description = "locket's iroh relay";
+        wantedBy = [ "multi-user.target" ];
+        wants = [ "network-online.target" ];
+        after = [ "network-online.target" ];
+        startLimitIntervalSec = 0;
+        serviceConfig = {
+          ExecStart = "${lib.getExe' relay.package "iroh-relay"} --config-path ${relayConfig}";
+          User = "iroh-relay";
+          Group = "iroh-relay";
+          StateDirectory = "iroh-relay";
+          StateDirectoryMode = "0700";
+          Restart = "always";
+          RestartSec = "5s";
+          CapabilityBoundingSet = "";
+          NoNewPrivileges = true;
+          ProtectSystem = "strict";
+          ProtectHome = true;
+          PrivateTmp = true;
+          PrivateDevices = true;
+          ProtectKernelTunables = true;
+          ProtectKernelModules = true;
+          ProtectKernelLogs = true;
+          ProtectControlGroups = true;
+          ProtectClock = true;
+          ProtectHostname = true;
+          ProtectProc = "invisible";
+          RestrictAddressFamilies = [
+            "AF_INET"
+            "AF_INET6"
+            "AF_UNIX"
+          ];
+          RestrictNamespaces = true;
+          RestrictRealtime = true;
+          RestrictSUIDSGID = true;
+          LockPersonality = true;
+          MemoryDenyWriteExecute = true;
+          SystemCallArchitectures = "native";
+          SystemCallFilter = [
+            "@system-service"
+            "~@privileged"
+            "~@resources"
+          ];
+          UMask = "0077";
+        };
+      };
     })
 
     (lib.mkIf runs {

@@ -37,6 +37,9 @@ const MAIL: &str = "mail.example.org";
 /// The name of a TCP ingress on 443 of the edge's own host.
 const JMAP: &str = "jmap.example.org";
 
+/// The name of a TCP ingress on 443 of the edge's own host that takes no PROXY header.
+const RELAY: &str = "relay.example.org";
+
 /// The longest a test waits for the locket to reach a state.
 const WAIT: Duration = Duration::from_secs(30);
 
@@ -152,14 +155,28 @@ async fn through(
     (proxied.proxy_header().clone().into_owned(), from)
 }
 
-/// The TCP ingress `name` on `port` to `service`, delivered by the unit `forwarder`.
-fn tcp(name: &str, port: u16, service: &TcpListener, implicit_tls: bool, forwarder: &str) -> Tcp {
+/// The TCP ingress `name` on `port` to `service`, behind a PROXY header, delivered by the unit
+/// `forwarder` or else here.
+fn tcp(name: &str, port: u16, service: &TcpListener, tls: bool, forwarder: Option<&str>) -> Tcp {
     Tcp {
         name: name.parse().expect("a DNS name"),
         port,
         local: service.local_addr().expect("an address").port(),
-        implicit_tls,
-        forwarder: backend(forwarder),
+        implicit_tls: tls,
+        proxy_protocol: true,
+        forwarder: forwarder.map(backend),
+    }
+}
+
+/// Returns the builder of the client of the unit `name` of `locket`, each time it is called.
+fn unit(
+    locket: &Arc<Locket>,
+    name: &'static str,
+) -> impl FnMut() -> client::Result<client::Builder> + Send + 'static {
+    let locket = Arc::clone(locket);
+    move || {
+        let (_, credential) = locket.unit(name, Grant::default());
+        Ok(Client::builder(credential).loopback(locket.network()))
     }
 }
 
@@ -167,37 +184,47 @@ fn tcp(name: &str, port: u16, service: &TcpListener, implicit_tls: bool, forward
 // `Forwarded`; one naming another host is answered 421, a name with no ingress gets no TLS, and
 // port 80 redirects. A connection by ClientHello's name or by port alone reaches its loopback
 // port behind a PROXY header naming the client, the edge's port and the name, through the
-// forwarder or on the edge's own host. The forwarder closes a connection from any other unit.
+// forwarder or on the edge's own host; one that takes no header, as the relay, reaches it
+// untouched. The forwarder closes a connection from any other unit.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_edge_reaches_units_and_loopback_ports() {
-    let locket = Locket::new().await;
-    let (edge, edge_credential) = locket.unit("edge", Grant::default());
-    let (forwarder, forwarder_credential) = locket.unit("forwarder", serves(TCP));
+    let locket = Arc::new(Locket::new().await);
+    let (edge, _) = locket.unit("edge", Grant::default());
+    let (forwarder, _) = locket.unit("forwarder", serves(TCP));
     let (site, site_credential) = locket.unit("site", serves(HTTP));
     let forwarder_id = EndpointId::from(forwarder.id);
     locket.declare([edge, forwarder, site]).await;
-    let connect = |credential| Client::builder(credential).loopback(locket.network());
-    let site = connect(site_credential).accept(HTTP, Site).connect().await;
+    let site = Client::builder(site_credential).loopback(locket.network());
+    let site = site.accept(HTTP, Site).connect().await;
     let site = site.expect("the site's client");
 
-    let (smtp, imaps, jmap) = (bind().await, bind().await, bind().await);
-    let config = Config {
-        edge: backend("edge"),
-        http: BTreeMap::from([(SITE.parse().expect("a DNS name"), backend("site"))]),
+    let (smtp, imaps, jmap, relay) = (bind().await, bind().await, bind().await, bind().await);
+    let forwarding = Gateway::new(Config {
+        edge: Some(backend("edge")),
+        http: BTreeMap::new(),
         tcp: vec![
-            tcp(MAIL, 25, &smtp, false, "forwarder"),
-            tcp(MAIL, 993, &imaps, true, "forwarder"),
-            tcp(JMAP, 443, &jmap, true, "edge"),
+            tcp(MAIL, 25, &smtp, false, None),
+            tcp(MAIL, 993, &imaps, true, None),
         ],
-    };
-    let forwarding = Gateway::connect(connect(forwarder_credential), config.clone()).await;
-    let forwarding = forwarding.expect("the forwarder");
+    });
     assert!(forwarding.ports().is_empty());
     let (none, _) = Certificates::test(forwarding.names());
-    tokio::spawn(forwarding.serve(BTreeMap::new(), none));
+    let serving = forwarding.serve(unit(&locket, "forwarder"), BTreeMap::new(), none);
+    tokio::spawn(serving);
 
-    let edge = Gateway::connect(connect(edge_credential), config).await;
-    let edge = edge.expect("the edge");
+    let edge = Gateway::new(Config {
+        edge: None,
+        http: BTreeMap::from([(SITE.parse().expect("a DNS name"), backend("site"))]),
+        tcp: vec![
+            tcp(MAIL, 25, &smtp, false, Some("forwarder")),
+            tcp(MAIL, 993, &imaps, true, Some("forwarder")),
+            tcp(JMAP, 443, &jmap, true, None),
+            Tcp {
+                proxy_protocol: false,
+                ..tcp(RELAY, 443, &relay, true, None)
+            },
+        ],
+    });
     let (certificates, roots) = Certificates::test(edge.names());
     let (mut listeners, mut at) = (BTreeMap::new(), BTreeMap::new());
     for port in edge.ports() {
@@ -206,14 +233,17 @@ async fn the_edge_reaches_units_and_loopback_ports() {
         listeners.insert(port, socket);
     }
     assert_eq!(at.keys().copied().collect::<Vec<_>>(), [25, 80, 443, 993]);
-    tokio::spawn(edge.serve(listeners, certificates));
+    tokio::spawn(edge.serve(unit(&locket, "edge"), listeners, certificates));
 
     let config = Arc::new(tls(roots));
     let connector = TlsConnector::from(Arc::clone(&config));
     // The certificate is the test cache's once its state has loaded it; until then the
-    // handshake fails.
+    // handshake fails. Until the edge's client connects, a request is answered 503.
     let (status, body, from) = loop {
-        if let Some(answered) = get(&connector, at[&443], SITE, SITE, "/page").await {
+        let answered = get(&connector, at[&443], SITE, SITE, "/page").await;
+        if let Some(answered) =
+            answered.filter(|(status, ..)| *status != StatusCode::SERVICE_UNAVAILABLE)
+        {
             break answered;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -266,6 +296,20 @@ async fn the_edge_reaches_units_and_loopback_ports() {
         assert_eq!(address.destination.port(), port);
         assert_eq!(header.authority(), Some(name));
     }
+
+    let first = hello(RELAY);
+    let mut client = TcpStream::connect(at[&443]).await.expect("a connection");
+    client.write_all(&first).await.expect("a ClientHello");
+    let accepted = tokio::time::timeout(WAIT, relay.accept()).await;
+    let (mut delivered, _) = accepted
+        .expect("a connection in time")
+        .expect("the delivered one");
+    let mut read = vec![0; first.len()];
+    delivered
+        .read_exact(&mut read)
+        .await
+        .expect("the ClientHello");
+    assert_eq!(read, first);
 
     let connection = site.endpoint().connect(forwarder_id, &TCP).await;
     let connection = connection.expect("a connection the forwarder's grant admits");

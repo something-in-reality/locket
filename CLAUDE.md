@@ -258,7 +258,7 @@ locket.requires = {                     # what the host needs from outside the l
 
 locket.ingress = {                      # what the host offers through the locket's edge
   http.<name>.unit = "<unit>";          # HTTPS for the name, to the unit on `locket/http/1`
-  tcp = [ { name; port; local; implicit-tls; } ];   # a public port, to a port of its loopback
+  tcp = [ { name; port; local; implicit-tls; proxy-protocol; } ];   # a public port, to a port of its loopback
 };
 ```
 
@@ -541,6 +541,7 @@ The options of "What a module states to the core", with these the core adds:
 | `locket.roles.store` | Read-only: the store hosts' names, `[roles] store`, the same on every host; empty on the base system |
 | `locket.secrets.<name>` | A user's secret, `true` or `{ path; }` |
 | `locket.gateway.enable` | The host is the edge: the module `gateway` sets `locket.ingress.controller` and runs the unit `gateway`; see "Gateway" |
+| `locket.gateway.relay = { enable; contact; }` | On the edge: iroh's relay server at the name of `[locket] relay`, with `contact` its Let's Encrypt address; see "Gateway" |
 
 `lib.compose` imports every `modules/*/nix/module.nix` of locket's source into every NixOS host
 and hands each module `systems`, every host's system by name. Each host's toplevel links
@@ -856,8 +857,8 @@ implement or its options do not grant, naming the import.
 The edge is the host that sets `locket.gateway.enable`; its module implements every host's
 `locket.ingress`, read through `systems`, and sets `locket.ingress.controller`. One program,
 `locket-gateway`, the unit `gateway`, runs on the edge and, as the forwarder, on every other host
-with a TCP ingress; its configuration is `gateway::Config`, a JSON file of its host's system, and
-whether it is the edge is whether `Config::edge` resolves to its own unit (`gateway`).
+with a TCP ingress; its configuration is `gateway::Config`, a JSON file of its host's system,
+whose `edge` names the edge's unit on a forwarder and is absent on the edge.
 
 - The edge binds 80, 443 and each TCP ingress's port with `CAP_NET_BIND_SERVICE` as its only
   ambient capability; it requires every ingress name and admits those ports, which no other module
@@ -867,8 +868,17 @@ whether it is the edge is whether `Config::edge` resolves to its own unit (`gate
   HTTP/1.1 on one stream of `locket/http/1` to the name's unit, with `Forwarded`; 80 redirects.
 - A TCP ingress with `implicit-tls` is routed by its ClientHello's name, untouched, a plain one by
   its port, to its host's forwarder on `locket/tcp/1` behind a PROXY protocol version 2 header
-  (client, edge port, `PP2_TYPE_AUTHORITY` the name); the forwarder delivers it, header first, to
-  its loopback port. The edge's own host's ingress it delivers itself.
+  (client, edge port, `PP2_TYPE_AUTHORITY` the name); the forwarder delivers it to its loopback
+  port, header first where the ingress sets `proxy-protocol` (the default). The edge's own host's
+  ingress it delivers itself, before its unit's client has connected: the edge binds and serves
+  first, and connects its client, retrying while the failure is transient.
+- `locket.gateway.relay` runs `iroh-relay`, iroh's relay server from nixpkgs, as its own service
+  on the edge, at the name of `[locket] relay` (`https://<name>/`, the one place it is stated). Its
+  name is an ingress of the edge's host on 443, `implicit-tls` without `proxy-protocol`, to the
+  relay's HTTPS port on the loopback; the relay holds its own certificate by ACME (TLS-ALPN-01,
+  through the edge by name), and its QUIC address discovery is on UDP 7842, which the edge admits.
+  It serves every endpoint: its access list is static ids or an HTTP service, and the locket's
+  operators are not in the topology.
 - A port is one ingress's, or several's each with `implicit-tls` under a name of its own; 80 is the
   edge's and 443 is shared by the HTTP names. Evaluation refuses otherwise, and an HTTP ingress
   whose unit does not serve `locket/http/1`.
@@ -890,7 +900,7 @@ unit or host runs (`log`, `daemon`, `switch`, `sshd`, `token`) is hidden and lis
 | Hosts | Trial activation on macOS; tunables; moving a host with `snapshots` to another region, whose schedule is replaced while its disk still holds it |
 | Mail | Stalwart (`stalwart_1`, RocksDB) acknowledges mail before its write-ahead log is synced (default `WriteOptions`, `wal_bytes_per_sync` 1 MiB, and no setting to sync), so a snapshot or a power cut can lose mail accepted in the seconds before it; synced commits in Stalwart's store, or a store that syncs each commit (PostgreSQL), would close it |
 | Apps | A watcher's commit whose answer the log loses and whose fold lags: committed twice, which a conditional append on the log's server would close. A watcher's writes to a container committed with its position. An app's outbound HTTP through the gateway |
-| Gateway | `status`'s roles column, read from the topology, which does not hold `gateway`. Once the relay or outbound traffic need the role in the log, it enters the `Topology` over two releases |
+| Gateway | `status`'s roles column, read from the topology, which does not hold `gateway`. Once the relay or outbound traffic need the role in the log, it enters the `Topology` over two releases. The relay restricted to the locket's endpoints |
 
 A third-party service's own outbound connections are not routed by locket: they are its module's
 concern.
