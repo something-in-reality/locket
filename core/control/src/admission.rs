@@ -21,7 +21,6 @@ use crate::job::{Job, Run};
 use crate::progress::Progress;
 use crate::status::Status;
 use crate::topology::Topology;
-use log::Prefix;
 
 /// The ALPN of the admission handshake, which every endpoint of the locket accepts from any peer.
 pub const ALPN: Alpn = Alpn::from_static("locket/admission/1");
@@ -45,17 +44,15 @@ pub enum Principal<'a> {
 /// | Connect to an endpoint of the locket | An operator, a host, a unit | [`connects`](Admission::connects) |
 /// | Reach a protocol of a host's endpoint | Any peer the admission handshake; an operator and a host any; a unit those open to units | [`reaches`](Admission::reaches), [`host`] |
 /// | Append to a core topic | `declaration` and `job` an operator, `run` a builder, `status`, `progress` and `diagnostic` a host | [`appends`](Admission::appends) |
-/// | Append to any other topic | The one unit granted a prefix of it | [`appends`](Admission::appends) |
-/// | Tag a blob under a prefix | Its topic's writer, as it appends | [`tags`](Admission::tags) |
+/// | Append to any other topic, among them an entry naming a blob to keep | The one unit granted a prefix of it | [`appends`](Admission::appends) |
 /// | Read a topic | An operator, any; a host, the core's; a unit, `declaration` and those it is granted, and a builder `job` and `run` | [`reads`](Admission::reads) |
 /// | Fetch a blob by its hash | Any principal | [`fetches`](Admission::fetches) |
 /// | Connect to a unit on an ALPN | Any principal, on an ALPN its grant serves | [`serves`](Admission::serves) |
 ///
 /// A builder is the unit [`Unit::BUILDER`], granted by the core's rule rather than its grant.
-/// Before a `Declaration`, operators alone are principals. The log's server, the blob store and
-/// each endpoint ask it alike: a host's endpoint admits by [`host`], and it is a
-/// [`log::Authorizer`] and a [`blob::Authorizer`], each asked of a `watch::Receiver<Admission>`
-/// that [`Handshake`] and the daemon's fold of the log keep current.
+/// Before a `Declaration`, operators alone are principals. The log's server and each endpoint ask
+/// it alike: a host's endpoint admits by [`host`], and it is a [`log::Authorizer`], asked of a
+/// `watch::Receiver<Admission>` that [`Handshake`] and the daemon's fold of the log keep current.
 ///
 /// # Examples
 ///
@@ -145,13 +142,6 @@ impl Admission {
             (Principal::Unit(unit), None) => unit.grant.appends(topic),
             _ => false,
         }
-    }
-
-    /// Returns whether `endpoint` may tag blobs under `prefix`: as it appends to the prefix's
-    /// topic ([`Admission::appends`]), so a builder under `run` and a unit under its grant.
-    #[must_use]
-    pub fn tags(&self, endpoint: &EndpointId, prefix: &Prefix) -> bool {
-        self.appends(endpoint, prefix.as_topic())
     }
 
     /// Returns whether `endpoint` may read `topic`: an operator any, a host the core's, and a
@@ -279,12 +269,6 @@ impl net::Admit for Reaches {
     fn admits(&self, peer: &EndpointId, alpn: &Alpn) -> bool {
         let admission = self.admission.borrow();
         admission.reaches(peer, alpn, &self.open_to_units)
-    }
-}
-
-impl blob::Authorizer for Admission {
-    fn tags(&self, principal: &EndpointId, prefix: &Prefix) -> bool {
-        Admission::tags(self, principal, prefix)
     }
 }
 
