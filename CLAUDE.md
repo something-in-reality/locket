@@ -13,213 +13,320 @@ A fact a test pins is stated by that test. Update a line here when a change make
 
 ## The rebuild
 
-This section is the target the workspace is being rewritten to. Where it and a later section
-disagree, this section holds; a crate's section is rewritten with the crate. It is a clean break:
-record formats, ALPNs and the crate layout are new, nothing is kept for compatibility, and the
-locket is initialised again at the cutover.
+This section is the target the workspace is rebuilt to and the order it is built in. Where it and
+a later section disagree, this section holds: a later section describes the tree on `main`, which
+is the reference to read and copy from, and is rewritten as its crate lands. It is a clean break:
+record formats, ALPNs and the layout are new, nothing is kept for compatibility, and the locket is
+initialised again at the cutover.
 
-### The model
+### The picture
 
-Locket is the core: one key controls a set of machines and their secrets. Everything a machine
-does beyond that is a module. The core defines the interfaces below and depends on no module; a
-module depends on the core's interfaces and on nothing of another module.
+Locket is one key that controls a set of machines and their secrets. It has three layers, each
+written against the one beneath and nothing else.
 
-| Core role | Crates |
-|---|---|
-| Key and secrets | `identity` |
-| Declaration to systems | `declaration`, `build`, `nix`, `closure` |
-| Network of hosts | `protocol` (admission, topology), `ssh` |
-| Log and objects | `log`, `object` |
-| Records and decisions | `protocol` |
-| Host agent: join, seat, converge, switch, build, journal, place secrets and unit keys | `agent` |
-| Operator pipeline: diff, deploy, status, build; machine drivers | `deploy`, `machine` |
-| What a module program links | `client` |
+| Layer | Is | Written against | Lives in |
+|---|---|---|---|
+| Core | The key, the declaration, each host's system, the network, the log and the object store | nix, NixOS, systemd, iroh | `core/`, `bin/` |
+| Module | A unit, a program on a host under its own key and grant; or a provider or driver the operator's `locket` links | The core: `client`, `provider`, the NixOS options below | `modules/` |
+| App | A WebAssembly component | WASI alone | a repository of its own |
 
-| Module | Program | Runs |
-|---|---|---|
-| `runner` | `locket-runner`: wasmtime, the components of a host's apps | on a host, one unit |
-| `gateway` | `locket-gateway`: HTTPS by ACME and TCP listeners, over iroh to their hosts | on a host, one unit |
-| `accounts` | provider accounts: DNS, buckets, cloud machines | with the key, a step of `deploy` |
+- The core depends on no module, a module on no other module, an app on nothing of locket.
+- Deleting a module's directory leaves a core that builds, tests and deploys: the check `core`.
 
-The directory layout states the rule: `core/<crate>`, `modules/<module>`, `bin/locket`,
-`bin/launcher`. `bin/locket` is the composition: it links the core and, behind cargo features on
-by default, the operator-side modules (`accounts`). The check `core` builds and tests the
-workspace with `modules/` deleted and `bin/locket` built with no default features. A module is
-deleted by deleting its directory and its feature.
+Three documents carry everything that crosses a boundary, and a fact travels in exactly one.
 
-### Principals and grants
+| Document | States | Written by | Read by |
+|---|---|---|---|
+| A host's system, its closure | Everything the host runs: its units' programs and their configuration | evaluation | the host |
+| The `Declaration`, a record | What every principal must know of the others: the topology, the units and their grants, each host's build | `deploy` | every principal, from the log |
+| The requirements | What the locket needs from outside itself: names, DNS records, ports, buckets, machines | evaluation | providers and drivers, in `deploy` |
 
-A principal is an ed25519 endpoint id. Three kinds exist:
+A module's own configuration is in its host's system, and the core never reads it. What one host's
+configuration takes from another's is taken in evaluation, through `systems`.
+
+### Principals
+
+A principal is an ed25519 endpoint id.
 
 | Principal | Key | Named in |
 |---|---|---|
-| Host | `Seed<Host>` | the `Declaration`'s topology |
-| Unit: a module's program on a host | `Seed<Host>::unit(name)`, derived from the host's seed by the unit's name | the `Declaration`'s grants |
-| Operator: a `locket` process | its own key, signed by the locket's key | the admission handshake |
+| Operator: a `locket` process | Its own, signed by the locket's key | The admission handshake |
+| Host: its agent | `Seed<Host>` | The `Declaration`'s topology |
+| Unit: a systemd service of a host | `Seed<Unit>`, from `Seed<Host>::unit(name)` | The `Declaration`'s units |
 
-A unit's public id is computed by `locket` at deploy from the host's seed, as a host's is, and the
-agent places the unit's key as the systemd credential `key` of that unit. No unit holds the host's
-seed.
+```
+Seed<Root>           the key
+└─ Seed<Locket>      by the locket's name
+   ├─ Seed<Host>     by the host's name
+   │  └─ Seed<Unit>  by the unit's name
+   └─ Seed<Log>      apart from any host
+```
 
-A grant is what a unit may do, stated by its module's NixOS options and carried in the
-`Declaration`:
+`deploy` computes a unit's id from its host's seed, as it computes the host's. The host places the
+unit's seed with its secrets, as the systemd credential `key` of the unit's service, beside
+`membership`: the locket's id, log and relay. No unit holds its host's seed.
+
+### Units and grants
 
 ```rust
-pub struct Grant {
+/// A systemd service of a host that joins the locket under its own key.
+pub struct Unit {
     pub host: Id<Host>,
-    pub unit: Name,
-    pub id: EndpointId,
-    /// Topic prefixes the unit appends to, each `<module>/...`.
+    pub name: Name,
+    pub id: Id<Unit>,
+    pub grant: Grant,
+}
+
+/// What a unit may do in the locket.
+pub struct Grant {
+    /// The prefixes it appends to and tags blobs under. No other unit is granted one of them.
     pub append: Vec<Prefix>,
-    /// Topic prefixes the unit reads; its `append` prefixes are read too.
+    /// The prefixes it reads beside those.
     pub read: Vec<Prefix>,
-    /// The blob prefix the unit tags under (`object::Prefix`), if it keeps blobs.
-    pub blobs: Option<object::Prefix>,
-    /// The ALPNs the unit's endpoint accepts from the locket's principals.
+    /// The protocols its endpoint serves to the locket's principals.
     pub serves: Vec<Alpn>,
 }
 ```
 
-The log, the blob store and every endpoint decide from the newest `Declaration` alone
-(`protocol::Admission`): a host admits hosts, operators and granted units; a record is appended by
-a principal its topic admits; a unit's endpoint accepts only the ALPNs its grant names. There is no
-table of topics in the core beyond its own.
+Every decision is a pure function of the newest `Declaration` (`protocol::Admission`), taken by the
+log, the object store and each endpoint alike:
 
-Topics are namespaced. The core's are bare names: `declaration`, `deploy`, `status`, `progress`,
-`diagnostic`, `job`, `run`. A module's are `<module>/<rest>` and only a grant admits their writers.
-`runner`'s are `runner/<app>/<topic>`, `runner/<app>/position` and `runner/load`. A module's record
-types live in the module's crate; `protocol` holds the core's.
+| Action | Admitted |
+|---|---|
+| Connect to an endpoint of the locket | An operator, a host, a unit |
+| Append to a core topic | By the core's rule for the topic: `declaration` and `job` an operator, `deploy` and `run` a builder, `status`, `progress` and `diagnostic` a host |
+| Append to any other topic; tag a blob | The one unit granted a prefix of it |
+| Read a topic | An operator, any; a host, the core's; a unit, `declaration` and those it is granted |
+| Fetch a blob by its hash | Any principal |
+| Connect to a unit on an ALPN | Any principal, on an ALPN its grant serves |
 
-### The module interface
+`Declaration::new` refuses two units granted one prefix, a prefix within another unit's, and a core
+topic granted for appending: a topic has one writer.
 
-One interface, two bindings.
+### Topics
 
-WIT (`modules/runner/wit/locket/`) is the definition. A component imports what its app's file
-grants and nothing else; wasmtime's sandbox is the isolation, and one runner per host holds every
-component of the host, each with its own store limits and epoch deadline.
-
-```wit
-package locket:module@1.0.0;
-
-interface types {
-    record blob { hash: list<u8> }
-    variant refusal { retry(string), reject(string) }
-}
-
-/// Content-addressed blobs of the locket.
-interface blobs {
-    use types.{blob};
-    variant refused { unnamed, unavailable }
-    read: async func(blob: blob) -> result<stream<u8>, refused>;
-    add: async func(data: stream<u8>) -> blob;
-}
-
-/// A stream to a service of a host of the locket, by the host's name and the service's ALPN.
-/// Granted per app; the north star's path for a gateway written as a component.
-interface network {
-    variant refused { not-granted, unreachable(string) }
-    connect: async func(host: string, service: string)
-        -> result<tuple<stream<u8>, stream<u8>>, refused>;
-}
-
-/// Every component: blobs, and the typed topics of its own package.
-world module {
-    import blobs;
-}
-```
-
-An app's topics stay interfaces of its package `<app>:topics`, each
-`handle: async func(key: list<u8>, value: option<T>, blobs: list<blob>) -> result<_, refusal>`:
-an exported topic is handed each record once, in order; an imported topic appends. HTTP is
-`wasi:http/service`. `wasi:sockets` and outgoing `wasi:http` are linked only where the app's file
-grants them. The runner keeps positions and blobs; an app holds only logic and depends on nothing
-of locket but this package's version.
-
-Rust (`core/client`) is the same interface for a native program, used only by programs the
-declaration names as units:
+A topic is a path of names. The core's are single names (`declaration`, `deploy`, `status`,
+`progress`, `diagnostic`, `job`, `run`) and their records are `protocol`'s. Every other topic lies
+under a granted prefix and holds entries:
 
 ```rust
-/// A unit's place in the locket: its endpoint under its own key, the log and the blob store.
-pub struct Client { /* endpoint, log, blobs, topology */ }
-
-impl Client {
-    /// Joins from the unit's systemd credentials: `key`, and `locket`, the locket's id, relay and
-    /// log address.
-    pub async fn from_credentials() -> Result<Client>;
-    pub fn log(&self) -> &log::Log;            // fold, fold_on, Writer::commit: as `log` gives them
-    pub fn blobs(&self) -> &object::Store;     // fetch, add, tag under the unit's prefix
-    pub fn endpoint(&self) -> &iroh::Endpoint; // dial a host's or unit's ALPN; accept its own
-    pub fn topology(&self) -> watch::Receiver<Topology>; // hosts, units and their ids, kept current
+/// A key's value on a topic, or its removal.
+pub struct Entry {
+    pub key: String,
+    pub value: Option<Bytes>,
 }
 ```
 
-A native module is a binary with a `main` that calls `Client::from_credentials`, a NixOS module
-that installs it as one systemd unit, and its record types. It runs as its own user, never root.
+The newest entry of a key is its value: such a topic is a changelog and its fold is a table, as
+Kafka Streams names the pair. All state a module or an app keeps on the log is a table. A unit
+therefore reads another's topic by a grant and without the other's crate, and what a value means is
+its writer's to state.
+
+### What a unit is written against: `client`
+
+```rust
+/// A unit's credentials: its seed and the locket's membership.
+pub struct Credentials { /* .. */ }
+
+impl Credentials {
+    /// Reads `key` and `membership` from systemd's credentials directory.
+    pub fn from_systemd() -> io::Result<Credentials>;
+}
+
+/// A unit's place in the locket.
+pub struct Client { /* .. */ }
+
+impl Client {
+    pub fn builder(credentials: Credentials) -> Builder;
+    pub fn id(&self) -> Id<Unit>;
+    /// The hosts and units of the newest `Declaration`, kept current.
+    pub fn topology(&self) -> watch::Receiver<Topology>;
+    /// The table of `topic`.
+    pub async fn table(&self, topic: Topic) -> Result<Table>;
+    /// The log, for a batch across topics.
+    pub fn log(&self) -> &Log;
+    /// The object store: fetch by hash, add and tag under the unit's prefixes.
+    pub fn objects(&self) -> &Store;
+    /// The unit's endpoint, to dial a principal.
+    pub fn endpoint(&self) -> &Endpoint;
+}
+
+impl Builder {
+    /// Serves `handler` on `alpn` to the locket's principals, as `iroh::protocol::Router` accepts.
+    pub fn accept(self, alpn: Alpn, handler: impl ProtocolHandler) -> Builder;
+    pub async fn connect(self) -> Result<Client>;
+}
+
+impl Table {
+    pub fn get(&self, key: &str) -> Option<Bytes>;
+    pub fn keys(&self) -> Vec<String>;
+    pub async fn set(&self, key: &str, value: Bytes) -> Result<Offset>;
+    pub async fn delete(&self, key: &str) -> Result<Offset>;
+    /// Each entry after `offset`, in the log's order.
+    pub fn entries(&self, after: Option<Offset>) -> impl Stream<Item = Result<(Offset, Entry)>>;
+}
+```
+
+A native module is a program whose `main` connects a `Client`, a NixOS module that installs it as
+one systemd service and states its unit, and nothing else. It runs as its own user, never root.
+
+### What an app is written against: WASI
+
+An app is a component of standard WASI worlds. Locket defines no interface of its own for one, so
+an app is written, built and run with any WASI toolchain and host. The runner (`modules/runner`:
+the unit `runner`, one process per host, one wasmtime engine holding every app of the host, each
+with its own store limits and epoch deadline) implements each interface over its `Client`:
+
+| An app that | Uses | Which the runner backs with |
+|---|---|---|
+| Serves HTTP | exports `wasi:http/service` | The names its ingress states, reached on `locket/http/1` |
+| Keeps state | imports `wasi:keyvalue/{store, atomics, batch}` | The log: bucket `notes` is the table of topic `<app>/notes` |
+| Reacts to state | exports `wasi:keyvalue/watcher` | Each entry of the buckets it watches, in order, one at a time |
+| Keeps files | imports `wasi:blobstore` | The object store, each object a tag under `<app>/` |
+| Reads settings and secrets | imports `wasi:config/store` | Its `config`, and its secrets as the runner's credentials |
+| Logs | `wasi:cli`'s stdout and stderr | The journal |
+| Calls out | imports `wasi:http/client`, `wasi:sockets` | Linked only where its options grant them |
+
+- A bucket named with a `/` is a topic of another prefix, opened to read where the app's `read`
+  names it and never to write.
+- `set` returns once the log holds the entry, and `get` reads the app's own writes.
+- The entries a watcher sets while it handles an entry are committed in one batch with its
+  position, itself an entry: an entry's effects are committed once.
+- A component that imports what the runner does not implement, or what its options do not grant,
+  is refused when its host's system is built, by a check of the system, and again at load.
+- A failed load fails the runner's reload and so the host's switch, which goes back.
 
 ### What a module states to the core
 
-NixOS options, the whole surface between a module and the core:
+NixOS options are the whole surface.
 
 ```nix
-locket.units.<name> = {
-  append = [ "gateway/" ];        # topic prefixes
+locket.units.<name> = {                 # a unit and its grant
+  service = "<name>";                   # its systemd service
+  append = [ "<prefix>" ];
   read = [ ];
-  blobs = null;                   # or a prefix
-  serves = [ "locket/http/1" ];   # ALPNs
+  serves = [ "locket/http/1" ];
 };
-systemd.services.<unit>.secrets.<name> = "sealed" | "derived" | "ed25519" | "p256";
-locket.persistence.{directories,files,exclude}   # what the unit keeps across boots
-locket.requires = {                              # what the host needs from outside the locket
-  names = [ "hello.example.com" ];               # a DNS name resolving to this host
-  buckets.<name> = { ... };                      # a bucket the named unit reaches
-  ports = [ 443 ];                               # a port reachable from the internet
+systemd.services.<service>.secrets.<name> = "sealed";   # or "derived", "ed25519", "p256"
+locket.persistence.{directories,files,exclude}          # what the host keeps across boots
+
+locket.requires = {                     # what the host needs from outside the locket
+  names = [ "mail.example.com" ];       # a name that resolves to the host
+  records = [ { name; type; value; } ]; # a DNS record
+  buckets.<name>.service = "<service>"; # object storage a service writes
+};                                      # and the ports of networking.firewall
+
+locket.ingress = {                      # what the host offers through the locket's edge
+  http.<name>.unit = "<unit>";          # HTTPS for the name, to the unit on `locket/http/1`
+  tcp = [ { name; port; local; implicit-tls; } ];   # a public port, to a port of its loopback
 };
 ```
 
-`locket.requires` is the one document between the core and the accounts module
-(`build::Requirements`, per host, carried in the `Declaration`): the core states what is required
-in its own terms and never names a provider; `accounts` reads it and the files of `accounts/` and
-satisfies it. `accounts` runs with the key today; reading the same document from the log is what
-running it as a unit later needs, so nothing of it is passed any other way.
+- The core declares `locket.ingress` and a module implements it, as Kubernetes declares Ingress and
+  a controller implements it. The host that enables `gateway` reads every host's ingress through
+  `systems`, routes it, and requires the names and ports of its own host. An ingress no host
+  implements is refused in evaluation.
+- A module's NixOS module is `modules/<module>/nix/module.nix`. `lib.compose` imports every one
+  into every host, as nixpkgs imports its module list; each is inert until its own options are set
+  (`locket.gateway.enable`, `locket.runner.apps`).
+- An app is declared in a part like any other configuration: its flake as the part's input, and
+  `locket.runner.apps.<name> = { component; config; read; watch; ... }` with its
+  `locket.ingress.http` names.
 
-A locket ships its modules as flake outputs (`locket.modules.<name>`), each a NixOS module setting
-the options above and its own (`locket.gateway.domains`, `locket.runner.apps`). A declaration
-enables one by importing it in a module of its own tree. The locket's file names hosts, the core's
-roles (`store`, `builder`) and each host's modules, and nothing of a module's.
-
-### Machines
-
-A machine is made to exist by a driver, `machine::Driver`:
+### What is outside the locket: `provider`
 
 ```rust
+/// What a host, or the locket beside its hosts, needs from outside the locket.
+pub struct Requirements {
+    pub names: BTreeSet<DomainName>,
+    pub records: Vec<Record>,
+    pub ports: Ports,
+    pub buckets: BTreeMap<Name, Bucket>,
+}
+
+/// Holds accounts outside the locket to what it requires.
+#[async_trait]
+pub trait Provider {
+    /// Reads what the accounts hold and returns the changes that make them what `required` states.
+    async fn plan(&self, required: &Required) -> Result<Plan>;
+    /// Makes the changes of `plan`, one the owner saw, reporting each as it ends.
+    async fn apply(&self, plan: &Plan, report: &mut dyn FnMut(&Change, &Outcome)) -> Result<()>;
+}
+
+/// Makes the machines of one kind exist.
 #[async_trait]
 pub trait Driver {
-    /// The places this driver makes machines, as `[hosts.<name>] machine = { <kind> = ... }`.
-    const KIND: &'static str;
+    /// The kind, as a host's `machine = { <kind> = { .. } }` names it.
+    fn kind(&self) -> &'static str;
     async fn observe(&self, host: &Host) -> Result<Option<Machine>>;
     async fn create(&self, host: &Host, image: &Image, credential: &Credential) -> Result<Machine>;
     async fn reach(&self, host: &Host) -> Result<Reach>;
 }
 ```
 
-The core holds the trait and the driver of a machine that exists already. `accounts` implements
-Google Cloud's; the hypervisor's guest driver is the hypervisor's. `bin/locket` registers the
-drivers its features link.
+`deploy` prints a provider's plan and counts its changes and never reads into them. `bin/locket`
+registers the providers and drivers its cargo features link, on by default. A requirement no
+provider satisfies and a machine kind no driver makes are refusals of `diff`, each naming the
+feature. The core holds the driver of a machine that exists already.
 
-### Order of work
+### The locket's file
 
-Interfaces first, then what stands on them; each crate is written fresh against this section with
-a line target, and the crate it replaces is deleted in the same change.
+| Table | Key | States |
+|---|---|---|
+| `[locket]` | `name`, `nixpkgs`, `nix-darwin`, `relay`, `state-version`, `modules` | As on `main` |
+| | `bucket = { <kind> = { .. } }` | The object storage behind the store, placed by the provider of that kind |
+| `[roles]` | `store`, `builder` | The core's roles, and no module's |
+| `[hosts.<host>]` | `system` | Its platform |
+| | `machine = { <kind> = { .. } }` | Where its driver makes it; absent for a machine that exists |
+| | `description`, `modules`, `users` | As on `main` |
 
-1. `protocol`: principals, `Grant`, `Admission` from the `Declaration` alone, the core's records,
-   topic namespaces. `client`. `machine`.
-2. `declaration` and `build`: `locket.units`, `locket.requires`, modules as flake outputs; every
-   provider's grammar and every module's options leave the core.
-3. `agent`: the daemon without apps or the gateway, placing unit keys. `deploy` on drivers and
-   `Requirements`, `accounts` a feature.
-4. `modules/runner`, `modules/gateway`, `modules/accounts`, each on `client` alone.
-5. The check `core`; an in-process locket of an agent, a runner and a gateway on separate
-   endpoints; the declaration repository rewritten; the cutover.
+A table under a kind is the provider's or driver's grammar: the core reads the kind and hands the
+table over. `accounts/` is the `accounts` module's directory, read by it alone; the core opens a
+sealed token there for it. `apps/`, `[roles] gateway` and a host's `apps` are gone: the edge is the
+host that enables `gateway`, and an app is a part.
+
+### Layout
+
+```
+core/identity      seeds (with Seed<Unit>), ids, names, sealing, Format        kept
+core/ssh, nix, log, object, closure                                             kept
+core/protocol      the core's records, topology, units, grants, admission, Entry, folds, decisions
+core/client        a unit's place in the locket
+core/provider      Requirements, Provider, Driver
+core/declaration   the locket's file, the tree walk, secrets, membership
+core/build         the generated flake, evaluation, each host's configuration and requirements, images
+core/build/nix     lib.compose, the core's options, the NixOS and darwin modules
+core/agent         `locket agent`: join, seat, converge, switch, build, journal, secrets
+core/deploy        diff, deploy, status, build: observe, plan, provide, create, publish, follow
+bin/locket         the composition: commands, and the modules its features link
+bin/launcher       kept
+modules/runner     `locket-runner`; the flake template `app`
+modules/gateway    `locket-gateway`: the edge, and the forwarder to a host's loopback ports
+modules/accounts   Provider of Cloudflare, GitHub, Google Cloud and Resend; Driver `google-cloud`; `cost`
+modules/hypervisor Driver `hypervisor`; a guest's and its Mac's modules
+```
+
+### The path
+
+Built bottom-up along the dependency order. Each step is written fresh against this section, with
+`main`'s tree open beside it to copy from where its code fits the new interface. A step lands on
+`rebuild` only at its checkpoint: the gate passes on a builder (`treefmt`, `clippy`, `tests`,
+`deny`, and the package once `bin/locket` exists) and its public interface has been read against
+this section. The next step starts from the landed commit, so every step is written against code
+that compiles.
+
+| Step | Builds | Checkpoint, beside the gate |
+|---|---|---|
+| 0 | The ground: `rebuild` holds the kept crates alone | Their tests pass in the new workspace |
+| 1 | `Seed<Unit>`; `protocol`; `closure`; the log's and the object store's servers decide by `Admission` | The table of principal and action, as a test; golden formats; replay; a log server that admits a host and a unit and refuses a stranger |
+| 2 | `client` | In process: a unit sets and gets in its table, is refused outside its grant, a second unit reads it by a grant, a handler is reached by principals alone |
+| 3 | `provider`, `declaration`, `build` and its Nix | A fixture locket evaluates: its `configuration.json` holds its units and requirements; an ingress with no implementer is refused; Rust reads what Nix writes |
+| 4 | `agent` | In process, three nodes on a fake platform: converge, trial and confirm, the log handed over, a unit's `Client` joined with the key the node placed |
+| 5 | `deploy`, `bin/locket` | In process: a deploy from files to switched hosts; the check `core`; the package builds |
+| 6 | `runner`, `gateway`, `accounts`, `hypervisor`, together | Each its own: the template app serving HTTP over its table under the runner and under `wasmtime serve`; edge to forwarder to a loopback port; the accounts' fakes; a guest's driver over a fake hypervisor |
+| 7 | The whole | In process: a deploy onto an agent, a runner and a gateway on separate endpoints, the app answering through the edge. The declaration repository rewritten: `locket diff` evaluates every host and plans no change to an account it cannot explain |
+| 8 | A scratch locket on real machines | A new guest deployed, switched and reached, with the owner |
+| 9 | The cutover | The lockets initialised again and deployed, with the owner |
 
 ## Intent
 
