@@ -1,6 +1,7 @@
 //! The driver over a fake hypervisor: a directory of guests and a program that answers
 //! `connect`.
 
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::Read as _;
 use std::ops::Range;
@@ -11,7 +12,8 @@ use hypervisor::{Error, Hypervisor};
 use identity::{Credential, Names, Root, Seed};
 use nix::Platform;
 use provider::{
-    Action, Boot, Change, Driver as _, Host, Image, Outcome, Required, Requirements, Table,
+    Action, Boot, Change, Driver as _, Host, Image, Outcome, Required, Requirement, Requirements,
+    Table,
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -214,6 +216,26 @@ async fn a_guest_is_reached_through_its_hypervisor() {
         planned.notes,
         ["guest `dev` is planned on its Mac `laptop`"]
     );
+}
+
+// A plan satisfies the ports of each guest, on its Mac or planned on another, and of no other
+// host.
+#[tokio::test]
+async fn a_plan_satisfies_the_ports_of_each_guest_alone() {
+    let mac = Mac::new();
+    let laptop = Host {
+        name: "laptop".parse().expect("a name"),
+        machine: None,
+        ..guest()
+    };
+    let required = required([guest(), laptop]);
+    let dev = "dev".parse().expect("a name");
+    let ports = BTreeSet::from([Requirement::Ports { host: dev }]);
+    let elsewhere = Hypervisor::on("dev", mac.guests(), mac.program());
+    for driver in [mac.driver(), elsewhere] {
+        let planned = driver.plan(&required).await.expect("a plan");
+        assert_eq!(planned.satisfies, ports);
+    }
 }
 
 /// The source of a refusal, as this crate's error.
