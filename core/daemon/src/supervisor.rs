@@ -266,7 +266,7 @@ mod tests {
     }
 
     // A reload ends the wait after a failed run, however long the backoff's wait.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_reload_ends_the_wait_after_a_failure() {
         let (reload, reloads) = watch::channel(());
         let mut supervisor = Supervisor::new(LONGEST, reloads);
@@ -274,12 +274,14 @@ mod tests {
 
         let first = tokio::time::timeout(WAIT, ran.recv()).await;
         first.expect("the first run").expect("the task runs");
+        let reloaded = tokio::time::Instant::now();
         tokio::time::sleep(Duration::from_millis(50)).await;
         reload.send_replace(());
         let second = tokio::time::timeout(WAIT, ran.recv()).await;
         second
             .expect("the run after the reload")
             .expect("the task runs");
+        assert!(reloaded.elapsed() < LONGEST, "{:?}", reloaded.elapsed());
         supervisor.shutdown().await;
     }
 

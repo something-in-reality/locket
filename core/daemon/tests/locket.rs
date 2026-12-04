@@ -82,17 +82,17 @@ async fn each_builder_takes_the_jobs_of_its_platform() {
             })
             .cloned()
     };
-    let runs = async {
-        loop {
-            let runs = locket.records::<Run>().await;
-            if jobs.values().all(|job| finished(&runs, *job).is_some()) {
-                return runs;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-    };
-    let runs = tokio::time::timeout(daemon::test_utils::WAIT, runs).await;
-    let runs = runs.expect("both jobs run");
+    let mut folded = locket
+        .log()
+        .fold(Vec::<log::Record<Run>>::push)
+        .await
+        .expect("the runs");
+    let both = folded.wait_for(|runs| jobs.values().all(|job| finished(runs, *job).is_some()));
+    let runs = tokio::time::timeout(daemon::test_utils::WAIT, both)
+        .await
+        .expect("both jobs run")
+        .expect("the fold")
+        .clone();
     for (host, job) in jobs {
         let run = finished(&runs, job).expect("the run");
         let builder = locket.unit(host, "builder", control::Grant::default());
