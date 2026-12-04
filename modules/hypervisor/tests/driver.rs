@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use hypervisor::{Error, Hypervisor};
 use identity::{Credential, Names, Root, Seed};
 use nix::Platform;
-use provider::{Driver as _, Host, Image, Requirements, Table};
+use provider::{
+    Action, Boot, Change, Driver as _, Host, Image, Outcome, Required, Requirements, Table,
+};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 /// A fake Mac `laptop`: its guests' directory, and its hypervisor's program, which answers
@@ -85,6 +87,31 @@ fn guest() -> Host {
     }
 }
 
+/// What the locket `home` of `hosts` requires.
+fn required(hosts: impl IntoIterator<Item = Host>) -> Required {
+    let name: identity::Name = "home".parse().expect("a name");
+    Required {
+        locket: provider::Locket {
+            id: Seed::<Root>::generate().child(&name).id(),
+            name,
+        },
+        requirements: Requirements::default(),
+        hosts: hosts
+            .into_iter()
+            .map(|host| (host.name.clone(), host))
+            .collect(),
+    }
+}
+
+/// The creation of guest `dev`.
+fn create() -> Change {
+    Change {
+        action: Action::Create,
+        object: String::from("hypervisor/laptop/guest/dev"),
+        differences: Vec::new(),
+    }
+}
+
 fn credential() -> Credential<identity::Host> {
     let names = Names {
         locket: "home".parse().expect("a name"),
@@ -105,17 +132,28 @@ fn credential_on(path: &Path, esp: &Range<u64>) -> Option<Vec<u8>> {
 }
 
 // A guest that is absent is created: its disk is the image with the credential on its ESP,
-// readable by its owner alone, in a directory of its own. One that exists is observed, with what
-// its Mac's file of it holds that differs from its table, and creating it again leaves its disk.
+// readable by its owner alone, in a directory of its own. One that exists is planned unchanged,
+// noting what its Mac's file of it holds that differs from its table, and creating it again
+// leaves its disk.
 #[tokio::test]
 async fn an_absent_guest_is_created_and_an_existing_one_left() {
     let (mac, dev, credential) = (Mac::new(), guest(), credential());
     let driver = mac.driver();
-    assert_eq!(driver.observe(&dev).await.expect("an observation"), None);
+    let required = required([dev]);
+    let planned = driver.plan(&required).await.expect("a plan");
+    assert_eq!(
+        planned.changes.into_iter().collect::<Vec<_>>(),
+        [("dev".parse().expect("a name"), create())]
+    );
 
     let image = mac.image();
-    let created = driver.create(&dev, &image, &credential).await;
-    assert_eq!(created.expect("the guest").id, "dev");
+    let boot = Boot {
+        image: &image,
+        credential: &credential,
+    };
+    let name = "dev".parse().expect("a name");
+    let created = driver.apply(&required, &name, &create(), Some(boot)).await;
+    assert!(matches!(created.expect("the guest"), Outcome::Done(Some(id)) if id == "dev"));
     let disk = mac.guests().join("dev/disk.raw");
     let held = || credential_on(&disk, &image.esp);
     assert_eq!(held().as_deref(), Some(&**credential.to_bytes()));
@@ -128,16 +166,22 @@ async fn an_absent_guest_is_created_and_an_existing_one_left() {
 
     let file = "name = \"dev\"\nmemory = \"8GiB\"\ndisk_size = \"64GiB\"\ndisplays = 1\n";
     fs::write(mac.guests().join("dev.toml"), file).expect("the file");
-    let observed = driver.observe(&dev).await.expect("an observation");
+    let planned = driver.plan(&required).await.expect("a plan");
+    assert!(planned.changes.is_empty());
     assert_eq!(
-        observed.expect("the guest").differences,
+        planned.notes,
         [
-            "memory: 8GiB -> 12GiB",
-            "nested-virtualization: false -> true"
+            "guest `dev` differs from its table until its Mac's system writes its file: \
+          memory: 8GiB -> 12GiB, nested-virtualization: false -> true"
         ]
     );
-    let again = driver.create(&dev, &image, &self::credential()).await;
-    assert!(matches!(refusal(again), Error::Io { .. }));
+    let other = self::credential();
+    let boot = Boot {
+        image: &image,
+        credential: &other,
+    };
+    let again = driver.apply(&required, &name, &create(), Some(boot)).await;
+    assert!(matches!(again.expect("an outcome"), Outcome::Left(_)));
     assert_eq!(held().as_deref(), Some(&**credential.to_bytes()));
 }
 
@@ -164,7 +208,12 @@ async fn a_guest_is_reached_through_its_hypervisor() {
     let elsewhere = Hypervisor::on("dev", mac.guests(), mac.program());
     let unreachable = |result| matches!(result, Err(provider::Error::Unreachable { .. }));
     assert!(unreachable(elsewhere.reach(&guest()).await.map(drop)));
-    assert!(unreachable(elsewhere.observe(&guest()).await.map(drop)));
+    let planned = elsewhere.plan(&required([guest()])).await.expect("a plan");
+    assert!(planned.changes.is_empty());
+    assert_eq!(
+        planned.notes,
+        ["guest `dev` is planned on its Mac `laptop`"]
+    );
 }
 
 /// The source of a refusal, as this crate's error.
@@ -177,8 +226,8 @@ fn refusal<T>(result: provider::Result<T>) -> Error {
     }
 }
 
-// A guest of another platform, and a create off the guest's Mac, are refused before anything is
-// written.
+// A guest of another platform, and a creation off the guest's Mac, are refused before anything
+// is written.
 #[tokio::test]
 async fn a_guest_out_of_its_grammar_or_off_its_mac_is_refused() {
     let mac = Mac::new();
@@ -188,13 +237,19 @@ async fn a_guest_out_of_its_grammar_or_off_its_mac_is_refused() {
         ..guest()
     };
     assert!(matches!(
-        refusal(driver.observe(&x86).await),
+        refusal(driver.plan(&required([x86])).await),
         Error::System { .. }
     ));
 
     let elsewhere = Hypervisor::on("dev", mac.guests(), mac.program());
+    let (image, credential) = (mac.image(), credential());
+    let boot = Boot {
+        image: &image,
+        credential: &credential,
+    };
+    let name = "dev".parse().expect("a name");
     let created = elsewhere
-        .create(&guest(), &mac.image(), &credential())
+        .apply(&required([guest()]), &name, &create(), Some(boot))
         .await;
     assert!(matches!(refusal(created), Error::Elsewhere { mac } if mac.as_str() == "laptop"));
     assert!(!mac.guests().join("dev").exists());
