@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use client::control::Topology;
+use client::control::admission::Admission;
 use client::identity::{EndpointId, Report};
 use client::{Client, net};
 use http::header::{self, HeaderName, HeaderValue};
@@ -41,6 +42,15 @@ const HOP_BY_HOP: [HeaderName; 6] = [
     header::UPGRADE,
 ];
 
+/// The path of iroh's captive portal check, on port 80 of its relay's name.
+const PORTAL: &str = "/generate_204";
+
+/// The header of iroh's captive portal challenge.
+const CHALLENGE: HeaderName = HeaderName::from_static("x-iroh-challenge");
+
+/// The header of the answer to iroh's captive portal challenge.
+const RESPONSE: HeaderName = HeaderName::from_static("x-iroh-response");
+
 /// An error of a body or an exchange the edge forwards: its source's.
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -56,14 +66,17 @@ pub(crate) struct Edge(Arc<Shared>);
 struct Shared {
     config: Arc<Config>,
     certificates: Configs,
+    relay: Option<u16>,
     connected: watch::Receiver<Option<Arc<Connected>>>,
 }
 
 /// The edge's place in the locket once its unit's client has connected: the topology its
-/// backends resolve in, and a pool of connections of each protocol it forwards on.
+/// backends resolve in, the admission the relay asks, and a pool of connections of each protocol
+/// it forwards on.
 #[derive(Debug)]
 pub(crate) struct Connected {
     topology: watch::Receiver<Topology>,
+    admission: watch::Receiver<Admission>,
     http: ConnectionPool,
     tcp: ConnectionPool,
 }
@@ -76,9 +89,16 @@ impl Connected {
         options.connect_timeout = net::ANSWER;
         Connected {
             topology: client.topology(),
+            admission: client.admission(),
             http: ConnectionPool::new(endpoint.clone(), HTTP.as_bytes(), options.clone()),
             tcp: ConnectionPool::new(endpoint.clone(), TCP.as_bytes(), options),
         }
+    }
+
+    /// Returns whether `endpoint`, carrying `token`, may connect to the locket's relay
+    /// ([`Admission::relays`]).
+    pub(crate) fn relays(&self, endpoint: &EndpointId, token: Option<&str>) -> bool {
+        self.admission.borrow().relays(endpoint, token)
     }
 
     /// Returns the endpoint of `backend` in the newest topology, or `None` while it declares no
@@ -89,16 +109,19 @@ impl Connected {
 }
 
 impl Edge {
-    /// Returns the edge of `config`, terminating TLS by `certificates`, reaching the locket once
+    /// Returns the edge of `config`, terminating TLS by `certificates`, passing the relay's
+    /// connections to `relay`, its HTTPS port on 127.0.0.1, and reaching the locket once
     /// `connected` holds the unit's place in it.
     pub(crate) fn new(
         config: Arc<Config>,
         certificates: Configs,
+        relay: Option<u16>,
         connected: watch::Receiver<Option<Arc<Connected>>>,
     ) -> Edge {
         Edge(Arc::new(Shared {
             config,
             certificates,
+            relay,
             connected,
         }))
     }
@@ -149,13 +172,13 @@ impl Edge {
                 self.https(stream, name, client).await;
             }
             Some(Route::Tcp(ingress)) => self.forward(stream, client, edge, ingress).await,
+            Some(Route::Relay) => self.relay(stream, client).await,
             None => debug!(%client, port, ?name, "no ingress at this name"),
         }
     }
 
-    /// Forwards `stream`, from `client` to `edge`, to `ingress`: to its loopback port, behind
-    /// its PROXY header where it takes one, for this host's own; else over a new stream of
-    /// [`TCP`] to its forwarder, behind the header that routes it there.
+    /// Forwards `stream`, from `client` to `edge`, to `ingress` behind its PROXY header: to its
+    /// loopback port for this host's own, else over a new stream of [`TCP`] to its forwarder.
     async fn forward<S>(&self, stream: S, client: SocketAddr, edge: SocketAddr, ingress: &Tcp)
     where
         S: AsyncRead + AsyncWrite + Unpin,
@@ -163,12 +186,7 @@ impl Edge {
         let header = tcp::header(client, edge, ingress.name.as_str());
         let forwarded = async {
             let Some(forwarder) = &ingress.forwarder else {
-                let header = if ingress.proxy_protocol {
-                    &header[..]
-                } else {
-                    &[]
-                };
-                let local = tcp::deliver(ingress.local, header).await?;
+                let local = tcp::deliver(ingress.local, &header).await?;
                 tcp::splice(stream, local).await;
                 return Ok(());
             };
@@ -189,10 +207,31 @@ impl Edge {
         }
     }
 
+    /// Passes `stream`, from `client`, untouched to the relay's HTTPS port on 127.0.0.1.
+    async fn relay(&self, stream: tls::Replayed, client: SocketAddr) {
+        let Some(port) = self.0.relay else {
+            return warn!(%client, "no relay");
+        };
+        match tcp::deliver(port, &[]).await {
+            Ok(relay) => tcp::splice(stream, relay).await,
+            Err(error) => warn!(%client, error = %Report::new(&error), "failed to reach relay"),
+        }
+    }
+
     /// Answers each request of `stream` with `308` to its `https` URL, for a name the edge takes
-    /// HTTPS for, and `404` otherwise.
+    /// HTTPS for; `GET /generate_204` for the relay's name with iroh's captive portal answer; and
+    /// `404` otherwise.
     async fn redirect(self, stream: tls::Replayed) {
         let service = hyper::service::service_fn(move |request: Request<Incoming>| {
+            let relay = self
+                .0
+                .config
+                .relay
+                .as_ref()
+                .map(|relay| relay.name.as_str());
+            if relay.is_some() && host(&request) == relay && request.uri().path() == PORTAL {
+                return std::future::ready(Ok::<_, Infallible>(portal(&request)));
+            }
             let name = host(&request).filter(|name| self.0.config.http.contains_key(*name));
             let response = match name {
                 Some(name) => {
@@ -350,6 +389,26 @@ where
     B::Error: Into<BoxError>,
 {
     body.map_err(Into::into).boxed_unsync()
+}
+
+/// Returns iroh's captive portal answer to `request`: `204`, with its `X-Iroh-Challenge` echoed
+/// as `X-Iroh-Response: response <challenge>` where the challenge is of iroh's form.
+fn portal<B>(request: &Request<B>) -> Response<Body> {
+    let mut response = answer(StatusCode::NO_CONTENT, String::new());
+    let challenge = request
+        .headers()
+        .get(CHALLENGE)
+        .and_then(|value| value.to_str().ok());
+    let challenge = challenge.filter(|challenge| {
+        let character = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
+        !challenge.is_empty() && challenge.len() < 64 && challenge.chars().all(character)
+    });
+    if let Some(challenge) = challenge {
+        let value = HeaderValue::try_from(format!("response {challenge}"));
+        let value = value.expect("a challenge of iroh's form makes a header value");
+        response.headers_mut().insert(RESPONSE, value);
+    }
+    response
 }
 
 /// Returns a response of `status` whose body is `text`.

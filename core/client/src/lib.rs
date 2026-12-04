@@ -79,6 +79,7 @@ pub struct Client {
     log: Log,
     blobs: blob::Store,
     topology: watch::Receiver<Topology>,
+    admission: watch::Receiver<Admission>,
 }
 
 impl Client {
@@ -117,6 +118,13 @@ impl Client {
     #[must_use]
     pub fn topology(&self) -> watch::Receiver<Topology> {
         self.topology.clone()
+    }
+
+    /// Returns who the locket admits, by the newest `Declaration` and the operators the unit's
+    /// admission handshake holds, kept current.
+    #[must_use]
+    pub fn admission(&self) -> watch::Receiver<Admission> {
+        self.admission.clone()
     }
 
     /// Returns the log: a topic's table ([`Log::table`]), and a batch across topics
@@ -164,6 +172,12 @@ pub struct Builder {
 }
 
 impl Builder {
+    /// Returns the unit's credential.
+    #[must_use]
+    pub fn credential(&self) -> &Credential<Unit> {
+        &self.credential
+    }
+
     /// Serves `handler` on `alpn` on the unit's router ([`Endpoint::router`]), to the locket's
     /// principals where the unit's grant serves `alpn`.
     pub fn accept(mut self, alpn: Alpn, handler: impl ProtocolHandler) -> Builder {
@@ -229,6 +243,7 @@ impl Builder {
             declared.topology().clone()
         };
         let (topology, receiver) = watch::channel(topology);
+        let current = admission.subscribe();
         tokio::spawn(follow(declarations, admission.clone(), topology));
         let blobs = match &self.blobs {
             Some(dir) => blob::Store::open(dir, &endpoint)
@@ -251,6 +266,7 @@ impl Builder {
             log,
             blobs,
             topology: receiver,
+            admission: current,
         })
     }
 }

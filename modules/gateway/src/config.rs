@@ -35,13 +35,14 @@ const HTTPS: u16 = 443;
 ///     "http": { "www.example.com": { "host": "web", "unit": "site" } },
 ///     "tcp": [ {
 ///         "name": "mail.example.com", "port": 993, "local": 10993, "implicit-tls": true,
-///         "proxy-protocol": true, "forwarder": { "host": "mail", "unit": "gateway" }
-///     } ]
+///         "forwarder": { "host": "mail", "unit": "gateway" }
+///     } ],
+///     "relay": { "name": "relay.example.com", "quic": 7842 }
 /// }"#)?;
 /// assert!(edge.edge.is_none());
 /// let forwarder: Config = serde_json::from_str(r#"{
 ///     "edge": { "host": "edge", "unit": "gateway" },
-///     "tcp": [ { "name": "mail.example.com", "port": 993, "local": 10993, "proxy-protocol": true } ]
+///     "tcp": [ { "name": "mail.example.com", "port": 993, "local": 10993 } ]
 /// }"#)?;
 /// assert!(forwarder.tcp[0].forwarder.is_none());
 /// assert!(serde_json::from_str::<Config>(r#"{
@@ -61,6 +62,19 @@ pub struct Config {
     /// Each TCP ingress the gateway carries.
     #[serde(default)]
     pub tcp: Vec<Tcp>,
+    /// On the edge that runs the locket's relay, the relay.
+    #[serde(default)]
+    pub relay: Option<Relay>,
+}
+
+/// The locket's relay, which the edge runs: iroh's relay server, reached by its name on 443.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Relay {
+    /// The name of the locket's relay URL, `https://<name>/`.
+    pub name: DnsName,
+    /// The UDP port of its QUIC address discovery, on every address.
+    pub quic: u16,
 }
 
 /// A unit a gateway forwards to, by its host's name and its own.
@@ -87,8 +101,6 @@ pub struct Tcp {
     /// its ClientHello's name.
     #[serde(default)]
     pub implicit_tls: bool,
-    /// Whether the connection is delivered behind its PROXY protocol version 2 header.
-    pub proxy_protocol: bool,
     /// The forwarder of its host, which delivers it; `None` for this host's own, delivered here.
     #[serde(default)]
     pub forwarder: Option<Backend>,
@@ -118,6 +130,8 @@ pub(crate) enum Route<'a> {
     Https(&'a DnsName),
     /// A TCP ingress, forwarded whole.
     Tcp(&'a Tcp),
+    /// The locket's relay, by its name on 443.
+    Relay,
 }
 
 impl Config {
@@ -159,8 +173,8 @@ impl Config {
     }
 
     /// Returns the route of a connection to `port` whose ClientHello names `name`: the TCP
-    /// ingress of the port and name, or of the port alone for one without TLS; on 443 the HTTP
-    /// ingress of the name; on 80 the redirect.
+    /// ingress of the port and name, or of the port alone for one without TLS; on 443 the relay
+    /// or the HTTP ingress of the name; on 80 the redirect.
     pub(crate) fn route(&self, port: u16, name: Option<&str>) -> Option<Route<'_>> {
         if port == REDIRECT {
             return Some(Route::Redirect);
@@ -173,6 +187,13 @@ impl Config {
             return Some(Route::Tcp(tcp));
         }
         let name = name.filter(|_| port == HTTPS)?;
+        if self
+            .relay
+            .as_ref()
+            .is_some_and(|relay| relay.name.as_str() == name)
+        {
+            return Some(Route::Relay);
+        }
         let (name, _) = self.http.get_key_value(name)?;
         Some(Route::Https(name))
     }
@@ -252,7 +273,6 @@ mod tests {
             port,
             local: 10_000 + port,
             implicit_tls,
-            proxy_protocol: true,
             forwarder: Some(backend("mail")),
         }
     }
@@ -270,6 +290,10 @@ mod tests {
                 tcp("mail.example.com", 993, true),
                 tcp("jmap.example.com", 443, true),
             ],
+            relay: Some(Relay {
+                name: name("relay.example.com"),
+                quic: 7842,
+            }),
         };
         let [smtp, imaps, jmap] = [&config.tcp[0], &config.tcp[1], &config.tcp[2]];
         assert_eq!(config.ports(), BTreeSet::from([25, 80, 443, 993]));
@@ -283,6 +307,10 @@ mod tests {
         assert_eq!(route, Some(Route::Tcp(jmap)));
         let route = config.route(443, Some("www.example.com"));
         assert_eq!(route, Some(Route::Https(&name("www.example.com"))));
+        assert_eq!(
+            config.route(443, Some("relay.example.com")),
+            Some(Route::Relay)
+        );
         assert_eq!(config.route(443, Some("other.example.com")), None);
         assert_eq!(config.route(443, None), None);
     }

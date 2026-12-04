@@ -13,14 +13,16 @@
 //!   forwarder of its host on [`TCP`], or, for the edge's own host, to its loopback port.
 //! - A forwarder, on every other host with a TCP ingress, serves [`TCP`] to the edge's unit
 //!   alone: each stream opens with a PROXY protocol version 2 header naming the client, the
-//!   edge's port and, as `PP2_TYPE_AUTHORITY`, the ingress's name, and is delivered to the
-//!   ingress's port on 127.0.0.1, behind that header where the ingress takes one.
+//!   edge's port and, as `PP2_TYPE_AUTHORITY`, the ingress's name, and is delivered behind that
+//!   header to the ingress's port on 127.0.0.1, which trusts it there.
 //!
-//! The edge's own host's TCP ingress needs nothing of the locket: it is served from the start,
-//! while the unit's client connects. The locket's iroh relay is such an ingress, reached on 443 by
-//! its name, so the hosts reach each other through the edge without the edge's own unit having
-//! connected. Every unit a [`Backend`] names resolves to its endpoint in the newest `Declaration`'s
-//! topology as each connection arrives. The gateway keeps no state but its certificates, a cache
+//! The edge that states [`Config::relay`] runs the locket's relay, iroh's relay server, in its
+//! own process: reached on 443 by its name, with its QUIC address discovery on its UDP port and
+//! iroh's captive portal answer on 80, under the edge's certificate of the name, admitting the
+//! locket's principals alone ([`Gateway::serve`]). The edge serves from the start, while its
+//! unit's client connects through that relay; what needs nothing of the locket, the relay and
+//! the edge's own host's TCP ingress, is reached meanwhile. Every unit a [`Backend`] names
+//! resolves to its endpoint in the newest `Declaration`'s topology as each connection arrives. The gateway keeps no state but its certificates, a cache
 //! in its state directory: lost, they are issued again.
 //!
 //! The library holds no process-wide state: `main` reads the configuration, binds the ports,
@@ -50,6 +52,7 @@
 mod config;
 mod edge;
 mod error;
+mod relay;
 mod tcp;
 mod tls;
 
@@ -59,12 +62,13 @@ use std::time::Duration;
 
 use client::identity::Report;
 use client::net::{Alpn, Backoff};
+use iroh_relay::server::Server;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tracing::warn;
 
-pub use config::{Backend, Config, DnsName, Tcp};
+pub use config::{Backend, Config, DnsName, Relay, Tcp};
 pub use error::{Error, Result};
 pub use tls::Certificates;
 
@@ -101,24 +105,33 @@ impl Gateway {
         self.config.ports()
     }
 
-    /// Returns the names the edge takes HTTPS for, each needing a certificate; none on a
-    /// forwarder.
+    /// Returns the names the edge takes HTTPS for, each needing a certificate: each HTTP
+    /// ingress name and the relay's; none on a forwarder.
     pub fn names(&self) -> impl Iterator<Item = &DnsName> {
-        self.config.http.keys()
+        let relay = self.config.relay.as_ref().map(|relay| &relay.name);
+        self.config.http.keys().chain(relay)
     }
 
     /// Serves until the newest `Declaration` no longer names the unit: each of `listeners`, the
     /// socket bound to each port of [`Gateway::ports`], with each connection on its own task,
-    /// while each certificate of `certificates` is obtained and renewed; and [`TCP`] on the
-    /// unit's endpoint, which serves a forwarder's ingress.
+    /// while each certificate of `certificates` is obtained and renewed; [`TCP`] on the unit's
+    /// endpoint, which serves a forwarder's ingress; and on the edge that runs it, the locket's
+    /// relay ([`Config::relay`]).
     ///
-    /// The listeners serve from the start: a TCP ingress of this host's loopback, as the locket's
-    /// relay, is reached while the unit's client connects, and with it the locket. The client is
-    /// connected from `client`, again after a wait while its failure is transient.
+    /// The relay is iroh's relay server in this process: its HTTPS on a port of 127.0.0.1, which
+    /// the edge passes each connection to 443 for the relay's name to, and its QUIC address
+    /// discovery on the relay's UDP port, both under the edge's certificate of the name. It
+    /// admits an endpoint by the unit's client's [`Admission::relays`](client::control::admission::Admission::relays),
+    /// a principal of the newest `Declaration` or an operator whose relay auth token is the
+    /// locket key's signature over its id, and the unit itself and the store hosts its credential
+    /// names, through which the client connects.
+    ///
+    /// Everything serves from the start, while the client connects: the client is built by
+    /// `client` and connected again after a wait on any failure.
     ///
     /// # Errors
     ///
-    /// [`Error::Connect`] if the client fails to connect for a reason that stays.
+    /// [`Error::Relay`] if the relay cannot start, and [`Error::Stopped`] once it stops.
     pub async fn serve(
         self,
         mut client: impl FnMut() -> client::Result<client::Builder>,
@@ -130,33 +143,70 @@ impl Gateway {
         for (name, state) in states {
             tasks.spawn(tls::obtain(name, state));
         }
+        let mut waits = RECONNECT;
+        let mut builder = build(&mut client, &mut waits).await;
         let (place, connected) = watch::channel(None);
-        let edge = edge::Edge::new(Arc::clone(&self.config), configs, connected);
+        let mut relay = match &self.config.relay {
+            Some(relay) => {
+                let tls = configs
+                    .get(&relay.name)
+                    .expect("the relay's name has a certificate");
+                let principals = relay::Principals::new(builder.credential(), connected.clone());
+                let server = relay::spawn(relay, tls, principals).await;
+                Some(server.map_err(Error::Relay)?)
+            }
+            None => None,
+        };
+        let https = relay.as_ref().and_then(Server::https_addr);
+        let config = Arc::clone(&self.config);
+        let edge = edge::Edge::new(config, configs, https.map(|at| at.port()), connected);
         for (port, listener) in listeners {
             tasks.spawn(edge.clone().listen(port, listener));
         }
         let topology = Arc::new(OnceLock::new());
         let forwarder = tcp::Forwarder::new(Arc::clone(&self.config), Arc::clone(&topology));
-        let mut waits = RECONNECT;
-        let client = loop {
-            let attempt = match client() {
-                Ok(builder) => builder.accept(TCP, forwarder.clone()).connect().await,
-                Err(error) => Err(error),
-            };
-            match attempt {
-                Ok(client) => break client,
-                Err(error) if error.is_transient() => {
-                    let wait = waits.next();
-                    warn!(error = %Report::new(&error), ?wait, "failed to connect unit `gateway`");
-                    tokio::time::sleep(wait).await;
+        let unit = async {
+            let client = loop {
+                match builder.accept(TCP, forwarder.clone()).connect().await {
+                    Ok(client) => break client,
+                    Err(error) => {
+                        let wait = waits.next();
+                        warn!(error = %Report::new(&error), ?wait, "failed to connect unit `gateway`");
+                        tokio::time::sleep(wait).await;
+                        builder = build(&mut client, &mut waits).await;
+                    }
                 }
-                Err(error) => return Err(Error::Connect(error)),
-            }
+            };
+            // The forwarder's cell is this one's alone, so it is set once, here.
+            let _ = topology.set(client.topology());
+            place.send_replace(Some(Arc::new(edge::Connected::new(&client))));
+            client.closed().await;
         };
-        // The forwarder's cell is this one's alone, so it is set once, here.
-        let _ = topology.set(client.topology());
-        place.send_replace(Some(Arc::new(edge::Connected::new(&client))));
-        client.closed().await;
-        Ok(())
+        let Some(relay) = &mut relay else {
+            unit.await;
+            return Ok(());
+        };
+        tokio::select! {
+            () = unit => Ok(()),
+            stopped = relay.join() => Err(Error::Stopped(stopped.ok().and_then(Result::err))),
+        }
+    }
+}
+
+/// Returns the builder of the unit's client from `client`, again after a wait from `waits` while
+/// it fails, as while its credential cannot be read.
+async fn build(
+    client: &mut impl FnMut() -> client::Result<client::Builder>,
+    waits: &mut Backoff,
+) -> client::Builder {
+    loop {
+        match client() {
+            Ok(builder) => return builder,
+            Err(error) => {
+                let wait = waits.next();
+                warn!(error = %Report::new(&error), ?wait, "failed to build unit `gateway`'s client");
+                tokio::time::sleep(wait).await;
+            }
+        }
     }
 }

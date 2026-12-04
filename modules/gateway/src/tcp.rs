@@ -58,8 +58,7 @@ where
 
 /// The [`ProtocolHandler`] of [`TCP`]: each bidirectional stream from the edge's unit opens with
 /// the PROXY header of a client's connection, whose destination port and authority name a TCP
-/// ingress of this host, and is then that connection, delivered behind the header where the
-/// ingress takes one.
+/// ingress of this host, and is then that connection, delivered behind the header.
 #[derive(Debug, Clone)]
 pub(crate) struct Forwarder {
     config: Arc<Config>,
@@ -100,11 +99,9 @@ impl Forwarder {
             .find(|tcp| Some(tcp.port) == port && Some(tcp.name.as_str()) == name)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no TCP ingress of header"))?;
         let mut encoded = Vec::new();
-        if ingress.proxy_protocol {
-            header
-                .encode_v2(&mut encoded)
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        }
+        header
+            .encode_v2(&mut encoded)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         let service = deliver(ingress.local, &encoded).await?;
         splice(proxied, service).await;
         Ok(())

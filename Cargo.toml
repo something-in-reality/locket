@@ -109,6 +109,8 @@ tempfile = "3"
 iroh-base = { version = "1.4.1", features = ["key"] }
 # QUIC endpoints, with iroh's default crypto provider.
 iroh = "1.4.1"
+# The locket's relay, iroh's relay server, which the edge runs.
+iroh-relay = "1.4.1"
 # The blob store: blobs and hash sequences, verified as they stream. `fs-store` is blob's, the
 # store on disk. `rpc`, its store over noq, is off.
 iroh-blobs = { version = "0.105.0", default-features = false }

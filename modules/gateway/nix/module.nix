@@ -6,11 +6,10 @@
 # edge routes by the ClientHello's; 80 is the edge's, and 443 is shared by the HTTP names and such
 # ingress. The program's configuration is `gateway::Config`, in JSON.
 #
-# `locket.gateway.relay` runs iroh's relay server, `iroh-relay`, on the edge, at the name of the
-# locket's relay URL, `[locket] relay`: an ingress of the edge's own host on 443 by its ClientHello's
-# name, without a PROXY header, to the relay's HTTPS port on the loopback, which takes its own
-# certificate by ACME (TLS-ALPN-01); and its QUIC address discovery on UDP 7842, the port iroh's
-# clients reach a relay's on.
+# `locket.gateway.relay.enable` runs the locket's relay in the gateway on the edge, at the name of
+# the locket's relay URL, `[locket] relay`: on 443 by its ClientHello's name, under the edge's
+# certificate of it, and its QUIC address discovery on UDP 7842, the port iroh's clients reach a
+# relay's on (`gateway::Relay`).
 {
   config,
   lib,
@@ -32,24 +31,10 @@ let
   stated = config.locket.membership.locket.relay or null;
   named = if stated == null then null else builtins.match "https://([^/:]+)/" stated;
   name = if named == null then null else lib.head named;
-  # The relay's HTTPS port and captive portal on the loopback, and its QUIC address discovery's.
-  https = 3443;
-  portal = 3340;
+  # The relay's QUIC address discovery port.
   quic = 7842;
-  relayConfig = (pkgs.formats.toml { }).generate "iroh-relay.toml" {
-    http_bind_addr = "127.0.0.1:${toString portal}";
-    enable_quic_addr_discovery = true;
-    enable_metrics = false;
-    tls = {
-      https_bind_addr = "127.0.0.1:${toString https}";
-      quic_bind_addr = "[::]:${toString quic}";
-      hostname = name;
-      cert_mode = "LetsEncrypt";
-      cert_dir = "/var/lib/iroh-relay";
-      inherit (relay) contact;
-      prod_tls = true;
-    };
-  };
+  # Whether this host runs the relay of a stated name.
+  relays = cfg.enable && relay.enable && name != null;
 
   # The hosts that set locket.gateway.enable; a darwin system has no such option.
   edges = lib.attrNames (
@@ -71,26 +56,28 @@ let
           port
           local
           implicit-tls
-          proxy-protocol
           ;
       }
       // lib.optionalAttrs (host != config.locket.name) { forwarder = backend host "gateway"; }
     );
 
-  configuration = lib.optionalAttrs (!cfg.enable) { edge = backend (lib.head edges) "gateway"; } // {
-    http = lib.optionalAttrs cfg.enable (
-      lib.concatMapAttrs (host: offer: lib.mapAttrs (_: http: backend host http.unit) offer.http) offered
-    );
-    tcp =
-      if cfg.enable then
-        lib.concatLists (lib.mapAttrsToList (host: offer: forwarded host offer.tcp) offered)
-      else
-        forwarded config.locket.name ingress.tcp;
-  };
+  configuration =
+    lib.optionalAttrs (!cfg.enable) { edge = backend (lib.head edges) "gateway"; }
+    // {
+      http = lib.optionalAttrs cfg.enable (
+        lib.concatMapAttrs (host: offer: lib.mapAttrs (_: http: backend host http.unit) offer.http) offered
+      );
+      tcp =
+        if cfg.enable then
+          lib.concatLists (lib.mapAttrsToList (host: offer: forwarded host offer.tcp) offered)
+        else
+          forwarded config.locket.name ingress.tcp;
+    }
+    // lib.optionalAttrs relays { relay = { inherit name quic; }; };
   runs = cfg.enable || (ingress.tcp != [ ] && edges != [ ]);
 
-  # What claims each port of the edge: the redirect on 80, each host's HTTP names on 443, and each
-  # TCP ingress, each with its names and whether it opens with TLS.
+  # What claims each port of the edge: the redirect on 80, each host's HTTP names and the relay's
+  # on 443, and each TCP ingress, each with its names and whether it opens with TLS.
   claims = [
     {
       port = 80;
@@ -105,6 +92,12 @@ let
     names = lib.attrNames offer.http;
     implicit-tls = true;
   }) (lib.filterAttrs (_: offer: offer.http != { }) offered)
+  ++ lib.optional relays {
+    port = 443;
+    by = "the locket's relay";
+    names = [ name ];
+    implicit-tls = true;
+  }
   ++ lib.concatLists (
     lib.mapAttrsToList (
       host:
@@ -156,15 +149,7 @@ in
       defaultText = lib.literalExpression "inputs.locket.packages.\${pkgs.stdenv.hostPlatform.system}.locket-gateway";
       description = "The package whose `locket-gateway` the unit `gateway` runs.";
     };
-    relay = {
-      enable = lib.mkEnableOption "the locket's iroh relay on the edge, at the name of `[locket] relay`";
-      contact = mkOption {
-        type = types.str;
-        example = "admin@example.org";
-        description = "The email address Let's Encrypt holds for the relay's certificate.";
-      };
-      package = lib.mkPackageOption pkgs "iroh-relay" { };
-    };
+    relay.enable = lib.mkEnableOption "the locket's relay in the gateway on the edge, at the name of `[locket] relay`, admitting the locket's principals alone";
   };
 
   config = lib.mkMerge [
@@ -182,6 +167,7 @@ in
         lib.concatMap (offer: lib.attrNames offer.http ++ map (tcp: tcp.name) offer.tcp) (
           lib.attrValues offered
         )
+        ++ lib.optional relays name
       );
       assertions = [
         {
@@ -204,13 +190,6 @@ in
     })
 
     (lib.mkIf relay.enable {
-      locket.ingress.tcp = lib.optional (name != null) {
-        inherit name;
-        port = 443;
-        local = https;
-        implicit-tls = true;
-        proxy-protocol = false;
-      };
       networking.firewall.allowedUDPPorts = [ quic ];
       assertions = [
         {
@@ -224,57 +203,6 @@ in
           } in locket's `[locket] relay`\nhelp: state `relay = \"https://relay.<domain>\"` under `[locket]`";
         }
       ];
-      users.users.iroh-relay = {
-        isSystemUser = true;
-        group = "iroh-relay";
-      };
-      users.groups.iroh-relay = { };
-      systemd.services.iroh-relay = {
-        description = "locket's iroh relay";
-        wantedBy = [ "multi-user.target" ];
-        wants = [ "network-online.target" ];
-        after = [ "network-online.target" ];
-        startLimitIntervalSec = 0;
-        serviceConfig = {
-          ExecStart = "${lib.getExe' relay.package "iroh-relay"} --config-path ${relayConfig}";
-          User = "iroh-relay";
-          Group = "iroh-relay";
-          StateDirectory = "iroh-relay";
-          StateDirectoryMode = "0700";
-          Restart = "always";
-          RestartSec = "5s";
-          CapabilityBoundingSet = "";
-          NoNewPrivileges = true;
-          ProtectSystem = "strict";
-          ProtectHome = true;
-          PrivateTmp = true;
-          PrivateDevices = true;
-          ProtectKernelTunables = true;
-          ProtectKernelModules = true;
-          ProtectKernelLogs = true;
-          ProtectControlGroups = true;
-          ProtectClock = true;
-          ProtectHostname = true;
-          ProtectProc = "invisible";
-          RestrictAddressFamilies = [
-            "AF_INET"
-            "AF_INET6"
-            "AF_UNIX"
-          ];
-          RestrictNamespaces = true;
-          RestrictRealtime = true;
-          RestrictSUIDSGID = true;
-          LockPersonality = true;
-          MemoryDenyWriteExecute = true;
-          SystemCallArchitectures = "native";
-          SystemCallFilter = [
-            "@system-service"
-            "~@privileged"
-            "~@resources"
-          ];
-          UMask = "0077";
-        };
-      };
     })
 
     (lib.mkIf runs {

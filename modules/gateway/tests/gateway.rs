@@ -1,6 +1,6 @@
 //! The edge and a forwarder in a locket in process: HTTPS for an ingress name to a unit on
-//! `locket/http/1`, and TCP by name or by port through the forwarder to a loopback port behind a
-//! PROXY header. Each certificate is from a test CA ACME's state loads from its cache, which
+//! `locket/http/1`, TCP by name or by port through the forwarder to a loopback port behind a
+//! PROXY header, and the locket's relay, which admits its principals alone. Each certificate is from a test CA ACME's state loads from its cache, which
 //! stands in for an ACME directory.
 
 use std::collections::BTreeMap;
@@ -11,21 +11,27 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use client::control::Grant;
-use client::identity::EndpointId;
-use client::net::Alpn;
+use client::control::admission::{self, Admission, Handshake};
+use client::identity::{EndpointId, RelayUrl, SecretKey};
+use client::net::{Alpn, Localhost, Open};
 use client::test_utils::Locket;
 use client::{AcceptError, Client, Connection, ProtocolHandler};
-use gateway::{Backend, Certificates, Config, Gateway, HTTP, TCP, Tcp};
+use gateway::{Backend, Certificates, Config, Gateway, HTTP, Relay, TCP, Tcp};
 use http::{Request, Response, StatusCode};
 use http_body_util::{BodyExt as _, Empty, Full};
 use hyper::body::Incoming;
 use hyper_util::rt::TokioIo;
+use iroh::dns::DnsResolver;
+use iroh_relay::client::{ClientBuilder, ConnectError};
+use iroh_relay::protos::handshake;
+use iroh_relay::tls::CaTlsConfig;
 use proxy_header::io::ProxiedStream;
 use proxy_header::{ParseConfig, ProxyHeader};
 use rustls::RootCertStore;
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
 use tokio_rustls::TlsConnector;
 
 /// The HTTP ingress name, answered by the unit `site`.
@@ -37,8 +43,11 @@ const MAIL: &str = "mail.example.org";
 /// The name of a TCP ingress on 443 of the edge's own host.
 const JMAP: &str = "jmap.example.org";
 
-/// The name of a TCP ingress on 443 of the edge's own host that takes no PROXY header.
+/// The name of the locket's relay.
 const RELAY: &str = "relay.example.org";
+
+/// The ALPN the relay test's host serves.
+const BYTE: Alpn = Alpn::from_static("test/byte/1");
 
 /// The longest a test waits for the locket to reach a state.
 const WAIT: Duration = Duration::from_secs(30);
@@ -63,6 +72,20 @@ impl ProtocolHandler for Site {
                 hyper::server::conn::http1::Builder::new().serve_connection(stream, service),
             );
         }
+        Ok(())
+    }
+}
+
+/// Writes one byte on a stream of each connection.
+#[derive(Debug, Clone)]
+struct Byte;
+
+impl ProtocolHandler for Byte {
+    async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+        let mut send = connection.open_uni().await?;
+        send.write_all(b"x").await.map_err(AcceptError::from_err)?;
+        send.finish()?;
+        connection.closed().await;
         Ok(())
     }
 }
@@ -163,7 +186,6 @@ fn tcp(name: &str, port: u16, service: &TcpListener, tls: bool, forwarder: Optio
         port,
         local: service.local_addr().expect("an address").port(),
         implicit_tls: tls,
-        proxy_protocol: true,
         forwarder: forwarder.map(backend),
     }
 }
@@ -184,8 +206,7 @@ fn unit(
 // `Forwarded`; one naming another host is answered 421, a name with no ingress gets no TLS, and
 // port 80 redirects. A connection by ClientHello's name or by port alone reaches its loopback
 // port behind a PROXY header naming the client, the edge's port and the name, through the
-// forwarder or on the edge's own host; one that takes no header, as the relay, reaches it
-// untouched. The forwarder closes a connection from any other unit.
+// forwarder or on the edge's own host. The forwarder closes a connection from any other unit.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_edge_reaches_units_and_loopback_ports() {
     let locket = Arc::new(Locket::new().await);
@@ -198,7 +219,7 @@ async fn the_edge_reaches_units_and_loopback_ports() {
     let site = site.accept(HTTP, Site).connect().await;
     let site = site.expect("the site's client");
 
-    let (smtp, imaps, jmap, relay) = (bind().await, bind().await, bind().await, bind().await);
+    let (smtp, imaps, jmap) = (bind().await, bind().await, bind().await);
     let forwarding = Gateway::new(Config {
         edge: Some(backend("edge")),
         http: BTreeMap::new(),
@@ -206,6 +227,7 @@ async fn the_edge_reaches_units_and_loopback_ports() {
             tcp(MAIL, 25, &smtp, false, None),
             tcp(MAIL, 993, &imaps, true, None),
         ],
+        relay: None,
     });
     assert!(forwarding.ports().is_empty());
     let (none, _) = Certificates::test(forwarding.names());
@@ -219,11 +241,8 @@ async fn the_edge_reaches_units_and_loopback_ports() {
             tcp(MAIL, 25, &smtp, false, Some("forwarder")),
             tcp(MAIL, 993, &imaps, true, Some("forwarder")),
             tcp(JMAP, 443, &jmap, true, None),
-            Tcp {
-                proxy_protocol: false,
-                ..tcp(RELAY, 443, &relay, true, None)
-            },
         ],
+        relay: None,
     });
     let (certificates, roots) = Certificates::test(edge.names());
     let (mut listeners, mut at) = (BTreeMap::new(), BTreeMap::new());
@@ -297,24 +316,132 @@ async fn the_edge_reaches_units_and_loopback_ports() {
         assert_eq!(header.authority(), Some(name));
     }
 
-    let first = hello(RELAY);
-    let mut client = TcpStream::connect(at[&443]).await.expect("a connection");
-    client.write_all(&first).await.expect("a ClientHello");
-    let accepted = tokio::time::timeout(WAIT, relay.accept()).await;
-    let (mut delivered, _) = accepted
-        .expect("a connection in time")
-        .expect("the delivered one");
-    let mut read = vec![0; first.len()];
-    delivered
-        .read_exact(&mut read)
-        .await
-        .expect("the ClientHello");
-    assert_eq!(read, first);
-
     let connection = site.endpoint().connect(forwarder_id, &TCP).await;
     let connection = connection.expect("a connection the forwarder's grant admits");
     let closed = tokio::time::timeout(WAIT, connection.closed()).await;
     closed.expect("the forwarder closes it");
     let delivered = tokio::time::timeout(Duration::from_millis(100), smtp.accept()).await;
     assert!(delivered.is_err());
+}
+
+/// Connects to the relay at `url` as `key`, carrying `token`, and returns whether it admits it.
+async fn admits(url: &RelayUrl, key: SecretKey, token: Option<String>) -> bool {
+    let provider = iroh_relay::tls::default_provider();
+    let tls = CaTlsConfig::insecure_skip_verify().client_config(provider);
+    let client = ClientBuilder::new(url.clone(), key, DnsResolver::custom(Localhost));
+    let client = client.tls_client_config(tls.expect("a TLS configuration"));
+    let client = match token {
+        Some(token) => client.auth_token(token),
+        None => client,
+    };
+    match tokio::time::timeout(WAIT, client.connect()).await {
+        Ok(Ok(_)) => true,
+        Ok(Err(ConnectError::Handshake {
+            source: handshake::Error::ServerDeniedAuth { .. },
+            ..
+        })) => false,
+        Ok(Err(error)) => panic!("the relay answers: {error:?}"),
+        Err(_) => panic!("the relay answers in time"),
+    }
+}
+
+/// Binds the endpoint of `builder` on its relay alone and returns it once the relay holds it.
+async fn online(builder: client::net::Builder) -> client::net::Endpoint {
+    let endpoint = builder.test_relay().admit(Open).bind().await;
+    let endpoint = endpoint.expect("an endpoint");
+    tokio::time::timeout(WAIT, endpoint.get_ref().online())
+        .await
+        .expect("the relay admits the endpoint");
+    endpoint
+}
+
+/// Reads the byte `host` writes on a connection from `from` on [`BYTE`] through the relay.
+async fn exchange(from: &client::net::Endpoint, host: EndpointId) {
+    let connection = tokio::time::timeout(WAIT, from.connect(host, &BYTE)).await;
+    let connection = connection.expect("a dial in time").expect("a connection");
+    let mut receive = connection.accept_uni().await.expect("a stream");
+    let read = receive.read_to_end(1).await.expect("the byte");
+    assert_eq!(read, b"x");
+}
+
+// The relay, reached through the edge by its name, admits the store host and an operator whose
+// token is the locket key's signature over its id before any `Declaration` is read, the operator
+// presenting its signature to the host as `locket` does; a declared
+// unit once the edge's client has read it; and none of an unknown id, an operator's token carried
+// by another id, or a declared unit before. Its admitted endpoints reach each other through it,
+// and the edge answers iroh's captive portal probe for its name on 80.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_relay_admits_the_lockets_principals_alone() {
+    let locket = Arc::new(Locket::new().await);
+    let (edge, _) = locket.unit("edge", Grant::default());
+    let (site, site_credential) = locket.unit("site", Grant::default());
+    let gateway = Gateway::new(Config {
+        edge: None,
+        http: BTreeMap::new(),
+        tcp: Vec::new(),
+        relay: Some(Relay {
+            name: RELAY.parse().expect("a DNS name"),
+            quic: 0,
+        }),
+    });
+    let (certificates, _) = Certificates::test(gateway.names());
+    let (mut listeners, mut at) = (BTreeMap::new(), BTreeMap::new());
+    for port in gateway.ports() {
+        let socket = bind().await;
+        at.insert(port, socket.local_addr().expect("an address"));
+        listeners.insert(port, socket);
+    }
+    assert_eq!(at.keys().copied().collect::<Vec<_>>(), [80, 443]);
+    tokio::spawn(gateway.serve(unit(&locket, "edge"), listeners, certificates));
+    let url: RelayUrl = format!("https://{RELAY}:{}/", at[&443].port())
+        .parse()
+        .expect("a relay URL");
+
+    let host = locket.key().child(&Locket::HOST.parse().expect("a name"));
+    let host = online(client::net::Builder::new(
+        host.endpoint_key(),
+        Some(url.clone()),
+    ))
+    .await;
+    let (presented, _) = watch::channel(Admission::new(locket.key().id()));
+    let router = host.router().accept(&BYTE, Byte);
+    let _router = router
+        .accept(admission::ALPN, Handshake::new(presented))
+        .spawn();
+    let operator = online(admission::operator(locket.key(), Some(url.clone()))).await;
+    exchange(&operator, host.id()).await;
+
+    let stranger = SecretKey::generate();
+    assert!(!admits(&url, stranger.clone(), None).await);
+    let signature = locket.key().sign(&stranger.public());
+    let token = hex::encode(signature.to_bytes());
+    assert!(admits(&url, stranger, Some(token.clone())).await);
+    assert!(!admits(&url, SecretKey::generate(), Some(token)).await);
+    let site_key = site_credential.seed().endpoint_key();
+    assert!(!admits(&url, site_key.clone(), None).await);
+
+    locket.declare([edge, site]).await;
+    let admitted = async {
+        while !admits(&url, site_key.clone(), None).await {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let admitted = tokio::time::timeout(WAIT, admitted).await;
+    admitted.expect("the relay admits the unit once the edge reads its declaration");
+    let site = online(client::net::Builder::new(site_key, Some(url))).await;
+    exchange(&site, host.id()).await;
+
+    let tcp = TcpStream::connect(at[&80]).await.expect("a connection");
+    let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(tcp))
+        .await
+        .expect("an HTTP connection");
+    tokio::spawn(connection);
+    let request = Request::get("/generate_204")
+        .header(http::header::HOST, RELAY)
+        .header("x-iroh-challenge", format!("ts_{RELAY}"));
+    let request = request.body(Empty::<Bytes>::new()).expect("a request");
+    let response = sender.send_request(request).await.expect("a response");
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let answer = &response.headers()["x-iroh-response"];
+    assert_eq!(answer, &format!("response ts_{RELAY}"));
 }

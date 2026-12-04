@@ -38,7 +38,7 @@ pub use alpn::Alpn;
 pub use backoff::Backoff;
 pub use endpoint::{Admit, Builder, Endpoint, NOT_ADMITTED, PRESENTED, is_refused};
 #[cfg(feature = "test-utils")]
-pub use endpoint::{Loopback, Open};
+pub use endpoint::{Localhost, Loopback, Open};
 pub use error::{Error, Result};
 
 /// The longest a principal waits for a peer's answer: a connection, or a request's first answer.
