@@ -1,54 +1,19 @@
-//! `locket-daemon`: a host's one locket process, a NixOS host's under systemd and a Mac's under
-//! launchd, one program ([`serve`]) over each one's [`Platform`].
+//! `locket-daemon`: a host's one locket process, under systemd on NixOS and launchd on a Mac.
 //!
-//! The daemon joins the locket with the host's `Credential<Host>` and binds the host's endpoint
-//! from it (`net`). On one router it serves admission's handshake, the blob store, ssh, OpenSSH's
-//! `sshd -i` on each of its streams, and on a store host the log. An operator and a host reach
-//! every protocol; a unit reaches the log and the blob store alone, and the handshake as any peer
-//! does. The daemon admits by the newest
-//! `Declaration`, folded from the log (`control::admission`).
+//! [`serve()`] runs the daemon over a [`Platform`]; [`Cli`] is its command line, which also runs
+//! the commands a host runs of it: the switch, the secrets' opener and a guest's sshd. The daemon
+//! joins the locket with the host's `Credential<Host>`, binds the host's endpoint (`net`), and
+//! serves on one router admission's handshake, the blob store, ssh, and on a store host the log
+//! from its seat. It admits by the newest `Declaration`, folded from the log
+//! (`control::admission`), and runs its tasks under one [`Supervisor`], each restarted as
+//! systemd's `Restart=` states.
 //!
-//! A store host holds a seat in the log: its own store of the log, served at the host's id, which
-//! leads the log or replicates it (`log::server::Server::run`), and it keeps in its blob store
-//! what its copy of the log names (`blob::Kept`). A daemon whose seat the newest `Declaration`
-//! changes ends, to start again with it.
-//!
-//! The daemon runs its tasks under one [`Supervisor`], each with its restart policy as systemd's
-//! `Restart=` states one: admission kept current, converge, the seat and what it keeps, the
-//! relay's follower, and on NixOS the journal's forwarder and the check of what the host keeps.
-//! Each task decides from the log's folds through `control`'s pure decisions. A task that fails
-//! runs again after a backoff; the daemon runs until its service manager stops it, a task
-//! without restart ends, or a fold ends, when it exits and the service manager starts it again.
-//!
-//! # Converge
-//!
-//! Every host moves itself to the system the newest `Declaration` names for it: it installs the
-//! closure a builder's run built (`builder`), from the blob providers into nix's store, through the
-//! host's blob store on a store host; switches to it; and appends a `Status`, with a `Progress`
-//! for each stage. No host builds outside a job.
-//!
-//! # The switch
-//!
-//! | Host | Switches by |
-//! |---|---|
-//! | NixOS | `locket-daemon switch`, a transient systemd unit started through systemd's manager over D-Bus. It records its trial, activates as `switch-to-configuration test`, and commits the profile and boot entry once the daemon running the target has confirmed the trial, which its reconcile does at its own switch, reached as the next deploy reaches it; otherwise it reactivates the previous system and the host appends a failed `Status`, whose cause is why the daemon had not confirmed. systemd-boot's boot counting covers a system that fails at boot |
-//! | Mac | nix-darwin's commands, setting the system profile and activating, with no trial, in a process group of their own |
-//!
-//! A system that drops or changes a filesystem of the running one is committed and booted into,
-//! and one is refused while the persistent root holds an entry no path it keeps holds ([`Layout`]).
-//!
-//! # Secrets
-//!
-//! The opener places each secret a host's services and users read, and each unit's
-//! `Credential<Unit>`, derived from the host's, at `units/<unit>` ([`secrets::open`]): on NixOS
-//! `locket-daemon secrets`, which `locket-secrets.service` runs before every unit's service
-//! starts; on a Mac the daemon itself at its start, before launchd starts a unit's daemon, which
-//! waits for its credential.
-//!
-//! # Journal
-//!
-//! A NixOS host forwards its locket units' journal entries as `Diagnostic`s, each once, keeping
-//! its cursor: the one way they reach the locket.
+//! The modules divide by task: `converge` moves the host to the system the newest `Declaration`
+//! names for it and reports what it runs; `seat` and `kept` hold a store host's copy of the log
+//! and what it names in the blob store; `relay` follows the declared relay; [`secrets`] opens the
+//! host's secrets and each unit's credential; `progress` appends `Progress`. `systemd` is a NixOS
+//! host's platform, with the switch and its trial and the journal's forwarder, and `darwin` a
+//! Mac's. [`Layout`] is what a system mounts and keeps, which a switch checks.
 //!
 //! # State
 //!
@@ -100,7 +65,7 @@ pub(crate) fn filter() -> EnvFilter {
 }
 
 /// `locket-daemon`'s command line: the daemon, as its service manager runs it, or one of the
-/// commands NixOS runs of it.
+/// commands a host runs of it.
 #[derive(Debug, Parser)]
 #[command(name = "locket-daemon", version, subcommand_negates_reqs = true)]
 pub struct Cli {
@@ -116,7 +81,7 @@ pub struct Cli {
     pub command: Option<Command>,
 }
 
-/// What NixOS runs of `locket-daemon` besides the daemon.
+/// What a host runs of `locket-daemon` besides the daemon.
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Switch the host to a system, and back on failure

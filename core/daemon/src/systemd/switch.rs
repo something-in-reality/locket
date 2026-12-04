@@ -1,43 +1,43 @@
-//! [`Switch`]: `locket switch <system>`, which converge starts as a transient systemd unit
-//! through [`Launcher`], so it outlives the restart of the process the activation may cause, and
-//! asks systemd about.
+//! [`Switch`]: `locket-daemon switch <system>`, which converge starts as a transient systemd unit
+//! through [`Launcher`], so it outlives a restart of the host process the activation causes.
 //!
-//! A switch tries, then commits, and each step it takes rests on a record it read: the
-//! [`Trial`] in the state directory. The unit records the trial as unconfirmed, in place of
-//! whatever an earlier switch left there, which is what a reboot during the trial leaves, and
-//! activates nothing when that record fails to write. It syncs every filesystem, so a reboot
-//! keeps the trial and the system's closure, and activates the system with
-//! `switch-to-configuration test`,
-//! which leaves the system profile and the boot entries alone and restarts `locket.service` when
-//! the system changes its unit. It then reloads the unit, or starts it when it is stopped, and
-//! waits a bound to read the trial as confirmed: the host process, restarted or not, records the
-//! confirmation once its reconcile reaches the switch while it runs the system, and otherwise
-//! records why it has not, which a trial unconfirmed within the bound fails with. A trial that is
-//! removed or replaced meanwhile is a failed switch, as one that stays unconfirmed is. Confirmed,
-//! the unit sets the system profile with `nix-env --set`, installs the boot entry with
-//! `switch-to-configuration boot`, as `nixos-rebuild switch` does, and reloads the host process,
-//! which then reports the system. Failed, unconfirmed, or confirmed and then failing to commit, it
-//! records the failure in place of the trial, activates the system that was running by its store
-//! path, and reloads `locket.service`, whose process appends the failure. A reboot during a
-//! trial boots the system profile, which still names the system that was running, and that
-//! process appends the failure as well. The process also reads the trial once the unit has
-//! ended, so a switch that ends at any step without its reload is settled as what it left.
+//! A switch tries, then commits, each step resting on the [`Trial`] it reads in the state
+//! directory:
 //!
-//! The failure is recorded once, before the way back, whose activation may start the process
-//! that reads it: one try yields one failed `Status`. A way back that fails too is logged, and
-//! reaches the log as the unit's diagnostics. A failure that cannot be recorded, as on a full
-//! disk, joins the switch's error while the way back runs all the same.
+//! 1. It records the trial as unconfirmed, replacing what an earlier switch or a reboot during a
+//!    trial left there, and activates nothing when that record fails to write.
+//! 2. It syncs every filesystem, so a reboot keeps the trial and the system's closure, and
+//!    activates the system with `switch-to-configuration test`, which leaves the system profile
+//!    and the boot entries alone and restarts `locket.service` where the system changes its unit.
+//! 3. It reloads `locket.service`, or starts it when stopped, and waits a bound for the trial to
+//!    read as confirmed. The host process, restarted or not, confirms it once its reconcile
+//!    reaches the switch while it runs the system, and otherwise records why it has not, which a
+//!    trial unconfirmed within the bound fails with. A trial removed or replaced meanwhile fails
+//!    the switch.
+//! 4. Confirmed, it sets the system profile with `nix-env --set`, installs the boot entry with
+//!    `switch-to-configuration boot`, as `nixos-rebuild switch` does, and reloads the host
+//!    process, which then reports the system.
+//!
+//! Failed, unconfirmed, or confirmed and then failing to commit, the switch records the failure
+//! in place of the trial, once and before the way back, whose activation may start the process
+//! that reads it: one try yields one failed `Status`. It then activates the system that was
+//! running by its store path and reloads `locket.service`, whose process appends the failure. A
+//! way back that fails too is logged, and reaches the log as the unit's diagnostics; a failure
+//! that cannot be recorded, as on a full disk, joins the switch's error. A reboot during a trial
+//! boots the system profile, which still names the system that was running, and that process
+//! appends the failure. The host process also reads the trial once the unit has ended, so a
+//! switch that ends at any step without its reload is settled as what it left.
 //!
 //! Before it activates, the switch reads both systems' [`Layout`]s. A system that keeps paths is
-//! refused while its persistent root holds an entry no kept path holds, among the entries of each
-//! home, of `var/lib` and of `var` but its [`VOLATILE`] ones, and the failure names every such
+//! refused while its persistent root holds an entry no kept path holds, among each home's
+//! entries, `var/lib`'s and `var`'s but its [`VOLATILE`] ones, and the failure names every such
 //! entry. A system that drops or changes a mount of the running one ([`Layout::reboots`]) is
 //! committed before it is tried, and the host reboots into it: the unit sets the profile,
-//! installs the boot entry and runs `systemctl reboot`, and the trial, unconfirmed, awaits the
-//! process that boots the system, which confirms it; a boot of the system that fails falls back
+//! installs the boot entry and runs `systemctl reboot`, and the unconfirmed trial awaits the
+//! process that boots the system, which confirms it. A boot of the system that fails falls back
 //! to the one before, as boot counting does, and that process appends the failure. The unit is
-//! ordered before `locket.service`, so a shutdown stops the host process before the unit, and no
-//! process observes the trial between the reboot and the boot.
+//! ordered before `locket.service`, so a shutdown stops the host process first, and no process
+//! observes the trial between the reboot and the boot.
 
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
@@ -312,9 +312,9 @@ pub(crate) fn layout(system: &Path) -> Result<Layout> {
         .with_context(|| format!("failed to read the layout of `{}`", path.display()))
 }
 
-/// Returns each entry below `root` a persistence check reads, as `root` names it below `/`: each
-/// home's entries, `var/lib`'s, and `var`'s but `lib` and its [`VOLATILE`] ones, each only where
-/// it holds data a reboot loses ([`holds_data`]); a directory that is absent holds none.
+/// Returns each entry below `root` a persistence check reads, as its path below `/`: each home's
+/// entries, `var/lib`'s, and `var`'s but `lib` and its [`VOLATILE`] ones, each only where it holds
+/// data a reboot loses ([`holds_data`]). An absent directory holds none.
 ///
 /// # Errors
 ///
@@ -348,9 +348,8 @@ pub(crate) fn entries(root: &Path) -> Result<Vec<PathBuf>> {
 }
 
 /// Returns whether `path` holds data a reboot loses anywhere in its tree: a file of nonzero
-/// length, or a symbolic link, whose target is a name written there, but one into `/nix/store`,
-/// which the system's activation writes. A tree of directories and empty files holds none: systemd
-/// and NixOS create such paths at boot.
+/// length, or a symbolic link but one into `/nix/store`, which the system's activation writes. A
+/// tree of directories and empty files holds none: systemd and NixOS create such paths at boot.
 ///
 /// # Errors
 ///
@@ -452,9 +451,9 @@ impl Launcher {
         self.manager.get_or_try_init(Manager::system).await
     }
 
-    /// Starts `locket switch <system>` as the switch's transient unit, as `nixos-rebuild` starts
-    /// `switch-to-configuration`, and returns once systemd has started it ([`Launcher::run`]).
-    /// systemd holds one unit of the name, so a switch under way refuses the next.
+    /// Starts `locket-daemon switch <system>` as the switch's transient unit, as `nixos-rebuild`
+    /// starts `switch-to-configuration`, and returns once systemd has started it
+    /// ([`Launcher::run`]). systemd refuses the start while a switch is under way.
     ///
     /// # Errors
     ///
@@ -467,9 +466,8 @@ impl Launcher {
             .with_context(|| format!("failed to start the switch to `{system}`"))
     }
 
-    /// Starts `locket --version` as the transient unit [`CONFIRM_UNIT`], which prints the
-    /// version and exits, through the call that starts a switch ([`Launcher::run`]), and returns
-    /// once systemd has started it.
+    /// Starts `locket-daemon --version` as the transient unit [`CONFIRM_UNIT`] through the call
+    /// that starts a switch ([`Launcher::run`]), and returns once systemd has started it.
     ///
     /// # Errors
     ///
@@ -480,8 +478,8 @@ impl Launcher {
 
     /// Starts this program with `args` as the transient unit `unit`, with this unit's `PATH`,
     /// `LOCALE_ARCHIVE` and `NIXOS_NO_CHECK` and the state directory as its own, ordered before
-    /// `locket.service`, so a shutdown stops it after this unit, and returns once its start job is
-    /// done.
+    /// `locket.service`, so a shutdown stops it after the host process, and returns once its start
+    /// job is done.
     ///
     /// # Errors
     ///
@@ -504,7 +502,8 @@ impl Launcher {
             .with_context(|| format!("timed out starting `{unit}` after {START:?}"))?
     }
 
-    /// Returns whether the switch's transient unit runs ([`ActiveState::is_running`](super::manager::ActiveState::is_running)).
+    /// Returns whether the switch's transient unit runs
+    /// ([`ActiveState::is_running`](super::manager::ActiveState::is_running)).
     ///
     /// # Errors
     ///

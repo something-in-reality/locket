@@ -1,25 +1,20 @@
 //! [`forward`]: the host forwards the journal entries of locket's units to the `diagnostic`
 //! topic, the one way they reach the locket.
 //!
-//! It follows the journal through libsystemd's sd-journal after the cursor it saved, as Vector's
-//! journald source follows it with `journalctl`, on a thread of its own ([`Read`]), appends a
-//! `Diagnostic` for each entry, the entries the journal has yielded together in one burst, and
-//! saves the cursor of the last entry stored once the log answers, so a restarted daemon resumes
-//! after the last entry the log holds. An append the log refuses, as it refuses every host the
-//! newest `Declaration` does not name, waits for the log's folds to change, as a new
-//! `Declaration` changes them, and is sent again with the entries after it, so the journal waits
-//! in its place. An append the log fails to answer within its bound is sent again at once, and
-//! logs nothing: the folds log that the log is away, and an entry for each attempt would be
-//! forwarded in turn.
+//! A thread follows the journal through libsystemd's sd-journal from after the saved cursor
+//! ([`Read`]). Each burst of entries the journal yields is appended as one batch of
+//! `Diagnostic`s, and the cursor of its last entry is saved once the log answers, so a restarted
+//! daemon resumes after the last entry the log holds. An append the log refuses, as it refuses a
+//! host the newest `Declaration` does not name, is sent again with the entries after it once the
+//! log's folds change. One the log leaves unanswered within its bound is sent again at once and
+//! logs nothing, as a log line per attempt would itself be forwarded.
 //!
 //! The forwarder appends only where a cursor can be saved, as `systemd-journal-upload` checks its
-//! state file before it uploads and ends when a save fails: it writes beside the cursor's file
-//! before its first append, and a cursor that fails to save, as on a full disk, stops the
-//! forwarding, which logs that once and writes again on a backoff. The next burst is appended
-//! once the cursor of the one before is saved, so an entry is appended once however long the disk
-//! stays full and however often the daemon restarts meanwhile. The line that says forwarding has
-//! stopped is also appended as a `Diagnostic` of its own, which needs no cursor, so the locket
-//! reads why this host's journal has gone quiet.
+//! state file: it writes beside the cursor's file before its first append, and appends the next
+//! burst once the cursor of the one before is saved. While a save fails, as on a full disk,
+//! forwarding stops: it says so once, in the journal and in a `Diagnostic` of its own, which
+//! needs no cursor, and writes again on a backoff. An entry is appended once however long the
+//! disk stays full and however often the daemon restarts meanwhile.
 //!
 //! An entry longer than [`ENTRY`] is skipped and logged in its place. Forwarding logs nothing
 //! else per entry, and neither does the log's server per append, so the topic holds what locket
@@ -108,11 +103,10 @@ pub(crate) async fn forward(
 }
 
 /// Appends the entries `journal` yields until it ends, once the cursor's directory takes a
-/// write: the entries it has yielded together go to the log together, and the cursor of the last
-/// one stored is saved at `cursor` once the log answers, before the next burst is appended
-/// ([`save`]). An append the log refuses waits for the next change of `folds`, and it and the
-/// entries after it are sent again; so is an append the log fails to answer, at once. An entry
-/// longer than [`ENTRY`] is skipped, and logged in its place.
+/// write: each burst in one batch, the cursor of its last entry saved at `cursor` once the log
+/// answers and before the next burst ([`save`]). An append the log refuses is sent again at the
+/// next change of `folds`, and one it fails to answer is sent again at once. An entry longer
+/// than [`ENTRY`] is skipped, and logged in its place.
 async fn forward_from(
     journal: impl Stream<Item = Result<Entry>> + Unpin,
     cursor: &Path,
@@ -155,10 +149,10 @@ async fn forward_from(
     Ok(())
 }
 
-/// Saves `saved` at `cursor`, or with none writes what a save would beside the cursor's file, and
+/// Saves `saved` at `cursor`, or with none writes as many bytes beside the cursor's file, and
 /// returns once that is written. While the write fails, as on a full disk, writes again on
-/// [`SAVE`]'s waits, and says once that forwarding has stopped, in the journal and in a
-/// `Diagnostic` appended with `writer` as it is, and once in the journal that it resumes.
+/// [`SAVE`]'s waits; says once that forwarding has stopped, in the journal and in a `Diagnostic`
+/// appended with `writer`, and once in the journal that it resumes.
 async fn save(cursor: &Path, saved: Option<&str>, writer: &Writer) {
     let mut waits = SAVE;
     let mut stopped = false;

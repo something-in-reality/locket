@@ -165,7 +165,7 @@ async fn unkept() -> Result<()> {
 }
 
 /// Replaces this process with the sshd of the server the host's process writes below `ssh` in the
-/// state directory ([`crate::serve`]), on this process's standard input and output, as a guest's
+/// state directory ([`crate::serve()`]), on this process's standard input and output, as a guest's
 /// vsock socket runs it. Returns only the reason sshd failed to start.
 ///
 /// # Errors

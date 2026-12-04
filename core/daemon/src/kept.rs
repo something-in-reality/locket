@@ -82,9 +82,8 @@ fn named(entries: &Kept, folds: &Ref<'_>) -> Kept {
     kept
 }
 
-/// Fetches into `store` each content `kept` names, from its provider and then `providers`, each
-/// whatever became of the ones before, and returns whether every one is held. Each failure is
-/// logged.
+/// Fetches into `store` each content `kept` names, from its provider and then `providers`, and
+/// returns whether every one is held. Each failure is logged and the next content fetched.
 async fn fetch(store: &Store, kept: &Kept, providers: &BTreeSet<EndpointId>) -> bool {
     let mut held = true;
     for (content, provider) in kept.contents() {

@@ -1,12 +1,11 @@
 //! [`Layout`]: what a NixOS system mounts and what it keeps across boots, as its toplevel's
-//! `configuration.json` states them, which the host's switch and `locket diff` read; the file's
-//! other keys are left.
+//! `configuration.json` states them. The host's switch and `locket diff` read it.
 //!
-//! A system whose [`Layout::reboots`] holds against the one before is activated at the next boot
-//! rather than in place: `switch-to-configuration` stops a filesystem the new system drops or
-//! changes, and one in use, as `/var` and `/home` are, does not stop. A system that keeps paths
-//! ([`Persistence`]) refuses a switch while its persistent root holds an entry no kept path
-//! holds ([`Persistence::keeps`]).
+//! A system whose [`Layout::reboots`] holds against the running one is activated at the next
+//! boot: `switch-to-configuration` stops a filesystem the new system drops or changes, and one in
+//! use, as `/var` and `/home` are, does not stop. A system that keeps paths ([`Persistence`])
+//! refuses a switch while its persistent root holds an entry no kept path holds
+//! ([`Persistence::keeps`]).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -17,8 +16,8 @@ use serde::Deserialize;
 /// links, which no check reads.
 pub(crate) const VOLATILE: [&str; 5] = ["cache", "tmp", "lock", "run", "empty"];
 
-/// What a system mounts, by mount point, and what it keeps, when it keeps paths on a persistent
-/// root; a system composed before either was stated has neither.
+/// What a system mounts, by mount point, and what it keeps on a persistent root; each is empty
+/// where `configuration.json` does not state it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct Layout {
     /// Each filesystem of the system's fstab, by its mount point.
@@ -52,9 +51,8 @@ pub struct Persistence {
 }
 
 impl Layout {
-    /// Returns whether the system of `self`, running, reaches the system of `to` only by a
-    /// reboot: `to` drops or changes a mount of `self`. A system that states no mounts, as one
-    /// composed before they were stated, is taken to change none.
+    /// Returns whether the running system `self` reaches `to` only by a reboot: `to` drops or
+    /// changes a mount of `self`. A `to` that states no mounts changes none.
     #[must_use]
     pub fn reboots(&self, to: &Layout) -> bool {
         !to.mounts.is_empty()
@@ -63,7 +61,7 @@ impl Layout {
 }
 
 impl Persistence {
-    /// Returns whether `path`, absolute, is kept, or holds a kept path, so a check leaves it.
+    /// Returns whether `path`, absolute, is kept or holds a kept path.
     #[must_use]
     pub fn keeps(&self, path: &Path) -> bool {
         (self.kept.iter()).any(|kept| kept.starts_with(path) || path.starts_with(kept))

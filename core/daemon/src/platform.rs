@@ -51,9 +51,12 @@ impl Default for Settings {
     }
 }
 
-/// What a host's daemon does differently on each platform: where its state directory is, how it
-/// tells its service manager it serves, what it runs of its own, what it reports of the machine, and how it switches the machine to a system. By default it is stopped by `SIGTERM`
-/// and reloaded by `SIGHUP`, as both service managers do.
+/// What a host's daemon does differently on each platform: its state directory, how it tells its
+/// service manager it serves, its own tasks, what it reports of the machine, and how it switches
+/// the machine to a system.
+///
+/// By default the daemon stops on `SIGTERM` and reloads on `SIGHUP`, as both service managers
+/// send.
 pub trait Platform: Send + Sync + 'static {
     /// Returns the daemon's state directory: the blob store at `blobs`, the log's store at `log`,
     /// ssh's files at `ssh`, and the platform's own entries.
@@ -105,10 +108,12 @@ pub trait Platform: Send + Sync + 'static {
     fn report(&self, reporter: &mut Reporter<'_>) -> impl Future<Output = Result<System>> + Send;
 
     /// Switches the machine to `system`, which the store holds, and returns once the switch has
-    /// ended. Returns inside `Ok` the failure the machine's `Status` records, where the switch
-    /// reports it itself, as a Mac's does; a NixOS host's switch records its own, which
-    /// [`Platform::report`] appends. A NixOS host's daemon confirms here the trial of a switch
-    /// under way, so a trial is confirmed by a reconcile that reached its switch.
+    /// ended.
+    ///
+    /// Returns inside `Ok` the failure the host's `Status` records, where the switch reports it
+    /// itself, as a Mac's does; a NixOS host's switch records its own, which
+    /// [`Platform::report`] appends. A NixOS host's daemon confirms the trial of a switch under
+    /// way here, so a trial is confirmed by a reconcile that reached its switch.
     ///
     /// # Errors
     ///
@@ -119,9 +124,9 @@ pub trait Platform: Send + Sync + 'static {
         reporter: &mut Reporter<'_>,
     ) -> impl Future<Output = Result<Result<(), String>>> + Send;
 
-    /// Takes `error`, the failure of a reconcile, for a switch under way: a NixOS host records it
-    /// as why its daemon has not confirmed the switch's trial, which the switch's failure names.
-    /// By default it takes nothing.
+    /// Records `error`, the failure of a reconcile, for a switch under way: a NixOS host records
+    /// it as why its daemon has not confirmed the trial, which the switch's failure names. By
+    /// default nothing.
     fn failed(&self, _error: &anyhow::Error) {}
 
     /// Returns what ends once the service manager stops the daemon: its `SIGTERM`.

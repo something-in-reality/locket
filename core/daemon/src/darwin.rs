@@ -1,6 +1,6 @@
 //! [`Launchd`]: a Mac's platform, on which the daemon runs as root under launchd; and its switch.
 //!
-//! The daemon is a NixOS host's ([`crate::serve`]) but for what the platform does: its state
+//! The daemon is a NixOS host's ([`crate::serve()`]) but for what the platform does: its state
 //! directory is `/Library/Application Support/locket`, which holds the host's credential, it
 //! notifies launchd of nothing, opens the secrets of its configuration itself at its start, and
 //! forwards no journal. Its switch runs what `darwin-rebuild switch` runs ([`switch`]), with no
@@ -103,9 +103,8 @@ impl Platform for Launchd {
         Some(&self.credential)
     }
 
-    /// Appends the `Status` of the system the Mac runs, read once no switch runs ([`running`]),
-    /// so a switch a daemon before this one started, which outlives it, is waited for; and
-    /// returns that system.
+    /// Appends the `Status` of the system the Mac runs, and returns that system. It is read once
+    /// no switch runs ([`running`]), so a switch an earlier daemon started is waited for.
     async fn report(&self, reporter: &mut Reporter<'_>) -> Result<System> {
         let running = running(&self.state.join(OUTPUT)).await?;
         let status = Status::new(running.clone(), Ok(()));
@@ -133,8 +132,8 @@ impl Platform for Launchd {
 }
 
 /// Switches this Mac to `system`, which its store holds: once no other switch runs, sets the
-/// system profile to it, then runs its `activate`, their output written to `output` in place of
-/// the switch's before.
+/// system profile to it, then runs its `activate`, their output replacing the last switch's in
+/// `output`.
 ///
 /// # Errors
 ///
