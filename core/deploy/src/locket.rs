@@ -5,8 +5,9 @@
 
 use std::collections::BTreeMap;
 use std::future::{pending, ready};
+use std::time::Duration;
 
-use control::{Folds, Progresses};
+use control::{Change, Folds, Progresses};
 use daemon::test_utils::{Composed, Locket as Hosts, Running};
 use declaration::Locket;
 use provider::Existing;
@@ -103,10 +104,13 @@ impl Fixture {
         self.fake.set(host, Declares::new(text, units));
     }
 
-    /// Returns the plan as `diff` prints it to a pipe.
-    async fn diff(&self) -> String {
+    /// Returns each host's change, as `diff` plans it.
+    async fn diff(&self) -> Vec<(String, Change)> {
         let planned = self.deploy().plan(&self.reach).await.expect("a plan");
-        render::plain(&planned.render(&Layout::default()))
+        let hosts = planned.plan.hosts.iter();
+        hosts
+            .map(|host| (host.host.to_string(), host.change))
+            .collect()
     }
 
     /// Returns the system each host runs.
@@ -129,8 +133,16 @@ impl Fixture {
 #[tokio::test(flavor = "multi_thread")]
 async fn converge() {
     let fixture = Fixture::new(&["a", "b", "c"]).await;
+    let unchanged = |hosts: &[&str]| -> Vec<(String, Change)> {
+        (hosts.iter())
+            .map(|host| ((*host).to_owned(), Change::Unchanged))
+            .collect()
+    };
     let diff = fixture.diff().await;
-    assert!(diff.contains("3 hosts new"), "{diff}");
+    assert!(
+        diff.iter().all(|(_, change)| *change == Change::New),
+        "{diff:?}"
+    );
 
     let exit = fixture.deploy().run(&fixture.reach, YES).await;
     assert_eq!(exit.expect("the deploy runs"), Exit::Converged);
@@ -154,7 +166,7 @@ async fn converge() {
         rows[0].starts_with('>') && rows[0].contains("store, builder"),
         "{rows:?}"
     );
-    assert!(fixture.diff().await.ends_with("  no changes\n"));
+    assert_eq!(fixture.diff().await, unchanged(&["a", "b", "c"]));
     let jobs = fixture.hosts.records::<control::job::Job>().await.len();
     let exit = fixture.deploy().run(&fixture.reach, YES).await;
     assert_eq!(exit.expect("the deploy runs"), Exit::Converged);
@@ -165,11 +177,9 @@ async fn converge() {
 
     let before = fixture.running();
     fixture.change("b", &[]);
-    let diff = fixture.diff().await;
-    assert!(
-        diff.contains("~ b") && diff.contains("= a") && diff.contains("= c"),
-        "{diff}"
-    );
+    let mut changed = unchanged(&["a", "b", "c"]);
+    changed[1].1 = Change::Changes;
+    assert_eq!(fixture.diff().await, changed);
     let exit = fixture.deploy().run(&fixture.reach, YES).await;
     assert_eq!(exit.expect("the deploy runs"), Exit::Converged);
     let after = fixture.running();
@@ -234,15 +244,14 @@ async fn a_store_host_fetches_a_published_closure_from_the_operator() {
             .reach
             .blobs()
             .await_completion(build.closure.content(), a);
-        let held = tokio::time::timeout(std::time::Duration::from_secs(10), held).await;
+        let held = tokio::time::timeout(Duration::from_secs(10), held).await;
         held.expect("`a` holds the closure").expect("observed");
     }
     fixture.hosts.converged().await;
 }
 
 // A store host that does not answer fails the publish at once, unless the run changed its
-// machine: then it is asked again until it answers, and with `a` stopped as the declaration is
-// published, the publish returns once `a` serves again.
+// machine: then the publish waits while `a` is stopped and returns once `a` serves again.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restarted_store_host_is_waited_for() {
     let fixture = Fixture::new(&["a", "b"]).await;
@@ -261,10 +270,6 @@ async fn a_restarted_store_host_is_waited_for() {
         false,
     );
     published.await.expect_err("no store host answers");
-    let restart = async {
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        a.start().await;
-    };
     let published = publish::publish(
         &fixture.reach,
         &planned.declared,
@@ -272,8 +277,15 @@ async fn a_restarted_store_host_is_waited_for() {
         &mut daemon,
         true,
     );
-    let (published, ()) = tokio::join!(published, restart);
-    published.expect("the declaration is published once `a` answers");
+    tokio::pin!(published);
+    let waiting = Duration::from_millis(300);
+    tokio::time::timeout(waiting, &mut published)
+        .await
+        .expect_err("the publish waits while `a` is stopped");
+    a.start().await;
+    published
+        .await
+        .expect("the declaration is published once `a` answers");
     fixture.hosts.converged().await;
 }
 
@@ -304,7 +316,11 @@ async fn wiped_state() {
         node.start().await;
     }
     assert_eq!(fixture.running(), ran);
-    assert!(fixture.diff().await.ends_with("  no changes\n"));
+    let diff = fixture.diff().await;
+    assert!(
+        diff.iter().all(|(_, change)| *change == Change::Unchanged),
+        "{diff:?}"
+    );
     let exit = fixture.deploy().run(&fixture.reach, YES).await;
     assert_eq!(exit.expect("the deploy runs"), Exit::Converged);
 }
