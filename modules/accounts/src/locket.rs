@@ -23,41 +23,6 @@ use crate::{dns, mark};
 /// The kind of the machine tables this crate reads.
 pub(crate) const GOOGLE_CLOUD: &str = "google-cloud";
 
-/// What requires a record: the locket beside its hosts, or a host.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Source {
-    /// The locket beside its hosts.
-    Locket,
-    /// A host.
-    Host(Name),
-}
-
-impl Source {
-    /// Returns the source of what `host` requires, the locket's for `None`.
-    fn of(host: Option<&Name>) -> Source {
-        host.map_or(Source::Locket, |host| Source::Host(host.clone()))
-    }
-
-    /// Returns the mark of what the source requires of the locket `owner`: `locket <id> <host>`
-    /// or `locket <id>`.
-    pub(crate) fn mark(&self, owner: &google_cloud::Locket) -> String {
-        match self {
-            Source::Locket => mark::locket(&owner.id),
-            Source::Host(host) => mark::host(&owner.id, host.as_str()),
-        }
-    }
-}
-
-impl std::fmt::Display for Source {
-    /// Writes `the locket` or ``host `<name>` ``.
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Source::Locket => f.write_str("the locket"),
-            Source::Host(host) => write!(f, "host `{host}`"),
-        }
-    }
-}
-
 /// Why the accounts do not hold a requirement.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum Unmet {
@@ -70,12 +35,6 @@ pub(crate) enum Unmet {
     /// An MX record's value is not `<priority> <exchange>`.
     #[error("MX value `{0}` is not `<priority> <exchange>`")]
     Mx(String),
-    /// The locket beside its hosts requires a name, which resolves to a host's address.
-    #[error("a name resolves to a host's address")]
-    LocketName,
-    /// The locket beside its hosts requires a bucket, which a host's service writes.
-    #[error("a bucket is written by a host's service")]
-    LocketBucket,
     /// The host's machine is not of kind `google-cloud`, whose project holds its address and
     /// its firewall.
     #[error("the machine of `{0}` is not of kind `google-cloud`")]
@@ -93,8 +52,8 @@ pub(crate) enum Unmet {
 pub(crate) struct Stated {
     /// The zone.
     pub(crate) zone: String,
-    /// What requires it.
-    pub(crate) source: Source,
+    /// The host that requires it.
+    pub(crate) host: Name,
     /// The record, in Cloudflare's fields.
     pub(crate) record: cloudflare::Record,
 }
@@ -200,13 +159,11 @@ impl Locket {
         for requirement in required.iter() {
             let met = match &requirement {
                 Requirement::Record { host, record } => {
-                    locket.record(&zones, required, Source::of(host.as_ref()), record)?
+                    locket.record(&zones, required, host, record)?
                 }
-                Requirement::Name { host, name } => locket.name(&zones, host.as_ref(), name)?,
+                Requirement::Name { host, name } => locket.name(&zones, host, name)?,
                 Requirement::Ports { host } => locket.ports(host),
-                Requirement::Bucket { host, name } => {
-                    locket.bucket(root, required, host.as_ref(), name)?
-                }
+                Requirement::Bucket { host, name } => locket.bucket(root, required, host, name)?,
             };
             match met {
                 Ok(()) => {
@@ -281,21 +238,21 @@ impl Locket {
         Ok(())
     }
 
-    /// Maps `record`, which `source` requires, onto the zone that holds it, a public key its
-    /// value names as the DKIM key record of the host's key of that name.
+    /// Maps `record`, which `host` requires, onto the zone that holds it, a public key its value
+    /// names as the DKIM key record of the host's key of that name.
     fn record(
         &mut self,
         zones: &[&str],
         required: &Required,
-        source: Source,
+        host: &Name,
         record: &Record,
     ) -> Result<Result<(), Unmet>, Error> {
         let Some(zone) = dns::zone(zones.iter().copied(), &record.name) else {
             return Ok(Err(Unmet::Outside));
         };
-        let value = match (&record.value, &source) {
-            (Value::Text(text), _) => text.clone(),
-            (Value::PublicKey { public_key }, Source::Host(host)) => {
+        let value = match &record.value {
+            Value::Text(text) => text.clone(),
+            Value::PublicKey { public_key } => {
                 let key = (required.hosts.get(host))
                     .and_then(|stated| stated.public_keys.get(public_key));
                 let Some(key) = key else {
@@ -306,33 +263,27 @@ impl Locket {
                 };
                 cloudflare::dkim(key)
             }
-            (Value::PublicKey { public_key }, Source::Locket) => {
-                return Err(Error::Required(format!(
-                    "record `{} {}` of the locket: the public key of `{public_key}` is a host's",
-                    record.kind, record.name
-                )));
-            }
         };
         let record = match cloudflare::Record::new(record, &value) {
             Ok(record) => record,
             Err(why) => return Ok(Err(why)),
         };
-        self.marked(&source)?;
+        self.marked(host)?;
         let stated = Stated {
             zone: zone.to_owned(),
-            source,
+            host: host.clone(),
             record,
         };
         if let Some(other) = self.records.iter().find(|other| same(other, &stated)) {
-            return Err(Error::Required(if other.source == stated.source {
+            return Err(Error::Required(if other.host == stated.host {
                 format!(
-                    "duplicate record `{}`: {} requires it twice",
-                    stated.record, stated.source
+                    "duplicate record `{}`: host `{}` requires it twice",
+                    stated.record, stated.host
                 )
             } else {
                 format!(
-                    "duplicate record `{}`: {} and {} require it",
-                    stated.record, other.source, stated.source
+                    "duplicate record `{}`: hosts `{}` and `{}` require it",
+                    stated.record, other.host, stated.host
                 )
             }));
         }
@@ -347,12 +298,9 @@ impl Locket {
     fn name(
         &mut self,
         zones: &[&str],
-        host: Option<&Name>,
+        host: &Name,
         name: &DomainName,
     ) -> Result<Result<(), Unmet>, Error> {
-        let Some(host) = host else {
-            return Ok(Err(Unmet::LocketName));
-        };
         let Some(zone) = dns::zone(zones.iter().copied(), name) else {
             return Ok(Err(Unmet::Outside));
         };
@@ -375,7 +323,7 @@ impl Locket {
         if let Some(stated) = self.records.iter().find(|stated| addresses(stated, name)) {
             return Err(Error::Required(claimed(stated, &named)));
         }
-        self.marked(&Source::Host(host.clone()))?;
+        self.marked(host)?;
         self.names.push(named);
         Ok(Ok(()))
     }
@@ -395,12 +343,9 @@ impl Locket {
         &mut self,
         root: &Seed<Root>,
         required: &Required,
-        host: Option<&Name>,
+        host: &Name,
         name: &Name,
     ) -> Result<Result<(), Unmet>, Error> {
-        let Some(host) = host else {
-            return Ok(Err(Unmet::LocketBucket));
-        };
         let own = self.cloud.iter().find(|cloud| cloud.name == host.as_str());
         let projects: BTreeSet<&str> = (self.cloud.iter())
             .map(|cloud| cloud.project.as_str())
@@ -446,12 +391,12 @@ impl Locket {
         Ok(Ok(()))
     }
 
-    /// Refuses the mark of what `source` requires where it is longer than Cloudflare holds.
-    fn marked(&self, source: &Source) -> Result<(), Error> {
-        let mark = source.mark(&self.owner);
+    /// Refuses the mark of what `host` requires where it is longer than Cloudflare holds.
+    fn marked(&self, host: &Name) -> Result<(), Error> {
+        let mark = mark::host(&self.owner.id, host.as_str());
         match mark.chars().count() > COMMENT_LENGTH {
             true => Err(Error::Required(format!(
-                "mark `{mark}` of {source} is longer than Cloudflare's {COMMENT_LENGTH} characters"
+                "mark `{mark}` of host `{host}` is longer than Cloudflare's {COMMENT_LENGTH} characters"
             ))),
             false => Ok(()),
         }
@@ -479,8 +424,8 @@ fn addresses(stated: &Stated, name: &DomainName) -> bool {
 /// Returns the refusal of `stated` at the name of `named`'s host.
 fn claimed(stated: &Stated, named: &Named) -> String {
     format!(
-        "name `{}` of host `{}`: {} requires `{} {}` at it",
-        named.name, named.host, stated.source, stated.record.r#type, stated.record.name
+        "name `{}` of host `{}`: host `{}` requires `{} {}` at it",
+        named.name, named.host, stated.host, stated.record.r#type, stated.record.name
     )
 }
 
@@ -498,12 +443,11 @@ mod tests {
     const MACHINE: &str = "project = \"acme-infra\"\nzone = \"us-central1-a\"\n\
                            machine-type = \"c4a-standard-1\"\ndisk = \"10GiB\"";
 
-    /// What the locket `dev` requires: `own` beside its hosts, and of each host of `hosts`, named
-    /// with whether its machine is of `acme-infra`, what it requires.
-    fn dev(own: Json, hosts: &[(&str, bool, Json)]) -> Required {
+    /// What the locket `dev` requires: of each host of `hosts`, named with whether its machine is
+    /// of `acme-infra`, what it requires.
+    fn dev(hosts: &[(&str, bool, Json)]) -> Required {
         let root = root();
         let mut required = test_utils::required(&root, "dev");
-        required.requirements = requirements(json!({ "records": own }));
         for (name, cloud, requires) in hosts {
             let machine = cloud.then(|| table(GOOGLE_CLOUD, MACHINE));
             let requires = requirements(requires.clone());
@@ -536,22 +480,20 @@ mod tests {
         }
     }
 
-    // A record two sources require, a name two hosts require, a record at a host's name, and a
+    // A record two hosts require, a name two hosts require, a record at a host's name, and a
     // bucket Cloud Storage or IAM would refuse are refused, naming what conflicts.
     #[test]
     fn what_no_account_can_hold_is_refused_naming_it() {
-        let txt = json!([{ "name": "012.dev", "type": "TXT", "value": "x" }]);
-        let twice = dev(txt.clone(), &[("mail", false, json!({ "records": txt }))]);
+        let txt = json!({ "records": [{ "name": "012.dev", "type": "TXT", "value": "x" }] });
+        let twice = dev(&[("mail", false, txt.clone()), ("web", false, txt)]);
         let named = json!({ "names": ["mail.012.dev"] });
-        let both = dev(
-            json!([]),
-            &[("mail", true, named.clone()), ("web", true, named.clone())],
-        );
-        let a = json!([{ "name": "mail.012.dev", "type": "A", "value": "192.0.2.1" }]);
-        let claimed = dev(a, &[("mail", true, named)]);
+        let both = dev(&[("mail", true, named.clone()), ("web", true, named.clone())]);
+        let a =
+            json!({ "records": [{ "name": "mail.012.dev", "type": "A", "value": "192.0.2.1" }] });
+        let claimed = dev(&[("mail", true, named), ("web", false, a)]);
         let bucket = |host: &str, bucket: &str| {
             let requires = json!({ "buckets": { bucket: { "services": ["restic"] } } });
-            dev(json!([]), &[(host, true, requires)])
+            dev(&[(host, true, requires)])
         };
         let refusals = [
             refused(&twice),
@@ -561,9 +503,9 @@ mod tests {
             refused(&bucket("f", "b")),
         ];
         expect![[r#"
-            duplicate record `012.dev TXT x`: the locket and host `mail` require it
+            duplicate record `012.dev TXT x`: hosts `mail` and `web` require it
             duplicate name `mail.012.dev`: hosts `mail` and `web` require it
-            name `mail.012.dev` of host `mail`: the locket requires `A mail.012.dev` at it
+            name `mail.012.dev` of host `mail`: host `web` requires `A mail.012.dev` at it
             invalid bucket `bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb` of host `forge` in project `acme-infra`: its name `acme-infra-dev-forge-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb` is longer than 63 characters
             invalid bucket `b` of host `f` in project `acme-infra`: its provider `f-b` is not of 4 to 32 characters"#]]
         .assert_eq(&refusals.join("\n"));
@@ -574,24 +516,24 @@ mod tests {
     // of a locket with no cloud host, whose project would hold it.
     #[test]
     fn what_no_account_holds_is_unmet_with_why() {
-        let outside = json!([{ "name": "example.org", "type": "TXT", "value": "x" }]);
-        let srv = json!([{ "name": "_sip._tcp.012.dev", "type": "SRV", "value": "0 5 5060 sip.012.dev" }]);
-        let mut own = outside.as_array().cloned().unwrap_or_default();
-        own.extend(srv.as_array().cloned().unwrap_or_default());
         let laptop = json!({
             "names": ["laptop.012.dev"],
+            "records": [
+                { "name": "example.org", "type": "TXT", "value": "x" },
+                { "name": "_sip._tcp.012.dev", "type": "SRV", "value": "0 5 5060 sip.012.dev" },
+            ],
             "ports": { "tcp": [{ "start": 22, "end": 22 }] },
             "buckets": { "backup": { "services": ["restic"] } },
         });
-        let mapped = mapped(&dev(Json::Array(own), &[("laptop", false, laptop)])).expect("mapped");
+        let mapped = mapped(&dev(&[("laptop", false, laptop)])).expect("mapped");
         let unmet: BTreeMap<String, Unmet> = (mapped.unmet.into_iter())
             .map(|(requirement, unmet)| (requirement.to_string(), unmet))
             .collect();
         let laptop = test_utils::name("laptop");
         let expected = [
-            ("record `example.org TXT x`", Unmet::Outside),
+            ("record `example.org TXT x` of `laptop`", Unmet::Outside),
             (
-                "record `_sip._tcp.012.dev SRV 0 5 5060 sip.012.dev`",
+                "record `_sip._tcp.012.dev SRV 0 5 5060 sip.012.dev` of `laptop`",
                 Unmet::Type(RecordType::Srv),
             ),
             (
@@ -611,10 +553,7 @@ mod tests {
     #[test]
     fn a_bucket_of_a_host_of_no_account_takes_the_lockets_project() {
         let laptop = json!({ "buckets": { "backup": { "services": ["restic"], "every": "1d" } } });
-        let required = dev(
-            json!([]),
-            &[("laptop", false, laptop), ("mail", true, json!({}))],
-        );
+        let required = dev(&[("laptop", false, laptop), ("mail", true, json!({}))]);
         let mapped = mapped(&required).expect("mapped");
         assert_eq!(mapped.unmet, BTreeMap::new());
         let written: Vec<_> = (mapped.buckets.iter())

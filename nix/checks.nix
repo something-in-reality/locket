@@ -92,14 +92,6 @@
         };
       composed = lib.mapAttrs (_: configuration) fixture;
 
-      # What the locket requires beside its hosts, of the fixture's `[locket] modules`:
-      # build/tests/composed/requirements.json, which provider::Requirements reads.
-      locket = self.lib.locket {
-        configuration = rendered "locket";
-        infrastructure = ../core/declaration/tests/fixture;
-        inputs = { inherit (inputs) nixpkgs; };
-      };
-
       # The messages of the failed assertions of `composed` with `modules`.
       refused =
         composed: modules:
@@ -125,10 +117,7 @@
           failed = lib.findFirst (assertion: !(lib.elemAt assertion 1)) null assertions;
         in
         pkgs.runCommand name {
-          passthru = {
-            inherit composed;
-            requirements = locket.config.locket.requirements;
-          };
+          passthru = { inherit composed; };
         } (if failed == null then "touch $out" else throw "check `${name}` failed: ${lib.head failed}");
     in
     {
@@ -176,8 +165,8 @@
         base = base.config.system.build.toplevel;
 
         # The configuration is read-only: a module that sets any of it fails to evaluate. What the
-        # fixture's hosts and the locket state is the committed build/tests/composed, which
-        # `passthru.composed` and `passthru.requirements` hold.
+        # fixture's hosts state is the committed build/tests/composed, which `passthru.composed`
+        # holds.
         configuration =
           let
             committed = name: lib.importJSON ../core/build/tests/composed/${name}/configuration.json;
@@ -197,11 +186,7 @@
             ]
             [
               "composed"
-              (
-                lib.all (name: committed name == composed.${name}) (lib.attrNames composed)
-                &&
-                  lib.importJSON ../core/build/tests/composed/requirements.json == locket.config.locket.requirements
-              )
+              (lib.all (name: committed name == composed.${name}) (lib.attrNames composed))
             ]
           ]);
 
@@ -361,9 +346,9 @@
 
         # What each host requires: `dev-5`'s names, records, a DKIM record of its service's
         # signing key among them, buckets and firewall ports; every NixOS host's firewall admits
-        # its endpoint's UDP port, net::PORT; the edge's every offered name and HTTPS; the
-        # locket's own, of its `[locket] modules`, a record and no signing key; and the refusals
-        # of what the types cannot state.
+        # its endpoint's UDP port, net::PORT; the edge's every offered name and HTTPS; and the
+        # refusals of what the types cannot state, among them an ingress or a relay no host
+        # implements.
         requirements =
           let
             web = composed.dev-5.requirements;
@@ -434,41 +419,6 @@
               (lib.elem "imap.example.com" edge.names && lib.elem "www.example.com" edge.names)
             ]
             [
-              "locket"
-              (
-                locket.config.locket.requirements == {
-                  records = [
-                    {
-                      name = "_dmarc.example.com";
-                      type = "TXT";
-                      value = "v=DMARC1; p=reject";
-                    }
-                  ];
-                }
-              )
-            ]
-            [
-              "locket signing key"
-              (
-                let
-                  signed = locket.extendModules {
-                    modules = [
-                      {
-                        locket.requires.records = [
-                          {
-                            name = "mail._domainkey.example.com";
-                            type = "TXT";
-                            value.public-key = "dkim";
-                          }
-                        ];
-                      }
-                    ];
-                  };
-                in
-                !(builtins.tryEval (builtins.deepSeq signed.config.locket.requirements true)).success
-              )
-            ]
-            [
               "prefix"
               (
                 refused fixture.dev-5 [ { locket.units.web.append = lib.mkForce [ "Web/" ]; } ] == [
@@ -524,8 +474,8 @@
           ];
 
         # Each host installs its locket's membership, which names the store hosts by id, and reads
-        # the store hosts' names as `locket.roles.store`, the same on every host of either class;
-        # the base system neither.
+        # the store hosts' names as `locket.store`, the same on every host of either class; the
+        # base system neither.
         membership =
           let
             installed = name: fixture.${name}.config.environment.etc."locket/membership.toml";
@@ -540,10 +490,10 @@
               (lib.length fixture.dev-5.config.locket.membership.locket.stores == 2)
             ]
             [
-              "roles"
+              "store"
               (lib.all (
                 name:
-                fixture.${name}.config.locket.roles.store == [
+                fixture.${name}.config.locket.store == [
                   "dev-3"
                   "local-server"
                 ]
@@ -551,7 +501,7 @@
             ]
             [
               "base"
-              (!(base.config.environment.etc ? "locket/membership.toml") && base.config.locket.roles.store == [ ])
+              (!(base.config.environment.etc ? "locket/membership.toml") && base.config.locket.store == [ ])
             ]
           ];
 

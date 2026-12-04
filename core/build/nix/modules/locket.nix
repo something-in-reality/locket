@@ -3,11 +3,11 @@
 # Read-only: the host's configuration as `build` writes it (configured.nix), defined once by
 # compose. Its name is the hostname, its system nixpkgs.hostPlatform, and its membership
 # /etc/locket/membership.toml; a part tells whether its host is a store host by
-# `lib.elem config.locket.name config.locket.roles.store`.
+# `lib.elem config.locket.name config.locket.store`.
 #
 # Set by modules: `units`, the host's units and their grants; `ingress`, what the host offers
-# through the locket's edge, and `ingress.controller`, set by the module that implements it;
-# `secrets`, the secrets the host's users read; and requires.nix's.
+# through the locket's edge, and `ingress.controller`, set by the module that implements it and
+# serves the locket's relay; `secrets`, the secrets the host's users read; and requires.nix's.
 { self }:
 {
   config,
@@ -75,14 +75,9 @@ in
         type = types.attrsOf types.anything;
         description = "Every secret the host may read, each rekeyed for it, as declaration::Readable writes them: `services`, by name, and `users`, by user and name. The class's secrets module opens those the host's configuration names.";
       };
-      roles = mkOption {
-        type = types.submodule {
-          options.store = mkOption {
-            type = types.listOf types.str;
-            description = "The store hosts' names, as `[roles] store` states them, the first holding the log; empty on the base system.";
-          };
-        };
-        description = "The locket's roles, the same on every host.";
+      store = mkOption {
+        type = types.listOf types.str;
+        description = "The store hosts' names, as `[locket] store` states them, the first leading the log; the same on every host, and empty on the base system.";
       };
       membership = mkOption {
         type = types.nullOr (types.attrsOf types.anything);

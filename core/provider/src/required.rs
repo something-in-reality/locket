@@ -87,14 +87,11 @@ pub struct Host {
     pub public_keys: BTreeMap<String, [u8; 32]>,
 }
 
-/// Everything a locket requires of the world: its own requirements, each host's, and each host's
-/// machine.
+/// Everything a locket requires of the world: each host's requirements and machine.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Required {
     /// The locket.
     pub locket: Locket,
-    /// What the locket requires beside its hosts.
-    pub requirements: Requirements,
     /// Its hosts, by name.
     pub hosts: BTreeMap<Name, Host>,
 }
@@ -102,11 +99,7 @@ pub struct Required {
 impl Required {
     /// Returns every requirement, in order.
     pub fn iter(&self) -> impl Iterator<Item = Requirement> + '_ {
-        let hosts = self
-            .hosts
-            .iter()
-            .flat_map(|(name, host)| requirements(Some(name), &host.requirements));
-        requirements(None, &self.requirements).chain(hosts)
+        (self.hosts.iter()).flat_map(|(name, host)| requirements(name, &host.requirements))
     }
 
     /// Returns the requirements no plan of `plans` satisfies, in order.
@@ -119,55 +112,50 @@ impl Required {
     }
 }
 
-/// The requirements of `requirements`, of `host` or of the locket.
+/// The requirements of `requirements`, of `host`.
 fn requirements<'a>(
-    host: Option<&'a Name>,
+    host: &'a Name,
     requirements: &'a Requirements,
 ) -> impl Iterator<Item = Requirement> + 'a {
-    let owner = move || host.cloned();
     let names = requirements
         .names
         .iter()
         .map(move |name| Requirement::Name {
-            host: owner(),
+            host: host.clone(),
             name: name.clone(),
         });
     let records = requirements
         .records
         .iter()
         .map(move |record| Requirement::Record {
-            host: owner(),
+            host: host.clone(),
             record: record.clone(),
         });
-    let ports = host
-        .filter(|_| !requirements.ports.is_empty())
-        .map(|host| Requirement::Ports { host: host.clone() });
+    let ports = (!requirements.ports.is_empty()).then(|| Requirement::Ports { host: host.clone() });
     let buckets = requirements
         .buckets
         .keys()
         .map(move |name| Requirement::Bucket {
-            host: owner(),
+            host: host.clone(),
             name: name.clone(),
         });
     names.chain(records).chain(ports).chain(buckets)
 }
 
-/// One thing the locket requires, which a [`Plan`] says it satisfies.
-///
-/// `host` is the host that requires it, `None` the locket beside its hosts.
+/// One thing a host of the locket requires, which a [`Plan`] says it satisfies.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Requirement {
     /// A name that resolves to the host.
     Name {
         /// The host.
-        host: Option<Name>,
+        host: Name,
         /// The name.
         name: DomainName,
     },
     /// A DNS record.
     Record {
         /// The host.
-        host: Option<Name>,
+        host: Name,
         /// The record.
         record: Record,
     },
@@ -179,7 +167,7 @@ pub enum Requirement {
     /// Object storage a service writes.
     Bucket {
         /// The host.
-        host: Option<Name>,
+        host: Name,
         /// The bucket's name.
         name: Name,
     },
@@ -187,24 +175,11 @@ pub enum Requirement {
 
 impl fmt::Display for Requirement {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let of = |f: &mut fmt::Formatter<'_>, host: &Option<Name>| match host {
-            Some(host) => write!(f, " of `{host}`"),
-            None => Ok(()),
-        };
         match self {
-            Requirement::Name { host, name } => {
-                write!(f, "name `{name}`")?;
-                of(f, host)
-            }
-            Requirement::Record { host, record } => {
-                write!(f, "record `{record}`")?;
-                of(f, host)
-            }
+            Requirement::Name { host, name } => write!(f, "name `{name}` of `{host}`"),
+            Requirement::Record { host, record } => write!(f, "record `{record}` of `{host}`"),
             Requirement::Ports { host } => write!(f, "ports of `{host}`"),
-            Requirement::Bucket { host, name } => {
-                write!(f, "bucket `{name}`")?;
-                of(f, host)
-            }
+            Requirement::Bucket { host, name } => write!(f, "bucket `{name}` of `{host}`"),
         }
     }
 }

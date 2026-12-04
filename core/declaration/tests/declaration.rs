@@ -277,7 +277,6 @@ fn hosts_resolve_their_parts_files_and_machines() {
     assert_eq!(dev_3.id(), seed.child(&name("dev-3")).id());
     assert_eq!(dev_3.system(), Platform::Aarch64Linux);
     assert_eq!(dev_3.class(), Class::Nixos);
-    assert_eq!(dev_3.description(), Some("the edge and the log"));
     assert_eq!(dev_3.machine().map(|m| m.kind.as_str()), Some("hypervisor"));
     assert_eq!(
         dev_3.modules(),
@@ -404,8 +403,8 @@ fn rewrite(dir: &Path, relative: &str, change: impl FnOnce(String) -> String) {
     fs::write(&path, change(text)).expect("the file");
 }
 
-// What breaks the tree's relations is refused: a host's import as the host's refusal, the
-// locket's own modules and its sealed files as the locket's.
+// What breaks the tree's relations is refused: a host's import as the host's refusal, and its
+// sealed files as the locket's.
 #[test]
 fn locket_refuses_each_broken_relation() {
     let host = |refusal: &Error| match refusal {
@@ -420,17 +419,12 @@ fn locket_refuses_each_broken_relation() {
         _ => None,
     };
     for (from, to, refused) in [
-        (
-            "\"dev-3\", \"shell\"]",
-            "\"dev-3\", \"ghost\"]",
-            Some("dev-3"),
-        ),
+        ("\"dev-3\", \"shell\"]", "\"dev-3\", \"ghost\"]", "dev-3"),
         (
             "users   = [\"sam\", \"dyl\"]",
             "users   = [\"sam\", \"ann\"]",
-            Some("laptop"),
+            "laptop",
         ),
-        ("modules       = [\"zone\"]", "modules = [\"ghost\"]", None),
     ] {
         let dir = fixture_copy();
         rewrite(dir.path(), MANIFEST, |text| {
@@ -438,13 +432,7 @@ fn locket_refuses_each_broken_relation() {
             text.replacen(from, to, 1)
         });
         let refusal = open(dir.path()).expect_err(to);
-        assert_eq!(host(&refusal).as_deref(), refused, "{refusal:?}");
-        if refused.is_none() {
-            assert!(
-                matches!(refusal, Error::UnknownImport { kind: "module", .. }),
-                "{refusal:?}"
-            );
-        }
+        assert_eq!(host(&refusal).as_deref(), Some(refused), "{refusal:?}");
     }
     let secrets = |dir: &Path| dir.join("modules/dev-3/relay/secrets");
     let dir = fixture_copy();

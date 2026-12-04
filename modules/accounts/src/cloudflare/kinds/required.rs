@@ -1,5 +1,5 @@
 //! The records the locket requires of the zones: each record the mapping places in a zone
-//! ([`crate::locket`]), marked as its source's; an address record of each name a host requires;
+//! ([`crate::locket`]), marked as its host's; an address record of each name a host requires;
 //! and the records Resend requires of each domain a Resend account lists.
 //!
 //! A name's address record is the IP address of the external address of its cloud host, known
@@ -10,6 +10,7 @@
 use std::fmt;
 use std::net::IpAddr;
 
+use identity::Name;
 use provider::{DomainName, RecordType};
 
 use super::super::Record;
@@ -19,20 +20,20 @@ use crate::engine::{Address, Context, Known};
 use crate::google_cloud;
 use crate::resend::{self, Resend};
 
-/// What requires a record: the locket or one of its hosts, or a Resend account, by its team.
+/// What requires a record: a host of the locket, or a Resend account, by its team.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Source<'a> {
-    /// The locket or one of its hosts.
-    Locket(crate::locket::Source),
+    /// A host of the locket.
+    Host(&'a Name),
     /// A Resend account.
     Resend(&'a str),
 }
 
 impl fmt::Display for Source<'_> {
-    /// Writes `the locket`, `host <name>` or `Resend account <team>`, the name quoted.
+    /// Writes `host <name>` or `Resend account <team>`, the name quoted.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Source::Locket(source) => source.fmt(f),
+            Source::Host(host) => write!(f, "host `{host}`"),
             Source::Resend(team) => write!(f, "Resend account `{team}`"),
         }
     }
@@ -58,8 +59,8 @@ pub(super) struct Required<'a> {
 #[error("{0}")]
 pub(super) struct Conflict(String);
 
-/// Returns every record the locket and the Resend accounts of `cx` require of the zones, the
-/// records of each derived from what `cx` observes.
+/// Returns every record the locket's hosts and the Resend accounts of `cx` require of the zones,
+/// the records of each derived from what `cx` observes.
 ///
 /// # Errors
 ///
@@ -68,15 +69,13 @@ pub(super) struct Conflict(String);
 pub(super) fn required<'a>(cx: &Context<'a, Cloudflare>) -> Result<Vec<Required<'a>>, Conflict> {
     let locket = cx.locket();
     let mut required: Vec<Required<'a>> = Vec::new();
+    let host_mark = |host: &Name| crate::mark::host(&locket.owner.id, host.as_str());
     for stated in &locket.records {
-        let mark = stated.source.mark(&locket.owner);
-        let source = Source::Locket(stated.source.clone());
+        let (source, mark) = (Source::Host(&stated.host), host_mark(&stated.host));
         required.push(declared(&stated.zone, source, &stated.record, Some(mark)));
     }
     for named in &locket.names {
-        let host = crate::locket::Source::Host(named.host.clone());
-        let mark = host.mark(&locket.owner);
-        let source = Source::Locket(host);
+        let (source, mark) = (Source::Host(&named.host), host_mark(&named.host));
         let key = google_cloud::address_key(&named.region, named.host.as_str());
         let ip = (cx.observed)
             .get::<google_cloud::Address>(&named.project, &key)

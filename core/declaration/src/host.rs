@@ -8,7 +8,6 @@ use provider::Table;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::error::Error;
 use crate::file::File;
 use crate::secret::{Readable, RekeyedSecret};
 use crate::tree::{Import, ModuleName};
@@ -79,8 +78,6 @@ pub(crate) struct Declared {
     pub(crate) system: Platform,
     /// Where its driver makes it; absent for a machine that exists.
     pub(crate) machine: Option<Table>,
-    /// A short line on what the host is for.
-    pub(crate) description: Option<Description>,
     /// The modules of `modules/` it takes.
     #[serde(default)]
     pub(crate) modules: Vec<ModuleName>,
@@ -112,31 +109,6 @@ impl Declared {
     }
 }
 
-/// A host's description: one line of text, trimmed and not empty.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(try_from = "String")]
-pub(crate) struct Description(String);
-
-impl Description {
-    /// Returns the line.
-    pub(crate) fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl TryFrom<String> for Description {
-    type Error = Error;
-
-    fn try_from(text: String) -> Result<Self, Error> {
-        let text = text.trim();
-        if text.is_empty() || text.contains('\n') {
-            Err(Error::value("a description: one non-empty line", text))
-        } else {
-            Ok(Description(text.to_owned()))
-        }
-    }
-}
-
 /// A host, resolved: what its system is composed from.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Host {
@@ -144,7 +116,6 @@ pub struct Host {
     pub(crate) id: Id<identity::Host>,
     pub(crate) system: Platform,
     pub(crate) machine: Option<Table>,
-    pub(crate) description: Option<String>,
     pub(crate) modules: Vec<String>,
     pub(crate) users: Vec<UserName>,
     pub(crate) files: Vec<File>,
@@ -181,12 +152,6 @@ impl Host {
     #[must_use]
     pub fn machine(&self) -> Option<&Table> {
         self.machine.as_ref()
-    }
-
-    /// Returns its description.
-    #[must_use]
-    pub fn description(&self) -> Option<&str> {
-        self.description.as_deref()
     }
 
     /// Returns the declaration-relative paths of the parts it takes, in import order: each part

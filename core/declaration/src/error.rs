@@ -79,17 +79,17 @@ pub enum Error {
         /// The file.
         path: PathBuf,
     },
-    /// `[roles] store` names no host.
-    #[error("missing host of role `store`")]
+    /// `[locket] store` names no host.
+    #[error("missing host in `[locket] store`")]
     NoStore,
-    /// `[roles] store` names a host twice.
-    #[error("duplicate host `{host}` in role `store`")]
+    /// `[locket] store` names a host twice.
+    #[error("duplicate host `{host}` in `[locket] store`")]
     StoreTwice {
         /// The host.
         host: Name,
     },
-    /// `[roles] store` names a host the file does not declare.
-    #[error("unknown host `{host}` in role `store`")]
+    /// `[locket] store` names a host the file does not declare.
+    #[error("unknown host `{host}` in `[locket] store`")]
     UnknownStore {
         /// The host.
         host: Name,
@@ -105,12 +105,6 @@ pub enum Error {
     UnusedVersion {
         /// The class.
         class: Class,
-    },
-    /// `[locket] modules` names a module twice.
-    #[error("duplicate `{module}` in `[locket] modules`")]
-    ModuleTwice {
-        /// The module.
-        module: String,
     },
     /// A host's `modules` or `users` names one twice.
     #[error("duplicate `{name}` in `{key}` of host `{host}`")]

@@ -420,7 +420,7 @@ pub(crate) mod tests {
         format!(
             "[locket]\n{name}nixpkgs = \"github:NixOS/nixpkgs/nixos-unstable\"\n\
              state-version = {{ nixos = \"26.11\" }}\n\
-             [roles]\nstore = [\"{host}\"]\n[hosts.{host}]\nsystem = \"x86_64-linux\"\n"
+             store = [\"{host}\"]\n[hosts.{host}]\nsystem = \"x86_64-linux\"\n"
         )
     }
 

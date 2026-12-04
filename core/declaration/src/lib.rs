@@ -13,7 +13,7 @@
 //! - [`directory`] reads a directory as nix's store models it, less what its ignore files exclude.
 //! - [`Locket::unnamed`] lists each entry of `modules/` and `users/` that nothing names.
 //!
-//! The grammar of the files is `CLAUDE.md`'s "Declaration".
+//! The grammar of the files is `CLAUDE.md`'s "The locket's files".
 //!
 //! # Examples
 //!

@@ -58,7 +58,7 @@ impl Pinned {
         }
     }
 
-    /// Returns the store hosts' ids, in `[roles] store`'s order, the first leading the log.
+    /// Returns the store hosts' ids, in `[locket] store`'s order, the first leading the log.
     #[must_use]
     pub fn stores(&self) -> &[Id<Host>] {
         &self.stores
@@ -98,7 +98,7 @@ impl Membership {
     pub fn open(manifest: impl AsRef<Path>, root: &Seed<Root>) -> Result<Self> {
         let (name, document) = Manifest::read(manifest.as_ref())?;
         let locket = root.child(&name);
-        let pinned = Pinned::derive(&locket, &document.roles.store, document.locket.relay);
+        let pinned = Pinned::derive(&locket, &document.locket.store, document.locket.relay);
         Ok(Membership::new(name, pinned))
     }
 

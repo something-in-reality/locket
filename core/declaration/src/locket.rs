@@ -42,7 +42,6 @@ pub struct Locket {
     pinned: Pinned,
     nixpkgs: FlakeRef,
     nix_darwin: Option<FlakeRef>,
-    modules: Vec<String>,
     store: Vec<Name>,
     hosts: BTreeMap<Name, Host>,
     secrets: Vec<Secret>,
@@ -98,7 +97,6 @@ impl Locket {
                 id: seed.id(),
                 system: host.system,
                 machine: host.machine.clone(),
-                description: host.description.as_ref().map(|d| d.as_str().to_owned()),
                 modules: host
                     .imports()
                     .flat_map(|import| imports[import].modules.iter().cloned())
@@ -110,15 +108,11 @@ impl Locket {
             };
             hosts.insert(name.clone(), resolved);
         }
-        let store = document.roles.store.clone();
+        let store = declared.store.clone();
         Ok(Locket {
             pinned: Pinned::derive(&locket, &store, declared.relay.clone()),
             nixpkgs: declared.nixpkgs.clone(),
             nix_darwin: declared.nix_darwin.clone(),
-            modules: manifest
-                .modules()
-                .flat_map(|import| imports[import].modules.iter().cloned())
-                .collect(),
             store,
             hosts,
             secrets,
@@ -173,14 +167,7 @@ impl Locket {
         self.nix_darwin.as_ref()
     }
 
-    /// Returns the parts of the modules `[locket] modules` lists, declaration-relative, whose
-    /// `locket` module states what the locket requires beside its hosts.
-    #[must_use]
-    pub fn modules(&self) -> &[String] {
-        &self.modules
-    }
-
-    /// Returns the hosts that hold the log and the blob store, `[roles] store`: the first leads
+    /// Returns the hosts that hold the log and the blob store, `[locket] store`: the first leads
     /// the log.
     #[must_use]
     pub fn store(&self) -> &[Name] {

@@ -47,7 +47,7 @@ pub(crate) fn locket(
     let store: Vec<String> = store.iter().map(|host| format!("\"{host}\"")).collect();
     let mut file = format!(
         "[locket]\nname = \"test\"\nnixpkgs = \"github:NixOS/nixpkgs/nixos-unstable\"\n\
-         state-version = {{ nixos = \"26.11\" }}\n\n[roles]\nstore = [{}]\n",
+         state-version = {{ nixos = \"26.11\" }}\nstore = [{}]\n",
         store.join(", ")
     );
     for (host, table) in hosts {
@@ -150,10 +150,6 @@ impl Evaluate for Fake {
         Ok(self
             .store
             .derivation("base-image", Ok(host.system().to_string())))
-    }
-
-    async fn requirements(&self) -> build::Result<Requirements> {
-        Ok(Requirements::default())
     }
 }
 
@@ -835,7 +831,7 @@ fn exit_code_is_the_records_outcome() {
 #[test]
 fn refusals_render() {
     let mail = provider::Requirement::Name {
-        host: Some(name("mail")),
+        host: name("mail"),
         name: "mail.example.com".parse().expect("a name"),
     };
     let refusals = [

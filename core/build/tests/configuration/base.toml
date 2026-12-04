@@ -4,10 +4,8 @@ state-version = "26.11"
 modules = []
 users = []
 files = []
+store = []
 
 [readable.services]
 
 [readable.users]
-
-[roles]
-store = []

@@ -341,7 +341,7 @@ pub(crate) mod tests {
     use std::path::Path;
 
     use expect_test::expect;
-    use provider::{Record, RecordType, Value};
+    use provider::Value;
 
     use super::*;
 
@@ -377,9 +377,8 @@ pub(crate) mod tests {
         assert!(laptop.mounts.is_empty());
     }
 
-    // Every host's requirements and the locket's own read back: each NixOS host requires its
-    // endpoint's UDP port, `net::PORT`, and the Mac none; `dev-5` requires a record of its
-    // signing key `dkim`; the locket a record of its text.
+    // Every host's requirements read back: each NixOS host requires its endpoint's UDP port,
+    // `net::PORT`, and the Mac none; `dev-5` requires a record of its signing key `dkim`.
     #[test]
     fn requirements_read_back() {
         for host in ["dev-3", "dev-5", "laptop", "local-server"] {
@@ -392,15 +391,6 @@ pub(crate) mod tests {
             public_key: String::from("dkim"),
         };
         assert!(records.iter().any(|record| record.value == dkim));
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/composed/requirements.json");
-        let text = fs::read_to_string(&path).expect("the committed requirements");
-        let locket: Requirements = serde_json::from_str(&text).expect("the locket's requirements");
-        let dmarc = Record {
-            name: "_dmarc.example.com".parse().expect("a domain name"),
-            kind: RecordType::Txt,
-            value: Value::Text(String::from("v=DMARC1; p=reject")),
-        };
-        assert_eq!(locket.records, [dmarc]);
     }
 
     // Each change between two systems reads as a few words: a unit regranted, a part moved, an

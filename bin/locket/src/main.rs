@@ -251,7 +251,7 @@ enum Command {
         /// Redraw the table as records arrive, until interrupted
         #[arg(long)]
         watch: bool,
-        /// Add each host's system and description beneath it
+        /// Add each host's system beneath it
         #[arg(long)]
         long: bool,
     },

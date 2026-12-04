@@ -3,8 +3,8 @@
 //! roles, and its state. A host that runs the declared system shows the age of its `Status`; one
 //! on its way shows a [`changing`] bar of the four [`Stage`]s at the stage and counts its build's
 //! run or its `Progress` reports; one that failed shows the bar stopped at the failed stage and its error;
-//! one that never reported shows why. `--long` adds the system and the description under each
-//! host, and `--watch` redraws the table as records arrive.
+//! one that never reported shows why. `--long` adds the system under each host, and `--watch`
+//! redraws the table as records arrive.
 //!
 //! ```text
 //!   ✓ laptop   existing       store, builder   2h
@@ -36,15 +36,15 @@ const REFRESH: Duration = Duration::from_secs(30);
 /// How `status` shows its table.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Shown {
-    /// Adds each host's system and description beneath it.
+    /// Adds each host's system beneath it.
     pub long: bool,
     /// Redraws the table as records arrive, until interrupted.
     pub watch: bool,
 }
 
 /// Returns the row of the host `name`, whose id is `id`, from `folds` and `progresses`, with
-/// what `locket`'s file declares of it; `here` marks this machine, and `long` adds its system and
-/// description beneath it.
+/// what `locket`'s file declares of it; `here` marks this machine, and `long` adds its system
+/// beneath it.
 fn row(
     (name, id, here): (&Name, Id<Host>, bool),
     locket: Option<&Locket>,
@@ -107,10 +107,6 @@ fn row(
         .map(|record| record.payload.system.clone())
         .or(target);
     let system = system.map(|system| version(name, &system));
-    let description = host
-        .and_then(declaration::Host::description)
-        .map(str::to_owned);
-    let shown: Vec<String> = system.into_iter().chain(description).collect();
     let mut roles = Vec::new();
     if let Some(topology) = newest.map(control::Declaration::topology) {
         if topology.stores(id) {
@@ -121,7 +117,9 @@ fn row(
         }
     }
     let dim = Style::new().dimmed();
-    let long = (long && !shown.is_empty()).then(|| format!("{dim}{}{dim:#}", shown.join(" · ")));
+    let long = system
+        .filter(|_| long)
+        .map(|system| format!("{dim}{system}{dim:#}"));
     Row {
         here,
         mark,
@@ -168,7 +166,7 @@ fn nodename() -> String {
 
 /// Folds the log `reach` reaches and prints the table of the hosts the newest `Declaration`
 /// names, once, or with [`Shown::watch`] redrawn as records arrive until interrupted. Where each
-/// runs and its description come from `locket`, the locket's file, when `status` runs among it.
+/// runs comes from `locket`, the locket's file, when `status` runs among it.
 ///
 /// # Errors
 ///
