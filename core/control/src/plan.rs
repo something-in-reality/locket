@@ -2,8 +2,8 @@
 //!
 //! [`Declaration::plan`] gives each host's [`Change`] from the newest `Declaration` to the one
 //! `deploy` appends; [`Ref::awaits`] the hosts `deploy` then waits for; [`Declaration::heard`] the
-//! hosts whose diagnostics it hears. [`Ref::phase`] reads a host's [`Phase`] from the
-//! folds, and an [`Outcome`] combines the phases of the hosts `deploy` waits for.
+//! hosts whose diagnostics it hears. [`Ref::phase`] reads a host's [`Phase`] from the folds, and
+//! an [`Outcome`] combines the phases of the hosts `deploy` waits for.
 
 use std::fmt;
 
@@ -90,8 +90,8 @@ impl Declaration {
 }
 
 /// Where a host stands toward the system the `Declaration` at an offset names for it, as a
-/// Kubernetes pod's phase: from the jobs that build its system and its `Status`es alone. A host's [`Progress`]
-/// tells how far within a phase it has come.
+/// Kubernetes pod's phase: from the jobs that build its system and its `Status`es alone. A host's
+/// [`Progress`] tells how far within a phase it has come.
 ///
 /// [`Progress`]: crate::Progress
 #[derive(Debug, Clone, PartialEq, Eq)]

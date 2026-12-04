@@ -10,7 +10,7 @@ use crate::grant::Unit;
 use log::Prefix;
 
 /// The `[roles]` table: the store hosts, by name, which hold the blob store and follow the log,
-/// the first holding the log, each named once. Every other role is a host's system's: a builder
+/// the first leading the log, each named once. Every other role is a host's system's: a builder
 /// is the core's unit `builder` ([`Unit::is_builder`]).
 ///
 /// # Examples
@@ -46,7 +46,7 @@ impl TryFrom<Declared> for Roles {
 }
 
 impl Roles {
-    /// Returns the roles of `store`, the store hosts, the first holding the log.
+    /// Returns the roles of `store`, the store hosts, the first leading the log.
     ///
     /// # Errors
     ///

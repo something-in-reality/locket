@@ -9,9 +9,8 @@ use serde::{Deserialize, Serialize};
 /// How far a host's way to the system a `Declaration` names for it has come: the host, the offset
 /// of the `Declaration`, the [`Stage`], and the stage's [`Counts`] when its work is counted.
 ///
-/// The host's builder reports the build, and a host without one its own; the host reports the
-/// fetch, the switch and the confirmation. Each appends one when its stage changes and at coarse
-/// steps within a stage, best-effort: a deployment never waits for one.
+/// The host appends one, the record's author, when its stage changes and at coarse steps within a
+/// stage, best-effort: a deployment never waits for one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Progress {
     /// The host whose system it is.
