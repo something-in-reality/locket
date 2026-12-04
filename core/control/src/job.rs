@@ -1,9 +1,8 @@
-//! A build job, the one way anything is built: `locket deploy` submits each host's system and
-//! `locket build` what it is given as a [`Job`] ([`Job::submit`]), one builder of its platform
-//! takes it and reports how it ran as [`Run`]s, and the folds of both topics ([`Jobs`], [`Runs`])
-//! decide what a builder takes next ([`next`]), what it took and has yet to finish ([`held`]),
-//! whether a job waits on another of its platform ([`running`]), and where the build of a
-//! derivation stands ([`building`]).
+//! A build job, the one way anything is built: `locket deploy` submits the hosts' systems of one
+//! platform as a [`Job`], one builder of its platform takes it and reports how it ran as
+//! [`Run`]s, and the folds of both topics ([`Jobs`], [`Runs`]) decide what a builder takes next
+//! ([`next`]), what it took and has yet to finish ([`held`]), and where the build of a derivation
+//! stands ([`building`]).
 //!
 //! A job names derivations the submitter evaluated, each with the closure of its `.drv` file,
 //! which the submitter provides as blobs until the job ends. A builder takes a job by appending
@@ -267,17 +266,6 @@ pub fn next<'a>(
     })
 }
 
-/// Returns whether a builder runs an open job of `platform`, taken and unfinished: a builder
-/// takes a bounded number of jobs at once, so a job of the platform no builder has taken may
-/// wait for it.
-#[must_use]
-pub fn running(jobs: &Jobs, runs: &Runs, platform: Platform) -> bool {
-    jobs.submitted.keys().any(|&job| {
-        let open = jobs.open(job).is_some_and(|(_, of, _)| of == platform);
-        open && runs.get(job).is_some_and(|taken| taken.finished.is_none())
-    })
-}
-
 /// Returns each open job `builder` took and has yet to finish, oldest first: what it runs again
 /// once it starts.
 #[must_use]
@@ -439,8 +427,6 @@ mod tests {
         runs.insert(record(5, 7, taken(2)));
         runs.insert(record(6, 8, taken(2)));
         assert_eq!(next(&jobs, &runs), Some(3));
-        assert!(running(&jobs, &runs, Platform::Aarch64Linux));
-        assert!(!running(&jobs, &runs, Platform::X86_64Linux));
         assert_eq!(runs.newest(), Some(Offset::from(6)));
         let builder = SecretKey::from_bytes(&[7; 32]).public();
         let other = SecretKey::from_bytes(&[8; 32]).public();
@@ -469,7 +455,6 @@ mod tests {
                 .is_some_and(|taken| taken.finished.is_some())
         );
         assert!(held(&jobs, &runs, builder).is_empty());
-        assert!(!running(&jobs, &runs, Platform::Aarch64Linux));
         assert_eq!(runs.finished(builder).count(), 1);
         assert_eq!(runs.finished(other).count(), 0);
     }

@@ -168,7 +168,8 @@ pub trait Evaluate: Send + Sync {
     /// ingress no host implements.
     async fn configuration(&self, host: &Host) -> Result<system::System>;
 
-    /// Evaluates `host`'s own image: its system's disk, which boots straight into it.
+    /// Evaluates `host`'s own image: its system's disk, which boots straight into it, as the
+    /// first store host of a locket whose log holds no `Declaration` boots.
     ///
     /// # Errors
     ///
@@ -176,7 +177,8 @@ pub trait Evaluate: Send + Sync {
     async fn image(&self, host: &Host) -> Result<Derivation<Image>>;
 
     /// Evaluates the base image on `host`'s platform and of its state version: the system that
-    /// composes no host, which a new host boots with its credential and converges from.
+    /// composes no host and runs the daemon and the builder, which a new host boots with its
+    /// credential and converges from.
     ///
     /// # Errors
     ///

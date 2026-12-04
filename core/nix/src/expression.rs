@@ -9,7 +9,6 @@ use serde::de::DeserializeOwned;
 use crate::command::{NO_IMPORT_FROM_DERIVATION, nix, run};
 use crate::derivation::{Derivation, Output};
 use crate::error::Result;
-use crate::platform::Platform;
 use crate::store_path::StorePath;
 
 /// The function `nix eval` applies to a derivation to print its `.drv` and output paths.
@@ -32,40 +31,6 @@ pub struct Expression {
 struct Evaluated {
     drv_path: StorePath,
     out_path: StorePath,
-}
-
-/// The function `nix eval` applies to an installable's derivation to print its `.drv` and output
-/// paths and the platform it builds on.
-const INSTALLABLE: &str = "derivation: { drv_path = derivation.drvPath; out_path = \
-                           derivation.outPath; system = derivation.system; }";
-
-/// What `nix eval --json` prints of an installable through [`INSTALLABLE`].
-#[derive(Deserialize)]
-struct Installable {
-    drv_path: StorePath,
-    out_path: StorePath,
-    system: String,
-}
-
-/// Evaluates `installable`, as `nix build` names one (`.#checks.aarch64-linux.tests`), to its
-/// derivation, written to the store, and the platform it builds on.
-///
-/// # Errors
-///
-/// [`Error::Io`](crate::Error::Io) or [`Error::Exit`](crate::Error::Exit) if nix fails,
-/// [`Error::Json`](crate::Error::Json) if the installable is not a derivation, and
-/// [`Error::Value`](crate::Error::Value) if it builds on a platform locket does not know.
-pub async fn installable<T: Output>(installable: &str) -> Result<(Derivation<T>, Platform)> {
-    let mut command = nix();
-    command
-        .args(["eval", "--json", installable])
-        .args(["--apply", INSTALLABLE]);
-    let Installable {
-        drv_path,
-        out_path,
-        system,
-    } = run(&mut command, &[]).await?.json()?;
-    Ok((Derivation::new(drv_path, out_path), system.parse()?))
 }
 
 impl Expression {

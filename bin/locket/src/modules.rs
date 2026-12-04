@@ -2,10 +2,12 @@
 //! and drivers beside the core's [`Existing`], and the features it was built without, which a
 //! refusal names.
 
+use std::sync::Arc;
+
 use declaration::Locket;
 use deploy::{Feature, Linked};
 use identity::{Root, Seed};
-use provider::Existing;
+use provider::{Existing, Sessions};
 
 /// The modules' features, each with the kinds its drivers make, whether it links a provider,
 /// and whether this build links it.
@@ -40,14 +42,21 @@ pub(crate) struct Modules<'r> {
 }
 
 impl<'r> Modules<'r> {
-    /// Returns the modules of `locket`, its `accounts/` opened under `root`.
+    /// Returns the modules of `locket`, its `accounts/` opened under `root`, a driver that acts
+    /// on another host of the locket doing so through `sessions`.
     ///
     /// # Errors
     ///
     /// `accounts/` failing to read.
-    pub(crate) fn open(locket: &Locket, root: &'r Seed<Root>) -> anyhow::Result<Modules<'r>> {
+    pub(crate) fn open(
+        locket: &Locket,
+        root: &'r Seed<Root>,
+        sessions: Arc<dyn Sessions>,
+    ) -> anyhow::Result<Modules<'r>> {
         #[cfg(not(feature = "accounts"))]
         let _ = (locket, root);
+        #[cfg(not(feature = "hypervisor"))]
+        let _ = sessions;
         Ok(Modules {
             #[cfg(feature = "accounts")]
             accounts: {
@@ -59,16 +68,10 @@ impl<'r> Modules<'r> {
                 (opened, compute)
             },
             #[cfg(feature = "hypervisor")]
-            hypervisor: hypervisor::Hypervisor::new(),
+            hypervisor: hypervisor::Hypervisor::new(sessions),
             #[cfg(not(feature = "accounts"))]
             root: std::marker::PhantomData,
         })
-    }
-
-    /// Returns the accounts and their driver, when the binary links them.
-    #[cfg(feature = "accounts")]
-    pub(crate) fn accounts(&self) -> &accounts::Accounts<'r> {
-        &self.accounts.0
     }
 
     /// Returns the providers and drivers of the modules, [`Existing`] among the drivers, and each

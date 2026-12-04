@@ -3,11 +3,14 @@
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
 use builder::Builder;
 use clap::{CommandFactory as _, Parser};
 use client::Client;
 use client::identity::{Credential, Report};
+use client::net::Backoff;
+use tracing::info;
 use tracing_subscriber::EnvFilter;
 
 /// Takes the locket's jobs of this host's platform, builds them through the nix daemon and
@@ -75,16 +78,25 @@ impl Failure {
 
 /// Connects the unit's client, of the credential at `credential` or systemd's, with its blob store
 /// in `state`, and runs the builder, as many jobs at once as nix's `max-jobs`, and one where it
-/// is 0.
+/// is 0. While no `Declaration` names the unit, as on a host booted from the base image before
+/// its own system names it a builder, it asks again after a wait doubling to a minute.
 async fn run(state: &Path, credential: Option<&Path>) -> Result<(), Failure> {
     let max_jobs = nix::Config::show().await?.max_jobs();
     let jobs = NonZeroUsize::new(max_jobs).unwrap_or(NonZeroUsize::MIN);
-    let client = match credential {
-        Some(path) => Client::builder(Credential::read(path)?),
-        None => Client::from_systemd()?,
+    let mut waits = Backoff::new(Duration::from_secs(1), Duration::from_mins(1));
+    let client = loop {
+        let client = match credential {
+            Some(path) => Client::builder(Credential::read(path)?),
+            None => Client::from_systemd()?,
+        };
+        match client.blobs(state.join("blobs")).connect().await {
+            Err(client::Error::Undeclared { .. }) => {
+                info!("unit not declared: waiting for a declaration naming it");
+                tokio::time::sleep(waits.next()).await;
+            }
+            connected => break connected?,
+        }
     };
-    let client = client.blobs(state.join("blobs"));
-    let client = client.connect().await?;
     Builder::new(client, state.join("jobs"), jobs).run().await?;
     Ok(())
 }

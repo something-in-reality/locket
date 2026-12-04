@@ -8,8 +8,8 @@
 //! inputs an [`Update`] names.
 //!
 //! [`Evaluate`], which [`Flake`] implements, evaluates a host's system to its
-//! [`nix::Derivation`], its `configuration.json` to a [`System`], and its [`Image`]: its own, or
-//! the base image of its platform ([`boots_own_image`] decides which a new host boots).
+//! [`nix::Derivation`], its `configuration.json` to a [`System`], and an [`Image`]: the base image
+//! of its platform, or its own.
 //! [`required`] gathers what the locket and each host require of the world as
 //! [`provider::Required`].
 //!
@@ -25,6 +25,6 @@ mod system;
 
 pub use error::{Error, Result};
 pub use flake::{Evaluate, Flake, required};
-pub use image::{Image, boots_own_image};
+pub use image::Image;
 pub use inputs::{FLAKE, FLAKE_LOCK, InputName, Moved, Update, source, update};
 pub use system::{Mount, Persistence, SecretKind, System, Unit};

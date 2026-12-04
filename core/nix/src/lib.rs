@@ -82,7 +82,7 @@ pub use config::Config;
 pub use daemon::Daemon;
 pub use derivation::{Derivation, Output};
 pub use error::{Error, Result};
-pub use expression::{Expression, installable};
+pub use expression::Expression;
 pub use file_system_object::FileSystemObject;
 pub use flake_ref::FlakeRef;
 pub use lock_file::LockFile;

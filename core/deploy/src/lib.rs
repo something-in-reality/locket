@@ -1,5 +1,5 @@
 //! deploy: the operator's pipeline from a locket's files to switched hosts, which `locket diff`,
-//! `locket deploy`, `locket status` and `locket build` run.
+//! `locket deploy` and `locket status` run.
 //!
 //! [`Deploy`] holds what a run reads: the locket, the key, the evaluation of the locket's systems
 //! ([`build::Evaluate`]), and the providers and drivers the operator's binary links
@@ -9,11 +9,11 @@
 //! |---|---|
 //! | [`evaluate`] | Evaluates each host's system and configuration, the topology, what the locket requires, and what `diff` notes of its files |
 //! | [`observe`] | Folds the log and reads the configurations of the systems it names |
-//! | [`machines`] | Plans each driver's machines against the requirements, builds the images they boot, and makes a change |
+//! | [`machines`] | Plans each driver's machines against the requirements, builds the images they boot, makes a change, and reads a changed machine's console |
 //! | [`provide`] | Plans each provider against the requirements, and applies a plan |
 //! | [`plan`] | Decides, purely, what the declaration changes against what was observed: [`Plan`] |
 //! | [`publish`] | Adds each system's closure, appends the `Declaration` and its jobs, and serves the closures until a store host holds them |
-//! | [`follow`] | Follows the hosts until each runs its system or fails |
+//! | [`follow`] | Follows the hosts until each runs its system or fails, showing the console of a made machine that does not answer |
 //!
 //! [`Verb::Diff`] evaluates, observes, plans and prints the plan; [`Verb::Deploy`] asks when the
 //! plan changes something, a host reboots or a machine is deleted, then builds the images the
@@ -22,8 +22,7 @@
 //! ([`Refusal`]) a requirement no provider satisfies, a machine kind no driver makes, a driver
 //! that fails to plan, a `Declaration` the log's newest refuses ([`control::fold::Ref::kept`])
 //! and a relay that moves.
-//! [`status`] prints how each host stands, and [`job`] submits what `locket build` is given.
-//! [`render`] holds what each prints.
+//! [`status`] prints how each host stands. [`render`] holds what each prints.
 //!
 //! The operator reaches the locket through a [`Reach`]: its endpoint, which presents the
 //! locket's signature on the admission handshake, the log of its store hosts, and the blob store
@@ -31,7 +30,6 @@
 
 pub mod evaluate;
 pub mod follow;
-pub mod job;
 pub mod machines;
 pub mod observe;
 pub mod plan;
@@ -61,13 +59,13 @@ use provider::{Action, Driver, Provider, Requirement};
 use tokio::signal::unix::SignalKind;
 
 pub use evaluate::Declared;
-pub use machines::Driven;
+pub use machines::{Changed, Driven};
 pub use observe::Observed;
 pub use plan::Plan;
 pub use provide::Provided;
 pub use reach::Reach;
 
-use crate::render::{Layout, Mark, Summary};
+use crate::render::{Layout, Live, Mark, Summary};
 
 /// How long `deploy` serves the closures it publishes until a store host holds them.
 pub const HOLD: Duration = Duration::from_secs(300);
@@ -494,12 +492,22 @@ impl<'a> Deploy<'a> {
         let mut daemon = nix::Daemon::connect(&self.nix)
             .await
             .context("failed to connect to nix's daemon")?;
+        let mut names = provided.names();
+        names.extend(
+            driven
+                .changes()
+                .map(|(_, _, change)| change.object.as_str().into()),
+        );
+        let table = layout.table(&names);
+        let live = Live::new(&layout);
         let images = machines::images(
-            &declared,
             self.evaluate,
             self.locket,
-            &driven.booted(),
+            &driven,
+            &plan.against,
             &mut daemon,
+            &live,
+            table,
         )
         .await?;
         let mut summary = Summary {
@@ -508,17 +516,8 @@ impl<'a> Deploy<'a> {
         };
         let mut interrupt = tokio::signal::unix::signal(SignalKind::interrupt())
             .context("failed to listen for an interrupt")?;
-        let mut names = provided.names();
-        names.extend(
-            driven
-                .changes()
-                .map(|(_, _, change)| change.object.as_str().into()),
-        );
-        let table = layout.table(&names);
         let mut marks = Vec::new();
-        let stores = declared.topology.roles().store();
-        let restarted = (driven.changes())
-            .any(|(_, host, change)| change.action != Action::Delete && stores.contains(host));
+        let changed = driven.changed(&declared.required);
         let machines = |deletes: bool| {
             let changes = driven.changes();
             changes.filter(move |(_, _, change)| (change.action == Action::Delete) == deletes)
@@ -532,7 +531,8 @@ impl<'a> Deploy<'a> {
                 &images,
                 self.locket,
                 self.root,
-                &table,
+                &live,
+                table,
             );
             match applied.await {
                 Ok(mark) => marks.push(mark),
@@ -565,7 +565,8 @@ impl<'a> Deploy<'a> {
                 &images,
                 self.locket,
                 self.root,
-                &table,
+                &live,
+                table,
             );
             match applied.await {
                 Ok(mark) => marks.push(mark),
@@ -577,8 +578,8 @@ impl<'a> Deploy<'a> {
         }
         drop(images);
         summary.changes = marks.into_iter().collect();
-        let published = publish::publish(reach, &declared, &plan, &mut daemon, restarted).await?;
-        let waited = follow::follow(reach, &published, &layout, interrupt.recv()).await?;
+        let published = publish::publish(reach, &declared, &plan, &mut daemon, &changed).await?;
+        let waited = follow::follow(reach, &published, &changed, &layout, interrupt.recv()).await?;
         summary.hosts = waited.marks;
         eprintln!("{summary}");
         let exit = waited.exit;

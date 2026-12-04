@@ -30,9 +30,6 @@ const KEY_VARIABLE: &str = "LOCKET_KEY";
 /// The key's path below the user's configuration directory.
 const KEY: &str = "locket/key";
 
-/// locket's directory below the user's cache directory.
-const CACHE: &str = "locket";
-
 /// Where `locket` runs: the directory it finds its locket from.
 #[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
 pub(crate) struct Settings {
@@ -312,17 +309,6 @@ pub(crate) fn key() -> Result<PathBuf> {
     })
 }
 
-/// Returns locket's cache directory: [`CACHE`] below the user's cache directory.
-pub(crate) fn cache() -> Result<PathBuf> {
-    base(
-        std::env::var_os("XDG_CACHE_HOME"),
-        std::env::home_dir(),
-        ".cache",
-    )
-    .map(|directory| directory.join(CACHE))
-    .ok_or_else(|| anyhow!("cache directory not found: no home directory"))
-}
-
 /// Reads the key at its path ([`key`]).
 pub(crate) fn root() -> Result<Seed<Root>> {
     read(&key()?)
@@ -562,8 +548,7 @@ stores = ["493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"]
     }
 
     // The key is `LOCKET_KEY`, else `locket/key` below the configuration directory:
-    // `XDG_CONFIG_HOME` when it is absolute, else `~/.config`, on either platform; the cache
-    // directory likewise `XDG_CACHE_HOME`, else `~/.cache`.
+    // `XDG_CONFIG_HOME` when it is absolute, else `~/.config`, on either platform.
     #[test]
     fn key_is_named_by_its_variable_or_below_the_configuration_directory() {
         let home = || Some(PathBuf::from("/home/dyl"));
@@ -584,14 +569,6 @@ stores = ["493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"]
             Some(PathBuf::from("/home/dyl/.config/locket/key"))
         );
         assert_eq!(key_path(None, None, None), None);
-        assert_eq!(
-            base(None, home(), ".cache"),
-            Some(PathBuf::from("/home/dyl/.cache"))
-        );
-        assert_eq!(
-            base(Some("/c".into()), home(), ".cache"),
-            Some(PathBuf::from("/c"))
-        );
     }
 
     // What the settings refuse, as the terminal shows it; a missing key is refused with the

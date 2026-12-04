@@ -15,6 +15,7 @@ use nix::Daemon;
 use tokio::time::Instant;
 
 use crate::evaluate::Declared;
+use crate::machines::Changed;
 use crate::plan::{Against, Plan};
 use crate::reach::Reach;
 use crate::{HOLD, QUIET, Refusal, render};
@@ -38,8 +39,9 @@ pub struct Published {
 /// Publishes `declared` as `plan` planned it: adds each system's closure from nix's `daemon` to
 /// the blob store `reach` serves, appends the `Declaration` and the jobs that build its systems,
 /// and serves the closures until a store host holds them, for at most [`HOLD`]. When the run
-/// `restarted` a store host's machine, a log that does not answer is asked again every two
-/// seconds for up to [`QUIET`]; otherwise it fails at once.
+/// `changed` a store host's machine, a log that does not answer is asked again every two seconds
+/// for up to [`QUIET`], and then the tail of each such host's console is printed; otherwise it
+/// fails at once.
 ///
 /// A store host that does not hold the closures in time is reported, and the hosts' records
 /// decide what follows.
@@ -55,7 +57,7 @@ pub async fn publish(
     declared: &Declared,
     plan: &Plan,
     daemon: &mut Daemon,
-    restarted: bool,
+    changed: &Changed<'_>,
 ) -> Result<Published> {
     let mut builds = BTreeMap::new();
     let mut held = Vec::new();
@@ -75,7 +77,18 @@ pub async fn publish(
         .map_err(Refusal::from)?
         .with_relay(declared.relay.clone());
     reach.declare(&declaration);
-    let folds = fold(reach, restarted).await?;
+    let stores = declared.topology.roles().store();
+    let restarted: Vec<&Name> = stores
+        .iter()
+        .filter(|host| changed.contains(host))
+        .collect();
+    let folds = match fold(reach, !restarted.is_empty()).await {
+        Ok(folds) => folds,
+        Err(error) => {
+            changed.print_consoles(restarted).await;
+            return Err(error);
+        }
+    };
     let (newest, jobs, awaited) = {
         let borrowed = folds.borrow();
         let newest = borrowed.declaration().map(|newest| newest.offset);

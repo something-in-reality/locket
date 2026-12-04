@@ -17,7 +17,7 @@ use log::{Offset, Record};
 use nix::test_utils::Store;
 use nix::{Derivation, Platform, System};
 use provider::{
-    Action, Boot, Driver, Existing, Machines, Outcome, Provider, Required, Requirements,
+    Action, Boot, Driver, Existing, Machines, Outcome, Provider, Required, Requirements, Stage,
 };
 
 use crate::evaluate::{self, Declared};
@@ -25,7 +25,7 @@ use crate::machines::{self, Driven};
 use crate::observe::Observed;
 use crate::plan::Against;
 use crate::provide::{self, Provided};
-use crate::render::{self, Layout};
+use crate::render::{self, Layout, Live};
 use crate::{Consent, Exit, Feature, Linked, Plan, Refusal, Unmet, follow, plan};
 
 /// The platform every host of a test states: a label, as a test's store builds any.
@@ -223,7 +223,11 @@ impl Driver for Cloud {
         host: &Name,
         change: &provider::Change,
         boot: Option<Boot<'_>>,
+        report: &mut (dyn FnMut(Stage) + Send),
     ) -> provider::Result<Outcome> {
+        report(Stage::Enters(format!(
+            "waiting on the cloud to make `{host}`"
+        )));
         let mut made = self.made.lock().expect("the machines");
         match change.action {
             Action::Delete => {
@@ -243,6 +247,10 @@ impl Driver for Cloud {
         Err(provider::Error::Unreachable {
             host: host.name.clone(),
         })
+    }
+
+    async fn console(&self, host: &provider::Host) -> provider::Result<String> {
+        Ok(format!("{} booted\n", host.name))
     }
 }
 
@@ -530,7 +538,6 @@ async fn machine_changes_print_beside_their_hosts_and_a_provider_in_its_own_sect
     };
     plan::made(&declared, &linked).expect("each kind's driver");
     let driven = machines::plan(&linked.drivers, &declared.required).await;
-    assert_eq!(driven.booted(), [name("web")]);
     let provided = provide::plan(&linked.providers, &declared.required).await;
     let mut observed = observed(Some(record));
     let plan = Plan::new(&declared, &observed, &driven, &provided, &linked).expect("a plan");
@@ -566,7 +573,9 @@ async fn machine_changes_print_beside_their_hosts_and_a_provider_in_its_own_sect
         esp: 0..1,
     };
     let images = machines::Images::of([(name("web"), image)].into());
-    let table = Layout::default().table(std::iter::empty());
+    let layout = Layout::default();
+    let live = Live::new(&layout);
+    let table = layout.table(std::iter::empty());
     for (driver, host, change) in driven.changes() {
         let applied = machines::apply(
             driver,
@@ -576,7 +585,8 @@ async fn machine_changes_print_beside_their_hosts_and_a_provider_in_its_own_sect
             &images,
             &planned.locket,
             &planned.root,
-            &table,
+            &live,
+            table,
         );
         assert_eq!(
             applied.await.expect("the change is made"),
@@ -585,6 +595,44 @@ async fn machine_changes_print_beside_their_hosts_and_a_provider_in_its_own_sect
     }
     let again = machines::plan(&linked.drivers, &declared.required).await;
     assert_eq!(again.changes().count(), 0);
+}
+
+// The first store host boots its own image while the log holds no `Declaration`, whether or not
+// it answered; once it holds one, every host boots the base image.
+#[tokio::test]
+async fn the_first_store_host_boots_its_own_image_until_the_log_holds_a_declaration() {
+    let planned = Planned::new(&[("a", ""), ("b", "")]);
+    let declared = planned.declared().await;
+    let record = planned.record(&declared);
+    let own = |against| machines::boots_own(&planned.locket, &against).cloned();
+    assert_eq!(own(Against::Nothing), Some(name("a")));
+    assert_eq!(own(Against::Newest(None)), Some(name("a")));
+    assert_eq!(own(Against::Newest(Some(record))), None);
+}
+
+// A run reads the consoles of the machines it created, updated or replaced, and of no other.
+#[tokio::test]
+async fn a_run_reads_the_consoles_of_the_machines_it_changed_alone() {
+    let planned = Planned::new(&[
+        ("a", ""),
+        ("web", "machine = { cloud = { size = \"small\" } }"),
+        ("db", "machine = { cloud = { size = \"large\" } }"),
+    ]);
+    let declared = planned.declared().await;
+    let cloud = Cloud::default();
+    let made = [("db", "large"), ("old", "small")];
+    *cloud.made.lock().expect("the machines") = made
+        .map(|(host, size)| (name(host), size.to_owned()))
+        .into();
+    let drivers: [&dyn Driver; 2] = [&Existing, &cloud];
+    let driven = machines::plan(&drivers, &declared.required).await;
+    let changed = driven.changed(&declared.required);
+    let hosts = ["a", "web", "db", "old"].map(name);
+    let consoles = changed.consoles(&hosts).await;
+    let consoles: Vec<(Name, String)> = (consoles.into_iter())
+        .map(|(host, console)| (host, console.expect("the console")))
+        .collect();
+    assert_eq!(consoles, [(name("web"), String::from("web booted\n"))]);
 }
 
 // What `diff` notes of the locket's files: a user missing a secret `locket.secrets` names, a

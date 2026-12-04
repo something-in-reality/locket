@@ -11,6 +11,7 @@ use identity::{EndpointId, Host, Id, Name};
 use log::{Offset, Record};
 use tokio::time::Instant;
 
+use crate::machines::Changed;
 use crate::plan::version;
 use crate::publish::Published;
 use crate::reach::Reach;
@@ -112,6 +113,14 @@ impl Report {
         (lines, (outcome != Outcome::Converging).then_some(outcome))
     }
 
+    /// Returns the hosts still on their way.
+    fn pending(&self) -> impl Iterator<Item = &Name> {
+        let hosts = self.hosts.iter();
+        hosts
+            .filter(|(_, (_, phase))| !phase.is_final())
+            .map(|(name, _)| name)
+    }
+
     /// Returns the mark of each host's phase.
     fn marks(&self) -> Count {
         self.hosts.values().map(|(_, phase)| phase.into()).collect()
@@ -151,7 +160,9 @@ pub(crate) fn stored(word: &str) -> String {
 
 /// Follows the hosts `published` waits for, each a live line showing its phase and its step,
 /// until every one runs its system or fails, a newer `Declaration` replaces it, [`QUIET`] passes
-/// with nothing heard, or `interrupt` comes; each line settles into its host's [`line`].
+/// with nothing heard, or `interrupt` comes; each line settles into its host's [`line`]. Once
+/// [`QUIET`] passes, the tail of the console of each host still on its way whose machine the run
+/// `changed` is printed.
 ///
 /// # Errors
 ///
@@ -159,6 +170,7 @@ pub(crate) fn stored(word: &str) -> String {
 pub async fn follow<I>(
     reach: &Reach,
     published: &Published,
+    changed: &Changed<'_>,
     layout: &Layout,
     interrupt: impl Future<Output = I>,
 ) -> Result<Followed> {
@@ -270,6 +282,8 @@ pub async fn follow<I>(
             () = tokio::time::sleep_until(deadline) => {
                 let (pending, _) = report.apply(&folds.borrow(), live.layout(), true);
                 settle(&mut bars, pending);
+                drop(bars);
+                changed.print_consoles(report.pending()).await;
                 eprintln!(
                     "no progress for {}; hosts continue in the background; run `locket status` \
                      to follow them",

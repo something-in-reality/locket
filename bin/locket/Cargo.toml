@@ -33,7 +33,7 @@ clap_complete.workspace = true
 # and the `diagnostic` topic `logs` reads.
 control.workspace = true
 declaration.workspace = true
-# `diff`, `deploy`, `status` and `build`.
+# `diff`, `deploy` and `status`.
 deploy.workspace = true
 fs-err.workspace = true
 hypervisor = { workspace = true, optional = true } # module
@@ -41,6 +41,8 @@ identity.workspace = true
 # The one form a time prints in.
 jiff.workspace = true
 log.workspace = true
+# The operator's endpoint, from which a driver's sessions on the locket's hosts open.
+net.workspace = true
 nix.workspace = true
 provider.workspace = true
 # The secret `seal` and the words `key import` ask for at a terminal, read without echo.

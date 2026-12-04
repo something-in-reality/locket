@@ -583,12 +583,18 @@ pub(crate) fn changing(stage: Stage, counts: Option<Counts>) -> String {
     format!("{}  {word}", bar(stage, fraction, false))
 }
 
-/// Returns `counts` of `stage`: a fetch's bytes in the binary unit of the total with one decimal,
-/// `1.2 / 2.9 GiB`, and any other stage's as numbers, `14 / 112`.
+/// Returns `counts` of `stage`: a fetch's as [`bytes`], and any other stage's as numbers,
+/// `14 / 112`.
 fn amount(stage: Stage, Counts { done, total }: Counts) -> String {
-    if stage != Stage::Fetch {
-        return format!("{done} / {total}");
+    match stage {
+        Stage::Fetch => bytes(done, total),
+        _ => format!("{done} / {total}"),
     }
+}
+
+/// Returns `done` bytes of `total` in the binary unit of the total with one decimal,
+/// `1.2 / 2.9 GiB`.
+pub(crate) fn bytes(done: u64, total: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
     let power = (0..UNITS.len() - 1)
         .take_while(|power| total >> (10 * (power + 1)) > 0)
@@ -601,6 +607,30 @@ fn amount(stage: Stage, Counts { done, total }: Counts) -> String {
         scaled(total),
         UNITS[power]
     )
+}
+
+/// How many of a console's newest lines [`console`] shows.
+pub(crate) const CONSOLE: usize = 20;
+
+/// Returns the newest [`CONSOLE`] lines of `host`'s console `text` under a heading, each
+/// indented and without its styles and carriage returns, and the blank lines at its end left
+/// out.
+pub(crate) fn console(host: &identity::Name, text: &str) -> String {
+    let text = plain(text).replace('\r', "");
+    let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
+    let end = lines
+        .iter()
+        .rposition(|line| !line.is_empty())
+        .map_or(0, |last| last + 1);
+    let shown = &lines[end.saturating_sub(CONSOLE)..end];
+    let mut rendered = format!("{}\n", Heading(format!("console of `{host}`")));
+    if shown.is_empty() {
+        rendered += "  (empty)\n";
+    }
+    for line in shown {
+        rendered += &format!("  {line}\n");
+    }
+    rendered
 }
 
 /// Returns `duration` in jiff's friendly format, as `30s` or `10m`.
@@ -735,12 +765,15 @@ fn pack(
     lines.into_iter().map(|(_, line)| line).collect()
 }
 
-/// A failure with what its reader can do, printed after it on its own `help:` line.
+/// A failure with what its reader can do, printed after it on its own `help:` line, and its
+/// cause.
 #[derive(Debug, thiserror::Error)]
 #[error("{message}")]
 pub struct Help {
     message: String,
     help: String,
+    #[source]
+    source: Option<Box<dyn std::error::Error + Send + Sync>>,
 }
 
 impl Help {
@@ -749,7 +782,18 @@ impl Help {
         Help {
             message: message.into(),
             help: help.into(),
+            source: None,
         }
+    }
+
+    /// Returns the failure caused by `source`.
+    #[must_use]
+    pub fn caused_by(
+        mut self,
+        source: impl Into<Box<dyn std::error::Error + Send + Sync>>,
+    ) -> Help {
+        self.source = Some(source.into());
+        self
     }
 }
 
@@ -962,6 +1006,42 @@ mod tests {
             ━─── ──── ──── ────  build  14 / 112
             ━━━━ ──── ──── ────  fetch  0.0 / 0.0 B"#]]
         .assert_eq(&[bars.join("\n"), plain(&counts.join("\n"))].join("\n"));
+    }
+
+    // A console shows its newest lines, plain, without carriage returns or the blank lines at its
+    // end; an empty one says so.
+    #[test]
+    fn a_console_shows_its_newest_lines() {
+        let host: identity::Name = "forge".parse().expect("a name");
+        let mut text: String = (1..=25).map(|n| format!("line {n}\r\n")).collect();
+        text += "\x1b[0;32m  OK  \x1b[0m] Started locket.service.\r\n\r\n\n";
+        let rendered = [plain(&console(&host, &text)), plain(&console(&host, "\n"))];
+        expect_test::expect![[r#"
+            console of `forge`
+              line 7
+              line 8
+              line 9
+              line 10
+              line 11
+              line 12
+              line 13
+              line 14
+              line 15
+              line 16
+              line 17
+              line 18
+              line 19
+              line 20
+              line 21
+              line 22
+              line 23
+              line 24
+              line 25
+                OK  ] Started locket.service.
+            console of `forge`
+              (empty)
+        "#]]
+        .assert_eq(&rendered.concat());
     }
 
     #[test]

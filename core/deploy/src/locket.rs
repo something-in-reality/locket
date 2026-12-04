@@ -10,12 +10,14 @@ use std::time::Duration;
 use control::{Change, Folds, Progresses};
 use daemon::test_utils::{Composed, Locket as Hosts, Running};
 use declaration::Locket;
-use provider::Existing;
+use provider::{Driver, Existing};
 
 use crate::plan::Against;
 use crate::render::{self, Layout};
 use crate::tests::{Accounts, Declares, Fake, PLATFORM, locket, name};
-use crate::{Consent, Deploy, Exit, Linked, Reach, Refusal, Verb, follow, publish, status};
+use crate::{
+    Changed, Consent, Deploy, Exit, Linked, Reach, Refusal, Verb, follow, publish, status,
+};
 
 /// What deploys without the question, reboots included.
 const YES: Verb = Verb::Deploy(Consent {
@@ -273,6 +275,7 @@ async fn a_refused_object_fails_diff_and_deploy_changes_nothing() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_store_host_fetches_a_published_closure_from_the_operator() {
     let fixture = Fixture::new(&["a", "b"]).await;
+    let unchanged = Changed::default();
     let planned = fixture.deploy().plan(&fixture.reach).await.expect("a plan");
     let mut daemon = nix::Daemon::connect(fixture.hosts.store().socket())
         .await
@@ -282,7 +285,7 @@ async fn a_store_host_fetches_a_published_closure_from_the_operator() {
         &planned.declared,
         &planned.plan,
         &mut daemon,
-        false,
+        &unchanged,
     );
     let published = published.await.expect("the declaration is published");
     let a = fixture.hosts.hosts["a"].id.into();
@@ -302,6 +305,7 @@ async fn a_store_host_fetches_a_published_closure_from_the_operator() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restarted_store_host_is_waited_for() {
     let fixture = Fixture::new(&["a", "b"]).await;
+    let unchanged = Changed::default();
     let deploy = fixture.deploy();
     let planned = deploy.plan(&fixture.reach).await.expect("a plan");
     let mut daemon = nix::Daemon::connect(fixture.hosts.store().socket())
@@ -314,15 +318,19 @@ async fn a_restarted_store_host_is_waited_for() {
         &planned.declared,
         &planned.plan,
         &mut daemon,
-        false,
+        &unchanged,
     );
     published.await.expect_err("no store host answers");
+    let required = &planned.declared.required;
+    let changed: Changed<'_> = [(&Existing as &dyn Driver, &required.hosts[&a.name])]
+        .into_iter()
+        .collect();
     let published = publish::publish(
         &fixture.reach,
         &planned.declared,
         &planned.plan,
         &mut daemon,
-        true,
+        &changed,
     );
     tokio::pin!(published);
     let waiting = Duration::from_millis(300);
@@ -376,6 +384,7 @@ async fn wiped_state() {
 #[tokio::test(flavor = "multi_thread")]
 async fn interruption() {
     let fixture = Fixture::new(&["a", "b"]).await;
+    let unchanged = Changed::default();
     let planned = fixture.deploy().plan(&fixture.reach).await.expect("a plan");
     let mut daemon = nix::Daemon::connect(fixture.hosts.store().socket())
         .await
@@ -385,11 +394,11 @@ async fn interruption() {
         &planned.declared,
         &planned.plan,
         &mut daemon,
-        false,
+        &unchanged,
     );
     let published = published.await.expect("the declaration is published");
     let layout = Layout::default();
-    let followed = follow::follow(&fixture.reach, &published, &layout, ready(()));
+    let followed = follow::follow(&fixture.reach, &published, &unchanged, &layout, ready(()));
     let followed = followed.await.expect("the hosts are followed");
     assert_eq!(followed.exit, Exit::Interrupted);
     fixture.hosts.converged().await;
@@ -401,6 +410,7 @@ async fn interruption() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_concurrent_deploy_is_superseded() {
     let fixture = Fixture::new(&["a", "b"]).await;
+    let unchanged = Changed::default();
     let exit = fixture.deploy().run(&fixture.reach, YES).await;
     assert_eq!(exit.expect("the deploy runs"), Exit::Converged);
     fixture.change("b", &[]);
@@ -411,20 +421,32 @@ async fn a_concurrent_deploy_is_superseded() {
         .await
         .expect("the operator's store");
     let reach = &fixture.reach;
-    let published = publish::publish(reach, &first.declared, &first.plan, &mut daemon, false);
+    let published = publish::publish(reach, &first.declared, &first.plan, &mut daemon, &unchanged);
     let published = published.await.expect("the first publishes");
     let layout = Layout::default();
-    let followed = follow::follow(reach, &published, &layout, pending::<()>());
+    let followed = follow::follow(reach, &published, &unchanged, &layout, pending::<()>());
     assert_eq!(followed.await.expect("followed").exit, Exit::Converged);
 
-    let refused = publish::publish(reach, &second.declared, &second.plan, &mut daemon, false);
+    let refused = publish::publish(
+        reach,
+        &second.declared,
+        &second.plan,
+        &mut daemon,
+        &unchanged,
+    );
     let refused = refused.await.expect_err("the second is superseded");
     assert!(
         matches!(refused.downcast_ref(), Some(Refusal::Superseded)),
         "{refused:?}"
     );
     second.plan.against = Against::Nothing;
-    let refused = publish::publish(reach, &second.declared, &second.plan, &mut daemon, false);
+    let refused = publish::publish(
+        reach,
+        &second.declared,
+        &second.plan,
+        &mut daemon,
+        &unchanged,
+    );
     let refused = refused.await.expect_err("an unread declaration refuses");
     assert!(
         matches!(refused.downcast_ref(), Some(Refusal::Unread)),

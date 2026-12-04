@@ -1,8 +1,7 @@
 //! locket: the operator's commands over a locket's hosts and accounts.
 //!
 //! `main` parses the command line and dispatches to one command: a module of this crate, or a
-//! call into the crate the command is about (`diff`, `deploy`, `status` and `build` into
-//! [`deploy`]). Every command finds its locket and the key through [`Settings`], and reaches the
+//! call into the crate the command is about (`diff`, `deploy` and `status` into [`deploy`]). Every command finds its locket and the key through [`Settings`], and reaches the
 //! locket through [`deploy::Reach`]: an endpoint of its own key, signed by the locket's and
 //! presented in the admission handshake, and through it the locket's log and blob store. The
 //! providers and drivers it runs `deploy` with are those of the modules its cargo features link
@@ -21,6 +20,7 @@ mod update;
 use std::io;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use ::build::InputName;
 use anyhow::Context as _;
@@ -157,22 +157,6 @@ Examples:
   locket update            every input
   locket update nixpkgs    one input";
 
-/// Where `build` builds and what it prints.
-const BUILD: &str = "\
-A builder of the outputs' platform builds them as a job on the log. Prints the
-build log, then each output's store path; the outputs are fetched into this
-machine's store, not rooted. SIGINT, SIGTERM or SIGHUP withdraws the job.
-
-`locket build image HOST` builds the disk a NixOS host on a machine of its own
-boots, writes it to locket/LOCKET/HOST.raw in the cache directory
-($XDG_CACHE_HOME, else ~/.cache), replacing the one before, and prints its path.
-deploy makes the disks of other machines through their drivers.
-
-Examples:
-  locket build .#checks.aarch64-linux.tests
-  locket build .#checks.aarch64-linux.{clippy,tests}   one job
-  locket build image dev-3";
-
 /// What `logs` prints.
 const LOGS: &str = "\
 Reads the entries of locket's units the host forwards to the log, and prints
@@ -207,16 +191,6 @@ enum KeyAction {
     Export,
     /// Write the key from 24 words typed at the terminal
     Import,
-}
-
-/// What `locket build` builds besides flake outputs.
-#[derive(Debug, Subcommand)]
-enum BuildImage {
-    /// Build the disk image a host's new machine boots
-    Image {
-        /// Host whose image to build: [LOCKET/]HOST
-        host: HostRef,
-    },
 }
 
 /// The commands, in the order the help lists them.
@@ -297,19 +271,6 @@ enum Command {
     Update {
         /// Inputs to update [default: all]
         input: Vec<InputName>,
-    },
-    /// Build flake outputs on a builder, or a host's image
-    #[command(
-        after_help = BUILD,
-        args_conflicts_with_subcommands = true,
-        subcommand_negates_reqs = true
-    )]
-    Build {
-        /// Flake outputs to build, as `nix build` names them
-        #[arg(value_name = "OUTPUT", required = true)]
-        outputs: Vec<String>,
-        #[command(subcommand)]
-        image: Option<BuildImage>,
     },
     /// Print a host's entries of locket's units
     #[command(after_help = LOGS)]
@@ -449,20 +410,6 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
             action: KeyAction::Import,
         } => key::import()?,
         Command::Update { input } => update::run(settings, input).await?,
-        Command::Build {
-            image: Some(BuildImage::Image { host }),
-            ..
-        } => return Ok(image(settings, &host).await?.into()),
-        Command::Build {
-            outputs,
-            image: None,
-        } => {
-            let root = settings::root()?;
-            let reach = settings.source(None)?.reach(&root).await?;
-            let mut daemon = daemon().await?;
-            let built = deploy::job::outputs(&reach, &outputs, &mut daemon);
-            return Ok(reach.close_after(built).await?.into());
-        }
         Command::Logs {
             host,
             unit,
@@ -503,9 +450,10 @@ async fn pipeline(settings: &Settings, locket: Option<Name>, verb: Verb) -> anyh
     let mut daemon = daemon().await?;
     let flake = ::build::Flake::new(&mut daemon, &locket, &::build::source()).await;
     let flake = flake.context("failed to lock the locket's flake")?;
-    let modules = Modules::open(&locket, &root)?;
-    let linked = modules.linked();
     let reach = settings::reach(&locket.membership(), &root).await?;
+    let sessions = ssh::Sessions::new(&reach, &locket.membership(), &root)?;
+    let modules = Modules::open(&locket, &root, Arc::new(sessions))?;
+    let linked = modules.linked();
     let deploy = Deploy {
         locket: &locket,
         root: &root,
@@ -514,33 +462,6 @@ async fn pipeline(settings: &Settings, locket: Option<Name>, verb: Verb) -> anyh
         nix: PathBuf::from(nix::Daemon::SOCKET),
     };
     reach.close_after(deploy.run(&reach, verb)).await
-}
-
-/// Builds the image of `host` into `<locket>/` below locket's cache directory
-/// ([`deploy::job::image`]).
-///
-/// # Errors
-///
-/// The key or the locket failing to read, the flake failing to lock, and the build's.
-async fn image(settings: &Settings, host: &HostRef) -> anyhow::Result<Exit> {
-    let root = settings::root()?;
-    let top = settings.top()?;
-    let (name, file) = settings.locket_of(&top, host, &root)?;
-    let locket = settings::open(&file, &root)?;
-    let mut daemon = daemon().await?;
-    let flake = ::build::Flake::new(&mut daemon, &locket, &::build::source()).await;
-    let flake = flake.context("failed to lock the locket's flake")?;
-    let modules = Modules::open(&locket, &root)?;
-    let linked = modules.linked();
-    let deploy = Deploy {
-        locket: &locket,
-        root: &root,
-        evaluate: &flake,
-        linked: &linked,
-        nix: PathBuf::from(nix::Daemon::SOCKET),
-    };
-    let directory = settings::cache()?.join(name.as_str());
-    deploy::job::image(&deploy, &host.host, &directory).await
 }
 
 /// Prints what each Google Cloud project of locket `locket`, or the only one, costs; a project
@@ -555,14 +476,14 @@ async fn cost(settings: &Settings, locket: Option<Name>) -> anyhow::Result<Exit>
     let root = settings::root()?;
     let (_, file) = settings.locket(&settings.top()?, locket.as_ref())?;
     let locket = settings::open(&file, &root)?;
-    let modules = Modules::open(&locket, &root)?;
+    let accounts = accounts::Accounts::open(&locket.accounts(), &root)?;
     let machines = locket.hosts().filter_map(|host| {
         let machine = host
             .machine()
             .filter(|machine| machine.kind == "google-cloud");
         Some((host.name(), machine?))
     });
-    let costs = modules.accounts().cost(machines).await?;
+    let costs = accounts.cost(machines).await?;
     anstream::print!("{costs}");
     let mut exit = Exit::Converged;
     for (project, failure) in costs.failures() {
@@ -630,7 +551,6 @@ mod tests {
               seal    Seal a secret
               key     Print or restore the key as words
               update  Update pinned inputs
-              build   Build flake outputs on a builder, or a host's image
               logs    Print a host's entries of locket's units
 
             Options:
@@ -743,33 +663,6 @@ mod tests {
             &["daemon"],
             &["log", "status"],
         ] {
-            assert!(parse(refused).is_err(), "{refused:?}");
-        }
-    }
-
-    #[test]
-    fn build_takes_outputs_or_an_image_and_its_host() {
-        let Command::Build {
-            outputs,
-            image: None,
-        } = command(&["build", ".#checks.aarch64-linux.tests", ".#default"])
-        else {
-            panic!("expected build");
-        };
-        assert_eq!(outputs, [".#checks.aarch64-linux.tests", ".#default"]);
-        let host = |line: &[&str]| match command(line) {
-            Command::Build {
-                image: Some(BuildImage::Image { host }),
-                ..
-            } => host,
-            other => panic!("expected build image, found {other:?}"),
-        };
-        let host = host(&["build", "image", "work/dev-3"]);
-        assert_eq!(
-            (host.locket.as_ref().map(Name::as_str), host.host.as_str()),
-            (Some("work"), "dev-3")
-        );
-        for refused in [&["build"][..], &["build", "image"], &["image", "dev-3"]] {
             assert!(parse(refused).is_err(), "{refused:?}");
         }
     }
