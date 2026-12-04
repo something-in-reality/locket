@@ -23,7 +23,7 @@ pub enum Error {
     Bind {
         /// The port: 0 for any the system picks.
         port: u16,
-        /// Why.
+        /// What binding failed at.
         source: Box<iroh::endpoint::BindError>,
     },
     /// A connection to a peer failed.

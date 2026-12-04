@@ -1,14 +1,16 @@
 //! The network: the one way a principal of the locket joins it.
 //!
-//! The daemon, a unit and a `locket` process each take an [`Endpoint`] from their credential
+//! The daemon and a unit each take an [`Endpoint`] from their credential
 //! ([`Endpoint::builder`]): an iroh endpoint under the principal's key, homed on the locket's
-//! relay, with iroh's default crypto provider. The endpoint asks its [`Admit`] of each connection
-//! it accepts, naming the peer and the protocol ([`Alpn`]), admits none without one, and closes
-//! one refused with [`NOT_ADMITTED`] before any protocol reads it, which the peer's request fails
-//! with as [`Error::Refused`] ([`is_refused`]). It serves its protocols on iroh's router
-//! ([`Endpoint::router`]), and connects to a peer waiting no longer than [`ANSWER`]. An operator's endpoint, under a key of
-//! its own, presents the locket's signature to each peer before it connects
+//! relay, with iroh's default crypto provider. A `locket` process takes one under a key of its own
+//! ([`Builder::new`]), and presents the locket's signature to each peer before it connects
 //! ([`Builder::present`]).
+//!
+//! The endpoint asks its [`Admit`] of each connection it accepts, naming the peer and the
+//! protocol ([`Alpn`]), admits none without one, and closes one refused with [`NOT_ADMITTED`]
+//! before any protocol reads it; the peer's request fails with [`Error::Refused`]
+//! ([`is_refused`]). It serves its protocols on iroh's router ([`Endpoint::router`]), and
+//! connects to a peer waiting no longer than [`ANSWER`].
 //!
 //! `net` knows no record: `control::admission` implements [`Admit`], and the log, the blob store
 //! and SSH are each one protocol served on an endpoint.
