@@ -3,15 +3,15 @@
 
 use std::collections::BTreeSet;
 
-use identity::{EndpointId, Host, Id, Locket, Name};
-use jiff::Timestamp;
-use log::{Offset, Record, Topic};
-use nix::StorePath;
 use control::admission::Admission;
 use control::{
     Change, Closure, Counts, Declaration, Deploy, Deploys, Folds, Outcome, Phase, Progress,
     Progresses, Source, Stage, Status, Statuses,
 };
+use identity::{EndpointId, Host, Id, Locket, Name};
+use jiff::Timestamp;
+use log::{Offset, Record, Topic};
+use nix::StorePath;
 use serde::Deserialize;
 use tokio::sync::watch;
 

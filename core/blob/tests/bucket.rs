@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
+use blob::{Bucket, Error, Store};
 use futures_util::stream::BoxStream;
 use iroh::SecretKey;
 use iroh::protocol::ProtocolHandler;
@@ -17,7 +18,6 @@ use iroh_blobs::hashseq::HashSeq;
 use iroh_blobs::{Hash, HashAndFormat};
 use log::Prefix;
 use net::{Endpoint, Loopback};
-use blob::{Bucket, Error, Store};
 use object_store::memory::InMemory;
 use object_store::path::Path;
 use object_store::{

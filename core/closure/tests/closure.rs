@@ -8,12 +8,12 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use blob::Store;
 use closure::Error;
 use identity::SecretKey;
 use net::{Endpoint, Loopback};
 use nix::test_utils::{self, TempStore};
 use nix::{Daemon, FileSystemObject, PathInfo, StorePath, Tree};
-use blob::Store;
 use tempfile::TempDir;
 
 /// The prefix the tests' stores tag closures under.

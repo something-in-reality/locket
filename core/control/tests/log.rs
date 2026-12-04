@@ -5,13 +5,13 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use bytes::Bytes;
+use control::admission::{self, Admission, Handshake};
+use control::{Declaration, Grant, Prefix, Roles, Status, Topology, Unit};
 use identity::{Host, Locket, Name, Root, SecretKey, Seed};
 use log::server::Server;
 use log::{Batch, Entry, Log, Topic};
 use net::{Endpoint, Loopback};
 use nix::StorePath;
-use control::admission::{self, Admission, Handshake};
-use control::{Declaration, Grant, Prefix, Roles, Status, Topology, Unit};
 use tokio::sync::watch;
 
 /// The longest a refused client waits for the log.

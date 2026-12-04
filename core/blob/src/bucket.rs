@@ -15,10 +15,8 @@ use iroh_blobs::api::TempTag;
 use iroh_blobs::protocol::GetRequest;
 use iroh_blobs::{Hash, HashAndFormat};
 use net::Backoff;
-use object_store::client::{ClientOptions, HttpClient, HttpConnector};
-use object_store::gcp::GoogleCloudStorageBuilder;
 use object_store::path::Path;
-use object_store::{ObjectStore, ObjectStoreExt as _, ObjectStoreScheme, PutMode, WriteMultipart};
+use object_store::{ObjectStore, ObjectStoreExt as _, PutMode, WriteMultipart};
 use tokio::io::AsyncReadExt as _;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::watch;
@@ -33,8 +31,8 @@ use crate::kept;
 /// The prefix of a blob's key: `blobs/<hash>`, the hash in hex.
 const BLOBS: &str = "blobs";
 
-/// The bytes of one part of an upload: a multiple of 256 KiB, as Cloud Storage requires of every
-/// part but the last, and above the 5 MiB its multipart uploads require. A blob of one part is
+/// The bytes of one part of an upload: a multiple of 256 KiB, as some object storage requires of
+/// every part but the last, and above the 5 MiB S3's multipart uploads require. A blob of one part is
 /// written by one request.
 const PART: usize = 8 << 20;
 
@@ -51,10 +49,14 @@ const FIRST: Duration = Duration::from_secs(1);
 /// The longest wait before a failed upload or reconcile is tried again.
 const LONGEST: Duration = Duration::from_hours(1);
 
-/// How long Cloud Storage's client waits to connect, and for each read of an answer; a transfer
-/// has no bound as a whole, so a blob of any size streams.
-const CONNECT: Duration = Duration::from_secs(15);
-const READ: Duration = Duration::from_secs(60);
+/// The bounds of the bucket's client, as `object_store` reads them: to connect, for each read of
+/// an answer, and for a request as a whole, long enough that a blob of any size streams. The
+/// environment overrides each.
+const CLIENT: [(&str, &str); 3] = [
+    ("connect_timeout", "15s"),
+    ("read_timeout", "60s"),
+    ("timeout", "1day"),
+];
 
 /// How long a restore may take beyond its transfer: the bucket's answer, the wait for room on
 /// the disk, and the import's first bytes.
@@ -63,28 +65,6 @@ const RESTORE: Duration = Duration::from_mins(5);
 /// The slowest a restore's transfer may run, in bytes a second: a restore of a blob fails once
 /// it has taken [`RESTORE`] and a second for every `RATE` bytes of the blob.
 const RATE: u64 = 1 << 20;
-
-/// Cloud Storage's HTTP client, and the metadata server's: rustls on [`net::tls::provider`]
-/// with the Mozilla roots, bounded per connection and per read.
-#[derive(Debug)]
-struct Connector;
-
-impl HttpConnector for Connector {
-    fn connect(&self, _: &ClientOptions) -> object_store::Result<HttpClient> {
-        let roots =
-            rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let client = reqwest::Client::builder()
-            .tls_backend_preconfigured(net::tls::client(roots))
-            .connect_timeout(CONNECT)
-            .read_timeout(READ)
-            .build()
-            .map_err(|source| object_store::Error::Generic {
-                store: "GCS",
-                source: source.into(),
-            })?;
-        Ok(HttpClient::new(client))
-    }
-}
 
 /// The bucket that backs an on-disk store: the object storage that holds every blob the store
 /// keeps, of which the store's disk is a cache, and the free space the store keeps on that disk,
@@ -114,25 +94,23 @@ impl Bucket {
         }
     }
 
-    /// Returns the bucket `url` names: `gs://<bucket>`, Cloud Storage's, authenticated as the
-    /// instance's service account by the metadata server, keeping [`Bucket::MIN_FREE`] free.
+    /// Returns the bucket `url` names, opened as `object_store::parse_url_opts` opens it, with
+    /// the credentials and options the process's environment states, keeping
+    /// [`Bucket::MIN_FREE`] free. TLS takes rustls's process default, `net::tls::install`'s.
     ///
     /// # Errors
     ///
-    /// - [`Error::Scheme`] for a URL of another scheme, or with a path.
-    /// - [`Error::Bucket`] if the client cannot be built.
+    /// - [`Error::Url`] for a URL with a path: the bucket's keys are its own.
+    /// - [`Error::Bucket`] for a URL no store of `object_store` opens, or whose client cannot be
+    ///   built.
     pub fn open(url: &Url) -> Result<Bucket> {
-        let refused = || Error::Scheme { url: url.clone() };
-        let (scheme, path) = ObjectStoreScheme::parse(url).map_err(|_| refused())?;
-        let bucket = url.host_str().ok_or_else(refused)?;
-        if scheme != ObjectStoreScheme::GoogleCloudStorage || !path.as_ref().is_empty() {
-            return Err(refused());
+        let options = CLIENT.map(|(key, value)| (key.to_owned(), value.to_owned()));
+        let options = options.into_iter().chain(std::env::vars());
+        let (store, path) = object_store::parse_url_opts(url, options)?;
+        if !path.as_ref().is_empty() {
+            return Err(Error::Url { url: url.clone() });
         }
-        let store = GoogleCloudStorageBuilder::new()
-            .with_bucket_name(bucket)
-            .with_http_connector(Connector)
-            .build()?;
-        Ok(Bucket::new(Arc::new(store)))
+        Ok(Bucket::new(Arc::from(store)))
     }
 
     /// Returns the bucket keeping `min_free` bytes free on the store's disk, as nix.conf's

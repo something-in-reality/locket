@@ -1,9 +1,9 @@
 //! The crate's [`Error`].
 
+use control::Closure;
 use identity::EndpointId;
 use iroh_blobs::get::GetError;
 use iroh_blobs::get::fsm::DecodeError;
-use control::Closure;
 
 /// The result of a `closure` operation.
 pub type Result<T, E = Error> = std::result::Result<T, E>;

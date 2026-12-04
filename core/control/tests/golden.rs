@@ -3,14 +3,14 @@
 
 use std::collections::BTreeMap;
 
-use identity::{Format, Id, Name};
-use log::Offset;
-use nix::{StorePath, System};
 use control::job::{Job, Run, State, Target};
 use control::{
     Build, Closure, Counts, Declaration, Deploy, Diagnostic, Grant, Priority, Progress, Roles,
     Stage, Status, Topology, Unit, Version,
 };
+use identity::{Format, Id, Name};
+use log::Offset;
+use nix::{StorePath, System};
 
 /// The toplevel of declaration's fixture host `dev-3`.
 const SYSTEM: &str = "/nix/store/zcc3z2y8968rngbmsmwl6lbcpbwhplmg-nixos-system-dev-3-26.11pre-git";

@@ -24,22 +24,13 @@ net.workspace = true
 iroh-blobs = { workspace = true, features = ["fs-store"] }
 # The error iroh-blobs' tag requests answer with.
 irpc.workspace = true
-# The bucket that backs a store, holding every blob it keeps, and Cloud Storage's client of it.
-# It signs nothing, and takes aws-lc-rs where it would.
+# The bucket that backs a store, opened from its URL with any of object_store's stores.
 object_store = { version = "0.14.2", default-features = false, features = [
-  "gcp-base",
-  "reqwest",
-  "aws-lc-rs",
+  "aws",
+  "azure",
+  "gcp",
+  "http",
 ] }
-# Cloud Storage's HTTP client: rustls on `net::tls`'s provider with the Mozilla roots, as
-# `provision`'s.
-reqwest = { version = "0.13", default-features = false, features = [
-  "rustls-no-provider",
-  "http2",
-  "stream",
-] }
-rustls.workspace = true
-webpki-roots = "1"
 # A bucket's URL, `gs://<bucket>`.
 url.workspace = true
 # The free space of the disk a fetch writes onto.

@@ -7,6 +7,7 @@ mod common;
 use std::path::Path;
 use std::time::Duration;
 
+use blob::{Error, Store};
 use iroh::SecretKey;
 use iroh::protocol::ProtocolHandler;
 use iroh_blobs::api::TempTag;
@@ -14,7 +15,6 @@ use iroh_blobs::get::request::get_blob;
 use iroh_blobs::{Hash, HashAndFormat};
 use log::Prefix;
 use net::{Endpoint, Loopback};
-use blob::{Error, Store};
 
 use self::common::{directory, generate};
 
@@ -257,10 +257,7 @@ async fn a_store_stopped_during_a_get_closes_after_it() {
         .temp_tag()
         .await
         .expect("a hash sequence");
-    let router = publisher
-        .router()
-        .accept(blob::ALPN, store.clone())
-        .spawn();
+    let router = publisher.router().accept(blob::ALPN, store.clone()).spawn();
 
     let fetcher = endpoint(2, &lookup).await;
     let connection = fetcher

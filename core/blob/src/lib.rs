@@ -19,9 +19,8 @@
 //!
 //! An on-disk store may be backed by a [`Bucket`], any [`object_store::ObjectStore`]: the system
 //! of record, holding every blob the store keeps, of which the store's disk is a cache. A store
-//! host running in the Google Cloud project the locket's `[locket] bucket` names is backed by the
-//! locket's bucket there, which [`Bucket::open`] opens from its URL, `gs://<bucket>`,
-//! authenticated as the instance's service account through the metadata server; every other
+//! host the locket's `[locket] bucket` reaches is backed by it, which [`Bucket::open`] opens from
+//! its URL through `object_store`, with the credentials of the host's environment; every other
 //! store has none, and its disk is the backing store. Only a store with a bucket reaches it:
 //! other hosts fetch from store hosts over iroh.
 //!

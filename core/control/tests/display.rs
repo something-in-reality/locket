@@ -2,13 +2,13 @@
 
 use std::collections::BTreeMap;
 
-use identity::{Host, Id, Name};
-use log::Offset;
-use nix::{StorePath, System};
 use control::{
     Build, Closure, Counts, Declaration, Deploy, Diagnostic, Priority, Progress, Roles, Stage,
     Status, Topology,
 };
+use identity::{Host, Id, Name};
+use log::Offset;
+use nix::{StorePath, System};
 
 const SYSTEM: &str = "/nix/store/zcc3z2y8968rngbmsmwl6lbcpbwhplmg-nixos-system-dev-3-26.11pre-git";
 const DRV: &str = "/nix/store/0lr3b4cs3qb5mq3xd3gk7mhvffkf8p7a-nixos-system-dev-3-26.11pre-git.drv";

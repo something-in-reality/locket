@@ -95,8 +95,8 @@ pub enum Error {
         found: Hash,
     },
     /// The URL names no bucket locket reaches.
-    #[error("invalid bucket `{url}`: expected `gs://<bucket>`")]
-    Scheme {
+    #[error("invalid bucket `{url}`: expected a bucket without a path")]
+    Url {
         /// The URL.
         url: Url,
     },
@@ -136,7 +136,7 @@ impl Error {
             | Error::Mismatch { .. }
             | Error::Record(_)
             | Error::Tag { .. }
-            | Error::Scheme { .. } => false,
+            | Error::Url { .. } => false,
         }
     }
 }

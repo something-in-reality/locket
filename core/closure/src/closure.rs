@@ -4,7 +4,9 @@ use std::future;
 use std::io;
 
 use bao_tree::io::BaoContentItem;
+use blob::Store;
 use bytes::Bytes;
+use control::Closure;
 use futures_util::StreamExt as _;
 use identity::{EndpointId, Format, Report};
 use iroh::endpoint::Connection;
@@ -14,8 +16,6 @@ use iroh_blobs::hashseq::HashSeq;
 use iroh_blobs::{Hash, HashAndFormat};
 use net::Endpoint;
 use nix::{Daemon, PathInfo, StorePath};
-use blob::Store;
-use control::Closure;
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncRead;
 use tokio_util::io::{InspectReader, ReaderStream, StreamReader};

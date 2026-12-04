@@ -4,11 +4,11 @@
 
 use std::collections::BTreeMap;
 
+use control::admission::{self, Admission};
+use control::{Declaration, Error, Grant, Prefix, Roles, Topology, Unit};
 use identity::{EndpointId, Host, Locket, Name, Root, Seed};
 use log::{Follower, Topic};
 use net::{Admit as _, Alpn};
-use control::admission::{self, Admission};
-use control::{Declaration, Error, Grant, Prefix, Roles, Topology, Unit};
 
 /// An action of the table, asked of an admission for a principal.
 type Action = dyn Fn(&Admission, &EndpointId) -> bool;
