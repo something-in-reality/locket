@@ -1,4 +1,4 @@
-//! [`Dialled`]: the connection to a log's endpoint, offering each of [`ALPNS`].
+//! [`Dialled`]: the connection to a log's endpoint on [`ALPN`].
 
 use std::fmt;
 use std::future::Future;
@@ -7,17 +7,16 @@ use std::sync::Arc;
 
 use identity::EndpointId;
 use iroh::Endpoint;
-use iroh::endpoint::{ConnectError, ConnectOptions, Connection, RecvStream, SendStream};
+use iroh::endpoint::{ConnectError, Connection, RecvStream, SendStream};
 use irpc::RequestError;
 use irpc::rpc::RemoteConnection;
 use tokio::sync::Mutex;
 
-use crate::ALPNS;
+use crate::ALPN;
 use crate::protocol::Protocol;
 
-/// The connection to a log's endpoint, made on first use and again once it fails, as irpc's
-/// `IrohLazyRemoteConnection` makes one, offering each of [`ALPNS`]; the log's endpoint picks the
-/// newest it serves.
+/// The connection to a log's endpoint on [`ALPN`], made on first use and again once it fails, as
+/// irpc's `IrohLazyRemoteConnection` makes one.
 #[derive(Clone)]
 pub(crate) struct Dialled(Arc<Inner>);
 
@@ -43,35 +42,9 @@ impl Dialled {
         irpc::Client::boxed(self.clone())
     }
 
-    /// Returns whether the log's endpoint serves the newest of [`ALPNS`], connecting if there is
-    /// no open connection.
-    ///
-    /// # Errors
-    ///
-    /// The connection failing to be made.
-    pub(crate) async fn newest(&self) -> Result<bool, ConnectError> {
-        let mut connection = self.0.connection.lock().await;
-        let open = connection
-            .as_ref()
-            .filter(|connection| connection.close_reason().is_none());
-        let alpn = match open {
-            Some(open) => open.alpn().to_vec(),
-            None => connection.insert(self.connect().await?).alpn().to_vec(),
-        };
-        Ok(alpn == ALPNS[0])
-    }
-
-    /// Connects to the log's endpoint, offering each of [`ALPNS`].
+    /// Connects to the log's endpoint.
     async fn connect(&self) -> Result<Connection, ConnectError> {
-        let [newest, previous @ ..] = ALPNS;
-        let previous = previous.iter().map(|alpn| alpn.to_vec()).collect();
-        let options = ConnectOptions::new().with_additional_alpns(previous);
-        let connecting = self
-            .0
-            .endpoint
-            .connect_with_opts(self.0.log, newest, options)
-            .await?;
-        Ok(connecting.await?)
+        self.0.endpoint.connect(self.0.log, ALPN).await
     }
 }
 

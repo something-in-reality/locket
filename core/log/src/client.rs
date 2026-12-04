@@ -1,6 +1,5 @@
 //! [`Log`], a log server's client, and its [`Writer`].
 
-use std::borrow::Cow;
 use std::convert::Infallible;
 use std::future::Future;
 use std::ops::Range;
@@ -14,13 +13,12 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 use tracing::{debug, error, info, warn};
 
-use crate::dial::{Dialled, dial};
+use crate::dial::dial;
 use crate::error::{Error, Result};
 use crate::offset::Offset;
-use crate::protocol::{
-    self, Answer, Append, Commit, Committed, Item, Payload as Appended, Protocol, Subscribe,
-};
+use crate::protocol::{self, Commit, Committed, Item, Protocol, Subscribe};
 use crate::record::{Payload, Record};
+use crate::topic::Topic;
 
 /// How many items a stream buffers between the log and its reader.
 const BUFFER: usize = 64;
@@ -36,7 +34,7 @@ pub const ANSWER: Duration = Duration::from_secs(30);
 pub(crate) const BACKOFF: Backoff =
     Backoff::new(Duration::from_millis(100), Duration::from_secs(30));
 
-/// A log server's client, dialled with this endpoint on the log's ALPNs.
+/// A log server's client, dialled with this endpoint on [`ALPN`](crate::ALPN).
 ///
 /// The client reconnects on its own, on an exponential backoff: a writer sends its unanswered
 /// batch again, and a fold resumes after the last record it folded. Each wait
@@ -62,7 +60,7 @@ pub(crate) const BACKOFF: Backoff =
 /// }
 ///
 /// impl Payload for Note {
-///     const TOPIC: &'static str = "note";
+///     const TOPIC: log::Topic = log::Topic::from_static("note");
 /// }
 ///
 /// # async fn run(endpoint: Endpoint, id: Id<identity::Log>) -> log::Result<()> {
@@ -77,7 +75,6 @@ pub(crate) const BACKOFF: Backoff =
 #[derive(Debug, Clone)]
 pub struct Log {
     client: irpc::Client<Protocol>,
-    dialled: Option<Dialled>,
     reads: irpc::Client<Protocol>,
     from: Offset,
     timeout: Option<Duration>,
@@ -88,20 +85,15 @@ impl Log {
     /// Returns the client of log `log`, dialled with `endpoint`.
     #[must_use]
     pub fn new(endpoint: Endpoint, log: Id<identity::Log>) -> Log {
-        let dialled = dial(&endpoint, log);
-        Log {
-            dialled: Some(dialled.clone()),
-            ..Log::from_client(dialled.client(), EndpointId::from(log))
-        }
+        Log::from_client(dial(&endpoint, log).client(), EndpointId::from(log))
     }
 
-    /// Returns the client of the log at endpoint `log` through `client`, of this release, read
-    /// from its first record, bounded by [`ANSWER`].
+    /// Returns the client of the log at endpoint `log` through `client`, read from its first
+    /// record, bounded by [`ANSWER`].
     pub(crate) fn from_client(client: irpc::Client<Protocol>, log: EndpointId) -> Log {
         Log {
             reads: client.clone(),
             client,
-            dialled: None,
             from: Offset::default(),
             timeout: Some(ANSWER),
             outage: Arc::new(Outage::new(log)),
@@ -145,7 +137,6 @@ impl Log {
     pub fn writer(&self) -> Writer {
         Writer {
             client: self.client.clone(),
-            dialled: self.dialled.clone(),
             timeout: self.timeout,
             outage: Arc::clone(&self.outage),
         }
@@ -165,6 +156,11 @@ impl Log {
         self.fold_on(T::TOPIC, f).await
     }
 
+    /// Returns the bound on each wait for the log's answer ([`Log::timeout`]).
+    pub(crate) fn bound(&self) -> Option<Duration> {
+        self.timeout
+    }
+
     /// Folds `topic`, whose payloads are `T`, into an `S` with `f`, from the topic's first record
     /// or the first after [`Log::after`], and keeps the value current with each live record.
     ///
@@ -179,17 +175,13 @@ impl Log {
     ///
     /// [`Error::Refused`] if the log refuses the subscription, and [`Error::TimedOut`] if it sends
     /// none of the history within the client's timeout.
-    pub async fn fold_on<T, S, F>(
-        &self,
-        topic: impl Into<Cow<'static, str>>,
-        mut f: F,
-    ) -> Result<watch::Receiver<S>>
+    pub async fn fold_on<T, S, F>(&self, topic: Topic, mut f: F) -> Result<watch::Receiver<S>>
     where
         T: Format + Send + 'static,
         S: Default + Send + Sync + 'static,
         F: FnMut(&mut S, Record<T>) + Send + 'static,
     {
-        let mut subscription = Subscription::new(self, topic.into());
+        let mut subscription = Subscription::new(self, topic);
         let folded = subscription.history(&mut f).await?;
         subscription.live = true;
         let (sender, receiver) = watch::channel(folded);
@@ -294,7 +286,7 @@ impl Outage {
 /// # #[derive(serde::Serialize, serde::Deserialize)]
 /// # struct Note(String);
 /// # impl Format for Note { const NAME: &'static str = "a note"; }
-/// # impl Payload for Note { const TOPIC: &'static str = "note"; }
+/// # impl Payload for Note { const TOPIC: log::Topic = log::Topic::from_static("note"); }
 ///
 /// let mut batch = Batch::new();
 /// batch.put(&Note("one".into())).put_after(&Note("two".into()), None);
@@ -309,7 +301,7 @@ pub struct Batch {
 /// offset its topic's records must end before.
 #[derive(Debug, Clone)]
 struct Put {
-    topic: Cow<'static, str>,
+    topic: Topic,
     bytes: Vec<u8>,
     end: Option<Offset>,
 }
@@ -333,12 +325,8 @@ impl Batch {
 
     /// Adds `payload` to the batch, on `topic`, as RocksDB's `WriteBatch::put_cf` adds to a
     /// column family.
-    pub fn put_on(
-        &mut self,
-        topic: impl Into<Cow<'static, str>>,
-        payload: &impl Format,
-    ) -> &mut Batch {
-        self.add(topic.into(), payload, None)
+    pub fn put_on(&mut self, topic: Topic, payload: &impl Format) -> &mut Batch {
+        self.add(topic, payload, None)
     }
 
     /// Adds `payload` to the batch, on `topic`, conditional on the topic's newest record being
@@ -346,12 +334,12 @@ impl Batch {
     /// `resourceVersion` it names. The condition is held to the log as it stood before the batch.
     pub fn put_after_on(
         &mut self,
-        topic: impl Into<Cow<'static, str>>,
+        topic: Topic,
         payload: &impl Format,
         newest: Option<Offset>,
     ) -> &mut Batch {
         let end = newest.map_or_else(Offset::default, Offset::next);
-        self.add(topic.into(), payload, Some(end))
+        self.add(topic, payload, Some(end))
     }
 
     /// Returns how many records the batch holds.
@@ -367,12 +355,7 @@ impl Batch {
     }
 
     /// Adds `payload` on `topic` with `end`, its condition if any.
-    fn add(
-        &mut self,
-        topic: Cow<'static, str>,
-        payload: &impl Format,
-        end: Option<Offset>,
-    ) -> &mut Batch {
+    fn add(&mut self, topic: Topic, payload: &impl Format, end: Option<Offset>) -> &mut Batch {
         self.puts.push(Put {
             topic,
             bytes: payload.encode(),
@@ -386,7 +369,6 @@ impl Batch {
 #[derive(Debug, Clone)]
 pub struct Writer {
     client: irpc::Client<Protocol>,
-    dialled: Option<Dialled>,
     timeout: Option<Duration>,
     outage: Arc<Outage>,
 }
@@ -396,22 +378,22 @@ impl Writer {
     /// the batch's order, as RocksDB's `DB::write` takes a `WriteBatch`.
     ///
     /// A batch whose answer is lost is sent again after the backoff, so it is stored at least
-    /// once; a batch with a conditional record delivered again is answered with its offsets. A
-    /// log's host on the previous release ([`crate::ALPNS`]) takes a batch of one record alone.
+    /// once; a batch with a conditional record delivered again is answered with its offsets.
     ///
     /// # Errors
     ///
-    /// - [`Error::Refused`] if the log refuses the batch: it is empty, its author does not write a
-    ///   record's topic, or it holds more than one record and the log's host runs the previous
-    ///   release.
+    /// - [`Error::Refused`] if the log refuses the batch: it is empty, or its author does not
+    ///   append to a record's topic.
     /// - [`Error::Conflict`] if a conditional record's topic's newest record is another.
     /// - [`Error::TimedOut`] if the log answers nothing within the client's timeout, naming the
     ///   batch's first topic; the batch may be stored all the same.
     pub async fn commit(&self, batch: &Batch) -> Result<Range<Offset>> {
-        let topic = batch
-            .puts
-            .first()
-            .map_or(Cow::Borrowed(""), |put| put.topic.clone());
+        let Some(first) = batch.puts.first() else {
+            return Err(Error::Refused {
+                reason: String::from("an empty batch"),
+            });
+        };
+        let topic = first.topic.clone();
         let mut backoff = BACKOFF;
         let committed = async {
             loop {
@@ -437,51 +419,13 @@ impl Writer {
     /// Sends `batch` once and returns the log's answer, or `None` if the log is not reached or
     /// leaves the request unanswered.
     async fn send(&self, batch: &Batch) -> Option<Committed> {
-        let newest = match &self.dialled {
-            None => true,
-            Some(dialled) => dialled
-                .newest()
-                .await
-                .inspect_err(|error| debug!(error = %Report::new(error), "failed to dial log"))
-                .ok()?,
-        };
-        let committed = match (newest, batch.puts.as_slice()) {
-            (true, puts) => {
-                let puts = puts.iter().map(Put::sent).collect();
-                let committed = self.client.rpc(Commit { puts }).await;
-                committed
-                    .inspect_err(
-                        |error| debug!(error = %Report::new(error), "failed to commit batch"),
-                    )
-                    .ok()?
-            }
-            (false, [put]) => self.append(put).await?,
-            (false, _) => Committed::Refused(String::from("log host takes one record at a time")),
-        };
+        let puts = batch.puts.iter().map(Put::sent).collect();
+        let committed = self.client.rpc(Commit { puts }).await;
+        let committed = committed
+            .inspect_err(|error| debug!(error = %Report::new(error), "failed to commit batch"))
+            .ok()?;
         self.outage.answered();
         Some(committed)
-    }
-
-    /// Appends `put` on the previous release's stream of appends and returns the answer as a
-    /// batch of one's, or `None` if the stream ends unanswered.
-    async fn append(&self, put: &Put) -> Option<Committed> {
-        let request = Append {
-            topic: put.topic.clone().into_owned(),
-        };
-        let (payloads, mut answers) = self.client.bidi_streaming(request, 1, 1).await.ok()?;
-        let bytes = put.bytes.clone();
-        payloads
-            .send(Appended {
-                bytes,
-                end: put.end,
-            })
-            .await
-            .ok()?;
-        Some(match answers.recv().await.ok().flatten()? {
-            Answer::Appended(offset) => Committed::Stored(offset..offset.next()),
-            Answer::Conflict(newest) => Committed::Conflict { index: 0, newest },
-            Answer::Refused(reason) => Committed::Refused(reason),
-        })
     }
 }
 
@@ -489,7 +433,7 @@ impl Put {
     /// Returns the record as the wire carries it.
     fn sent(&self) -> protocol::Put {
         protocol::Put {
-            topic: self.topic.clone().into_owned(),
+            topic: self.topic.clone(),
             bytes: self.bytes.clone(),
             end: self.end,
         }
@@ -510,11 +454,11 @@ enum Event {
 
 /// A subscription to one topic across reconnects.
 #[derive(Debug)]
-struct Subscription {
+pub(crate) struct Subscription {
     client: irpc::Client<Protocol>,
     timeout: Option<Duration>,
     outage: Arc<Outage>,
-    topic: Cow<'static, str>,
+    topic: Topic,
     from: Offset,
     log: Option<u128>,
     items: Option<mpsc::Receiver<Item>>,
@@ -526,7 +470,7 @@ impl Subscription {
     /// Returns the subscription to `topic` of `log` from the record its folds start at.
     ///
     /// It subscribes on its first receive.
-    fn new(log: &Log, topic: Cow<'static, str>) -> Self {
+    pub(crate) fn new(log: &Log, topic: Topic) -> Self {
         Subscription {
             client: log.reads.clone(),
             timeout: log.timeout,
@@ -576,7 +520,7 @@ impl Subscription {
                 items
             } else {
                 let request = Subscribe {
-                    topic: self.topic.clone().into_owned(),
+                    topic: self.topic.clone(),
                     from: self.from,
                     log: self.log,
                 };
@@ -613,6 +557,32 @@ impl Subscription {
                 }
             }
         }
+    }
+
+    /// Returns the subscription's records as `T`, each as it arrives, without end; after a reset,
+    /// the new log's from its first offset. A record this build cannot read as `T` is skipped and
+    /// logged.
+    pub(crate) fn records<T: Format + Send + 'static>(
+        self,
+    ) -> impl futures_util::Stream<Item = Result<(Offset, T)>> + Send + Unpin + 'static {
+        Box::pin(futures_util::stream::unfold(
+            Some(self),
+            |subscription| async move {
+                let mut subscription = subscription?;
+                loop {
+                    match subscription.recv().await {
+                        Ok(Event::Record(record)) => {
+                            if let Some(record) = decode::<T>(&subscription.topic, record) {
+                                let item = (record.offset, record.payload);
+                                return Some((Ok(item), Some(subscription)));
+                            }
+                        }
+                        Ok(Event::Live | Event::Reset) => {}
+                        Err(error) => return Some((Err(error), None)),
+                    }
+                }
+            },
+        ))
     }
 
     /// Folds the records up to the next catch-up marker into a fresh `S` with `f`.
@@ -669,16 +639,16 @@ where
 
 /// Decodes `record`'s payload, of `topic`, as `T`, or logs the record and returns `None`: at
 /// `warn` for another version of `T`'s format, at `error` if it fails to decode.
-fn decode<T: Format>(topic: &str, record: Record<Vec<u8>>) -> Option<Record<T>> {
+fn decode<T: Format>(topic: &Topic, record: Record<Vec<u8>>) -> Option<Record<T>> {
     let offset = record.offset;
     match record.decode::<T>() {
         Ok(record) => Some(record),
         Err(error @ identity::Error::Version { .. }) => {
-            warn!(topic, %offset, error = %Report::new(&error), "skipped record of another version");
+            warn!(%topic, %offset, error = %Report::new(&error), "skipped record of another version");
             None
         }
         Err(error) => {
-            error!(topic, %offset, error = %Report::new(&error), "skipped undecodable record");
+            error!(%topic, %offset, error = %Report::new(&error), "skipped undecodable record");
             None
         }
     }
@@ -725,7 +695,7 @@ mod tests {
     }
 
     impl Payload for Note {
-        const TOPIC: &'static str = "note";
+        const TOPIC: Topic = Topic::from_static("note");
     }
 
     /// Returns a log's client and the queue of its requests, which the test answers or leaves.
@@ -758,7 +728,7 @@ mod tests {
                 .await;
             assert_eq!(started.elapsed(), ANSWER, "reachable: {reachable}");
             assert!(
-                matches!(&committed, Err(Error::TimedOut { topic, bound }) if topic == "note" && *bound == ANSWER),
+                matches!(&committed, Err(Error::TimedOut { topic, bound }) if *topic == Note::TOPIC && *bound == ANSWER),
                 "{committed:?}"
             );
             let again = writer.commit(Batch::new().put(&Note(3))).await;
@@ -777,7 +747,7 @@ mod tests {
             let folded = log.fold(Vec::<Record<Note>>::push).await;
             assert_eq!(started.elapsed(), ANSWER, "reachable: {reachable}");
             assert!(
-                matches!(&folded, Err(Error::TimedOut { topic, bound }) if topic == "note" && *bound == ANSWER),
+                matches!(&folded, Err(Error::TimedOut { topic, bound }) if *topic == Note::TOPIC && *bound == ANSWER),
                 "{folded:?}"
             );
         }
