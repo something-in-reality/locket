@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use identity::{EndpointId, Host, Id, Name};
+use nix::Platform;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
@@ -256,6 +257,26 @@ impl Topology {
     #[must_use]
     pub fn log(&self) -> Id<Host> {
         self.hosts[self.roles.log()]
+    }
+
+    /// Refuses a host of `platforms`, each host's platform by its id, whose platform no builder
+    /// has: no unit `builder` runs on a host of that platform.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unbuildable`] naming the first such host by name, and its platform.
+    pub fn buildable(&self, platforms: &BTreeMap<Id<Host>, Platform>) -> Result<()> {
+        let builders = self.builders().filter_map(|unit| platforms.get(&unit.host));
+        let built: BTreeSet<Platform> = builders.copied().collect();
+        let mut hosts = self.hosts.iter();
+        let unbuilt = hosts.find_map(|(name, id)| {
+            let platform = *platforms.get(id)?;
+            (!built.contains(&platform)).then(|| (name.clone(), platform))
+        });
+        match unbuilt {
+            Some((host, platform)) => Err(Error::Unbuildable { host, platform }),
+            None => Ok(()),
+        }
     }
 
     /// Returns the builders: each unit named `builder`, on any host.

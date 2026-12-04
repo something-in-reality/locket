@@ -82,10 +82,10 @@ pub enum Error {
         found: Id<Host>,
     },
     /// A declaration names the build of a host whose platform no builder of the declaration has.
-    #[error("no builder for host `{host}` on `{platform}`")]
+    #[error("no builder of platform `{platform}` for host `{host}`")]
     Unbuildable {
         /// The host the build is for.
-        host: Id<Host>,
+        host: Name,
         /// Its platform.
         platform: Platform,
     },
@@ -112,6 +112,9 @@ impl Error {
     #[must_use]
     pub fn help(&self) -> Option<String> {
         match self {
+            Error::Unbuildable { platform, .. } => Some(format!(
+                "set `locket.builder.enable` on a host of platform `{platform}`"
+            )),
             Error::Unreplicated { host } => Some(format!(
                 "add `{host}` to `store` after the first host and deploy, then name it first"
             )),

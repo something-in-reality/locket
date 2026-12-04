@@ -468,17 +468,6 @@
               )
             ]
             [
-              "builder"
-              (
-                let
-                  alone = fixture.dev-3.extendModules { specialArgs.systems.dev-3 = alone; };
-                in
-                refused alone [ ] == [
-                  "missing builder of platform `aarch64-linux` for host `dev-3`\nhelp: set `locket.builder.enable` on a host of that platform"
-                ]
-              )
-            ]
-            [
               "gateway"
               (
                 refused fixture.dev-5 [
@@ -567,21 +556,6 @@
               (lib.hasInfix "--credential '/Library/Application Support/locket/secrets/units/builder'" (
                 lib.last laptop.launchd.daemons.locket-builder.serviceConfig.ProgramArguments
               ))
-            ]
-            [
-              "refused without a builder"
-              (
-                let
-                  alone = fixture.laptop.extendModules {
-                    modules = [ { locket.builder.enable = lib.mkForce false; } ];
-                    specialArgs.systems.laptop = alone;
-                  };
-                in
-                refused alone [ ] == [
-                  "missing builder of platform `aarch64-darwin` for host `laptop`\nhelp: set `locket.builder.enable` on a host of that platform"
-                ]
-                && !written alone
-              )
             ]
             [
               "homes"

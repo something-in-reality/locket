@@ -163,7 +163,7 @@ fn a_build_without_a_builder_of_its_platform_is_refused() {
     let builds = BTreeMap::from([(id(SERVER), build())]);
     let refusal = Declaration::new(topology(false), builds).expect_err("no builder");
     assert!(
-        matches!(&refusal, control::Error::Unbuildable { host, platform: nix::Platform::Aarch64Linux } if *host == id(SERVER)),
+        matches!(&refusal, control::Error::Unbuildable { host, platform: nix::Platform::Aarch64Linux } if host.as_str() == "server"),
         "{refusal}"
     );
 

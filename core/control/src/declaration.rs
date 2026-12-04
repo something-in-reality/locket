@@ -112,26 +112,18 @@ impl Declaration {
     ///
     /// - [`Error::Build`] if a build is of a host outside the topology.
     /// - [`Error::Unbuildable`] if a build is of a platform no builder has
-    ///   ([`Declaration::builders`]).
+    ///   ([`Topology::buildable`]).
     pub fn new(topology: Topology, builds: BTreeMap<Id<Host>, Build>) -> Result<Self> {
         if let Some(&found) = builds.keys().find(|host| topology.name(**host).is_none()) {
             return Err(Error::Build { found });
         }
-        let declaration = Declaration {
+        let platforms = (builds.iter()).map(|(host, build)| (*host, build.platform));
+        topology.buildable(&platforms.collect())?;
+        Ok(Declaration {
             topology,
             builds,
             relay: None,
-        };
-        let mut builds = declaration.builds.iter();
-        if let Some((&host, build)) =
-            builds.find(|(_, build)| declaration.builders(build.platform).next().is_none())
-        {
-            return Err(Error::Unbuildable {
-                host,
-                platform: build.platform,
-            });
-        }
-        Ok(declaration)
+        })
     }
 
     /// Returns the declaration stating `relay`, the locket's relay if any.

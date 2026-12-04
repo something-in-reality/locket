@@ -169,7 +169,7 @@ fn each_refusal_renders_as_one_clause() {
         },
         Error::Build { found: id(DEV_3) },
         Error::Unbuildable {
-            host: id(SERVER),
+            host: name("server"),
             platform: Platform::Aarch64Linux,
         },
         Error::NoBuilder {
@@ -196,7 +196,8 @@ fn each_refusal_renders_as_one_clause() {
         unit `builder` of host `493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716` granted append to `site`
         prefix `status` of unit `a` overlaps a core topic
         build of unknown host `493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716`
-        no builder for host `6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b` on `aarch64-linux`
+        no builder of platform `aarch64-linux` for host `server`
+        help: set `locket.builder.enable` on a host of platform `aarch64-linux`
         no builder on `aarch64-darwin`
         host `laptop` named first in `store` holds no copy of the log
         help: add `laptop` to `store` after the first host and deploy, then name it first"#]].assert_eq(&rendered.join("\n"));
