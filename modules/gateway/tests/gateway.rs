@@ -258,15 +258,19 @@ async fn the_edge_reaches_units_and_loopback_ports() {
     let connector = TlsConnector::from(Arc::clone(&config));
     // The certificate is the test cache's once its state has loaded it; until then the
     // handshake fails. Until the edge's client connects, a request is answered 503.
-    let (status, body, from) = loop {
-        let answered = get(&connector, at[&443], SITE, SITE, "/page").await;
-        if let Some(answered) =
-            answered.filter(|(status, ..)| *status != StatusCode::SERVICE_UNAVAILABLE)
-        {
-            break answered;
+    let served = async {
+        loop {
+            let answered = get(&connector, at[&443], SITE, SITE, "/page").await;
+            if let Some(answered) =
+                answered.filter(|(status, ..)| *status != StatusCode::SERVICE_UNAVAILABLE)
+            {
+                break answered;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
     };
+    let served = tokio::time::timeout(WAIT, served).await;
+    let (status, body, from) = served.expect("the edge serves the site once its state loads");
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
         body,
