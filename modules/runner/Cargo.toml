@@ -34,7 +34,7 @@ wasmtime.workspace = true
 wasmtime-wasi = { workspace = true, features = ["p2"] }
 wasmtime-wasi-config.workspace = true
 wasmtime-wasi-io.workspace = true
-# The default sender of an app's outgoing requests, on rustls's own provider.
+# The default sender of an app's outgoing requests, on ring, the tree's one rustls provider.
 wasmtime-wasi-http = { workspace = true, features = ["default-send-request"] }
 
 [dev-dependencies]
