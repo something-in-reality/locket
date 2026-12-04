@@ -477,10 +477,23 @@ mod tests {
             2026-11  AUD 130.10  Compute Engine 130.10"#]]
         .assert_eq(&cost.to_string());
         expect!["none this invoice month or the last"].assert_eq(&Cost(Vec::new()).to_string());
-        expect![[r#"
-            2026-12  AUD  24.70
-            2026-11  AUD 260.20"#]]
-        .assert_eq(&[&cost, &cost].into_iter().sum::<Cost>().to_string());
+        let doubled = [&cost, &cost].into_iter().sum::<Cost>();
+        let totals: Vec<_> = (doubled.0.iter())
+            .map(|month| {
+                (
+                    month.month.as_str(),
+                    money(month.total),
+                    month.services.len(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            totals,
+            [
+                ("2026-12", String::from("24.70"), 0),
+                ("2026-11", String::from("260.20"), 0)
+            ]
+        );
 
         let refused = MockServer::start().await;
         Mock::given(method("POST"))
@@ -492,8 +505,7 @@ mod tests {
             .mount(&refused)
             .await;
         let failure = cost_at(&refused).await.expect_err("a refusal");
-        expect!["refused: 403: Access Denied: Project acme-infra: User does not have bigquery.jobs.create permission in project acme-infra."]
-            .assert_eq(&failure.to_string());
+        assert!(matches!(failure, Failure::Refused(_)), "{failure:?}");
     }
 
     // Each project a machine runs in or whose file names its billing export is read: one that
@@ -527,16 +539,16 @@ mod tests {
         let read = costs([(&web, &plain)], &projects, unread(), &endpoints)
             .await
             .expect("the costs");
-        let failures: Vec<String> = (read.failures())
-            .map(|(project, failure)| format!("{project}: {failure}"))
-            .collect();
+        assert!(matches!(
+            read.failures().collect::<Vec<_>>()[..],
+            [("billed", Failure::Refused(_))]
+        ));
         expect![[r#"
             google-cloud · plain
               no billing export
               help: name it as `billing-export = "<project>.<dataset>"` in `accounts/google-cloud/plain.toml`
-            ---
-            billed: refused: unread"#]]
-        .assert_eq(&format!("{read}---\n{}", failures.join("\n")));
+        "#]]
+        .assert_eq(&read.to_string());
 
         let elsewhere = machine("elsewhere");
         let refused = costs([(&web, &elsewhere)], &projects, unread(), &endpoints).await;

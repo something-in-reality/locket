@@ -1,6 +1,5 @@
 //! The kinds against GitHub's API served on loopback, and a plan of an account over it.
 
-use expect_test::expect;
 use secrecy::SecretString;
 use serde::Serialize;
 use serde_json::{Value as Json, json};
@@ -10,7 +9,8 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use super::deploy_key::Titled;
 use super::{DeployKey, Github, Login, Membership, Organization, Repository};
 use crate::engine::{
-    Accounts, Context, Held, Kind, Known, Listing, Observed, observe, plan, read, render,
+    Accounts, Address, Change, Context, Held, Kind, Known, Listing, Observed, changes, difference,
+    entry, observe, plan, read,
 };
 use crate::github::{Client, Owner};
 use crate::http::{Call, Failure};
@@ -639,16 +639,42 @@ async fn a_plan_of_an_account_states_each_kind_in_its_order() {
     let file = read::<Github>("012-dev", &ACCOUNT.parse().expect("TOML")).expect("the file");
     accounts.add::<Github>("012-dev", file, Ok(client));
     let plan = plan(&accounts, &observe(&accounts).await);
-    expect![[r#"
-        github/012-dev/organization/012-dev update blog:  -> 012.dev
-        github/012-dev/membership/alice update role: member -> admin
-        github/012-dev/membership/bob create
-        github/012-dev/repository/website create
-        github/012-dev/deploy_key/website/deploy pending github/012-dev/repository/website
-        github/012-dev/repository/old retire (read-only once archived)
-        github/012-dev/membership/carol delete
-    "#]]
-    .assert_eq(&render(&plan));
+    let update = |field, held, declared| Change::Update(vec![difference(field, held, declared)]);
+    let website = Address::of::<Repository>("012-dev", &Login::new("website"));
+    assert_eq!(
+        changes(&plan),
+        [
+            entry(
+                "github/012-dev/organization/012-dev",
+                update("blog", json!(""), json!("012.dev"))
+            ),
+            entry(
+                "github/012-dev/membership/alice",
+                update("role", json!("member"), json!("admin"))
+            ),
+            entry("github/012-dev/membership/bob", Change::Create),
+            entry("github/012-dev/repository/website", Change::Create),
+            entry(
+                "github/012-dev/deploy_key/website/deploy",
+                Change::Pending(website)
+            ),
+            entry("github/012-dev/repository/old", Change::Retire),
+            entry("github/012-dev/membership/carol", Change::Delete),
+        ]
+    );
+    let effects: Vec<_> = plan.entries.iter().map(|entry| entry.effect).collect();
+    assert_eq!(
+        effects,
+        [
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some("read-only once archived"),
+            None
+        ]
+    );
 }
 
 /// Returns GitHub's refusal of `status` with `message`.

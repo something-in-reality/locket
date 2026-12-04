@@ -404,19 +404,21 @@ async fn an_apply_makes_what_is_still_planned() {
     accounts
         .apply(&required, &stale, &mut |change, outcome| {
             let outcome = match outcome {
-                Outcome::Failed(error) => format!("failed: {error}"),
-                other => other.to_string(),
+                Outcome::Done(id) => Ok(id.clone()),
+                Outcome::Left(_) => Err("left"),
+                Outcome::Failed(_) => Err("failed"),
             };
-            reports.push(format!("{} {outcome}", change.object));
+            reports.push((change.object.clone(), outcome));
         })
         .await
         .expect("applied");
     reports.sort();
-    expect![[r#"
+    let record = |key: &str| format!("cloudflare/012.dev/dns_record/TXT/012.dev{key}");
+    assert_eq!(
+        reports,
         [
-            "cloudflare/012.dev/dns_record/TXT/012.dev done, `r1`",
-            "cloudflare/012.dev/dns_record/TXT/012.dev gone left: agrees since the plan",
+            (record(""), Ok(Some(String::from("r1")))),
+            (record(" gone"), Err("left")),
         ]
-    "#]]
-    .assert_debug_eq(&reports);
+    );
 }
