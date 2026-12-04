@@ -1,0 +1,11 @@
+error[E0451]: fields `topology`, `builds` and `relay` of struct `Declaration` are private
+ --> tests/ui/declaration_literal.rs:7:9
+  |
+6 |     protocol::Declaration {
+  |     --------------------- in this type
+7 |         topology,
+  |         ^^^^^^^^ private field
+8 |         builds: BTreeMap::new(),
+  |         ^^^^^^ private field
+9 |         relay: None,
+  |         ^^^^^ private field

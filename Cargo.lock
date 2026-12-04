@@ -3819,6 +3819,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "protocol"
+version = "0.0.0"
+dependencies = [
+ "bytes",
+ "hex",
+ "identity",
+ "iroh",
+ "iroh-blobs",
+ "irpc",
+ "jiff 1.0.1",
+ "log 0.0.0",
+ "net",
+ "nix 0.0.0",
+ "semver",
+ "serde",
+ "serde_json",
+ "strum",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml",
+ "tracing",
+ "trybuild",
+]
+
+[[package]]
 name = "quick-error"
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4394,6 +4420,10 @@ name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
+dependencies = [
+ "serde",
+ "serde_core",
+]
 
 [[package]]
 name = "send_wrapper"

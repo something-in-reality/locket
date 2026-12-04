@@ -36,6 +36,8 @@ all = { level = "warn", priority = -1 }
 [workspace.dependencies]
 identity = { path = "core/identity" }
 net = { path = "core/net" }
+log = { path = "core/log" }
+nix = { path = "core/nix" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The paths of a deserialized value that its type does not read.
@@ -118,6 +120,10 @@ futures-util = "0.3"
 rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 tokio-util = { version = "0.7", features = ["io", "io-util"] }
 bytes = "1"
+# The locket a host reports running.
+semver = { version = "1", features = ["serde"] }
+# The recorded log a test reads.
+toml = "1.2.1"
 url = { version = "2", features = ["serde"] }
 
 # The crates that hash a closure's bytes as `deploy` adds it: sha2 checks each NAR the nix daemon

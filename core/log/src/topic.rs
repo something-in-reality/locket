@@ -1,4 +1,4 @@
-//! [`Topic`], the name a record is appended under.
+//! [`Topic`], the name a record is appended under, and [`Prefix`], a path that holds topics.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -130,6 +130,79 @@ impl fmt::Display for Topic {
     /// Writes the topic's text.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
+    }
+}
+
+/// A prefix of topics: a path of names, as a [`Topic`] is, which holds the topic of its own path
+/// and every topic below it. A unit's grant names its topics by prefix, and its blob tags lie under
+/// the same prefixes.
+///
+/// # Examples
+///
+/// ```
+/// use log::Prefix;
+///
+/// const SITE: Prefix = Prefix::from_static("runner/site");
+/// assert!(SITE.contains(&"runner/site".parse()?));
+/// assert!(SITE.contains(&"runner/site/pages".parse()?));
+/// assert!(!SITE.contains(&"runner/sites".parse()?));
+/// assert!(!SITE.contains(&"runner".parse()?));
+/// assert!(SITE.overlaps(&Prefix::from_static("runner")));
+/// # Ok::<(), log::Error>(())
+/// ```
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, SerializeDisplay, DeserializeFromStr,
+)]
+pub struct Prefix(Topic);
+
+impl Prefix {
+    /// Returns the prefix `text`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `text` is not a path of names, at compile time for a constant.
+    #[must_use]
+    pub const fn from_static(text: &'static str) -> Prefix {
+        Prefix(Topic::from_static(text))
+    }
+
+    /// Returns the topic of the prefix's own path.
+    #[must_use]
+    pub fn as_topic(&self) -> &Topic {
+        &self.0
+    }
+
+    /// Returns whether `topic` lies under the prefix: its path begins with the prefix's names.
+    #[must_use]
+    pub fn contains(&self, topic: &Topic) -> bool {
+        let mut names = topic.names();
+        self.0.names().all(|name| names.next() == Some(name))
+    }
+
+    /// Returns whether a topic lies under both prefixes: one holds the other.
+    #[must_use]
+    pub fn overlaps(&self, other: &Prefix) -> bool {
+        self.contains(&other.0) || other.contains(&self.0)
+    }
+}
+
+impl FromStr for Prefix {
+    type Err = Error;
+
+    /// Parses a prefix, as a [`Topic`] parses.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Topic`] if the text is not a path of names at most [`MAX_TOPIC`] bytes long.
+    fn from_str(text: &str) -> Result<Self> {
+        text.parse().map(Prefix)
+    }
+}
+
+impl fmt::Display for Prefix {
+    /// Writes the prefix's path.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
     }
 }
 

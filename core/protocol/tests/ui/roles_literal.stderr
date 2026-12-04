@@ -1,0 +1,9 @@
+error[E0451]: fields `store` and `builder` of struct `Roles` are private
+ --> tests/ui/roles_literal.rs:6:9
+  |
+5 |     let _ = protocol::Roles {
+  |             --------------- in this type
+6 |         store: vec![server.clone()],
+  |         ^^^^^ private field
+7 |         builder: vec![server.clone(), server],
+  |         ^^^^^^^ private field

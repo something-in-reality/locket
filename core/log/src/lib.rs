@@ -91,7 +91,7 @@ pub use net::ANSWER;
 pub use offset::Offset;
 pub use record::{Payload, Record, Undecoded};
 pub use table::{Entry, Table};
-pub use topic::{MAX_TOPIC, Topic};
+pub use topic::{MAX_TOPIC, Prefix, Topic};
 
 /// The ALPN the log's protocol runs on.
 pub const ALPN: net::Alpn = net::Alpn::from_static("locket/log/1");

@@ -1,0 +1,41 @@
+//! [`Deploy`], a builder's report of one build.
+
+use std::fmt;
+
+use identity::{Format, Host, Id};
+use log::{Offset, Payload, Topic};
+use serde::{Deserialize, Serialize};
+
+use crate::closure::Closure;
+
+/// A builder's report of one build: the host, the offset of the `Declaration` the build is from,
+/// and the built system's closure or the build's error.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Deploy {
+    /// The host that runs the system.
+    pub host: Id<Host>,
+    /// The offset of the `Declaration` the system was built from.
+    pub declaration: Offset,
+    /// The closure of the built system, or why the build failed.
+    pub result: Result<Closure, String>,
+}
+
+impl Format for Deploy {
+    const NAME: &'static str = "a deploy";
+}
+
+impl Payload for Deploy {
+    const TOPIC: Topic = Topic::from_static("deploy");
+}
+
+impl fmt::Display for Deploy {
+    /// Writes `<host> from declaration <offset>: <closure>`, or
+    /// `<host> from declaration <offset> failed: <error>`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} from declaration {}", self.host, self.declaration)?;
+        match &self.result {
+            Ok(closure) => write!(f, ": {closure}"),
+            Err(error) => write!(f, " failed: {}", error.escape_debug()),
+        }
+    }
+}
