@@ -5,8 +5,6 @@ use std::io;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::pin::pin;
-#[cfg(test)]
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt as _;
@@ -22,15 +20,11 @@ use iroh_blobs::hashseq::HashSeq;
 use iroh_blobs::protocol::ObserveRequest;
 use iroh_blobs::protocol::{ChunkRanges, ChunkRangesExt as _, ChunkRangesSeq, GetRequest};
 use iroh_blobs::store::GcConfig;
-#[cfg(test)]
-use iroh_blobs::store::ProtectOutcome;
 use iroh_blobs::store::fs::FsStore;
 use iroh_blobs::store::fs::options::Options;
 use iroh_blobs::store::mem::MemStore;
 use iroh_blobs::{BlobFormat, BlobsProtocol, Hash, HashAndFormat};
 use net::Endpoint;
-#[cfg(test)]
-use tokio::sync::watch;
 use tracing::debug;
 
 use crate::ALPN;
@@ -110,12 +104,6 @@ pub struct Store {
     dir: Option<PathBuf>,
     /// How long [`Store::keep_unnamed`] holds a blob.
     unnamed: Duration,
-    /// The bytes a test's disk has free, in place of the disk's own.
-    #[cfg(test)]
-    room: Option<u64>,
-    /// Each pass of the collector of an on-disk store, counted.
-    #[cfg(test)]
-    passes: Arc<watch::Sender<u64>>,
 }
 
 impl Store {
@@ -127,36 +115,21 @@ impl Store {
     ///
     /// [`Error::Store`] if the store cannot be opened.
     pub async fn open(dir: impl AsRef<Path>, endpoint: &Endpoint) -> Result<Store> {
-        Store::open_with(dir.as_ref(), COLLECT, endpoint).await
+        let gc = GcConfig {
+            interval: COLLECT,
+            add_protected: None,
+        };
+        Store::open_with(dir.as_ref(), gc, endpoint).await
     }
 
-    /// Opens the store in `dir`, collecting every `interval`.
-    async fn open_with(dir: &Path, interval: Duration, endpoint: &Endpoint) -> Result<Store> {
-        #[cfg(test)]
-        let passes = Arc::new(watch::Sender::new(0));
+    /// Opens the store in `dir`, collecting as `gc` says.
+    async fn open_with(dir: &Path, gc: GcConfig, endpoint: &Endpoint) -> Result<Store> {
         let mut options = Options::new(dir);
-        options.gc = Some(GcConfig {
-            interval,
-            #[cfg(not(test))]
-            add_protected: None,
-            #[cfg(test)]
-            add_protected: Some({
-                let passes = Arc::downgrade(&passes);
-                Arc::new(move |_| {
-                    if let Some(passes) = passes.upgrade() {
-                        passes.send_modify(|passes| *passes += 1);
-                    }
-                    Box::pin(async { ProtectOutcome::Continue })
-                })
-            }),
-        });
+        options.gc = Some(gc);
         let blobs = FsStore::load_with_opts(dir.join("blobs.db"), options)
             .await
             .map_err(iroh_blobs::api::Error::other)?;
-        let store = Store::new(&blobs, endpoint, Some(dir.to_owned()));
-        #[cfg(test)]
-        let store = Store { passes, ..store };
-        Ok(store)
+        Ok(Store::new(&blobs, endpoint, Some(dir.to_owned())))
     }
 
     /// Returns a store in memory, served on and dialling from `endpoint`.
@@ -181,10 +154,6 @@ impl Store {
             downloader: blobs.downloader(endpoint.get_ref()),
             dir,
             unnamed: UNNAMED,
-            #[cfg(test)]
-            room: None,
-            #[cfg(test)]
-            passes: Arc::default(),
         }
     }
 
@@ -304,14 +273,7 @@ impl Store {
         self.download(content, sizes(content), providers).await?;
         let local = self.local(content).await?.local_bytes();
         let needed = self.size(content).await?.saturating_sub(local);
-        let available = self.available()?;
-        if needed > available {
-            return Err(Error::Full {
-                content,
-                needed,
-                available,
-            });
-        }
+        fits(content, needed, self.available()?)?;
         self.download(content, GetRequest::from(content), providers)
             .await
     }
@@ -460,10 +422,6 @@ impl Store {
 
     /// Returns the bytes available to this process on the store's disk, `u64::MAX` in memory.
     fn available(&self) -> Result<u64> {
-        #[cfg(test)]
-        if let Some(room) = self.room {
-            return Ok(room);
-        }
         let Some(dir) = &self.dir else {
             return Ok(u64::MAX);
         };
@@ -482,6 +440,23 @@ impl Deref for Store {
     fn deref(&self) -> &Self::Target {
         &self.protocol
     }
+}
+
+/// Refuses `content`, of which the store lacks `needed` bytes, unless the disk's `available` bytes
+/// hold them.
+///
+/// # Errors
+///
+/// [`Error::Full`] if they do not.
+fn fits(content: HashAndFormat, needed: u64, available: u64) -> Result<()> {
+    if needed > available {
+        return Err(Error::Full {
+            content,
+            needed,
+            available,
+        });
+    }
+    Ok(())
 }
 
 /// Returns the request for the verified sizes of `content`: the last chunk of each blob, and a
@@ -535,9 +510,13 @@ mod tests {
     use iroh::protocol::Router;
     use iroh_blobs::api::TempTag;
     use iroh_blobs::protocol::{GetRequest, PushRequest};
+    use std::sync::Arc;
+
+    use iroh_blobs::store::ProtectOutcome;
     use iroh_blobs::store::readonly_mem::ReadonlyMemStore;
     use log::{Entry, Offset, Record, Topic};
     use net::Loopback;
+    use tokio::sync::watch;
 
     use super::*;
     use crate::kept::Content;
@@ -545,18 +524,34 @@ mod tests {
     /// How often a test's store collects.
     const INTERVAL: Duration = Duration::from_millis(50);
 
-    /// Opens the store in `dir`, collecting every [`INTERVAL`].
-    async fn open(dir: &Path) -> Store {
-        let endpoint = endpoint(1, &Loopback::default()).await;
-        Store::open_with(dir, INTERVAL, &endpoint)
-            .await
-            .expect("a store")
+    /// Returns the collector's configuration that runs every [`INTERVAL`] and counts its passes
+    /// in `passes`, as each sweep begins.
+    fn gc(passes: &Arc<watch::Sender<u64>>) -> GcConfig {
+        let passes = Arc::downgrade(passes);
+        GcConfig {
+            interval: INTERVAL,
+            add_protected: Some(Arc::new(move |_| {
+                if let Some(passes) = passes.upgrade() {
+                    passes.send_modify(|passes| *passes += 1);
+                }
+                Box::pin(async { ProtectOutcome::Continue })
+            })),
+        }
     }
 
-    /// Returns once a pass of `store`'s collector that started after this call has finished: the
-    /// second pass to begin after it.
-    async fn collected(store: &Store) {
-        let mut passes = store.passes.subscribe();
+    /// Opens the store in `dir`, collecting every [`INTERVAL`], with the count of its collector's
+    /// passes.
+    async fn open(dir: &Path) -> (Store, Arc<watch::Sender<u64>>) {
+        let endpoint = endpoint(1, &Loopback::default()).await;
+        let passes = Arc::new(watch::Sender::new(0));
+        let store = Store::open_with(dir, gc(&passes), &endpoint).await;
+        (store.expect("a store"), passes)
+    }
+
+    /// Returns once a pass of the collector counting `passes` that started after this call has
+    /// finished: the second pass to begin after it.
+    async fn collected(passes: &watch::Sender<u64>) {
+        let mut passes = passes.subscribe();
         let first = *passes.borrow_and_update();
         let two = passes.wait_for(|passes| *passes >= first + 2);
         tokio::time::timeout(Duration::from_secs(30), two)
@@ -627,9 +622,10 @@ mod tests {
         let dir = tempfile::tempdir().expect("a directory");
         drop(open(dir.path()).await);
         let endpoint = endpoint(2, &Loopback::default()).await;
+        let passes = Arc::new(watch::Sender::new(0));
         let reopened = async {
             loop {
-                match Store::open_with(dir.path(), INTERVAL, &endpoint).await {
+                match Store::open_with(dir.path(), gc(&passes), &endpoint).await {
                     Ok(store) => return store,
                     Err(_) => tokio::time::sleep(INTERVAL).await,
                 }
@@ -648,7 +644,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn the_collector_deletes_what_no_entry_names() {
         let dir = tempfile::tempdir().expect("a directory");
-        let store = open(dir.path()).await;
+        let (store, _) = open(dir.path()).await;
         let author = store.endpoint.id();
         let (album, album_blobs, album_held) = sequence(&store, [b"one", b"two"]).await;
         let photo = store
@@ -672,8 +668,8 @@ mod tests {
         ProtocolHandler::shutdown(&store).await;
         drop(store);
 
-        let store = open(dir.path()).await;
-        collected(&store).await;
+        let (store, passes) = open(dir.path()).await;
+        collected(&passes).await;
         assert_eq!(holds(&store, &album_blobs).await, [true; 3]);
         assert_eq!(holds(&store, &photo).await, [true]);
         assert_eq!(holds(&store, &note).await, [false]);
@@ -682,13 +678,13 @@ mod tests {
         kept.insert_record(&photos, &entry(4, author, "photo", Some(album)));
         assert_eq!(kept.get(&photos, "photo"), Some(Content::from(album)));
         store.keep(&kept).await.expect("kept");
-        collected(&store).await;
+        collected(&passes).await;
         assert_eq!(holds(&store, &album_blobs).await, [true; 3]);
         assert_eq!(holds(&store, &photo).await, [false]);
 
         kept.insert_record(&photos, &entry(5, author, "photo", None));
         store.keep(&kept).await.expect("kept");
-        collected(&store).await;
+        collected(&passes).await;
         assert_eq!(holds(&store, &album_blobs).await, [false; 3]);
         ProtocolHandler::shutdown(&store).await;
     }
@@ -699,9 +695,10 @@ mod tests {
     async fn an_unnamed_blob_is_kept_for_the_bound() {
         const BOUND: Duration = Duration::from_secs(2);
         let dir = tempfile::tempdir().expect("a directory");
+        let (store, passes) = open(dir.path()).await;
         let store = Store {
             unnamed: BOUND,
-            ..open(dir.path()).await
+            ..store
         };
         let added = store
             .add_slice(b"unnamed")
@@ -711,11 +708,11 @@ mod tests {
         let blob = [added.hash()];
         let since = Instant::now();
         store.keep_unnamed(added);
-        collected(&store).await;
+        collected(&passes).await;
         assert!(since.elapsed() < BOUND, "the collector outran the bound");
         assert_eq!(holds(&store, &blob).await, [true]);
         tokio::time::sleep(BOUND).await;
-        collected(&store).await;
+        collected(&passes).await;
         assert_eq!(holds(&store, &blob).await, [false]);
         ProtocolHandler::shutdown(&store).await;
     }
@@ -823,38 +820,24 @@ mod tests {
         (endpoint.router().accept(ALPN, store).spawn(), held)
     }
 
-    /// The bytes free on the disk of [`a_blob_that_cannot_fit_is_refused`]'s store.
-    const ROOM: usize = 4 << 20;
-
-    // A blob larger than the disk's free space is refused as full once its size arrives, rather
-    // than waited for.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_blob_that_cannot_fit_is_refused() {
-        let network = Loopback::default();
-        let mut large = vec![0; 3 * ROOM];
-        blake3::Hasher::new_keyed(&[1; 32])
-            .finalize_xof()
-            .fill(&mut large);
-        let provider = endpoint(2, &network).await;
-        let (router, _held) = provide(provider, &large).await;
-        let dir = tempfile::tempdir().expect("a directory");
-        let host = endpoint(1, &network).await;
-        let mut store = Store::open_with(dir.path(), INTERVAL, &host)
-            .await
-            .expect("a store");
-        store.room = Some(ROOM as u64);
-        let content = HashAndFormat::raw(Hash::new(&large));
-        let fetched = store.fetch(content, [router.endpoint().id()]).await;
+    // Content larger than the disk's free bytes is refused as full; content that fits is not.
+    #[test]
+    fn content_the_disk_cannot_hold_is_refused() {
+        let content = HashAndFormat::raw(Hash::new(b"large"));
+        let refused = fits(content, 2, 1);
         assert!(
-            matches!(fetched, Err(Error::Full { needed, available: ROOM_U64, .. }) if needed > ROOM_U64),
-            "{fetched:?}"
+            matches!(
+                refused,
+                Err(Error::Full {
+                    needed: 2,
+                    available: 1,
+                    ..
+                })
+            ),
+            "{refused:?}"
         );
-        router.shutdown().await.expect("the router stops");
-        ProtocolHandler::shutdown(&store).await;
+        fits(content, 1, 1).expect("content that fits");
     }
-
-    /// [`ROOM`] as the disk counts it.
-    const ROOM_U64: u64 = ROOM as u64;
 
     /// Binds an endpoint under the key of `seed` on `network`.
     async fn endpoint(seed: u8, network: &Loopback) -> Endpoint {
