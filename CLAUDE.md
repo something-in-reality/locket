@@ -534,8 +534,9 @@ The options of "What a module states to the core", with these the core adds:
 |---|---|
 | `systemd.services.<service>.secrets.<name> = "credential"` | The unit's `Credential<Unit>`, which the core sets as `locket` of each unit's service, placed at `/run/locket/units/<unit>` |
 | `locket.ingress.controller` | Set by the module that implements every host's ingress, on its host; an ingress while no host sets it is refused |
-| `locket.builder.enable`, `locket.builder.package` | The core's unit `builder`, the service `locket-builder`, on NixOS or a Mac; it builds for its host's platform |
+| `locket.builder.enable`, `locket.builder.package` | The core's unit `builder`, the service `locket-builder`, on NixOS or a Mac; it builds for its host's platform. On NixOS its user is one of the nix daemon's `trusted-users`, which `AddToStoreNar` of a job's closure needs |
 | `locket.requires.records.*.value = { public-key = "<name>"; }` | A record of the public key of the host's `ed25519` secret `<name>`, as a DKIM record publishes it (`provider::Value::PublicKey`); `build::Flake::required` derives the key into `provider::Host::public_keys`, and the provider writes the record's text |
+| `locket.roles.store` | Read-only: the store hosts' names, `[roles] store`, the same on every host; empty on the base system |
 | `locket.secrets.<name>` | A user's secret, `true` or `{ path; }` |
 | `locket.gateway.enable` | The host is the edge: the module `gateway` sets `locket.ingress.controller` and runs the unit `gateway`; see "Gateway" |
 
