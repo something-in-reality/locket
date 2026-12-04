@@ -326,6 +326,9 @@ impl<P: Platform> Task for Seated<P> {
 }
 
 #[cfg(test)]
+mod locket;
+
+#[cfg(test)]
 mod tests {
     use log::Offset;
 

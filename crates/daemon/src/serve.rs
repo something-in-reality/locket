@@ -64,7 +64,7 @@ const GATEWAY: &str = "gateway";
 /// port causes, and the third informs of each connection it hands out to a fetch. A protocol's
 /// handler logs what its own connection did wrong.
 #[cfg_attr(
-    not(feature = "test-utils"),
+    not(any(test, feature = "test-utils")),
     expect(unreachable_pub, reason = "exported under `test-utils`")
 )]
 pub const EVENTS: &str =
@@ -112,7 +112,7 @@ pub(crate) fn filter() -> EnvFilter {
 /// domain or host refused, the apps' runtime failing to start, a store or ssh's files failing to
 /// open, a secret failing to open, and a task failing.
 #[cfg_attr(
-    not(feature = "test-utils"),
+    not(any(test, feature = "test-utils")),
     expect(unreachable_pub, reason = "exported under `test-utils`")
 )]
 pub async fn serve(

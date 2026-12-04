@@ -30,7 +30,7 @@ const BACKOFF: Duration = Duration::from_secs(15);
 /// the store, the signals its service manager stops and reloads it with, and the first wait after
 /// a failed reconcile.
 #[cfg_attr(
-    not(feature = "test-utils"),
+    not(any(test, feature = "test-utils")),
     expect(unreachable_pub, reason = "exported under `test-utils`")
 )]
 pub trait Platform: Send + Sync + 'static {
@@ -164,7 +164,7 @@ pub trait Platform: Send + Sync + 'static {
 /// An endpoint a host's process binds ([`Platform::bind`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(
-    not(feature = "test-utils"),
+    not(any(test, feature = "test-utils")),
     expect(unreachable_pub, reason = "exported under `test-utils`")
 )]
 pub enum Bound {
@@ -177,7 +177,7 @@ pub enum Bound {
 /// What a platform appends a host's `Status` and `Progress` with, and the log it reads.
 #[derive(Debug)]
 #[cfg_attr(
-    not(feature = "test-utils"),
+    not(any(test, feature = "test-utils")),
     expect(unreachable_pub, reason = "exported under `test-utils`")
 )]
 pub struct Reporter<'a> {
@@ -205,7 +205,7 @@ impl Reporter<'_> {
     ///
     /// What [`report`] returns.
     #[cfg_attr(
-        not(feature = "test-utils"),
+        not(any(test, feature = "test-utils")),
         expect(unreachable_pub, reason = "exported under `test-utils`")
     )]
     pub async fn append(&mut self, status: &Status) -> Result<()> {

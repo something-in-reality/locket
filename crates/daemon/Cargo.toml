@@ -10,8 +10,9 @@ publish.workspace = true
 workspace = true
 
 [features]
-# For tests of other crates: a host's process, `serve`, on a `Platform` of the test's.
-test-utils = []
+# For tests of other crates: a host's process, `serve`, on a `Platform` of the test's, and a
+# locket of such hosts in one process.
+test-utils = ["nix/test-utils"]
 
 [dependencies]
 anyhow.workspace = true
@@ -40,6 +41,8 @@ nix.workspace = true
 # A host's blob store.
 object.workspace = true
 protocol.workspace = true
+# The trial's format, the file of the secrets `locket secrets` opens, and a test locket's systems.
+serde.workspace = true
 # The host's sshd, per stream.
 ssh.workspace = true
 # A generation's directory of opened secrets, the unnamed file that tests the cursor's disk, and
@@ -47,6 +50,8 @@ ssh.workspace = true
 tempfile.workspace = true
 # `Ended`, a fold's end, which the supervisor tells from a task's failure.
 thiserror.workspace = true
+# The file of the secrets `locket secrets` opens, and a test locket's systems.
+toml.workspace = true
 tokio = { workspace = true, features = [
   "io-util",
   "macros",
@@ -67,8 +72,6 @@ uzers.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 jiff.workspace = true
 sd-notify.workspace = true
-# The trial's format, and the file of the secrets `locket secrets` opens.
-serde.workspace = true
 # The layout a system's `configuration.json` states, which its switch reads.
 serde_json.workspace = true
 # The journal of locket's units, which the host forwards to the log.
@@ -79,8 +82,6 @@ irpc.workspace = true
 reqwest = { version = "0.13", default-features = false }
 # The crypto provider reqwest requires of a client.
 rustls.workspace = true
-# The file of the secrets `locket secrets` opens.
-toml.workspace = true
 tracing-journald.workspace = true
 # systemd's manager over D-Bus: a transient unit, a reload, a unit's state.
 zbus.workspace = true
