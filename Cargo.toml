@@ -183,8 +183,8 @@ hyper = { version = "1.12", features = ["client", "server", "http1", "http2"] }
 # hyper's server for both versions by what a connection speaks, on tokio.
 hyper-util = { version = "0.1.21", features = ["tokio", "server-auto", "http1", "http2"] }
 # TLS on aws-lc-rs, the provider rustls recommends and russh builds, installed as the process
-# default.
-rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+# default; it offers the hybrid post-quantum key exchange X25519MLKEM768 first.
+rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 # The gateway's certificates: ACME with TLS-ALPN-01 on port 443, kept in a directory as a cache.
 tokio-rustls-acme = "0.11"
