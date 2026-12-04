@@ -213,6 +213,10 @@ impl Credential<Host> {
     /// `/boot`.
     pub const PATH: &'static str = "/boot/locket";
 
+    /// The credential's file on a Mac: [`Credential::NAME`] in the daemon's state directory,
+    /// `/Library/Application Support/locket`.
+    pub const DARWIN_PATH: &'static str = "/Library/Application Support/locket/locket";
+
     /// Mints the credential of host `names.host` in locket `names.locket` under `root`.
     ///
     /// The locket seed is `root`'s child `names.locket`, the host seed its child `names.host`.

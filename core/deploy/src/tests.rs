@@ -532,6 +532,63 @@ async fn a_host_has_reported_once_the_log_holds_a_status_of_it() {
     );
 }
 
+// `deploy` on a Mac brings in the host named as this machine, a Mac's whose machine exists, until
+// the log holds a `Status` of it, and where no store host answered; on another machine, and for a
+// host of another platform or kind, it brings in none. Its line is a new host's.
+#[tokio::test]
+async fn a_mac_is_brought_in_until_its_host_reports() {
+    let planned = Planned::new(&[("a", ""), ("b", ""), ("c", "")]);
+    let mut declared = planned.declared().await;
+    let mac = Platform::Aarch64Darwin;
+    for host in ["b", "c"] {
+        let host = declared.hosts.get_mut(&name(host)).expect("a host");
+        host.platform = mac;
+    }
+    let c = declared.hosts.get_mut(&name("c")).expect("a host");
+    c.kind = String::from("hypervisor");
+    let b = &declared.hosts[&name("b")];
+    let mut statuses = Statuses::default();
+    statuses.insert(Record {
+        offset: Offset::from(5),
+        time: "2026-11-18T09:01:00Z".parse().expect("a time"),
+        author: EndpointId::from(b.id),
+        payload: Status::new(b.system(), Ok(())),
+    });
+    let reported = Folds::of(None, Jobs::default(), Runs::default(), statuses);
+    let unreported = observed(None).log.expect("a log");
+    let brought_in = |log: Option<&Folds>, nodename: &str, platform: Platform| {
+        let mut declared = declared.clone();
+        declared.required = plan::reported(&declared, log);
+        crate::darwin::brought_in(&declared, nodename, platform).map(ToString::to_string)
+    };
+    let b = Some(String::from("b"));
+    assert_eq!(brought_in(Some(&unreported), "b", mac), b);
+    assert_eq!(brought_in(None, "b", mac), b);
+    assert_eq!(brought_in(Some(&reported), "b", mac), None);
+    assert_eq!(brought_in(Some(&unreported), "b", PLATFORM), None);
+    assert_eq!(
+        brought_in(Some(&unreported), "b", Platform::X86_64Darwin),
+        None
+    );
+    assert_eq!(brought_in(Some(&unreported), "c", mac), None);
+    assert_eq!(brought_in(Some(&unreported), "a", mac), None);
+
+    let declared = planned.declared().await;
+    let held = observed(Some(planned.record(&declared)));
+    let linked = Linked::default();
+    let plan = Plan::new(&declared, &held, &undriven(), &unprovided(), &linked);
+    let mut plan = plan.expect("a plan");
+    let host = plan
+        .hosts
+        .iter_mut()
+        .find(|planned| planned.host == name("b"));
+    let host = host.expect("the host");
+    assert_eq!(plan::line(host).mark, render::Mark::Unchanged);
+    host.brought_in = true;
+    assert_eq!(plan::line(host).mark, render::Mark::New);
+    assert!(plan.changes());
+}
+
 // A machine its driver plans to create is new, with its system, and boots an image; one it
 // updates is a change of the host beside its system, the change's differences below; one of a
 // host removed from the locket's file is deleted, after the hosts, and asked for. A provider's

@@ -122,7 +122,7 @@ credential alone (`net::Endpoint::builder`).
 |---|---|---|
 | NixOS host | `/boot/locket`, a `Credential<Host>` | `deploy` |
 | Unit | Its `Credential<Unit>`, the systemd credential `locket` of its service | Its host, from its own (`Credential::unit`) |
-| Mac | Nothing: it derives its own from the key | |
+| Mac | `/Library/Application Support/locket/locket`, a `Credential<Host>` (`Credential::DARWIN_PATH`) | `deploy` on it |
 
 No unit holds its host's seed.
 
@@ -549,13 +549,17 @@ appending a `Progress` run at once and at most every two seconds; it then adds t
 output's closure to its blob store and appends the `Finished` run, which names them. A `Declaration`
 with a host whose platform no builder has is refused (`control::Topology::buildable`), by `deploy`
 before anything changes, as is a job for such a platform (`control::Job::submit`). No host builds
-outside a job.
+outside a job but a Mac `deploy` brings in, its own system.
 
 ### How a machine comes to exist
 
-A Mac by `deploy` on it; any other by the driver of its machine's kind. A NixOS host a driver makes
-boots the base image of its platform, which runs the daemon and the builder, and converges from the
-log: its builder takes jobs once the newest `Declaration` names it a builder, its system setting
+A Mac by `deploy` on it (`deploy::darwin`): run on a Mac that is a host of the locket, its machine
+`existing`, named as this machine's host name, and that has not reported, or where no store host
+answers, `deploy` builds the host's system here, installs its credential where the daemon reads
+it, and switches to the system once, each through `sudo`, before any machine changes; its plan
+line is a new host's, and its daemon then converges it. Any other machine is made by the driver
+of its kind. A NixOS host a driver makes boots the base image of its platform, which runs the
+daemon and the builder, and converges from the log: its builder takes jobs once the newest `Declaration` names it a builder, its system setting
 `locket.builder.enable`; a host that is none waits for a builder of its platform. A new locket's
 first store host boots it too and leads a new log from it, reached through n0's relays until the
 edge serves the locket's. An image carries no credential until the driver stamps the host's onto a
@@ -637,10 +641,11 @@ may lack mail accepted in the seconds before.
    refuses, among them a log moved to a host that held none of it; a relay other than the newest
    `Declaration`'s. A machine its driver could not read is skipped, with why, on its plan line and
    after the run; its host's system is declared and not waited for, and the run exits 75.
-3. It deletes machines, applies each provider's plan, then creates, updates and replaces
-   machines, each stage's changes at once, while it builds the image of each machine it creates
-   or replaces; a change whose image fails to build is not made, and the others go on. Each
-   stage prints its outcomes in the plan's order.
+3. It brings in this machine where it is a Mac's host that has not reported, deletes machines,
+   applies each provider's plan, then creates, updates and replaces machines, each stage's
+   changes at once, while it builds the image of each machine it creates or replaces; a change
+   whose image fails to build is not made, and the others go on. Each stage prints its outcomes
+   in the plan's order.
 4. It publishes: appends the `Declaration` conditional on the newest one it planned against
    (`Refusal::Superseded`, or `Refusal::Unread` where the plan read no log), submits each system
    no job has built, queued or runs, or whose job failed, as a `Job` per platform

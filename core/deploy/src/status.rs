@@ -156,12 +156,13 @@ pub(crate) fn table(
     render::rows(&rows)
 }
 
-/// Returns this machine's host name, which marks its row.
-fn nodename() -> String {
+/// Returns this machine's host name, its first label in lowercase, which marks its row and names
+/// the host `deploy` brings in on a Mac.
+pub(crate) fn nodename() -> String {
     let uname = rustix::system::uname();
     let nodename = uname.nodename().to_string_lossy();
     let short = nodename.split('.').next().unwrap_or_default();
-    short.to_owned()
+    short.to_ascii_lowercase()
 }
 
 /// Folds the log `reach` reaches and prints the table of the hosts the newest `Declaration`

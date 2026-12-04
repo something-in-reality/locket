@@ -86,14 +86,14 @@ pub(crate) async fn image(
 /// What an image's bar shows of its build: the derivations built of those to build, and the
 /// newest line of a build's log.
 #[derive(Default)]
-struct Shown {
+pub(crate) struct Shown {
     built: Option<(u64, u64)>,
     line: Option<String>,
 }
 
 impl Shown {
     /// Takes `building` in and returns the step it shows, as `3 / 12 · <line>`.
-    fn with(&mut self, building: Building) -> String {
+    pub(crate) fn with(&mut self, building: Building) -> String {
         match building {
             Building::Progress(builds) => self.built = Some((builds.done, builds.expected)),
             Building::Line(line) => self.line = Some(crate::follow::stored(&line)),

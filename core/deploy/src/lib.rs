@@ -17,8 +17,10 @@
 //!
 //! [`Verb::Diff`] evaluates, observes, plans and prints the plan; [`Verb::Deploy`] asks once when
 //! the plan changes something, naming the hosts it reboots and the machines it deletes, unless
-//! consented to, then builds the images the created and replaced machines boot, deletes machines,
-//! applies each provider's plan, creates, updates and replaces machines, publishes and follows.
+//! consented to, then brings in this machine where it is a Mac that is a host and has not
+//! reported ([`darwin`]), builds the images the created and replaced machines boot, deletes
+//! machines, applies each provider's plan, creates, updates and replaces machines, publishes and
+//! follows.
 //! Before anything changes a run refuses ([`Refusal`]) a requirement no provider satisfies, a
 //! machine kind no driver makes, a driver that fails to plan, a `Declaration` the log's newest
 //! refuses ([`control::fold::Ref::kept`]) and a relay that moves.
@@ -28,6 +30,7 @@
 //! locket's signature on the admission handshake, the log of its store hosts, and the blob store
 //! it serves its closures from.
 
+pub mod darwin;
 pub mod evaluate;
 pub mod follow;
 pub mod machines;
@@ -441,7 +444,8 @@ impl<'a> Deploy<'a> {
 
     /// Plans the locket against what `reach` reaches: evaluates it, observes the log and then
     /// plans each driver with whether each host has reported ([`plan::reported`]) while each
-    /// provider plans, and decides the plan.
+    /// provider plans, and decides the plan, with the host it brings in on this machine
+    /// ([`darwin::brought_in`]).
     ///
     /// # Errors
     ///
@@ -459,7 +463,13 @@ impl<'a> Deploy<'a> {
         let (driving, provided) = tokio::join!(driving, provided);
         let (observed, required, driven) = driving?;
         declared.required = required;
-        let plan = Plan::new(&declared, &observed, &driven, &provided, self.linked)?;
+        let mut plan = Plan::new(&declared, &observed, &driven, &provided, self.linked)?;
+        let nodename = status::nodename();
+        if let Some(host) = darwin::brought_in(&declared, &nodename, nix::Platform::CURRENT) {
+            for planned in &mut plan.hosts {
+                planned.brought_in |= planned.host == *host;
+            }
+        }
         Ok(Planned {
             declared,
             driven,
@@ -523,7 +533,9 @@ impl<'a> Deploy<'a> {
             eprintln!("deploy cancelled");
             return Ok(Exit::Failed);
         }
+        let brought_in = plan.hosts.iter().find(|planned| planned.brought_in);
         let mut names = provided.names();
+        names.extend(brought_in.map(|planned| planned.host.as_str().into()));
         names.extend(
             driven
                 .changes()
@@ -540,6 +552,25 @@ impl<'a> Deploy<'a> {
         let changed = driven.changed(&declared.required);
         let links = tempfile::tempdir().context("failed to create a directory for the images")?;
         let (required, dir, live) = (&declared.required, links.path(), &live);
+        let mut marks = Vec::new();
+        // This machine is brought in before any machine changes, as a guest's needs its Mac's
+        // system.
+        if let Some(planned) = brought_in {
+            let host = &planned.host;
+            let line = darwin::bring_in(
+                self.locket,
+                self.root,
+                Path::new(&self.nix),
+                dir,
+                host,
+                &declared.hosts[host],
+                live,
+                table,
+            );
+            let line = (line.await).with_context(|| format!("failed to bring in host `{host}`"))?;
+            live.print(&table.line(&line));
+            marks.push(line.mark);
+        }
         // Machines are deleted, the providers' plans applied, then machines made, each stage's
         // changes at once while every image builds; each stage prints in the plan's order.
         let changes = |deletes: bool| {
@@ -583,7 +614,6 @@ impl<'a> Deploy<'a> {
                 let (lines, applied) = provide::apply(provider, required, plan, live, table).await;
                 (provider.name(), lines, applied)
             });
-        let mut marks = Vec::new();
         let mut settle = |applied: Vec<(&'static str, Vec<Line>, Result<()>)>| {
             for (section, lines, applied) in applied {
                 for line in lines {

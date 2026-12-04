@@ -56,6 +56,9 @@ pub struct HostPlan {
     pub skipped: Option<Arc<provider::Error>>,
     /// What differs from the held system's configuration, where this machine holds it.
     pub changes: Vec<String>,
+    /// Whether `deploy` brings the host in on this machine, a Mac ([`crate::darwin::brought_in`]):
+    /// its line is a new host's.
+    pub brought_in: bool,
 }
 
 /// What a declaration changes: each host's system and machine against the log's newest
@@ -225,6 +228,7 @@ impl Plan {
                 machine: None,
                 skipped: None,
                 changes,
+                brought_in: false,
             });
         }
         let removed = newest.into_iter().flat_map(|newest| {
@@ -240,6 +244,7 @@ impl Plan {
                     machine: None,
                     skipped: None,
                     changes: Vec::new(),
+                    brought_in: false,
                 })
             })
         });
@@ -311,8 +316,8 @@ impl Plan {
 }
 
 /// Returns the line of `planned`, its detail by case: `new machine <hash>` for a machine created,
-/// `new <hash>` for a new host, a changed host's changes with the hash after the last, and
-/// otherwise the system's version. The items of its machine's change follow.
+/// `new <hash>` for a new host and one brought in, a changed host's changes with the hash after
+/// the last, and otherwise the system's version. The items of its machine's change follow.
 #[must_use]
 pub fn line(planned: &HostPlan) -> Line {
     let hash = planned.system.store_path().short().to_string();
@@ -323,6 +328,7 @@ pub fn line(planned: &HostPlan) -> Line {
     let created = action == Some(Action::Create);
     let mark = match (planned.change, action) {
         (_, Some(Action::Create)) => Mark::New,
+        _ if planned.brought_in => Mark::New,
         (_, Some(Action::Replace)) => Mark::Replace,
         (_, Some(Action::Delete)) => Mark::Remove,
         (Change::Unchanged, Some(Action::Update)) => Mark::Change,
@@ -330,7 +336,9 @@ pub fn line(planned: &HostPlan) -> Line {
     };
     let detail = match (planned.change, planned.changes.as_slice()) {
         _ if created => Detail::Text(format!("new machine {hash}")),
-        (Change::New, _) => Detail::Text(format!("new {hash}")),
+        _ if planned.brought_in || planned.change == Change::New => {
+            Detail::Text(format!("new {hash}"))
+        }
         (Change::Changes, [changes @ .., last]) => {
             let last = format!("{last} {hash}");
             Detail::Items(changes.iter().cloned().chain([last]).collect())

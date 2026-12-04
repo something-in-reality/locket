@@ -60,14 +60,14 @@ pub(crate) fn subscriber() {
         .init();
 }
 
-/// Returns the host's credential, `locket` in the state directory.
+/// Returns the host's credential, [`Credential::DARWIN_PATH`] in the state directory.
 ///
 /// # Errors
 ///
 /// The credential failing to read.
 pub(crate) fn credential() -> Result<Credential<Host>> {
-    let path = Path::new(STATE).join(Credential::<Host>::NAME);
-    Credential::read(&path).with_context(|| format!("failed to read `{}`", path.display()))
+    let path = Credential::<Host>::DARWIN_PATH;
+    Credential::read(path).with_context(|| format!("failed to read `{path}`"))
 }
 
 /// A Mac under launchd: its state directory, the file of its credential, and the link below
@@ -84,7 +84,7 @@ impl Launchd {
     pub(crate) fn new(secrets: PathBuf) -> Self {
         Launchd {
             state: PathBuf::from(STATE),
-            credential: Path::new(STATE).join(Credential::<Host>::NAME),
+            credential: PathBuf::from(Credential::<Host>::DARWIN_PATH),
             secrets,
         }
     }
