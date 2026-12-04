@@ -8,14 +8,14 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use identity::{EndpointId, Host, Id};
-use log::{Log, Offset, Record};
+use log::{Log, Offset, Payload as _, Record};
 use nix::{Platform, System};
 use tokio::sync::watch;
 
 use crate::closure::Closure;
 use crate::declaration::{Declaration, Declarations};
 use crate::error::{Error, Result};
-use crate::job::{self, Building, Job, Jobs, Runs, Target};
+use crate::job::{self, Building, Job, Jobs, Run, Runs, Target};
 use crate::progress::{Progress, Stage};
 use crate::status::Status;
 use crate::topology::Topology;
@@ -450,28 +450,25 @@ impl Ref<'_> {
             .collect()
     }
 
-    /// Returns the closures `host` tags in its blob store.
-    ///
-    /// A store host tags the closure of every build of the newest `Declaration`, and the closure
-    /// each built ([`Ref::build`]). Any other host tags nothing.
+    /// Returns what the core's records name for the store hosts to keep: of each host of the
+    /// newest `Declaration`, its build's closure, under `declaration` by the host's id and
+    /// provided by the operator that appended it, and the closure a run built of it
+    /// ([`Ref::build`]), under `run` by the host's id and provided by the builder.
     #[must_use]
-    pub fn tags(&self, host: Id<Host>) -> BTreeSet<Closure> {
+    pub fn blobs(&self) -> blob::Kept {
+        let mut kept = blob::Kept::default();
         let Some(declaration) = self.declaration() else {
-            return BTreeSet::new();
+            return kept;
         };
-        let declaration = &declaration.payload;
-        if !declaration.topology().stores(host) {
-            return BTreeSet::new();
+        for (host, build) in declaration.payload.builds() {
+            let key = host.to_string();
+            let (closure, author) = (build.closure.content(), declaration.author);
+            kept.insert(Declaration::TOPIC, key.clone(), closure, author);
+            if let Some(Building::Built { run, closure }) = self.build(*host) {
+                kept.insert(Run::TOPIC, key, closure.content(), run.author);
+            }
         }
-        let builds = declaration.builds().iter();
-        let closures = builds.flat_map(|(built, build)| {
-            let system = match self.build(*built) {
-                Some(Building::Built { closure, .. }) => Some(closure),
-                _ => None,
-            };
-            [Some(build.closure), system]
-        });
-        closures.flatten().collect()
+        kept
     }
 }
 
@@ -485,7 +482,7 @@ mod tests {
     use super::*;
     use crate::declaration::Build;
     use crate::grant::{Grant, Unit};
-    use crate::job::{Run, State};
+    use crate::job::State;
     use crate::topology::{Roles, Topology};
 
     /// The id of the host whose endpoint key is 32 bytes of `seed`.
@@ -638,7 +635,7 @@ mod tests {
         let held = Folds::of(None, Jobs::default(), Runs::default(), Statuses::default());
         let folded = held.borrow();
         assert_eq!(folded.next(laptop(), &toplevel(1)), None);
-        assert!(folded.tags(host(1)).is_empty());
+        assert!(folded.blobs().is_empty());
         assert_eq!(folded.phase(laptop()), None);
         assert!(folded.progress(&Progresses::default(), laptop()).is_none());
         assert!(folded.missing(laptop(), &Status::new(toplevel(1), Ok(()))));

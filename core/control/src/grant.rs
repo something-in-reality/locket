@@ -35,7 +35,8 @@ impl Unit {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Grant {
-    /// The prefixes it appends to and tags blobs under. No other unit is granted one of them.
+    /// The prefixes it appends to, among them the entries naming the blobs it keeps. No other
+    /// unit is granted one of them.
     pub append: Vec<Prefix>,
     /// The prefixes it reads beside those.
     pub read: Vec<Prefix>,

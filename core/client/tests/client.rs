@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use client::control::{Grant, Prefix};
-use client::identity::{EndpointId, SecretKey};
+use client::identity::{EndpointId, Format as _, SecretKey};
 use client::log::{Batch, Entry, Topic};
 use client::net::{Alpn, Endpoint};
 use client::test_utils::Locket;
@@ -14,8 +14,6 @@ use client::{AcceptError, Bytes, Client, Connection, ProtocolHandler, blob, net}
 use futures_util::StreamExt as _;
 
 const ECHO: Alpn = Alpn::from_static("test/echo/1");
-/// The prefix the unit `site` is granted.
-const SITE: Prefix = Prefix::from_static("site");
 const OTHER: Alpn = Alpn::from_static("test/other/1");
 
 /// The longest a test waits for the locket to reach a state.
@@ -116,10 +114,11 @@ async fn a_unit_keeps_its_table_and_a_granted_unit_reads_it() {
     assert!(set.is_err_and(|error| error.is_refused()));
 }
 
-// A unit tags a blob it added at the store host under its prefix, which fetches it from the
-// unit's endpoint; another unit fetches it by its hash from the topology's providers.
+// A unit names a blob it added by an entry of its prefix's topic with the segment `blobs`; the
+// store host keeps it and fetches it from the unit's endpoint, and another unit fetches it by its
+// hash from the topology's providers.
 #[tokio::test]
-async fn a_blob_a_unit_tags_is_fetched_by_another() {
+async fn a_blob_a_unit_names_is_fetched_by_another() {
     let locket = Locket::new().await;
     let (site, site_credential) = locket.unit("site", grant(&["site"], &[], &[]));
     let (reader, reader_credential) = locket.unit("reader", Grant::default());
@@ -136,16 +135,23 @@ async fn a_blob_a_unit_tags_is_fetched_by_another() {
 
     let added = site.blobs().add_bytes(b"a page".to_vec()).temp_tag().await;
     let added = added.expect("the blob added");
-    let store = locket.host().id();
-    let tagged = site.blobs().tag_at(store, &SITE, [added.hash()]).await;
-    tagged.expect("the store host keeps the blob");
-    let refused = reader.blobs().tag_at(store, &SITE, [added.hash()]).await;
-    assert!(matches!(refused, Err(blob::Error::Tag { .. })));
+    let content = blob::Content::from(added.hash());
+    let pages = site
+        .log()
+        .table("site/blobs/pages".parse().expect("a topic"));
+    let pages = pages.await.expect("the container's table");
+    let named = pages.set("index", content.encode().into()).await;
+    named.expect("the entry naming the blob");
+    site.blobs().keep_unnamed(added);
+    let held = site.blobs().await_completion(content, locket.host().id());
+    let held = tokio::time::timeout(WAIT, held).await;
+    held.expect("held in time")
+        .expect("the store host holds the blob");
 
     let providers = reader.topology().borrow().providers();
-    let fetched = reader.blobs().fetch(added.hash(), providers).await;
+    let fetched = reader.blobs().fetch(content, providers).await;
     fetched.expect("the blob fetched from the store host");
-    let read = reader.blobs().get_bytes(added.hash()).await;
+    let read = reader.blobs().get_bytes(content.hash).await;
     assert_eq!(read.expect("the blob").as_ref(), b"a page");
 }
 

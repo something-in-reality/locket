@@ -11,11 +11,11 @@ workspace = true
 
 [features]
 # `Builder::loopback` and `test_utils::Locket`: a locket in process, its log and blob store served
-# on loopback.
-test-utils = ["net/test-utils", "log/server", "dep:tempfile"]
+# on loopback, its store host keeping what the log names.
+test-utils = ["net/test-utils", "log/server", "dep:tempfile", "dep:futures-util"]
 
 [dependencies]
-# The blob store a unit adds to, fetches into and tags from.
+# The blob store a unit adds to and fetches into, and what names a blob to keep.
 blob.workspace = true
 # An entry's value.
 bytes.workspace = true
@@ -29,6 +29,8 @@ iroh.workspace = true
 log.workspace = true
 # The unit's endpoint.
 net.workspace = true
+# The log's records `test_utils::Locket`'s store host reads.
+futures-util = { workspace = true, optional = true }
 # The log's store of `test_utils::Locket`.
 tempfile = { workspace = true, optional = true }
 thiserror.workspace = true

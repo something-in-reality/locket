@@ -11,20 +11,20 @@ workspace = true
 
 [dependencies]
 futures-util.workspace = true
-# The report of a failure the collector logs, and the record's format.
+# `Content`'s format.
 identity.workspace = true
 iroh.workspace = true
-# `Prefix`, under which a consumer's tags lie, a path of names as a unit's topics are.
+# The records and entries whose topics name the blobs a store keeps.
 log.workspace = true
 # The endpoint the store is served on and dials from.
 net.workspace = true
 # The store, on disk and in memory, and the protocol that serves it.
 iroh-blobs = { workspace = true, features = ["fs-store"] }
-# The error iroh-blobs' tag requests answer with.
+# The error iroh-blobs' requests answer with.
 irpc.workspace = true
 # The free space of the disk a fetch writes onto.
 rustix.workspace = true
-# A consumer's record of what it keeps, a blob of the store.
+# `Content`, an entry's value.
 serde.workspace = true
 thiserror.workspace = true
 # The wait between dials of a peer whose connection was lost, and the task admitting requests.

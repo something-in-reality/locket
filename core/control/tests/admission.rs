@@ -32,7 +32,7 @@ const HTTP: Alpn = Alpn::from_static("locket/http/1");
 const SSH: Alpn = Alpn::from_static("locket/ssh/1");
 
 /// The protocols a host's endpoint serves to units.
-const OPEN: [Alpn; 3] = [log::ALPN, blob::ALPN, blob::TAG];
+const OPEN: [Alpn; 2] = [log::ALPN, blob::ALPN];
 
 fn name(text: &str) -> Name {
     text.parse().expect("a name")
@@ -111,8 +111,8 @@ impl Fixture {
 }
 
 // Every row of the admission table, by principal: connecting; reaching each protocol of a host's
-// endpoint; appending to each core topic by its rule; appending to and tagging under a granted
-// prefix, and outside it, and tagging under a core topic by its rule; reading any topic, the
+// endpoint; appending to each core topic by its rule; appending to a granted prefix, a blob's
+// entry among it, and outside it; reading any topic, the
 // core's, `declaration`, a granted one and another; fetching a blob; and connecting to a unit on
 // an ALPN its grant serves and on another.
 #[test]
@@ -140,11 +140,6 @@ fn each_principal_is_admitted_to_its_rows_alone() {
             "reach blobs",
             [yes, yes, yes, yes, yes, yes, no],
             Box::new(|a, p| a.reaches(p, &blob::ALPN, &OPEN)),
-        ),
-        (
-            "reach tags",
-            [yes, yes, yes, yes, yes, yes, no],
-            Box::new(|a, p| a.reaches(p, &blob::TAG, &OPEN)),
         ),
         (
             "reach ssh",
@@ -202,29 +197,9 @@ fn each_principal_is_admitted_to_its_rows_alone() {
             Box::new(|a, p| a.appends(p, &topic("runners"))),
         ),
         (
-            "tag granted",
+            "name a blob granted",
             [no, no, no, no, yes, no, no],
-            Box::new(|a, p| a.tags(p, &Prefix::from_static("runner/site"))),
-        ),
-        (
-            "tag other",
-            [no, no, no, no, no, no, no],
-            Box::new(|a, p| a.tags(p, &Prefix::from_static("feed"))),
-        ),
-        (
-            "tag declaration",
-            [yes, no, no, no, no, no, no],
-            Box::new(|a, p| a.tags(p, &control::CLOSURES)),
-        ),
-        (
-            "tag run",
-            [no, no, no, yes, no, no, no],
-            Box::new(|a, p| a.tags(p, &control::RUNS)),
-        ),
-        (
-            "tag under run",
-            [no, no, no, no, no, no, no],
-            Box::new(|a, p| a.tags(p, &Prefix::from_static("run/logs"))),
+            Box::new(|a, p| a.appends(p, &topic("runner/site/blobs/photos"))),
         ),
         (
             "read declaration",
@@ -293,7 +268,7 @@ fn followers_and_endpoints_admit_by_the_table() {
     assert_eq!(follows, [false, false, true, false, false, false, false]);
     let (_admission, admitted) = watch::channel(locket.admission.clone());
     let host = admission::host(admitted, OPEN);
-    for alpn in [admission::ALPN, log::ALPN, blob::TAG, SSH] {
+    for alpn in [admission::ALPN, log::ALPN, blob::ALPN, SSH] {
         let admits = locket.row(|_, p| host.admits(p, &alpn));
         assert_eq!(
             admits,

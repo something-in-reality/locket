@@ -1,8 +1,11 @@
 //! [`Serving`], the requests a store serves, admitted while it is open.
 
+use std::time::Duration;
+
 use iroh::endpoint::Connection;
 use iroh::protocol::{AcceptError, ProtocolHandler as _};
 use iroh_blobs::BlobsProtocol;
+use iroh_blobs::api::TempTag;
 use iroh_blobs::provider::events::{
     AbortReason, EventMask, EventSender, ObserveMode, ProviderMessage, RequestMode, RequestUpdate,
 };
@@ -25,7 +28,8 @@ const EVENTS: EventMask = EventMask {
 /// iroh-blobs serves each request on a task of its own, reading the store until the request
 /// ends, once the request is admitted. A request is admitted while the store is open and tracked
 /// until it ends; [`close`] refuses new ones, closes every connection being served, and returns
-/// once each admitted request has ended, so the store then closes under no reader.
+/// once each admitted request has ended, so the store then closes under no reader. It also holds
+/// the blobs held unnamed ([`Serving::hold`]) until their bound or the close.
 ///
 /// [`close`]: Serving::close
 #[derive(Debug, Clone)]
@@ -99,6 +103,18 @@ impl Serving {
                 Ok(())
             }
         }
+    }
+
+    /// Holds `held` for `bound`, or until [`Serving::close`].
+    pub(crate) fn hold(&self, held: TempTag, bound: Duration) {
+        let closed = self.closed.clone();
+        self.requests.spawn(async move {
+            tokio::select! {
+                () = tokio::time::sleep(bound) => {}
+                () = closed.cancelled() => {}
+            }
+            drop(held);
+        });
     }
 
     /// Refuses new requests, closes every connection being served, and returns once each

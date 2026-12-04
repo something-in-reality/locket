@@ -5,15 +5,15 @@
 //! in the same order. BLAKE3 verifies every blob against that hash as it streams, so a closure's
 //! hash in a record pins every byte of the closure.
 //!
-//! [`add`] adds a store path's closure to an [`blob::Store`] from nix's store; [`install`] adds a
-//! closure to nix's store; [`content`] is a closure as iroh-blobs addresses it, and [`from_hash`]
-//! its inverse.
+//! [`add`] adds a store path's closure to a [`blob::Store`] from nix's store; [`install`] adds a
+//! closure to nix's store. A closure is iroh-blobs content by `control::Closure::content`, which
+//! a store host keeps while a record names it.
 //!
 //! The crate joins `blob`, which knows blobs and hash sequences alone, and `nix`, which knows
-//! stores alone. It alone reads a closure's hash as a hash sequence.
+//! stores alone. It alone reads a closure's layout.
 
 mod closure;
 mod error;
 
-pub use closure::{add, content, from_hash, install};
+pub use closure::{add, install};
 pub use error::{Error, Result};

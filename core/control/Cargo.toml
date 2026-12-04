@@ -19,13 +19,13 @@ hex.workspace = true
 identity.workspace = true
 # The admission handshake's handler.
 iroh.workspace = true
-# A blob a run's log is.
+# A blob a run's log is, and a closure's hash sequence.
 iroh-blobs.workspace = true
 # A diagnostic's time.
 jiff.workspace = true
 # `Record`, `Offset`, `Payload`, `Topic` and `Authorizer`: the log's vocabulary.
 log.workspace = true
-# `Authorizer`, which admission is for the tag protocol.
+# `Kept`, what the core's records name for the store hosts to keep.
 blob.workspace = true
 # `Alpn`, `Admit`, and an operator's endpoint.
 net.workspace = true
