@@ -176,7 +176,7 @@ daemon and a unit each take an `Endpoint` from their credential (`Endpoint::buil
   a peer (`Builder::present`), and to the locket's relay alone as its auth token.
 
 Cryptography is each library's own default: iroh's handshake, rustls's provider, russh's key
-exchange; `locket` installs rustls's ring provider as the process default for the dependencies
+exchange; `locket` installs rustls's aws-lc-rs provider as the process default for the dependencies
 that take one. `net` knows no record: `control::admission` implements `Admit`.
 The log, the blob store and SSH are each one protocol served on a `net` endpoint.
 

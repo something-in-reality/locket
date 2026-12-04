@@ -321,7 +321,7 @@ where
 #[tokio::main]
 async fn main() -> ExitCode {
     // The process's one TLS provider, for the dependencies that take the process default.
-    rustls::crypto::ring::default_provider()
+    rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .expect("no provider is installed before `main`'s");
     // `COMPLETE=<shell> locket` prints the shell's completion script; a shell that sources it

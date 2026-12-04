@@ -7,7 +7,7 @@ use daemon::Cli;
 
 fn main() -> ExitCode {
     // The process's one TLS provider, for the dependencies that take the process default.
-    rustls::crypto::ring::default_provider()
+    rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .expect("no provider is installed before `main`'s");
     clap_complete::CompleteEnv::with_factory(Cli::command).complete();
