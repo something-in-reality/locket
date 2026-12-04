@@ -136,14 +136,14 @@ mod tests {
         let one = host.seal(&[SOURCE], PLAINTEXT);
         assert_eq!(
             hex::encode(one.encode()),
-            "0034db0d594d375a27a45ba81e321c125067eb1ba06f5f30be1d39a9bb58db581ccffce4b976d71e\
-             677ece5935b5d76c04051b909530"
+            "00343e89eb749eadd28493885c54ce08be11dba2276609fe6bef9f56c4c2e81a3a60b8724e22435c\
+             76f2ec9dd694e60937cc55a7d3b4"
         );
         let two = host.seal(&[SOURCE, DESTINATION], PLAINTEXT);
         assert_eq!(
             hex::encode(two.encode()),
-            "003416775b1e4214c5bce882ad56c19387fe07fadb34a2304884b206ad858c4da407962e1c959d51\
-             29e3c72811e8dfadfc506a3ca022"
+            "00347fa5f93d7ea2ca271053e4ae11443f5f8b7c7ac1db9c05ebeeb4d1ad5e0700f549336bb6b20c\
+             12ad19b88eb67d3821323717495b"
         );
         let opened = host.open(&[SOURCE], &one).expect("one part opens");
         assert_eq!(*opened, PLAINTEXT);

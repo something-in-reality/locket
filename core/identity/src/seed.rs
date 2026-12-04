@@ -311,7 +311,7 @@ impl Seed<Host> {
     /// ```
     #[must_use]
     pub fn unit(&self, name: &Name) -> Seed<Unit> {
-        todo!()
+        Seed::new(self.derived(UNIT, name.as_str()))
     }
 
     /// Returns the ed25519 host key the host's sshd presents.
@@ -661,19 +661,27 @@ mod tests {
         text.parse().expect("a DNS label")
     }
 
-    // Computed with Python's `blake3` and `cryptography`; pins both child contexts and the
-    // locket's and host's endpoint key contexts.
+    // Computed with Python's `blake3` and `cryptography`; pins the locket's, host's, unit's and
+    // log's seed contexts and their endpoint key contexts.
     #[test]
     fn derivation_matches_the_known_answer() {
         let locket = fixture::known_root().child(&name("dev"));
         let host = locket.child(&name("dev-3"));
         assert_eq!(
             locket.id().to_string(),
-            "208de09e6948c8f7d7bfe39eec074c41ccb4e248aead2e7b68c5a4923bb4d80b"
+            "aad8bdad1a8c1dc813bc95e5484d1922365c380e137b6f8ea2d35820fd140d9d"
         );
         assert_eq!(
             host.id().to_string(),
-            "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
+            "6f0d4018220de03bbe8c000c77140421d03098d1b7aab9039b92fccbbf136ac1"
+        );
+        assert_eq!(
+            host.unit(&name("runner")).id().to_string(),
+            "d1d6f88725faddd36bfb746c44a553c6b3efe0de78add93003cde3c0171b365e"
+        );
+        assert_eq!(
+            locket.log().id().to_string(),
+            "63de27f615711f75eadd7a9603116e90dbfad39112f08f03da89e320d5bf9999"
         );
     }
 
@@ -685,7 +693,7 @@ mod tests {
             .child(&name("dev-3"));
         assert_eq!(
             *host.derived_secret("admin-password"),
-            "a7b9095086b2cfd2c821e3b5a5f1cb8ff228c35dbc5baea72d7d79055221226e"
+            "f32b1a705d59a370a3b9a23971248d8d03d4223ae6927af4b8f4735f1d40fe0f"
         );
     }
 
@@ -699,11 +707,11 @@ mod tests {
         let key = host.ed25519_key("dkim");
         assert_eq!(
             hex::encode(key.to_bytes()),
-            "d568b002295943ba689b7f02bd60d98b3203639ca6a8b99a3ce8a9da9264987f"
+            "2245113071d0dc5d5e0019e958e72965f89110f73475b34f41ec4b417d03c6e6"
         );
         assert_eq!(
             hex::encode(key.verifying_key().to_bytes()),
-            "557507896c0bf8eff3f2ab3eb048bc6dc44eaf24c51c3d8baab055e187d70a77"
+            "38c04906ae8ba6493f6592cec0f7c748362a41beeaa1e10907327721cc49b777"
         );
         assert_ne!(key.to_bytes(), host.ed25519_key("other").to_bytes());
     }
@@ -853,6 +861,24 @@ mod tests {
                 host.ssh_user_key().public(),
             ];
             prop_assert_eq!(keys.iter().collect::<BTreeSet<_>>().len(), keys.len());
+        }
+
+        // A host's units each have their own endpoint, apart from the host's: the unit's seed
+        // derives under a context of its own.
+        #[test]
+        fn derivation_separates_a_hosts_units(
+            seed in any::<[u8; 32]>(),
+            a in fixture::name(),
+            b in fixture::name(),
+        ) {
+            prop_assume!(a != b);
+            let host = fixture::seed::<Host>(seed);
+            let ids: [PublicKey; 3] = [
+                host.endpoint_key().public(),
+                host.unit(&a).endpoint_key().public(),
+                host.unit(&b).endpoint_key().public(),
+            ];
+            prop_assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), ids.len());
         }
 
         // A locket's signature over one endpoint verifies under its own id alone, and over that

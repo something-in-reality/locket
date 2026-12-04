@@ -47,7 +47,7 @@ use crate::seed::Seed;
 /// # Ok::<(), identity::Error>(())
 /// ```
 #[derive(Debug)]
-pub struct Credential<L> {
+pub struct Credential<L: Level> {
     seed: Seed<L>,
     contents: Contents,
 }
@@ -248,7 +248,10 @@ impl Credential<Host> {
     /// ```
     #[must_use]
     pub fn unit(&self, name: &Name) -> Credential<Unit> {
-        todo!()
+        Credential {
+            seed: self.seed.unit(name),
+            contents: self.contents.clone(),
+        }
     }
 }
 
@@ -293,31 +296,45 @@ mod tests {
     }
 
     // Credentials framed by hand from seeds and ids computed by independent BLAKE3 and Ed25519
-    // implementations: version, host seed, names, locket id, log id, relay.
-    const KNOWN: [&str; 2] = [
-        "00017ff809cce0b0cfcb2ebd5f94d649e73813d45917df89ca7d3d394cc407d4a003646576056465762d33\
-         208de09e6948c8f7d7bfe39eec074c41ccb4e248aead2e7b68c5a4923bb4d80b\
-         faeb64af5f1ca46a1dd03b87b0493da8a7b5b29d04f81cc060c0420134ce758b\
+    // implementations: version, level, seed, names, locket id, log id, relay. The host `dev-3`
+    // of `dev`, then its unit `runner`, each with a relay and without.
+    const KNOWN: [&str; 4] = [
+        "0004486f73748f822e972d5a922dba6b380b09421a67a7e2be286bdb2a5c6b77de446568cd54\
+         03646576056465762d33\
+         aad8bdad1a8c1dc813bc95e5484d1922365c380e137b6f8ea2d35820fd140d9d\
+         63de27f615711f75eadd7a9603116e90dbfad39112f08f03da89e320d5bf9999\
          011a68747470733a2f2f72656c61792e6578616d706c652e6f72672f",
-        "00017ff809cce0b0cfcb2ebd5f94d649e73813d45917df89ca7d3d394cc407d4a003646576056465762d33\
-         208de09e6948c8f7d7bfe39eec074c41ccb4e248aead2e7b68c5a4923bb4d80b\
-         faeb64af5f1ca46a1dd03b87b0493da8a7b5b29d04f81cc060c0420134ce758b\
+        "0004486f73748f822e972d5a922dba6b380b09421a67a7e2be286bdb2a5c6b77de446568cd54\
+         03646576056465762d33\
+         aad8bdad1a8c1dc813bc95e5484d1922365c380e137b6f8ea2d35820fd140d9d\
+         63de27f615711f75eadd7a9603116e90dbfad39112f08f03da89e320d5bf9999\
+         00",
+        "0004556e697430210c3ce9c53ae5d8c73b2e5b8911c48251734cc690aa9fb55a5e204ddb5cd2\
+         03646576056465762d33\
+         aad8bdad1a8c1dc813bc95e5484d1922365c380e137b6f8ea2d35820fd140d9d\
+         63de27f615711f75eadd7a9603116e90dbfad39112f08f03da89e320d5bf9999\
+         011a68747470733a2f2f72656c61792e6578616d706c652e6f72672f",
+        "0004556e697430210c3ce9c53ae5d8c73b2e5b8911c48251734cc690aa9fb55a5e204ddb5cd2\
+         03646576056465762d33\
+         aad8bdad1a8c1dc813bc95e5484d1922365c380e137b6f8ea2d35820fd140d9d\
+         63de27f615711f75eadd7a9603116e90dbfad39112f08f03da89e320d5bf9999\
          00",
     ];
 
-    // Offsets of the host seed, after the version, and of the locket's id, after the seed and
-    // the two names.
-    const SEED: usize = 1;
+    // Offsets of the seed, after the version and the level, and of the locket's id, after the
+    // seed and the two names.
+    const SEED: usize = 1 + 5;
     const LOCKET_ID: usize = SEED + 32 + 4 + 6;
 
-    // `KNOWN`'s host with no relay, its log id that of `dev-1`, the host holding the log.
-    const HOST_LOG: &str = "00017ff809cce0b0cfcb2ebd5f94d649e73813d45917df89ca7d3d394cc407d4a003646576056465762d33\
-         208de09e6948c8f7d7bfe39eec074c41ccb4e248aead2e7b68c5a4923bb4d80b\
-         9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93\
+    // `KNOWN`'s host with no relay, its log id that of `dev-1`, a host.
+    const HOST_LOG: &str = "0004486f73748f822e972d5a922dba6b380b09421a67a7e2be286bdb2a5c6b77de446568cd54\
+         03646576056465762d33\
+         aad8bdad1a8c1dc813bc95e5484d1922365c380e137b6f8ea2d35820fd140d9d\
+         8acfefca47b52507ec24d744a6ebe04909f2f0fa45bec56a7b7d700b1d8e39ef\
          00";
 
     // The credential of host `dev-3` in locket `dev` under the known-answer root.
-    fn known(relay: Option<&str>) -> (Seed<Root>, Credential) {
+    fn known(relay: Option<&str>) -> (Seed<Root>, Credential<Host>) {
         let root = fixture::known_root();
         let names = Names {
             locket: name("dev"),
@@ -332,7 +349,7 @@ mod tests {
     #[test]
     fn credential_naming_the_log_host_reads() {
         let bytes = Zeroizing::new(hex::decode(HOST_LOG).expect("the vector is hex"));
-        let read = Credential::try_from(bytes.as_slice()).expect("the vector decodes");
+        let read = Credential::<Host>::try_from(bytes.as_slice()).expect("the vector decodes");
         let (root, minted) = known(None);
         let host = root.child(&name("dev")).child(&name("dev-1")).id();
         assert_eq!(read.log().as_bytes(), host.as_bytes());
@@ -342,15 +359,13 @@ mod tests {
 
     #[test]
     fn credential_matches_the_known_answer() {
-        for (relay, bytes) in [Some("https://relay.example.org"), None]
-            .into_iter()
-            .zip(KNOWN)
-        {
+        let relays = [Some("https://relay.example.org"), None];
+        for (relay, bytes) in relays.into_iter().zip(&KNOWN[..2]) {
             let (root, credential) = known(relay);
-            assert_eq!(hex::encode(&*credential.to_bytes()), bytes);
+            assert_eq!(hex::encode(&*credential.to_bytes()), *bytes);
 
             let bytes = Zeroizing::new(hex::decode(bytes).expect("the vector is hex"));
-            let read = Credential::try_from(bytes.as_slice()).expect("the vector decodes");
+            let read = Credential::<Host>::try_from(bytes.as_slice()).expect("the vector decodes");
             let locket = root.child(&name("dev"));
             assert_eq!(read.seed().id(), locket.child(&name("dev-3")).id());
             assert_eq!(read.contents.names, credential.contents.names);
@@ -361,6 +376,27 @@ mod tests {
                 read.relay().map(|relay| relay.as_str()),
                 relay.map(|_| "https://relay.example.org/")
             );
+        }
+    }
+
+    // A unit's credential is its host's with the unit's seed, and reads as a unit's alone; a
+    // host's reads as a host's alone.
+    #[test]
+    fn unit_credential_matches_the_known_answer() {
+        let relays = [Some("https://relay.example.org"), None];
+        for (relay, bytes) in relays.into_iter().zip(&KNOWN[2..]) {
+            let (root, host) = known(relay);
+            let unit = host.unit(&name("runner"));
+            assert_eq!(hex::encode(&*unit.to_bytes()), *bytes);
+            let bytes = Zeroizing::new(hex::decode(bytes).expect("the vector is hex"));
+            let read = Credential::<Unit>::try_from(bytes.as_slice()).expect("the vector decodes");
+            let expected = root.child(&name("dev")).child(&name("dev-3")).unit(&name("runner"));
+            assert_eq!(read.seed().id(), expected.id());
+            assert_eq!((read.locket(), read.log()), (host.locket(), host.log()));
+            let refused = Credential::<Host>::try_from(bytes.as_slice());
+            assert!(matches!(refused, Err(Error::Level { .. })), "{refused:?}");
+            let refused = Credential::<Unit>::try_from(host.to_bytes().as_slice());
+            assert!(matches!(refused, Err(Error::Level { .. })), "{refused:?}");
         }
     }
 
@@ -375,7 +411,8 @@ mod tests {
                 host: name(host),
             };
             let minted = Credential::new(&root, names, None);
-            Credential::try_from(minted.to_bytes().as_slice()).expect("the credential decodes")
+            Credential::<Host>::try_from(minted.to_bytes().as_slice())
+                .expect("the credential decodes")
         };
         let (three, four) = (boot("dev-3"), boot("dev-4"));
 
@@ -400,8 +437,12 @@ mod tests {
     #[test]
     fn malformed_bytes_fail_to_decode() {
         let bytes = known(Some("https://relay.example.org")).1.to_bytes();
-        let refused =
-            |bytes: &[u8]| matches!(Credential::try_from(bytes), Err(Error::Decode { .. }));
+        let refused = |bytes: &[u8]| {
+            matches!(
+                Credential::<Host>::try_from(bytes),
+                Err(Error::Decode { .. })
+            )
+        };
 
         // A locket name that is no DNS label: `dev` becomes `Dev`. The name's first byte
         // follows the version, the seed and the name's length.
@@ -424,13 +465,13 @@ mod tests {
     #[test]
     fn read_returns_the_credential_in_a_file() {
         let dir = tempfile::tempdir().expect("a temporary directory");
-        let path = dir.path().join(Credential::NAME);
-        let refusal = Credential::read(&path).expect_err("no file");
+        let path = dir.path().join(Credential::<Host>::NAME);
+        let refusal = Credential::<Host>::read(&path).expect_err("no file");
         assert!(matches!(refusal, Error::Io(_)), "{refusal}");
 
         let credential = known(Some("https://relay.example.org")).1;
         std::fs::write(&path, &*credential.to_bytes()).expect("writing the credential");
-        let read = Credential::read(&path).expect("the credential");
+        let read = Credential::<Host>::read(&path).expect("the credential");
         assert_eq!(read.to_bytes().as_slice(), credential.to_bytes().as_slice());
     }
 
@@ -447,7 +488,7 @@ mod tests {
             let relay = relay.map(|relay| relay.parse().expect("a relay's URL"));
             let minted = Credential::new(&root, names, relay);
             let bytes = minted.to_bytes();
-            let read = Credential::try_from(bytes.as_slice()).expect("the credential decodes");
+            let read = Credential::<Host>::try_from(bytes.as_slice()).expect("the credential decodes");
             prop_assert_eq!(read.seed().id(), minted.seed().id());
             prop_assert_eq!(&read.contents.names, &minted.contents.names);
             prop_assert_eq!(read.locket(), minted.locket());
