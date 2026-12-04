@@ -35,7 +35,7 @@ pub trait Driver: Send + Sync {
     async fn plan(&self, required: &Required) -> Result<Machines>;
 
     /// Makes `change`, which [`Driver::plan`] planned for `host`'s machine, and returns how it
-    /// ended.
+    /// ended, calling `report` with each [`Stage`] it enters.
     ///
     /// A machine it creates or replaces boots `boot`. The machine is read again first: a change
     /// it no longer needs is [`Outcome::Left`].
@@ -50,6 +50,7 @@ pub trait Driver: Send + Sync {
         host: &Name,
         change: &Change,
         boot: Option<Boot<'_>>,
+        report: &mut (dyn FnMut(Stage) + Send),
     ) -> Result<Outcome>;
 
     /// Opens a stream to the machine's SSH server, the way in before it answers on the locket's
@@ -60,6 +61,29 @@ pub trait Driver: Send + Sync {
     /// As [`Driver::plan`]; [`Error::Unreachable`] for a machine the locket's network alone
     /// reaches.
     async fn reach(&self, host: &Host) -> Result<Reach>;
+
+    /// Returns the newest output of the machine's console, which shows why a machine that does
+    /// not answer on the locket's network stopped.
+    ///
+    /// # Errors
+    ///
+    /// As [`Driver::plan`]; [`Error::Unreachable`] for a machine with no console but the
+    /// locket's network.
+    async fn console(&self, host: &Host) -> Result<String>;
+}
+
+/// A stage of a change a driver makes, as `deploy` shows it while it waits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Stage {
+    /// It enters a stage: what it does or waits on, as `uploading the disk`.
+    Enters(String),
+    /// Of the stage's upload, `sent` bytes of `total` are sent.
+    Sent {
+        /// The bytes sent.
+        sent: u64,
+        /// The bytes to send.
+        total: u64,
+    },
 }
 
 /// The machines of a driver's kind, as it plans them.
@@ -113,6 +137,7 @@ impl Driver for Existing {
         _: &Name,
         _: &Change,
         _: Option<Boot<'_>>,
+        _: &mut (dyn FnMut(Stage) + Send),
     ) -> Result<Outcome> {
         Ok(Outcome::Left(String::from(
             "a machine that exists is never changed",
@@ -120,6 +145,12 @@ impl Driver for Existing {
     }
 
     async fn reach(&self, host: &Host) -> Result<Reach> {
+        Err(Error::Unreachable {
+            host: host.name.clone(),
+        })
+    }
+
+    async fn console(&self, host: &Host) -> Result<String> {
         Err(Error::Unreachable {
             host: host.name.clone(),
         })
@@ -153,7 +184,8 @@ mod tests {
         }
     }
 
-    // An existing machine plans no machine, and is reached on the locket's network alone.
+    // An existing machine plans no machine, and is reached on the locket's network alone, which
+    // also carries its console.
     #[tokio::test]
     async fn an_existing_machine_is_never_changed() {
         let driver: Box<dyn Driver> = Box::new(Existing);
@@ -174,5 +206,7 @@ mod tests {
             "{:?}",
             reached.err()
         );
+        let console = driver.console(&host).await;
+        assert!(matches!(console, Err(Error::Unreachable { .. })));
     }
 }

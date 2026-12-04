@@ -7,12 +7,15 @@
 //! - A [`Provider`] plans and applies the changes that hold its accounts to [`Required`]. Each
 //!   [`Plan`] names the [`Requirement`]s it satisfies, and why it does not satisfy the others it
 //!   could; [`Required::unmet`] returns those none does.
-//! - A [`Driver`] plans and makes the machines of its kind as [`Change`]s, and reaches them.
-//!   [`Existing`] is the driver of a machine that exists already. A machine a driver creates
-//!   boots an [`Image`] with the host's credential ([`Boot`]).
+//! - A [`Driver`] plans and makes the machines of its kind as [`Change`]s, reporting each
+//!   [`Stage`] it waits on, and reaches them and their consoles. [`Existing`] is the driver of a
+//!   machine that exists already. A machine a driver creates boots an [`Image`] with the host's
+//!   credential ([`Boot`]).
+//! - [`Sessions`] runs a command on a host of the locket over its SSH, for a driver whose
+//!   machines another host holds.
 //!
-//! Both traits are object-safe through [`async_trait`](mod@async_trait), so `deploy` holds each as a `Box<dyn _>`
-//! by kind, and every future is `Send`.
+//! The traits are object-safe through [`async_trait`](mod@async_trait), so `deploy` holds each as
+//! a `Box<dyn _>` by kind, and every future is `Send`.
 //!
 //! # Examples
 //!
@@ -35,14 +38,16 @@ mod image;
 mod plan;
 mod required;
 mod requirements;
+mod session;
 
 pub use async_trait::async_trait;
-pub use driver::{Boot, Driver, Existing, Machines, Reach, ReadWrite};
+pub use driver::{Boot, Driver, Existing, Machines, Reach, ReadWrite, Stage};
 pub use error::{BoxError, Error, Result};
 pub use image::{Image, volume};
 pub use plan::{Action, Change, Outcome, Plan, Reason, Refused};
 pub use required::{Host, Locket, Required, Requirement, Table};
 pub use requirements::{Bucket, DomainName, Ports, Record, RecordType, Requirements, Value};
+pub use session::{Child, Sessions};
 
 /// Holds accounts outside the locket to what it requires: what a requirement states is made, and
 /// what the provider made for this locket and no requirement states is removed.
