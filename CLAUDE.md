@@ -11,6 +11,216 @@ opened by one key.
 
 A fact a test pins is stated by that test. Update a line here when a change makes it false.
 
+## The rebuild
+
+This section is the target the workspace is being rewritten to. Where it and a later section
+disagree, this section holds; a crate's section is rewritten with the crate. It is a clean break:
+record formats, ALPNs and the crate layout are new, nothing is kept for compatibility, and the
+locket is initialised again at the cutover.
+
+### The model
+
+Locket is the core: one key controls a set of machines and their secrets. Everything a machine
+does beyond that is a module. The core defines the interfaces below and depends on no module; a
+module depends on the core's interfaces and on nothing of another module.
+
+| Core role | Crates |
+|---|---|
+| Key and secrets | `identity` |
+| Declaration to systems | `declaration`, `build`, `nix`, `closure` |
+| Network of hosts | `protocol` (admission, topology), `ssh` |
+| Log and objects | `log`, `object` |
+| Records and decisions | `protocol` |
+| Host agent: join, seat, converge, switch, build, journal, place secrets and unit keys | `agent` |
+| Operator pipeline: diff, deploy, status, build; machine drivers | `deploy`, `machine` |
+| What a module program links | `client` |
+
+| Module | Program | Runs |
+|---|---|---|
+| `runner` | `locket-runner`: wasmtime, the components of a host's apps | on a host, one unit |
+| `gateway` | `locket-gateway`: HTTPS by ACME and TCP listeners, over iroh to their hosts | on a host, one unit |
+| `accounts` | provider accounts: DNS, buckets, cloud machines | with the key, a step of `deploy` |
+
+The directory layout states the rule: `core/<crate>`, `modules/<module>`, `bin/locket`,
+`bin/launcher`. `bin/locket` is the composition: it links the core and, behind cargo features on
+by default, the operator-side modules (`accounts`). The check `core` builds and tests the
+workspace with `modules/` deleted and `bin/locket` built with no default features. A module is
+deleted by deleting its directory and its feature.
+
+### Principals and grants
+
+A principal is an ed25519 endpoint id. Three kinds exist:
+
+| Principal | Key | Named in |
+|---|---|---|
+| Host | `Seed<Host>` | the `Declaration`'s topology |
+| Unit: a module's program on a host | `Seed<Host>::unit(name)`, derived from the host's seed by the unit's name | the `Declaration`'s grants |
+| Operator: a `locket` process | its own key, signed by the locket's key | the admission handshake |
+
+A unit's public id is computed by `locket` at deploy from the host's seed, as a host's is, and the
+agent places the unit's key as the systemd credential `key` of that unit. No unit holds the host's
+seed.
+
+A grant is what a unit may do, stated by its module's NixOS options and carried in the
+`Declaration`:
+
+```rust
+pub struct Grant {
+    pub host: Id<Host>,
+    pub unit: Name,
+    pub id: EndpointId,
+    /// Topic prefixes the unit appends to, each `<module>/...`.
+    pub append: Vec<Prefix>,
+    /// Topic prefixes the unit reads; its `append` prefixes are read too.
+    pub read: Vec<Prefix>,
+    /// The blob prefix the unit tags under (`object::Prefix`), if it keeps blobs.
+    pub blobs: Option<object::Prefix>,
+    /// The ALPNs the unit's endpoint accepts from the locket's principals.
+    pub serves: Vec<Alpn>,
+}
+```
+
+The log, the blob store and every endpoint decide from the newest `Declaration` alone
+(`protocol::Admission`): a host admits hosts, operators and granted units; a record is appended by
+a principal its topic admits; a unit's endpoint accepts only the ALPNs its grant names. There is no
+table of topics in the core beyond its own.
+
+Topics are namespaced. The core's are bare names: `declaration`, `deploy`, `status`, `progress`,
+`diagnostic`, `job`, `run`. A module's are `<module>/<rest>` and only a grant admits their writers.
+`runner`'s are `runner/<app>/<topic>`, `runner/<app>/position` and `runner/load`. A module's record
+types live in the module's crate; `protocol` holds the core's.
+
+### The module interface
+
+One interface, two bindings.
+
+WIT (`modules/runner/wit/locket/`) is the definition. A component imports what its app's file
+grants and nothing else; wasmtime's sandbox is the isolation, and one runner per host holds every
+component of the host, each with its own store limits and epoch deadline.
+
+```wit
+package locket:module@1.0.0;
+
+interface types {
+    record blob { hash: list<u8> }
+    variant refusal { retry(string), reject(string) }
+}
+
+/// Content-addressed blobs of the locket.
+interface blobs {
+    use types.{blob};
+    variant refused { unnamed, unavailable }
+    read: async func(blob: blob) -> result<stream<u8>, refused>;
+    add: async func(data: stream<u8>) -> blob;
+}
+
+/// A stream to a service of a host of the locket, by the host's name and the service's ALPN.
+/// Granted per app; the north star's path for a gateway written as a component.
+interface network {
+    variant refused { not-granted, unreachable(string) }
+    connect: async func(host: string, service: string)
+        -> result<tuple<stream<u8>, stream<u8>>, refused>;
+}
+
+/// Every component: blobs, and the typed topics of its own package.
+world module {
+    import blobs;
+}
+```
+
+An app's topics stay interfaces of its package `<app>:topics`, each
+`handle: async func(key: list<u8>, value: option<T>, blobs: list<blob>) -> result<_, refusal>`:
+an exported topic is handed each record once, in order; an imported topic appends. HTTP is
+`wasi:http/service`. `wasi:sockets` and outgoing `wasi:http` are linked only where the app's file
+grants them. The runner keeps positions and blobs; an app holds only logic and depends on nothing
+of locket but this package's version.
+
+Rust (`core/client`) is the same interface for a native program, used only by programs the
+declaration names as units:
+
+```rust
+/// A unit's place in the locket: its endpoint under its own key, the log and the blob store.
+pub struct Client { /* endpoint, log, blobs, topology */ }
+
+impl Client {
+    /// Joins from the unit's systemd credentials: `key`, and `locket`, the locket's id, relay and
+    /// log address.
+    pub async fn from_credentials() -> Result<Client>;
+    pub fn log(&self) -> &log::Log;            // fold, fold_on, Writer::commit: as `log` gives them
+    pub fn blobs(&self) -> &object::Store;     // fetch, add, tag under the unit's prefix
+    pub fn endpoint(&self) -> &iroh::Endpoint; // dial a host's or unit's ALPN; accept its own
+    pub fn topology(&self) -> watch::Receiver<Topology>; // hosts, units and their ids, kept current
+}
+```
+
+A native module is a binary with a `main` that calls `Client::from_credentials`, a NixOS module
+that installs it as one systemd unit, and its record types. It runs as its own user, never root.
+
+### What a module states to the core
+
+NixOS options, the whole surface between a module and the core:
+
+```nix
+locket.units.<name> = {
+  append = [ "gateway/" ];        # topic prefixes
+  read = [ ];
+  blobs = null;                   # or a prefix
+  serves = [ "locket/http/1" ];   # ALPNs
+};
+systemd.services.<unit>.secrets.<name> = "sealed" | "derived" | "ed25519" | "p256";
+locket.persistence.{directories,files,exclude}   # what the unit keeps across boots
+locket.requires = {                              # what the host needs from outside the locket
+  names = [ "hello.example.com" ];               # a DNS name resolving to this host
+  buckets.<name> = { ... };                      # a bucket the named unit reaches
+  ports = [ 443 ];                               # a port reachable from the internet
+};
+```
+
+`locket.requires` is the one document between the core and the accounts module
+(`build::Requirements`, per host, carried in the `Declaration`): the core states what is required
+in its own terms and never names a provider; `accounts` reads it and the files of `accounts/` and
+satisfies it. `accounts` runs with the key today; reading the same document from the log is what
+running it as a unit later needs, so nothing of it is passed any other way.
+
+A locket ships its modules as flake outputs (`locket.modules.<name>`), each a NixOS module setting
+the options above and its own (`locket.gateway.domains`, `locket.runner.apps`). A declaration
+enables one by importing it in a module of its own tree. The locket's file names hosts, the core's
+roles (`store`, `builder`) and each host's modules, and nothing of a module's.
+
+### Machines
+
+A machine is made to exist by a driver, `machine::Driver`:
+
+```rust
+#[async_trait]
+pub trait Driver {
+    /// The places this driver makes machines, as `[hosts.<name>] machine = { <kind> = ... }`.
+    const KIND: &'static str;
+    async fn observe(&self, host: &Host) -> Result<Option<Machine>>;
+    async fn create(&self, host: &Host, image: &Image, credential: &Credential) -> Result<Machine>;
+    async fn reach(&self, host: &Host) -> Result<Reach>;
+}
+```
+
+The core holds the trait and the driver of a machine that exists already. `accounts` implements
+Google Cloud's; the hypervisor's guest driver is the hypervisor's. `bin/locket` registers the
+drivers its features link.
+
+### Order of work
+
+Interfaces first, then what stands on them; each crate is written fresh against this section with
+a line target, and the crate it replaces is deleted in the same change.
+
+1. `protocol`: principals, `Grant`, `Admission` from the `Declaration` alone, the core's records,
+   topic namespaces. `client`. `machine`.
+2. `declaration` and `build`: `locket.units`, `locket.requires`, modules as flake outputs; every
+   provider's grammar and every module's options leave the core.
+3. `agent`: the daemon without apps or the gateway, placing unit keys. `deploy` on drivers and
+   `Requirements`, `accounts` a feature.
+4. `modules/runner`, `modules/gateway`, `modules/accounts`, each on `client` alone.
+5. The check `core`; an in-process locket of an agent, a runner and a gateway on separate
+   endpoints; the declaration repository rewritten; the cutover.
+
 ## Intent
 
 One key owns one person's lockets. Three measures decide a design, in order:
