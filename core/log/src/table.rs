@@ -162,19 +162,17 @@ impl Table {
         Subscription::new(&log.timeout(None), self.topic.clone()).records::<Entry>()
     }
 
-    /// Appends `value` as `key`'s, and returns its offset once the table holds it.
-    async fn put(&self, key: &str, value: Option<Bytes>) -> Result<Offset> {
-        let entry = Entry {
-            key: key.to_owned(),
-            value,
-        };
-        let mut batch = Batch::new();
-        batch.put_on(self.topic.clone(), &entry);
-        let offset = self.writer.commit(&batch).await?.start;
+    /// Returns once the table holds the entry at `offset`, an entry of its topic, as of a
+    /// [`Batch`] committed to it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::TimedOut`] if the fold does not reach `offset` within the log's timeout, and
+    /// [`Error::Ended`] if the fold ends first.
+    pub async fn held(&self, offset: Offset) -> Result<()> {
         let mut folded = self.folded.clone();
         let held = folded.wait_for(|folded| folded.end >= Some(offset));
-        let bound = self.log.bound();
-        let held = match bound {
+        let held = match self.log.bound() {
             Some(bound) => {
                 tokio::time::timeout(bound, held)
                     .await
@@ -185,9 +183,21 @@ impl Table {
             }
             None => held.await,
         };
-        held.map_err(|_| Error::Ended {
+        held.map(drop).map_err(|_| Error::Ended {
             topic: self.topic.clone(),
-        })?;
+        })
+    }
+
+    /// Appends `value` as `key`'s, and returns its offset once the table holds it.
+    async fn put(&self, key: &str, value: Option<Bytes>) -> Result<Offset> {
+        let entry = Entry {
+            key: key.to_owned(),
+            value,
+        };
+        let mut batch = Batch::new();
+        batch.put_on(self.topic.clone(), &entry);
+        let offset = self.writer.commit(&batch).await?.start;
+        self.held(offset).await?;
         Ok(offset)
     }
 }
