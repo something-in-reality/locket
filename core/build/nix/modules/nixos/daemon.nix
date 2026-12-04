@@ -16,10 +16,12 @@ in
     systemd.services.locket = {
       description = "locket";
       wantedBy = [ "multi-user.target" ];
-      # The process reads none of the host's secrets, which locket-secrets.service opens. It waits
-      # for no network: its endpoint binds every address and follows the network as it comes up;
-      # it stops before the network does.
-      after = [ "network.target" ];
+      # The process reads none of the host's secrets, which locket-secrets.service opens. It starts
+      # once the network is online, where dhcpcd holds an address and its routes, so a Compute
+      # Engine instance's metadata server answers its first request; it stops before the network
+      # does.
+      wants = [ "network-online.target" ];
+      after = [ "network-online.target" ];
       # A switch that changes the unit restarts it in place, so the process is down for its
       # restart alone.
       stopIfChanged = false;
