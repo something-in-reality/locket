@@ -258,38 +258,19 @@ mod tests {
     use iroh::{Endpoint, RelayMode};
     use log::server::Server;
     use log::{Batch, Log, Offset, Payload as _, Record};
+    use nix::test_utils::TempStore;
     use nix::{Derivation, StorePath};
     use protocol::{Build, Deploys, Progress, Roles, Statuses, Topology};
     use tokio::sync::watch;
 
     use super::*;
 
-    /// A store in a temporary directory, the daemon serving it over its standard streams, and its
-    /// root.
-    struct TestStore {
-        daemon: Daemon,
-        root: PathBuf,
-        _dir: tempfile::TempDir,
-    }
-
-    impl TestStore {
-        async fn new() -> TestStore {
-            let dir = tempfile::tempdir().expect("a directory");
-            let root = dir.path().canonicalize().expect("the directory's path");
-            TestStore {
-                daemon: Daemon::spawn(&root).await.expect("the daemon"),
-                root,
-                _dir: dir,
-            }
-        }
-
-        /// Instantiates a derivation named `name` whose builder runs `script`.
-        async fn derivation(&self, name: &str, script: &str) -> Derivation<System> {
-            let expression = format!(
-                r#"derivation {{ name = "{name}"; system = builtins.currentSystem; builder = "/bin/sh"; args = [ "-c" "{script}" ]; }}"#
-            );
-            nix::test_utils::instantiate(&self.root, &expression)
-        }
+    /// Instantiates into `store` a derivation named `name` whose builder runs `script`.
+    fn derivation(store: &TempStore, name: &str, script: &str) -> Derivation<System> {
+        let expression = format!(
+            r#"derivation {{ name = "{name}"; system = builtins.currentSystem; builder = "/bin/sh"; args = [ "-c" "{script}" ]; }}"#
+        );
+        nix::test_utils::instantiate(store.root(), &expression)
     }
 
     /// Returns the key of `seed`.
@@ -420,7 +401,7 @@ mod tests {
         };
         let build = Build {
             derivation: nix::test_utils::derivation(path(".drv"), path("")),
-            closure: Closure::from(*iroh_blobs::Hash::new(b"built").as_bytes()),
+            closure: closure::from_hash(iroh_blobs::Hash::new(b"built")),
             builder: Some(builder),
         };
         let payload =
@@ -503,11 +484,13 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs this machine's nix daemon to build"]
     async fn reconcile_leaves_a_build_the_newest_declaration_no_longer_names() {
-        let mut builder_store = TestStore::new().await;
+        let mut builder_store = TempStore::new().await;
         let (builder, slow) = (id(1), id(2));
-        let sleeps = builder_store
-            .derivation("locket-builder-sleeps", "while :; do :; done")
-            .await;
+        let sleeps = derivation(
+            &builder_store,
+            "locket-builder-sleeps",
+            "while :; do :; done",
+        );
         let topology = Topology::new(
             [("builder", builder), ("slow", slow)]
                 .into_iter()
@@ -518,7 +501,7 @@ mod tests {
         .expect("a topology");
         let build = Build {
             derivation: sleeps,
-            closure: Closure::from(*iroh_blobs::Hash::new(b"sleeps").as_bytes()),
+            closure: closure::from_hash(iroh_blobs::Hash::new(b"sleeps")),
             builder: Some(builder),
         };
         let declaration = |offset: u64, builds: BTreeMap<Id<Host>, Build>| Record {
@@ -595,16 +578,12 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs this machine's nix daemon to build"]
     async fn reconcile_installs_builds_and_deploys_each_unbuilt_host() {
-        let mut process = TestStore::new().await;
-        let mut builder_store = TestStore::new().await;
+        let mut process = TempStore::new().await;
+        let mut builder_store = TempStore::new().await;
         let (builder, built, failing, held) = (id(1), id(2), id(3), id(4));
-        let succeeds = process
-            .derivation("locket-builder-succeeds", "echo built > $out")
-            .await;
-        let fails = process.derivation("locket-builder-fails", "exit 1").await;
-        let in_store = builder_store
-            .derivation("locket-builder-held", "echo held > $out")
-            .await;
+        let succeeds = derivation(&process, "locket-builder-succeeds", "echo built > $out");
+        let fails = derivation(&process, "locket-builder-fails", "exit 1");
+        let in_store = derivation(&builder_store, "locket-builder-held", "echo held > $out");
         let out_link = tempfile::tempdir().expect("a directory");
         in_store
             .build(
@@ -661,7 +640,7 @@ mod tests {
                         held,
                         assigned(
                             &in_store,
-                            Closure::from(*iroh_blobs::Hash::new(b"held").as_bytes()),
+                            closure::from_hash(iroh_blobs::Hash::new(b"held")),
                         ),
                     ),
                 ]),

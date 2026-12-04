@@ -8,14 +8,11 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_with::SerializeDisplay;
 
-use crate::command::{nix, run};
-use crate::derivation::{Derivation, Output};
+use crate::command::{NO_IMPORT_FROM_DERIVATION, nix, run};
+use crate::derivation::{Derivation, OUT, Output};
 use crate::error::{Error, Result};
-use crate::store_path::{STORE_DIR, StorePath};
+use crate::store_path::StorePath;
 use crate::tree::Tree;
-
-/// The output of a derivation that locket evaluates.
-const OUT: &str = "out";
 
 /// A flake reference, as `github:NixOS/nixpkgs/nixos-unstable`.
 ///
@@ -65,7 +62,7 @@ impl FlakeRef {
         let mut command = nix();
         command
             .args(["derivation", "show"])
-            .args(["--option", "allow-import-from-derivation", "false"])
+            .args(NO_IMPORT_FROM_DERIVATION)
             .arg(format!("{self}#{attribute}"));
         let Shown { derivations } = run(&mut command, &[]).await?.json()?;
         let mut derivations = derivations.into_iter();
@@ -96,7 +93,7 @@ impl FlakeRef {
         let mut command = nix();
         command
             .args(["eval", "--json"])
-            .args(["--option", "allow-import-from-derivation", "false"])
+            .args(NO_IMPORT_FROM_DERIVATION)
             .arg(format!("{self}#{attribute}"))
             .args(["--apply", function]);
         run(&mut command, &[]).await?.json()
@@ -105,7 +102,10 @@ impl FlakeRef {
 
 /// Returns the store path `text` names, relative to the store or absolute.
 fn store_path(text: &str) -> Result<StorePath> {
-    Path::new(STORE_DIR).join(text).to_string_lossy().parse()
+    Path::new(StorePath::DIR)
+        .join(text)
+        .to_string_lossy()
+        .parse()
 }
 
 /// What `nix derivation show` prints: each derivation it evaluates, by its `.drv`'s name.

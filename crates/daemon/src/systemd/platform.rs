@@ -386,7 +386,7 @@ mod tests {
     use log::Batch;
     use log::server::Server;
     use nix::StorePath;
-    use protocol::{Build, Closure, Declaration, Deploy, Folds, Roles, Topology};
+    use protocol::{Build, Declaration, Deploy, Folds, Roles, Topology};
 
     use std::sync::Arc;
     use std::time::Duration;
@@ -645,7 +645,7 @@ mod tests {
                     drv_path.parse().expect("a store path"),
                     target.store_path().clone(),
                 ),
-                closure: Closure::from(*iroh_blobs::Hash::new(b"derivation").as_bytes()),
+                closure: closure::from_hash(iroh_blobs::Hash::new(b"derivation")),
                 builder: Some(self.host),
             };
             let hosts = BTreeMap::from([(name, self.host)]);
@@ -676,7 +676,7 @@ mod tests {
             let deploy = Deploy {
                 host: self.host,
                 declaration: declaration.offset,
-                result: Ok(Closure::from(*iroh_blobs::Hash::new(b"system").as_bytes())),
+                result: Ok(closure::from_hash(iroh_blobs::Hash::new(b"system"))),
             };
             let appended = self.log().writer().commit(Batch::new().put(&deploy)).await;
             appended.expect("the deploy");
@@ -719,10 +719,7 @@ mod tests {
 
     /// Returns two directories this machine's store holds, as the systems of a test.
     fn systems() -> (PathBuf, PathBuf) {
-        let mut held = fs_err::read_dir("/nix/store")
-            .expect("this machine's store")
-            .map(|entry| entry.expect("an entry").path())
-            .filter(|path| path.is_dir() && path.to_string_lossy().parse::<StorePath>().is_ok());
+        let mut held = nix::test_utils::held_directories();
         let first = held.next().expect("a store path");
         (first, held.next().expect("a second store path"))
     }

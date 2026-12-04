@@ -107,8 +107,7 @@ mod tests {
     use iroh::endpoint::presets;
     use iroh::protocol::Router;
     use iroh::{Endpoint, RelayMode, SecretKey};
-    use iroh_blobs::hashseq::HashSeq;
-    use iroh_blobs::{BlobFormat, Hash, HashAndFormat};
+    use iroh_blobs::{Hash, HashAndFormat};
     use protocol::{Deploys, Statuses};
     use tokio::sync::watch;
 
@@ -139,15 +138,14 @@ mod tests {
             .temp_tag()
             .await
             .expect("a blob");
-        let sequence: HashSeq = [blob.hash()].into_iter().collect();
         let root = store
-            .add_bytes_with_opts((sequence.into_inner(), BlobFormat::HashSeq))
+            .add_hash_seq([blob.hash()])
             .temp_tag()
             .await
             .expect("a hash sequence");
-        let closure = Closure::from(*root.hash().as_bytes());
+        let closure = closure::from_hash(root.hash());
         store
-            .tag(&PREFIX, [HashAndFormat::hash_seq(root.hash())])
+            .tag(&PREFIX, [closure::content(closure)])
             .await
             .expect("the closure tagged");
         let router = Router::builder(endpoint.clone())

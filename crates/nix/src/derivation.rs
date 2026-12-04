@@ -12,8 +12,8 @@ use crate::log::Building;
 use crate::log::Builds;
 use crate::store_path::StorePath;
 
-/// The output of a derivation that locket builds.
-const OUT: &str = "out";
+/// The output of a derivation that locket evaluates and builds.
+pub(crate) const OUT: &str = "out";
 
 /// What building a derivation produces.
 ///

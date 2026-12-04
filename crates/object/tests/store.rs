@@ -2,40 +2,27 @@
 //! and outlives its publisher, and a store that was killed fetches again what its files lack.
 //! Each store is served on an iroh endpoint on loopback with relays disabled.
 
-use std::path::{Path, PathBuf};
+mod common;
+
+use std::path::Path;
 use std::time::Duration;
 
 use iroh::address_lookup::memory::MemoryLookup;
 use iroh::endpoint::presets;
 use iroh::protocol::{ProtocolHandler, Router};
 use iroh::{Endpoint, RelayMode, SecretKey};
+use iroh_blobs::api::TempTag;
 use iroh_blobs::get::request::get_blob;
-use iroh_blobs::hashseq::HashSeq;
-use iroh_blobs::{BlobFormat, Hash, HashAndFormat};
+use iroh_blobs::{Hash, HashAndFormat};
 use object::{Error, Prefix, Store};
-use tempfile::TempDir;
+
+use self::common::{directory, generate};
 
 /// The prefix the stores tag under: a consumer's own.
 const MODELS: Prefix = Prefix::from_static("model");
 
 /// The size of the file a store publishes: a model's, hundreds of megabytes.
 const FILE: usize = 300 << 20;
-
-/// Returns `size` bytes of the keyed BLAKE3 output stream of `seed`.
-fn generate(seed: u8, size: usize) -> Vec<u8> {
-    let mut bytes = vec![0; size];
-    blake3::Hasher::new_keyed(&[seed; 32])
-        .finalize_xof()
-        .fill(&mut bytes);
-    bytes
-}
-
-/// Returns a new directory and its canonical path.
-fn directory() -> (TempDir, PathBuf) {
-    let dir = tempfile::tempdir().expect("a directory");
-    let root = dir.path().canonicalize().expect("the directory's path");
-    (dir, root)
-}
 
 /// Binds an endpoint under the key of `seed` on loopback alone, with relays disabled, finding
 /// others through `lookup`, which finds it.
@@ -271,9 +258,8 @@ async fn a_store_stopped_during_a_get_closes_after_it() {
         let blob = store.add_bytes(generate(seed, 64 << 10));
         held.push(blob.temp_tag().await.expect("a blob"));
     }
-    let sequence: HashSeq = held.iter().map(|held| held.hash()).collect();
     let root = store
-        .add_bytes_with_opts((sequence.into_inner(), BlobFormat::HashSeq))
+        .add_hash_seq(held.iter().map(TempTag::hash))
         .temp_tag()
         .await
         .expect("a hash sequence");
@@ -348,9 +334,8 @@ async fn store_that_was_not_shut_down_says_so_and_fetches_again() {
         let blob = publisher_store.add_bytes(generate(seed, 64 << 10));
         held.push(blob.temp_tag().await.expect("a blob"));
     }
-    let sequence: HashSeq = held.iter().map(|held| held.hash()).collect();
     let root = publisher_store
-        .add_bytes_with_opts((sequence.into_inner(), BlobFormat::HashSeq))
+        .add_hash_seq(held.iter().map(TempTag::hash))
         .temp_tag()
         .await
         .expect("a hash sequence");

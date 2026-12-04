@@ -46,6 +46,8 @@ mod error;
 mod gateway;
 mod origin;
 mod tcp;
+#[cfg(any(test, feature = "test-utils"))]
+pub mod test_utils;
 mod tls;
 
 use std::convert::Infallible;
@@ -94,6 +96,16 @@ where
     B::Error: Into<BodyError>,
 {
     body.map_err(Into::into).boxed_unsync()
+}
+
+/// Returns the domain `request` names, without a port: its URI's host when the request target is
+/// in absolute form, which RFC 9112 makes the target's host over `Host`, and else its `Host`
+/// header's.
+fn domain<B>(request: &http::Request<B>) -> Option<&str> {
+    request.uri().host().or_else(|| {
+        let host = request.headers().get(http::header::HOST)?.to_str().ok()?;
+        host.split(':').next()
+    })
 }
 
 /// Returns a response of `status` whose body is `text`, one line.

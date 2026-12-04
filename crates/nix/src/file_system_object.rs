@@ -23,7 +23,7 @@ const MAGIC: &str = "nix-archive-1";
 /// use nix::FileSystemObject;
 ///
 /// let tree = FileSystemObject::Directory(BTreeMap::from([
-///     ("README".into(), FileSystemObject::Regular { executable: false, contents: b"hello\n".to_vec() }),
+///     ("README".into(), FileSystemObject::regular("hello\n")),
 ///     ("link".into(), FileSystemObject::Symlink { target: "README".into() }),
 /// ]));
 /// assert!(matches!(tree, FileSystemObject::Directory(entries) if entries.len() == 2));
@@ -47,6 +47,15 @@ pub enum FileSystemObject {
 }
 
 impl FileSystemObject {
+    /// Returns a regular file, not executable, holding `contents`.
+    #[must_use]
+    pub fn regular(contents: impl Into<Vec<u8>>) -> Self {
+        FileSystemObject::Regular {
+            executable: false,
+            contents: contents.into(),
+        }
+    }
+
     /// Returns the object's NAR, entries in the order of their names' bytes.
     pub(crate) fn to_nar(&self) -> Vec<u8> {
         let mut nar = Vec::new();
@@ -106,10 +115,7 @@ mod tests {
     // The NAR of a file, as `nix hash path` of a file holding `hello\n` hashes it.
     #[test]
     fn regular_file_hashes_as_nix_hashes_it() {
-        let file = FileSystemObject::Regular {
-            executable: false,
-            contents: b"hello\n".to_vec(),
-        };
+        let file = FileSystemObject::regular("hello\n");
         let hash = NarHash::from(<[u8; 32]>::from(Sha256::digest(file.to_nar())));
         assert_eq!(
             hash.to_string(),

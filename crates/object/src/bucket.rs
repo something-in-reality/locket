@@ -12,7 +12,6 @@ use bytes::Bytes;
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use identity::{Backoff, Report};
 use iroh_blobs::api::TempTag;
-use iroh_blobs::hashseq::HashSeq;
 use iroh_blobs::protocol::GetRequest;
 use iroh_blobs::{Hash, HashAndFormat};
 use object_store::client::{ClientOptions, HttpClient, HttpConnector};
@@ -42,7 +41,7 @@ const PART: usize = 8 << 20;
 const PARTS: usize = 4;
 
 /// The blobs uploaded or restored at once.
-const BLOBS_AT_ONCE: usize = 8;
+pub(crate) const BLOBS_AT_ONCE: usize = 8;
 
 /// The wait before a failed upload or reconcile is tried again the first time; each failure
 /// after doubles it, up to [`LONGEST`].
@@ -98,6 +97,12 @@ pub struct Bucket {
 impl Bucket {
     /// The free space a store keeps by default: 5 GiB.
     pub const MIN_FREE: u64 = 5 << 30;
+
+    /// Returns the key of the blob `hash`: `blobs/<hash>`, in hex.
+    #[must_use]
+    pub fn key(hash: Hash) -> Path {
+        Path::from(BLOBS).join(hash.to_hex().as_str())
+    }
 
     /// Returns the bucket `store`, keeping [`Bucket::MIN_FREE`] free.
     #[must_use]
@@ -242,10 +247,10 @@ impl Backing {
         let mut held = Vec::new();
         let restored = async {
             held.push(self.hold(request.hash).await?);
-            if request.ranges.is_blob() || !self.complete(request.hash).await? {
+            if request.ranges.is_blob() || !kept::complete(&self.blobs, request.hash).await? {
                 return Ok(());
             }
-            let sequence = self.sequence(request.hash).await?;
+            let sequence = kept::sequence(&self.blobs, request.hash).await?;
             let mut listed = Vec::new();
             for (offset, _) in request.ranges.iter_non_empty_infinite() {
                 let Some(index) = offset.checked_sub(1) else {
@@ -305,12 +310,12 @@ impl Backing {
     /// - [`Error::Mismatch`] if the object's BLAKE3 is not `hash`.
     /// - [`Error::Store`] or [`Error::Disk`] if the store or its disk fails.
     pub(crate) async fn restore(&self, hash: Hash) -> Result<()> {
-        if self.complete(hash).await? {
+        if kept::complete(&self.blobs, hash).await? {
             return Ok(());
         }
         let started = Instant::now();
         let timeout = |limit| Error::Timeout { hash, limit };
-        let got = match tokio::time::timeout(RESTORE, self.bucket.get(&key(hash))).await {
+        let got = match tokio::time::timeout(RESTORE, self.bucket.get(&Bucket::key(hash))).await {
             Err(_) => return Err(timeout(RESTORE)),
             Ok(Ok(got)) => got,
             Ok(Err(object_store::Error::NotFound { .. })) => return Ok(()),
@@ -341,11 +346,8 @@ impl Backing {
 
     /// Uploads what the bucket lacks of `content` that the store holds whole.
     async fn upload_content(&self, content: HashAndFormat) -> Result<()> {
-        let mut blobs = vec![content.hash];
-        if content.format.is_hash_seq() && self.complete(content.hash).await? {
-            blobs.extend(self.sequence(content.hash).await?);
-        }
-        self.upload_all(blobs).await
+        let reached = kept::reach(&self.blobs, &BTreeSet::from([content])).await?;
+        self.upload_all(reached).await
     }
 
     /// Uploads each of `hashes` the bucket lacks and the store holds whole, [`BLOBS_AT_ONCE`] at
@@ -375,11 +377,11 @@ impl Backing {
     /// - [`Error::Bucket`] if the bucket fails.
     /// - [`Error::Store`] if the store fails.
     pub(crate) async fn upload(&self, hash: Hash) -> Result<()> {
-        if self.uploaded(hash) || !self.complete(hash).await? {
+        if self.uploaded(hash) || !kept::complete(&self.blobs, hash).await? {
             return Ok(());
         }
         let _uploading = self.cache.uploading();
-        let key = key(hash);
+        let key = Bucket::key(hash);
         let mut reader = self.blobs.reader(hash);
         let first = part(&mut reader).await?;
         if first.len() < PART {
@@ -448,16 +450,6 @@ impl Backing {
         let contents = kept::contents(&self.blobs).await?;
         let reached = kept::reach(&self.blobs, &contents).await?;
         self.upload_all(reached).await
-    }
-
-    /// Returns whether the store holds the blob `hash` whole.
-    async fn complete(&self, hash: Hash) -> Result<bool> {
-        kept::complete(&self.blobs, hash).await
-    }
-
-    /// Returns the hash sequence the store holds at `hash`.
-    async fn sequence(&self, hash: Hash) -> Result<HashSeq> {
-        kept::sequence(&self.blobs, hash).await
     }
 }
 
@@ -560,11 +552,6 @@ async fn sleep_until(due: Option<Instant>) {
     }
 }
 
-/// Returns the key of the blob `hash`: `blobs/<hash>`, in hex.
-fn key(hash: Hash) -> Path {
-    Path::from(BLOBS).join(hash.to_hex().as_str())
-}
-
 /// Reads the next [`PART`] of `reader`, shorter at its end and empty past it.
 async fn part(reader: &mut (impl tokio::io::AsyncRead + Unpin)) -> Result<Bytes> {
     let mut part = Vec::with_capacity(PART);
@@ -577,6 +564,7 @@ async fn part(reader: &mut (impl tokio::io::AsyncRead + Unpin)) -> Result<Bytes>
 mod tests {
     use futures_util::stream::BoxStream;
     use iroh_blobs::api::blobs::BlobStatus;
+    use iroh_blobs::hashseq::HashSeq;
     use iroh_blobs::store::mem::MemStore;
     use object_store::memory::InMemory;
     use object_store::{
@@ -600,7 +588,7 @@ mod tests {
     async fn put(bucket: &InMemory, bytes: &'static [u8]) -> Hash {
         let hash = Hash::new(bytes);
         bucket
-            .put(&key(hash), Bytes::from_static(bytes).into())
+            .put(&Bucket::key(hash), Bytes::from_static(bytes).into())
             .await
             .expect("uploaded");
         hash
@@ -610,7 +598,7 @@ mod tests {
     async fn holds(bucket: &InMemory, hashes: &[Hash]) -> Vec<bool> {
         let mut held = Vec::new();
         for hash in hashes {
-            held.push(bucket.head(&key(*hash)).await.is_ok());
+            held.push(bucket.head(&Bucket::key(*hash)).await.is_ok());
         }
         held
     }
@@ -754,7 +742,7 @@ mod tests {
         let bytes = vec![7; 64 << 10];
         let hash = Hash::new(&bytes);
         bucket
-            .put(&key(hash), bytes.clone().into())
+            .put(&Bucket::key(hash), bytes.clone().into())
             .await
             .expect("uploaded");
         for stall in [Stall::Answer, Stall::Body] {

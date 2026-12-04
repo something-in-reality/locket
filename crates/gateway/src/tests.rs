@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use bytes::Bytes;
 use futures_util::FutureExt as _;
@@ -19,14 +19,12 @@ use proxy_header::io::ProxiedStream;
 use proxy_header::{ParseConfig, ProxyHeader};
 use rustls::NamedGroup;
 use rustls::crypto::CryptoProvider;
-use rustls::pki_types::pem::PemObject as _;
-use rustls::pki_types::{CertificateDer, ServerName};
+use rustls::pki_types::ServerName;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsConnector;
-use tokio_rustls_acme::AcmeConfig;
-use tokio_rustls_acme::caches::TestCache;
 
+use crate::test_utils::Client;
 use crate::{ALPN, Caller, Gateway, Handler, Listeners, Origin, TCP_ALPN, answer};
 
 /// The domain the app runs at, on the other host.
@@ -99,43 +97,6 @@ fn echo(name: &'static str) -> Handler {
     })
 }
 
-/// A client of the gateway: TLS trusting `ca`, HTTP/1.1.
-struct Client {
-    tls: TlsConnector,
-    https: SocketAddr,
-}
-
-impl Client {
-    /// Sends `GET path` to `name` with `Host: host`, and returns the status and the body.
-    async fn get(&self, name: &str, host: &str, path: &str) -> (StatusCode, String, SocketAddr) {
-        let tcp = TcpStream::connect(self.https).await.expect("a connection");
-        let local = tcp.local_addr().expect("an address");
-        let server = ServerName::try_from(name.to_owned()).expect("a name");
-        let tls = self.tls.connect(server, tcp).await.expect("a handshake");
-        let (mut sender, driver) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
-            .await
-            .expect("an HTTP connection");
-        tokio::spawn(driver);
-        let request = Request::get(path)
-            .header(http::header::HOST, host)
-            .body(Empty::<Bytes>::new())
-            .expect("a request");
-        let response = sender.send_request(request).await.expect("a response");
-        let status = response.status();
-        let body = response
-            .into_body()
-            .collect()
-            .await
-            .expect("a body")
-            .to_bytes();
-        (
-            status,
-            String::from_utf8(body.to_vec()).expect("text"),
-            local,
-        )
-    }
-}
-
 // A request to an app's domain reaches the app on the host that runs it, over iroh, or on the
 // gateway's own host in process, as the client at its address; a request naming another domain
 // than its connection's is answered 421; a name with no route gets no TLS; port 80 redirects to
@@ -191,19 +152,7 @@ async fn a_request_reaches_its_app_on_the_host_that_runs_it() {
         false
     });
     // Each domain's certificate comes from a test CA of its own, which the client trusts.
-    let caches = [REMOTE, LOCAL].map(|domain| (domain, TestCache::<std::io::Error>::new()));
-    let mut roots = rustls::RootCertStore::empty();
-    for (_, cache) in &caches {
-        let certificate = CertificateDer::from_pem_slice(cache.ca_pem().as_bytes());
-        roots.add(certificate.expect("a CA")).expect("a root");
-    }
-    let caches = Mutex::new(BTreeMap::from(caches));
-    let acme = |domain: &str| {
-        let cache = caches.lock().expect("the caches").remove(domain);
-        AcmeConfig::new_with_crypto_provider([domain], identity::tls::provider())
-            .cache(cache.expect("a cache of each domain"))
-    };
-    let edge = Gateway::with_acme(gateway.clone(), &routes, local, acme).expect("a gateway");
+    let (edge, roots) = Gateway::with_test_ca(gateway.clone(), &routes, local).expect("a gateway");
     let mut bound = BTreeMap::new();
     let mut at = BTreeMap::new();
     for port in edge.ports() {
@@ -215,40 +164,30 @@ async fn a_request_reaches_its_app_on_the_host_that_runs_it() {
     let (http_address, https_address) = (at[&80], at[&443]);
     let serving = tokio::spawn(edge.serve(bound));
 
-    let mut config = identity::tls::client(roots);
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
-    let client = Client {
-        tls: TlsConnector::from(Arc::new(config.clone())),
-        https: https_address,
-    };
+    let client = Client::new(https_address, roots);
 
     // The certificate is the test cache's once its state has loaded it; until then the
     // handshake fails.
     let (status, body, from) = loop {
-        let tcp = TcpStream::connect(https_address)
-            .await
-            .expect("a connection");
-        let server = ServerName::try_from(REMOTE.to_owned()).expect("a name");
-        if client.tls.connect(server, tcp).await.is_ok() {
-            break client.get(REMOTE, REMOTE, "/page").await;
+        if let Some(answered) = client.get(REMOTE, REMOTE, "/page").await {
+            break answered;
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     };
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body, format!("remote /page {:?}", Caller::Client(from)));
 
-    let (status, body, from) = client.get(LOCAL, LOCAL, "/").await;
+    let answered = client.get(LOCAL, LOCAL, "/").await;
+    let (status, body, from) = answered.expect("a handshake");
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body, format!("local / {:?}", Caller::Client(from)));
 
-    let (status, body, _) = client.get(REMOTE, LOCAL, "/").await;
+    let answered = client.get(REMOTE, LOCAL, "/").await;
+    let (status, body, _) = answered.expect("a handshake");
     assert_eq!(status, StatusCode::MISDIRECTED_REQUEST, "{body}");
 
-    let tcp = TcpStream::connect(https_address)
-        .await
-        .expect("a connection");
-    let unknown = ServerName::try_from("other.example.org").expect("a name");
-    assert!(client.tls.connect(unknown, tcp).await.is_err());
+    let unknown = "other.example.org";
+    assert!(client.get(unknown, unknown, "/").await.is_none());
 
     let tcp = TcpStream::connect(http_address)
         .await
@@ -301,7 +240,7 @@ async fn a_request_reaches_its_app_on_the_host_that_runs_it() {
     let hello = |name: &str| {
         let server = ServerName::try_from(name.to_owned()).expect("a name");
         let mut connection =
-            rustls::ClientConnection::new(Arc::new(config.clone()), server).expect("a client");
+            rustls::ClientConnection::new(client.tls.config().clone(), server).expect("a client");
         let mut hello = Vec::new();
         connection.write_tls(&mut hello).expect("a ClientHello");
         hello
@@ -344,17 +283,7 @@ async fn tls_selects_the_hybrid_and_accepts_x25519_alone() {
     let local = Origin::new(BTreeMap::from([(LOCAL.to_owned(), echo("local"))]), |_| {
         false
     });
-    let cache = TestCache::<std::io::Error>::new();
-    let mut roots = rustls::RootCertStore::empty();
-    let certificate = CertificateDer::from_pem_slice(cache.ca_pem().as_bytes());
-    roots.add(certificate.expect("a CA")).expect("a root");
-    let cache = Mutex::new(Some(cache));
-    let acme = |domain: &str| {
-        let cache = cache.lock().expect("the cache").take();
-        AcmeConfig::new_with_crypto_provider([domain], identity::tls::provider())
-            .cache(cache.expect("one domain's cache"))
-    };
-    let edge = Gateway::with_acme(gateway.clone(), &routes, local, acme).expect("a gateway");
+    let (edge, roots) = Gateway::with_test_ca(gateway.clone(), &routes, local).expect("a gateway");
     let mut bound = BTreeMap::new();
     for port in edge.ports() {
         bound.insert(port, bind().await);

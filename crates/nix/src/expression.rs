@@ -6,7 +6,7 @@ use std::fmt;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use crate::command::{nix, run};
+use crate::command::{NO_IMPORT_FROM_DERIVATION, nix, run};
 use crate::derivation::{Derivation, Output};
 use crate::error::Result;
 use crate::platform::Platform;
@@ -107,16 +107,8 @@ impl Expression {
         let mut command = nix();
         command
             .args(["eval", "--json"])
-            .args(["--option", "allow-import-from-derivation", "false"])
-            .args(["--expr", &self.text])
-            .args(&self.args);
-        let stdin = match &self.stdin {
-            Some((name, value)) => {
-                command.args(["--arg-from-stdin", name]);
-                value.as_slice()
-            }
-            None => &[],
-        };
+            .args(NO_IMPORT_FROM_DERIVATION);
+        let stdin = self.called(&mut command);
         command.arg(attribute).args(["--apply", DERIVATION]);
         let Evaluated { drv_path, out_path } = run(&mut command, stdin).await?.json()?;
         Ok(Derivation::new(drv_path, out_path))
@@ -134,18 +126,22 @@ impl Expression {
     /// [`Error::Json`](crate::Error::Json) if the value is not a `T`.
     pub async fn value<T: DeserializeOwned>(&self, attribute: &str) -> Result<T> {
         let mut command = nix();
-        command
-            .args(["eval", "--json", "--impure"])
-            .args(["--expr", &self.text])
-            .args(&self.args);
-        let stdin = match &self.stdin {
+        command.args(["eval", "--json", "--impure"]);
+        let stdin = self.called(&mut command);
+        command.arg(attribute);
+        run(&mut command, stdin).await?.json()
+    }
+
+    /// Appends the expression and its arguments to `command`, and returns what its standard
+    /// input carries.
+    fn called(&self, command: &mut tokio::process::Command) -> &[u8] {
+        command.args(["--expr", &self.text]).args(&self.args);
+        match &self.stdin {
             Some((name, value)) => {
                 command.args(["--arg-from-stdin", name]);
                 value.as_slice()
             }
             None => &[],
-        };
-        command.arg(attribute);
-        run(&mut command, stdin).await?.json()
+        }
     }
 }

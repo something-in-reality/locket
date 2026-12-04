@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::derivation::{Derivation, Output};
 use crate::error::{Error, Result};
 use crate::profile::Profile;
-use crate::store_path::{STORE_DIR, StorePath};
+use crate::store_path::StorePath;
 
 /// A host's NixOS or nix-darwin system: the store path of its `config.system.build.toplevel`.
 ///
@@ -62,7 +62,7 @@ impl System {
     /// sudoers reads as no arguments allowed.
     #[must_use]
     pub fn sudoers_commands() -> Vec<String> {
-        switch_commands(&format!("{STORE_DIR}/*"))
+        switch_commands(&format!("{}/*", StorePath::DIR))
             .iter()
             .map(|command| {
                 let words: Vec<_> = std::iter::once(command.get_program())
@@ -146,10 +146,8 @@ mod tests {
 
     #[test]
     fn link_names_the_system_it_resolves_to() {
-        let held = std::fs::read_dir("/nix/store")
-            .expect("this machine's store")
-            .map(|entry| entry.expect("an entry").path())
-            .find(|path| path.to_string_lossy().parse::<StorePath>().is_ok())
+        let held = crate::test_utils::held_directories()
+            .next()
             .expect("a store path");
         let directory = tempfile::tempdir().expect("a temporary directory");
         let link = directory.path().join("current-system");

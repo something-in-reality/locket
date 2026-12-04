@@ -34,5 +34,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 hex.workspace = true
+# `test-utils`: the stores nix's daemon serves.
+nix = { workspace = true, features = ["test-utils"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }

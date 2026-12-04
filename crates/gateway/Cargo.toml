@@ -10,7 +10,8 @@ publish.workspace = true
 workspace = true
 
 [features]
-# For tests of other crates: `Gateway::with_test_ca`, each certificate from a test CA.
+# For tests of other crates: `Gateway::with_test_ca`, each certificate from a test CA, and
+# `test_utils::Client`, which trusts it.
 test-utils = []
 
 [dependencies]

@@ -14,7 +14,7 @@ use iroh::endpoint::Connection;
 use iroh::protocol::{AcceptError, ProtocolHandler};
 use iroh::{Endpoint, EndpointId};
 use iroh_blobs::api::TempTag;
-use iroh_blobs::api::blobs::Bitfield;
+use iroh_blobs::api::blobs::{AddProgress, Bitfield};
 use iroh_blobs::api::downloader::{DownloadProgressItem, Downloader};
 use iroh_blobs::api::remote::{LocalInfo, Remote};
 use iroh_blobs::hashseq::HashSeq;
@@ -28,7 +28,7 @@ use iroh_blobs::{ALPN, BlobFormat, BlobsProtocol, Hash, HashAndFormat};
 use tokio::task::JoinSet;
 use tracing::debug;
 
-use crate::bucket::{Backing, Bucket, Uploader};
+use crate::bucket::{BLOBS_AT_ONCE, Backing, Bucket, Uploader};
 use crate::cache::{self, Disk, Protection};
 use crate::error::{Error, Result};
 use crate::kept::{self, Record};
@@ -42,9 +42,6 @@ const COLLECT: Duration = Duration::from_hours(1);
 /// space is under [`Bucket::min_free`], blobs the bucket holds. A fetch waiting for room waits for
 /// a pass.
 const PASS: Duration = Duration::from_secs(5);
-
-/// The blobs a fetch uploads at once.
-const UPLOADS: usize = 8;
 
 /// How long [`Store::await_completion`] waits between dials of a peer whose connection was lost.
 const REDIAL: Duration = Duration::from_secs(1);
@@ -203,6 +200,14 @@ impl Store {
             backing,
             protection: Arc::default(),
         }
+    }
+
+    /// Adds the hash sequence that lists `hashes`, as [`add_bytes`] adds a blob.
+    ///
+    /// [`add_bytes`]: iroh_blobs::api::Store::add_bytes
+    pub fn add_hash_seq(&self, hashes: impl IntoIterator<Item = Hash>) -> AddProgress<'_> {
+        let sequence: HashSeq = hashes.into_iter().collect();
+        self.add_bytes_with_opts((sequence.into_inner(), BlobFormat::HashSeq))
     }
 
     /// Makes what the consumer of `prefix` keeps exactly `contents`.
@@ -370,7 +375,7 @@ impl Store {
             let root = self.through(backing, content, blob, providers, &mut uploads);
             let _root = root.await?;
             if sequence {
-                for blob in self.sequence(content.hash).await? {
+                for blob in kept::sequence(self, content.hash).await? {
                     let blob = (blob, here);
                     let held = self.through(backing, content, blob, providers, &mut uploads);
                     drop(held.await?);
@@ -439,7 +444,7 @@ impl Store {
             drop(room);
         }
         if !backing.uploaded(blob) {
-            while uploads.len() >= UPLOADS {
+            while uploads.len() >= BLOBS_AT_ONCE {
                 if let Some(uploaded) = uploads.join_next().await {
                     uploaded.expect("an upload does not panic")?;
                 }
@@ -512,19 +517,11 @@ impl Store {
 
     /// Returns the size of `content` in bytes, a hash sequence's including every blob it lists.
     async fn size(&self, content: HashAndFormat) -> Result<u64> {
-        let mut size = self.blobs().observe(content.hash).await?.size();
-        if content.format.is_hash_seq() {
-            for blob in self.sequence(content.hash).await? {
-                size += self.blobs().observe(blob).await?.size();
-            }
+        let mut size = 0;
+        for blob in kept::listed(self, content).await? {
+            size += self.blobs().observe(blob).await?.size();
         }
         Ok(size)
-    }
-
-    /// Returns the hash sequence the store holds at `hash`.
-    async fn sequence(&self, hash: Hash) -> Result<HashSeq> {
-        let sequence = HashSeq::try_from(self.get_bytes(hash).await?);
-        Ok(sequence.map_err(iroh_blobs::api::Error::other)?)
     }
 
     /// Returns once `peer` holds `content` whole, as iroh-blobs' observe request reports it: a
@@ -546,11 +543,7 @@ impl Store {
         content: impl Into<HashAndFormat>,
         peer: EndpointId,
     ) -> Result<()> {
-        let content = content.into();
-        let mut blobs = BTreeSet::from([content.hash]);
-        if content.format.is_hash_seq() {
-            blobs.extend(self.sequence(content.hash).await?);
-        }
+        let blobs = kept::listed(self, content.into()).await?;
         if peer == self.endpoint.id() {
             return self.completed(blobs).await;
         }
@@ -737,9 +730,8 @@ mod tests {
         for blob in blobs {
             held.push(store.add_slice(blob).temp_tag().await.expect("a blob"));
         }
-        let sequence: HashSeq = held.iter().map(TempTag::hash).collect();
         let tag = store
-            .add_bytes_with_opts((sequence.into_inner(), BlobFormat::HashSeq))
+            .add_hash_seq(held.iter().map(TempTag::hash))
             .temp_tag()
             .await
             .expect("a sequence");
@@ -1046,9 +1038,8 @@ mod tests {
         for (_, blob) in blobs {
             held.push(store.add_slice(blob).temp_tag().await.expect("a blob"));
         }
-        let sequence: HashSeq = blobs.iter().map(|(hash, _)| *hash).collect();
         let root = store
-            .add_bytes_with_opts((sequence.into_inner(), BlobFormat::HashSeq))
+            .add_hash_seq(blobs.iter().map(|(hash, _)| *hash))
             .temp_tag()
             .await
             .expect("a sequence");
@@ -1104,7 +1095,7 @@ mod tests {
             "{most} bytes on the disk"
         );
         for (hash, _) in &blobs {
-            let key = object_store::path::Path::from(format!("blobs/{}", hash.to_hex()));
+            let key = Bucket::key(*hash);
             assert!(bucket.head(&key).await.is_ok(), "blob {hash} uploaded");
         }
         router.shutdown().await.expect("the router stops");
@@ -1237,8 +1228,7 @@ mod tests {
     async fn a_blob_not_yet_uploaded_survives_pressure() {
         let (uploaded, pending) = (generate(1, BLOB), generate(2, BLOB));
         let bucket = InMemory::new();
-        let key =
-            object_store::path::Path::from(format!("blobs/{}", Hash::new(&uploaded).to_hex()));
+        let key = Bucket::key(Hash::new(&uploaded));
         bucket
             .put(&key, uploaded.clone().into())
             .await
@@ -1276,7 +1266,7 @@ mod tests {
         let added = store.add_slice(&blob).temp_tag().await.expect("a blob");
         store.tag(&PREFIX, [hash]).await.expect("tagged");
         drop(added);
-        let key = object_store::path::Path::from(format!("blobs/{}", hash.to_hex()));
+        let key = Bucket::key(hash);
         while bucket.head(&key).await.is_err() {
             tokio::time::sleep(INTERVAL).await;
         }

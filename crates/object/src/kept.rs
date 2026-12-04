@@ -117,12 +117,29 @@ pub(crate) async fn reach(
 ) -> Result<BTreeSet<Hash>> {
     let mut reached = BTreeSet::new();
     for content in contents {
-        reached.insert(content.hash);
-        if content.format.is_hash_seq() && complete(blobs, content.hash).await? {
-            reached.extend(sequence(blobs, content.hash).await?);
+        if content.format.is_hash_seq() && !complete(blobs, content.hash).await? {
+            reached.insert(content.hash);
+        } else {
+            reached.extend(listed(blobs, *content).await?);
         }
     }
     Ok(reached)
+}
+
+/// Returns the blobs of `content`: its hash, and each blob its hash sequence lists.
+///
+/// # Errors
+///
+/// [`Error::Store`] if the store fails, or does not hold the hash sequence whole.
+pub(crate) async fn listed(
+    blobs: &iroh_blobs::api::Store,
+    content: HashAndFormat,
+) -> Result<BTreeSet<Hash>> {
+    let mut listed = BTreeSet::from([content.hash]);
+    if content.format.is_hash_seq() {
+        listed.extend(sequence(blobs, content.hash).await?);
+    }
+    Ok(listed)
 }
 
 /// Returns whether the store holds the blob `hash` whole.

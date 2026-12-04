@@ -358,7 +358,7 @@ pub(crate) fn entries(root: &Path) -> Result<Vec<PathBuf>> {
 fn holds_data(path: &Path) -> Result<bool> {
     let metadata = fs_err::symlink_metadata(path)?;
     if metadata.is_symlink() {
-        return Ok(!fs_err::read_link(path)?.starts_with("/nix/store"));
+        return Ok(!fs_err::read_link(path)?.starts_with(StorePath::DIR));
     }
     if metadata.is_dir() {
         for entry in fs_err::read_dir(path)? {

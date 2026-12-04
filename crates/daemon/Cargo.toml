@@ -86,24 +86,19 @@ zbus_systemd.workspace = true
 strum.workspace = true
 
 [dev-dependencies]
+# `test-utils`: the app template's component and its names.
+app = { workspace = true, features = ["test-utils"] }
 expect-test.workspace = true
-# A test's HTTPS client of the gateway: its body, its request and its connection.
-bytes.workspace = true
-# `test-utils`: a gateway whose certificates come from a test CA.
+# `test-utils`: a gateway whose certificates come from a test CA, and its client.
 gateway = { workspace = true, features = ["test-utils"] }
+# The status a test's request is answered with.
 http.workspace = true
-http-body-util.workspace = true
-hyper.workspace = true
-hyper-util.workspace = true
 # A test record's time.
 jiff.workspace = true
 # `test-utils`: the derivations and systems of the tests.
 nix = { workspace = true, features = ["test-utils"] }
-# A test's TLS client of the gateway.
-rustls.workspace = true
 # `test-util`: the journal forwarder's test pauses the clock.
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
-tokio-rustls.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # A fake systemd manager, served over a peer-to-peer connection in process.

@@ -12,9 +12,6 @@ use crate::digest::Digest;
 use crate::error::{Error, Result};
 use crate::path_info::PathInfo;
 
-/// The directory the store is mounted at.
-pub(crate) const STORE_DIR: &str = "/nix/store";
-
 /// The longest name a store path carries.
 const MAX_NAME: usize = 211;
 
@@ -49,6 +46,9 @@ pub struct StorePath {
 }
 
 impl StorePath {
+    /// The directory the store is mounted at.
+    pub const DIR: &str = "/nix/store";
+
     /// Parses `<digest>-<name>`, the path below the store's directory.
     fn from_base_name(text: &str) -> Result<Self> {
         let expected = "a store path's base name, `<digest>-<name>`";
@@ -163,7 +163,7 @@ impl FromStr for StorePath {
     ///
     /// [`Error::Value`] if the text is not a store path.
     fn from_str(text: &str) -> Result<Self> {
-        text.strip_prefix(STORE_DIR)
+        text.strip_prefix(StorePath::DIR)
             .and_then(|rest| rest.strip_prefix('/'))
             .filter(|base| !base.contains('/'))
             .ok_or_else(|| Error::value("a store path, `/nix/store/<digest>-<name>`", text))
@@ -173,7 +173,7 @@ impl FromStr for StorePath {
 
 impl fmt::Display for StorePath {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{STORE_DIR}/{}-{}", self.digest, self.name)
+        write!(f, "{}/{}-{}", StorePath::DIR, self.digest, self.name)
     }
 }
 

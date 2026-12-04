@@ -29,39 +29,30 @@
           toolchain =
             pkgs: (inputs.rust-overlay.lib.mkRustBin { } pkgs).fromRustupToolchainFile ./rust-toolchain.toml;
           craneLib = (inputs.crane.mkLib pkgs).overrideToolchain toolchain;
-          src = lib.fileset.toSource {
-            root = ./.;
-            fileset = lib.fileset.unions [
-              (craneLib.fileset.commonCargoSources ./.)
-              ./src/index.html
-              ./wit
-            ];
-          };
-          common = {
-            inherit src;
+          args = {
+            src = lib.fileset.toSource {
+              root = ./.;
+              fileset = lib.fileset.unions [
+                (craneLib.fileset.commonCargoSources ./.)
+                ./src/index.html
+                ./wit
+              ];
+            };
             strictDeps = true;
-          };
-          wasm = common // {
             CARGO_BUILD_TARGET = "wasm32-wasip3";
           };
         in
         {
-          # The component a locket's builder builds and its hosts run: `$out/component.wasm`.
+          # The component a locket's builder builds and its hosts run, `$out/component.wasm`, once
+          # the logic's tests pass on this system's own target.
           packages.default = craneLib.buildPackage (
-            wasm
+            args
             // {
-              cargoArtifacts = craneLib.buildDepsOnly wasm;
-              doCheck = false;
+              cargoArtifacts = craneLib.buildDepsOnly args;
+              checkPhaseCargoCommand = "cargoWithProfile test --locked --target ${pkgs.stdenv.hostPlatform.rust.rustcTarget}";
               installPhaseCommand = ''
                 install -D target/wasm32-wasip3/release/component.wasm $out/component.wasm
               '';
-            }
-          );
-          # The logic's tests, on this system's own target.
-          checks.default = craneLib.cargoTest (
-            common
-            // {
-              cargoArtifacts = craneLib.buildDepsOnly common;
             }
           );
           devShells.default = craneLib.devShell { };
