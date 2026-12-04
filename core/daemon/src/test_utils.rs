@@ -180,7 +180,7 @@ impl Node {
         network: &Loopback,
     ) -> Node {
         fs_err::create_dir_all(dir.join("state")).expect("the state directory");
-        let credential = Credential::new(root, names.clone(), None);
+        let credential = Credential::new(root, names.clone(), &[], None);
         let (control, _) = watch::channel(Run::Stopped);
         let control = Arc::new(control);
         let (serving, up) = watch::channel(false);
@@ -199,7 +199,7 @@ impl Node {
             })
             .expect("the machine's thread");
         Node {
-            id: Credential::new(root, names.clone(), None).seed().id(),
+            id: Credential::new(root, names.clone(), &[], None).seed().id(),
             name: names.host,
             platform,
             dir: dir.to_owned(),
@@ -412,7 +412,6 @@ pub struct Locket {
     pub hosts: BTreeMap<String, Node>,
     network: Loopback,
     root: Seed<Root>,
-    seed: Seed<identity::Locket>,
     log: Log,
     operator: Endpoint,
     blobs: blob::Store,
@@ -445,7 +444,8 @@ impl Locket {
             let node = Node::spawn(&root, names, *platform, &at, &network);
             ((*host).to_owned(), node)
         });
-        let hosts = nodes.collect();
+        let hosts: BTreeMap<String, Node> = nodes.collect();
+        let stores: Vec<Id<Host>> = hosts.values().map(|node| node.id).collect();
         let operator = admission::operator(&seed, None)
             .loopback(&network)
             .bind()
@@ -455,11 +455,10 @@ impl Locket {
         let router = operator.router().accept(blob::ALPN, blobs.clone()).spawn();
         Locket {
             hosts,
-            log: Log::new(operator.clone(), seed.log().id()),
+            log: Log::new(operator.clone(), stores),
             store: Store::serve(&dir.path().join("operator.sock")),
             network,
             root,
-            seed,
             operator,
             blobs,
             _router: router,
@@ -497,18 +496,12 @@ impl Locket {
         &self.operator
     }
 
-    /// Returns the configuration of `host`'s daemon: carrying the log's seed when `log`, and
-    /// opening the credentials of `units`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if a name is not one.
+    /// Returns the configuration of a host's daemon whose system names `stores` the store hosts,
+    /// the first leading, and opens the credentials of `units`.
     #[must_use]
-    pub fn config(&self, host: &str, log: bool, units: &[&str]) -> Config {
-        let mut config = Config {
-            log: log.then(|| self.seed.seal_log(&name(host))),
-            ..Config::default()
-        };
+    pub fn config(&self, stores: &[&str], units: &[&str]) -> Config {
+        let mut config = Config::default();
+        config.opened.stores = stores.iter().map(|host| self.hosts[*host].id).collect();
         config.opened.units = units.iter().map(|unit| name(unit)).collect();
         config
     }
@@ -620,7 +613,7 @@ impl Locket {
             locket: name(Locket::NAME),
             host: name(host),
         };
-        let credential = Credential::new(&self.root, names, None).unit(&name(unit));
+        let credential = Credential::new(&self.root, names, &[], None).unit(&name(unit));
         Unit {
             host: self.hosts[host].id,
             name: name(unit),

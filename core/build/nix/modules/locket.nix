@@ -206,6 +206,9 @@ in
   config = {
     nixpkgs.hostPlatform = cfg.system;
     networking.hostName = lib.mkIf (cfg.name != null) cfg.name;
+    # The store hosts the host's system names, its membership's: the daemon dials them for the log
+    # and each unit's credential names them.
+    locket.opened.stores = if cfg.membership == null then [ ] else cfg.membership.locket.stores;
     environment.etc."locket/membership.toml" = lib.mkIf (cfg.membership != null) {
       source = (pkgs.formats.toml { }).generate "membership.toml" cfg.membership;
     };

@@ -21,7 +21,7 @@ use std::path::Path;
 use anyhow::{Context as _, Result, bail};
 use ed25519_dalek::pkcs8::spki::der::pem::LineEnding;
 use ed25519_dalek::pkcs8::{EncodePrivateKey as _, KeypairBytes};
-use identity::{Credential, Host, Name, Sealed, Seed, UserName, file};
+use identity::{Credential, Host, Id, Name, Sealed, Seed, UserName, file};
 use serde::{Deserialize, Serialize};
 
 /// The mode of an opened secret: read by its owner.
@@ -43,7 +43,8 @@ const SEARCHED: u32 = 0o755;
 const GENERATION: &str = ".tmp";
 
 /// The secrets a host opens, as the class's secrets module states them (`locket.opened`): each
-/// service's by name, each user's by user and name, and each unit, whose credential is placed.
+/// service's by name, each user's by user and name, and each unit, whose credential is placed
+/// naming the store hosts ([`stores`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Opened {
@@ -56,6 +57,24 @@ pub struct Opened {
     /// The host's units, each of whose credential is placed at `units/<unit>`.
     #[serde(default)]
     pub units: Vec<Name>,
+    /// The store hosts' ids the host's system names, its membership's, the first leading the log.
+    #[serde(default)]
+    pub stores: Vec<Id<Host>>,
+}
+
+/// Returns `credential` naming the store hosts `opened` names, then those it named and they do
+/// not: the store hosts the host dials for the log, and each unit's credential names.
+#[must_use]
+pub fn stores(credential: Credential<Host>, opened: &Opened) -> Credential<Host> {
+    let mut stores = opened.stores.clone();
+    let named = credential.stores().iter();
+    stores.extend(
+        named
+            .filter(|store| !opened.stores.contains(store))
+            .copied()
+            .collect::<Vec<_>>(),
+    );
+    credential.with_stores(stores)
 }
 
 /// A secret a service reads: sealed and rekeyed for the host, or derived from the host's seed.
@@ -258,7 +277,7 @@ mod tests {
             locket: "dev".parse().expect("a name"),
             host: "laptop".parse().expect("a name"),
         };
-        Credential::new(&Seed::<Root>::generate(), names, None)
+        Credential::new(&Seed::<Root>::generate(), names, &[], None)
     }
 
     /// The secret `name`, placed at `placement`, holding `plaintext` sealed under `seed`.
@@ -313,6 +332,7 @@ mod tests {
                 )]),
             )]),
             units: vec!["runner".parse().expect("a name")],
+            stores: Vec::new(),
         }
     }
 

@@ -162,7 +162,8 @@ impl Cli {
             Some(Command::Sshd) => match systemd::sshd()? {},
             Some(Command::Secrets { config, secrets }) => {
                 let opened = secrets::read(&config)?;
-                secrets::open(&opened, &systemd::credential()?, &secrets)
+                let credential = secrets::stores(systemd::credential()?, &opened);
+                secrets::open(&opened, &credential, &secrets)
             }
         }
     }

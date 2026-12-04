@@ -388,7 +388,7 @@ mod tests {
     use crate::converge::{Converge, Installer};
     use crate::progress::Appender;
     use crate::systemd::{CONFIRM_UNIT, SWITCH_UNIT, manager};
-    use crate::testing::{Everyone, endpoint};
+    use crate::testing::{endpoint, led};
 
     /// Returns the system at a store path named `name`.
     fn named(name: &str) -> System {
@@ -531,8 +531,8 @@ mod tests {
                 symlink(target, dir.path().join(link)).expect("a link");
             }
             let (systemd, manager) = manager::fake::manager().await;
-            let server = Server::open(dir.path().join("log"), Everyone).expect("a log");
             let host = endpoint(1).await;
+            let server = led(&dir.path().join("log"), &host).await;
             Fixture {
                 dir,
                 server,
@@ -585,7 +585,7 @@ mod tests {
                     socket: socket.to_owned(),
                 },
                 platform: Arc::new(systemd),
-                leads: watch::channel(false).1,
+                seat: None,
                 reloads: watch::channel(()).1,
                 folds: self.folds().await,
                 log,

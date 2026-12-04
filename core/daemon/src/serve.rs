@@ -32,38 +32,23 @@ pub const EVENTS: &str =
 /// and its tags. ssh is an operator's and a host's alone.
 const UNITS: [Alpn; 3] = [log::ALPN, blob::ALPN, blob::TAG];
 
-/// How the daemon's endpoints bind: on the credential's relay, admitting by the newest
-/// `Declaration` the admission holds ([`admission::host`], units to [`UNITS`]), and under
-/// `test-utils` on the settings' network.
-#[derive(Debug, Clone)]
-pub(crate) struct Binder {
+/// Returns the builder of the host's endpoint under `key`, on `relay`, admitting by the newest
+/// `Declaration` the admission holds ([`admission::host`], units to [`UNITS`]): on the hosts'
+/// port, [`net::PORT`], or under `test-utils` on the settings' network.
+fn bind(
+    key: SecretKey,
     relay: Option<RelayUrl>,
     admitted: watch::Receiver<Admission>,
+    settings: &Settings,
+) -> net::Builder {
+    let builder = net::Builder::new(key, relay).admit(admission::host(admitted, UNITS));
     #[cfg(feature = "test-utils")]
-    network: Option<net::Loopback>,
-}
-
-impl Binder {
-    /// Returns the builder of an endpoint under `key`, on any port.
-    pub(crate) fn builder(&self, key: SecretKey) -> net::Builder {
-        let builder = net::Builder::new(key, self.relay.clone())
-            .admit(admission::host(self.admitted.clone(), UNITS));
-        #[cfg(feature = "test-utils")]
-        let builder = match &self.network {
-            Some(network) => builder.loopback(network),
-            None => builder,
-        };
-        builder
+    if let Some(network) = &settings.network {
+        return builder.loopback(network);
     }
-
-    /// Returns the builder of the host's endpoint under `key`, on the hosts' port, [`net::PORT`].
-    fn host(&self, key: SecretKey) -> net::Builder {
-        #[cfg(feature = "test-utils")]
-        if self.network.is_some() {
-            return self.builder(key);
-        }
-        self.builder(key).port(net::PORT)
-    }
+    #[cfg(not(feature = "test-utils"))]
+    let _ = settings;
+    builder.port(net::PORT)
 }
 
 /// Returns the folds of `log`, waiting without bound for the log to answer, and while the log
@@ -82,22 +67,22 @@ async fn folded(log: &Log, backoff: Duration) -> Result<Folds> {
     }
 }
 
-/// Returns whether `host` holds a seat in the log: it holds the log's seed (`seeded`), or the
-/// newest `Declaration` names it a store host. Without a `Declaration`, `None`.
-fn seated(folds: &control::fold::Ref<'_>, host: Id<Host>, seeded: bool) -> Option<bool> {
+/// Returns whether the newest `Declaration` names `host` a store host; without one, `None`.
+fn seated(folds: &control::fold::Ref<'_>, host: Id<Host>) -> Option<bool> {
     let newest = folds.declaration()?;
-    Some(seeded || newest.payload.topology().stores(host))
+    Some(newest.payload.topology().stores(host))
 }
 
 /// Runs the host `credential` names on `platform`, as `config` states it, until its service
-/// manager stops the daemon ([`Platform::stop`]), a task fails or panics, the host hands the log
-/// over, or its seat in the log changes; then ends every task, stops the seat, and shuts the
-/// router down, which closes the blob store.
+/// manager stops the daemon ([`Platform::stop`]), a task fails or panics, or its seat in the log
+/// changes; then ends every task and shuts the router down, which closes the blob store and the
+/// log's store.
 ///
 /// The daemon binds the host's endpoint on the credential's relay, admitting by
-/// [`admission::host`], and serves on one router admission's handshake, the blob store and its tags, and ssh,
-/// whose sshd logs in `config`'s users. A store host, or one whose
-/// configuration carries the log's sealed seed, takes the log's [`Seat`]. Where the platform names
+/// [`admission::host`]. Its credential names the store hosts `config` names, then those it named
+/// ([`secrets::stores`]). It serves on one router admission's handshake, the blob store and its
+/// tags, ssh, whose sshd logs in `config`'s users, and on a store host, or one holding the log's
+/// store, the log from its [`Seat`]; any other host dials the store hosts. Where the platform names
 /// a link for them, the daemon opens `config`'s secrets below it. It tells its service manager it
 /// is ready, folds the log, waiting for it without bound, and runs its tasks under one
 /// [`Supervisor`]: admission kept to the newest `Declaration`, the platform's own, converge, the
@@ -108,7 +93,7 @@ fn seated(folds: &control::fold::Ref<'_>, host: Id<Host>, seeded: bool) -> Optio
 /// # Errors
 ///
 /// The endpoint failing to bind, a store or ssh's files failing to open, a secret failing to
-/// open, the log's seed failing to open, and a task failing.
+/// open, and a task failing.
 pub async fn serve(
     platform: impl Platform,
     credential: Credential<Host>,
@@ -119,38 +104,30 @@ pub async fn serve(
     let state = platform.state().to_owned();
     let host = credential.seed().id();
     let (admission, admitted) = watch::channel(Admission::new(credential.locket()));
-    let binder = Binder {
-        relay: credential.relay().cloned(),
-        admitted: admitted.clone(),
-        #[cfg(feature = "test-utils")]
-        network: settings.network.clone(),
-    };
-    let endpoint = binder.host(credential.seed().endpoint_key()).bind().await;
+    let key = credential.seed().endpoint_key();
+    let relay = credential.relay().cloned();
+    let endpoint = bind(key, relay, admitted.clone(), &settings).bind().await;
     let endpoint = endpoint.context("failed to bind the host endpoint")?;
 
-    let seed = config.log.as_ref().map(|sealed| {
-        let opened = credential.seed().open_log(sealed);
-        opened.context("failed to open the log's seed")
-    });
-    let seed = seed.transpose()?;
-    let seeded = seed.is_some();
-    let seat = if seeded || Server::exists(state.join(LOG)) {
-        let machine = match seed {
-            Some(_) => platform.machine().await?,
-            None => None,
-        };
-        let held = (seed, machine.as_deref());
-        let bound = (binder.clone(), admission.clone());
-        let seat = Seat::open(&state, credential.log(), held, &endpoint, bound).await?;
+    let credential = secrets::stores(credential, &config.opened);
+    let stores = credential.stores().to_vec();
+    let seat = if stores.contains(&host) || Server::exists(state.join(LOG)) {
+        let machine = platform.machine().await?;
+        let seat = Seat::open(
+            &state,
+            &endpoint,
+            &stores,
+            machine.as_deref(),
+            admitted.clone(),
+        )?;
         Some(Arc::new(seat))
     } else {
         None
     };
     let log = seat.as_ref().map_or_else(
-        || Log::new(endpoint.clone(), credential.log()),
+        || Log::new(endpoint.clone(), stores.iter().copied()),
         |seat| seat.client(&endpoint),
     );
-    let (leads, leading) = watch::channel(seat.as_ref().is_some_and(|seat| seat.leads()));
 
     let store = blob::Store::open(state.join(BLOBS), &endpoint).await?;
     let keys = ssh::Keys::from(credential.seed());
@@ -162,6 +139,10 @@ pub async fn serve(
         .accept(blob::ALPN, store.clone())
         .accept(blob::TAG, blob::Tags::new(store.clone(), admitted.clone()))
         .accept(ssh::ALPN, Ssh(ssh, admitted.clone()));
+    let router = match &seat {
+        Some(seat) => router.accept(log::ALPN, seat.server().clone()),
+        None => router,
+    };
     let router = router.spawn();
     info!(id = %endpoint.id(), "serving");
 
@@ -201,7 +182,7 @@ pub async fn serve(
                 socket: settings.nix.clone(),
             },
             platform: Arc::clone(&platform),
-            leads: leading,
+            seat: seat.clone(),
             reloads: reloads.clone(),
             folds: folds.clone(),
         }));
@@ -231,15 +212,11 @@ pub async fn serve(
             }
         });
         if let Some(seat) = &seat {
-            let (seat, folds) = (Arc::clone(seat), folds.clone());
-            let mut leads = Some(leads);
+            let (seat, endpoint) = (Arc::clone(seat), endpoint.clone());
             tasks.spawn("seat", Restart::No, move || {
-                let (seat, leads) = (Arc::clone(&seat), leads.take());
-                let mut folds = folds.clone();
-                async move {
-                    let leads = leads.expect("a restart-no task runs once");
-                    seat.run(&mut folds, host, &leads).await
-                }
+                let (seat, endpoint, stores) =
+                    (Arc::clone(&seat), endpoint.clone(), stores.clone());
+                async move { seat.run(&endpoint, stores).await }
             });
         }
         let has = seat.is_some();
@@ -249,7 +226,7 @@ pub async fn serve(
             async move {
                 let mut wants = has;
                 until(&mut folds, None, |folds| {
-                    wants = seated(folds, host, seeded).unwrap_or(has);
+                    wants = seated(folds, host).unwrap_or(has);
                     wants != has
                 })
                 .await?;
@@ -276,8 +253,7 @@ pub async fn serve(
     }
     let mut stopped = Vec::new();
     if let Some(seat) = &seat {
-        stopped.push(seat.shutdown().await);
-        if unseat.load(Ordering::SeqCst) && seat.replicates() {
+        if unseat.load(Ordering::SeqCst) && !seat.leads() {
             let removed = fs_err::remove_dir_all(state.join(LOG));
             stopped.push(removed.context("failed to remove the log's replica"));
         }

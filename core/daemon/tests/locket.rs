@@ -21,16 +21,16 @@ async fn three_hosts_converge_and_a_unit_joins_with_its_placed_credential() {
         ("c", Platform::CURRENT),
     ])
     .await;
-    locket.boot("a", locket.config("a", true, &["builder"]));
-    locket.boot("b", locket.config("b", false, &[]));
-    locket.boot("c", locket.config("c", false, &[]));
+    locket.boot("a", locket.config(&["a"], &["builder"]));
+    locket.boot("b", locket.config(&["a"], &[]));
+    locket.boot("c", locket.config(&["a"], &[]));
     locket.start().await;
     let _builder = locket.hosts["a"].builder();
 
     let configs = BTreeMap::from([
-        ("a", locket.config("a", true, &["builder"])),
-        ("b", locket.config("b", false, &["runner"])),
-        ("c", locket.config("c", false, &[])),
+        ("a", locket.config(&["a"], &["builder"])),
+        ("b", locket.config(&["a"], &["runner"])),
+        ("c", locket.config(&["a"], &[])),
     ]);
     locket
         .deploy(&["a"], &[("a", "builder"), ("b", "runner")], &configs)
@@ -56,13 +56,13 @@ async fn three_hosts_converge_and_a_unit_joins_with_its_placed_credential() {
 #[tokio::test(flavor = "multi_thread")]
 async fn each_builder_takes_the_jobs_of_its_platform() {
     let locket = Locket::new(&[("a", Platform::CURRENT), ("mac", MAC)]).await;
-    locket.boot("a", locket.config("a", true, &["builder"]));
-    locket.boot("mac", locket.config("mac", false, &["builder"]));
+    locket.boot("a", locket.config(&["a"], &["builder"]));
+    locket.boot("mac", locket.config(&["a"], &["builder"]));
     locket.start().await;
     let _builders = [locket.hosts["a"].builder(), locket.hosts["mac"].builder()];
     let configs = BTreeMap::from([
-        ("a", locket.config("a", true, &["builder"])),
-        ("mac", locket.config("mac", false, &["builder"])),
+        ("a", locket.config(&["a"], &["builder"])),
+        ("mac", locket.config(&["a"], &["builder"])),
     ]);
     let units = [("a", "builder"), ("mac", "builder")];
     locket.deploy(&["a"], &units, &configs).await;
@@ -104,35 +104,28 @@ async fn each_builder_takes_the_jobs_of_its_platform() {
     }
 }
 
-// Naming another host first in `store` hands the log over to it: once the locket has converged,
-// the old store host stopped, the log still takes the operator's records and the new one's hosts
-// converge again.
+// Naming another store host first in `store` hands the log over to it: once the locket has
+// converged on that, with the old first store host stopped, the log still takes the operator's
+// records and the new first store host converges again.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_log_is_handed_over_to_a_newly_named_first_store_host() {
     let locket = Locket::new(&[("a", Platform::CURRENT), ("b", Platform::CURRENT)]).await;
-    locket.boot("a", locket.config("a", true, &["builder"]));
-    locket.boot("b", locket.config("b", false, &["builder"]));
+    let config = |stores: &[&str]| locket.config(stores, &["builder"]);
+    locket.boot("a", config(&["a"]));
+    locket.boot("b", config(&["a"]));
     locket.start().await;
     let _builders = [locket.hosts["a"].builder(), locket.hosts["b"].builder()];
     let units = [("a", "builder"), ("b", "builder")];
-    let configs = BTreeMap::from([
-        ("a", locket.config("a", true, &["builder"])),
-        ("b", locket.config("b", false, &["builder"])),
-    ]);
-    locket.deploy(&["a"], &units, &configs).await;
+    let both = |stores: &[&str]| BTreeMap::from([("a", config(stores)), ("b", config(stores))]);
+    locket.deploy(&["a", "b"], &units, &both(&["a", "b"])).await;
     locket.converged().await;
-
-    let configs = BTreeMap::from([
-        ("a", locket.config("a", false, &["builder"])),
-        ("b", locket.config("b", true, &["builder"])),
-    ]);
-    locket.deploy(&["b", "a"], &units, &configs).await;
+    locket.deploy(&["b", "a"], &units, &both(&["b", "a"])).await;
     locket.converged().await;
 
     locket.hosts["a"].stop().await;
     let configs = BTreeMap::from([
-        ("a", locket.config("a", false, &["builder"])),
-        ("b", locket.config("b", true, &["builder", "other"])),
+        ("a", config(&["b"])),
+        ("b", locket.config(&["b"], &["builder", "other"])),
     ]);
     locket
         .deploy(&["b"], &[("b", "builder"), ("b", "other")], &configs)

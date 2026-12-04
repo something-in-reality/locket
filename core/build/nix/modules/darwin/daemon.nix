@@ -30,20 +30,15 @@ in
 
   config = {
     # launchd starts the launcher at boot, once the store is mounted, and again whenever it exits.
-    # `--config` is the users ssh logs in, the log's sealed seed on the first store host, and the
-    # secrets the daemon opens below `--secrets`. An activation that changes the daemon's program
+    # `--config` is the users ssh logs in, and the secrets the daemon opens below `--secrets` with
+    # the store hosts the system names. An activation that changes the daemon's program
     # or configuration reloads the job, which launchd stops and starts.
     launchd.daemons.locket = {
       command = lib.escapeShellArgs [
         (lib.getExe config.services.locket.launcher)
         (lib.getExe' config.services.locket.package "locket-daemon")
         "--config"
-        (toml.generate "locket.toml" (
-          {
-            inherit (config.locket) users opened;
-          }
-          // lib.optionalAttrs (config.locket.log != null) { inherit (config.locket) log; }
-        ))
+        (toml.generate "locket.toml" { inherit (config.locket) users opened; })
         "--secrets"
         config.services.locket.secrets
       ];

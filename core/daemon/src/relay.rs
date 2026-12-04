@@ -97,7 +97,7 @@ mod tests {
         let relay: RelayUrl = "https://relay.example.org".parse().expect("a URL");
         let directory = tempfile::tempdir().expect("a directory");
         let path = directory.path().join(Credential::<Host>::NAME);
-        let credential = || Credential::new(&root, names.clone(), None);
+        let credential = || Credential::new(&root, names.clone(), &[], None);
 
         let waited = follow(&mut folds(None), &credential(), &path).await;
         let waited = waited.expect_err("the folds end");
@@ -107,7 +107,7 @@ mod tests {
         let moved = follow(&mut folds(Some(relay.clone())), &credential(), &path).await;
         moved.expect("the credential is written");
         let written = Credential::<Host>::read(&path).expect("the credential");
-        let minted = Credential::new(&root, names.clone(), Some(relay));
+        let minted = Credential::new(&root, names.clone(), &[], Some(relay));
         assert_eq!(written.to_bytes(), minted.to_bytes());
     }
 }

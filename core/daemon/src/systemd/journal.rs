@@ -382,10 +382,9 @@ impl Read {
 mod tests {
     use control::Folds;
     use log::Record;
-    use log::server::Server;
 
     use super::*;
-    use crate::testing::{Everyone, endpoint};
+    use crate::testing::{endpoint, led};
 
     /// Returns the entry at `cursor` of `time`, in microseconds since the epoch, holding `fields`.
     fn entry(cursor: &str, time: i64, fields: &[(&str, &str)]) -> Entry {
@@ -498,8 +497,10 @@ mod tests {
     /// diagnostic's message and the saved cursor.
     async fn forwarded(journal: Vec<Entry>) -> (Vec<String>, String) {
         let state = tempfile::tempdir().expect("a directory");
-        let server = Server::open(state.path().join("log"), Everyone).expect("a log");
-        let log = server.client(&endpoint(7).await);
+        let endpoint = endpoint(7).await;
+        let log = led(&state.path().join("log"), &endpoint)
+            .await
+            .client(&endpoint);
         let cursor = state.path().join("cursor");
         let mut folds = Folds::of(
             None,
@@ -543,8 +544,9 @@ mod tests {
         let cursor = state.path().join("cursor");
         let first = Read::resuming(Vec::new(), &cursor).expect("the read");
         assert_eq!(first.after, None);
-        let server = Server::open(state.path().join("log"), Everyone).expect("a log");
-        let writer = server.client(&endpoint(7).await).writer();
+        let endpoint = endpoint(7).await;
+        let server = led(&state.path().join("log"), &endpoint).await;
+        let writer = server.client(&endpoint).writer();
         let mut folds = Folds::of(
             None,
             Default::default(),
@@ -582,9 +584,10 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
 
         let state = tempfile::tempdir().expect("a directory");
-        let server = Server::open(state.path().join("log"), Everyone).expect("a log");
+        let endpoint = endpoint(7).await;
+        let server = led(&state.path().join("log"), &endpoint).await;
         // Unbounded: the paused clock passes a bound while the store's writer thread commits.
-        let log = server.client(&endpoint(7).await).timeout(None);
+        let log = server.client(&endpoint).timeout(None);
         let full = state.path().join("full");
         fs_err::create_dir(&full).expect("a directory");
         let writable = |writable: bool| {

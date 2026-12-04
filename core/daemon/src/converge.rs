@@ -26,6 +26,7 @@ use tracing::{info, warn};
 
 use crate::platform::{LOG, Platform, Reporter};
 use crate::progress::Appender;
+use crate::seat::Seat;
 use crate::supervisor::changed;
 
 /// The longest the nix daemon takes to accept a connection or answer a query.
@@ -96,7 +97,7 @@ pub(crate) fn providers(declaration: &Record<Declaration>) -> Vec<EndpointId> {
 }
 
 /// The converge task: this host, its writer of `Status`, its appender of `Progress`, the log, how
-/// it installs, its platform, whether the daemon leads the log, and the daemon's reloads.
+/// it installs, its platform, the log's seat on a store host, and the daemon's reloads.
 pub(crate) struct Converge<P> {
     pub(crate) host: Id<Host>,
     pub(crate) writer: Writer,
@@ -104,7 +105,7 @@ pub(crate) struct Converge<P> {
     pub(crate) log: Log,
     pub(crate) installer: Installer,
     pub(crate) platform: Arc<P>,
-    pub(crate) leads: watch::Receiver<bool>,
+    pub(crate) seat: Option<Arc<Seat>>,
     pub(crate) reloads: watch::Receiver<()>,
     pub(crate) folds: Folds,
 }
@@ -164,7 +165,7 @@ impl<P: Platform> Converge<P> {
     ///
     /// An installation ends, and the reconcile with it, once the newest `Declaration`
     /// names its system for no host; a switch runs to its end. A store host's log store is created
-    /// as a replica before the switch, so the system that carries the log's seed follows the log
+    /// as a replica before the switch, so a system that names the host first follows the log
     /// before it leads it.
     async fn converge(&mut self) -> Result<()> {
         let named = self.folds.borrow().declaration().is_some_and(|newest| {
@@ -177,7 +178,7 @@ impl<P: Platform> Converge<P> {
         loop {
             let platform = Arc::clone(&self.platform);
             let committed = platform.report(&mut self.reporter()).await?;
-            let leads = *self.leads.borrow();
+            let leads = self.seat.as_ref().is_some_and(|seat| seat.leads());
             // The system, its source and the providers to fetch it from are one declaration's.
             let next = {
                 let folds = self.folds.borrow();
