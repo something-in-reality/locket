@@ -4,7 +4,7 @@ use crate::google_cloud::{Schedule, SnapshotName, Zone};
 use bytesize::ByteSize;
 use identity::{Name, UserName};
 use nix::Platform;
-use protocol::process::{File, RekeyedSecret};
+use protocol::process::{File, RekeyedSecret, RelativePath};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -270,37 +270,6 @@ impl Cloud {
     }
 }
 
-/// A folder of a home a guest shares from its hypervisor, a relative path such as `notes/work`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
-#[serde(try_from = "String")]
-pub(crate) struct Share(String);
-
-impl Share {
-    /// Returns the folder's path below a home.
-    pub(crate) fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl TryFrom<String> for Share {
-    type Error = Error;
-
-    fn try_from(text: String) -> Result<Self, Error> {
-        let plain = !text.is_empty()
-            && text
-                .split('/')
-                .all(|component| !matches!(component, "" | "." | ".."));
-        if plain {
-            Ok(Share(text))
-        } else {
-            Err(Error::value(
-                "a folder below a home: a relative path of plain components",
-                text,
-            ))
-        }
-    }
-}
-
 /// A guest, as its `system` table states it: a NixOS virtual machine on the Mac `hypervisor`,
 /// given `memory`, `disk` and every core of the Mac.
 ///
@@ -313,7 +282,7 @@ pub struct Guest {
     pub(crate) memory: ByteSize,
     pub(crate) disk: ByteSize,
     #[serde(default)]
-    pub(crate) shares: Vec<Share>,
+    pub(crate) shares: Vec<RelativePath>,
     #[serde(default)]
     pub(crate) nested_virtualization: bool,
 }
@@ -340,7 +309,7 @@ impl Guest {
     /// Returns the folders the guest shares with its hypervisor, each mounted at the same path
     /// below its user's home.
     pub fn shares(&self) -> impl Iterator<Item = &str> {
-        self.shares.iter().map(Share::as_str)
+        self.shares.iter().map(RelativePath::as_str)
     }
 
     /// Returns whether the guest runs with nested virtualization.

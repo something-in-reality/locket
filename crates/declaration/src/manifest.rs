@@ -730,11 +730,11 @@ mod tests {
             ),
             (
                 "hypervisor = \"laptop\", memory = \"1GiB\", disk = \"1GiB\", shares = [\"../etc\"]",
-                "a relative path of plain components",
+                "expected a relative path, without `.` or `..` components",
             ),
             (
                 "hypervisor = \"laptop\", memory = \"1GiB\", disk = \"1GiB\", shares = [\"/etc\"]",
-                "a relative path of plain components",
+                "expected a relative path, without `.` or `..` components",
             ),
             (
                 "hypervisor = \"dev\", memory = \"1GiB\", disk = \"1GiB\"",
