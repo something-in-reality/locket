@@ -2,15 +2,19 @@
 //! each endpoint reaching the others through the relay alone, the relay routing a key to its
 //! newest endpoint; and a host's endpoint on its port.
 
+mod common;
+
 use std::net::{Ipv4Addr, UdpSocket};
 use std::time::Duration;
 
 use identity::{RelayUrl, SecretKey};
-use iroh::endpoint::{ConnectError, ConnectingError, ConnectionClose, ConnectionError};
-use iroh::endpoint::{TransportErrorCode, presets};
+use iroh::endpoint::{ConnectError, ConnectWithOptsError, ConnectingError, ConnectionClose};
+use iroh::endpoint::{ConnectionError, TransportErrorCode, presets};
 use iroh::protocol::{AcceptError, ProtocolHandler};
 use iroh::tls::CaTlsConfig;
 use net::{Admit, Alpn, Builder, Endpoint, Open};
+
+use common::refused;
 
 /// The ALPN of the test's protocol.
 const ECHO: Alpn = Alpn::from_static("test/echo/1");
@@ -88,10 +92,19 @@ async fn endpoints_of_one_relay_connect_by_id_alone() {
         .bind()
         .await
         .expect("an endpoint");
-    let refused = tokio::time::timeout(WAIT, stranger.connect(host.id(), ECHO.as_bytes()))
+    let unresolved = tokio::time::timeout(WAIT, stranger.connect(host.id(), ECHO.as_bytes()))
         .await
         .expect("the dial ends");
-    assert!(refused.is_err(), "no address for an id without the lookup");
+    assert!(
+        matches!(
+            unresolved,
+            Err(ConnectError::Connect {
+                source: ConnectWithOptsError::NoAddress { .. },
+                ..
+            })
+        ),
+        "{unresolved:?}"
+    );
     router.shutdown().await.expect("the router stops");
 }
 
@@ -131,20 +144,10 @@ async fn an_unserved_or_refused_alpn_reaches_the_dialer_at_once() {
         "{unserved:?}"
     );
 
-    let refused = async {
-        match dialer.connect(closed.id(), &ECHO).await {
-            Err(net::Error::Refused { .. }) => true,
-            Err(_) => false,
-            Ok(connection) => matches!(
-                connection.closed().await,
-                ConnectionError::ApplicationClosed(close) if close.error_code == net::NOT_ADMITTED
-            ),
-        }
-    };
-    let refused = tokio::time::timeout(REFUSAL, refused)
+    let refusal = tokio::time::timeout(REFUSAL, refused(&dialer, closed.id(), &ECHO))
         .await
         .expect("the refusal arrives within the first round trips");
-    assert!(refused);
+    assert!(refusal);
     for router in routers {
         router.shutdown().await.expect("the router stops");
     }
@@ -179,8 +182,8 @@ async fn a_relay_reaches_only_the_newest_endpoint_of_a_key() {
     router.shutdown().await.expect("the router stops");
 }
 
-// A host's endpoint binds its port, and fails naming it while another socket holds it. If another
-// program on this machine holds the port, only the refusal is checked.
+// A host's endpoint binds its port, and fails with `Error::Bind` of the port while another socket
+// holds it. If another program on this machine holds the port, only the refusal is checked.
 #[tokio::test]
 async fn a_host_binds_the_port_and_fails_to_while_another_socket_holds_it() {
     let relay: RelayUrl = "https://relay.invalid".parse().expect("a relay URL");
@@ -199,11 +202,7 @@ async fn a_host_binds_the_port_and_fails_to_while_another_socket_holds_it() {
                 ..
             }
         ),
-        "{refused}"
-    );
-    assert_eq!(
-        refused.to_string(),
-        format!("failed to bind UDP port {}", net::PORT)
+        "{refused:?}"
     );
     let Ok(taken) = taken else {
         return;
