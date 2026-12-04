@@ -1,0 +1,476 @@
+//! [`Endpoint`], a principal's endpoint in the locket, its [`Builder`], and [`Admit`], which
+//! decides who reaches it.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use futures_util::StreamExt as _;
+use futures_util::stream::{self, BoxStream};
+use identity::{Credential, EndpointId, Level, RelayUrl, Report, SecretKey, Signature};
+use iroh::address_lookup::{self, AddressLookup, EndpointInfo, Item};
+use iroh::endpoint::presets::Preset as _;
+use iroh::endpoint::{
+    AfterHandshakeOutcome, BeforeConnectOutcome, Connection, EndpointHooks, Side, VarInt, presets,
+};
+use iroh::protocol::RouterBuilder;
+use iroh::{EndpointAddr, RelayMode};
+use tokio::sync::watch;
+use tracing::debug;
+
+use crate::dial::Dialled;
+use crate::error::{Error, Result};
+use crate::{ANSWER, Alpn};
+
+/// The application error code of a connection closed because its peer is not admitted.
+const NOT_ADMITTED: VarInt = VarInt::from_u32(1);
+
+/// The byte a peer answers a verified presentation with.
+pub const PRESENTED: u8 = 1;
+
+/// Decides whether a peer may reach a protocol of this endpoint.
+///
+/// An endpoint asks it of each connection it accepts, once the handshake names the peer and the
+/// protocol, and closes a connection it refuses before any handler reads it.
+pub trait Admit: Send + Sync + 'static {
+    /// Returns whether `peer` may reach this endpoint on `alpn`.
+    fn admits(&self, peer: &EndpointId, alpn: &Alpn) -> bool;
+}
+
+impl<A: Admit> Admit for watch::Receiver<A> {
+    /// Asks the value the receiver holds.
+    fn admits(&self, peer: &EndpointId, alpn: &Alpn) -> bool {
+        self.borrow().admits(peer, alpn)
+    }
+}
+
+impl<A: Admit + ?Sized> Admit for Arc<A> {
+    fn admits(&self, peer: &EndpointId, alpn: &Alpn) -> bool {
+        (**self).admits(peer, alpn)
+    }
+}
+
+/// A principal's endpoint in the locket: an iroh endpoint under the principal's key, homed on the
+/// locket's relay, with TLS as [`tls`](crate::tls) sets it, admitting its peers as its
+/// [`Admit`] decides. Clones share the endpoint.
+///
+/// Without a declared relay the endpoint runs on iroh's n0 relays and address lookup. With one,
+/// it homes on that relay alone, so every endpoint's address is its id and the relay's URL, and
+/// no lookup service is asked.
+///
+/// # Examples
+///
+/// A host's endpoint serving the log to the peers its admission admits:
+///
+/// ```no_run
+/// use identity::{Credential, Host};
+/// use net::{Admit, Endpoint};
+///
+/// # async fn serve(
+/// #     credential: Credential<Host>,
+/// #     admission: impl Admit,
+/// #     log: impl iroh::protocol::ProtocolHandler,
+/// # ) -> net::Result<()> {
+/// let endpoint = Endpoint::builder(&credential)
+///     .port(net::PORT)
+///     .admit(admission)
+///     .bind()
+///     .await?;
+/// let router = endpoint.router().accept(net::Alpn::from_static("locket/log/1"), log).spawn();
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Clone)]
+pub struct Endpoint {
+    endpoint: iroh::Endpoint,
+    hooks: Hooks,
+}
+
+impl fmt::Debug for Endpoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Endpoint")
+            .field(&self.endpoint.id())
+            .finish()
+    }
+}
+
+impl Endpoint {
+    /// Returns the builder of the endpoint of the principal `credential` is of: its seed's key
+    /// and the locket's relay.
+    #[must_use]
+    pub fn builder<L: Level>(credential: &Credential<L>) -> Builder {
+        Builder::new(
+            credential.seed().endpoint_key(),
+            credential.relay().cloned(),
+        )
+    }
+
+    /// Returns the endpoint's id.
+    #[must_use]
+    pub fn id(&self) -> EndpointId {
+        self.endpoint.id()
+    }
+
+    /// Connects to `peer` on `alpn`, waiting no longer than [`ANSWER`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Connect`] if the connection fails, and [`Error::TimedOut`] if it is not made in
+    /// time.
+    pub async fn connect(&self, peer: EndpointId, alpn: &Alpn) -> Result<Connection> {
+        let connecting = self.endpoint.connect(peer, alpn.as_bytes());
+        match tokio::time::timeout(ANSWER, connecting).await {
+            Ok(Ok(connection)) => Ok(connection),
+            Ok(Err(source)) => Err(Error::Connect {
+                peer,
+                alpn: alpn.clone(),
+                source,
+            }),
+            Err(_) => Err(Error::TimedOut {
+                peer,
+                alpn: alpn.clone(),
+                bound: ANSWER,
+            }),
+        }
+    }
+
+    /// Returns the client of the irpc service `S` at `peer` on `alpn`, over a connection made on
+    /// its first request and made again once it fails.
+    #[must_use]
+    pub fn client<S: irpc::Service>(&self, peer: EndpointId, alpn: Alpn) -> irpc::Client<S> {
+        irpc::Client::boxed(Dialled::new(self.clone(), peer, alpn))
+    }
+
+    /// Returns the builder of the router that serves this endpoint's protocols, as
+    /// [`iroh::protocol::Router`] serves them, each to the peers the endpoint admits.
+    #[must_use]
+    pub fn router(&self) -> RouterBuilder {
+        iroh::protocol::Router::builder(self.endpoint.clone())
+    }
+
+    /// Returns the iroh endpoint, for a protocol that dials from it, as iroh-blobs' downloader.
+    #[must_use]
+    pub fn get_ref(&self) -> &iroh::Endpoint {
+        &self.endpoint
+    }
+
+    /// Closes the endpoint and every connection of it.
+    pub async fn close(&self) {
+        if let Some(present) = &self.hooks.0.present {
+            lock(&present.endpoint).take();
+        }
+        self.endpoint.close().await;
+    }
+}
+
+/// The builder of an [`Endpoint`].
+#[must_use]
+pub struct Builder {
+    key: SecretKey,
+    relay: Option<RelayUrl>,
+    admit: Option<Arc<dyn Admit>>,
+    present: Option<(Signature, Alpn)>,
+    port: Option<u16>,
+    #[cfg(feature = "test-utils")]
+    loopback: Option<Loopback>,
+}
+
+impl fmt::Debug for Builder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Builder")
+            .field("id", &self.key.public())
+            .field("relay", &self.relay)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Builder {
+    /// Returns the builder of an endpoint under `key`, homed on `relay`, or on n0's relays for
+    /// `None`: an operator's, whose key is its own.
+    pub fn new(key: SecretKey, relay: Option<RelayUrl>) -> Builder {
+        Builder {
+            key,
+            relay,
+            admit: None,
+            present: None,
+            port: None,
+            #[cfg(feature = "test-utils")]
+            loopback: None,
+        }
+    }
+
+    /// Admits each peer `admit` admits, on the protocol it connects on, and refuses every other;
+    /// without one, every peer is admitted.
+    pub fn admit(self, admit: impl Admit) -> Builder {
+        Builder {
+            admit: Some(Arc::new(admit)),
+            ..self
+        }
+    }
+
+    /// Presents `signature` to each peer before the first connection to it on another protocol:
+    /// a connection on `alpn` that sends the signature's 64 bytes and reads [`PRESENTED`], held
+    /// open while the endpoint connects to the peer. A peer that does not answer so is not
+    /// connected to.
+    pub fn present(self, signature: Signature, alpn: Alpn) -> Builder {
+        Builder {
+            present: Some((signature, alpn)),
+            ..self
+        }
+    }
+
+    /// Binds UDP port `port` on IPv4, as a host's endpoint binds [`PORT`](crate::PORT).
+    pub fn port(self, port: u16) -> Builder {
+        Builder {
+            port: Some(port),
+            ..self
+        }
+    }
+
+    /// Binds on loopback alone, with relays disabled, finding and found by the other endpoints
+    /// of `network`.
+    #[cfg(feature = "test-utils")]
+    pub fn loopback(self, network: &Loopback) -> Builder {
+        Builder {
+            loopback: Some(network.clone()),
+            ..self
+        }
+    }
+
+    /// Binds the endpoint.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Bind`] if it cannot bind, as while another socket holds its port.
+    pub async fn bind(self) -> Result<Endpoint> {
+        let hooks = Hooks(Arc::new(Shared {
+            admit: self.admit,
+            present: self.present.map(|(signature, alpn)| Present {
+                signature,
+                alpn,
+                endpoint: Mutex::default(),
+                held: Mutex::default(),
+            }),
+        }));
+        #[cfg(feature = "test-utils")]
+        let id = self.key.public();
+        let builder = iroh::Endpoint::builder(presets::Minimal)
+            .secret_key(self.key)
+            .hooks(hooks.clone())
+            .crypto_provider(crate::tls::quic_provider());
+        #[cfg(feature = "test-utils")]
+        let (builder, relay) = match &self.loopback {
+            Some(network) => (
+                builder
+                    .relay_mode(RelayMode::Disabled)
+                    .clear_ip_transports()
+                    .bind_addr(network.address(id).await)
+                    .expect("loopback is a bind address")
+                    .address_lookup(network.lookup.clone()),
+                None,
+            ),
+            None => (builder, Some(self.relay)),
+        };
+        #[cfg(not(feature = "test-utils"))]
+        let relay = Some(self.relay);
+        let builder = match relay {
+            None => builder,
+            Some(None) => presets::N0.apply(builder),
+            Some(Some(relay)) => builder
+                .relay_mode(RelayMode::custom([relay.clone()]))
+                .address_lookup(RelayLookup(relay)),
+        };
+        let builder = match self.port {
+            Some(port) => builder
+                .bind_addr(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)))
+                .expect("the unspecified address is a bind address"),
+            None => builder,
+        };
+        let endpoint = builder.bind().await.map_err(Error::Bind)?;
+        #[cfg(feature = "test-utils")]
+        if let Some(network) = &self.loopback {
+            network.lookup.add_endpoint_info(endpoint.addr());
+        }
+        if let Some(present) = &hooks.0.present {
+            *lock(&present.endpoint) = Some(endpoint.clone());
+        }
+        Ok(Endpoint { endpoint, hooks })
+    }
+}
+
+/// A network on loopback for tests: the endpoints bound on it ([`Builder::loopback`]) find each
+/// other and no endpoint off it. Clones are the same network.
+///
+/// On a network made [`Loopback::stable`], an endpoint bound again under a key the network has
+/// seen binds the address it had once the endpoint before released it, within a second, as a
+/// host's endpoint keeps its address, its relay's URL, across a restart; on any other, it binds
+/// any port and is found there.
+#[cfg(feature = "test-utils")]
+#[derive(Debug, Clone, Default)]
+pub struct Loopback {
+    lookup: address_lookup::memory::MemoryLookup,
+    stable: bool,
+}
+
+#[cfg(feature = "test-utils")]
+impl Loopback {
+    /// Returns a network on which an endpoint bound again keeps its address.
+    #[must_use]
+    pub fn stable() -> Loopback {
+        Loopback {
+            stable: true,
+            ..Loopback::default()
+        }
+    }
+
+    /// Makes `endpoint`, bound on another network, found on this one.
+    pub fn join(&self, endpoint: &Endpoint) {
+        self.lookup.add_endpoint_info(endpoint.endpoint.addr());
+    }
+
+    /// Returns the address `id` binds: on a stable network the one it had once free, and else
+    /// any port of loopback.
+    async fn address(&self, id: EndpointId) -> SocketAddr {
+        let any = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        let held = self.lookup.get_endpoint_info(id).filter(|_| self.stable);
+        let Some(held) = held.and_then(|info| info.into_endpoint_addr().ip_addrs().next().copied())
+        else {
+            return any;
+        };
+        for _ in 0..100 {
+            if std::net::UdpSocket::bind(held).is_ok() {
+                return held;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        any
+    }
+}
+
+/// The address lookup of a locket with one relay: every endpoint's home relay is that relay.
+#[derive(Debug)]
+struct RelayLookup(RelayUrl);
+
+impl AddressLookup for RelayLookup {
+    /// Resolves `endpoint` to its id at the locket's relay.
+    fn resolve(
+        &self,
+        endpoint: EndpointId,
+    ) -> Option<BoxStream<'static, Result<Item, address_lookup::Error>>> {
+        let address = EndpointAddr::new(endpoint).with_relay_url(self.0.clone());
+        let item = Item::new(EndpointInfo::from(address), "relay_lookup", None);
+        Some(stream::iter([Ok(item)]).boxed())
+    }
+}
+
+/// An endpoint's hooks: its admission of each connection it accepts, and its presentation before
+/// each it makes. Clones share one state.
+#[derive(Clone)]
+struct Hooks(Arc<Shared>);
+
+impl fmt::Debug for Hooks {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Hooks").finish_non_exhaustive()
+    }
+}
+
+/// What the clones of an endpoint's hooks share.
+struct Shared {
+    admit: Option<Arc<dyn Admit>>,
+    present: Option<Present>,
+}
+
+/// An endpoint's presentation: its signature, the protocol it is presented on, the endpoint once
+/// bound, and the connection held open to each peer presented to.
+struct Present {
+    signature: Signature,
+    alpn: Alpn,
+    endpoint: Mutex<Option<iroh::Endpoint>>,
+    held: Mutex<BTreeMap<EndpointId, Arc<tokio::sync::Mutex<Option<Connection>>>>>,
+}
+
+impl Present {
+    /// Returns whether this endpoint holds an open presentation to `peer`, presenting if it
+    /// holds none.
+    async fn presented(&self, peer: EndpointId) -> bool {
+        let slot = Arc::clone(lock(&self.held).entry(peer).or_default());
+        let mut held = slot.lock().await;
+        if held
+            .as_ref()
+            .is_some_and(|connection| connection.close_reason().is_none())
+        {
+            return true;
+        }
+        let Some(endpoint) = lock(&self.endpoint).clone() else {
+            return false;
+        };
+        *held = self.present(&endpoint, peer).await;
+        held.is_some()
+    }
+
+    /// Opens a connection to `peer` on the presentation's protocol, sends the signature, and
+    /// returns the connection once the peer answers [`PRESENTED`].
+    async fn present(&self, endpoint: &iroh::Endpoint, peer: EndpointId) -> Option<Connection> {
+        let presented = async {
+            let connection = endpoint.connect(peer, self.alpn.as_bytes()).await?;
+            let (mut send, mut recv) = connection.open_bi().await?;
+            send.write_all(&self.signature.to_bytes()).await?;
+            send.finish()?;
+            let answer = recv.read_to_end(1).await?;
+            if answer == [PRESENTED] {
+                Ok::<_, Box<dyn std::error::Error + Send + Sync>>(connection)
+            } else {
+                Err(format!("peer refused presentation: answered {answer:?}").into())
+            }
+        };
+        let presented = tokio::time::timeout(ANSWER, presented).await;
+        let presented = presented.unwrap_or_else(|_| Err("no answer to presentation".into()));
+        presented
+            .inspect_err(|error| debug!(%peer, error = %Report::new(&**error), "failed to present"))
+            .ok()
+    }
+}
+
+impl EndpointHooks for Hooks {
+    /// Connects on the presentation's protocol at once, and on any other once presented.
+    async fn before_connect<'a>(
+        &'a self,
+        remote: &'a EndpointAddr,
+        alpn: &'a [u8],
+    ) -> BeforeConnectOutcome {
+        match &self.0.present {
+            Some(present) if alpn != present.alpn.as_bytes() => {
+                if present.presented(remote.id).await {
+                    BeforeConnectOutcome::Accept
+                } else {
+                    BeforeConnectOutcome::Reject
+                }
+            }
+            _ => BeforeConnectOutcome::Accept,
+        }
+    }
+
+    /// Accepts a connection this endpoint made, and one it accepted if its [`Admit`] admits the
+    /// peer on the connection's protocol.
+    async fn after_handshake(&self, connection: &Connection) -> AfterHandshakeOutcome {
+        let peer = connection.remote_id();
+        let admitted = connection.side() == Side::Client
+            || self.0.admit.as_ref().is_none_or(|admit| {
+                Alpn::try_from(connection.alpn()).is_ok_and(|alpn| admit.admits(&peer, &alpn))
+            });
+        if admitted {
+            return AfterHandshakeOutcome::Accept;
+        }
+        debug!(%peer, "closed connection from peer not admitted");
+        AfterHandshakeOutcome::Reject {
+            error_code: NOT_ADMITTED,
+            reason: b"not admitted".to_vec(),
+        }
+    }
+}
+
+/// Locks `mutex`, recovering its value from a poisoned lock: each value here is replaced whole.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}

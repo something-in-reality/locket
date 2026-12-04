@@ -7,7 +7,7 @@ use std::time::Duration;
 /// ```
 /// use std::time::Duration;
 ///
-/// use identity::Backoff;
+/// use net::Backoff;
 ///
 /// let mut waits = Backoff::new(Duration::from_secs(1), Duration::from_secs(3));
 /// let next: Vec<_> = (0..3).map(|_| waits.next().as_secs()).collect();

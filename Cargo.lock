@@ -1887,7 +1887,6 @@ dependencies = [
  "postcard",
  "proptest",
  "reflink-copy",
- "rustls",
  "serde",
  "serde_with",
  "tempfile",
@@ -2592,6 +2591,7 @@ dependencies = [
  "irpc",
  "jiff 1.0.1",
  "log 0.0.0",
+ "net",
  "postcard",
  "serde",
  "serde_with",
@@ -2827,6 +2827,23 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "net"
+version = "0.0.0"
+dependencies = [
+ "futures-util",
+ "identity",
+ "iroh",
+ "irpc",
+ "net",
+ "rustls",
+ "serde",
+ "serde_with",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -3267,6 +3284,7 @@ dependencies = [
  "iroh",
  "iroh-blobs",
  "irpc",
+ "net",
  "object_store",
  "reqwest",
  "rustix",
@@ -4710,6 +4728,7 @@ dependencies = [
  "fs-err",
  "identity",
  "iroh",
+ "net",
  "russh",
  "rustix",
  "shlex",

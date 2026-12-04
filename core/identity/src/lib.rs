@@ -1,7 +1,6 @@
 //! The locket's root of trust: the seed hierarchy, sealing, admission signatures, the boot
-//! [`Credential`], the persisted [`Format`], the TLS providers of every connection
-//! ([`tls`](mod@tls)), atomic file writes ([`file`](mod@file)), an error's chain on one line
-//! ([`Report`]), and the waits between retries ([`Backoff`]).
+//! [`Credential`], the persisted [`Format`], atomic file writes ([`file`](mod@file)), and an
+//! error's chain on one line ([`Report`]).
 //!
 //! One root [`Seed`] derives every persistent key, level by level, each child by [`Name`]:
 //!
@@ -57,7 +56,6 @@
 //! # Ok::<(), identity::Error>(())
 //! ```
 
-mod backoff;
 mod credential;
 mod encoding;
 mod error;
@@ -70,9 +68,7 @@ mod name;
 mod report;
 mod sealed;
 mod seed;
-pub mod tls;
 
-pub use backoff::Backoff;
 pub use credential::{Credential, Names};
 pub use encoding::Format;
 pub use error::{Error, Result, Words};

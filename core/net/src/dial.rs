@@ -1,4 +1,4 @@
-//! [`Dialled`]: the connection to a log's endpoint on [`ALPN`].
+//! [`Dialled`]: the connection an irpc client sends its requests on.
 
 use std::fmt;
 use std::future::Future;
@@ -6,51 +6,45 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use identity::EndpointId;
-use iroh::Endpoint;
-use iroh::endpoint::{ConnectError, Connection, RecvStream, SendStream};
+use iroh::endpoint::{Connection, RecvStream, SendStream};
 use irpc::RequestError;
 use irpc::rpc::RemoteConnection;
 use tokio::sync::Mutex;
 
-use crate::ALPN;
-use crate::protocol::Protocol;
+use crate::{Alpn, Endpoint};
 
-/// The connection to a log's endpoint on [`ALPN`], made on first use and again once it fails, as
-/// irpc's `IrohLazyRemoteConnection` makes one.
+/// The connection to a peer on one protocol, made on first use and again once it fails, as
+/// irpc's `IrohLazyRemoteConnection` makes one. The client bounds each request's wait, the
+/// connection's among it.
 #[derive(Clone)]
 pub(crate) struct Dialled(Arc<Inner>);
 
-/// The endpoint that dials, the log's endpoint, and the connection once made.
+/// The endpoint that dials, the peer and its protocol, and the connection once made.
 struct Inner {
     endpoint: Endpoint,
-    log: EndpointId,
+    peer: EndpointId,
+    alpn: Alpn,
     connection: Mutex<Option<Connection>>,
 }
 
-/// Returns the connection to the log at `log`, dialled with `endpoint`.
-pub(crate) fn dial(endpoint: &Endpoint, log: impl Into<EndpointId>) -> Dialled {
-    Dialled(Arc::new(Inner {
-        endpoint: endpoint.clone(),
-        log: log.into(),
-        connection: Mutex::new(None),
-    }))
-}
-
 impl Dialled {
-    /// Returns the log's client over this connection.
-    pub(crate) fn client(&self) -> irpc::Client<Protocol> {
-        irpc::Client::boxed(self.clone())
-    }
-
-    /// Connects to the log's endpoint.
-    async fn connect(&self) -> Result<Connection, ConnectError> {
-        self.0.endpoint.connect(self.0.log, ALPN).await
+    /// Returns the connection to `peer` on `alpn`, dialled from `endpoint`.
+    pub(crate) fn new(endpoint: Endpoint, peer: EndpointId, alpn: Alpn) -> Dialled {
+        Dialled(Arc::new(Inner {
+            endpoint,
+            peer,
+            alpn,
+            connection: Mutex::new(None),
+        }))
     }
 }
 
 impl fmt::Debug for Dialled {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("Dialled").field(&self.0.log).finish()
+        f.debug_tuple("Dialled")
+            .field(&self.0.peer)
+            .field(&self.0.alpn)
+            .finish()
     }
 }
 
@@ -73,7 +67,11 @@ impl RemoteConnection for Dialled {
                 return Ok(pair);
             }
             *connection = None;
-            let opened = connection.insert(this.connect().await?);
+            let endpoint = this.0.endpoint.get_ref();
+            let connected = endpoint
+                .connect(this.0.peer, this.0.alpn.as_bytes())
+                .await?;
+            let opened = connection.insert(connected);
             Ok(opened.open_bi().await?)
         })
     }
