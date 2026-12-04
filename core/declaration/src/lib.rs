@@ -52,7 +52,7 @@
 //! modules       = ["zones"]
 //!
 //! [roles]
-//! store = ["edge", "laptop"]     # the log and the blob store; the first holds the log
+//! store = ["edge", "laptop"]     # the log and the blob store; the first leads the log
 //!
 //! [hosts.laptop]
 //! system  = "aarch64-darwin"     # a machine that exists

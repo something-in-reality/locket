@@ -1062,12 +1062,13 @@ async fn create(
     let image = ::provider::Image {
         path: disk.path().to_owned(),
         system: "aarch64-linux".parse().expect("a platform"),
+        esp: 0..0,
     };
     let names = identity::Names {
         locket: test_utils::name("dev"),
         host: test_utils::name("forge"),
     };
-    let credential = identity::Credential::new(&root(), names, None);
+    let credential = identity::Credential::new(&root(), names, &[], None);
     let host = &required.hosts[&test_utils::name("forge")];
     compute.create(host, &image, &credential).await
 }

@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 
 use identity::{Name, Root, Seed};
 use p256::ecdsa::VerifyingKey;
-use provider::{DomainName, Record, RecordType, Required, Requirement};
+use provider::{DomainName, Record, RecordType, Required, Requirement, Value};
 
 use crate::cloudflare::{self, COMMENT_LENGTH};
 use crate::engine::Provider as _;
@@ -168,7 +168,7 @@ impl Locket {
         for requirement in required.iter() {
             let met = match &requirement {
                 Requirement::Record { host, record } => {
-                    locket.record(&zones, Source::of(host.as_ref()), record)?
+                    locket.record(&zones, required, Source::of(host.as_ref()), record)?
                 }
                 Requirement::Name { host, name } => locket.name(&zones, host.as_ref(), name)?,
                 Requirement::Ports { host } => locket.ports(host),
@@ -247,17 +247,39 @@ impl Locket {
         Ok(())
     }
 
-    /// Maps `record`, which `source` requires, onto the zone that holds it.
+    /// Maps `record`, which `source` requires, onto the zone that holds it, a public key its
+    /// value names as the DKIM key record of the host's key of that name.
     fn record(
         &mut self,
         zones: &[&str],
+        required: &Required,
         source: Source,
         record: &Record,
     ) -> Result<Result<(), String>, Error> {
         let Some(zone) = dns::zone(zones.iter().copied(), &record.name) else {
             return Ok(Err(outside()));
         };
-        let record = match cloudflare::Record::try_from(record) {
+        let value = match (&record.value, &source) {
+            (Value::Text(text), _) => text.clone(),
+            (Value::PublicKey { public_key }, Source::Host(host)) => {
+                let key = (required.hosts.get(host))
+                    .and_then(|stated| stated.public_keys.get(public_key));
+                let Some(key) = key else {
+                    return Err(Error::Required(format!(
+                        "record `{} {}` of host `{host}`: no public key of `{public_key}`",
+                        record.kind, record.name
+                    )));
+                };
+                cloudflare::dkim(key)
+            }
+            (Value::PublicKey { public_key }, Source::Locket) => {
+                return Err(Error::Required(format!(
+                    "record `{} {}` of the locket: the public key of `{public_key}` is a host's",
+                    record.kind, record.name
+                )));
+            }
+        };
+        let record = match cloudflare::Record::new(record, &value) {
             Ok(record) => record,
             Err(why) => return Ok(Err(why)),
         };

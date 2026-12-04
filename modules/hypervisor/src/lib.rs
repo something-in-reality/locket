@@ -29,7 +29,6 @@
 //! assert_eq!(driver.kind(), "hypervisor");
 //! ```
 
-mod disk;
 mod error;
 mod guest;
 
@@ -44,6 +43,9 @@ use tokio::io::AsyncReadExt as _;
 
 pub use error::Error;
 pub use guest::{Guest, Size};
+
+/// The file a guest's disk is in its directory, which the hypervisor boots.
+const DISK: &str = "disk.raw";
 
 /// The driver of guests on one Mac: where its guests are, the hypervisor that runs them, and the
 /// Mac's host name.
@@ -138,13 +140,26 @@ impl Hypervisor {
             source,
         })?;
         let differences = [
-            ("memory", held.memory, guest.memory),
-            ("disk", held.disk_size, guest.disk),
+            (
+                "memory",
+                held.memory.map(|held| held.to_string()),
+                guest.memory.to_string(),
+            ),
+            (
+                "disk",
+                held.disk_size.map(|held| held.to_string()),
+                guest.disk.to_string(),
+            ),
+            (
+                "nested-virtualization",
+                Some(held.nested_virtualization.to_string()),
+                guest.nested_virtualization.to_string(),
+            ),
         ]
         .into_iter()
-        .filter(|(_, held, declared)| *held != Some(*declared))
+        .filter(|(_, held, declared)| held.as_ref() != Some(declared))
         .map(|(field, held, declared)| {
-            let held = held.map_or_else(|| "none".to_owned(), |held| held.to_string());
+            let held = held.as_deref().unwrap_or("none");
             format!("{field}: {held} -> {declared}")
         })
         .collect();
@@ -176,6 +191,8 @@ fn mac(nodename: &str) -> String {
 struct File {
     memory: Option<Size>,
     disk_size: Option<Size>,
+    #[serde(default)]
+    nested_virtualization: bool,
 }
 
 impl File {
@@ -198,7 +215,7 @@ impl Driver for Hypervisor {
     /// table.
     async fn observe(&self, host: &Host) -> provider::Result<Option<Machine>> {
         let guest = self.here(host)?;
-        let disk = self.directory(&host.name).join(disk::DISK);
+        let disk = self.directory(&host.name).join(DISK);
         let exists = tokio::fs::try_exists(&disk)
             .await
             .map_err(|source| Error::Io { path: disk, source }.of(&host.name))?;
@@ -232,12 +249,18 @@ impl Driver for Hypervisor {
                 source,
             })
         })?;
-        let (image, credential) = (image.path.clone(), credential.to_bytes());
-        let path = directory.join(disk::DISK);
-        tokio::task::spawn_blocking(move || disk::write(&image, &credential, &path))
-            .await
-            .expect("writing the disk does not panic")
-            .map_err(refused)?;
+        let (image, credential) = (image.clone(), credential.to_bytes());
+        let path = directory.join(DISK);
+        tokio::task::spawn_blocking(move || {
+            let credential = Credential::<identity::Host>::try_from(credential.as_slice())
+                .expect("a credential reads its own encoding");
+            image
+                .stamp(&credential, &path)
+                .map_err(|source| Error::Io { path, source })
+        })
+        .await
+        .expect("writing the disk does not panic")
+        .map_err(refused)?;
         self.machine(&host.name, &guest).await.map_err(refused)
     }
 

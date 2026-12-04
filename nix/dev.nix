@@ -37,7 +37,7 @@
           pkgs.cargo-nextest
           pkgs.sccache
         ];
-        env = {
+        env = workspace.templateEnv // {
           LOCKET_OPENSSH = openssh;
           RUSTC_WRAPPER = lib.getExe pkgs.sccache;
           CARGO_INCREMENTAL = "0";

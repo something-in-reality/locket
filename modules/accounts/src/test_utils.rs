@@ -75,6 +75,7 @@ pub(crate) fn host(
             system: system.parse().expect("a platform"),
             machine,
             requirements,
+            public_keys: BTreeMap::new(),
         },
     );
 }

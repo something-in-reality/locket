@@ -10,10 +10,6 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-# A guest's disk: the image's ESP found in its partition table and written as FAT.
-fatfs.workspace = true
-fscommon.workspace = true
-gpt.workspace = true
 identity.workspace = true
 nix.workspace = true
 provider.workspace = true
@@ -29,5 +25,8 @@ tokio = { workspace = true, features = ["fs", "io-util", "process", "rt"] }
 toml.workspace = true
 
 [dev-dependencies]
+# A fake image's ESP, and the credential read back from a guest's disk.
+fatfs.workspace = true
+fscommon.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }

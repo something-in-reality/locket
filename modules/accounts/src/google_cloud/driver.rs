@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{self, Seek as _, SeekFrom, Write as _};
+use std::io::{self, Seek as _, SeekFrom};
 
 use async_trait::async_trait;
 use google_cloud_compute_v1::model;
@@ -20,12 +20,6 @@ use crate::locket::GOOGLE_CLOUD;
 
 /// The port a new machine's SSH server listens on, the way in before it joins the locket.
 const SSH: u16 = 22;
-
-/// The label of a volume that carries a credential, which a host's system finds it by.
-const VOLUME_LABEL: &[u8; 11] = b"locket     ";
-
-/// The size of a volume that carries a credential, a FAT12 volume with room for the one file.
-const VOLUME: u64 = 1 << 20;
 
 /// The machines of kind `google-cloud`: each host's Compute Engine instance, `<locket>-<host>`, in
 /// the project, zone and machine type its [`Machine`](super::Machine) table states.
@@ -234,26 +228,11 @@ async fn digested(image: &Image) -> Call<(File, String)> {
         .map_err(|error| unknown(&error))
 }
 
-/// Returns `credential` as the one file of a FAT volume labelled `locket`, in an anonymous
-/// temporary file, which a host's system takes it from at its first boot.
+/// Returns `credential` on the FAT volume [`provider::volume`] writes, open, its path already
+/// removed.
 fn volume(credential: &Credential<identity::Host>) -> io::Result<File> {
-    let mut file = tempfile::tempfile()?;
-    file.set_len(VOLUME)?;
-    let options = fatfs::FormatVolumeOptions::new().volume_label(*VOLUME_LABEL);
-    fatfs::format_volume(&mut file, options)?;
-    file.seek(SeekFrom::Start(0))?;
-    {
-        let fat = fatfs::FileSystem::new(&mut file, fatfs::FsOptions::new())?;
-        {
-            let mut written = fat
-                .root_dir()
-                .create_file(Credential::<identity::Host>::NAME)?;
-            written.truncate()?;
-            written.write_all(&credential.to_bytes())?;
-            written.flush()?;
-        }
-        fat.unmount()?;
-    }
-    file.seek(SeekFrom::Start(0))?;
-    Ok(file)
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("volume");
+    provider::volume(credential, &path)?;
+    File::open(&path)
 }

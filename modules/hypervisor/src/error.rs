@@ -45,21 +45,6 @@ pub enum Error {
         /// The guest's Mac.
         mac: Name,
     },
-    /// The image's partition table failed to read.
-    #[error("failed to read the partition table of `{}`", path.display())]
-    Partitions {
-        /// The image.
-        path: PathBuf,
-        /// Why.
-        #[source]
-        source: gpt::GptError,
-    },
-    /// The image's partition table holds no ESP.
-    #[error("no ESP in the partition table of `{}`", path.display())]
-    Esp {
-        /// The image.
-        path: PathBuf,
-    },
     /// A file of the guest, its disk, its directory or the hypervisor's file of it, failed to
     /// read or write; or a disk is at its path already.
     #[error("failed to read or write `{}`", path.display())]
@@ -93,8 +78,6 @@ impl Error {
             | Error::Memory { .. }
             | Error::System { .. }
             | Error::Elsewhere { .. }
-            | Error::Partitions { .. }
-            | Error::Esp { .. }
             | Error::Io { .. } => false,
         }
     }

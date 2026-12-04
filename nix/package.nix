@@ -31,8 +31,15 @@
           ../core/nix/tests
           ../core/declaration/tests
           ../core/build/tests
+          ../modules/runner/wit
         ];
       };
+
+      # The runner's app template, as its own flake builds it, evaluated with locket's inputs: the
+      # component the runner's tests load from `LOCKET_RUNNER_TEMPLATE`, read at compile time.
+      template =
+        ((import ../modules/runner/template/flake.nix).outputs inputs).packages.${system}.default;
+      templateEnv.LOCKET_RUNNER_TEMPLATE = "${template}/component.wasm";
 
       # The OpenSSH sshd locket runs: built with its configuration directory in the store, where
       # `pkgs.openssh` reads /etc/ssh. The `ssh` crate names it at compile time, so
@@ -74,7 +81,7 @@
           // {
             inherit pname version;
             env = args.env // env // { LOCKET_VERSION = version; };
-            cargoExtraArgs = "-p ${pname}";
+            cargoExtraArgs = "--bin ${pname}";
             doCheck = false;
             nativeBuildInputs = args.nativeBuildInputs ++ [ pkgs.installShellFiles ];
             postInstall = lib.optionalString (pkgs.stdenv.buildPlatform.canExecute hostPlatform) ''
@@ -101,6 +108,7 @@
           args
           openssh
           binary
+          templateEnv
           ;
       };
 
@@ -109,6 +117,17 @@
         locket-daemon = binary "locket-daemon" { };
         locket-builder = binary "locket-builder" { };
         locket-gateway = binary "locket-gateway" { };
+        # The module `runner`'s unit, which its NixOS module runs.
+        locket-runner = craneLib.buildPackage (
+          args
+          // {
+            pname = "locket-runner";
+            inherit version;
+            cargoExtraArgs = "-p runner --bin locket-runner";
+            doCheck = false;
+            meta.mainProgram = "locket-runner";
+          }
+        );
       }
       // lib.optionalAttrs hostPlatform.isDarwin {
         # The launcher, `bin/Locket`, its one file built by `launcher-nixpkgs`'s rustc alone, so

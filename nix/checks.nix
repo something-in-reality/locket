@@ -83,6 +83,14 @@
         };
       composed = lib.mapAttrs (_: configuration) fixture;
 
+      # What the locket requires beside its hosts, of the fixture's `[locket] modules`:
+      # build/tests/composed/requirements.json, which provider::Requirements reads.
+      locket = self.lib.locket {
+        configuration = rendered "locket";
+        infrastructure = ../core/declaration/tests/fixture;
+        inputs = { inherit (inputs) nixpkgs; };
+      };
+
       # The messages of the failed assertions of `composed` with `modules`.
       refused =
         composed: modules:
@@ -107,9 +115,12 @@
         let
           failed = lib.findFirst (assertion: !(lib.elemAt assertion 1)) null assertions;
         in
-        pkgs.runCommand name { passthru = { inherit composed; }; } (
-          if failed == null then "touch $out" else throw "check `${name}` failed: ${lib.head failed}"
-        );
+        pkgs.runCommand name {
+          passthru = {
+            inherit composed;
+            requirements = locket.config.locket.requirements;
+          };
+        } (if failed == null then "touch $out" else throw "check `${name}` failed: ${lib.head failed}");
     in
     {
       checks = {
@@ -118,6 +129,7 @@
           args
           // {
             cargoClippyExtraArgs = "--all-targets -- --deny warnings";
+            env = args.env // workspace.templateEnv;
           }
         );
         # The dependency graph deny.toml bans from: no ring.
@@ -135,6 +147,7 @@
             cargoNextestExtraArgs = "--no-tests=pass --ignore-default-filter --no-fail-fast";
             postCheck = "cargoWithProfile test --locked --doc";
             nativeBuildInputs = args.nativeBuildInputs ++ tools;
+            env = args.env // workspace.templateEnv;
           }
         );
       }
@@ -143,8 +156,8 @@
         base = base.config.system.build.toplevel;
 
         # The configuration is read-only: a module that sets any of it fails to evaluate. What the
-        # fixture's hosts state is the committed build/tests/composed, which `passthru.composed`
-        # holds.
+        # fixture's hosts and the locket state is the committed build/tests/composed, which
+        # `passthru.composed` and `passthru.requirements` hold.
         configuration =
           let
             committed = name: lib.importJSON ../core/build/tests/composed/${name}/configuration.json;
@@ -164,16 +177,43 @@
             ]
             [
               "composed"
-              (lib.all (name: committed name == composed.${name}) (lib.attrNames composed))
+              (
+                lib.all (name: committed name == composed.${name}) (lib.attrNames composed)
+                &&
+                  lib.importJSON ../core/build/tests/composed/requirements.json == locket.config.locket.requirements
+              )
             ]
           ]);
 
         # A unit's service takes its credential as `locket`, placed at /run/locket/units/<unit>,
         # after the opener; a sealed secret without a file and two kinds of one name are refused.
+        # `dev-3`, its service `relay` reading a sealed and a derived secret and `dyl` a linked
+        # one, opens those alone; `relay` restarts when the sealed one changes alone; the opener
+        # runs once before the users' homes are linked, on its ramfs, with no network and a
+        # read-only system, and neither the daemon nor sshd waits for it; a link's path is relative
+        # of plain components and claimed by no other file.
         secrets =
           let
             web = fixture.dev-5.config;
             builder = fixture.local-server.config;
+            readers = {
+              systemd.services.relay = {
+                script = "exec sleep infinity";
+                secrets = {
+                  relay-key = "sealed";
+                  admin-password = "derived";
+                };
+              };
+              locket.secrets.git-credentials.path = ".config/git/credentials";
+            };
+            dev-3 = fixture.dev-3.extendModules { modules = [ readers ]; };
+            reader = dev-3.config;
+            relay = reader.systemd.services.relay;
+            opener = reader.systemd.services.locket-secrets;
+            daemon = reader.systemd.services.locket;
+            # Whether `dev-3` with its readers and `modules` is refused.
+            fails = modules: !written (dev-3.extendModules { inherit modules; });
+            linked = path: { locket.secrets.git-credentials.path = lib.mkForce path; };
           in
           holds "secrets" [
             [
@@ -202,6 +242,86 @@
               (!evaluates fixture.dev-5 { systemd.services.web.secrets.missing = "sealed"; })
             ]
             [
+              "opened alone"
+              (
+                lib.attrNames reader.locket.opened.services == [
+                  "admin-password"
+                  "relay-key"
+                ]
+                &&
+                  lib.mapAttrs (_: lib.attrNames) reader.locket.opened.users == {
+                    dyl = [ "git-credentials" ];
+                  }
+                && fixture.dev-3.config.locket.opened.users == { dyl = { }; }
+              )
+            ]
+            [
+              "restart triggers"
+              (relay.restartTriggers == [ reader.locket.readable.services.relay-key.sealed ])
+            ]
+            [
+              "loaded"
+              (
+                relay.serviceConfig.LoadCredential == [
+                  "admin-password:/run/locket/admin-password"
+                  "relay-key:/run/locket/relay-key"
+                ]
+                && lib.elem "locket-secrets.service" relay.after
+              )
+            ]
+            [
+              "opener ordering"
+              (
+                opener.serviceConfig.Type == "oneshot"
+                && opener.serviceConfig.RemainAfterExit
+                && !opener.stopIfChanged
+                && lib.elem "multi-user.target" opener.wantedBy
+                && lib.elem "hjem-activate@dyl.service" opener.before
+                && lib.elem "locket-credential.service" opener.wants
+                && lib.elem "locket-credential.service" opener.after
+                && opener.unitConfig.RequiresMountsFor == [ "/run/locket.d" ]
+                && lib.any (mount: mount.where == "/run/locket.d" && mount.type == "ramfs") reader.systemd.mounts
+              )
+            ]
+            [
+              "opener isolation"
+              (
+                opener.serviceConfig.LoadCredential == "locket:/boot/locket"
+                && opener.serviceConfig.PrivateNetwork
+                && opener.serviceConfig.ProtectSystem == "strict"
+                && opener.serviceConfig.RestrictAddressFamilies == [ "AF_UNIX" ]
+                && opener.serviceConfig.NoNewPrivileges
+              )
+            ]
+            [
+              "daemon apart"
+              (
+                !lib.elem "locket-secrets.service" (daemon.after ++ daemon.wants)
+                && !lib.elem "locket-secrets.service" reader.systemd.services.sshd.after
+              )
+            ]
+            [
+              "readers"
+              (!fails [ ])
+            ]
+            [
+              "path grammar"
+              (lib.all (path: fails [ (linked path) ]) [
+                ""
+                "/etc/netrc"
+                ".config/../netrc"
+                "./netrc"
+                ".config//netrc"
+              ])
+            ]
+            [
+              "claimed path"
+              (
+                fails [ (linked ".zshrc") ]
+                && fails [ { locket.secrets.api-token.path = ".config/git/credentials"; } ]
+              )
+            ]
+            [
               "two kinds"
               (
                 !evaluates fixture.dev-5 {
@@ -212,17 +332,18 @@
             ]
           ];
 
-        # What each host requires: `dev-5`'s names, records, buckets and firewall ports; the edge's
-        # every offered name and HTTPS; the locket's own, of its `[locket] modules`, none; and the
-        # refusals of what the types cannot state.
+        # What each host requires: `dev-5`'s names, records, a DKIM record of its service's
+        # signing key among them, buckets and firewall ports; every NixOS host's firewall admits
+        # its endpoint's UDP port, net::PORT; the edge's every offered name and HTTPS; the
+        # locket's own, of its `[locket] modules`, a record and no signing key; and the refusals
+        # of what the types cannot state.
         requirements =
           let
             web = composed.dev-5.requirements;
             edge = composed.dev-3.requirements;
-            locket = self.lib.locket {
-              configuration = rendered "locket";
-              infrastructure = ../core/declaration/tests/fixture;
-              inputs = { inherit (inputs) nixpkgs; };
+            endpoint = {
+              start = 23566;
+              end = 23566;
             };
           in
           holds "requirements" [
@@ -245,6 +366,7 @@
                     }
                   ];
                   udp = [
+                    endpoint
                     {
                       start = 60000;
                       end = 60010;
@@ -254,12 +376,70 @@
               )
             ]
             [
+              "endpoint"
+              (
+                lib.all (name: lib.elem endpoint composed.${name}.requirements.ports.udp) [
+                  "dev-3"
+                  "dev-5"
+                  "local-server"
+                ]
+                && !(composed.laptop.requirements ? ports)
+              )
+            ]
+            [
+              "public key"
+              (lib.elem {
+                name = "web._domainkey.example.com";
+                type = "TXT";
+                value.public-key = "dkim";
+              } web.records)
+            ]
+            [
+              "unknown signing key"
+              (
+                refused fixture.dev-5 [ { systemd.services.web.secrets.dkim = lib.mkForce "derived"; } ] == [
+                  "unknown signing key `dkim` of record `TXT web._domainkey.example.com`\nhelp: read it as `systemd.services.<service>.secrets.dkim = \"ed25519\"`"
+                ]
+              )
+            ]
+            [
               "edge"
               (lib.elem "imap.example.com" edge.names && lib.elem "www.example.com" edge.names)
             ]
             [
               "locket"
-              (locket.config.locket.requirements == { })
+              (
+                locket.config.locket.requirements == {
+                  records = [
+                    {
+                      name = "_dmarc.example.com";
+                      type = "TXT";
+                      value = "v=DMARC1; p=reject";
+                    }
+                  ];
+                }
+              )
+            ]
+            [
+              "locket signing key"
+              (
+                let
+                  signed = locket.extendModules {
+                    modules = [
+                      {
+                        locket.requires.records = [
+                          {
+                            name = "mail._domainkey.example.com";
+                            type = "TXT";
+                            value.public-key = "dkim";
+                          }
+                        ];
+                      }
+                    ];
+                  };
+                in
+                !(builtins.tryEval (builtins.deepSeq signed.config.locket.requirements true)).success
+              )
             ]
             [
               "prefix"
@@ -316,7 +496,8 @@
             ]
           ];
 
-        # Each host installs its locket's membership, and the first store host alone holds the log.
+        # Each host installs its locket's membership, which names the store hosts; the base system
+        # none.
         membership =
           let
             installed = name: fixture.${name}.config.environment.etc."locket/membership.toml";
@@ -327,8 +508,8 @@
               (lib.hasSuffix "membership.toml" (toString (installed "dev-5").source))
             ]
             [
-              "log"
-              (fixture.dev-3.config.locket.log != null && fixture.dev-5.config.locket.log == null)
+              "stores"
+              (lib.length fixture.dev-5.config.locket.membership.locket.stores == 2)
             ]
             [
               "base"

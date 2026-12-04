@@ -52,7 +52,7 @@ mod zone;
 
 pub(crate) use dns::Record;
 use dns::normal;
-pub(crate) use dns::{COMMENT_LENGTH, CONTENT};
+pub(crate) use dns::{COMMENT_LENGTH, CONTENT, dkim};
 pub(crate) use kinds::Cloudflare;
 
 /// Cloudflare's API.

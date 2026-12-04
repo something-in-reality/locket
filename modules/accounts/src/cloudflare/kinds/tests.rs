@@ -388,6 +388,42 @@ fn a_hosts_name_waits_on_its_address() {
     .assert_eq(&required(&accounts, &observed).expect("required"));
 }
 
+// A host's record whose value is the public key of its `ed25519` secret holds that key as a DKIM
+// key record (RFC 8463), marked as the host's; one of the locket, or of a key the host does not
+// derive, is refused.
+#[test]
+fn a_hosts_dkim_record_holds_its_public_key() {
+    let dkim = json!({ "records": [
+        { "name": "mail._domainkey.012.dev", "type": "TXT", "value": { "public-key": "dkim" } },
+    ] });
+    let mut stated = dev(json!([]), Some((dkim.clone(), false)));
+    let mail = stated
+        .hosts
+        .get_mut(&test_utils::name("mail"))
+        .expect("mail");
+    mail.public_keys.insert(String::from("dkim"), [7; 32]);
+    let accounts = accounts(&stated, None);
+    expect![[r#"
+        TXT/mail._domainkey.012.dev {"content":"v=DKIM1; k=ed25519; p=BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=","ttl":1,"proxied":false,"priority":null,"comment":"host"}
+    "#]]
+    .assert_eq(&required(&accounts, &Observed::default()).expect("required"));
+    assert_eq!(
+        crate::cloudflare::dkim(&[7; 32]),
+        "v=DKIM1; k=ed25519; p=BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc="
+    );
+
+    let files = test_utils::files(&[("cloudflare", "012.dev", "")]);
+    let underived = dev(json!([]), Some((dkim.clone(), false)));
+    let own = dev(dkim["records"].clone(), None);
+    for refused in [underived, own] {
+        let mapped = Locket::new(&refused, &files, &root());
+        assert!(
+            matches!(mapped, Err(crate::Error::Required(_))),
+            "{mapped:?}"
+        );
+    }
+}
+
 // What a zone's or the Cloudflare account's file does not hold is refused, naming the field, and
 // so is a serving Cloudflare refuses: proxying an MX record, or a proxied record's TTL.
 #[test]

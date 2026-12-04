@@ -12,6 +12,9 @@ workspace = true
 [dependencies]
 # Object-safe async traits: `Provider` and `Driver` are held as `Box<dyn _>` by kind.
 async-trait.workspace = true
+# A disk image's ESP and a volume carrying a credential, written as FAT.
+fatfs.workspace = true
+fscommon.workspace = true
 identity.workspace = true
 # A DNS name's A-labels (Punycode), the form a zone holds a name in.
 idna.workspace = true
@@ -31,4 +34,5 @@ toml.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }

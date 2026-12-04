@@ -34,8 +34,6 @@ jiff.workspace = true
 p256.workspace = true
 tokio = { workspace = true, features = ["sync", "time", "rt", "fs", "io-util", "net"] }
 futures-util.workspace = true
-# The credential volume, a FAT volume labelled `locket`, a new instance takes its credential from.
-fatfs.workspace = true
 # A cloud host's boot disk named by its contents.
 blake3.workspace = true
 strum.workspace = true

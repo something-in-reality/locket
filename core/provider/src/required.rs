@@ -82,6 +82,9 @@ pub struct Host {
     pub machine: Option<Table>,
     /// What it requires.
     pub requirements: Requirements,
+    /// The Ed25519 public key of each signing key its records name, by the secret's name.
+    #[serde(default)]
+    pub public_keys: BTreeMap<String, [u8; 32]>,
 }
 
 /// Everything a locket requires of the world: its own requirements, each host's, and each host's

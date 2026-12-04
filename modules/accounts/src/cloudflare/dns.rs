@@ -4,6 +4,8 @@
 use std::borrow::Cow;
 use std::fmt;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use provider::{DomainName, RecordType};
 use serde::Deserialize;
 use serde_json::Value as Json;
@@ -38,29 +40,29 @@ pub(crate) struct Record {
     pub(crate) priority: Option<u16>,
 }
 
-impl TryFrom<&provider::Record> for Record {
-    type Error = String;
+/// Returns the content of a DKIM key record of the Ed25519 public key `public` (RFC 8463).
+pub(crate) fn dkim(public: &[u8; 32]) -> String {
+    format!("v=DKIM1; k=ed25519; p={}", STANDARD.encode(public))
+}
 
-    /// Reads `record`'s value, its type's presentation format, into Cloudflare's fields: an MX
-    /// record's `<priority> <exchange>` into its priority and content.
+impl Record {
+    /// Reads `record` of the data `value`, its type's presentation format, into Cloudflare's
+    /// fields: an MX record's `<priority> <exchange>` into its priority and content.
     ///
     /// # Errors
     ///
     /// Why the record is not held: an MX record's value that is not `<priority> <exchange>`, or
     /// a type locket holds no record of, SRV or CAA.
-    fn try_from(record: &provider::Record) -> Result<Record, String> {
+    pub(crate) fn new(record: &provider::Record, value: &str) -> Result<Record, String> {
         let (priority, content) = match record.kind {
             RecordType::A | RecordType::Aaaa | RecordType::Cname | RecordType::Txt => {
-                (None, record.value.clone())
+                (None, value.to_owned())
             }
             RecordType::Mx => {
-                let parsed = (record.value.split_once(' '))
+                let parsed = (value.split_once(' '))
                     .and_then(|(priority, exchange)| Some((priority.parse().ok()?, exchange)));
                 let Some((priority, exchange)) = parsed else {
-                    return Err(format!(
-                        "MX value `{}` is not `<priority> <exchange>`",
-                        record.value
-                    ));
+                    return Err(format!("MX value `{value}` is not `<priority> <exchange>`"));
                 };
                 (Some(priority), exchange.trim().to_owned())
             }

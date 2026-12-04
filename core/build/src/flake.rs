@@ -5,11 +5,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 
 use declaration::{Class, Host, Locket, StateVersion};
-use identity::Name;
+use identity::{Name, Root, Seed};
 use nix::{
     Daemon, Derivation, Expression, FileSystemObject, FlakeRef, Output, Platform, System, Tree,
 };
-use provider::{Required, Requirements};
+use provider::{Required, Requirements, Value};
 
 use crate::configuration::{self, Configuration, LocketConfiguration};
 use crate::error::{Error, Result};
@@ -155,24 +155,37 @@ impl<'a> Flake<'a> {
     }
 
     /// Evaluates what the locket requires of the world: its own requirements, which the
-    /// `locket` module of `[locket] modules`' parts states, and each host's, with its machine.
+    /// `locket` module of `[locket] modules`' parts states, and each host's, with its machine and
+    /// the public key of each signing key its records name, derived under `root`.
     ///
     /// # Errors
     ///
     /// [`Error::Nix`] when an evaluation fails, which includes a refusal of a host's
-    /// configuration.
-    pub async fn required(&self) -> Result<Required> {
+    /// configuration, and [`Error::Declaration`] when `root` is not the locket's key.
+    pub async fn required(&self, root: &Seed<Root>) -> Result<Required> {
         let systems = FlakeRef::from(&self.systems);
         let requirements: Requirements = systems.apply(LOCKET, REQUIREMENTS).await?;
         let mut hosts = BTreeMap::new();
         for host in self.locket.hosts() {
             let system = self.configuration(host).await?;
+            let credential = self.locket.credential(root, host)?;
+            let public_keys = (system.requirements.records.iter())
+                .filter_map(|record| match &record.value {
+                    Value::PublicKey { public_key } => Some(public_key),
+                    Value::Text(_) => None,
+                })
+                .map(|name| {
+                    let key = credential.seed().ed25519_key(name).verifying_key();
+                    (name.clone(), key.to_bytes())
+                })
+                .collect();
             let required = provider::Host {
                 name: host.name().clone(),
                 id: host.id(),
                 system: host.system(),
                 machine: host.machine().cloned(),
                 requirements: system.requirements,
+                public_keys,
             };
             hosts.insert(host.name().clone(), required);
         }
@@ -291,17 +304,17 @@ async fn state_versions(locket: &Locket, flake: &FlakeRef) -> Result<BTreeMap<Na
         .filter(|host| !stated.contains_key(host.name()))
         .map(Host::class)
         .collect();
-    let Some(&class) = missing.first() else {
+    if missing.is_empty() {
         return Ok(stated);
-    };
-    let newest = Expression::new(STATE_VERSION)
-        .argstr("locket", flake)
-        .value(class.as_str())
-        .await?;
+    }
+    let mut classes = Vec::new();
+    for class in missing {
+        let expression = Expression::new(STATE_VERSION).argstr("locket", flake);
+        classes.push((class, expression.value(class.as_str()).await?));
+    }
     Err(Error::StateVersion {
         file: locket.file().to_owned(),
-        class,
-        newest,
+        classes,
     })
 }
 
@@ -393,7 +406,8 @@ pub(crate) mod tests {
     // The fixture evaluates through its generated flake: `dev-5`'s `configuration.json` holds its
     // unit `web` with its grant and what it requires; `dev-3`, the edge, requires every name the
     // ingress offers and admits HTTPS; `local-server`'s builder is the core's unit `builder`; the
-    // Mac holds no unit; and the locket requires the hosts' requirements with each machine.
+    // Mac holds no unit; and the locket requires its own record, and the hosts' requirements with
+    // each machine and the public key of `dev-5`'s signing key `dkim`.
     #[tokio::test(flavor = "current_thread")]
     #[ignore = "evaluates nix's fixture through the nix daemon, fetching the inputs it locks"]
     async fn the_fixture_evaluates_through_its_flake() {
@@ -430,8 +444,16 @@ pub(crate) mod tests {
         let mac = configuration("laptop").await;
         assert_eq!(mac.units[&name("builder")].service, "locket-builder");
 
-        let required = flake.required().await.expect("the requirements");
+        let required = flake
+            .required(&known_root())
+            .await
+            .expect("the requirements");
+        let dmarc = Value::Text(String::from("v=DMARC1; p=reject"));
+        assert_eq!(required.requirements.records[0].value, dmarc);
         assert_eq!(required.hosts.len(), 4);
+        let dev_5 = known_root().child(&name("dev")).child(&name("dev-5"));
+        let dkim = dev_5.ed25519_key("dkim").verifying_key().to_bytes();
+        assert_eq!(required.hosts[&name("dev-5")].public_keys["dkim"], dkim);
         assert!(required.hosts[&name("local-server")].machine.is_some());
         assert_eq!(
             required.hosts[&name("dev-5")].requirements,
