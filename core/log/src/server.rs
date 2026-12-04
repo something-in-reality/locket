@@ -171,6 +171,9 @@ impl Server {
     ///   another store host or, holding no record naming a leader, as a new log's store, without
     ///   an answer; while none answers it asks again on the client's backoff. So a store
     ///   restored from an old snapshot leads on no stale record.
+    /// - A replica that knows no leader, or whose followed store refuses it, as one whose process
+    ///   has restarted and not yet read the record naming the replica's host, tries again on the
+    ///   client's backoff.
     ///
     /// # Errors
     ///
@@ -189,7 +192,7 @@ impl Server {
             .filter(|store| *store != host)
             .collect();
         let mut state = self.store.state();
-        let mut unanswered = BACKOFF;
+        let mut backoff = BACKOFF;
         loop {
             let current = *state.borrow_and_update();
             if current.hands_over(host) {
@@ -207,18 +210,15 @@ impl Server {
             let followed = if current.role == Role::Leader || named == Some(host) {
                 match self.asked(endpoint, &stores, named, current.named).await {
                     Asked::Lead => {
-                        unanswered = BACKOFF;
+                        backoff = BACKOFF;
                         let from = self.store.lead().await?;
                         info!(%from, "leading log");
                         continue;
                     }
-                    Asked::Follow(store) => {
-                        unanswered = BACKOFF;
-                        Some(store)
-                    }
+                    Asked::Follow(store) => Some(store),
                     Asked::Unanswered => {
                         debug!("no other store host answered");
-                        tokio::time::sleep(unanswered.next()).await;
+                        tokio::time::sleep(backoff.next()).await;
                         continue;
                     }
                 }
@@ -227,17 +227,17 @@ impl Server {
             };
             let Some(followed) = followed.filter(|followed| *followed != host) else {
                 debug!("store knows no leader to follow");
-                tokio::time::sleep(self.bound).await;
+                tokio::time::sleep(backoff.next()).await;
                 continue;
             };
             if current.role == Role::Leader {
                 self.store.follow().await?;
             }
             match self.follow(endpoint, followed).await {
-                Ok(()) => {}
+                Ok(()) => backoff = BACKOFF,
                 Err(Error::Refused { reason }) => {
                     debug!(%followed, reason, "store refused follower");
-                    tokio::time::sleep(self.bound).await;
+                    tokio::time::sleep(backoff.next()).await;
                 }
                 Err(error) => return Err(error),
             }
