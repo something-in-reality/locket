@@ -33,23 +33,11 @@
 //!
 //! The log has no key of its own: each store host serves it at its own endpoint
 //! (`server::Server`). One store leads the log and takes appends; the others are replicas, which
-//! follow a store into themselves and serve reads (`server::Role`). A client dials the first
-//! store host it knows, and a store that takes no append names the leader it knows ([`Log`]). So
-//! a principal finds the log while one store host it knows serves it: one whose known store hosts
-//! have all left the log while it was away finds none, until its credential is placed again.
-//!
-//! The leader is the store host the log's newest record naming one names
-//! ([`Authorizer::leader`]), as Kafka moves a partition's leader:
-//!
-//! - The record naming another leader is the last the leader takes, stored in the batch that
-//!   stops its appends; it refuses a batch holding one before its last record. It then follows
-//!   the leader named.
-//! - A replica that holds that record leads from the record after it, having read it from the
-//!   former leader's own stream. It decides from records it reads once it holds every record
-//!   the store it follows held when it followed, so a replica that follows again from the first
-//!   offset leads on the log's newest naming alone.
-//! - A store that starts as the leader, or holding a record naming its host, asks the other
-//!   store hosts first, and follows one that holds a later record naming a leader.
+//! follow it and serve reads (`server::Role`). The leader is the store host the log's newest
+//! record naming one names ([`Authorizer::leader`]), as Kafka moves a partition's leader: that
+//! record is the last the former leader takes, and the store host it names leads once it holds
+//! it (`server::Server::run`). A client dials the first store host it knows, and a store that
+//! takes no append names the leader it knows ([`Log`]).
 
 mod client;
 mod error;

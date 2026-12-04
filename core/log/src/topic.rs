@@ -134,8 +134,8 @@ impl fmt::Display for Topic {
 }
 
 /// A prefix of topics: a path of names, as a [`Topic`] is, which holds the topic of its own path
-/// and every topic below it. A unit's grant names its topics by prefix, and its blob tags lie under
-/// the same prefixes.
+/// and every topic below it. A unit's grant names its topics by prefix, the entries naming the
+/// blobs it keeps among them.
 ///
 /// # Examples
 ///

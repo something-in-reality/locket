@@ -752,7 +752,9 @@ impl Writer {
         let last = commit.puts.len().saturating_sub(1);
         let early = commit.puts[..last].iter().find_map(|put| {
             let named = put.leader.filter(|named| *named != self.host)?;
-            Some(format!("a record naming leader `{named}` ends no batch"))
+            Some(format!(
+                "record naming leader `{named}` is not the last of its batch"
+            ))
         });
         if let Some(reason) = early {
             commit.stored.send(Ok(Committed::Refused(reason))).ok();
