@@ -41,6 +41,10 @@ in
         LimitNOFILE = 524288;
         # The process notifies systemd once it serves.
         Type = "notify";
+        # Its diagnostics reach the machine's console beside the journal, where the machine's
+        # driver reads them of a host that never joins.
+        StandardOutput = "journal+console";
+        StandardError = "journal+console";
         # `--config`: the users ssh runs as. A change to anything else of the host, a secret among
         # them, leaves the unit unchanged.
         ExecStart = utils.escapeSystemdExecArgs [
