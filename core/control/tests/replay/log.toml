@@ -462,14 +462,9 @@ named = true
 system = "/nix/store/llllllllllllllllllllllllllllllll-darwin-system-26.11"
 named = false
 
-# The store host tags each declared build's closure and each closure a run built for it.
-[[decisions.tags]]
-host = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
+# The core names each declared build's closure and each closure a run built for it.
+[decisions.blobs]
 closures = ["a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0", "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", "2020202020202020202020202020202020202020202020202020202020202020", "2121212121212121212121212121212121212121212121212121212121212121", "3030303030303030303030303030303030303030303030303030303030303030", "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0", "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"]
-
-[[decisions.tags]]
-host = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
-closures = []
 
 # Each host of the newest declaration: the run that built its system, the status of the system it
 # runs, its failed switch, and its phase.

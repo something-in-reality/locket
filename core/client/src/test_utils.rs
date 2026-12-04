@@ -1,20 +1,22 @@
 //! [`Locket`], a locket in one process for tests: its log and blob store on loopback, admitting
-//! by the newest `Declaration`.
+//! by the newest `Declaration`, its store host keeping the blobs the log's entries name.
 
 use std::collections::BTreeMap;
 
 use control::admission::{self, Admission, Handshake};
 use control::{Declaration, Grant, Roles, Topology, Unit};
+use futures_util::StreamExt as _;
 use identity::{Credential, Host, Name, Names, Root, Seed};
 use iroh::protocol::Router;
-use log::{Batch, Log};
+use log::{Batch, Log, Offset};
 use net::{Endpoint, Loopback};
 use tempfile::TempDir;
 use tokio::sync::watch;
 
 /// A locket in one process for tests, on its own loopback network: one host, [`Locket::HOST`],
 /// the store host, serving the log and the blob store on its endpoint, by the admission of the
-/// newest `Declaration` an operator appends ([`Locket::declare`]).
+/// newest `Declaration` an operator appends ([`Locket::declare`]). The host keeps what the log's
+/// entries name and fetches it from each entry's author, as a store host's daemon does.
 ///
 /// # Examples
 ///
@@ -67,7 +69,7 @@ impl Locket {
         let credential = Credential::new(&root, names, &[name(Locket::HOST)], None);
         let locket = root.child(&name(Locket::NAME));
         let (admission, admitted) = watch::channel(Admission::new(credential.locket()));
-        let admit = admission::host(admitted.clone(), [log::ALPN, blob::ALPN, blob::TAG]);
+        let admit = admission::host(admitted.clone(), [log::ALPN, blob::ALPN]);
         let host = Endpoint::builder(&credential)
             .loopback(&network)
             .admit(admit);
@@ -81,15 +83,16 @@ impl Locket {
             async move { server.run(&host, stores).await }
         });
         let blobs = blob::Store::memory(&host);
-        let tags = blob::Tags::new(blobs.clone(), admitted.clone());
+        tokio::spawn(keep(server.clone(), blobs.clone()));
         let router = host
             .router()
             .accept(log::ALPN, server)
             .accept(blob::ALPN, blobs)
-            .accept(blob::TAG, tags)
             .accept(admission::ALPN, Handshake::new(admission.clone()));
 
-        let operator = admission::operator(&locket, None).loopback(&network);
+        let operator = admission::operator(&locket, None)
+            .loopback(&network)
+            .admit(admission::host(admitted.clone(), [blob::ALPN]));
         let operator = operator.bind().await.expect("the operator's endpoint");
         Locket {
             log: Log::new(operator.clone(), credential.stores().iter().copied()),
@@ -109,15 +112,15 @@ impl Locket {
         &self.network
     }
 
-    /// Returns the host's endpoint, a principal of the locket, serving the blob store and the
-    /// tag protocol.
+    /// Returns the host's endpoint, a principal of the locket, serving the log and the blob store.
     #[must_use]
     pub fn host(&self) -> &Endpoint {
         &self.host
     }
 
     /// Returns the operator's endpoint, admitted by the handshake, which appends the
-    /// `Declaration` and any other record an operator appends.
+    /// `Declaration` and any other record an operator appends, and admits the locket's principals,
+    /// units on the blob store alone, as an operator serving its closures does.
     #[must_use]
     pub fn operator(&self) -> &Endpoint {
         &self.operator
@@ -166,6 +169,32 @@ impl Locket {
         self.admission
             .send_modify(|admission| admission.declare(&declaration));
         declaration
+    }
+}
+
+/// Keeps in `blobs` what the entries `server` holds name, as they change, and fetches each
+/// content from its provider: a store host's part, which its daemon runs over the same records
+/// with what the core's records name ([`control::fold::Ref::blobs`]).
+async fn keep(server: log::server::Server, blobs: blob::Store) {
+    let (named, mut kept) = watch::channel(blob::Kept::default());
+    let mut records = server.records(Offset::default());
+    tokio::spawn(async move {
+        while let Some(Ok((topic, record))) = records.next().await {
+            named.send_modify(|kept| kept.insert_record(&topic, &record));
+        }
+    });
+    loop {
+        let wanted = kept.borrow_and_update().clone();
+        // A store that fails keeps what it kept, and a provider that serves nothing leaves its
+        // content to the next change.
+        if blobs.keep(&wanted).await.is_ok() {
+            for (content, provider) in wanted.contents() {
+                blobs.fetch(content, [provider]).await.ok();
+            }
+        }
+        if kept.changed().await.is_err() {
+            return;
+        }
     }
 }
 

@@ -7,19 +7,23 @@ mod common;
 use std::path::Path;
 use std::time::Duration;
 
-use blob::{Error, Store};
-use iroh::SecretKey;
+use blob::{Content, Error, Kept, Store};
 use iroh::protocol::ProtocolHandler;
+use iroh::{EndpointId, SecretKey};
 use iroh_blobs::api::TempTag;
 use iroh_blobs::get::request::get_blob;
 use iroh_blobs::{Hash, HashAndFormat};
-use log::Prefix;
 use net::{Endpoint, Loopback};
 
 use self::common::{directory, generate};
 
-/// The prefix the stores tag under: a consumer's own.
-const MODELS: Prefix = Prefix::from_static("model");
+/// Returns what an entry of a container of models names: `content`, appended by `author`.
+fn kept(content: impl Into<Content>, author: EndpointId) -> Kept {
+    let mut kept = Kept::default();
+    let topic = "model/blobs/files".parse().expect("a topic");
+    kept.insert(topic, "large", content, author);
+    kept
+}
 
 /// The size of the file a store publishes: a model's, hundreds of megabytes.
 const FILE: usize = 300 << 20;
@@ -35,8 +39,8 @@ async fn endpoint(seed: u8, network: &Loopback) -> Endpoint {
         .expect("an endpoint")
 }
 
-// A publisher adds a file of 300 MiB to its store and serves it. A second store tags the file
-// under its own prefix and fetches it, which the publisher observes. The publisher's store is
+// A publisher adds a file of 300 MiB to its store and serves it. A second store keeps what an
+// entry naming the file names and fetches it, which the publisher observes. The publisher's store is
 // then deleted, the second store is shut down and opened again, and it exports the file whole.
 #[tokio::test(flavor = "multi_thread")]
 async fn file_moves_between_stores_and_outlives_its_publisher() {
@@ -79,9 +83,9 @@ async fn file_moves_between_stores_and_outlives_its_publisher() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(!observed.is_finished(), "observed before the fetch");
     keeper_store
-        .tag(&MODELS, [model])
+        .keep(&kept(model, publisher.id()))
         .await
-        .expect("the file tagged");
+        .expect("the file kept");
     keeper_store
         .fetch(model, [keeper.id(), publisher.id()])
         .await
@@ -345,7 +349,8 @@ async fn store_that_was_not_shut_down_says_so_and_fetches_again() {
     let running = Store::open(keeper_root.join("running"), &keeper)
         .await
         .expect("a store");
-    running.tag(&MODELS, [content]).await.expect("tagged");
+    let named = kept(content, publisher.id());
+    running.keep(&named).await.expect("kept");
     running
         .fetch(content, [publisher.id()])
         .await
@@ -408,7 +413,6 @@ async fn fetch_fails_over_from_a_dead_provider() {
 
     let keeper = endpoint(2, &lookup).await;
     let store = Store::memory(&keeper);
-    store.tag(&MODELS, [content]).await.expect("tagged");
     let started = std::time::Instant::now();
     store
         .fetch(content, [dead_id, publisher.id()])
@@ -442,7 +446,6 @@ async fn fetch_from_a_provider_not_yet_reachable_is_unserved() {
     let lookup = Loopback::default();
     let keeper = endpoint(2, &lookup).await;
     let store = Store::memory(&keeper);
-    store.tag(&MODELS, [content]).await.expect("tagged");
     let refused = store.fetch(content, [publisher.id()]).await;
     assert!(
         matches!(refused, Err(Error::Unserved { .. })),

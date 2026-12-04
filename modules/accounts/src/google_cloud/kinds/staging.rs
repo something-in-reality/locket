@@ -1,0 +1,68 @@
+//! What an interrupted creation of a host's instance staged: its volume's image and its staging
+//! bucket, which nothing declares. The next creation of the instance deletes them first.
+
+use std::collections::BTreeMap;
+
+use serde::Serialize;
+
+use super::{GoogleCloud, Key};
+use crate::engine::{Client, Held, Kind, Known, Listing};
+use crate::google_cloud::staging::staging;
+use crate::http::Call;
+
+/// What the creation of a host's instance staged, by the host.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Staging;
+
+/// What a creation staged: an image, a bucket, or both.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub(crate) struct StagingState {
+    /// The volume's image.
+    pub(crate) image: Option<String>,
+    /// The staging bucket.
+    pub(crate) bucket: Option<String>,
+}
+
+impl Kind for Staging {
+    type Provider = GoogleCloud;
+    type Key = Key;
+    type State = StagingState;
+
+    const NAME: &'static str = "staging";
+
+    /// Lists each of the locket's images labelled with a host, and each of its staging buckets,
+    /// one object per host.
+    async fn list(c: &Client<'_, Self>, _: &[(Key, Known<StagingState>)]) -> Call<Listing<Self>> {
+        let (images, buckets) = futures_util::try_join!(c.read_images(), c.read_buckets())?;
+        let images = images
+            .iter()
+            .filter(|image| c.locket.owns(image.description.as_deref()));
+        let mut staged: BTreeMap<String, StagingState> = BTreeMap::new();
+        for image in images {
+            if let Some(host) = staging(image) {
+                staged
+                    .entry(host.to_owned())
+                    .or_default()
+                    .image
+                    .clone_from(&image.name);
+            }
+        }
+        for (host, bucket) in c.staging_buckets(buckets) {
+            staged.entry(host).or_default().bucket = Some(bucket);
+        }
+        Ok(Listing {
+            held: (staged.into_iter())
+                .map(|(host, state)| Held {
+                    key: Key::Marked(host.clone()),
+                    id: host,
+                    state,
+                })
+                .collect(),
+            ..Listing::default()
+        })
+    }
+
+    async fn delete(c: &Client<'_, Self>, held: &Held<Self>) -> Call<()> {
+        c.unstage(&held.id).await
+    }
+}

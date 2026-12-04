@@ -2,19 +2,19 @@
 //! launchd, one program ([`serve`]) over each one's [`Platform`].
 //!
 //! The daemon joins the locket with the host's `Credential<Host>` and binds the host's endpoint
-//! from it (`net`). On one router it serves admission's handshake, the blob store and its tags,
-//! and ssh, OpenSSH's `sshd -i` on each of its streams. An operator and a host reach every
-//! protocol; a unit reaches the log, the blob store and its tags alone, and the handshake as any
-//! peer does. The daemon admits by the newest
+//! from it (`net`). On one router it serves admission's handshake, the blob store, ssh, OpenSSH's
+//! `sshd -i` on each of its streams, and on a store host the log. An operator and a host reach
+//! every protocol; a unit reaches the log and the blob store alone, and the handshake as any peer
+//! does. The daemon admits by the newest
 //! `Declaration`, folded from the log (`control::admission`).
 //!
-//! A store host, and the host whose system carries the log's sealed seed, holds a seat in the
-//! log: it leads the log under the seed's key, follows it into its own store until its leader
-//! hands it over, or keeps a copy of it. A daemon whose seat the newest `Declaration` changes
-//! ends, to start again with it.
+//! A store host holds a seat in the log: its own store of the log, served at the host's id, which
+//! leads the log or replicates it (`log::server::Server::run`), and it keeps in its blob store
+//! what its copy of the log names (`blob::Kept`). A daemon whose seat the newest `Declaration`
+//! changes ends, to start again with it.
 //!
 //! The daemon runs its tasks under one [`Supervisor`], each with its restart policy as systemd's
-//! `Restart=` states one: admission kept current, converge, the blob store's tags, the seat, the
+//! `Restart=` states one: admission kept current, converge, the seat and what it keeps, the
 //! relay's follower, and on NixOS the journal's forwarder and the check of what the host keeps.
 //! Each task decides from the log's folds through `control`'s pure decisions. A task that fails
 //! runs again after a backoff; the daemon runs until its service manager stops it, a task
@@ -66,6 +66,7 @@ mod config;
 mod converge;
 #[cfg(target_os = "macos")]
 mod darwin;
+mod kept;
 mod layout;
 mod platform;
 mod progress;
@@ -76,7 +77,6 @@ mod serve;
 mod supervisor;
 #[cfg(target_os = "linux")]
 mod systemd;
-mod tags;
 #[cfg(feature = "test-utils")]
 pub mod test_utils;
 #[cfg(test)]

@@ -258,6 +258,13 @@
               (lib.elem "locket:/run/locket/units/builder" builder.systemd.services.locket-builder.serviceConfig.LoadCredential)
             ]
             [
+              "builder trusted"
+              (
+                lib.elem "locket-builder" builder.nix.settings.trusted-users
+                && !lib.elem "locket-builder" fixture.dev-3.config.nix.settings.trusted-users
+              )
+            ]
+            [
               "sealed without a file"
               (!evaluates fixture.dev-5 { systemd.services.web.secrets.missing = "sealed"; })
             ]
@@ -516,8 +523,9 @@
             ]
           ];
 
-        # Each host installs its locket's membership, which names the store hosts; the base system
-        # none.
+        # Each host installs its locket's membership, which names the store hosts by id, and reads
+        # the store hosts' names as `locket.roles.store`, the same on every host of either class;
+        # the base system neither.
         membership =
           let
             installed = name: fixture.${name}.config.environment.etc."locket/membership.toml";
@@ -532,8 +540,18 @@
               (lib.length fixture.dev-5.config.locket.membership.locket.stores == 2)
             ]
             [
+              "roles"
+              (lib.all (
+                name:
+                fixture.${name}.config.locket.roles.store == [
+                  "dev-3"
+                  "local-server"
+                ]
+              ) (lib.attrNames fixture))
+            ]
+            [
               "base"
-              (!(base.config.environment.etc ? "locket/membership.toml"))
+              (!(base.config.environment.etc ? "locket/membership.toml") && base.config.locket.roles.store == [ ])
             ]
           ];
 

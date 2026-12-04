@@ -8,12 +8,12 @@ use provider::Table;
 use serde::Serialize;
 
 /// What `lib.compose` reads of one host, the read-only options under `locket`: its name, its
-/// platform, the UDP port its endpoint binds, its state version, the parts it takes, its users, the files it links to their store
-/// copies, every secret it may read, its locket's membership, and where a driver makes it its
-/// `machine` table.
+/// platform, the UDP port its endpoint binds, its state version, the parts it takes, its users,
+/// the files it links to their store copies, every secret it may read, its locket's membership,
+/// the locket's roles, and where a driver makes it its `machine` table.
 ///
-/// The base system's configuration names no host or membership, which TOML omits, and takes no
-/// part.
+/// The base system's configuration names no host or membership, which TOML omits, holds no host
+/// in a role, and takes no part.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) struct Configuration {
@@ -28,8 +28,16 @@ pub(crate) struct Configuration {
     readable: Readable<RekeyedSecret>,
     #[serde(skip_serializing_if = "Option::is_none")]
     membership: Option<Membership>,
+    roles: Roles,
     #[serde(skip_serializing_if = "Option::is_none")]
     machine: Option<Table>,
+}
+
+/// The locket's roles as `[roles]` states them, the same on every host: `store`, the store hosts'
+/// names, the first holding the log.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+struct Roles {
+    store: Vec<Name>,
 }
 
 impl Configuration {
@@ -45,6 +53,9 @@ impl Configuration {
             files: host.files().to_vec(),
             readable: host.secrets().clone(),
             membership: Some(locket.membership()),
+            roles: Roles {
+                store: locket.store().to_vec(),
+            },
             machine: host.machine().cloned(),
         }
     }
@@ -61,6 +72,7 @@ impl Configuration {
             files: Vec::new(),
             readable: Readable::default(),
             membership: None,
+            roles: Roles::default(),
             machine: None,
         }
     }

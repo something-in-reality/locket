@@ -120,6 +120,9 @@
         locket-daemon = binary "locket-daemon" { };
         locket-builder = binary "locket-builder" { };
         locket-gateway = binary "locket-gateway" { };
+        # The accounts module's signer of a bucket's tokens, the executable of the credential its
+        # NixOS module places.
+        locket-token = binary "locket-token" { };
         # The module `runner`'s unit, which its NixOS module runs.
         locket-runner = craneLib.buildPackage (
           args

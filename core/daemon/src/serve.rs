@@ -22,15 +22,15 @@ use crate::platform::{BLOBS, LOG, Platform, SSH, Settings};
 use crate::progress::Appender;
 use crate::seat::Seat;
 use crate::supervisor::{Restart, Supervisor, changed, until};
-use crate::{relay, secrets, tags};
+use crate::{kept, relay, secrets};
 
 /// The events the daemon logs unless `RUST_LOG` names others.
 pub const EVENTS: &str =
     "info,noq_proto=error,iroh::protocol=error,iroh_util::connection_pool=warn";
 
-/// The protocols a unit reaches on a host's endpoints beside the handshake: the log, the blob store
-/// and its tags. ssh is an operator's and a host's alone.
-const UNITS: [Alpn; 3] = [log::ALPN, blob::ALPN, blob::TAG];
+/// The protocols a unit reaches on a host's endpoints beside the handshake: the log and the blob
+/// store. ssh is an operator's and a host's alone.
+const UNITS: [Alpn; 2] = [log::ALPN, blob::ALPN];
 
 /// Returns the builder of the host's endpoint under `key`, on `relay`, admitting by the newest
 /// `Declaration` the admission holds ([`admission::host`], units to [`UNITS`]): on the hosts'
@@ -80,14 +80,13 @@ fn seated(folds: &control::fold::Ref<'_>, host: Id<Host>) -> Option<bool> {
 ///
 /// The daemon binds the host's endpoint on the credential's relay, admitting by
 /// [`admission::host`]. Its credential names the store hosts `config` names, then those it named
-/// ([`secrets::stores`]). It serves on one router admission's handshake, the blob store and its
-/// tags, ssh, whose sshd logs in `config`'s users, and on a store host, or one holding the log's
+/// ([`secrets::stores`]). It serves on one router admission's handshake, the blob store, ssh, whose sshd logs in `config`'s users, and on a store host, or one holding the log's
 /// store, the log from its [`Seat`]; any other host dials the store hosts. Where the platform names
 /// a link for them, the daemon opens `config`'s secrets below it. It tells its service manager it
 /// is ready, folds the log, waiting for it without bound, and runs its tasks under one
 /// [`Supervisor`]: admission kept to the newest `Declaration`, the platform's own, converge, the
-/// relay's follower where the platform loads the credential from a file, the blob store's tags,
-/// the seat, and the check that the host's seat is the one the newest `Declaration` gives it,
+/// relay's follower where the platform loads the credential from a file, the seat and what its
+/// copy of the log names ([`kept::keep`]), and the check that the host's seat is the one the newest `Declaration` gives it,
 /// which ends the daemon to start again with it, a replica it no longer holds removed.
 ///
 /// # Errors
@@ -137,7 +136,6 @@ pub async fn serve(
         .router()
         .accept(admission::ALPN, Handshake::new(admission.clone()))
         .accept(blob::ALPN, store.clone())
-        .accept(blob::TAG, blob::Tags::new(store.clone(), admitted.clone()))
         .accept(ssh::ALPN, Ssh(ssh, admitted.clone()));
     let router = match &seat {
         Some(seat) => router.accept(log::ALPN, seat.server().clone()),
@@ -200,16 +198,18 @@ pub async fn serve(
                 async move { relay::follow(&mut folds, &held, &path).await }
             });
         }
-        let kept = Arc::new(Mutex::new(folds.clone()));
-        let tagged = store.clone();
-        tasks.spawn("tags", Restart::Always, move || {
-            let (folds, store) = (Arc::clone(&kept), tagged.clone());
-            async move {
-                let mut folds = folds.lock().await;
-                tags::keep(&store, host, &folds).await?;
-                Ok(changed(&mut folds).await?)
-            }
-        });
+        if let Some(seat) = &seat {
+            let (named, server, kept) = (
+                Arc::new(Mutex::new(folds.clone())),
+                seat.server().clone(),
+                store.clone(),
+            );
+            let backoff = settings.backoff;
+            tasks.spawn("kept", Restart::Always, move || {
+                let (folds, server, store) = (Arc::clone(&named), server.clone(), kept.clone());
+                async move { kept::keep(&store, &server, &mut *folds.lock().await, backoff).await }
+            });
+        }
         if let Some(seat) = &seat {
             let (seat, endpoint) = (Arc::clone(seat), endpoint.clone());
             tasks.spawn("seat", Restart::No, move || {
@@ -251,11 +251,12 @@ pub async fn serve(
         tasks.shutdown().await;
     }
     let mut stopped = Vec::new();
-    if let Some(seat) = &seat {
-        if unseat.load(Ordering::SeqCst) && !seat.leads() {
-            let removed = fs_err::remove_dir_all(state.join(LOG));
-            stopped.push(removed.context("failed to remove the log's replica"));
-        }
+    if let Some(seat) = &seat
+        && unseat.load(Ordering::SeqCst)
+        && !seat.leads()
+    {
+        let removed = fs_err::remove_dir_all(state.join(LOG));
+        stopped.push(removed.context("failed to remove the log's replica"));
     }
     let router = router.shutdown().await;
     stopped.push(router.context("failed to stop the router"));

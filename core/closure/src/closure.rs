@@ -10,10 +10,10 @@ use control::Closure;
 use futures_util::StreamExt as _;
 use identity::{EndpointId, Format, Report};
 use iroh::endpoint::Connection;
+use iroh_blobs::Hash;
 use iroh_blobs::api::TempTag;
 use iroh_blobs::get::request::{GetBlobItem, get_blob};
 use iroh_blobs::hashseq::HashSeq;
-use iroh_blobs::{Hash, HashAndFormat};
 use net::Endpoint;
 use nix::{Daemon, PathInfo, StorePath};
 use serde::{Deserialize, Serialize};
@@ -38,8 +38,10 @@ impl Format for Metadata {
 /// Adds the closure of `store_path` from `daemon`'s store to `store`, returning the closure and a
 /// temporary tag that holds it.
 ///
-/// Equal closures add as equal hash sequences. The closure stays while the tag lives or a tag of
-/// `store` names it.
+/// Equal closures add as equal hash sequences. The closure stays while the temporary tag lives,
+/// or while the log names it on a store host that keeps it ([`Store::keep`]); a caller that
+/// appends the record naming it hands the tag to [`Store::keep_unnamed`], or holds it until a
+/// store host holds the closure ([`Store::await_completion`]).
 ///
 /// # Errors
 ///
@@ -47,7 +49,7 @@ impl Format for Metadata {
 ///
 /// # Examples
 ///
-/// `locket deploy` serves the closure of a system's derivation from memory until an store host
+/// `locket deploy` serves the closure of a system's derivation from memory until a store host
 /// holds it:
 ///
 /// ```no_run
@@ -62,7 +64,7 @@ impl Format for Metadata {
 /// let router = endpoint.router().accept(blob::ALPN, store.clone()).spawn();
 /// let (closure, _held) = closure::add(&store, &drv_path, &mut Daemon::connect(Daemon::SOCKET).await?).await?;
 /// // Append the record that names `closure`, then:
-/// store.await_completion(closure::content(closure), host).await?;
+/// store.await_completion(closure.content(), host).await?;
 /// # Ok(closure)
 /// # }
 /// ```
@@ -85,20 +87,7 @@ pub async fn add(
     }
     let added = store.add_hash_seq(held.iter().map(TempTag::hash));
     let held = added.temp_tag().await?;
-    Ok((from_hash(held.hash()), held))
-}
-
-/// Returns `closure` as iroh-blobs content, a hash sequence, by which a blob store tags, fetches
-/// and awaits it.
-#[must_use]
-pub fn content(closure: Closure) -> HashAndFormat {
-    HashAndFormat::hash_seq(Hash::from_bytes(closure.into()))
-}
-
-/// Returns the closure whose hash sequence is `hash`, the inverse of [`content`].
-#[must_use]
-pub fn from_hash(hash: Hash) -> Closure {
-    Closure::from(*hash.as_bytes())
+    Ok((Closure::from(held.hash()), held))
 }
 
 /// Adds `closure` to `daemon`'s store: each path the store lacks, from its NAR, in order. Calls
@@ -158,7 +147,7 @@ pub async fn install(
     if let Some(store) = store {
         let installed = async {
             let _held = store
-                .hold(content(closure), providers.iter().copied())
+                .hold(closure.content(), providers.iter().copied())
                 .await?;
             install_from(closure, store, daemon, &mut progress).await
         };
@@ -204,7 +193,7 @@ async fn install_from(
     daemon: &mut Daemon,
     progress: &mut impl FnMut(u64, u64),
 ) -> Result<()> {
-    let sequence = blobs.bytes(content(closure).hash).await?;
+    let sequence = blobs.bytes(closure.content().hash).await?;
     let (metadata, nars) = layout(closure, sequence)?;
     let Metadata(path_infos) =
         Metadata::decode(&blobs.bytes(metadata).await?).map_err(|error| Error::Metadata {

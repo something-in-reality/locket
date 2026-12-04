@@ -5,7 +5,8 @@ use std::io;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::pin::pin;
-use std::sync::{Arc, Mutex};
+#[cfg(test)]
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt as _;
@@ -21,22 +22,27 @@ use iroh_blobs::hashseq::HashSeq;
 use iroh_blobs::protocol::ObserveRequest;
 use iroh_blobs::protocol::{ChunkRanges, ChunkRangesExt as _, ChunkRangesSeq, GetRequest};
 use iroh_blobs::store::GcConfig;
+#[cfg(test)]
+use iroh_blobs::store::ProtectOutcome;
 use iroh_blobs::store::fs::FsStore;
 use iroh_blobs::store::fs::options::Options;
 use iroh_blobs::store::mem::MemStore;
 use iroh_blobs::{BlobFormat, BlobsProtocol, Hash, HashAndFormat};
 use net::Endpoint;
+#[cfg(test)]
+use tokio::sync::watch;
 use tracing::debug;
 
 use crate::ALPN;
 use crate::error::{Error, Result};
-use crate::gc::{self, Protection};
-use crate::kept::{self, Record};
+use crate::kept::Kept;
 use crate::serving::Serving;
-use log::Prefix;
 
 /// How often an on-disk store collects what it no longer keeps.
 const COLLECT: Duration = Duration::from_hours(1);
+
+/// How long a store holds a blob added and not yet named ([`Store::keep_unnamed`]).
+pub const UNNAMED: Duration = Duration::from_hours(1);
 
 /// How long [`Store::await_completion`] waits between dials of a peer whose connection was lost.
 const REDIAL: Duration = Duration::from_secs(1);
@@ -47,10 +53,10 @@ const REDIAL: Duration = Duration::from_secs(1);
 /// [`iroh_blobs::api::Store`], so blobs are added, read, exported and held through iroh-blobs'
 /// API. The store adds:
 ///
-/// - [`Store::fetch`], which makes the store keep content from providers, and [`Store::hold`],
+/// - [`Store::fetch`], which brings content from providers into the store, and [`Store::hold`],
 ///   which holds it on the disk for a reader;
-/// - [`Store::tag`], which makes exactly the given content one consumer's, under its [`Prefix`],
-///   and [`Store::tagged`], which returns it;
+/// - [`Store::keep`], which keeps exactly what the log names, and [`Store::keep_unnamed`], which
+///   holds a blob added and not yet named for [`UNNAMED`];
 /// - [`Store::await_completion`], which returns once a peer holds content.
 ///
 /// Content is a blob or a hash sequence, as iroh-blobs names it: a [`struct@Hash`] is a blob, and
@@ -63,30 +69,31 @@ const REDIAL: Duration = Duration::from_secs(1);
 ///
 /// # Examples
 ///
-/// One store publishes a file, and another keeps it under its own tags and exports it:
+/// One store publishes a file, which an entry names; a store host keeps what the entry names,
+/// fetches it from the entry's author, and exports it:
 ///
 /// ```no_run
-/// use iroh::EndpointId;
+/// use blob::{Content, Kept, Store};
+/// use identity::Format;
 /// use net::Endpoint;
-/// use log::Prefix;
-/// use blob::Store;
 ///
-/// const MODELS: Prefix = Prefix::from_static("model");
-///
-/// # async fn publish(endpoint: Endpoint) -> blob::Result<()> {
+/// # async fn publish(endpoint: Endpoint, models: log::Table) -> Result<(), Box<dyn std::error::Error>> {
 /// let store = Store::open("/var/lib/models/blobs", &endpoint).await?;
 /// let router = endpoint.router().accept(blob::ALPN, store.clone()).spawn();
-/// let held = store.add_path("/srv/model.bin").temp_tag().await?;
-/// store.tag(&MODELS, [held.hash()]).await?;
+/// let added = store.add_path("/srv/model.bin").temp_tag().await?;
+/// models.set("large", Content::from(added.hash()).encode().into()).await?;
+/// store.keep_unnamed(added);
 /// # Ok(())
 /// # }
 ///
-/// # async fn keep(endpoint: Endpoint, model: iroh_blobs::Hash, publisher: EndpointId) -> blob::Result<()> {
-/// let store = Store::open("/var/lib/models/blobs", &endpoint).await?;
-/// store.tag(&MODELS, [model]).await?;
-/// store.fetch(model, [publisher]).await?;
-/// let _held = store.hold(model, [publisher]).await?;
-/// store.export(model, "/srv/model.bin").await?;
+/// # async fn keep(endpoint: Endpoint, kept: Kept, model: Content) -> blob::Result<()> {
+/// let store = Store::open("/var/lib/locket/blobs", &endpoint).await?;
+/// store.keep(&kept).await?;
+/// for (content, provider) in kept.contents() {
+///     store.fetch(content, [provider]).await?;
+/// }
+/// let _held = store.hold(model, []).await?;
+/// store.export(model.hash, "/srv/model.bin").await?;
 /// # Ok(())
 /// # }
 /// ```
@@ -101,18 +108,20 @@ pub struct Store {
     downloader: Downloader,
     /// The directory of an on-disk store, whose disk bounds what a fetch writes.
     dir: Option<PathBuf>,
+    /// How long [`Store::keep_unnamed`] holds a blob.
+    unnamed: Duration,
     /// The bytes a test's disk has free, in place of the disk's own.
     #[cfg(test)]
     room: Option<u64>,
-    /// What the collector of an on-disk store reads, until the store closes or its last handle
-    /// drops.
-    protection: Arc<Mutex<Option<Protection>>>,
+    /// Each pass of the collector of an on-disk store, counted.
+    #[cfg(test)]
+    passes: Arc<watch::Sender<u64>>,
 }
 
 impl Store {
     /// Opens or creates the store in `dir`, served on and dialling from `endpoint`.
     ///
-    /// The collector takes every blob that no consumer keeps and no temporary tag holds, hourly.
+    /// iroh-blobs' collector deletes every blob that no tag or temporary tag holds, hourly.
     ///
     /// # Errors
     ///
@@ -123,20 +132,30 @@ impl Store {
 
     /// Opens the store in `dir`, collecting every `interval`.
     async fn open_with(dir: &Path, interval: Duration, endpoint: &Endpoint) -> Result<Store> {
-        let protection = Arc::new(Mutex::new(None));
+        #[cfg(test)]
+        let passes = Arc::new(watch::Sender::new(0));
         let mut options = Options::new(dir);
         options.gc = Some(GcConfig {
             interval,
-            add_protected: Some(gc::protect(Arc::downgrade(&protection))),
+            #[cfg(not(test))]
+            add_protected: None,
+            #[cfg(test)]
+            add_protected: Some({
+                let passes = Arc::downgrade(&passes);
+                Arc::new(move |_| {
+                    if let Some(passes) = passes.upgrade() {
+                        passes.send_modify(|passes| *passes += 1);
+                    }
+                    Box::pin(async { ProtectOutcome::Continue })
+                })
+            }),
         });
         let blobs = FsStore::load_with_opts(dir.join("blobs.db"), options)
             .await
             .map_err(iroh_blobs::api::Error::other)?;
-        *protection
-            .lock()
-            .expect("no thread panics holding the protection") = Some(Protection::new(&blobs));
-        let mut store = Store::new(&blobs, endpoint, Some(dir.to_owned()));
-        store.protection = protection;
+        let store = Store::new(&blobs, endpoint, Some(dir.to_owned()));
+        #[cfg(test)]
+        let store = Store { passes, ..store };
         Ok(store)
     }
 
@@ -161,9 +180,11 @@ impl Store {
             endpoint: endpoint.clone(),
             downloader: blobs.downloader(endpoint.get_ref()),
             dir,
+            unnamed: UNNAMED,
             #[cfg(test)]
             room: None,
-            protection: Arc::default(),
+            #[cfg(test)]
+            passes: Arc::default(),
         }
     }
 
@@ -175,51 +196,58 @@ impl Store {
         self.add_bytes_with_opts((sequence.into_inner(), BlobFormat::HashSeq))
     }
 
-    /// Makes what the consumer of `prefix` keeps exactly `contents`.
+    /// Keeps exactly what `kept` names: one tag per name, holding its content, and no other tag.
     ///
-    /// The consumer's record is replaced in one write, after which the collector takes what the
-    /// old record alone kept; other consumers' records stay. A pass of the collector reads the
-    /// old record or the new one, after it has marked every temporary tag, so content both keep
-    /// stays, and content the new one adds stays if a temporary tag held it until this returned.
-    /// A consumer therefore tags content before fetching it, or holds content it adds until it
-    /// is tagged. An on-disk store's records persist across a restart.
+    /// A tag of a hash sequence holds every blob it lists. Once a name's tag is gone, iroh-blobs'
+    /// collector deletes its content unless another tag or a temporary tag holds it. Content the
+    /// store lacks is tagged all the same; a caller fetches it from its provider
+    /// ([`Kept::contents`]), and the tag holds each blob as it arrives. An on-disk store's tags
+    /// persist across a restart.
+    ///
+    /// A store host calls it with what its copy of the log names, as that changes: the entries of
+    /// every topic with the segment [`SEGMENT`](crate::SEGMENT), folded from the log server's
+    /// records by [`Kept::insert_record`], with what the core's records name.
     ///
     /// # Errors
     ///
-    /// - [`Error::Store`] if the store fails.
-    /// - [`Error::Record`] if the consumer's record is not one.
-    pub async fn tag(
-        &self,
-        prefix: &Prefix,
-        contents: impl IntoIterator<Item = impl Into<HashAndFormat>>,
-    ) -> Result<()> {
-        let wanted = Record(contents.into_iter().map(Into::into).collect());
-        let (held, stale) = kept::read(self, prefix).await?;
-        if held != wanted || stale {
-            kept::write(self, prefix, &wanted).await?;
+    /// [`Error::Store`] if the store fails.
+    pub async fn keep(&self, kept: &Kept) -> Result<()> {
+        let wanted = kept.tags();
+        let mut held = Vec::new();
+        let mut tags = self.tags().list().await?;
+        while let Some(tag) = tags.next().await {
+            let tag = tag?;
+            held.push((tag.name.clone(), HashAndFormat::from(tag)));
+        }
+        for (name, content) in &held {
+            if wanted.get(name) != Some(content) {
+                self.tags().delete(name).await?;
+            }
+        }
+        for (name, content) in wanted {
+            if !held.contains(&(name.clone(), content)) {
+                self.tags().set(name, content).await?;
+            }
         }
         Ok(())
     }
 
-    /// Returns what the consumer of `prefix` keeps.
-    ///
-    /// # Errors
-    ///
-    /// - [`Error::Store`] if the store fails.
-    /// - [`Error::Record`] if the consumer's record is not one.
-    pub async fn tagged(&self, prefix: &Prefix) -> Result<BTreeSet<HashAndFormat>> {
-        Ok(kept::read(self, prefix).await?.0.0)
+    /// Holds `added`, a blob added and not yet named, for [`UNNAMED`], or until the store
+    /// closes, then drops it: what the log names by then the store hosts have fetched or keep
+    /// by their tags, and the collector deletes the rest.
+    pub fn keep_unnamed(&self, added: TempTag) {
+        self.serving.hold(added, self.unnamed);
     }
 
-    /// Makes the store keep `content`: for a caller that only keeps the bytes; a caller that
-    /// reads them calls [`Store::hold`].
+    /// Brings `content` into the store: for a caller that only stores the bytes, which a tag
+    /// keeps ([`Store::keep`]); a caller that reads them calls [`Store::hold`].
     ///
     /// What the store lacks comes from `providers` in order, with iroh-blobs' [`Downloader`];
     /// the endpoint's own id is skipped.
     ///
     /// The store fetches the content's verified sizes first; if the disk lacks room for the rest,
     /// the fetch stops before writing it. The content is held while the fetch runs, and
-    /// afterwards only by what keeps it.
+    /// afterwards only by a tag or a temporary tag.
     ///
     /// # Errors
     ///
@@ -340,7 +368,7 @@ impl Store {
     /// Returns the size of `content` in bytes, a hash sequence's including every blob it lists.
     async fn size(&self, content: HashAndFormat) -> Result<u64> {
         let mut size = 0;
-        for blob in kept::listed(self, content).await? {
+        for blob in self.listed(content).await? {
             size += self.blobs().observe(blob).await?.size();
         }
         Ok(size)
@@ -363,7 +391,7 @@ impl Store {
         content: impl Into<HashAndFormat>,
         peer: EndpointId,
     ) -> Result<()> {
-        let blobs = kept::listed(self, content.into()).await?;
+        let blobs = self.listed(content.into()).await?;
         if peer == self.endpoint.id() {
             return self.completed(blobs).await;
         }
@@ -387,6 +415,20 @@ impl Store {
             connection.close(0u32.into(), b"observation failed");
             connection = self.redial(peer).await;
         }
+    }
+
+    /// Returns the blobs of `content`: its hash, and each blob its hash sequence lists.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Store`] if the store fails, or does not hold the hash sequence whole.
+    async fn listed(&self, content: HashAndFormat) -> Result<BTreeSet<Hash>> {
+        let mut listed = BTreeSet::from([content.hash]);
+        if content.format.is_hash_seq() {
+            let sequence = HashSeq::try_from(self.get_bytes(content.hash).await?);
+            listed.extend(sequence.map_err(iroh_blobs::api::Error::other)?);
+        }
+        Ok(listed)
     }
 
     /// Returns once this store holds each of `blobs` whole.
@@ -478,29 +520,27 @@ impl ProtocolHandler for Store {
         self.serving.accept(&self.protocol, connection).await
     }
 
-    /// Ends the requests being served and the collector's reads, then flushes the store to disk
-    /// and closes it.
+    /// Ends the requests being served and drops the blobs held unnamed, then flushes the store to
+    /// disk and closes it.
     async fn shutdown(&self) {
         self.serving.close().await;
-        self.protection
-            .lock()
-            .expect("no thread panics holding the protection")
-            .take();
         self.protocol.shutdown().await;
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use identity::Format as _;
     use iroh::SecretKey;
     use iroh::protocol::Router;
-    use iroh_blobs::api::Tag;
     use iroh_blobs::api::TempTag;
     use iroh_blobs::protocol::{GetRequest, PushRequest};
     use iroh_blobs::store::readonly_mem::ReadonlyMemStore;
+    use log::{Entry, Offset, Record, Topic};
     use net::Loopback;
 
     use super::*;
+    use crate::kept::Content;
 
     /// How often a test's store collects.
     const INTERVAL: Duration = Duration::from_millis(50);
@@ -514,16 +554,9 @@ mod tests {
     }
 
     /// Returns once a pass of `store`'s collector that started after this call has finished: the
-    /// second pass's protection follows the first pass's sweep.
+    /// second pass to begin after it.
     async fn collected(store: &Store) {
-        let mut passes = {
-            let protection = store.protection.lock().expect("the protection");
-            protection
-                .as_ref()
-                .expect("an open store")
-                .passes
-                .subscribe()
-        };
+        let mut passes = store.passes.subscribe();
         let first = *passes.borrow_and_update();
         let two = passes.wait_for(|passes| *passes >= first + 2);
         tokio::time::timeout(Duration::from_secs(30), two)
@@ -531,9 +564,6 @@ mod tests {
             .expect("the collector runs")
             .expect("the store is open");
     }
-
-    /// The prefix the tests tag under.
-    const PREFIX: Prefix = Prefix::from_static("kept");
 
     /// Adds a hash sequence over `blobs` to `store`, and returns it with the hash of every blob
     /// it holds, each held by a temporary tag until the tags drop.
@@ -564,6 +594,32 @@ mod tests {
         held
     }
 
+    /// The topic of the tests' entries, a container of an app.
+    fn photos() -> Topic {
+        "site/blobs/photos".parse().expect("a topic")
+    }
+
+    /// Returns the record at `offset` of `author`'s entry of `key`, naming `content`, or removing
+    /// the key where `None`.
+    fn entry(
+        offset: u64,
+        author: EndpointId,
+        key: &str,
+        content: Option<HashAndFormat>,
+    ) -> Record<Vec<u8>> {
+        let value = content.map(|content| Content::from(content).encode().into());
+        let entry = Entry {
+            key: key.to_owned(),
+            value,
+        };
+        Record {
+            offset: Offset::from(offset),
+            time: Default::default(),
+            author,
+            payload: entry.encode(),
+        }
+    }
+
     // A store dropped without a shutdown closes: its directory opens again once its runtime has
     // closed its database, as when the process holding it crashes.
     #[tokio::test(flavor = "multi_thread")]
@@ -585,102 +641,83 @@ mod tests {
         ProtocolHandler::shutdown(&store).await;
     }
 
-    // Tags persist across a restart, and once a tagging omits a hash sequence or a blob, the
-    // collector takes it whole and spares what stays tagged.
+    // What the log's entries name survives the collector, across a restart: a blob, and a hash
+    // sequence with every blob it lists. An entry that removes its key, or names other content,
+    // releases what it named, which the collector deletes; an entry of a topic without the
+    // segment `blobs` names nothing.
     #[tokio::test(flavor = "multi_thread")]
-    async fn collector_takes_what_tagging_omits() {
+    async fn the_collector_deletes_what_no_entry_names() {
         let dir = tempfile::tempdir().expect("a directory");
         let store = open(dir.path()).await;
-        let (kept, kept_blobs, kept_tags) = sequence(&store, [b"kept", b"kept nar"]).await;
-        let (omitted, omitted_blobs, omitted_tags) =
-            sequence(&store, [b"omitted", b"omitted nar"]).await;
-        let file = store.add_slice(b"a file").temp_tag().await.expect("a blob");
-        let files = [file.hash()];
-        store
-            .tag(&PREFIX, [kept, omitted, HashAndFormat::raw(file.hash())])
+        let author = store.endpoint.id();
+        let (album, album_blobs, album_held) = sequence(&store, [b"one", b"two"]).await;
+        let photo = store
+            .add_slice(b"a photo")
+            .temp_tag()
             .await
-            .expect("all kept");
-        drop((kept_tags, omitted_tags, file));
+            .expect("a blob");
+        let note = store.add_slice(b"a note").temp_tag().await.expect("a blob");
+        let (photos, notes) = (photos(), "site/notes".parse().expect("a topic"));
+        let mut kept = Kept::default();
+        kept.insert_record(&photos, &entry(0, author, "album", Some(album)));
+        kept.insert_record(
+            &photos,
+            &entry(1, author, "photo", Some(photo.hash().into())),
+        );
+        kept.insert_record(&notes, &entry(2, author, "note", Some(note.hash().into())));
+        assert_eq!(kept.len(), 2);
+        store.keep(&kept).await.expect("kept");
+        let (photo, note) = ([photo.hash()], [note.hash()]);
+        drop((album_held, note, photo));
         ProtocolHandler::shutdown(&store).await;
+        drop(store);
 
         let store = open(dir.path()).await;
         collected(&store).await;
-        assert_eq!(holds(&store, &kept_blobs).await, [true; 3]);
-        assert_eq!(holds(&store, &omitted_blobs).await, [true; 3]);
-        assert_eq!(holds(&store, &files).await, [true]);
+        assert_eq!(holds(&store, &album_blobs).await, [true; 3]);
+        assert_eq!(holds(&store, &photo).await, [true]);
+        assert_eq!(holds(&store, &note).await, [false]);
 
-        store.tag(&PREFIX, [kept]).await.expect("one kept");
+        kept.insert_record(&photos, &entry(3, author, "album", None));
+        kept.insert_record(&photos, &entry(4, author, "photo", Some(album)));
+        assert_eq!(kept.get(&photos, "photo"), Some(Content::from(album)));
+        store.keep(&kept).await.expect("kept");
         collected(&store).await;
-        assert_eq!(holds(&store, &kept_blobs).await, [true; 3]);
-        assert_eq!(holds(&store, &omitted_blobs).await, [false; 3]);
-        assert_eq!(holds(&store, &files).await, [false]);
+        assert_eq!(holds(&store, &album_blobs).await, [true; 3]);
+        assert_eq!(holds(&store, &photo).await, [false]);
+
+        kept.insert_record(&photos, &entry(5, author, "photo", None));
+        store.keep(&kept).await.expect("kept");
+        collected(&store).await;
+        assert_eq!(holds(&store, &album_blobs).await, [false; 3]);
+        ProtocolHandler::shutdown(&store).await;
     }
 
-    // Four consumers tag in one store, each under its prefix: one prefix's text begins another's,
-    // and one lies below another. Each tagging of nothing empties its own consumer's record and leaves the other
-    // consumers' records and a tag set outside every prefix.
+    // A blob added and not yet named is held for the store's bound, then deleted by the
+    // collector.
     #[tokio::test(flavor = "multi_thread")]
-    async fn consumers_records_survive_each_others_taggings() {
-        let prefixes = [
-            Prefix::from_static("closure"),
-            Prefix::from_static("model"),
-            Prefix::from_static("models"),
-            Prefix::from_static("model/large"),
-        ];
-        let store = Store::memory(&endpoint(1, &Loopback::default()).await);
-        let (closure, _, _held) = sequence(&store, [b"metadata", b"nar"]).await;
-        let blob = store.add_slice(b"model").temp_tag().await.expect("a blob");
-        let model = HashAndFormat::raw(blob.hash());
-        let other = Tag::from("other");
-        store
-            .tags()
-            .set(&other, Hash::new(b"other"))
-            .await
-            .expect("a tag");
-        let kept = [vec![closure], vec![model], vec![model], vec![closure]];
-        for (prefix, contents) in prefixes.iter().zip(&kept) {
-            store.tag(prefix, contents.clone()).await.expect("tagged");
-        }
-        let tagged = async || {
-            let mut tagged = Vec::new();
-            for prefix in &prefixes {
-                let contents = store.tagged(prefix).await.expect("the record");
-                tagged.push(contents.into_iter().collect::<Vec<_>>());
-            }
-            tagged
+    async fn an_unnamed_blob_is_kept_for_the_bound() {
+        const BOUND: Duration = Duration::from_secs(2);
+        let dir = tempfile::tempdir().expect("a directory");
+        let store = Store {
+            unnamed: BOUND,
+            ..open(dir.path()).await
         };
-        assert_eq!(tagged().await, kept);
-
-        for (index, prefix) in prefixes.iter().enumerate() {
-            store
-                .tag(prefix, [] as [Hash; 0])
-                .await
-                .expect("no content");
-            let mut others = kept.to_vec();
-            others[index].clear();
-            assert_eq!(tagged().await, others, "after {prefix}");
-            assert!(store.tags().get(&other).await.expect("the tag").is_some());
-            store
-                .tag(prefix, kept[index].clone())
-                .await
-                .expect("tagged again");
-        }
-    }
-
-    // A tag of the per-content form under a prefix is what its consumer keeps until the
-    // consumer next tags, which deletes it and keeps the content by its record alone.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_per_content_tag_gives_way_to_the_record() {
-        let store = Store::memory(&endpoint(1, &Loopback::default()).await);
-        let (sequence, _, _held) = sequence(&store, [b"metadata", b"nar"]).await;
-        let name = Tag::from(format!("{PREFIX}/{}", sequence.hash));
-        store.tags().set(&name, sequence).await.expect("a tag");
-        let tagged = store.tagged(&PREFIX).await.expect("the record");
-        assert_eq!(tagged, BTreeSet::from([sequence]));
-        store.tag(&PREFIX, [sequence]).await.expect("tagged");
-        assert!(store.tags().get(&name).await.expect("the tag").is_none());
-        let tagged = store.tagged(&PREFIX).await.expect("the record");
-        assert_eq!(tagged, BTreeSet::from([sequence]));
+        let added = store
+            .add_slice(b"unnamed")
+            .temp_tag()
+            .await
+            .expect("a blob");
+        let blob = [added.hash()];
+        let since = Instant::now();
+        store.keep_unnamed(added);
+        collected(&store).await;
+        assert!(since.elapsed() < BOUND, "the collector outran the bound");
+        assert_eq!(holds(&store, &blob).await, [true]);
+        tokio::time::sleep(BOUND).await;
+        collected(&store).await;
+        assert_eq!(holds(&store, &blob).await, [false]);
+        ProtocolHandler::shutdown(&store).await;
     }
 
     // The sizes of content arrive before the content. After the request for them the store

@@ -80,7 +80,7 @@ pub struct Unit {
 
 /// What a unit may do in the locket.
 pub struct Grant {
-    /// The prefixes it appends to and tags blobs under. No other unit is granted one of them.
+    /// The prefixes it appends to. No other unit is granted one of them.
     pub append: Vec<Prefix>,
     /// The prefixes it reads beside those.
     pub read: Vec<Prefix>,
@@ -96,7 +96,7 @@ log, the blob store and each endpoint alike:
 |---|---|
 | Connect to an endpoint of the locket | An operator, a host, a unit |
 | Append to a core topic | By the core's rule for the topic: `declaration` and `job` an operator, `run` a builder, `status`, `progress` and `diagnostic` a host |
-| Append to any other topic; tag a blob | The one unit granted a prefix of it |
+| Append to any other topic, an entry that names a blob included | The one unit granted a prefix of it |
 | Read a topic | An operator, any; a host, the core's; a unit, `declaration` and those it is granted |
 | Fetch a blob by its hash | Any principal |
 | Connect to a unit on an ALPN | Any principal, on an ALPN its grant serves |
@@ -178,7 +178,7 @@ impl Client {
     pub fn topology(&self) -> watch::Receiver<Topology>;
     /// The log: a topic's table, and a batch across topics.
     pub fn log(&self) -> &Log;
-    /// The blob store: fetch by hash, add and tag under the unit's prefixes.
+    /// The blob store: fetch by hash and add; an entry of a `blobs` topic keeps a blob.
     pub fn blobs(&self) -> &blob::Store;
     /// The unit's endpoint, to dial a principal.
     pub fn endpoint(&self) -> &net::Endpoint;
@@ -252,7 +252,8 @@ locket.persistence.{directories,files,exclude}          # what the host keeps ac
 locket.requires = {                     # what the host needs from outside the locket
   names = [ "mail.example.com" ];       # a name that resolves to the host
   records = [ { name; type; value; } ]; # a DNS record
-  buckets.<name>.service = "<service>"; # object storage a service writes
+  buckets.<name>.services = [ "<service>" ]; # object storage services write
+  buckets.<name>.every = "1d";          # how often they write a snapshot, if they do
 };                                      # and the ports of networking.firewall
 
 locket.ingress = {                      # what the host offers through the locket's edge
@@ -448,7 +449,7 @@ core/net/           a principal's endpoint from its credential, `Alpn`, `Admit`,
 core/ssh/           SSH over a stream on a net endpoint: keys a seed derives, sshd per connection, the client session
 core/nix/           the nix daemon's protocol, evaluation, flakes, profiles, a Mac's switch
 core/log/           the log's client (writer, fold, `Table`) and its server on fjall, asking an `Authorizer`; `Topic`, `Prefix`, `Entry`
-core/blob/          the blob store over iroh-blobs: fetch, per-consumer tags under a `Prefix`, pull only, the tag protocol
+core/blob/          the blob store over iroh-blobs: fetch, pull only, and keeping what the log names (`Content`, `Kept`)
 core/control/       the control plane's state: the records, the topology with units and grants, admission, jobs, the folds and decisions
 core/closure/       a nix closure as a hash sequence: added from nix's store, installed into it
 core/client/        a unit's place in the locket: its endpoint from its credential, its fold of `declaration`, the log, its blob store
@@ -462,6 +463,7 @@ modules/hypervisor/ the driver `hypervisor` of guests on a Mac; a guest's NixOS 
 modules/runner/     `locket-runner`, the unit `runner`: the host's apps, WASI components, in one wasmtime engine over its client; `template/`, the app a person starts from
 bin/locket/         `locket`, the operator's program: its commands, and the providers and drivers its features link
 bin/launcher/       `Locket`, launchd's daemon on a Mac: runs the process, forwards SIGTERM; TCC names it
+modules/accounts/   the Provider of Cloudflare's, GitHub's, Google Cloud's and Resend's accounts; the Driver `google-cloud`; cost; `locket-token`
 nix/                locket's packages, checks and development shell
 ```
 
@@ -536,8 +538,9 @@ The options of "What a module states to the core", with these the core adds:
 |---|---|
 | `systemd.services.<service>.secrets.<name> = "credential"` | The unit's `Credential<Unit>`, which the core sets as `locket` of each unit's service, placed at `/run/locket/units/<unit>` |
 | `locket.ingress.controller` | Set by the module that implements every host's ingress, on its host; an ingress while no host sets it is refused |
-| `locket.builder.enable`, `locket.builder.package` | The core's unit `builder`, the service `locket-builder`, on NixOS or a Mac; it builds for its host's platform |
+| `locket.builder.enable`, `locket.builder.package` | The core's unit `builder`, the service `locket-builder`, on NixOS or a Mac; it builds for its host's platform. On NixOS its user is one of the nix daemon's `trusted-users`, which `AddToStoreNar` of a job's closure needs |
 | `locket.requires.records.*.value = { public-key = "<name>"; }` | A record of the public key of the host's `ed25519` secret `<name>`, as a DKIM record publishes it (`provider::Value::PublicKey`); `build::required` derives the key into `provider::Host::public_keys`, and the provider writes the record's text |
+| `locket.roles.store` | Read-only: the store hosts' names, `[roles] store`, the same on every host; empty on the base system |
 | `locket.secrets.<name>` | A user's secret, `true` or `{ path; }` |
 | `locket.gateway.enable` | The host is the edge: the module `gateway` sets `locket.ingress.controller` and runs the unit `gateway`; see "Gateway" |
 
@@ -587,9 +590,9 @@ the trial and the journal's cursor.
 ### How a machine comes to exist
 
 One way for each place a host runs: a Mac by `deploy` on it, a machine of its own from
-`locket build image`, a guest by `deploy` on its Mac, a cloud host by `deploy`'s accounts section
-(`core/deploy/src/create.rs`). A new NixOS host boots the base image and converges from it, unless
-it is the bootstrap: the first store host, or a host no other host builds for
+`locket build image`, a guest by `deploy` on its Mac, a cloud host by the driver of its machine's
+kind (`accounts::Compute` for `google-cloud`). A new NixOS host boots the base image and converges
+from it, unless it is the bootstrap: the first store host, or a host no other host builds for
 (`build::boots_own_image`); images are `build`'s.
 
 A guest is a host whose `machine = { hypervisor = { host, memory, disk } }` names its Mac,
@@ -602,22 +605,57 @@ guest's system imports the hypervisor's guest module and states its devices and 
 (`locket.displays`, `locket.sound`, `locket.shares`; `nix/module.nix`), each refused on a host
 that is no guest.
 
+### Accounts
+
+`modules/accounts` is one `provider::Provider`, `accounts::Accounts`, over every account of
+`accounts/`, and one `provider::Driver`, `accounts::Compute`, of the machines of kind
+`google-cloud`. The provider maps what the locket requires onto its accounts in one place
+(`accounts`'s `locket`): a name to an address record in the zone that holds it, of its host's
+Compute address; a record to a record there, a host's record of the value
+`{ public-key = "<secret>"; }` as the DKIM key record (RFC 8463) of its `ed25519` secret's public
+key; a host's ports to its instance's firewall rule; a
+bucket to a bucket `<project>-<locket>-<host>-<bucket>`, with the workload identity pool and
+provider its service's tokens pass, in the project the host's machine runs in, or else the one
+project the locket's cloud hosts run in. What a requirement asks that no account holds is a note
+and left out of the plan's `satisfies`, which `deploy` refuses; what no account may hold as stated
+(one name of two hosts, a record twice) refuses the plan. A zone's settings, an organization's
+repositories and a Resend team's domains are their account files' own, and so is how a zone serves
+a record: `[records."<name>".<TYPE>]` in `accounts/cloudflare/<zone>.toml` states its `ttl` and
+`proxied`, Cloudflare's automatic TTL unproxied otherwise. Each kind of object is an engine kind
+(`accounts`'s `engine`), planned and applied once over typed state. An object in a shared account
+that another locket marks is never changed or deleted, and a declared object at its name is
+refused naming that locket.
+
+The driver makes an instance from the host's image, kept in the project as `<locket>-<digest>`, or
+from the snapshot its table restores, with the host's credential on a volume its first boot takes;
+the provider holds a made instance to its table in place, deletes one to replace it, and deletes
+the instance of a host the locket no longer has.
+
+Each of a bucket's services writes it through `modules/accounts/nix/module.nix`: the host's
+`"p256"` secret of the bucket's name, and an `external_account` credential whose executable,
+`locket-token` (the package `locket-token`), signs a token Google's STS exchanges. The project is
+derived as the provider derives it, from the host's machine table or the locket's cloud hosts, and
+its number is read from `accounts/google-cloud/<project>.toml`, which every module takes as
+`accounts`; no part states either. A bucket's `every` states how often its services write a
+snapshot; the project's read notes a bucket whose newest object under `snapshots/` is older than
+twice that.
+
 ### Google Cloud objects
 
 A project holds a chain's lockets: each object is named after its locket and marked with its id,
-and everything else of a managed kind is removed (`provision`'s `google_cloud`).
+everything else of a managed kind is removed, and another locket's objects are left.
 
-A cloud host's `system` table may state `snapshots = { every, keep }`: a snapshot schedule, a
-Compute Engine resource policy attached to its boot disk, whose retention deletes each snapshot,
-also once the disk is gone. A schedule no host declares is kept until its last snapshot expires,
-since a deleted schedule's snapshots stay for good. `restore = "<snapshot>"` makes the host's
-instance from that snapshot: an instance whose disk was not made from it is replaced, and one
-whose disk was is unchanged, so the key may stay or go once the host runs.
+A host's `machine = { google-cloud = { .. } }` may state `snapshots = { every, keep }`: a snapshot
+schedule, a Compute Engine resource policy attached to its boot disk, whose retention deletes each
+snapshot, also once the disk is gone. A schedule no host declares is kept until its last snapshot
+expires, since a deleted schedule's snapshots stay for good. `restore = "<snapshot>"` makes the
+host's instance from that snapshot: an instance whose disk was not made from it is replaced, and
+one whose disk was is unchanged, so the key may stay or go once the host runs.
 
 A snapshot is crash-consistent: the disk as a power cut would leave it (Hyperdisk takes no
 guest flush). Each store on it recovers as from a crash: the log holds every batch it
 acknowledged (each commit syncs); the blob store is consistent and may lack recent blobs, which
-the log's tags fetch again from other holders; Stalwart's RocksDB recovers a
+it fetches again as the log names them; Stalwart's RocksDB recovers a
 consistent prefix that may lack mail accepted in the seconds before.
 
 ## The log
@@ -744,8 +782,8 @@ credential the daemon places. Its platform is its host's, as the newest `Declara
 finishes a job it took before it takes another, takes the oldest open job of its platform with a
 `Taken` run conditional on the `run` topic's newest record, installs each target's `.drv`
 closure unless nix's store holds the output or the `.drv`, builds through the nix daemon, adds the
-log and each output's closure to its blob store, and appends the `Finished` run once. The blobs of
-its newest `builder::KEPT` finished runs stay tagged under `control::RUNS`. A job of a platform
+log and each output's closure to its blob store, and appends the `Finished` run once, which names
+them; it holds them for `blob::UNNAMED` while the store hosts fetch them. A job of a platform
 no builder has is refused (`control::Job::submit`), and no host builds outside a job.
 
 ## Services on a host
@@ -755,10 +793,9 @@ no builder has is refused (`control::Job::submit`), and no host builds outside a
 | The log | `locket/log/1` (`log::ALPN`) | Every store host, at its own id; the leader takes appends | Endpoints admission admits, each request by `control::Admission` |
 | Admission | `locket/admission/1` (`control::admission::ALPN`) | Every endpoint of the locket | Any peer: an operator presents the locket's signature |
 | Blobs | `blob::ALPN`, iroh-blobs' own | Every host; pull only | Endpoints admission admits |
-| Tags | `locket/tag/1` (`blob::TAG`) | A store host | A unit, under its granted prefixes |
 | HTTP for an ingress name | `locket/http/1` (`gateway::HTTP`) | The unit the name's ingress states; `runner` (`runner::ALPN`) for an app | Any principal, by the unit's grant; the edge forwards to it |
 | TCP for an ingress port | `locket/tcp/1` (`gateway::TCP`) | The unit `gateway` of a host with a TCP ingress, not the edge | The edge's unit `gateway` alone |
-| SSH | `locket/ssh/1` | Every host (`ssh::Server`) | Operators and hosts; a unit reaches the log, blobs and tags alone |
+| SSH | `locket/ssh/1` | Every host (`ssh::Server`) | Operators and hosts; a unit reaches the log and blobs alone |
 
 ### Blob store
 
@@ -767,6 +804,17 @@ the content's verified sizes and writes nothing unless the disk has room for it 
 (`blob::Error::Full`). A peer waiting for a host to hold a blob (`blob::Store::await_completion`),
 as `deploy` waits for its closures and an app's producer for the blobs its outputs name, sees it
 held once that host's disk holds it whole.
+
+A blob is kept while the log names it. An entry of a topic with the segment `blobs`
+(`<prefix>/blobs/<name>`) names its value, a `blob::Content` (a hash and its format), provided by
+its author; the core's records name the closure of each build of the newest `Declaration`,
+provided by its operator, and each closure a run built of one, provided by its builder
+(`control::fold::Ref::blobs`). A store host's daemon folds every record of its own copy of the
+log (`log::server::Server::records`) into a `blob::Kept` (`Kept::insert_record`), adds the core's,
+keeps exactly that as one iroh-blobs tag per name (`blob::Store::keep`), and fetches each content
+from its provider; iroh-blobs' own collector deletes what no tag or temporary tag holds, a hash
+sequence's tag holding every blob it lists. A blob added and not yet named is held for
+`blob::UNNAMED` (`blob::Store::keep_unnamed`), in which a store host fetches it.
 
 ### SSH
 
@@ -813,9 +861,10 @@ implement or its options do not grant, naming the import.
   backoff unless the runner's fold of `<app>` then holds its position; if the log stored it and
   the fold has not received it, the entry's writes are committed twice, `increment`s adding again.
 - Files: `wasi:blobstore@0.2.0-draft`, its values streamed through `wasi:io` 0.2. Container `c`
-  of app `a` is the table of topic `a/blobs/c`, each object's entry its content's hash, size and
-  time of writing; each store host keeps a container's contents under its topic, tagged before
-  the entry names them. A watcher's writes to a container are not committed with its position.
+  of app `a` is the table of topic `a/blobs/c`, each object's entry its `blob::Content`, which
+  each store host keeps while the entry names it, fetched from the runner. An object's size is its
+  blob's; its time of writing is not kept and reads as 0. A watcher's writes to a container are not
+  committed with its position.
 - A request's body is at most `runner::BODY`, 16 MiB; an object at most its app's memory.
 - stdout and stderr are lines to the journal with the field `app`.
 
@@ -876,7 +925,7 @@ newest record naming a leader, and the machine it runs on.
 | Nix reads what Rust writes, and Rust what Nix writes | `build/tests/configuration/`, `BLESS=1`; `build/tests/composed/<host>/configuration.json`, the `configuration` check's `passthru.composed` |
 | Failures are records | `deploy::locket::{failed_build, failed_switch}`; the daemon's `failed_switch_*` and `failures_render`, the builder's failed run |
 | A trial confirms only a process that can take the next deploy | `daemon`'s `systemd::platform` tests `trial_is_confirmed_by_the_reconcile_that_reaches_its_switch` and `trial_stays_unconfirmed_while_systemd_refuses_a_call`, over a fake systemd that refuses what systemd refuses |
-| Derived, not stored | `deploy::locket::wiped_state`; the builder's runs tagged under `control::RUNS` (`builder`'s test) |
+| Derived, not stored | `deploy::locket::wiped_state`; a store host's tags, what its copy of the log names (`daemon::kept`) |
 
 ## Where the next thing goes
 
@@ -886,7 +935,7 @@ newest record naming a leader, and the machine it runs on.
 | Kind of host | A class in `core/build/nix/compose.nix` with its `modules/<class>/`, and a `Platform` in `daemon` |
 | Role | A variant of `declaration::Role`, its `Definition` (what it does, what it requires of a host and of the locket, what it enables, when it is needed) and the hosts it admits; a refused host prints that definition |
 | Record | A `log::Payload` with its topic, its writers by `control::Admission`'s core rule, and its decisions on `control::fold::Ref`, or, for a topic folded apart as `progress` is, pure functions beside its fold |
-| Provider | A module of `provision` implementing `engine::Provider`, a file per `engine::Kind`, and its arm in `provision::open` |
+| Provider of an account `accounts/` holds | A module of `modules/accounts` implementing `engine::Provider`, a file per `engine::Kind`, its name in `accounts::provider` and its arm in `Accounts::engine` |
 | Kind of object a provider holds | A file implementing `engine::Kind` and its `Kinds::with` line in its provider's `kinds()` |
 | Secret a NixOS unit reads | `modules/<module>/<part>/secrets/<name>.secret` and `systemd.services.<unit>.secrets.<name> = "sealed"`, or `"derived"`, `"ed25519"` or `"p256"` with no file (`core/build/nix/modules/nixos/secrets.nix`) |
 | Device a guest's hypervisor gives it | An option of `modules/hypervisor/nix/module.nix`, beside its default in `devices` there, and its key in the guest's file in `modules/hypervisor/nix/darwin.nix` |

@@ -116,7 +116,9 @@ pub async fn publish(
     if let Err(error) = hold(reach.blobs(), &stores, &closures).await {
         render::failed("", &error);
     }
-    drop(held);
+    for tag in held {
+        reach.blobs().keep_unnamed(tag);
+    }
     Ok(Published {
         offset,
         declaration,
@@ -163,7 +165,7 @@ async fn hold(
     let observed = stores.iter().map(|(name, id)| {
         Box::pin(async move {
             let held = (closures.iter())
-                .map(|closure| blobs.await_completion(closure::content(*closure), *id));
+                .map(|closure| blobs.await_completion(closure.content(), *id));
             try_join_all(held)
                 .await
                 .with_context(|| format!("failed to send systems to store host `{name}`"))?;

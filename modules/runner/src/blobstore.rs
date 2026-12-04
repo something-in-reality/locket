@@ -1,15 +1,15 @@
 //! `wasi:blobstore` over the log's tables and the blob store: container `c` of app `a` is the
-//! table of topic `a/blobs/c`, each key an object's name and each value its content's hash, size
-//! and time of writing, and the store hosts keep each container's contents under its topic.
+//! table of topic `a/blobs/c`, each key an object's name and each value its content
+//! ([`blob::Content`]), which the store hosts keep while the entry names it.
+//!
+//! An object's size is its blob's; its time of writing is not kept, and reads as 0.
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use client::Bytes;
-use client::identity::{EndpointId, Report};
-use client::log::{Prefix, Topic};
-use iroh_blobs::Hash;
+use client::blob::Content;
+use client::identity::{Format as _, Report};
+use client::log::Topic;
 use wasmtime::component::Resource;
 use wasmtime_wasi::p2::pipe::{MemoryInputPipe, MemoryOutputPipe};
 use wasmtime_wasi_io::IoView;
@@ -69,62 +69,21 @@ pub struct Outgoing(MemoryOutputPipe);
 #[expect(unreachable_pub, reason = "named by the bindings, which re-export it")]
 pub struct Incoming(Bytes);
 
-/// An object: its content's hash, its size in bytes, and when it was written, in seconds since
-/// the Unix epoch; a value of its container's table, the three in order, the numbers big-endian.
-#[derive(Debug, Clone, Copy)]
-struct Object {
-    hash: Hash,
-    size: u64,
-    created: u64,
-}
-
-impl Object {
-    /// Returns the object of `content`, written now.
-    fn new(content: &[u8]) -> Object {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH);
-        Object {
-            hash: Hash::new(content),
-            size: content.len() as u64,
-            created: now.map_or(0, |since| since.as_secs()),
-        }
-    }
-
-    /// Returns the table's value of the object.
-    fn encode(self) -> Bytes {
-        let mut value = Vec::with_capacity(48);
-        value.extend_from_slice(self.hash.as_bytes());
-        value.extend_from_slice(&self.size.to_be_bytes());
-        value.extend_from_slice(&self.created.to_be_bytes());
-        value.into()
-    }
-
-    /// Returns the object `value` encodes, or `None` if it encodes none.
-    fn decode(value: &[u8]) -> Option<Object> {
-        let (hash, rest) = value.split_first_chunk::<32>()?;
-        let (size, created) = rest.split_first_chunk::<8>()?;
-        Some(Object {
-            hash: Hash::from_bytes(*hash),
-            size: u64::from_be_bytes(*size),
-            created: u64::from_be_bytes(<[u8; 8]>::try_from(created).ok()?),
-        })
-    }
-}
-
 impl Container {
-    /// Returns the object `name`, or the app's error if the container holds none.
-    fn object(&self, name: &str) -> Result<Object, String> {
+    /// Returns the content of object `name`, or the app's error if the container holds none.
+    fn object(&self, name: &str) -> Result<Content, String> {
         let value = self.shared.table.get(name);
         value
-            .and_then(|value| Object::decode(&value))
+            .and_then(|value| Content::decode(&value).ok())
             .ok_or_else(|| format!("no object `{name}` in container `{}`", self.name))
     }
 
-    /// Returns each object of the container by its name.
-    fn objects(&self) -> impl Iterator<Item = (String, Object)> {
+    /// Returns each object of the container by its name, with its content.
+    fn objects(&self) -> impl Iterator<Item = (String, Content)> {
         let table = &self.shared.table;
         let objects = table.keys().into_iter().filter_map(move |name| {
-            let object = Object::decode(&table.get(&name)?)?;
-            Some((name, object))
+            let content = Content::decode(&table.get(&name)?).ok()?;
+            Some((name, content))
         });
         objects.collect::<Vec<_>>().into_iter()
     }
@@ -149,69 +108,41 @@ impl Context {
         })
     }
 
-    /// Sets each object of `changes` in `container`, or removes it where `None`, and has the
-    /// store hosts keep exactly the contents the container then names: added contents are kept
-    /// before the table names them, and removed ones until it no longer does.
+    /// Sets each object of `changes` in `container` to its content, added from its bytes where
+    /// they are given, or removes it where `None`. The store hosts keep what the entries name
+    /// and fetch it from the runner, which holds what it added for [`client::blob::UNNAMED`].
     async fn change(
         &self,
         container: &Container,
-        changes: Vec<(String, Option<Object>, Option<Bytes>)>,
+        changes: Vec<(String, Option<Content>, Option<Bytes>)>,
     ) -> Result<(), String> {
         let _lock = container.shared.lock.lock().await;
-        let client = self.tables.client();
-        let mut held = Vec::new();
-        for content in changes.iter().filter_map(|(_, _, content)| content.clone()) {
-            let added = client.blobs().add_bytes(content).temp_tag().await;
-            held.push(added.map_err(|error| failed(&error))?);
+        let blobs = self.tables.client().blobs();
+        let mut added = Vec::new();
+        for bytes in changes.iter().filter_map(|(_, _, bytes)| bytes.clone()) {
+            let held = blobs.add_bytes(bytes).temp_tag().await;
+            added.push(held.map_err(|error| failed(&error))?);
         }
-        let before: BTreeSet<Hash> = container.objects().map(|(_, object)| object.hash).collect();
-        let added = changes
-            .iter()
-            .filter_map(|(_, object, _)| object.map(|o| o.hash));
-        self.keep(container, before.iter().copied().chain(added).collect())
-            .await?;
         let table = &container.shared.table;
-        for (name, object) in changes.into_iter().map(|(name, object, _)| (name, object)) {
-            let written = match object {
-                Some(object) => table.set(&name, object.encode()).await,
+        for (name, content, _) in changes {
+            let written = match content {
+                Some(content) => table.set(&name, content.encode().into()).await,
                 None => table.delete(&name).await,
             };
             written.map_err(|error| failed(&error))?;
         }
-        let after: BTreeSet<Hash> = container.objects().map(|(_, object)| object.hash).collect();
-        if !after.is_superset(&before) {
-            self.keep(container, after).await?;
-        }
-        Ok(())
-    }
-
-    /// Has each store host keep exactly `contents` under `container`'s topic.
-    async fn keep(&self, container: &Container, contents: BTreeSet<Hash>) -> Result<(), String> {
-        let client = self.tables.client();
-        let stores: Vec<EndpointId> = {
-            let topology = client.topology();
-            let topology = topology.borrow();
-            let store = topology.roles().store().iter();
-            store
-                .map(|name| EndpointId::from(topology.hosts()[name]))
-                .collect()
-        };
-        let prefix = Prefix::from(container.shared.table.topic().clone());
-        for store in stores {
-            let kept = client
-                .blobs()
-                .tag_at(store, &prefix, contents.iter().copied());
-            kept.await.map_err(|error| failed(&error))?;
+        for held in added {
+            blobs.keep_unnamed(held);
         }
         Ok(())
     }
 
     /// Returns `object`'s bytes from `start` to `end`, inclusive, fetched from the store hosts
     /// as the runner's own store lacks them.
-    async fn read(&self, object: Object, start: u64, end: u64) -> Result<Bytes, String> {
+    async fn read(&self, object: Content, start: u64, end: u64) -> Result<Bytes, String> {
         let blobs = self.tables.client().blobs();
         let providers = self.tables.client().topology().borrow().providers();
-        let held = blobs.hold(object.hash, providers).await;
+        let held = blobs.hold(object, providers).await;
         let _held = held.map_err(|error| failed(&error))?;
         let bytes = blobs.get_bytes(object.hash).await;
         let bytes = bytes.map_err(|error| failed(&error))?;
@@ -279,12 +210,8 @@ impl blobstore::Host for State {
             let object = context.container(&source.container).await?;
             let object = object.object(&source.object)?;
             let container = context.container(&to.container).await?;
-            let copy = Object {
-                created: Object::new(&[]).created,
-                ..object
-            };
             context
-                .change(&container, vec![(to.object, Some(copy), None)])
+                .change(&container, vec![(to.object, Some(object), None)])
                 .await
         };
         Ok(copied.await)
@@ -314,10 +241,9 @@ impl container::HostContainer for State {
 
     async fn info(&mut self, container: Resource<Container>) -> Answer<types::ContainerMetadata> {
         let container = self.opened(&container)?;
-        let created = container.objects().map(|(_, object)| object.created).min();
         Ok(Ok(types::ContainerMetadata {
             name: container.name.clone(),
-            created_at: created.unwrap_or(0),
+            created_at: 0,
         }))
     }
 
@@ -346,7 +272,7 @@ impl container::HostContainer for State {
     ) -> Answer<()> {
         let content = self.table.get(&data)?.0.contents();
         let container = self.opened(&container)?.clone();
-        let object = Object::new(&content);
+        let object = Content::from(iroh_blobs::Hash::new(&content));
         let change = vec![(name, Some(object), Some(content))];
         Ok(self.shared().change(&container, change).await)
     }
@@ -380,12 +306,17 @@ impl container::HostContainer for State {
         container: Resource<Container>,
         name: String,
     ) -> Answer<types::ObjectMetadata> {
-        let container = self.opened(&container)?;
-        Ok(container.object(&name).map(|object| types::ObjectMetadata {
+        let container = self.opened(&container)?.clone();
+        let object = match container.object(&name) {
+            Ok(object) => object,
+            Err(error) => return Ok(Err(error)),
+        };
+        let size = self.shared().read(object, 0, u64::MAX).await;
+        Ok(size.map(|bytes| types::ObjectMetadata {
             name,
-            container: container.name.clone(),
-            created_at: object.created,
-            size: object.size,
+            container: container.name,
+            created_at: 0,
+            size: bytes.len() as u64,
         }))
     }
 
@@ -561,9 +492,13 @@ mod tests {
             .table(topic)
             .await
             .expect("the container's table");
-        let object = Object::decode(&table.get("one").expect("the entry")).expect("an object");
+        let object = Content::decode(&table.get("one").expect("the entry")).expect("an object");
+        let held = client.blobs().await_completion(object, locket.host().id());
+        let held = tokio::time::timeout(std::time::Duration::from_secs(30), held).await;
+        held.expect("held in time")
+            .expect("the store host holds the object");
         let providers = reader.topology().borrow().providers();
-        let fetched = reader.blobs().fetch(object.hash, providers).await;
+        let fetched = reader.blobs().fetch(object, providers).await;
         fetched.expect("the object fetched from the store host");
         let bytes = reader
             .blobs()

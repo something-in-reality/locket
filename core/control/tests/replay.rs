@@ -168,7 +168,7 @@ struct Decisions {
     switch: Vec<Switch>,
     missing: Vec<Missing>,
     names: Vec<Names>,
-    tags: Vec<Tags>,
+    blobs: Blobs,
     host: Vec<HostAnswers>,
     topology: TopologyAnswers,
 }
@@ -221,11 +221,10 @@ struct Unbuilt {
     targets: Vec<StorePath>,
 }
 
-/// The closures `host` tags.
+/// The closures the core's records name for the store hosts to keep.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Tags {
-    host: Id<Host>,
+struct Blobs {
     closures: BTreeSet<Closure>,
 }
 
@@ -480,14 +479,18 @@ fn named_systems_replay_to_the_known_answer() {
 }
 
 #[test]
-fn tags_replay_to_the_known_answer() {
+fn blobs_replay_to_the_known_answer() {
     let replay = Replay::read();
     let held = replay.folds(replay.decisions.at).folds();
-    let folds = held.borrow();
-    for case in &replay.decisions.tags {
-        let tags = folds.tags(case.host);
-        assert_eq!(tags, case.closures, "{case:?}");
-    }
+    let blobs = held.borrow().blobs();
+    let named = blobs.contents().map(|(content, _)| {
+        assert!(content.format.is_hash_seq(), "{content:?}");
+        Closure::from(content.hash)
+    });
+    assert_eq!(
+        named.collect::<BTreeSet<_>>(),
+        replay.decisions.blobs.closures
+    );
 }
 
 // Each host the newest declaration names reads as `locket status` shows it: the run that built its

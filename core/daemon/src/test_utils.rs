@@ -446,8 +446,10 @@ impl Locket {
         });
         let hosts: BTreeMap<String, Node> = nodes.collect();
         let stores: Vec<Id<Host>> = hosts.values().map(|node| node.id).collect();
+        // The operator serves its closures to every peer, as builders and store hosts fetch them.
         let operator = admission::operator(&seed, None)
             .loopback(&network)
+            .admit(net::Open)
             .bind()
             .await;
         let operator = operator.expect("the operator's endpoint");

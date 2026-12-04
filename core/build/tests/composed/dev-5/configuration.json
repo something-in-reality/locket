@@ -48,14 +48,17 @@
       "/var/log",
       "/var/lib/hjem",
       "/var/lib/locket",
-      "/var/lib/dhcpcd"
+      "/var/lib/dhcpcd",
+      "/var/lib/locket-builder"
     ],
     "root": "/pool"
   },
   "requirements": {
     "buckets": {
       "media": {
-        "service": "web"
+        "services": [
+          "web"
+        ]
       }
     },
     "names": [
