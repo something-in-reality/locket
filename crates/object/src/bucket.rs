@@ -8,10 +8,9 @@ use std::str::FromStr as _;
 use std::sync::Arc;
 use std::time::Duration;
 
-use backon::{BackoffBuilder as _, ExponentialBackoff, ExponentialBuilder};
 use bytes::Bytes;
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
-use identity::Report;
+use identity::{Backoff, Report};
 use iroh_blobs::api::TempTag;
 use iroh_blobs::hashseq::HashSeq;
 use iroh_blobs::protocol::GetRequest;
@@ -492,7 +491,7 @@ impl fmt::Display for Pending {
 #[derive(Debug)]
 struct Retry {
     due: Instant,
-    waits: ExponentialBackoff,
+    waits: Backoff,
 }
 
 impl Uploader {
@@ -548,13 +547,9 @@ impl Uploader {
         }
         let retry = pending.entry(task).or_insert_with(|| Retry {
             due: Instant::now(),
-            waits: ExponentialBuilder::new()
-                .with_min_delay(FIRST)
-                .with_max_delay(LONGEST)
-                .without_max_times()
-                .build(),
+            waits: Backoff::new(FIRST, LONGEST),
         });
-        let wait = retry.waits.next().expect("the backoff has no limit");
+        let wait = retry.waits.next();
         retry.due = Instant::now() + wait;
         if wait >= LONGEST {
             warn!(%task, error = %Report::new(&error), ?wait, "uploads keep failing");

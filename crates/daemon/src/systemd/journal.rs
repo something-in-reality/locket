@@ -30,8 +30,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
-use backon::{BackoffBuilder as _, ExponentialBuilder};
 use futures_util::{Stream, StreamExt as _};
+use identity::Backoff;
 use iroh::endpoint::Connection;
 use iroh::protocol::{AcceptError, ProtocolHandler};
 use irpc::WithChannels;
@@ -61,10 +61,7 @@ const WAIT: Duration = Duration::from_secs(1);
 
 /// The waits before each further write of a cursor that failed to save: from 1 s, doubling up to
 /// a minute, without end.
-const SAVE: ExponentialBuilder = ExponentialBuilder::new()
-    .with_min_delay(Duration::from_secs(1))
-    .with_max_delay(Duration::from_mins(1))
-    .without_max_times();
+const SAVE: Backoff = Backoff::new(Duration::from_secs(1), Duration::from_mins(1));
 
 /// What the forwarder says when a cursor fails to save.
 const STOPPED: &str = "journal forwarding stopped";
@@ -202,7 +199,7 @@ impl Journal {
     /// [`SAVE`]'s waits, and says once that forwarding has stopped, in the journal and in a
     /// `Diagnostic` appended as it is, and once in the journal that it resumes.
     async fn save(&mut self, cursor: Option<&str>) {
-        let mut waits = SAVE.build();
+        let mut waits = SAVE;
         let mut stopped = false;
         while let Err(error) = self.write(cursor) {
             if !stopped {
@@ -217,7 +214,7 @@ impl Journal {
                 self.writer.commit(Batch::new().put(&said)).await.ok();
                 stopped = true;
             }
-            tokio::time::sleep(waits.next().expect("the backoff has no limit")).await;
+            tokio::time::sleep(waits.next()).await;
         }
         if stopped {
             info!("journal forwarding resumed");
