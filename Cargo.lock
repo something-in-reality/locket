@@ -603,6 +603,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "client"
+version = "0.0.0"
+dependencies = [
+ "blob",
+ "bytes",
+ "client",
+ "control",
+ "futures-util",
+ "identity",
+ "iroh",
+ "log 0.0.0",
+ "net",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "closure"
 version = "0.0.0"
 dependencies = [
