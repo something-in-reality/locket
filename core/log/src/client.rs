@@ -68,8 +68,8 @@ pub(crate) const BACKOFF: Backoff =
 /// ```
 #[derive(Debug, Clone)]
 pub struct Log {
-    client: irpc::Client<Protocol>,
-    reads: irpc::Client<Protocol>,
+    client: Server,
+    reads: Server,
     from: Offset,
     timeout: Option<Duration>,
     outage: Arc<Outage>,
@@ -88,6 +88,7 @@ impl Log {
     /// Returns the client of the log at endpoint `log` through `client`, read from its first
     /// record, bounded by [`ANSWER`].
     pub(crate) fn from_client(client: irpc::Client<Protocol>, log: EndpointId) -> Log {
+        let client = Server { client, id: log };
         Log {
             reads: client.clone(),
             client,
@@ -170,8 +171,9 @@ impl Log {
     ///
     /// # Errors
     ///
-    /// [`Error::Refused`] if the log refuses the subscription, and [`Error::TimedOut`] if it sends
-    /// none of the history within the client's timeout.
+    /// - [`Error::Refused`] if the log refuses the subscription.
+    /// - [`Error::Net`] if the log's endpoint refuses this one.
+    /// - [`Error::TimedOut`] if it sends none of the history within the client's timeout.
     pub async fn fold_on<T, S, F>(&self, topic: Topic, mut f: F) -> Result<watch::Receiver<S>>
     where
         T: Format + Send + 'static,
@@ -191,6 +193,26 @@ impl Log {
             }
         });
         Ok(receiver)
+    }
+}
+
+/// A log server's client and the server's endpoint.
+#[derive(Debug, Clone)]
+struct Server {
+    client: irpc::Client<Protocol>,
+    id: EndpointId,
+}
+
+impl Server {
+    /// Returns the error a request that failed with `error` ends with: [`net::Error::Refused`] if
+    /// the server's endpoint refused this one, and `None` for a failure the client outlasts.
+    fn refusal(&self, error: &irpc::Error) -> Option<Error> {
+        net::is_refused(error).then(|| {
+            Error::Net(net::Error::Refused {
+                peer: self.id,
+                alpn: ALPN,
+            })
+        })
     }
 }
 
@@ -365,7 +387,7 @@ impl Batch {
 /// A writer of batches to the log, created by [`Log::writer`].
 #[derive(Debug, Clone)]
 pub struct Writer {
-    client: irpc::Client<Protocol>,
+    client: Server,
     timeout: Option<Duration>,
     outage: Arc<Outage>,
 }
@@ -381,6 +403,7 @@ impl Writer {
     ///
     /// - [`Error::Refused`] if the log refuses the batch: it is empty, or its author does not
     ///   append to a record's topic.
+    /// - [`Error::Net`] if the log's endpoint refuses this one ([`net::Error::Refused`]).
     /// - [`Error::Conflict`] if a conditional record's topic's newest record is another.
     /// - [`Error::TimedOut`] if the log answers nothing within the client's timeout, naming the
     ///   batch's first topic; the batch may be stored all the same.
@@ -394,15 +417,15 @@ impl Writer {
         let mut backoff = BACKOFF;
         let committed = async {
             loop {
-                if let Some(committed) = self.send(batch).await {
-                    return committed;
+                if let Some(committed) = self.send(batch).await? {
+                    return Ok::<_, Error>(committed);
                 }
                 wait(&mut backoff, self.outage.lost()).await;
             }
         };
         let committed = within(Instant::now(), self.timeout, committed)
             .await
-            .map_err(|bound| Error::TimedOut { topic, bound })?;
+            .map_err(|bound| Error::TimedOut { topic, bound })??;
         match committed {
             Committed::Stored(offsets) => Ok(offsets),
             Committed::Conflict { index, newest } => Err(Error::Conflict {
@@ -415,14 +438,25 @@ impl Writer {
 
     /// Sends `batch` once and returns the log's answer, or `None` if the log is not reached or
     /// leaves the request unanswered.
-    async fn send(&self, batch: &Batch) -> Option<Committed> {
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Net`] if the log's endpoint refuses this one.
+    async fn send(&self, batch: &Batch) -> Result<Option<Committed>> {
         let puts = batch.puts.iter().map(Put::sent).collect();
-        let committed = self.client.rpc(Commit { puts }).await;
-        let committed = committed
-            .inspect_err(|error| debug!(error = %Report::new(error), "failed to commit batch"))
-            .ok()?;
-        self.outage.answered();
-        Some(committed)
+        match self.client.client.rpc(Commit { puts }).await {
+            Ok(committed) => {
+                self.outage.answered();
+                Ok(Some(committed))
+            }
+            Err(error) => match self.client.refusal(&error) {
+                Some(refused) => Err(refused),
+                None => {
+                    debug!(error = %Report::new(&error), "failed to commit batch");
+                    Ok(None)
+                }
+            },
+        }
     }
 }
 
@@ -452,7 +486,7 @@ enum Event {
 /// A subscription to one topic across reconnects.
 #[derive(Debug)]
 pub(crate) struct Subscription {
-    client: irpc::Client<Protocol>,
+    client: Server,
     timeout: Option<Duration>,
     outage: Arc<Outage>,
     topic: Topic,
@@ -486,8 +520,10 @@ impl Subscription {
     ///
     /// # Errors
     ///
-    /// [`Error::Refused`] if the log refuses the subscription, and [`Error::TimedOut`] if a fold's
-    /// history waits longer than the client's timeout for its next event.
+    /// - [`Error::Refused`] if the log refuses the subscription.
+    /// - [`Error::Net`] if the log's endpoint refuses this one.
+    /// - [`Error::TimedOut`] if a fold's history waits longer than the client's timeout for its
+    ///   next event.
     async fn recv(&mut self) -> Result<Event> {
         let bound = if self.live { None } else { self.timeout };
         let topic = self.topic.clone();
@@ -521,9 +557,12 @@ impl Subscription {
                     from: self.from,
                     log: self.log,
                 };
-                match self.client.server_streaming(request, BUFFER).await {
+                match self.client.client.server_streaming(request, BUFFER).await {
                     Ok(items) => self.items.insert(items),
                     Err(error) => {
+                        if let Some(refused) = self.client.refusal(&error) {
+                            return Err(refused);
+                        }
                         debug!(topic = %self.topic, error = %Report::new(&error), "subscribing");
                         self.lost().await;
                         continue;
@@ -547,7 +586,15 @@ impl Subscription {
                     return Ok(Event::Live);
                 }
                 Ok(Some(Item::Refused(reason))) => return Err(Error::Refused { reason }),
-                Ok(None) | Err(_) => {
+                Err(error) => {
+                    if let Some(refused) = self.client.refusal(&error.into()) {
+                        return Err(refused);
+                    }
+                    debug!(topic = %self.topic, "subscription stream failed");
+                    self.items = None;
+                    self.lost().await;
+                }
+                Ok(None) => {
                     debug!(topic = %self.topic, "subscription stream ended");
                     self.items = None;
                     self.lost().await;

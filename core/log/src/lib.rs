@@ -22,7 +22,8 @@
 //!
 //! The server asks an [`Authorizer`], as Kafka's broker asks its own, for each request as it
 //! arrives: whether its principal appends to each record's topic, reads the topic it subscribes
-//! to, and follows the log. A refused request is answered [`Error::Refused`].
+//! to, and follows the log. A refused request is answered [`Error::Refused`], and a request
+//! the log's endpoint refuses fails at once, [`Error::Net`] of [`net::Error::Refused`].
 //!
 //! The `server` feature serves the log: `server::Server` is an iroh protocol handler over a
 //! fjall store, one keyspace per topic. A store leads the log or follows it
