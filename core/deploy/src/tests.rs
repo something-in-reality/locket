@@ -693,7 +693,7 @@ async fn ports_no_provider_satisfies_are_met_by_the_hosts_driver() {
     let Err(Refusal::Unmet { requirements, .. }) = refused else {
         panic!("ports no provider satisfies are refused: {refused:?}");
     };
-    assert_eq!(requirements, [ports.clone()]);
+    assert_eq!(requirements, std::slice::from_ref(&ports));
     let machines = Machines {
         satisfies: BTreeSet::from([ports]),
         ..Machines::default()
