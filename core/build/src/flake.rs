@@ -147,7 +147,7 @@ impl<'a> Flake<'a> {
 }
 
 /// Evaluates what a locket declares: each host's system, its `configuration.json` and its
-/// images, and what the locket requires beside its hosts. The locket's flake does, and a test's
+/// images, and what the locket requires beside its hosts. [`Flake`] implements it, and a test's
 /// evaluation in its place.
 #[async_trait]
 pub trait Evaluate: Send + Sync {

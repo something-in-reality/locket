@@ -1,9 +1,12 @@
-# The host's secrets on NixOS: systemd.services.<name>.secrets, the secrets a service reads, each
-# sealed, derived, a signing key, or a unit's credential, which order the service after the
-# opener, load into it as credentials, and restart it when a sealed one changes; locket.opened, of
-# the secrets the host may read those it reads alone, so its system holds no other, and each unit,
-# whose service takes its `Credential<Unit>` as the credential `locket`; and locket-secrets.service,
-# the one unit that opens them below services.locket.secrets, `/run/locket`.
+# The host's secrets on NixOS.
+#
+# - systemd.services.<name>.secrets: the secrets a service reads, each sealed, derived, a signing
+#   key or a unit's credential. They order the service after the opener, load into it as
+#   credentials, and restart it when a sealed one changes.
+# - locket.opened: the secrets the host reads, of those it may read, so its system holds no
+#   other; and each unit, whose service takes its `Credential<Unit>` as the credential `locket`.
+# - locket-secrets.service: the one unit that opens them below services.locket.secrets,
+#   `/run/locket`.
 {
   config,
   lib,

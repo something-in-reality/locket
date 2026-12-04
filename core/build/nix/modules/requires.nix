@@ -2,7 +2,8 @@
 # locket.requirements, what provider::Requirements reads of it: its names, records and buckets,
 # and on a NixOS host the ports `networking.firewall` admits from anywhere. A record's value is its
 # text or the public key of a host's `ed25519` secret, which lib.locket, of no host, refuses.
-# Definitions from several modules merge. A module of lib.locket, which has no firewall, and of each host's class.
+# Definitions from several modules merge. Imported by lib.locket, which has no firewall, and by
+# each class's modules.
 {
   config,
   lib,

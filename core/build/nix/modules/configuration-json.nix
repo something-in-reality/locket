@@ -1,15 +1,15 @@
-# What the host's system states to the rest of the locket, system.build.configuration, linked
-# from its toplevel as `configuration.json`: `units`, each unit by name with its service and grant;
-# `requirements`, provider::Requirements; what it was composed from: its `modules`, `users` and
-# `files`, each secret its services read by its kind, the names its users read as `user-secrets`, each input of the locket's flake by its
-# short revision, and `sources`, the store path of each part and managed file by its path in the
-# declaration; and what each class adds under `locket.configuration`. build::System reads it.
+# system.build.configuration: what the host's system states to the rest of the locket, linked from
+# its toplevel as `configuration.json` and read by build::System. It holds `units`, each with its
+# service and grant; `requirements`, provider::Requirements; what the system was composed from:
+# `modules`, `users`, `files`, `secrets` by kind, `user-secrets`, each input of the locket's flake
+# by its short revision, and `sources`, the store path of each part and managed file by its path;
+# and what each class adds under `locket.configuration`.
 #
-# A refusal is an assertion, in locket's words, which both the toplevel and this file evaluate, on
-# either class: a unit's name or prefix out of their grammar, two units of one service, an ingress
-# to a unit the host has not, an ingress no host of the locket implements, read of every host's
-# `locket.ingress.controller` through `systems`, a host whose platform no host's
-# `locket.builder.enable` builds for, a record publishing the key of no service's `ed25519` secret; and each module's own, the gateway's among them.
+# A refusal is an assertion, which the toplevel and this file both evaluate, on either class: a
+# unit's name or prefix out of its grammar, two units of one service, an ingress to a unit the
+# host lacks, an ingress while no host sets `locket.ingress.controller` (read through `systems`),
+# a host whose platform no builder has, a record of the public key of no service's `ed25519`
+# secret, and each module's own.
 { source }:
 {
   config,
