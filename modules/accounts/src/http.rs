@@ -35,7 +35,7 @@ pub(crate) fn agent() -> String {
 /// the providers' APIs and a credential's signing take; a default already installed is kept.
 pub(crate) fn provider() {
     // An error is a default already installed, which stays.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
 /// Returns the client every provider's calls go through: rustls on ring ([`provider()`]) with the

@@ -34,7 +34,7 @@ enum Command {
 
 fn main() -> ExitCode {
     // The process's one TLS provider, which wasi-http's sender of an app's requests takes.
-    rustls::crypto::ring::default_provider()
+    rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .expect("no provider is installed before `main`'s");
     tracing_subscriber::fmt()

@@ -154,7 +154,7 @@ const METADATA: Duration = Duration::from_secs(10);
 /// The request failing, or answered with a failure.
 async fn instance_id(server: &str) -> reqwest::Result<String> {
     // An error is a default already installed, which stays.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let answer = reqwest::Client::new()
         .get(format!("{server}/computeMetadata/v1/instance/id"))
         .header("Metadata-Flavor", "Google")
