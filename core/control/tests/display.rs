@@ -1,14 +1,16 @@
-//! Each record's `Display`: one line, the error of a failed result escaped onto it.
+//! The text a person reads: each record's line, the error of a failed result escaped onto it, and
+//! each refusal's message.
 
 use std::collections::BTreeMap;
 
 use control::{
-    Build, Closure, Counts, Declaration, Diagnostic, Grant, Priority, Progress, Roles, Stage,
-    Status, Topology, Unit,
+    Build, Closure, Counts, Declaration, Diagnostic, Error, Grant, Prefix, Priority, Progress,
+    Roles, Stage, Status, Topology, Unit,
 };
+use expect_test::expect;
 use identity::{Host, Id, Name};
 use log::Offset;
-use nix::{StorePath, System};
+use nix::{Platform, StorePath, System};
 
 const SYSTEM: &str = "/nix/store/zcc3z2y8968rngbmsmwl6lbcpbwhplmg-nixos-system-dev-3-26.11pre-git";
 const DRV: &str = "/nix/store/0lr3b4cs3qb5mq3xd3gk7mhvffkf8p7a-nixos-system-dev-3-26.11pre-git.drv";
@@ -31,8 +33,9 @@ fn id(text: &str) -> Id<Host> {
     text.parse().expect("an id")
 }
 
-#[test]
-fn declaration_names_each_hosts_system_and_platform() {
+/// The declaration of `server`, its store host, and `dev-3`, each running its builder, with a
+/// build of each.
+fn declaration() -> Declaration {
     let roles = Roles::new(vec![name("server")]).expect("the roles");
     let builder = |host: &str, unit: &str| Unit {
         host: id(host),
@@ -63,87 +66,138 @@ fn declaration_names_each_hosts_system_and_platform() {
         closure: closure(0x0e),
         platform,
     };
-    let declaration = Declaration::new(
-        topology,
-        BTreeMap::from([
-            (id(SERVER), build(nix::Platform::X86_64Linux)),
-            (id(DEV_3), build(nix::Platform::Aarch64Linux)),
-        ]),
-    )
-    .expect("a declaration");
-    assert_eq!(
-        declaration.to_string(),
-        format!("hosts dev-3: {SYSTEM} on aarch64-linux, server: {SYSTEM} on x86_64-linux")
-    );
+    let builds = BTreeMap::from([
+        (id(SERVER), build(Platform::X86_64Linux)),
+        (id(DEV_3), build(Platform::Aarch64Linux)),
+    ]);
+    Declaration::new(topology, builds).expect("a declaration")
 }
 
-// A progress names its host, declaration and stage, then its counts: derivations as numbers,
-// bytes in the binary unit of the total with one decimal.
-#[test]
-fn progress_names_its_stage_and_counts() {
-    let building = Progress {
+/// A progress of `dev-3` toward the declaration at 300 in `stage`, with `counts`.
+fn progress(stage: Stage, counts: Option<Counts>) -> Progress {
+    Progress {
         host: id(DEV_3),
         declaration: Offset::from(300),
-        stage: Stage::Build,
-        counts: Some(Counts {
-            done: 14,
-            total: 112,
-        }),
-    };
-    assert_eq!(
-        building.to_string(),
-        format!("{DEV_3} toward declaration 300: build 14 / 112")
-    );
-    let switching = Progress {
-        stage: Stage::Switch,
-        counts: None,
-        ..building.clone()
-    };
-    assert_eq!(
-        switching.to_string(),
-        format!("{DEV_3} toward declaration 300: switch")
-    );
-    for (done, total, expected) in [
-        (1_288_490_189, 3_113_851_290, "1.2 / 2.9 GiB"),
-        (512, 1023, "512.0 / 1023.0 B"),
-        (0, 1024, "0.0 / 1.0 KiB"),
-        (0, 0, "0.0 / 0.0 B"),
-    ] {
-        let fetching = Progress {
-            stage: Stage::Fetch,
-            counts: Some(Counts { done, total }),
-            ..building.clone()
-        };
-        let line = format!("{DEV_3} toward declaration 300: fetch {expected}");
-        assert_eq!(fetching.to_string(), line);
+        stage,
+        counts,
     }
 }
 
+// A declaration names each host's system and platform; a progress its host, declaration and
+// stage, then its counts; a status its system or its failed switch; a diagnostic its unit and
+// priority. A message's line breaks are escaped onto the record's one line.
 #[test]
-fn status_names_its_system_or_failed_switch() {
-    let switched = Status::new(system(), Ok(()));
-    assert_eq!(switched.to_string(), format!("running {SYSTEM}"));
-    let failed = Status::new(system(), Err("activation failed\n".into()));
-    assert_eq!(
-        failed.to_string(),
-        format!("failed to switch to {SYSTEM}: activation failed\\n")
-    );
-}
-
-// A diagnostic reads as its unit and priority, and its message escaped onto one line; a priority
-// reads back from its spelling.
-#[test]
-fn diagnostic_reads_as_a_journal_line() {
+fn each_record_renders_on_one_line() {
+    let building = Counts {
+        done: 14,
+        total: 112,
+    };
     let diagnostic = Diagnostic {
         unit: "locket-switch.service".into(),
         priority: Priority::Error,
         time: "2026-11-18T09:30:00.9Z".parse().expect("a time"),
         message: "activation failed\nexit status 4".into(),
     };
-    assert_eq!(
+    let lines = [
+        declaration().to_string(),
+        progress(Stage::Build, Some(building)).to_string(),
+        progress(Stage::Switch, None).to_string(),
+        Status::new(system(), Ok(())).to_string(),
+        Status::new(system(), Err("activation failed\n".into())).to_string(),
         diagnostic.to_string(),
-        "locket-switch.service err: activation failed\\nexit status 4"
-    );
+    ];
+    expect![[r#"
+        hosts dev-3: /nix/store/zcc3z2y8968rngbmsmwl6lbcpbwhplmg-nixos-system-dev-3-26.11pre-git on aarch64-linux, server: /nix/store/zcc3z2y8968rngbmsmwl6lbcpbwhplmg-nixos-system-dev-3-26.11pre-git on x86_64-linux
+        493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716 toward declaration 300: build 14 / 112
+        493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716 toward declaration 300: switch
+        running /nix/store/zcc3z2y8968rngbmsmwl6lbcpbwhplmg-nixos-system-dev-3-26.11pre-git
+        failed to switch to /nix/store/zcc3z2y8968rngbmsmwl6lbcpbwhplmg-nixos-system-dev-3-26.11pre-git: activation failed\n
+        locket-switch.service err: activation failed\nexit status 4"#]].assert_eq(&lines.join("\n"));
+}
+
+// A fetch counts bytes in the binary unit of its total, with one decimal.
+#[test]
+fn fetch_counts_bytes_in_the_unit_of_the_total() {
+    for (done, total, expected) in [
+        (1_288_490_189, 3_113_851_290, "1.2 / 2.9 GiB"),
+        (512, 1023, "512.0 / 1023.0 B"),
+        (0, 1024, "0.0 / 1.0 KiB"),
+        (0, 0, "0.0 / 0.0 B"),
+    ] {
+        let fetching = progress(Stage::Fetch, Some(Counts { done, total }));
+        let line = format!("{DEV_3} toward declaration 300: fetch {expected}");
+        assert_eq!(fetching.to_string(), line);
+    }
+}
+
+// A priority reads back from its spelling and from its number.
+#[test]
+fn priority_reads_from_its_spelling_and_number() {
     assert_eq!("warning".parse::<Priority>(), Ok(Priority::Warning));
     assert_eq!(Priority::from_repr(6), Some(Priority::Informational));
+}
+
+// Each refusal of a topology, a declaration and a job names what it refuses, and a refusal a
+// person can act on follows its message with its help.
+#[test]
+fn each_refusal_renders_as_one_clause() {
+    let (unit, prefix) = (name("a"), Prefix::from_static("site"));
+    let errors = [
+        Error::Host {
+            found: name("ghost"),
+        },
+        Error::NoStore,
+        Error::Twice { found: name("dev") },
+        Error::UnitHost {
+            unit: unit.clone(),
+            found: id(DEV_3),
+        },
+        Error::UnitTwice { unit: unit.clone() },
+        Error::Granted {
+            unit: unit.clone(),
+            prefix: Prefix::from_static("site/pages"),
+            owner: name("b"),
+            other: prefix.clone(),
+        },
+        Error::BuilderGrant {
+            host: id(DEV_3),
+            prefix: prefix.clone(),
+        },
+        Error::Core {
+            unit,
+            prefix: Prefix::from_static("status"),
+        },
+        Error::Build { found: id(DEV_3) },
+        Error::Unbuildable {
+            host: id(SERVER),
+            platform: Platform::Aarch64Linux,
+        },
+        Error::NoBuilder {
+            platform: Platform::Aarch64Darwin,
+        },
+        Error::Unreplicated {
+            host: name("laptop"),
+        },
+    ];
+    let rendered: Vec<String> = errors
+        .iter()
+        .map(|error| match error.help() {
+            Some(help) => format!("{error}\nhelp: {help}"),
+            None => error.to_string(),
+        })
+        .collect();
+    expect![[r#"
+        unknown host `ghost` in `store`
+        missing host in `store`
+        duplicate host `dev` in `store`
+        unit `a` of unknown host `493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716`
+        duplicate unit `a`
+        prefix `site/pages` of unit `a` overlaps prefix `site` of unit `b`
+        unit `builder` of host `493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716` granted append to `site`
+        prefix `status` of unit `a` overlaps a core topic
+        build of unknown host `493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716`
+        no builder for host `6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b` on `aarch64-linux`
+        no builder on `aarch64-darwin`
+        host `laptop` named first in `store` holds no copy of the log
+        help: add `laptop` to `store` after the first host and deploy, then name it first"#]].assert_eq(&rendered.join("\n"));
 }

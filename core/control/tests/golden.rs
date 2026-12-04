@@ -166,10 +166,6 @@ fn a_build_without_a_builder_of_its_platform_is_refused() {
         matches!(&refusal, control::Error::Unbuildable { host, platform: nix::Platform::Aarch64Linux } if *host == id(SERVER)),
         "{refusal}"
     );
-    assert_eq!(
-        refusal.to_string(),
-        format!("no builder for host `{SERVER}` on `aarch64-linux`")
-    );
 
     let declaration = declaration();
     let target = vec![build().target()];
@@ -184,9 +180,8 @@ fn a_build_without_a_builder_of_its_platform_is_refused() {
         ),
         "{refusal}"
     );
-    assert_eq!(refusal.to_string(), "no builder on `aarch64-darwin`");
-    let submitted = Job::submit(&declaration, nix::Platform::Aarch64Linux, target);
-    assert!(submitted.is_ok());
+    Job::submit(&declaration, nix::Platform::Aarch64Linux, target)
+        .expect("a builder of the platform");
 }
 
 // The system, the result as `Ok` or as `Err` and its reason, then the locket's version as its

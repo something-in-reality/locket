@@ -43,6 +43,8 @@ tracing.workspace = true
 [dev-dependencies]
 # An entry's value.
 bytes.workspace = true
+# The text a person reads, as inline snapshots.
+expect-test.workspace = true
 # The log's server, which decides by an admission.
 log = { workspace = true, features = ["server"] }
 # Endpoints on loopback.
