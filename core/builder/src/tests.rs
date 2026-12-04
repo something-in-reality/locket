@@ -3,7 +3,7 @@ use std::time::Duration;
 use std::collections::BTreeMap;
 
 use client::blob;
-use client::control::{Build, Grant};
+use client::control::{Build, Closure, Grant};
 use client::log::Offset;
 use client::test_utils::Locket;
 
@@ -15,7 +15,7 @@ const WAIT: Duration = Duration::from_secs(30);
 // A builder that starts holding a job, as one does that ended before the log took the job's
 // `Finished` run, finishes it once: here failed, as its `.drv` closure no provider serves, as
 // when its submitter has gone. It then takes and builds the next job, whose closure its
-// submitter serves, finishes it once, and keeps the run's log and output under `control::RUNS`.
+// submitter serves, finishes it once, and holds the run's log and output for the store hosts to fetch.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_held_job_no_provider_serves_fails_and_the_next_is_built() {
     let dir = tempfile::tempdir().expect("a directory");
@@ -31,7 +31,7 @@ async fn a_held_job_no_provider_serves_fails_and_the_next_is_built() {
     let drv: StorePath = format!("{system}.drv").parse().expect("a path");
     let build = Build {
         derivation: nix::test_utils::derivation(drv, system),
-        closure: closure::from_hash(iroh_blobs::Hash::new(b"system")),
+        closure: Closure::from(iroh_blobs::Hash::new(b"system")),
         platform: Platform::CURRENT,
     };
     let builds = BTreeMap::from([(host, build)]);
@@ -113,21 +113,10 @@ async fn a_held_job_no_provider_serves_fails_and_the_next_is_built() {
     };
     assert_eq!(built.built(), [targets[1].derivation.out_path().clone()]);
 
-    let kept = async {
-        loop {
-            let tagged = client.blobs().tagged(&control::RUNS).await;
-            let tagged = tagged.expect("the tags");
-            if tagged.contains(&closure::content(closures[0]))
-                && tagged.contains(&HashAndFormat::raw(log))
-            {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    };
-    tokio::time::timeout(WAIT, kept)
-        .await
-        .expect("the run's blobs kept");
+    for hash in [closures[0].content().hash, log] {
+        let held = client.blobs().blobs().has(hash).await;
+        assert!(held.expect("the store answers"), "{hash} not held");
+    }
     running.abort();
     let records = locket
         .log()

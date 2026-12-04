@@ -1,5 +1,5 @@
 //! `locket-builder`: the core's unit `builder` ([`Builder`]), which runs the locket's build jobs
-//! of its host's platform ([`control::job`]), on a NixOS host under systemd and on a Mac under
+//! of its host's platform ([`control::job`](client::control::job)), on a NixOS host under systemd and on a Mac under
 //! launchd.
 //!
 //! The builder folds the `declaration`, `job` and `run` topics. Its platform is its host's, as the
@@ -14,10 +14,11 @@
 //!
 //! A job withdrawn while it runs is left, its run finished with the withdrawal. A job whose
 //! `.drv` closure no provider serves, as when its submitter has gone, finishes failed with that
-//! cause. The blobs of the newest [`KEPT`] jobs the builder finished stay tagged under
-//! `control::RUNS` in its blob store, a function of the `run` fold, so a host installs a system's
-//! closure and `locket build` fetches a log and outputs from the builder, one of the topology's
-//! providers.
+//! cause. The builder holds a finished run's log and outputs in its blob store for
+//! `client::blob::UNNAMED` once its `Run` is appended
+//! ([`client::blob::Store::keep_unnamed`]): the run names them,
+//! and each store host keeps what the log names of a host's system and fetches it from the
+//! builder, one of the topology's providers, meanwhile.
 //!
 //! The builder's directory holds the running job's files alone: its log and its outputs' links,
 //! which root each output in nix's store until its closure is added.
@@ -31,20 +32,16 @@ use std::time::Duration;
 
 use client::Client;
 use client::control::job::{self, Job, Jobs, Run, Runs, State, Target};
-use client::control::{self, Closure, Declaration, Declarations};
+use client::control::{Closure, Declaration, Declarations};
 use client::identity::{EndpointId, Report, file};
 use client::log::{Batch, Record};
 use client::net::Backoff;
-use iroh_blobs::HashAndFormat;
 use iroh_blobs::api::TempTag;
 use nix::{Building, Daemon, Platform, StorePath};
 use tokio::sync::watch;
 use tracing::{info, warn};
 
 pub use crate::error::{Error, Result};
-
-/// How many of its newest finished jobs the builder keeps the blobs of.
-pub const KEPT: usize = 16;
 
 /// The longest the nix daemon takes to accept a connection or answer a query.
 const DAEMON: Duration = Duration::from_mins(1);
@@ -129,7 +126,6 @@ impl Builder {
         let mut jobs = log.fold(Jobs::insert).await.map_err(Error::Fold)?;
         let mut runs = log.fold(Runs::insert).await.map_err(Error::Fold)?;
         loop {
-            self.keep(&runs).await?;
             let platform = self.platform(&declarations);
             let next = match platform {
                 Some(platform) => self.next(platform, &jobs, &runs).await?,
@@ -144,13 +140,16 @@ impl Builder {
                 continue;
             };
             let job = record.offset;
-            let (state, _held) = self.build(&record, &targets, &jobs).await?;
+            let (state, held) = self.build(&record, &targets, &jobs).await?;
             let run = Run { job, state };
             let appended = log.writer().commit(Batch::new().put(&run)).await;
             let offset = appended
                 .map_err(|source| Error::Append { job, source })?
                 .start;
             info!(%job, %offset, "finished the job");
+            for held in held {
+                self.client.blobs().keep_unnamed(held);
+            }
             clear(&self.dir).map_err(Error::Files)?;
             let finished =
                 runs.wait_for(|runs| runs.get(job).is_some_and(|taken| taken.finished.is_some()));
@@ -332,23 +331,6 @@ impl Builder {
             }
         }
         Ok(Ok(closures))
-    }
-
-    /// Tags under `control::RUNS` the blobs of the newest [`KEPT`] jobs the builder finished,
-    /// and no others.
-    async fn keep(&self, runs: &watch::Receiver<Runs>) -> Result<()> {
-        let own = self.client.endpoint().id();
-        let kept: Vec<HashAndFormat> = {
-            let runs = runs.borrow();
-            let finished = runs.finished(own).rev().take(KEPT);
-            let finished = finished.flat_map(|(log, closures)| {
-                let closures = closures.iter().copied().map(closure::content);
-                std::iter::once(HashAndFormat::raw(log)).chain(closures.collect::<Vec<_>>())
-            });
-            finished.collect()
-        };
-        let tagged = self.client.blobs().tag(&control::RUNS, kept).await;
-        tagged.map_err(Error::Store)
     }
 
     /// Connects to the nix daemon.
