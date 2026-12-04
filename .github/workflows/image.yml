@@ -1,0 +1,43 @@
+# Publishes the base image of each Linux platform to the release of a tag `image-*`: the file
+# `base-<system>.raw.zst` of `packages.<system>.image`, which the flake's input `image-<system>`
+# fetches.
+name: image
+
+on:
+  push:
+    tags: ["image-*"]
+
+permissions:
+  contents: write
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - run: gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes "The base image of each Linux platform."
+
+  image:
+    needs: release
+    strategy:
+      matrix:
+        include:
+          - system: aarch64-linux
+            runner: ubuntu-24.04-arm
+          - system: x86_64-linux
+            runner: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
+    steps:
+      # Frees the disk the runner image's preinstalled toolchains hold: the build holds a Rust
+      # toolchain, the workspace's build and a raw disk of 4 GiB at once, about the 14 GB a hosted
+      # runner is documented to have.
+      - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
+        with:
+          github_access_token: ${{ github.token }}
+      - run: nix build .#packages.${{ matrix.system }}.image
+      - run: gh release upload "$GITHUB_REF_NAME" result/base-${{ matrix.system }}.raw.zst --clobber
