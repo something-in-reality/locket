@@ -112,7 +112,7 @@ impl Gateway {
     ) -> Result<Gateway> {
         let cache = cache.into();
         Gateway::with_acme(endpoint, gateway, origin, |domain| {
-            AcmeConfig::new([domain])
+            AcmeConfig::new_with_crypto_provider([domain], identity::tls::provider())
                 .directory_lets_encrypt(true)
                 .cache(DirCache::new(cache.clone()))
         })
@@ -195,7 +195,8 @@ impl Gateway {
         let caches = std::sync::Mutex::new(caches);
         let gateway = Gateway::with_acme(endpoint, gateway, origin, |domain| {
             let cache = caches.lock().expect("the caches").remove(domain);
-            AcmeConfig::new([domain]).cache(cache.expect("a test CA of each domain"))
+            AcmeConfig::new_with_crypto_provider([domain], identity::tls::provider())
+                .cache(cache.expect("a test CA of each domain"))
         })?;
         Ok((gateway, roots))
     }

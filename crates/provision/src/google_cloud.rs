@@ -296,14 +296,13 @@ fn unseen_account(failure: &Failure, emails: &[String]) -> bool {
             && emails.iter().any(|email| message.contains(email.as_str())))
 }
 
-/// Returns the credentials of the service account key `key`, Google Cloud's token. Installs ring
-/// as rustls's default provider, which the key's signing and the SDKs' connections take.
+/// Returns the credentials of the service account key `key`, Google Cloud's token. Its signing
+/// takes rustls's process default provider ([`identity::tls::install`]).
 ///
 /// # Errors
 ///
 /// [`Failure::Refused`] when `key` is not a service account's key as JSON.
 fn credentials(key: &SecretString) -> Call<Credentials> {
-    http::install_ring();
     let refused =
         |why: &str| Failure::Refused(format!("failed to read the google-cloud token: {why}"));
     let key: Json = serde_json::from_str(key.expose_secret())
@@ -438,8 +437,8 @@ impl<'a> Client<'a> {
 
     /// Returns the client of `locket`'s objects in `project` with `credentials`, against Compute
     /// at `compute` and IAM's workload identity pools at `iam`, whose hosts' disks `images`
-    /// gives, when given. The SDKs' clients take rustls's default provider, which this installs
-    /// as ring.
+    /// gives, when given. The SDKs' clients take rustls's process default provider
+    /// ([`identity::tls::install`]).
     pub(crate) fn at(
         project: &str,
         locket: Locket,
@@ -447,7 +446,6 @@ impl<'a> Client<'a> {
         (compute, iam): (&str, &str),
         images: Option<&'a dyn Images>,
     ) -> Client<'a> {
-        http::install_ring();
         Client {
             project: project.to_owned(),
             locket,

@@ -12,6 +12,12 @@
 //! exists; it authenticates with the user key the seed derives, which the host's sshd accepts for
 //! each of the host's users.
 //!
+//! # Key exchange
+//!
+//! Both ends are locket's, so the key exchange is `mlkem768x25519-sha256`, the hybrid of
+//! ML-KEM-768 and X25519, alone: the client offers no other and the host's sshd accepts no other
+//! (`KexAlgorithms`). A host whose sshd lacks it is refused at the handshake.
+//!
 //! # Shells and commands
 //!
 //! With no command on a terminal, the session is a PTY: the local terminal is raw until the

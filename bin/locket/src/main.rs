@@ -452,6 +452,8 @@ fn every_command() -> clap::Command {
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    // Every TLS connection's provider, for the dependencies that take the process default.
+    identity::tls::install();
     // `COMPLETE=<shell> locket` prints the shell's completion script; a shell that sources it
     // runs locket with `COMPLETE` set to complete a line.
     CompleteEnv::with_factory(command).complete();

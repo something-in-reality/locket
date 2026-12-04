@@ -80,7 +80,12 @@
       commonArgs = {
         inherit src;
         strictDeps = true;
-        env.LOCKET_OPENSSH = openssh;
+        env = {
+          LOCKET_OPENSSH = openssh;
+          # aws-lc-sys, the TLS provider's AWS-LC, builds from its own source with the C compiler,
+          # with no probe for a libcrypto on the machine.
+          AWS_LC_SYS_USE_SYSTEM = "0";
+        };
         # libsystemd, whose sd-journal a NixOS host's process reads the journal through, found by
         # pkg-config; a Mac has no journal.
         nativeBuildInputs = lib.optionals hostPlatform.isLinux [ pkgs.pkg-config ];

@@ -411,6 +411,7 @@ unit or host runs (`log`, `daemon`, `switch`, `sshd`, `token`) is hidden and lis
 | Mail | Stalwart (`stalwart_1`, RocksDB) acknowledges mail before its write-ahead log is synced (default `WriteOptions`, `wal_bytes_per_sync` 1 MiB, and no setting to sync), so a snapshot or a power cut can lose mail accepted in the seconds before it; synced commits in Stalwart's store, or a store that syncs each commit (PostgreSQL), would close it |
 | Apps | Authority over the apps' topics: any host writes `<app>/position` and `<app>/<name>` until the `Declaration`'s next version lists each host's apps. Ordered handling per key, absent because a stateless app's records are independent: an app that needs it, such as one folding its own topic fed back, would need a partition of each input by key with one worker per partition. An HTTP handler appending to a topic: its instance has no call to append to. A topic's type defined outside its interface or `locket:app/types`, whose interface a consumer imports with no instance to link. Refusing at load a consumer whose topic's WIT differs from its producer's, which needs the producer's type where the consumer loads, as a record of it in the log: a record that does not parse as the consumer's type is acknowledged unhandled, and one parses when the two types differ only in option fields it leaves out. An app's outbound HTTP through the gateway, the host's `wasi:http` outgoing hook dialling the gateway over iroh |
 | Gateway | `status`'s roles column, read from the topology, which does not hold `gateway`. Once the relay or outbound traffic need the role in the log, it enters the `Topology` over two releases |
+| Key exchange | X25519MLKEM768 on iroh's QUIC: its ClientHello spans two Initial datagrams, and noq-proto sends no CONNECTION_CLOSE for a handshake it fails on a later datagram of a path it has not validated, so a refused ALPN costs the dialer its 30 s idle timeout (`identity::tls::quic_provider`) |
 
 A third-party service's own outbound connections are not routed by locket: they are its module's
 concern.
@@ -429,6 +430,7 @@ the machine it runs on.
 | Failures are records | `deploy::locket::{failed_build, failed_switch}`; the log client's and the daemon's tests |
 | A trial confirms only a process that can take the next deploy | `daemon`'s `systemd::platform` tests `trial_is_confirmed_by_the_reconcile_that_reaches_its_switch` and `trial_stays_unconfirmed_while_systemd_refuses_a_call`, over a fake systemd that refuses what systemd refuses |
 | Derived, not stored | `deploy::locket::wiped_state`; the builder's out-link test |
+| TLS runs on `identity::tls`'s providers alone | `deny.toml` bans ring (the `deny` check); `clippy.toml` refuses another provider and the process default; `protocol/tests/relay.rs`'s `a_refused_alpn_reaches_the_dialer_at_once` |
 
 ## Where the next thing goes
 
@@ -519,6 +521,7 @@ locket ssh laptop -- sh -c 'cd <clone> && nix develop -c cargo check -p daemon -
 | Formats | TOML for configuration, postcard on the wire and at rest, JSON where nix speaks it; an app's value as its WAVE text, wasmtime's `wave` |
 | Versions | The release version is one line in `nix/package.nix`; the crates are `0.0.0`. A persisted form that changes bumps its `identity::Format` version |
 | Commits | Conventional commits; a breaking change carries `!`. No attribution trailers |
+| Key exchange | TLS over TCP (the gateway, ACME, the providers' APIs, the bucket) on `identity::tls::provider`, X25519MLKEM768 first and X25519 accepted; iroh's QUIC and relay on `identity::tls::quic_provider`, X25519; SSH on `mlkem768x25519-sha256` alone |
 
 ### Errors
 

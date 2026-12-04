@@ -65,8 +65,8 @@ const RESTORE: Duration = Duration::from_mins(5);
 /// it has taken [`RESTORE`] and a second for every `RATE` bytes of the blob.
 const RATE: u64 = 1 << 20;
 
-/// Cloud Storage's HTTP client, and the metadata server's: rustls on ring with the Mozilla roots,
-/// bounded per connection and per read.
+/// Cloud Storage's HTTP client, and the metadata server's: rustls on [`identity::tls::provider`]
+/// with the Mozilla roots, bounded per connection and per read.
 #[derive(Debug)]
 struct Connector;
 
@@ -74,15 +74,8 @@ impl HttpConnector for Connector {
     fn connect(&self, _: &ClientOptions) -> object_store::Result<HttpClient> {
         let roots =
             rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .expect("ring supports rustls' default protocol versions")
-        .with_root_certificates(roots)
-        .with_no_client_auth();
         let client = reqwest::Client::builder()
-            .tls_backend_preconfigured(tls)
+            .tls_backend_preconfigured(identity::tls::client(roots))
             .connect_timeout(CONNECT)
             .read_timeout(READ)
             .build()

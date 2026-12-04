@@ -6,7 +6,7 @@
 //! ([`settled`]); and how an answer becomes a [`Failure`]
 //! ([`call`], [`Api`], [`Failed::answered`]).
 
-use std::sync::{Arc, Once};
+use std::sync::Arc;
 use std::time::Duration;
 
 use backon::{ExponentialBuilder, Retryable as _};
@@ -27,19 +27,12 @@ pub(crate) fn agent() -> String {
     format!("locket/{}", identity::VERSION)
 }
 
-/// Returns the client every provider's calls go through: rustls on ring with the Mozilla roots,
-/// each request bounded and naming locket as its agent.
+/// Returns the client every provider's calls go through: rustls on [`identity::tls::provider`]
+/// with the Mozilla roots, each request bounded and naming locket as its agent.
 pub(crate) fn client() -> reqwest::Client {
     let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .expect("ring supports rustls' default protocol versions")
-    .with_root_certificates(roots)
-    .with_no_client_auth();
     reqwest::Client::builder()
-        .tls_backend_preconfigured(tls)
+        .tls_backend_preconfigured(identity::tls::client(roots))
         .user_agent(agent())
         .connect_timeout(CONNECT)
         .timeout(REQUEST)
@@ -176,15 +169,6 @@ pub(crate) async fn settled<T, E, F: Future<Output = Result<T, E>>>(
     request: impl FnMut() -> F,
 ) -> Result<T, E> {
     request.retry(SETTLING).when(unseen).await
-}
-
-/// Installs ring as rustls's default crypto provider once: a service account key's signing
-/// takes it.
-pub(crate) fn install_ring() {
-    static RING: Once = Once::new();
-    RING.call_once(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-    });
 }
 
 /// Why a resource's change or its account's read failed: refused, by its provider or by locket

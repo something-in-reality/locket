@@ -97,9 +97,9 @@ impl Certificates {
                 source,
             })?;
             let state = acme(domain).state();
-            let mut config = ServerConfig::builder_with_provider(state.crypto_provider())
+            let mut config = ServerConfig::builder_with_provider(identity::tls::provider())
                 .with_protocol_versions(DEFAULT_VERSIONS)
-                .expect("the ACME client's provider serves TLS 1.2 and 1.3")
+                .expect("the provider serves TLS 1.2 and 1.3")
                 .with_no_client_auth()
                 .with_cert_resolver(state.resolver());
             config.alpn_protocols = PROTOCOLS.map(<[u8]>::to_vec).to_vec();

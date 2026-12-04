@@ -15,10 +15,11 @@ use crate::error::{Error, Result};
 /// A locket's relay, as the [`Preset`] of each of its endpoints, a host's and a `locket`
 /// process's alike.
 ///
-/// Without a declared relay the locket runs on iroh's [`presets::N0`]: n0's relays and address
-/// lookup. With one, every endpoint homes on that relay alone, so an endpoint's address is its id
-/// and the relay's URL: the preset resolves every id without a lookup service and publishes
-/// nothing. Endpoints still move to a direct path through the relay, as with n0's.
+/// Every endpoint's TLS is [`identity::tls::quic_provider`]'s. Without a declared relay the
+/// locket runs on iroh's [`presets::N0`]: n0's relays and address lookup. With one, every endpoint
+/// homes on that relay alone, so an endpoint's address is its id and the relay's URL: the preset
+/// resolves every id without a lookup service and publishes nothing. Endpoints still move to a
+/// direct path through the relay, as with n0's.
 ///
 /// # Examples
 ///
@@ -83,14 +84,17 @@ impl Relay {
 }
 
 impl Preset for Relay {
+    /// Applies the relay and its address lookup, and [`identity::tls::quic_provider`] to every
+    /// TLS connection of the endpoint: QUIC's and the relay's.
     fn apply(self, builder: Builder) -> Builder {
-        match self.0 {
+        let builder = match self.0 {
             None => presets::N0.apply(builder),
             Some(relay) => presets::Minimal
                 .apply(builder)
                 .relay_mode(RelayMode::custom([relay.clone()]))
                 .address_lookup(RelayLookup(relay)),
-        }
+        };
+        builder.crypto_provider(identity::tls::quic_provider())
     }
 }
 

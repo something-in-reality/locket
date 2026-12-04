@@ -1,0 +1,11 @@
+# The dependency graph `cargo deny check bans` holds: no `ring`, whose TLS has no ML-KEM, beside
+# `identity::tls`'s providers.
+
+[graph]
+# Dependencies of the package alone: iroh's `test-utils`, whose relay server the relay test runs,
+# enables iroh-relay's `server`, which builds on ring.
+exclude-dev = true
+
+[bans]
+multiple-versions = "allow"
+deny = [{ crate = "ring", reason = "the TLS providers are identity::tls's" }]

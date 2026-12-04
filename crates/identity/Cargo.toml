@@ -27,6 +27,8 @@ iroh-base.workspace = true
 postcard.workspace = true
 # A file written whole as a copy of another: a clone where the filesystem clones files.
 reflink-copy.workspace = true
+# The TLS provider of every connection locket makes, `tls::provider`.
+rustls.workspace = true
 serde.workspace = true
 # `Name` and `UserName` through their `Display` and `FromStr`.
 serde_with.workspace = true

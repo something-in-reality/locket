@@ -153,12 +153,14 @@ fn client<'a>(server: &MockServer, images: Option<&'a dyn Images>) -> Client<'a>
     client_of(server, dev(), images)
 }
 
-/// The client of `locket`'s objects in the project against `server`, with no credentials.
+/// The client of `locket`'s objects in the project against `server`, with no credentials, its
+/// SDK on the provider `locket`'s main installs.
 fn client_of<'a>(
     server: &MockServer,
     locket: Locket,
     images: Option<&'a dyn Images>,
 ) -> Client<'a> {
+    identity::tls::install();
     let iam = format!("{}/", server.uri());
     Client::at(
         PROJECT,
