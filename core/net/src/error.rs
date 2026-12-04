@@ -18,9 +18,14 @@ pub enum Error {
         /// The text offered.
         found: String,
     },
-    /// The endpoint cannot bind.
-    #[error("failed to bind endpoint")]
-    Bind(#[source] Box<iroh::endpoint::BindError>),
+    /// The endpoint cannot bind its UDP port.
+    #[error("failed to bind UDP port {port}")]
+    Bind {
+        /// The port: 0 for any the system picks.
+        port: u16,
+        /// Why.
+        source: Box<iroh::endpoint::BindError>,
+    },
     /// A connection to a peer failed.
     #[error("failed to connect to `{peer}` on `{alpn}`")]
     Connect {
@@ -58,7 +63,7 @@ impl Error {
     pub fn is_transient(&self) -> bool {
         match self {
             Error::Connect { .. } | Error::TimedOut { .. } => true,
-            Error::Alpn { .. } | Error::Bind(_) | Error::Refused { .. } => false,
+            Error::Alpn { .. } | Error::Bind { .. } | Error::Refused { .. } => false,
         }
     }
 }

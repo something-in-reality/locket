@@ -31,4 +31,6 @@ tracing.workspace = true
 
 [dev-dependencies]
 net = { path = ".", features = ["test-utils"] }
+# `test-utils`: a relay in process.
+iroh = { workspace = true, features = ["test-utils"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

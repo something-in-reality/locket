@@ -80,7 +80,9 @@ impl RemoteConnection for Dialled {
                 Error::Connect { source, .. } => RequestError::from(*source),
                 Error::Refused { .. } => RequestError::from(refusal()),
                 Error::TimedOut { .. } => RequestError::from(ConnectionError::TimedOut),
-                Error::Alpn { .. } | Error::Bind(_) => unreachable!("connect fails so: {error}"),
+                Error::Alpn { .. } | Error::Bind { .. } => {
+                    unreachable!("connect fails so: {error}")
+                }
             })?;
             let opened = connection.insert(connected);
             Ok(opened.open_bi().await?)

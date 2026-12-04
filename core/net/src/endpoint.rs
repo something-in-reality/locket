@@ -188,6 +188,8 @@ pub struct Builder {
     port: Option<u16>,
     #[cfg(feature = "test-utils")]
     loopback: Option<Loopback>,
+    #[cfg(feature = "test-utils")]
+    test_relay: bool,
 }
 
 impl fmt::Debug for Builder {
@@ -211,6 +213,8 @@ impl Builder {
             port: None,
             #[cfg(feature = "test-utils")]
             loopback: None,
+            #[cfg(feature = "test-utils")]
+            test_relay: false,
         }
     }
 
@@ -252,6 +256,16 @@ impl Builder {
         }
     }
 
+    /// Reaches peers through its relay alone, trusting any certificate the relay presents: a
+    /// relay a test runs, as iroh's `test_utils::run_relay_server`.
+    #[cfg(feature = "test-utils")]
+    pub fn test_relay(self) -> Builder {
+        Builder {
+            test_relay: true,
+            ..self
+        }
+    }
+
     /// Binds the endpoint.
     ///
     /// # Errors
@@ -285,6 +299,14 @@ impl Builder {
             ),
             None => (builder, Some(self.relay)),
         };
+        #[cfg(feature = "test-utils")]
+        let builder = if self.test_relay {
+            builder
+                .clear_ip_transports()
+                .ca_tls_config(iroh::tls::CaTlsConfig::insecure_skip_verify())
+        } else {
+            builder
+        };
         #[cfg(not(feature = "test-utils"))]
         let relay = Some(self.relay);
         let builder = match relay {
@@ -300,10 +322,10 @@ impl Builder {
                 .expect("the unspecified address is a bind address"),
             None => builder,
         };
-        let endpoint = builder
-            .bind()
-            .await
-            .map_err(|error| Error::Bind(Box::new(error)))?;
+        let endpoint = builder.bind().await.map_err(|source| Error::Bind {
+            port: self.port.unwrap_or(0),
+            source: Box::new(source),
+        })?;
         #[cfg(feature = "test-utils")]
         if let Some(network) = &self.loopback {
             network.lookup.add_endpoint_info(endpoint.addr());
