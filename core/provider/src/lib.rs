@@ -5,7 +5,8 @@
 //! id, and each host's `machine` [`Table`], whose grammar is its kind's, into [`Required`].
 //!
 //! - A [`Provider`] plans and applies the changes that hold its accounts to [`Required`]. Each
-//!   [`Plan`] names the [`Requirement`]s it satisfies; [`Required::unmet`] returns those none does.
+//!   [`Plan`] names the [`Requirement`]s it satisfies, and why it does not satisfy the others it
+//!   could; [`Required::unmet`] returns those none does.
 //! - A [`Driver`] plans and makes the machines of its kind as [`Change`]s, and reaches them.
 //!   [`Existing`] is the driver of a machine that exists already. A machine a driver creates
 //!   boots an [`Image`] with the host's credential ([`Boot`]).
@@ -39,7 +40,7 @@ pub use async_trait::async_trait;
 pub use driver::{Boot, Driver, Existing, Machines, Reach, ReadWrite};
 pub use error::{BoxError, Error, Result};
 pub use image::{Image, volume};
-pub use plan::{Action, Change, Outcome, Plan, Refused};
+pub use plan::{Action, Change, Outcome, Plan, Reason, Refused};
 pub use required::{Host, Locket, Required, Requirement, Table};
 pub use requirements::{Bucket, DomainName, Ports, Record, RecordType, Requirements, Value};
 

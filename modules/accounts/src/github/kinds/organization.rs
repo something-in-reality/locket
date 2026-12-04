@@ -2,7 +2,7 @@
 
 use crate::engine::{Client, Context, Held, Kind, Known, Listing, Refused, Undeclared};
 use crate::github::{Organization as Settings, OrganizationAnswer};
-use crate::http::{Call, Failure};
+use crate::http::{Call, Failure, Refusal};
 
 use super::{Github, Login, agreeing, changed, unreturned};
 
@@ -59,9 +59,9 @@ impl Kind for Organization {
     }
 
     async fn create(_: &Client<'_, Self>, key: &Login, _: &Settings) -> Call<Held<Self>> {
-        Err(Failure::Refused(format!(
-            "organization `{key}` exists with its owner"
-        )))
+        Err(Failure::Refused(Refusal::Organization {
+            login: key.to_string(),
+        }))
     }
 
     /// Sets the fields of `desired` that differ from `held`.
@@ -79,9 +79,8 @@ impl Kind for Organization {
     }
 
     async fn delete(_: &Client<'_, Self>, held: &Held<Self>) -> Call<()> {
-        Err(Failure::Refused(format!(
-            "organization `{}` exists with its owner",
-            held.key
-        )))
+        Err(Failure::Refused(Refusal::Organization {
+            login: held.key.to_string(),
+        }))
     }
 }

@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 
 use super::Api;
-use crate::http::{self, Call, Failure};
+use crate::http::{self, Call, Failure, Refusal};
 
 /// The header naming the jurisdiction a request reaches.
 const JURISDICTION_HEADER: &str = "cf-r2-jurisdiction";
@@ -282,9 +282,11 @@ impl Client {
         let request = self.request(Method::DELETE, &format!("/{name}"), jurisdiction);
         match super::Client::send::<Json>(request).await {
             Ok(_) => Ok(()),
-            Err(Failure::Refused(message)) if message.contains(NOT_EMPTY) => Err(Failure::Refused(
-                format!("failed to delete bucket `{name}`: not empty ({message})"),
-            )),
+            Err(Failure::Refused(Refusal::Answered(message))) if message.contains(NOT_EMPTY) => {
+                Err(Failure::Refused(Refusal::NotEmpty {
+                    bucket: name.to_owned(),
+                }))
+            }
             Err(failure) => Err(failure),
         }
     }

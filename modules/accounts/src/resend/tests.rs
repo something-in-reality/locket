@@ -11,7 +11,8 @@ use provider::DomainName;
 
 use super::{Client, Domain, DomainState, File, Resend};
 use crate::engine::{Accounts, Change, Context, Held, Kind, Known, Observed, plan};
-use crate::http::Failure;
+use crate::http::{Failure, Refusal};
+use crate::test_utils::answered;
 
 const TOKEN: &str = "re_test";
 
@@ -136,7 +137,7 @@ fn declared() -> Vec<(DomainName, Known<DomainState>)> {
 }
 
 fn unread() -> Failure {
-    Failure::Refused(String::from("unread"))
+    answered("unread")
 }
 
 // A domain the team's file lists is declared in its region and verified; one Resend holds in a
@@ -490,16 +491,19 @@ async fn errors_are_classified() {
         Domain::create(&client, &key, &tokyo())
             .await
             .map(|held| held.id),
-        Err(Failure::Refused(String::from(
+        Err(answered(
             "403: The 012.dev domain has been registered already."
-        )))
+        ))
     );
     let mars = DomainState {
         region: String::from("mars-1"),
         ..tokyo()
     };
     let refused = Domain::create(&client, &key, &mars).await;
-    assert!(matches!(refused, Err(Failure::Refused(_))), "{refused:?}");
+    assert!(
+        matches!(&refused, Err(Failure::Refused(Refusal::Region { region })) if region == "mars-1"),
+        "{refused:?}"
+    );
     let at = |id: &str| Held {
         id: id.to_owned(),
         ..held("eu-west-1", "verified")

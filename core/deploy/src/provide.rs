@@ -23,12 +23,12 @@ impl std::fmt::Debug for Provided<'_> {
 }
 
 impl Provided<'_> {
-    /// Returns every provider's plan, or `None` when one failed.
+    /// Returns every provider's name and plan, or `None` when one failed.
     #[must_use]
-    pub fn planned(&self) -> Option<Vec<&provider::Plan>> {
+    pub fn planned(&self) -> Option<Vec<(&'static str, &provider::Plan)>> {
         self.plans
             .iter()
-            .map(|(_, plan)| plan.as_ref().ok())
+            .map(|(provider, plan)| Some((provider.name(), plan.as_ref().ok()?)))
             .collect()
     }
 
@@ -59,8 +59,9 @@ impl Provided<'_> {
             .map(|(name, plan)| {
                 let mut lines: Vec<Line> = plan.changes.iter().map(planned).collect();
                 lines.extend(plan.refused.iter().map(|refused| {
-                    Line::new(Mark::Failed, Name::from(refused.object.as_str()))
-                        .with(Detail::text(refused.reason.as_str()))
+                    Line::new(Mark::Failed, Name::from(refused.object.as_str())).with(Detail::text(
+                        identity::Report::new(&refused.reason).to_string(),
+                    ))
                 }));
                 lines.extend(plan.notes.iter().map(|note| {
                     Line::new(Mark::Left, Name::default())

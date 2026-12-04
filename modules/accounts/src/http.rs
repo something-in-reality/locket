@@ -188,17 +188,16 @@ pub(crate) async fn settled<T, E, F: Future<Output = Result<T, E>>>(
 
 /// Why a resource's change or its account's read failed: refused, by its provider or by locket
 /// before any call; absent; rate limited; or with no answer read.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+///
+/// Its message is `refused: `, `absent: `, `rate limited: ` or `unknown: ` and the refusal or the
+/// provider's message; a refusal's cause is its source.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Failure {
-    /// The provider answered no, with its status, code and message; or locket made no call, and
-    /// says why.
-    #[error("refused: {0}")]
-    Refused(String),
+    /// The provider answered no, or locket made no call.
+    Refused(Refusal),
     /// The provider answered that the object does not exist.
-    #[error("absent: {0}")]
     Absent(String),
     /// The provider answered that the token is rate limited, longer than locket waits.
-    #[error("rate limited: {message}")]
     Limited {
         /// How long the provider asked to wait, when it said.
         after: Option<Duration>,
@@ -206,12 +205,269 @@ pub enum Failure {
         message: String,
     },
     /// No answer was read, or the provider failed to answer.
-    #[error("unknown: {0}")]
     Unknown(String),
     /// The provider accepted the change and holds another value of a field it was sent, or
     /// holds the object under another name: the message names the provider and what it holds.
-    #[error("{0}")]
     Kept(String),
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Failure::Refused(refusal) => write!(f, "refused: {refusal}"),
+            Failure::Absent(message) => write!(f, "absent: {message}"),
+            Failure::Limited { message, .. } => write!(f, "rate limited: {message}"),
+            Failure::Unknown(message) => write!(f, "unknown: {message}"),
+            Failure::Kept(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for Failure {
+    /// Returns a refusal's cause, which follows the refusal its message holds.
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Failure::Refused(refusal) => std::error::Error::source(refusal),
+            Failure::Absent(_)
+            | Failure::Limited { .. }
+            | Failure::Unknown(_)
+            | Failure::Kept(_) => None,
+        }
+    }
+}
+
+/// Why a call is refused: the provider's answer, or the rule by which locket makes no call.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Refusal {
+    /// The provider answered no, with its status, code and message.
+    #[error("{0}")]
+    Answered(String),
+    /// `accounts/` holds no token of the provider.
+    #[error("missing `accounts/{provider}/token.secret`")]
+    NoToken {
+        /// The provider.
+        provider: String,
+    },
+    /// The provider's token does not open.
+    #[error("failed to open the token of `{provider}`")]
+    Token {
+        /// The provider.
+        provider: &'static str,
+        /// Why.
+        #[source]
+        source: Cause,
+    },
+    /// Google Cloud's token is not a service account's key; the parse's error is left out where
+    /// it may quote the key.
+    #[error("invalid service account key in the token of `google-cloud`")]
+    Key {
+        /// Why the credentials' builder refused the key.
+        #[source]
+        source: Option<Cause>,
+    },
+    /// The service account's credentials give no token.
+    #[error("failed to authenticate")]
+    Authenticate {
+        /// Why.
+        #[source]
+        source: Cause,
+    },
+    /// An SDK's client fails to build.
+    #[error("failed to build the `{client}` client")]
+    Client {
+        /// The client.
+        client: &'static str,
+        /// Why.
+        #[source]
+        source: Cause,
+    },
+    /// An account's file states objects of a kind its provider cannot hold.
+    #[error("invalid declared `{kind}`")]
+    Declared {
+        /// The kind.
+        kind: &'static str,
+        /// What the file states that the provider cannot hold.
+        #[source]
+        source: Cause,
+    },
+    /// A key of a kind is declared twice.
+    #[error("`{kind}/{key}` is declared twice")]
+    DeclaredTwice {
+        /// The kind.
+        kind: &'static str,
+        /// The key.
+        key: String,
+    },
+    /// The provider lists a key of a kind twice.
+    #[error("`{kind}/{key}` is held twice")]
+    HeldTwice {
+        /// The kind.
+        kind: &'static str,
+        /// The key.
+        key: String,
+    },
+    /// Another locket marks the declared object.
+    #[error("`{key}` is locket `{owner}`'s")]
+    Foreign {
+        /// The object's key.
+        key: String,
+        /// The other locket's id, as its mark writes it.
+        owner: String,
+    },
+    /// A kind makes no change of an action.
+    #[error("a `{kind}` is not {}", verb(*.action))]
+    Unsupported {
+        /// The kind.
+        kind: &'static str,
+        /// The action.
+        action: provider::Action,
+    },
+    /// An object names an account `accounts/` does not hold.
+    #[error("`{account}` is no account")]
+    NoAccount {
+        /// The account, `<provider>/<account>`.
+        account: String,
+    },
+    /// A held object's id names no zone or region.
+    #[error("{kind} `{key}` has no location")]
+    Unlocated {
+        /// The object's kind.
+        kind: String,
+        /// Its key or name.
+        key: String,
+    },
+    /// The Cloudflare account holds no zone of the name.
+    #[error("zone `{zone}` not found")]
+    NoZone {
+        /// The zone.
+        zone: String,
+    },
+    /// The Cloudflare account holds several zones of the name.
+    #[error("duplicate zone `{zone}`: {count} found")]
+    Zones {
+        /// The zone.
+        zone: String,
+        /// How many the account holds.
+        count: usize,
+    },
+    /// A zone's file reaches the account's buckets.
+    #[error("a zone holds no bucket")]
+    ZoneBucket,
+    /// The Cloudflare account's file reaches a zone.
+    #[error("the Cloudflare account holds no zone")]
+    AccountZone,
+    /// Cloudflare refuses to delete a bucket that holds objects.
+    #[error("bucket `{bucket}` is not empty")]
+    NotEmpty {
+        /// The bucket.
+        bucket: String,
+    },
+    /// A domain's region is none Resend has.
+    #[error("region `{region}` is not Resend's")]
+    Region {
+        /// The region.
+        region: String,
+    },
+    /// A machine type is of another architecture than its host's system.
+    #[error("machine type `{machine_type}` is {held}, not {architecture} of host `{host}`")]
+    Architecture {
+        /// The machine type.
+        machine_type: String,
+        /// Its architecture.
+        held: String,
+        /// The host's.
+        architecture: String,
+        /// The host.
+        host: String,
+    },
+    /// An image is larger than the disk its host's table states.
+    #[error("the image takes {size} GiB, more than its disk of {disk} GiB")]
+    Disk {
+        /// The image's size, in GiB.
+        size: u64,
+        /// The disk's, in GiB.
+        disk: u64,
+    },
+    /// An organization exists with its owner, whom locket neither creates nor deletes.
+    #[error("organization `{login}` exists with its owner")]
+    Organization {
+        /// The organization.
+        login: String,
+    },
+    /// A repository is archived and never deleted.
+    #[error("repository `{name}` is archived, never deleted")]
+    Archived {
+        /// The repository.
+        name: String,
+    },
+    /// A held snapshot schedule states no cycle.
+    #[error("a schedule states no cycle")]
+    Cycle,
+    /// A provider of the locket's pool is not one the locket makes.
+    #[error("provider `{id}` is not the locket's")]
+    Provider {
+        /// The provider's id.
+        id: String,
+    },
+    /// A project's number differs from its file's.
+    #[error("project `{project}` has the number {held}, not {stated}, which its file states")]
+    Number {
+        /// The project.
+        project: String,
+        /// The number Google holds.
+        held: u64,
+        /// The number its file states.
+        stated: u64,
+    },
+    /// An entry of a firewall's `allowed` names no protocol.
+    #[error("invalid `allowed` entry `{entry}`")]
+    Allowed {
+        /// The entry.
+        entry: String,
+    },
+}
+
+/// Returns the participle of `action` a [`Refusal::Unsupported`] says a kind is not.
+fn verb(action: provider::Action) -> &'static str {
+    match action {
+        provider::Action::Create => "created",
+        provider::Action::Update => "set in place",
+        provider::Action::Replace => "replaced",
+        provider::Action::Delete => "deleted",
+    }
+}
+
+/// An error a [`Failure`] holds as its source, shared by the failure's clones: two are equal when
+/// they are one.
+#[derive(Debug, Clone)]
+pub struct Cause(Arc<dyn std::error::Error + Send + Sync>);
+
+impl Cause {
+    /// Returns the cause `error`.
+    pub(crate) fn new(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> Cause {
+        Cause(Arc::from(error.into()))
+    }
+}
+
+impl PartialEq for Cause {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Cause {}
+
+impl std::fmt::Display for Cause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for Cause {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.0.source()
+    }
 }
 
 impl Failure {
@@ -235,14 +491,18 @@ impl Failure {
                 message,
             },
             408 | 500.. => Failure::Unknown(message),
-            _ => Failure::Refused(message),
+            _ => Failure::Refused(Refusal::Answered(message)),
         }
     }
 
-    /// Returns the failure, of the same kind, with `message` its message.
+    /// Returns the failure, of the same kind, with `message` its provider's message; a refusal
+    /// locket made is kept.
     pub(crate) fn map(self, message: impl FnOnce(String) -> String) -> Failure {
         match self {
-            Failure::Refused(text) => Failure::Refused(message(text)),
+            Failure::Refused(Refusal::Answered(text)) => {
+                Failure::Refused(Refusal::Answered(message(text)))
+            }
+            Failure::Refused(refusal) => Failure::Refused(refusal),
             Failure::Absent(text) => Failure::Absent(message(text)),
             Failure::Limited {
                 after,
@@ -256,7 +516,7 @@ impl Failure {
         }
     }
 
-    /// Returns the failure with `what` before its message, of the same kind.
+    /// Returns the failure with `what` before its provider's message, of the same kind.
     pub(crate) fn context(self, what: &str) -> Failure {
         self.map(|message| format!("{what}: {message}"))
     }
@@ -431,7 +691,10 @@ mod tests {
 
     use reqwest::Method;
 
-    use super::{Attempt, Call, Failure, Pace, retry, settled};
+    use expect_test::expect;
+
+    use super::{Attempt, Call, Cause, Failure, Pace, Refusal, retry, settled};
+    use crate::test_utils::answered;
     use tokio::time::Instant;
 
     /// An attempt's failure of `status`, rate limited when `limited`, asking `after`.
@@ -458,6 +721,37 @@ mod tests {
         fn is_absent(&self) -> bool {
             self.status == 404
         }
+    }
+
+    // A refusal reads `refused: ` and the rule or the provider's answer, its cause in the chain;
+    // a provider's message takes the context of the call, and a rule of locket's keeps its own.
+    #[test]
+    fn refusals_render() {
+        let refusals = [
+            answered("403: forbidden").context("`zone`"),
+            Failure::Refused(Refusal::Foreign {
+                key: String::from("TXT/012.dev"),
+                owner: String::from("other"),
+            })
+            .context("`zone`"),
+            Failure::Refused(Refusal::Unsupported {
+                kind: "organization",
+                action: provider::Action::Create,
+            }),
+            Failure::Refused(Refusal::Token {
+                provider: "github",
+                source: Cause::new(std::io::Error::other("no key")),
+            }),
+        ];
+        let rendered: Vec<String> = (refusals.iter())
+            .map(|refusal| identity::Report::new(refusal).to_string())
+            .collect();
+        expect![[r#"
+            refused: `zone`: 403: forbidden
+            refused: `TXT/012.dev` is locket `other`'s
+            refused: a `organization` is not created
+            refused: failed to open the token of `github`: no key"#]]
+        .assert_eq(&rendered.join("\n"));
     }
 
     // A rate limit is waited out at the wait the provider states, for any method, a create too;
@@ -547,12 +841,12 @@ mod tests {
     // other failure is answered at once, and one never shown fails as it was answered.
     #[tokio::test(start_paused = true)]
     async fn a_change_naming_an_unshown_object_is_sent_again_within_the_limit() {
-        let unseen = |failure: &Failure| matches!(failure, Failure::Refused(m) if m == "unseen");
+        let unseen = |failure: &Failure| matches!(failure, Failure::Refused(Refusal::Answered(m)) if m == "unseen");
         let calls = Cell::new(0);
         let shown = settled(unseen, || async {
             calls.set(calls.get() + 1);
             if calls.get() < 3 {
-                Err(Failure::Refused(String::from("unseen")))
+                Err(answered("unseen"))
             } else {
                 Ok("set")
             }
@@ -565,20 +859,20 @@ mod tests {
         let started = Instant::now();
         let never: Call<()> = settled(unseen, || async {
             calls.set(calls.get() + 1);
-            Err(Failure::Refused(String::from("unseen")))
+            Err(answered("unseen"))
         })
         .await;
-        assert_eq!(never, Err(Failure::Refused(String::from("unseen"))));
+        assert_eq!(never, Err(answered("unseen")));
         assert!(calls.get() > 3);
         assert!(started.elapsed() <= Duration::from_secs(70));
 
         let calls = Cell::new(0);
         let other: Call<()> = settled(unseen, || async {
             calls.set(calls.get() + 1);
-            Err(Failure::Refused(String::from("denied")))
+            Err(answered("denied"))
         })
         .await;
-        assert_eq!(other, Err(Failure::Refused(String::from("denied"))));
+        assert_eq!(other, Err(answered("denied")));
         assert_eq!(calls.get(), 1);
     }
 }

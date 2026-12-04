@@ -11,6 +11,7 @@ use serde::Deserialize;
 use serde_json::Value as Json;
 
 use crate::http::{Call, Failure};
+use crate::locket::Unmet;
 use crate::mark;
 
 use super::Client;
@@ -51,9 +52,9 @@ impl Record {
     ///
     /// # Errors
     ///
-    /// Why the record is not held: an MX record's value that is not `<priority> <exchange>`, or
-    /// a type locket holds no record of, SRV or CAA.
-    pub(crate) fn new(record: &provider::Record, value: &str) -> Result<Record, String> {
+    /// [`Unmet::Mx`] for an MX record's value that is not `<priority> <exchange>`, and
+    /// [`Unmet::Type`] for a type locket holds no record of, SRV or CAA.
+    pub(crate) fn new(record: &provider::Record, value: &str) -> Result<Record, Unmet> {
         let (priority, content) = match record.kind {
             RecordType::A | RecordType::Aaaa | RecordType::Cname | RecordType::Txt => {
                 (None, value.to_owned())
@@ -62,12 +63,12 @@ impl Record {
                 let parsed = (value.split_once(' '))
                     .and_then(|(priority, exchange)| Some((priority.parse().ok()?, exchange)));
                 let Some((priority, exchange)) = parsed else {
-                    return Err(format!("MX value `{value}` is not `<priority> <exchange>`"));
+                    return Err(Unmet::Mx(value.to_owned()));
                 };
                 (Some(priority), exchange.trim().to_owned())
             }
             RecordType::Srv | RecordType::Caa => {
-                return Err(format!("no account holds a record of type {}", record.kind));
+                return Err(Unmet::Type(record.kind));
             }
         };
         Ok(Record {

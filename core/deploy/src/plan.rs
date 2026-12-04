@@ -12,7 +12,7 @@ use crate::machines::Driven;
 use crate::observe::Observed;
 use crate::provide::Provided;
 use crate::render::{self, Count, Detail, Heading, Layout, Line, Mark, Section};
-use crate::{Linked, Refusal};
+use crate::{Linked, Refusal, Unmet};
 
 /// What a plan is read against, as its heading says.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,8 +105,17 @@ impl Plan {
         linked: &Linked<'_>,
     ) -> Result<Plan, Refusal> {
         if let Some(plans) = provided.planned() {
-            let mut requirements = declared.required.unmet(plans);
-            requirements.retain(|requirement| !driven.satisfies(requirement));
+            let mut unmet = declared.required.unmet(plans.iter().map(|(_, plan)| *plan));
+            unmet.retain(|requirement| !driven.satisfies(requirement));
+            let requirements: Vec<Unmet> = (unmet.into_iter())
+                .map(|requirement| Unmet {
+                    reasons: (plans.iter())
+                        .filter_map(|(name, plan)| Some((*name, plan.unmet.get(&requirement)?)))
+                        .map(|(name, reason)| (name, reason.clone()))
+                        .collect(),
+                    requirement,
+                })
+                .collect();
             if !requirements.is_empty() {
                 return Err(Refusal::Unmet {
                     requirements,

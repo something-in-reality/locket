@@ -50,6 +50,7 @@ use std::collections::BTreeSet;
 use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
@@ -195,8 +196,8 @@ pub enum Refusal {
     /// A requirement no linked provider satisfies.
     #[error("no provider satisfies {}", listed(.requirements))]
     Unmet {
-        /// The requirements, at least one.
-        requirements: Vec<Requirement>,
+        /// The requirements, at least one, each with why the providers do not satisfy it.
+        requirements: Vec<Unmet>,
         /// The feature that links a provider, when the binary links none.
         feature: Option<&'static str>,
     },
@@ -228,10 +229,7 @@ pub enum Refusal {
     #[error("superseded by another deploy")]
     Superseded,
     /// The plan read no log, and the log now holds a `Declaration`.
-    #[error(
-        "the log answered once the plan was made, holding a `Declaration` the plan did not read; \
-         deploy again"
-    )]
+    #[error("the log holds a `Declaration` the plan did not read")]
     Unread,
     /// The plan changes something and standard input is no terminal to ask at.
     #[error("standard input is not a terminal")]
@@ -248,18 +246,45 @@ impl Refusal {
         let feature = |feature: &str| format!("build `locket` with its cargo feature `{feature}`");
         match self {
             Refusal::Superseded => Some(String::from("run `locket diff` again")),
+            Refusal::Unread => Some(String::from("run `locket deploy` again")),
             Refusal::Unasked { help } => Some(help.clone()),
             Refusal::Unmet { feature: f, .. } | Refusal::Unmade { feature: f, .. } => {
                 f.map(feature)
             }
             Refusal::Declaration(error) => error.help(),
-            Refusal::Relay { .. } | Refusal::Unread => None,
+            Refusal::Relay { .. } => None,
+        }
+    }
+}
+
+/// A requirement no linked provider satisfies.
+///
+/// Its [`Display`](std::fmt::Display) is the requirement, then each reason in parentheses after
+/// the provider that gave it.
+#[derive(Debug, Clone)]
+pub struct Unmet {
+    /// The requirement.
+    pub requirement: Requirement,
+    /// Each provider that holds the requirement's kind, by name, with why it does not satisfy it.
+    pub reasons: Vec<(&'static str, Arc<dyn std::error::Error + Send + Sync>)>,
+}
+
+impl std::fmt::Display for Unmet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.requirement)?;
+        for (i, (provider, reason)) in self.reasons.iter().enumerate() {
+            let open = if i == 0 { " (" } else { "; " };
+            write!(f, "{open}{provider}: {}", identity::Report::new(&**reason))?;
+        }
+        match self.reasons.is_empty() {
+            true => Ok(()),
+            false => f.write_str(")"),
         }
     }
 }
 
 /// Returns `requirements` joined by `, `.
-fn listed(requirements: &[Requirement]) -> String {
+fn listed(requirements: &[Unmet]) -> String {
     let listed: Vec<String> = requirements.iter().map(ToString::to_string).collect();
     listed.join(", ")
 }

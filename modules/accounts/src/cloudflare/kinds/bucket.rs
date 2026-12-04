@@ -10,7 +10,7 @@ use serde::Serialize;
 
 use super::{Access, Cloudflare};
 use crate::engine::{Context, Held, Known, Listing, Refused};
-use crate::http::{Call, Failure};
+use crate::http::{Call, Failure, Refusal};
 
 use super::super::r2::{self, Jurisdiction, R2Bucket};
 use super::Declaration;
@@ -55,8 +55,7 @@ fn held_bucket(jurisdiction: Jurisdiction, bucket: R2Bucket) -> Held<Kind> {
 
 /// Returns the client of the account, which a zone's file never reaches.
 fn account(c: &Access) -> Call<&r2::Client> {
-    c.account()
-        .ok_or_else(|| Failure::Refused(String::from("a zone holds no bucket")))
+    c.account().ok_or(Failure::Refused(Refusal::ZoneBucket))
 }
 
 impl crate::engine::Kind for Kind {

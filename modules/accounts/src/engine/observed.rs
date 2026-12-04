@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use super::kind::{Held, Kind, Provider};
-use crate::http::Failure;
+use crate::http::{Failure, Refusal};
 
 /// Where an object is: its provider, account, kind and key.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -156,9 +156,7 @@ impl Observed {
                 _ => None,
             },
             Some(Err(failure)) => Some(failure.clone().context(&account)),
-            None => Some(Failure::Refused(format!(
-                "waits on `{address}`, of `{account}`, which is no account"
-            ))),
+            None => Some(Failure::Refused(Refusal::NoAccount { account })),
         }
     }
 

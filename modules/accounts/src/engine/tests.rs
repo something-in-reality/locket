@@ -14,6 +14,7 @@ use super::observed::{AccountHeld, Listed as _, Stored};
 use super::plan::{Difference, Note};
 use super::*;
 use crate::http::Call;
+use crate::test_utils::answered;
 
 /// What an account's provider holds, shared between a test and the client its account opens.
 #[derive(Default)]
@@ -134,7 +135,7 @@ where
         .collect();
     let failed = (world.fail.iter())
         .filter_map(|call| call.strip_prefix(&format!("list {}/", K::NAME)))
-        .map(|key| (key.to_owned(), Failure::Refused(format!("list {key}"))))
+        .map(|key| (key.to_owned(), answered(&format!("list {key}"))))
         .collect();
     let foreign = (world.foreign.iter())
         .filter_map(|(object, owner)| {
@@ -158,7 +159,7 @@ where
     let mut world = c.world.borrow_mut();
     let call = format!("{verb} {}/{key}", K::NAME);
     if world.fail.contains(&call) {
-        return Err(Failure::Refused(call));
+        return Err(answered(&call));
     }
     world.log.push(call);
     let id = match id {
@@ -574,7 +575,7 @@ s = "on"
         matches!(stopped.as_slice(), [(_, Outcome::Left(_))]),
         "{stopped:?}"
     );
-    let refused = Outcome::Failed(Failure::Refused(String::from("create record/r2")));
+    let refused = Outcome::Failed(answered("create record/r2"));
     assert_eq!(
         reports,
         [
@@ -644,7 +645,7 @@ async fn object_that_fails_to_read_stops_its_kind() {
         .insert("list zone/b".into());
     let accounts = accounts(&[("unread", "zones = [\"a\", \"b\"]")]);
     let plan = planned(&accounts).await;
-    let refused = Failure::Refused(String::from("list b"));
+    let refused = answered("list b");
     assert_eq!(
         changes(&plan),
         [

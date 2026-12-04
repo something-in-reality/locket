@@ -4,10 +4,10 @@
 //! The mapping is the crate's table "From requirements to objects": a name becomes an address
 //! record of its host's Compute Engine address in the zone that holds it, a record a record
 //! there, a host's ports its instance's firewall rule, a host's bucket a Cloud Storage bucket with
-//! its provider in the locket's workload identity pool. A requirement no account holds is unmet,
-//! with a note of why; one no account can hold as stated is refused.
+//! its provider in the locket's workload identity pool. A requirement no account holds is
+//! [`Unmet`]; one no account can hold as stated is refused.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use identity::{Name, Root, Seed};
 use p256::ecdsa::VerifyingKey;
@@ -56,6 +56,36 @@ impl std::fmt::Display for Source {
             Source::Host(host) => write!(f, "host `{host}`"),
         }
     }
+}
+
+/// Why the accounts do not hold a requirement.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum Unmet {
+    /// No zone of `accounts/cloudflare/` holds the name or the record.
+    #[error("no zone of `accounts/cloudflare/` holds it")]
+    Outside,
+    /// No account holds a record of the type.
+    #[error("no account holds a record of type {0}")]
+    Type(RecordType),
+    /// An MX record's value is not `<priority> <exchange>`.
+    #[error("MX value `{0}` is not `<priority> <exchange>`")]
+    Mx(String),
+    /// The locket beside its hosts requires a name, which resolves to a host's address.
+    #[error("a name resolves to a host's address")]
+    LocketName,
+    /// The locket beside its hosts requires a bucket, which a host's service writes.
+    #[error("a bucket is written by a host's service")]
+    LocketBucket,
+    /// The host's machine is not of kind `google-cloud`, whose project holds its address and
+    /// its firewall.
+    #[error("the machine of `{0}` is not of kind `google-cloud`")]
+    NotCloud(Name),
+    /// No host's machine is of kind `google-cloud`, whose project would hold the bucket.
+    #[error("no host's machine is of kind `google-cloud`, whose project holds it")]
+    NoCloud,
+    /// The bucket's host runs in no project, and the locket's cloud hosts in several.
+    #[error("the locket's hosts of kind `google-cloud` run in several projects")]
+    Projects,
 }
 
 /// A record a zone holds for the locket.
@@ -124,8 +154,8 @@ pub(crate) struct Locket {
     pub(crate) buckets: Vec<Written>,
     /// The requirements the accounts hold.
     pub(crate) satisfies: BTreeSet<Requirement>,
-    /// Why each requirement the accounts do not hold is unmet.
-    pub(crate) unmet: Vec<String>,
+    /// Why the accounts do not hold each requirement they do not.
+    pub(crate) unmet: BTreeMap<Requirement, Unmet>,
 }
 
 impl Locket {
@@ -135,9 +165,11 @@ impl Locket {
     /// # Errors
     ///
     /// [`Error::Table`] and [`Error::Project`] for a `google-cloud` table that breaks its grammar
-    /// or names an undeclared project; [`Error::Required`] for what no account can hold as
-    /// stated: two hosts requiring one name, a record at another host's name, a record twice, a
-    /// mark longer than Cloudflare holds, or a name Compute Engine, Cloud Storage or IAM refuses.
+    /// or names an undeclared project; [`Error::LocketName`], [`Error::VolumeName`] and
+    /// [`Error::LongName`] for a cloud host's name Compute Engine or Cloud Storage refuses; and
+    /// [`Error::Required`] for what no account can hold as stated: two hosts requiring one name,
+    /// a record at another host's name, a record twice, a mark longer than Cloudflare holds, or a
+    /// bucket's name Cloud Storage or IAM refuses.
     pub(crate) fn new(
         required: &Required,
         files: &Files,
@@ -154,7 +186,7 @@ impl Locket {
             cloud: Vec::new(),
             buckets: Vec::new(),
             satisfies: BTreeSet::new(),
-            unmet: Vec::new(),
+            unmet: BTreeMap::new(),
         };
         let zones: Vec<&str> = (files.of(cloudflare::Cloudflare::NAME))
             .map(|(zone, _)| zone)
@@ -180,7 +212,9 @@ impl Locket {
                 Ok(()) => {
                     locket.satisfies.insert(requirement);
                 }
-                Err(why) => locket.unmet.push(format!("{requirement}: {why}")),
+                Err(unmet) => {
+                    locket.unmet.insert(requirement, unmet);
+                }
             }
         }
         Ok(locket)
@@ -199,7 +233,7 @@ impl Locket {
             cloud: Vec::new(),
             buckets: Vec::new(),
             satisfies: BTreeSet::new(),
-            unmet: Vec::new(),
+            unmet: BTreeMap::new(),
         }
     }
 
@@ -240,7 +274,7 @@ impl Locket {
                 });
             }
             if let Some(refused) = self.owner.refused(&machine.project, name.as_str()) {
-                return Err(Error::Required(refused));
+                return Err(refused);
             }
             self.cloud.push(google_cloud::Host::new(host, machine));
         }
@@ -255,9 +289,9 @@ impl Locket {
         required: &Required,
         source: Source,
         record: &Record,
-    ) -> Result<Result<(), String>, Error> {
+    ) -> Result<Result<(), Unmet>, Error> {
         let Some(zone) = dns::zone(zones.iter().copied(), &record.name) else {
-            return Ok(Err(outside()));
+            return Ok(Err(Unmet::Outside));
         };
         let value = match (&record.value, &source) {
             (Value::Text(text), _) => text.clone(),
@@ -315,17 +349,15 @@ impl Locket {
         zones: &[&str],
         host: Option<&Name>,
         name: &DomainName,
-    ) -> Result<Result<(), String>, Error> {
+    ) -> Result<Result<(), Unmet>, Error> {
         let Some(host) = host else {
-            return Ok(Err(String::from("a name resolves to a host's address")));
+            return Ok(Err(Unmet::LocketName));
         };
         let Some(zone) = dns::zone(zones.iter().copied(), name) else {
-            return Ok(Err(outside()));
+            return Ok(Err(Unmet::Outside));
         };
         let Some(cloud) = self.cloud.iter().find(|cloud| cloud.name == host.as_str()) else {
-            return Ok(Err(String::from(
-                "only a host whose machine is of kind `google-cloud` has an address its account holds",
-            )));
+            return Ok(Err(Unmet::NotCloud(host.clone())));
         };
         if let Some(other) = self.names.iter().find(|named| named.name == *name) {
             return Err(Error::Required(format!(
@@ -349,13 +381,10 @@ impl Locket {
     }
 
     /// Maps `host`'s ports onto its instance's firewall rule.
-    fn ports(&self, host: &Name) -> Result<(), String> {
+    fn ports(&self, host: &Name) -> Result<(), Unmet> {
         match self.cloud.iter().any(|cloud| cloud.name == host.as_str()) {
             true => Ok(()),
-            false => Err(String::from(
-                "only a host whose machine is of kind `google-cloud` has a firewall its account \
-                 holds",
-            )),
+            false => Err(Unmet::NotCloud(host.clone())),
         }
     }
 
@@ -368,9 +397,9 @@ impl Locket {
         required: &Required,
         host: Option<&Name>,
         name: &Name,
-    ) -> Result<Result<(), String>, Error> {
+    ) -> Result<Result<(), Unmet>, Error> {
         let Some(host) = host else {
-            return Ok(Err(String::from("a bucket is written by a host's service")));
+            return Ok(Err(Unmet::LocketBucket));
         };
         let own = self.cloud.iter().find(|cloud| cloud.name == host.as_str());
         let projects: BTreeSet<&str> = (self.cloud.iter())
@@ -379,16 +408,8 @@ impl Locket {
         let cloud = match (own, projects.len()) {
             (Some(own), _) => own,
             (None, 1) => &self.cloud[0],
-            (None, 0) => {
-                return Ok(Err(String::from(
-                    "no host's machine is of kind `google-cloud`, whose project holds it",
-                )));
-            }
-            (None, _) => {
-                return Ok(Err(String::from(
-                    "the locket's hosts of kind `google-cloud` run in several projects",
-                )));
-            }
+            (None, 0) => return Ok(Err(Unmet::NoCloud)),
+            (None, _) => return Ok(Err(Unmet::Projects)),
         };
         let (project, region) = (cloud.project.clone(), cloud.zone.region().to_owned());
         let stored = self.owner.stored(&project, host.as_str(), name.as_str());
@@ -435,11 +456,6 @@ impl Locket {
             false => Ok(()),
         }
     }
-}
-
-/// Why a name or a record is unmet that no zone holds.
-fn outside() -> String {
-    String::from("no zone holds it: declare the zone as `accounts/cloudflare/<zone>.toml`")
 }
 
 /// Returns whether `a` and `b` are one record: of one zone, type and name, and one content or
@@ -568,12 +584,25 @@ mod tests {
             "buckets": { "backup": { "services": ["restic"] } },
         });
         let mapped = mapped(&dev(Json::Array(own), &[("laptop", false, laptop)])).expect("mapped");
-        expect![[r#"
-            record `example.org TXT x`: no zone holds it: declare the zone as `accounts/cloudflare/<zone>.toml`
-            record `_sip._tcp.012.dev SRV 0 5 5060 sip.012.dev`: no account holds a record of type SRV
-            name `laptop.012.dev` of `laptop`: only a host whose machine is of kind `google-cloud` has an address its account holds
-            ports of `laptop`: only a host whose machine is of kind `google-cloud` has a firewall its account holds
-            bucket `backup` of `laptop`: no host's machine is of kind `google-cloud`, whose project holds it"#]].assert_eq(&mapped.unmet.join("\n"));
+        let unmet: BTreeMap<String, Unmet> = (mapped.unmet.into_iter())
+            .map(|(requirement, unmet)| (requirement.to_string(), unmet))
+            .collect();
+        let laptop = test_utils::name("laptop");
+        let expected = [
+            ("record `example.org TXT x`", Unmet::Outside),
+            (
+                "record `_sip._tcp.012.dev SRV 0 5 5060 sip.012.dev`",
+                Unmet::Type(RecordType::Srv),
+            ),
+            (
+                "name `laptop.012.dev` of `laptop`",
+                Unmet::NotCloud(laptop.clone()),
+            ),
+            ("ports of `laptop`", Unmet::NotCloud(laptop)),
+            ("bucket `backup` of `laptop`", Unmet::NoCloud),
+        ];
+        let expected = expected.map(|(requirement, unmet)| (requirement.to_owned(), unmet));
+        assert_eq!(unmet, BTreeMap::from(expected));
         assert!(mapped.satisfies.is_empty(), "{:?}", mapped.satisfies);
     }
 
@@ -587,7 +616,7 @@ mod tests {
             &[("laptop", false, laptop), ("mail", true, json!({}))],
         );
         let mapped = mapped(&required).expect("mapped");
-        assert!(mapped.unmet.is_empty(), "{:?}", mapped.unmet);
+        assert_eq!(mapped.unmet, BTreeMap::new());
         let written: Vec<_> = (mapped.buckets.iter())
             .map(|bucket| {
                 let every = bucket.every.map(|every| every.as_secs());

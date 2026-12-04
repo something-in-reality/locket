@@ -37,7 +37,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
 use crate::engine::{Context, Held, Kind, Kinds, Known, Listing, Provider, Refused};
-use crate::http::{self, Call, Failure, Pace};
+use crate::http::{self, Call, Failure, Pace, Refusal};
 
 #[cfg(test)]
 mod tests;
@@ -218,7 +218,9 @@ impl Kind for Domain {
     ) -> Call<Held<Domain>> {
         let region: Wire =
             serde_json::from_value(Json::from(desired.region.clone())).map_err(|_| {
-                Failure::Refused(format!("region `{}` is not Resend's", desired.region))
+                Failure::Refused(Refusal::Region {
+                    region: desired.region.clone(),
+                })
             })?;
         let name = key.as_str();
         let created = sent(&Method::POST, || {

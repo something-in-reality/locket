@@ -14,7 +14,7 @@ use crate::google_cloud::instance::{Edit, Host, RUNNING, STARTING};
 use crate::google_cloud::snapshots::path;
 use crate::google_cloud::table::Architecture;
 use crate::google_cloud::{Collection, Locket, last};
-use crate::http::{Call, Failure};
+use crate::http::{Call, Failure, Refusal};
 
 /// The instance of a host, `<locket>-<host>`.
 #[derive(Debug, Clone, Copy)]
@@ -223,10 +223,12 @@ impl Kind for Instance {
         held_: &Held<Self>,
         desired: &InstanceState,
     ) -> Call<Held<Self>> {
-        let (zone, name) = held_
-            .id
-            .split_once('/')
-            .ok_or_else(|| Failure::Refused(format!("instance `{}` has no zone", held_.key)))?;
+        let (zone, name) = held_.id.split_once('/').ok_or_else(|| {
+            Failure::Refused(Refusal::Unlocated {
+                kind: String::from("instance"),
+                key: held_.key.to_string(),
+            })
+        })?;
         let was = &held_.state;
         let edit = Edit {
             disk: (was.disk_gb != desired.disk_gb)

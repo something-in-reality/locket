@@ -3,7 +3,8 @@
 //! evaluation, fake providers and fake drivers. `locket.rs` runs the stages against hosts.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Mutex;
+use std::io;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use build::Evaluate;
@@ -25,7 +26,7 @@ use crate::observe::Observed;
 use crate::plan::Against;
 use crate::provide::{self, Provided};
 use crate::render::{self, Layout};
-use crate::{Consent, Exit, Feature, Linked, Plan, Refusal, follow, plan};
+use crate::{Consent, Exit, Feature, Linked, Plan, Refusal, Unmet, follow, plan};
 
 /// The platform every host of a test states: a label, as a test's store builds any.
 pub(crate) const PLATFORM: Platform = Platform::X86_64Linux;
@@ -510,11 +511,14 @@ async fn machine_changes_print_beside_their_hosts_and_a_provider_in_its_own_sect
                 differences: Vec::new(),
             }],
             satisfies: BTreeSet::new(),
+            unmet: BTreeMap::new(),
             notes: vec![String::from("zone `example.com` is held by this account")],
             unchanged: 2,
             refused: vec![provider::Refused {
                 object: String::from("dns/example.com/TXT/web"),
-                reason: String::from("`TXT/web` is locket `other`'s"),
+                reason: provider::Reason::Foreign {
+                    owner: String::from("other"),
+                },
             }],
         },
         ..Accounts::default()
@@ -549,7 +553,7 @@ async fn machine_changes_print_beside_their_hosts_and_a_provider_in_its_own_sect
 
         accounts
           + dns/example.com/A/web
-          ✗ dns/example.com/TXT/web  `TXT/web` is locket `other`'s
+          ✗ dns/example.com/TXT/web  held by locket `other`
           · note: zone `example.com` is held by this account
 
           1 host new · 1 host changes · 1 host removed · 1 host unchanged · 1 resource new · 2 resources unchanged
@@ -693,7 +697,11 @@ async fn ports_no_provider_satisfies_are_met_by_the_hosts_driver() {
     let Err(Refusal::Unmet { requirements, .. }) = refused else {
         panic!("ports no provider satisfies are refused: {refused:?}");
     };
-    assert_eq!(requirements, std::slice::from_ref(&ports));
+    let unmet: Vec<_> = requirements
+        .iter()
+        .map(|unmet| &unmet.requirement)
+        .collect();
+    assert_eq!(unmet, [&ports]);
     let machines = Machines {
         satisfies: BTreeSet::from([ports]),
         ..Machines::default()
@@ -826,6 +834,10 @@ fn exit_code_is_the_records_outcome() {
 // Each refusal is one line naming what is refused, and its help what to do.
 #[test]
 fn refusals_render() {
+    let mail = provider::Requirement::Name {
+        host: Some(name("mail")),
+        name: "mail.example.com".parse().expect("a name"),
+    };
     let refusals = [
         Refusal::Unmade {
             host: name("guest"),
@@ -833,11 +845,18 @@ fn refusals_render() {
             feature: Some("hypervisor"),
         },
         Refusal::Unmet {
-            requirements: vec![provider::Requirement::Name {
-                host: Some(name("mail")),
-                name: "mail.example.com".parse().expect("a name"),
+            requirements: vec![Unmet {
+                requirement: mail.clone(),
+                reasons: Vec::new(),
             }],
             feature: Some("accounts"),
+        },
+        Refusal::Unmet {
+            requirements: vec![Unmet {
+                requirement: mail,
+                reasons: vec![("accounts", Arc::new(io::Error::other("no zone holds it")))],
+            }],
+            feature: None,
         },
         Refusal::Relay {
             declared: Some("https://relay.example.com".parse().expect("a relay")),
@@ -858,10 +877,12 @@ fn refusals_render() {
         help: build `locket` with its cargo feature `hypervisor`
         no provider satisfies name `mail.example.com` of `mail`
         help: build `locket` with its cargo feature `accounts`
+        no provider satisfies name `mail.example.com` of `mail` (accounts: no zone holds it)
         relay `https://relay.example.com/` differs from n0's, which the log's declaration states; moving the relay is not built
         superseded by another deploy
         help: run `locket diff` again
-        the log answered once the plan was made, holding a `Declaration` the plan did not read; deploy again
+        the log holds a `Declaration` the plan did not read
+        help: run `locket deploy` again
         standard input is not a terminal
         help: pass `--yes` to deploy without the question"#]]
     .assert_eq(&rendered.join("\n"));

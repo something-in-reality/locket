@@ -32,7 +32,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 
-use crate::http::{self, Api, Call, Failure};
+use crate::http::{self, Api, Call, Cause, Failure, Refusal};
 
 use crate::mark;
 
@@ -271,7 +271,11 @@ impl Client {
             .credentials
             .headers(::http::Extensions::new())
             .await
-            .map_err(|error| Failure::Refused(format!("failed to authenticate: {error}")))?;
+            .map_err(|error| {
+                Failure::Refused(Refusal::Authenticate {
+                    source: Cause::new(error),
+                })
+            })?;
         Ok(match headers {
             CacheableResource::New { data, .. } => request.headers(data),
             CacheableResource::NotModified => request,
@@ -347,7 +351,7 @@ impl Client {
             operation = self.get(&format!("v1/{}", operation.name)).await?;
         }
         match operation.error {
-            Some(error) => Err(Failure::Refused(error.message)),
+            Some(error) => Err(Failure::Refused(Refusal::Answered(error.message))),
             None => Ok(()),
         }
     }

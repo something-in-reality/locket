@@ -152,7 +152,7 @@ impl Rejected {
     fn refused(message: impl Into<String>) -> Rejected {
         Rejected {
             status: None,
-            failure: Failure::Refused(message.into()),
+            failure: Failure::Refused(http::Refusal::Answered(message.into())),
             refusal: None,
         }
     }

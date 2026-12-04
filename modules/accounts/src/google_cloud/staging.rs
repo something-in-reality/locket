@@ -16,7 +16,7 @@ use google_cloud_storage::model::Bucket;
 
 use super::storage::{self, path};
 use super::{BUCKET_LABEL, Client, HOST_LABEL, called};
-use crate::http::{Call, Failure};
+use crate::http::{Call, Failure, Refusal};
 use crate::mark;
 
 /// The object a bucket holds the disk in.
@@ -255,10 +255,10 @@ fn archived(mut disk: File, gib: u64) -> Call<File> {
     let length = disk.metadata().map_err(failed)?.len();
     let size = length.div_ceil(GIB) * GIB;
     if size > gib.saturating_mul(GIB) {
-        return Err(Failure::Refused(format!(
-            "the image takes {} GiB, more than its disk of {gib} GiB",
-            size / GIB
-        )));
+        return Err(Failure::Refused(Refusal::Disk {
+            size: size / GIB,
+            disk: gib,
+        }));
     }
     let mut archive = || -> io::Result<File> {
         disk.seek(SeekFrom::Start(0))?;
@@ -310,9 +310,7 @@ mod tests {
         large.set_len(GIB + 1).expect("its size");
         assert_eq!(
             archived(large, 1).map(drop),
-            Err(Failure::Refused(String::from(
-                "the image takes 2 GiB, more than its disk of 1 GiB"
-            )))
+            Err(Failure::Refused(Refusal::Disk { size: 2, disk: 1 }))
         );
     }
 }

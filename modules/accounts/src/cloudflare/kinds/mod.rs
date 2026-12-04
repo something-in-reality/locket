@@ -16,7 +16,7 @@ use serde_json::Value as Json;
 use super::zone::BotManagement;
 use super::{Client, r2};
 use crate::engine::{Kinds, Provider};
-use crate::http::{Call, Failure};
+use crate::http::{Call, Failure, Refusal};
 
 pub(crate) mod bot_management;
 pub(crate) mod bucket;
@@ -235,8 +235,8 @@ impl Access {
 
     /// Returns the zone's client, refused for the Cloudflare account.
     fn client(&self) -> Call<&Client> {
-        let refused = || Failure::Refused(String::from("the Cloudflare account holds no zone"));
-        self.zone().map(|(client, _)| client).ok_or_else(refused)
+        let refused = Failure::Refused(Refusal::AccountZone);
+        self.zone().map(|(client, _)| client).ok_or(refused)
     }
 
     /// Returns the Cloudflare account's client, none for a zone.

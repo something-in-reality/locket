@@ -15,10 +15,10 @@ use crate::engine::{
     difference, entry, held, observe, plan,
 };
 use crate::google_cloud::{self, AddressState};
-use crate::http::Failure;
+use crate::http::{Failure, Refusal};
 use crate::locket::Locket;
 use crate::resend::{self, Resend};
-use crate::test_utils::{self, requirements, root, table};
+use crate::test_utils::{self, answered, requirements, root, table};
 
 const TOKEN: &str = "cloudflare-test-token";
 const ACCOUNT: &str = "0123456789abcdef0123456789abcdef";
@@ -350,7 +350,7 @@ fn accounts(required: &Required, team: Option<&str>) -> Accounts<'static> {
 
 /// Returns the failure of an account's client that does not open.
 fn unread<T>() -> Result<T, Failure> {
-    Err(Failure::Refused(String::from("unread")))
+    Err(answered("unread"))
 }
 
 /// Returns the context of the zone `012.dev` of `accounts`, against `observed`, to `f`.
@@ -957,7 +957,10 @@ async fn bucket_with_objects_is_refused_its_deletion() {
         },
     };
     let failed = bucket::Kind::delete(&access, &held).await;
-    assert!(matches!(failed, Err(Failure::Refused(_))), "{failed:?}");
+    assert!(
+        matches!(&failed, Err(Failure::Refused(Refusal::NotEmpty { bucket })) if bucket == "backups"),
+        "{failed:?}"
+    );
 }
 
 #[test]

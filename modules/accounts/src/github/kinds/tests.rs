@@ -13,7 +13,8 @@ use crate::engine::{
     entry, observe, plan, read,
 };
 use crate::github::{Client, Owner};
-use crate::http::{Call, Failure};
+use crate::http::{Call, Failure, Refusal};
+use crate::test_utils::answered;
 
 const TOKEN: &str = "ghp_token_that_names_nobody";
 
@@ -158,10 +159,10 @@ async fn an_organization_is_listed_where_declared_and_updated_in_its_changed_fie
         )]
     );
 
+    let owned = |call: Call<()>| matches!(call, Err(Failure::Refused(Refusal::Organization { login })) if login == "012-dev");
     let created = Organization::create(&github, &held.key, &declared).await;
-    assert!(matches!(created, Err(Failure::Refused(_))));
-    let deleted = Organization::delete(&github, held).await;
-    assert!(matches!(deleted, Err(Failure::Refused(_))));
+    assert!(owned(created.map(drop)));
+    assert!(owned(Organization::delete(&github, held).await));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -371,7 +372,10 @@ async fn a_repository_is_listed_created_private_then_set_and_updated_in_its_chan
         ]
     );
     let deleted = Repository::delete(&github, held).await;
-    assert!(matches!(deleted, Err(Failure::Refused(_))));
+    assert!(
+        matches!(deleted, Err(Failure::Refused(Refusal::Archived { .. }))),
+        "{deleted:?}"
+    );
 }
 
 #[test]
@@ -767,9 +771,7 @@ async fn a_missing_object_is_absent_a_forbidden_change_refused_and_a_server_erro
     );
     assert_eq!(
         failure("c").await,
-        Err(Failure::Refused(String::from(
-            "403: Must have admin rights"
-        )))
+        Err(answered("403: Must have admin rights"))
     );
 }
 
@@ -933,10 +935,10 @@ async fn a_validation_answer_is_read_with_its_errors() {
     serve(&invalid, "PATCH", "repos/012-dev/r", wanting).await;
     assert_eq!(
         wiki(&client("", &invalid), "r").await.map(|held| held.id),
-        Err(Failure::Refused(String::from(
+        Err(answered(
             "422: Validation Failed: name already exists on this account; plain; \
              homepage invalid"
-        )))
+        ))
     );
 }
 

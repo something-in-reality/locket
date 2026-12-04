@@ -46,7 +46,8 @@ use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Value as Json;
 use tokio::sync::OnceCell;
 
-use crate::http::{self, Call, Failure};
+use crate::error::Error;
+use crate::http::{self, Call, Cause, Failure, Refusal};
 use crate::mark;
 
 mod address;
@@ -170,20 +171,21 @@ impl Locket {
     /// a host `<other>`; a name of a disk, a kept image or a staging bucket longer than 63
     /// characters.
     #[must_use]
-    pub(crate) fn refused(&self, project: &str, host: &str) -> Option<String> {
-        let locket = &self.name;
+    pub(crate) fn refused(&self, project: &str, host: &str) -> Option<Error> {
+        let locket = self.name.clone();
         if !locket.starts_with(|c: char| c.is_ascii_lowercase()) {
-            return Some(format!(
-                "invalid locket `{locket}` of cloud host `{host}`: Compute Engine names its \
-                 objects `{locket}-…`, and a name starts with a lower-case letter"
-            ));
+            return Some(Error::LocketName {
+                locket,
+                host: host.to_owned(),
+            });
         }
         if let Some(other) = host.strip_suffix("-volume") {
-            return Some(format!(
-                "invalid cloud host `{host}` of locket `{locket}`: its boot disk `{}` is the \
-                 name of the volume's disk of a host `{other}`",
-                self.named(host)
-            ));
+            return Some(Error::VolumeName {
+                host: host.to_owned(),
+                locket,
+                disk: self.named(host),
+                other: other.to_owned(),
+            });
         }
         let digest = "0".repeat(32);
         let names = [
@@ -191,11 +193,14 @@ impl Locket {
             ("kept image", self.kept(&digest)),
             ("staging bucket", self.bucket(project, host)),
         ];
-        let (what, name) = names.into_iter().find(|(_, name)| name.len() > LONGEST)?;
-        Some(format!(
-            "invalid cloud host `{host}` of locket `{locket}` in project `{project}`: its \
-             {what} `{name}` is longer than {LONGEST} characters"
-        ))
+        let (object, name) = names.into_iter().find(|(_, name)| name.len() > LONGEST)?;
+        Some(Error::LongName {
+            host: host.to_owned(),
+            locket,
+            project: project.to_owned(),
+            object,
+            name,
+        })
     }
 }
 
@@ -225,9 +230,9 @@ fn failure(error: &SdkError) -> Failure {
             Code::Unavailable | Code::Internal | Code::DeadlineExceeded | Code::Unknown => {
                 Failure::Unknown(message)
             }
-            _ => Failure::Refused(message),
+            _ => Failure::Refused(Refusal::Answered(message)),
         },
-        (None, None) if error.is_authentication() => Failure::Refused(message),
+        (None, None) if error.is_authentication() => Failure::Refused(Refusal::Answered(message)),
         (None, None) => Failure::Unknown(message),
     }
 }
@@ -253,7 +258,7 @@ fn ended(operation: &model::Operation) -> Option<Failure> {
     let message = messages.join("; ");
     Some(match status.and_then(|status| u16::try_from(status).ok()) {
         Some(status) => Failure::answered(status, format!("{status}: {message}")),
-        None => Failure::Refused(message),
+        None => Failure::Refused(Refusal::Answered(message)),
     })
 }
 
@@ -262,16 +267,16 @@ fn ended(operation: &model::Operation) -> Option<Failure> {
 ///
 /// # Errors
 ///
-/// [`Failure::Refused`] when `key` is not a service account's key as JSON.
+/// [`Refusal::Key`] when `key` is not a service account's key as JSON.
 fn credentials(key: &SecretString) -> Call<Credentials> {
     http::provider();
-    let refused =
-        |why: &str| Failure::Refused(format!("failed to read the google-cloud token: {why}"));
     let key: Json = serde_json::from_str(key.expose_secret())
-        .map_err(|_| refused("invalid service account key: not JSON"))?;
-    service_account::Builder::new(key)
-        .build()
-        .map_err(|error| refused(&identity::Report::new(&error).to_string()))
+        .map_err(|_| Failure::Refused(Refusal::Key { source: None }))?;
+    service_account::Builder::new(key).build().map_err(|error| {
+        Failure::Refused(Refusal::Key {
+            source: Some(Cause::new(error)),
+        })
+    })
 }
 
 /// Returns the SDK call's outcome as a [`Call`].
@@ -350,10 +355,10 @@ macro_rules! built {
             .build()
             .await
             .map_err(|error| {
-                Failure::Refused(format!(
-                    "failed to build the `{}` client: {error}",
-                    stringify!($client)
-                ))
+                Failure::Refused(Refusal::Client {
+                    client: stringify!($client),
+                    source: Cause::new(error),
+                })
             })?
     }};
 }
@@ -386,7 +391,7 @@ impl Endpoints {
     ///
     /// # Errors
     ///
-    /// The failure of `key`, and [`Failure::Refused`] when it is not a service account's key.
+    /// The failure of `key`, and [`Refusal::Key`] when it is not a service account's key.
     pub(crate) fn credentials(&self, key: Result<&SecretString, &Failure>) -> Call<Credentials> {
         match &self.credentials {
             Some(credentials) => Ok(credentials.clone()),

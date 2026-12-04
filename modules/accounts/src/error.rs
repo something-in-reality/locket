@@ -52,6 +52,52 @@ pub enum Error {
     /// claims another host's name, or Compute Engine or Cloud Storage refuses a name.
     #[error("{0}")]
     Required(String),
+    /// A locket's name starts with other than a lower-case letter, which Compute Engine names of
+    /// its cloud hosts' objects `<locket>-…` start with.
+    #[error(
+        "invalid locket `{locket}` of cloud host `{host}`: a Compute Engine name starts with a \
+         lower-case letter"
+    )]
+    LocketName {
+        /// The locket.
+        locket: String,
+        /// The cloud host.
+        host: String,
+    },
+    /// A cloud host's boot disk takes the name of the volume's disk of another host,
+    /// `<other>-volume`.
+    #[error(
+        "invalid cloud host `{host}` of locket `{locket}`: its boot disk `{disk}` is the name of \
+         the volume's disk of a host `{other}`"
+    )]
+    VolumeName {
+        /// The cloud host.
+        host: String,
+        /// The locket.
+        locket: String,
+        /// Its boot disk's name.
+        disk: String,
+        /// The host whose volume's disk takes the name.
+        other: String,
+    },
+    /// A name of a cloud host's object is longer than Compute Engine or Cloud Storage holds.
+    #[error(
+        "invalid cloud host `{host}` of locket `{locket}` in project `{project}`: its {object} \
+         `{name}` is longer than {} characters",
+        crate::google_cloud::LONGEST
+    )]
+    LongName {
+        /// The cloud host.
+        host: String,
+        /// The locket.
+        locket: String,
+        /// The project.
+        project: String,
+        /// The object: `volume's disk`, `kept image` or `staging bucket`.
+        object: &'static str,
+        /// Its name.
+        name: String,
+    },
     /// No host's machine runs in a project of `accounts/google-cloud/`, and no project names a
     /// billing export.
     #[error("no Google Cloud project to read")]
@@ -69,6 +115,9 @@ impl Error {
             | Error::Table { .. }
             | Error::Project { .. }
             | Error::Required(_)
+            | Error::LocketName { .. }
+            | Error::VolumeName { .. }
+            | Error::LongName { .. }
             | Error::NoProject => false,
         }
     }

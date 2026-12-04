@@ -2,7 +2,7 @@
 
 use crate::engine::{Client, Context, Held, Kind, Known, Listing, Refused, Undeclared};
 use crate::github::Repository as Settings;
-use crate::http::{self, Call, Failure};
+use crate::http::{self, Call, Failure, Refusal};
 
 use super::{Github, Login, agreeing, changed, members, unreturned};
 
@@ -110,9 +110,8 @@ impl Kind for Repository {
     }
 
     async fn delete(_: &Client<'_, Self>, held: &Held<Self>) -> Call<()> {
-        Err(Failure::Refused(format!(
-            "repository `{}` is archived, never deleted",
-            held.key
-        )))
+        Err(Failure::Refused(Refusal::Archived {
+            name: held.key.to_string(),
+        }))
     }
 }

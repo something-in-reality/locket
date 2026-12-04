@@ -25,7 +25,7 @@ use serde::Deserialize;
 use serde_json::Value as Json;
 
 use super::called;
-use crate::http::{Call, Failure};
+use crate::http::{Call, Cause, Failure, Refusal};
 
 /// BigQuery's API.
 pub(super) const BIGQUERY: &str = "https://bigquery.googleapis.com";
@@ -231,7 +231,12 @@ async fn read(
         .with_endpoint(endpoint)
         .build()
         .await
-        .map_err(|error| Failure::Refused(format!("failed to build BigQuery's client: {error}")))?;
+        .map_err(|error| {
+            Failure::Refused(Refusal::Client {
+                client: "JobService",
+                source: Cause::new(error),
+            })
+        })?;
     let parameter = QueryParameter::new()
         .set_name("project")
         .set_parameter_type(QueryParameterType::new().set_type("STRING"))
@@ -401,6 +406,7 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
+    use crate::test_utils::answered;
 
     /// The export dataset of the tests.
     fn dataset() -> Dataset {
@@ -533,7 +539,7 @@ mod tests {
                 ),
             )
         };
-        let unread = || Err(Failure::Refused(String::from("unread")));
+        let unread = || Err(answered("unread"));
         let endpoints = Endpoints::default();
         let plain = machine("plain");
         let read = costs([(&web, &plain)], &projects, unread(), &endpoints)
