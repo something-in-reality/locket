@@ -51,8 +51,8 @@ async fn three_hosts_converge_and_a_unit_joins_with_its_placed_credential() {
     }
 }
 
-// A job `locket build` submits is taken by the builder of its platform and run, and its `Run`
-// read from the log: a Linux job by the Linux host's builder, a darwin job by the Mac's.
+// A job is taken by the builder of its platform and run, and its `Run` read from the log: a
+// Linux job by the Linux host's builder, a darwin job by the Mac's.
 #[tokio::test(flavor = "multi_thread")]
 async fn each_builder_takes_the_jobs_of_its_platform() {
     let locket = Locket::new(&[("a", Platform::CURRENT), ("mac", MAC)]).await;
@@ -140,4 +140,89 @@ async fn the_log_is_handed_over_to_a_newly_named_first_store_host() {
                 .is_some_and(|running| running.payload.system == system)
         })
         .await;
+}
+
+/// A Linux platform other than this machine's, which no builder but a test's own has.
+fn other_linux() -> Platform {
+    match Platform::CURRENT {
+        Platform::X86_64Linux => Platform::Aarch64Linux,
+        _ => Platform::X86_64Linux,
+    }
+}
+
+// A host booted from the base image, which runs the builder, builds its own system once the
+// newest `Declaration` names its builder, when no other builder has its platform.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_base_image_host_named_a_builder_builds_its_own_system() {
+    let locket = Locket::new(&[("a", Platform::CURRENT), ("b", other_linux())]).await;
+    locket.boot("a", locket.config(&["a"], &["builder"]));
+    locket.boot("b", locket.config(&["a"], &["builder"]));
+    locket.start().await;
+    let _builders = [locket.hosts["a"].builder(), locket.hosts["b"].builder()];
+    let configs = BTreeMap::from([
+        ("a", locket.config(&["a"], &["builder"])),
+        ("b", locket.config(&["a"], &["builder", "runner"])),
+    ]);
+    let units = [("a", "builder"), ("b", "builder"), ("b", "runner")];
+    locket.deploy(&["a"], &units, &configs).await;
+    locket.converged().await;
+
+    let mut runs = locket
+        .log()
+        .fold(Vec::<log::Record<Run>>::push)
+        .await
+        .expect("the runs");
+    let builder =
+        identity::EndpointId::from(locket.unit("b", "builder", control::Grant::default()).id);
+    let built = runs.wait_for(|runs| {
+        runs.iter().any(|run| {
+            run.author == builder
+                && matches!(run.payload.state, State::Finished { result: Ok(_), .. })
+        })
+    });
+    let built = tokio::time::timeout(daemon::test_utils::WAIT, built).await;
+    built
+        .expect("`b`'s builder builds its system")
+        .expect("the fold");
+}
+
+// A host booted from the base image that a later `Declaration` names a store host follows the
+// log: it converges, and the log read from it alone holds that `Declaration`. The leader's system
+// stays as it is, so its log answers throughout.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_base_image_host_named_a_store_host_later_follows_the_log() {
+    let locket = Locket::new(&[("a", Platform::CURRENT), ("b", Platform::CURRENT)]).await;
+    let a = locket.config(&["a"], &["builder"]);
+    locket.boot("a", a.clone());
+    locket.boot("b", locket.config(&["a"], &[]));
+    locket.start().await;
+    let _builder = locket.hosts["a"].builder();
+    let first = BTreeMap::from([("a", a.clone())]);
+    locket.deploy(&["a"], &[("a", "builder")], &first).await;
+    locket.converged().await;
+
+    let both = BTreeMap::from([("a", a), ("b", locket.config(&["a", "b"], &["runner"]))]);
+    let units = [("a", "builder"), ("b", "runner")];
+    let second = locket.deploy(&["a", "b"], &units, &both).await;
+    locket.converged().await;
+
+    // `b` refuses a read until its copy of the log holds what admits the reader.
+    let from_b = log::Log::new(locket.operator().clone(), [locket.hosts["b"].id]);
+    let held = async {
+        loop {
+            if let Ok(mut folds) = control::Folds::fold(&from_b).await {
+                let newest = |folds: &control::fold::Ref<'_>| {
+                    folds.declaration().map(|newest| newest.offset)
+                };
+                folds
+                    .wait_for(|folds| newest(folds) == Some(second))
+                    .await
+                    .expect("the folds");
+                return;
+            }
+            tokio::time::sleep(daemon::test_utils::BACKOFF).await;
+        }
+    };
+    let held = tokio::time::timeout(daemon::test_utils::WAIT, held).await;
+    held.expect("`b` holds the second declaration");
 }

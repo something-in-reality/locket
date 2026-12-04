@@ -625,8 +625,8 @@ impl Locket {
         }
     }
 
-    /// Submits, as `locket build` does, a job of `platform` building each of `derivations`, held
-    /// in the operator's store, and returns its offset.
+    /// Submits a job of `platform` building each of `derivations`, held in the operator's store,
+    /// and returns its offset.
     pub async fn submit(&self, platform: Nix, derivations: &[Derivation<StorePath>]) -> Offset {
         let mut targets = Vec::new();
         for derivation in derivations {

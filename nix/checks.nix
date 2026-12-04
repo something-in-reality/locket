@@ -177,6 +177,10 @@
               (evaluates base { })
             ]
             [
+              "the base system runs the builder"
+              (base.config.locket.builder.enable && base.config.locket.units ? builder)
+            ]
+            [
               "users are read-only"
               (!evaluates fixture.dev-5 { locket.users = [ "mallory" ]; })
             ]
