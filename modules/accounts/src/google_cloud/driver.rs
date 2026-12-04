@@ -19,9 +19,6 @@ use crate::engine::{Held, Kind as _, bounded, differences};
 use crate::http::{Call, Failure};
 use crate::locket::GOOGLE_CLOUD;
 
-/// The port a new machine's SSH server listens on, the way in before it joins the locket.
-const SSH: u16 = 22;
-
 /// The machines of kind `google-cloud`: each host's Compute Engine instance, `<locket>-<host>`, in
 /// the project, zone and machine type its [`Machine`](super::Machine) table states.
 ///
@@ -33,8 +30,8 @@ const SSH: u16 = 22;
 /// `<locket>-<digest>` once imported, or from the snapshot its table's `restore` names, with the
 /// host's credential on a volume its first boot takes it from; the network, address, firewall
 /// rule and snapshot schedule it is made with are the provider's, applied before
-/// ([`Accounts`](crate::Accounts)). [`Driver::reach`] opens TCP to its SSH server at its address,
-/// and [`Driver::console`] reads its serial port's output.
+/// ([`Accounts`](crate::Accounts)). An instance is reached on the locket's network
+/// alone ([`Driver::reach`]), and [`Driver::console`] reads its serial port's output.
 ///
 /// It is opened by [`Accounts::compute`](crate::Accounts::compute) for one locket.
 #[derive(Debug)]
@@ -374,27 +371,9 @@ impl Driver for Compute {
 
     /// Opens TCP to port 22 at the instance's external address.
     async fn reach(&self, host: &Host) -> provider::Result<Reach> {
-        let (declared, client, name) = self.open(host)?;
-        let unavailable = |why: String| provider::Error::Unavailable {
-            what: format!("host `{}`", host.name),
-            source: why.into(),
-        };
-        let held = match client.get_instance(&declared.zone.to_string(), &name).await {
-            Ok((instance, _)) => instance,
-            Err(Failure::Absent(_)) => return Err(unavailable(String::from("no instance"))),
-            Err(failure) => return Err(failure.into_error(format!("instance `{name}`"))),
-        };
-        let address = (held.network_interfaces.iter())
-            .flat_map(|interface| &interface.access_configs)
-            .find_map(|access| access.nat_ip.clone())
-            .ok_or_else(|| unavailable(String::from("the instance has no external address")))?;
-        let stream = tokio::net::TcpStream::connect((address.as_str(), SSH))
-            .await
-            .map_err(|error| provider::Error::Unavailable {
-                what: format!("host `{}`", host.name),
-                source: Box::new(error),
-            })?;
-        Ok(Box::new(stream))
+        Err(provider::Error::Unreachable {
+            host: host.name.clone(),
+        })
     }
 
     /// Returns the output of the instance's first serial port, which its console writes to, as
