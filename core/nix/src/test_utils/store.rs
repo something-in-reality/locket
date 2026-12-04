@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, BufStream};
 use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::watch;
 use tokio::task::AbortHandle;
 
 use crate::daemon::{
@@ -37,12 +38,14 @@ struct Recipe {
 ///
 /// Every path is a regular file. A `.drv` file states its output's path and contents, or the
 /// failure its build reports, so a derivation builds the same output in any `Store` holding its
-/// closure. The store records each path its builds realised and each path a client added. Clones
-/// share the store; the socket closes when the last is dropped.
+/// closure. A build reports its start and a line of its log, then waits while the store is
+/// paused ([`Store::pause`]). The store records each path its builds realised and each path a
+/// client added. Clones share the store; the socket closes when the last is dropped.
 #[derive(Debug, Clone)]
 pub struct Store {
     paths: Arc<Mutex<Paths>>,
     socket: PathBuf,
+    paused: Arc<watch::Sender<bool>>,
     _listener: Arc<Listener>,
 }
 
@@ -73,21 +76,35 @@ impl Store {
     #[must_use]
     pub fn serve(socket: &Path) -> Store {
         let paths = Arc::new(Mutex::new(Paths::default()));
+        let paused = Arc::new(watch::Sender::new(false));
         let listener = UnixListener::bind(socket).expect("the store's socket");
         let accepting = {
             let paths = Arc::clone(&paths);
+            let paused = paused.subscribe();
             tokio::spawn(async move {
                 while let Ok((stream, _)) = listener.accept().await {
                     let paths = Arc::clone(&paths);
-                    tokio::spawn(async move { drop(connection(stream, &paths).await) });
+                    let paused = paused.clone();
+                    tokio::spawn(async move { drop(connection(stream, &paths, paused).await) });
                 }
             })
         };
         Store {
             paths,
             socket: socket.to_owned(),
+            paused,
             _listener: Arc::new(Listener(accepting.abort_handle())),
         }
+    }
+
+    /// Holds each build, begun or to begin, after it reports its start, until [`Store::resume`].
+    pub fn pause(&self) {
+        self.paused.send_replace(true);
+    }
+
+    /// Lets each build held by [`Store::pause`] go on.
+    pub fn resume(&self) {
+        self.paused.send_replace(false);
     }
 
     /// Returns the socket the store is served on.
@@ -297,8 +314,13 @@ fn contents(nar: &[u8]) -> Option<Vec<u8>> {
     (token()? == b")").then_some(contents)
 }
 
-/// Serves one client from the handshake until it closes the connection.
-async fn connection(stream: UnixStream, paths: &Mutex<Paths>) -> Result<()> {
+/// Serves one client from the handshake until it closes the connection, holding each build while
+/// `paused` holds.
+async fn connection(
+    stream: UnixStream,
+    paths: &Mutex<Paths>,
+    mut paused: watch::Receiver<bool>,
+) -> Result<()> {
     let mut stream = BufStream::new(stream);
     if wire::number(&mut stream).await? != CLIENT_MAGIC {
         return Err(Error::Daemon(io::ErrorKind::InvalidData.into()));
@@ -436,6 +458,16 @@ async fn connection(stream: UnixStream, paths: &Mutex<Paths>) -> Result<()> {
                     .write(&mut stream)
                     .await?;
                 builds(&mut stream, [0, expected, 0, 0]).await?;
+                for output in &outputs {
+                    let drv_path = output
+                        .split_once('!')
+                        .map_or(output.as_str(), |(drv, _)| drv);
+                    line(&mut stream, &format!("building '{drv_path}'")).await?;
+                }
+                // A store dropped while paused closes the connection.
+                if paused.wait_for(|paused| !*paused).await.is_err() {
+                    return Ok(());
+                }
                 let mut results = Vec::new();
                 let mut refusal = None;
                 let (mut done, mut failed) = (0, 0);
@@ -529,6 +561,19 @@ async fn builds(stream: &mut (impl AsyncWrite + Unpin), progress: [u64; 4]) -> R
         frames = frames.number(0).number(field);
     }
     frames.write(stream).await
+}
+
+/// Writes `text` as a line of the build log, a result of the `Builds` activity.
+async fn line(stream: &mut (impl AsyncWrite + Unpin), text: &str) -> Result<()> {
+    Request::default()
+        .number(STDERR_RESULT)
+        .number(BUILDS)
+        .number(ResultType::BuildLogLine as u64)
+        .number(1)
+        .number(1)
+        .bytes(text)
+        .write(stream)
+        .await
 }
 
 /// Ends an operation refused with `message`, as nix's daemon writes an error.

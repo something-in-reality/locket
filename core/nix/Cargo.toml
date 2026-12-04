@@ -11,7 +11,7 @@ workspace = true
 
 [features]
 # Fixtures for tests of other crates: `nix::test_utils`, whose store serves its socket on a task.
-test-utils = ["tokio/rt"]
+test-utils = ["tokio/rt", "tokio/sync"]
 
 [dependencies]
 # Strips the ANSI styling nix writes into its log messages.

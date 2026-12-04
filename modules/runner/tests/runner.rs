@@ -11,6 +11,7 @@ use client::control::{Grant, Prefix};
 use client::identity::{Credential, EndpointId, Unit};
 use client::log::Topic;
 use client::test_utils::Locket;
+use futures_util::StreamExt as _;
 use http::{Method, Request};
 use http_body_util::{BodyExt as _, Full};
 use hyper_util::rt::TokioIo;
@@ -218,11 +219,17 @@ const COUNTER: &str = r#"
   (export "wasi:keyvalue/watcher@0.2.0-draft" (instance $exported)))
 "#;
 
-/// Returns once `table` holds `value` at `key`, or panics after [`WAIT`].
-async fn holds(table: &client::log::Table, key: &str, value: &str) {
+/// Returns once `table`'s topic holds an entry setting `key` to `value`, or panics after
+/// [`WAIT`].
+async fn holds(table: &client::log::Table, key: &str, value: &[u8]) {
+    let mut entries = table.entries(None);
     let held = async {
-        while table.get(key).as_deref() != Some(value.as_bytes()) {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+        loop {
+            let next = entries.next().await.expect("the topic's entries");
+            let (_, entry) = next.expect("an entry");
+            if entry.key == key && entry.value.as_deref() == Some(value) {
+                return;
+            }
         }
     };
     tokio::time::timeout(WAIT, held)
@@ -268,18 +275,23 @@ async fn an_entry_handled_as_the_runner_stops_is_committed_once() {
     items.set("a", "".into()).await.expect("an item");
     items.set("b", "".into()).await.expect("an item");
     go.set("a", "".into()).await.expect("a release");
-    holds(&counted, "handled", "1").await;
-    // The watcher has counted `b` and waits for its release.
+    holds(&counted, "handled", b"1").await;
+    // The watcher counts `b` and waits for its release. No record marks that it has begun, as
+    // its writes are committed with its position alone: the wait makes a stop while it handles
+    // `b` likely, and the rule holds either way.
     tokio::time::sleep(Duration::from_millis(200)).await;
     drop(runner);
 
     let runner = connect(locket.unit("runner", runner_grant()).1).await;
     let runner = runner.expect("the runner again");
-    let counted = table(runner.client(), "counter/default").await;
+    let positions = table(runner.client(), "counter").await;
     go.set("b", "".into()).await.expect("a release");
-    holds(&counted, "handled", "2").await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(counted.get("handled").as_deref(), Some(&b"2"[..]));
+    let c = items.set("c", "".into()).await.expect("an item");
+    go.set("c", "".into()).await.expect("a release");
+    // Entries are handled in order: once `c`'s position is committed, `b` is counted for good.
+    holds(&positions, "signal/items", &u64::from(c).to_be_bytes()).await;
+    let counted = table(runner.client(), "counter/default").await;
+    assert_eq!(counted.get("handled").as_deref(), Some(&b"3"[..]));
 }
 
 /// Writes the component `text` writes to a file, and returns the configuration of app `app` of

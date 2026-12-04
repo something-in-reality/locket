@@ -284,7 +284,8 @@ fn job_is_the_known_answer() {
 }
 
 // A run: the job's offset and the state's variant: `Taken` is variant 0; a `Finished` run's log
-// hash and its result follow its variant 1, an `Ok` of no closures here.
+// hash and its result follow its variant 1, an `Ok` of no closures here; a `Progress` run's
+// target, counts and line follow its variant 2.
 #[test]
 fn run_is_the_known_answer() {
     let taken = Run {
@@ -300,4 +301,16 @@ fn run_is_the_known_answer() {
         },
     };
     known(&finished, &format!("000301{}0000", "0e".repeat(32)));
+    let progress = Run {
+        job: Offset::from(3),
+        state: State::Progress {
+            target: 1,
+            counts: Counts {
+                done: 14,
+                total: 112,
+            },
+            line: Some("cc".into()),
+        },
+    };
+    known(&progress, &format!("000302010e7001{}", string("cc")));
 }

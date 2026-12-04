@@ -280,7 +280,8 @@ impl Node {
                         .loopback(&network)
                         .connect()
                         .await?;
-                    let builder = builder::Builder::new(client, &dir).nix(&socket);
+                    let jobs = std::num::NonZeroUsize::MIN;
+                    let builder = builder::Builder::new(client, &dir, jobs).nix(&socket);
                     builder.run().await?;
                     anyhow::Ok(())
                 };

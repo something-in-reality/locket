@@ -25,6 +25,8 @@ client.workspace = true
 # The closures a job's `.drv` files arrive as and its outputs leave as.
 closure.workspace = true
 fs-err.workspace = true
+# The jobs running at once.
+futures-util.workspace = true
 # A run's build log and outputs, as the blobs a `Run` names.
 iroh-blobs.workspace = true
 nix.workspace = true

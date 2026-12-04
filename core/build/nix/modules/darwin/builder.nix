@@ -15,6 +15,9 @@ in
         "--state"
         "/Library/Application Support/locket-builder"
       ];
+      # `nix config show`, which reads the `max-jobs` that bounds the jobs it runs at once: the
+      # system's nix, or the installer's profile where nix-darwin does not manage nix.
+      path = if config.nix.enable then [ config.nix.package ] else [ "/nix/var/nix/profiles/default" ];
       serviceConfig = {
         RunAtLoad = true;
         KeepAlive = true;

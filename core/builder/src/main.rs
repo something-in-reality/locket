@@ -1,5 +1,6 @@
 //! `locket-builder`: the core's unit `builder` ([`builder::Builder`]).
 
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -46,6 +47,9 @@ fn main() -> ExitCode {
 /// What the builder's program fails at.
 #[derive(Debug, thiserror::Error)]
 enum Failure {
+    /// nix's settings failed to read.
+    #[error("failed to read nix's settings")]
+    Settings(#[from] nix::Error),
     /// The unit's credential failed to read.
     #[error("failed to read the unit's credential")]
     Credential(#[from] client::identity::Error),
@@ -61,6 +65,7 @@ impl Failure {
     /// Returns whether the program may succeed if started again.
     fn is_transient(&self) -> bool {
         match self {
+            Failure::Settings(source) => source.is_transient(),
             Failure::Credential(_) => false,
             Failure::Client(source) => source.is_transient(),
             Failure::Builder(source) => source.is_transient(),
@@ -69,14 +74,17 @@ impl Failure {
 }
 
 /// Connects the unit's client, of the credential at `credential` or systemd's, with its blob store
-/// in `state`, and runs the builder.
+/// in `state`, and runs the builder, as many jobs at once as nix's `max-jobs`, and one where it
+/// is 0.
 async fn run(state: &Path, credential: Option<&Path>) -> Result<(), Failure> {
+    let max_jobs = nix::Config::show().await?.max_jobs();
+    let jobs = NonZeroUsize::new(max_jobs).unwrap_or(NonZeroUsize::MIN);
     let client = match credential {
         Some(path) => Client::builder(Credential::read(path)?),
         None => Client::from_systemd()?,
     };
     let client = client.blobs(state.join("blobs"));
     let client = client.connect().await?;
-    Builder::new(client, state.join("jobs")).run().await?;
+    Builder::new(client, state.join("jobs"), jobs).run().await?;
     Ok(())
 }

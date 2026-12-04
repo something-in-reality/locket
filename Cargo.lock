@@ -4017,6 +4017,7 @@ dependencies = [
  "client",
  "closure",
  "fs-err",
+ "futures-util",
  "iroh-blobs",
  "nix 1.0.0",
  "tempfile",

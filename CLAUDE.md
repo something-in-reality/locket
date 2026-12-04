@@ -204,9 +204,9 @@ every entry; a table is its reader's fold from the topic's first record. `Table:
 |---|---|---|
 | `Declaration` | `declaration` | The topology (hosts, store hosts, units with their grants), each host's `Build` (derivation, `.drv` closure, platform), and the relay |
 | `Job` | `job` | Derivations to build on one platform: each host's system, or what `locket build` submits; or its withdrawal |
-| `Run` | `run` | A builder's take of a job, then its outcome: each output's closure and the log, or why it failed |
+| `Run` | `run` | A builder's take of a job, its progress on the target it builds (derivations built, as nix's `Builds` activity reports them, and the newest line of the build log), then its outcome: each output's closure and the log, or why it failed |
 | `Status` | `status` | What a host runs, or failed to switch to |
-| `Progress` | `progress` | A stage of a host's way to its system (build, fetch, switch, confirm) with its counts: derivations built, as nix's `Builds` activity reports them, and bytes of the closure held |
+| `Progress` | `progress` | A stage of a host's way to its system (fetch, switch, confirm) with its counts, bytes of the closure held; the build stage's is its run's (`control::fold::Ref::progress`) |
 | `Diagnostic` | `diagnostic` | A journal entry of a locket unit |
 | `Entry` | `<prefix>/…` | A key's value or its removal on a topic of a unit's prefix |
 
@@ -507,12 +507,14 @@ which systemd and NixOS create at boot, lose nothing.
 
 A build is a job, one path: `deploy` submits each host's system and `locket build` what it is
 given as a `control::Job` per platform, which one builder of that platform takes and runs. A
-builder takes the oldest open job of its platform with a `Taken` run conditional on the `run`
-topic's newest record, finishing a job it took before it takes another; installs each target's
-`.drv` closure unless nix's store holds the output or the `.drv`; builds through the nix daemon;
-adds the log and each output's closure to its blob store; and appends the `Finished` run, which
-names them. A `Declaration` with a host whose platform no builder has is refused, as is a job for
-such a platform (`control::Job::submit`). No host builds outside a job.
+builder runs as many jobs at once as nix's `max-jobs`, first those it took and has yet to finish,
+and takes the oldest open job of its platform with a `Taken` run conditional on the `run` topic's
+newest record. For each target in turn it installs the `.drv` closure unless nix's store holds the
+output or the `.drv`, and builds through the nix daemon, appending a `Progress` run at once and at
+most every two seconds; it then adds the log and each output's closure to its blob store and
+appends the `Finished` run, which names them. A `Declaration` with a host whose platform no
+builder has is refused, as is a job for such a platform (`control::Job::submit`). No host builds
+outside a job.
 
 ### How a machine comes to exist
 

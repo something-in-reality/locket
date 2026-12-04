@@ -1,4 +1,4 @@
-//! [`Config`], the platforms this machine's nix builds for.
+//! [`Config`], the platforms this machine's nix builds for, and how many builds it runs at once.
 
 use std::collections::BTreeSet;
 use std::io;
@@ -11,7 +11,7 @@ use crate::error::{Error, Result};
 use crate::platform::Platform;
 
 /// The platforms this machine's nix builds for: its `system`, its `extra-platforms` and the systems
-/// of its `builders`, each a [`Platform`] locket knows.
+/// of its `builders`, each a [`Platform`] locket knows; and its `max-jobs`.
 ///
 /// # Examples
 ///
@@ -28,6 +28,7 @@ use crate::platform::Platform;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     platforms: BTreeSet<Platform>,
+    max_jobs: usize,
 }
 
 /// What `nix config show --json` prints of the settings [`Config`] reads.
@@ -37,6 +38,8 @@ struct Shown {
     #[serde(rename = "extra-platforms")]
     extra_platforms: Setting<Vec<String>>,
     builders: Setting<String>,
+    #[serde(rename = "max-jobs")]
+    max_jobs: Setting<usize>,
 }
 
 /// One setting as `nix config show --json` prints it.
@@ -62,13 +65,23 @@ impl Config {
             .chain([system])
             .filter_map(|platform| platform.parse().ok())
             .collect();
-        Ok(Config { platforms })
+        Ok(Config {
+            platforms,
+            max_jobs: shown.max_jobs.value,
+        })
     }
 
     /// Returns whether this machine's nix builds for `platform`, locally or on a builder.
     #[must_use]
     pub fn builds(&self, platform: Platform) -> bool {
         self.platforms.contains(&platform)
+    }
+
+    /// Returns `max-jobs`: how many builds one nix process runs at once on this machine, `0`
+    /// where it builds on its `builders` alone.
+    #[must_use]
+    pub fn max_jobs(&self) -> usize {
+        self.max_jobs
     }
 }
 
