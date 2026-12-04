@@ -5,7 +5,7 @@
 //! `Declaration`, and serves the closure of each `.drv` file from its endpoint; a builder of the
 //! platform takes it and appends its `Run`. The command then prints the build log the builder
 //! holds as a blob, fetches each output's closure from the builder into nix's store, and prints
-//! each output's store path. A platform no builder has is refused ([`control::Job::submit`]).
+//! each output's store path. A platform no builder has is refused ([`control::job::Job::submit`]).
 //!
 //! SIGINT, SIGTERM or SIGHUP withdraws the job, which a builder running it leaves. A job no
 //! builder takes within [`TAKE`], while no builder of its platform runs another, is withdrawn and

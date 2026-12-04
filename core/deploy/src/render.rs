@@ -797,7 +797,7 @@ pub fn advise(help: &str) {
     anstream::eprintln!("{style}help:{style:#} {help}");
 }
 
-/// Standard output's reader left, as `locket log | head` does: the commands that print records
+/// Standard output's reader left, as `locket logs | head` does: the commands that print records
 /// stop, and the process exits 0.
 #[derive(Debug, thiserror::Error)]
 #[error("standard output closed")]

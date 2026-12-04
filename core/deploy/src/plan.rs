@@ -264,9 +264,9 @@ impl Plan {
     }
 }
 
-/// Returns the line of `planned`: a host whose machine is created new with its kind, a new host
-/// new, a changed one its changes, and each host its system's version, the short hash last; then
-/// its machine's change but a creation's, and the change's differences.
+/// Returns the line of `planned`, its detail by case: `new machine <hash>` for a machine created,
+/// `new <hash>` for a new host, a changed host's changes with the hash after the last, and
+/// otherwise the system's version. The items of its machine's change follow.
 #[must_use]
 pub fn line(planned: &HostPlan) -> Line {
     let hash = planned.system.store_path().short().to_string();
