@@ -1,6 +1,9 @@
-//! [`Image`]: a disk image a host's machine boots, which [`Image::stamp`] copies with the host's
-//! credential on its ESP; and [`volume`], the FAT volume labelled `locket` that carries a host's
-//! credential to a disk that holds none, which the host's system takes at its first boot.
+//! [`Image`], a disk image a host's machine boots, and [`volume`], a volume that carries a host's
+//! credential.
+//!
+//! [`Image::stamp`] copies an image with the host's credential on its ESP. [`volume`] writes the
+//! FAT volume labelled `locket` that carries the credential to a disk that holds none; the host's
+//! system takes it at its first boot.
 //!
 //! Both write a FAT volume and block, as `std::fs` does: an async caller runs them with
 //! `tokio::task::spawn_blocking`. Each writes its file whole with [`identity::file`], refusing a

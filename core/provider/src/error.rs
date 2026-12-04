@@ -43,7 +43,7 @@ pub enum Error {
         found: String,
     },
     /// A DNS name does not parse.
-    #[error("`{name}` is not a DNS name")]
+    #[error("invalid DNS name `{name}`")]
     DomainName {
         /// The text.
         name: String,
