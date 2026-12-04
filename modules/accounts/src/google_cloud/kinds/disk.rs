@@ -1,0 +1,39 @@
+//! A disk no instance uses, of no mark, which nothing declares.
+
+use super::{Found, GoogleCloud, Key, google, location, marked};
+use crate::engine::{Client, Held, Kind, Known, Listing};
+use crate::google_cloud::Collection;
+use crate::http::Call;
+
+/// A disk no instance uses, by its zone.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Disk;
+
+impl Kind for Disk {
+    type Provider = GoogleCloud;
+    type Key = Key;
+    type State = ();
+
+    const NAME: &'static str = "disk";
+
+    async fn list(c: &Client<'_, Self>, _: &[(Key, Known<()>)]) -> Call<Listing<Self>> {
+        let disks = c.read_disks().await?;
+        let unused = disks.into_iter().filter(|(_, disk)| disk.users.is_empty());
+        c.sorted(unused.map(|(scope, disk)| {
+            let zone = location(disk.zone.as_deref(), &scope);
+            let name = disk.name.clone().unwrap_or_default();
+            Found {
+                location: Some(zone),
+                mark: marked(disk.description.as_deref()),
+                google: google(disk.labels.keys()),
+                own: None,
+                state: (),
+                name,
+            }
+        }))
+    }
+
+    async fn delete(c: &Client<'_, Self>, held: &Held<Self>) -> Call<()> {
+        c.remove(Collection::Disk, &held.id).await
+    }
+}

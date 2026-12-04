@@ -1,0 +1,39 @@
+//! An image of no mark, which nothing declares. The locket's own images are those it keeps for
+//! its instances, deleted with its network ([`Network`](super::Network)), and what an
+//! interrupted creation staged ([`Staging`](super::Staging)).
+
+use super::{Found, GoogleCloud, Key, google, marked};
+use crate::engine::{Client, Held, Kind, Known, Listing};
+use crate::google_cloud::Collection;
+use crate::http::Call;
+
+/// An image of no mark.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Image;
+
+impl Kind for Image {
+    type Provider = GoogleCloud;
+    type Key = Key;
+    type State = ();
+
+    const NAME: &'static str = "image";
+
+    async fn list(c: &Client<'_, Self>, _: &[(Key, Known<()>)]) -> Call<Listing<Self>> {
+        let images = c.read_images().await?;
+        c.sorted(images.into_iter().map(|image| {
+            let name = image.name.clone().unwrap_or_default();
+            Found {
+                location: None,
+                mark: marked(image.description.as_deref()),
+                google: google(image.labels.keys()),
+                own: None,
+                state: (),
+                name,
+            }
+        }))
+    }
+
+    async fn delete(c: &Client<'_, Self>, held: &Held<Self>) -> Call<()> {
+        c.remove(Collection::Image, &held.id).await
+    }
+}

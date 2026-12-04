@@ -1,0 +1,49 @@
+//! The subnets of a custom-mode network of no mark, which nothing declares: each is deleted
+//! before its network. An auto-mode network's subnets go with it.
+
+use super::{Found, GoogleCloud, Key, marked};
+use crate::engine::{Client, Held, Kind, Known, Listing};
+use crate::google_cloud::{Collection, last};
+use crate::http::Call;
+
+/// A subnet of a custom-mode network of no mark, by its region.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Subnetwork;
+
+impl Kind for Subnetwork {
+    type Provider = GoogleCloud;
+    type Key = Key;
+    type State = ();
+
+    const NAME: &'static str = "subnetwork";
+    const AFTER: &[&'static str] = &["network"];
+
+    async fn list(c: &Client<'_, Self>, _: &[(Key, Known<()>)]) -> Call<Listing<Self>> {
+        let networks = c.project_networks().await?;
+        let custom = networks.into_iter().filter(|network| {
+            marked(network.description.as_deref()).is_none()
+                && network.auto_create_subnetworks == Some(false)
+        });
+        c.sorted(custom.flat_map(|network| network.subnetworks).map(|link| {
+            let region = link
+                .split("/regions/")
+                .nth(1)
+                .and_then(|rest| rest.split('/').next())
+                .unwrap_or_default()
+                .to_owned();
+            let name = last(&link).to_owned();
+            Found {
+                location: Some(region),
+                mark: None,
+                google: false,
+                own: None,
+                state: (),
+                name,
+            }
+        }))
+    }
+
+    async fn delete(c: &Client<'_, Self>, held: &Held<Self>) -> Call<()> {
+        c.remove(Collection::Subnetwork, &held.id).await
+    }
+}
