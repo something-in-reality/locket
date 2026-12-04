@@ -1,6 +1,7 @@
 # The Cargo workspace through crane, on the toolchain rust-toolchain.toml names: the `workspace`
-# build that checks.nix and dev.nix take their crane library and arguments from; and on a Mac the
-# launcher launchd runs as the daemon `locket`.
+# build that checks.nix and dev.nix take their crane library and arguments from, with `binary`,
+# a workspace member's binary as a package; and on a Mac the launcher launchd runs as the daemon
+# `locket`.
 { inputs, ... }:
 {
   perSystem =
@@ -16,6 +17,10 @@
       craneLib = (inputs.crane.mkLib pkgs).overrideToolchain toolchain;
       inherit (pkgs.stdenv) hostPlatform;
 
+      # The release version. Cargo's is `0.0.0`, so a release leaves the lock and the manifests, and
+      # with them the dependency build, as they were.
+      version = "1.0.0";
+
       # The workspace's Cargo sources, the fixtures its tests read, and the compiler messages its
       # compile-fail tests expect.
       src = lib.fileset.toSource {
@@ -24,6 +29,8 @@
           (craneLib.fileset.commonCargoSources ../.)
           (lib.fileset.fileFilter (file: file.hasExt "stderr") ../core)
           ../core/nix/tests
+          ../core/declaration/tests
+          ../core/build/tests
         ];
       };
 
@@ -56,6 +63,35 @@
           }
         );
       };
+
+      # The workspace member `pname`'s binary, with `env` in its build environment, and its bash,
+      # fish and zsh completions, which the binary prints under `COMPLETE=<shell>`. `locket` takes
+      # `LOCKET_SOURCE = "path:${inputs.self}"`, the input `locket` of every flake it derives.
+      binary =
+        pname: env:
+        craneLib.buildPackage (
+          args
+          // {
+            inherit pname version;
+            env = args.env // env // { LOCKET_VERSION = version; };
+            cargoExtraArgs = "-p ${pname}";
+            doCheck = false;
+            nativeBuildInputs = args.nativeBuildInputs ++ [ pkgs.installShellFiles ];
+            postInstall = lib.optionalString (pkgs.stdenv.buildPlatform.canExecute hostPlatform) ''
+              installShellCompletion --cmd ${pname} \
+                --bash <(COMPLETE=bash $out/bin/${pname}) \
+                --fish <(COMPLETE=fish $out/bin/${pname}) \
+                --zsh <(COMPLETE=zsh $out/bin/${pname})
+            '';
+            meta = {
+              mainProgram = pname;
+              description = "Run your machines and accounts";
+              homepage = "https://github.com/something-in-reality/locket";
+              license = lib.licenses.mit;
+              platforms = lib.platforms.linux ++ lib.platforms.darwin;
+            };
+          }
+        );
     in
     {
       _module.args.workspace = {
@@ -64,10 +100,16 @@
           commonArgs
           args
           openssh
+          binary
           ;
       };
 
-      packages = lib.optionalAttrs hostPlatform.isDarwin {
+      packages = {
+        # A host's daemon, and the core's unit `builder`, which the core's NixOS modules run.
+        locket-daemon = binary "locket-daemon" { };
+        locket-builder = binary "locket-builder" { };
+      }
+      // lib.optionalAttrs hostPlatform.isDarwin {
         # The launcher, `bin/Locket`, its one file built by `launcher-nixpkgs`'s rustc alone, so
         # neither its store path nor its bytes change with the locket's nixpkgs or with locket.
         launcher =
