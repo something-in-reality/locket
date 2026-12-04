@@ -534,6 +534,7 @@ The options of "What a module states to the core", with these the core adds:
 | `systemd.services.<service>.secrets.<name> = "credential"` | The unit's `Credential<Unit>`, which the core sets as `locket` of each unit's service, placed at `/run/locket/units/<unit>` |
 | `locket.ingress.controller` | Set by the module that implements every host's ingress, on its host; an ingress while no host sets it is refused |
 | `locket.builder.enable`, `locket.builder.package` | The core's unit `builder`, the service `locket-builder`, on NixOS or a Mac; it builds for its host's platform |
+| `locket.requires.records.*.value = { public-key = "<name>"; }` | A record of the public key of the host's `ed25519` secret `<name>`, as a DKIM record publishes it (`provider::Value::PublicKey`); `build::Flake::required` derives the key into `provider::Host::public_keys`, and the provider writes the record's text |
 | `locket.secrets.<name>` | A user's secret, `true` or `{ path; }` |
 | `locket.gateway.enable` | The host is the edge: the module `gateway` sets `locket.ingress.controller` and runs the unit `gateway`; see "Gateway" |
 
@@ -543,8 +544,9 @@ and hands each module `systems`, every host's system by name. Each host's toplev
 `secrets`, `inputs`, `sources`, and on NixOS `mounts` and `persistence`. A refusal is an
 assertion, evaluated by the toplevel and by `configuration.json` alike (`lib.asserts.checkAssertWarn`),
 on either class: a unit name or prefix out of its grammar, two units of one service, an ingress to
-a unit the host lacks, an unimplemented ingress, a host whose platform no builder has, and each
-module's own.
+a unit the host lacks, an unimplemented ingress, a host whose platform no builder has, a record of
+the public key of no service's `ed25519` secret, and each module's own. Every NixOS host's firewall
+admits its endpoint's UDP port, `net::PORT`, so its required ports hold it.
 
 ### Secrets
 
@@ -576,7 +578,8 @@ on a Mac), which follows the log, switches the host and reports what it runs.
 One way for each place a host runs: a Mac by `deploy` on it, a machine of its own from
 `locket build image`, a guest by `deploy` on its Mac, a cloud host by `deploy`'s accounts section
 (`core/deploy/src/create.rs`). A new NixOS host boots the base image and converges from it, unless
-it is the bootstrap; images are `build`'s.
+it is the bootstrap: the first store host, or a host no other host builds for
+(`build::boots_own_image`); images are `build`'s.
 
 A guest is a host whose `machine = { hypervisor = { host, memory, disk } }` names its Mac
 (`hypervisor::Guest`). Its Mac alone makes and reaches it (`hypervisor::Hypervisor`): the disk is

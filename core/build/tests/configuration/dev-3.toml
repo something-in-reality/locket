@@ -1,5 +1,6 @@
 name = "dev-3"
 system = "aarch64-linux"
+port = 23566
 state-version = "26.11"
 modules = ["modules/default/ssh", "modules/default/time.nix", "modules/nixos/firewall.nix", "modules/nixos/openssh.nix", "modules/nixos/tuning.nix", "modules/dev-3/console.nix", "modules/dev-3/edge.nix", "modules/dev-3/relay", "modules/shell/tmux.nix", "modules/shell/zsh", "users/dyl"]
 users = ["dyl"]

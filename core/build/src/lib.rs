@@ -42,7 +42,7 @@
 //! | Image | Carries | Booted by |
 //! |---|---|---|
 //! | Base ([`Flake::base_image`]) | No host: the same for every host of its platform and state version | A new NixOS host the locket can deliver a system to |
-//! | Own ([`Flake::image`]) | The host's whole system | A host that must run before any other can build for it |
+//! | Own ([`Flake::image`]) | The host's whole system | A host that must run before any other can build for it: the first store host, and a host no other builds for ([`boots_own_image`]) |
 //!
 //! An image carries no credential until [`Image::stamp`] writes it into a copy's ESP; otherwise
 //! the system takes it at boot from the file `locket` of a FAT volume labelled `locket`
@@ -57,6 +57,6 @@ mod system;
 
 pub use error::{Error, Result};
 pub use flake::{Evaluate, Flake};
-pub use image::{Image, volume};
+pub use image::{Image, boots_own_image, volume};
 pub use inputs::{FLAKE, FLAKE_LOCK, InputName, Moved, Update, source, update};
 pub use system::{Mount, Persistence, SecretKind, System, Unit};

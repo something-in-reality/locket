@@ -8,8 +8,8 @@
 # A refusal is an assertion, in locket's words, which both the toplevel and this file evaluate, on
 # either class: a unit's name or prefix out of their grammar, two units of one service, an ingress
 # to a unit the host has not, an ingress no host of the locket implements, read of every host's
-# `locket.ingress.controller` through `systems`, and a host whose platform no host's
-# `locket.builder.enable` builds for; and each module's own, the gateway's among them.
+# `locket.ingress.controller` through `systems`, a host whose platform no host's
+# `locket.builder.enable` builds for, a record publishing the key of no service's `ed25519` secret; and each module's own, the gateway's among them.
 { source }:
 {
   config,
@@ -69,7 +69,20 @@ let
   builder =
     lib.optional (cfg.name != null && !built)
       "missing builder of platform `${cfg.system}` for host `${cfg.name}`\nhelp: set `locket.builder.enable` on a host of that platform";
-  refusals = names ++ prefixes ++ services ++ targets ++ ingress ++ builder;
+  # A record that publishes a public key names a signing key a service of the host reads.
+  keys =
+    map
+      (
+        record:
+        "unknown signing key `${record.value.public-key}` of record `${record.type} ${record.name}`\nhelp: read it as `systemd.services.<service>.secrets.${record.value.public-key} = \"ed25519\"`"
+      )
+      (
+        lib.filter (
+          record:
+          record.value ? public-key && cfg.opened.services.${record.value.public-key} or null != "ed25519"
+        ) cfg.requires.records
+      );
+  refusals = names ++ prefixes ++ services ++ targets ++ ingress ++ builder ++ keys;
   revision = input: input.shortRev or input.narHash or "";
   paths = cfg.modules ++ map (file: file.source) cfg.files;
 in

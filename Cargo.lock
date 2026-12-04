@@ -558,6 +558,7 @@ dependencies = [
  "fscommon",
  "identity",
  "log 0.0.0",
+ "net",
  "nix 0.0.0",
  "provider",
  "serde",
@@ -1159,6 +1160,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "toml",
+ "trybuild",
  "zeroize",
 ]
 

@@ -37,18 +37,20 @@ pub enum Error {
         /// What it states.
         source: Box<Error>,
     },
+    /// The locket refused: the key is not its own.
+    #[error(transparent)]
+    Declaration(#[from] declaration::Error),
     /// nix refused.
     #[error(transparent)]
     Nix(#[from] nix::Error),
     /// The locket's file states no `state-version` of a class it has hosts of.
-    #[error("missing `state-version` of class `{class}` in `{}`", .file.display())]
+    #[error("missing `state-version` in `{}`", .file.display())]
     StateVersion {
         /// The locket's file.
         file: PathBuf,
-        /// The first class without one.
-        class: declaration::Class,
-        /// The newest its module system states, which a locket new to the class takes.
-        newest: declaration::StateVersion,
+        /// Each class without one, with the newest its module system states, which a locket
+        /// new to the class takes.
+        classes: Vec<(declaration::Class, declaration::StateVersion)>,
     },
     /// A system's `configuration.json` states a value out of its grammar.
     #[error("invalid {expected} `{found}`")]
@@ -105,10 +107,16 @@ impl Error {
     #[must_use]
     pub fn help(&self) -> Option<String> {
         match self {
-            Error::StateVersion { class, newest, .. } => Some(format!(
-                "a class's is the release its first hosts were installed with; a locket new to \
-                 the class takes the newest, `{class} = {newest}` in `[locket] state-version`"
-            )),
+            Error::StateVersion { classes, .. } => {
+                let mut help = String::from(
+                    "a class's is the release its first hosts were installed with, and a locket \
+                     new to the class takes the newest; add to `[locket] state-version`",
+                );
+                for (class, newest) in classes {
+                    help.push_str(&format!("\n  {class} = {newest}"));
+                }
+                Some(help)
+            }
             _ => None,
         }
     }

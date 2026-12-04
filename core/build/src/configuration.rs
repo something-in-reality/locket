@@ -8,7 +8,7 @@ use provider::Table;
 use serde::Serialize;
 
 /// What `lib.compose` reads of one host, the read-only options under `locket`: its name, its
-/// platform, its state version, the parts it takes, its users, the files it links to their store
+/// platform, the UDP port its endpoint binds, its state version, the parts it takes, its users, the files it links to their store
 /// copies, every secret it may read, its locket's membership, where a driver makes it its
 /// `machine` table, and on the first store host the log's sealed seed.
 ///
@@ -20,6 +20,7 @@ pub(crate) struct Configuration {
     #[serde(skip_serializing_if = "Option::is_none")]
     name: Option<Name>,
     system: Platform,
+    port: u16,
     state_version: StateVersion,
     modules: Vec<String>,
     users: Vec<UserName>,
@@ -40,6 +41,7 @@ impl Configuration {
         Configuration {
             name: Some(host.name().clone()),
             system: host.system(),
+            port: net::PORT,
             state_version,
             modules: host.modules().to_vec(),
             users: host.users().to_vec(),
@@ -56,6 +58,7 @@ impl Configuration {
         Configuration {
             name: None,
             system,
+            port: net::PORT,
             state_version,
             modules: Vec::new(),
             users: Vec::new(),

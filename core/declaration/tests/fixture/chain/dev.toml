@@ -3,6 +3,7 @@
 # module that implements ingress; `dev-5`, whose module `web` states a unit, what it requires of
 # the world and its ingress; and `local-server`, of another architecture, the second store host.
 # `laptop`, `dev-5` and `local-server` each build for their platform, through the module `builder`.
+# The module `zone` states what the locket requires beside its hosts.
 #
 # Each module is a folder of parts, each a `.nix` file or a directory with its `default.nix`.
 # A part of `modules/dev-3` and of `modules/shell`, and `users/dyl`, each hold an own secret in
@@ -12,6 +13,7 @@
 nixpkgs       = "github:NixOS/nixpkgs/nixos-unstable"
 nix-darwin    = "github:nix-darwin/nix-darwin"
 state-version = { nixos = "26.11", darwin = 6 }
+modules       = ["zone"]
 
 [roles]
 store = ["dev-3", "local-server"]

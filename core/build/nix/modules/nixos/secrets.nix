@@ -193,7 +193,8 @@ in
               the host's services and across recreating the host, which no listed module may hold
               a file of; or `ed25519`, an Ed25519 signing key the host derives from its seed and
               the name in the same way, as an unencrypted PKCS#8 v1 PEM private key (RFC 8410),
-              whose public key a DKIM record publishes; or
+              whose public key a record `{ public-key = "<name>"; }` of `locket.requires.records`
+              publishes, as a DKIM record does; or
               `p256`, a P-256 ECDSA signing key the host derives in the same way, as an
               unencrypted PKCS#8 PEM private key; or `credential`, the `Credential<Unit>` of the
               unit whose service this is, which the host derives from its own, placed at

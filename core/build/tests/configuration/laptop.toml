@@ -1,5 +1,6 @@
 name = "laptop"
 system = "aarch64-darwin"
+port = 23566
 state-version = 6
 modules = ["modules/default/ssh", "modules/default/time.nix", "modules/darwin/dock.nix", "modules/laptop/computer", "modules/inputs/alt", "modules/shell/tmux.nix", "modules/shell/zsh", "modules/builder/builder.nix", "users/sam", "users/dyl"]
 users = ["sam", "dyl"]

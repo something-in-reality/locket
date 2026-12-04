@@ -1,0 +1,9 @@
+{
+  "records": [
+    {
+      "name": "_dmarc.example.com",
+      "type": "TXT",
+      "value": "v=DMARC1; p=reject"
+    }
+  ]
+}

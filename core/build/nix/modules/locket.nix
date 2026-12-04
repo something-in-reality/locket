@@ -48,6 +48,10 @@ in
         type = types.str;
         description = "The host's platform.";
       };
+      port = mkOption {
+        type = types.port;
+        description = "The UDP port the host's endpoint binds, `net::PORT`.";
+      };
       state-version = mkOption {
         type = types.either types.str types.ints.positive;
         description = "The state version of the host's class, as `[locket] state-version` states it.";
