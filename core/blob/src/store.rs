@@ -101,6 +101,9 @@ pub struct Store {
     downloader: Downloader,
     /// The directory of an on-disk store, whose disk bounds what a fetch writes.
     dir: Option<PathBuf>,
+    /// The bytes a test's disk has free, in place of the disk's own.
+    #[cfg(test)]
+    room: Option<u64>,
     /// What the collector of an on-disk store reads, until the store closes or its last handle
     /// drops.
     protection: Arc<Mutex<Option<Protection>>>,
@@ -158,6 +161,8 @@ impl Store {
             endpoint: endpoint.clone(),
             downloader: blobs.downloader(endpoint.get_ref()),
             dir,
+            #[cfg(test)]
+            room: None,
             protection: Arc::default(),
         }
     }
@@ -413,6 +418,10 @@ impl Store {
 
     /// Returns the bytes available to this process on the store's disk, `u64::MAX` in memory.
     fn available(&self) -> Result<u64> {
+        #[cfg(test)]
+        if let Some(room) = self.room {
+            return Ok(room);
+        }
         let Some(dir) = &self.dir else {
             return Ok(u64::MAX);
         };
@@ -776,6 +785,39 @@ mod tests {
         let held = store.add_slice(blob).temp_tag().await.expect("a blob");
         (endpoint.router().accept(ALPN, store).spawn(), held)
     }
+
+    /// The bytes free on the disk of [`a_blob_that_cannot_fit_is_refused`]'s store.
+    const ROOM: usize = 4 << 20;
+
+    // A blob larger than the disk's free space is refused as full once its size arrives, rather
+    // than waited for.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_blob_that_cannot_fit_is_refused() {
+        let network = Loopback::default();
+        let mut large = vec![0; 3 * ROOM];
+        blake3::Hasher::new_keyed(&[1; 32])
+            .finalize_xof()
+            .fill(&mut large);
+        let provider = endpoint(2, &network).await;
+        let (router, _held) = provide(provider, &large).await;
+        let dir = tempfile::tempdir().expect("a directory");
+        let host = endpoint(1, &network).await;
+        let mut store = Store::open_with(dir.path(), INTERVAL, &host)
+            .await
+            .expect("a store");
+        store.room = Some(ROOM as u64);
+        let content = HashAndFormat::raw(Hash::new(&large));
+        let fetched = store.fetch(content, [router.endpoint().id()]).await;
+        assert!(
+            matches!(fetched, Err(Error::Full { needed, available: ROOM_U64, .. }) if needed > ROOM_U64),
+            "{fetched:?}"
+        );
+        router.shutdown().await.expect("the router stops");
+        ProtocolHandler::shutdown(&store).await;
+    }
+
+    /// [`ROOM`] as the disk counts it.
+    const ROOM_U64: u64 = ROOM as u64;
 
     /// Binds an endpoint under the key of `seed` on `network`.
     async fn endpoint(seed: u8, network: &Loopback) -> Endpoint {
