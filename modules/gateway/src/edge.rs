@@ -28,8 +28,7 @@ use crate::config::Route;
 use crate::tls::{self, Configs};
 use crate::{Backend, Config, DnsName, HTTP, TCP, Tcp, tcp};
 
-/// The pause after a failed accept, as in axum's `serve`: the error is most often a full table of
-/// file descriptors, which a pause lets drain.
+/// The pause after a failed accept, most often of a full file descriptor table.
 const ACCEPT_ERROR: Duration = Duration::from_secs(1);
 
 /// The headers of one connection, which a proxy does not forward (RFC 9110, 7.6.1).
@@ -51,13 +50,13 @@ const CHALLENGE: HeaderName = HeaderName::from_static("x-iroh-challenge");
 /// The header of the answer to iroh's captive portal challenge.
 const RESPONSE: HeaderName = HeaderName::from_static("x-iroh-response");
 
-/// An error of a body or an exchange the edge forwards: its source's.
+/// An error of a body or an exchange the edge forwards.
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 /// A body as the edge streams it.
 type Body = UnsyncBoxBody<Bytes, BoxError>;
 
-/// The edge on its ports. Clones share it.
+/// The edge, serving its ports. Clones share it.
 #[derive(Debug, Clone)]
 pub(crate) struct Edge(Arc<Shared>);
 
@@ -70,9 +69,8 @@ struct Shared {
     connected: watch::Receiver<Option<Arc<Connected>>>,
 }
 
-/// The edge's place in the locket once its unit's client has connected: the topology its
-/// backends resolve in, the admission the relay asks, and a pool of connections of each protocol
-/// it forwards on.
+/// The edge's view of the locket once its unit's client has connected: the topology its backends
+/// resolve in, the admission the relay asks, and a connection pool per protocol it forwards on.
 #[derive(Debug)]
 pub(crate) struct Connected {
     topology: watch::Receiver<Topology>,
@@ -82,7 +80,7 @@ pub(crate) struct Connected {
 }
 
 impl Connected {
-    /// Returns the place of `client`.
+    /// Returns the view of `client`.
     pub(crate) fn new(client: &Client) -> Connected {
         let endpoint = client.endpoint().get_ref();
         let mut options = connection_pool::Options::default();
@@ -111,7 +109,7 @@ impl Connected {
 impl Edge {
     /// Returns the edge of `config`, terminating TLS by `certificates`, passing the relay's
     /// connections to `relay`, its HTTPS port on 127.0.0.1, and reaching the locket once
-    /// `connected` holds the unit's place in it.
+    /// `connected` holds the unit's view of it.
     pub(crate) fn new(
         config: Arc<Config>,
         certificates: Configs,
@@ -126,7 +124,7 @@ impl Edge {
         }))
     }
 
-    /// Returns the unit's place in the locket, or `None` while its client connects.
+    /// Returns the unit's view of the locket, or `None` while its client connects.
     fn connected(&self) -> Option<Arc<Connected>> {
         self.0.connected.borrow().clone()
     }
@@ -148,8 +146,8 @@ impl Edge {
         }
     }
 
-    /// Serves `tcp`, from `client` to `port`, by its route: its ClientHello's name read first
-    /// where the port's routing needs it.
+    /// Serves `tcp`, from `client` to `port`, by its route, reading its ClientHello's name first
+    /// where the port routes by name.
     async fn connection(self, port: u16, tcp: TcpStream, client: SocketAddr) {
         let edge = match tcp.local_addr() {
             Ok(local) => SocketAddr::new(local.ip().to_canonical(), port),

@@ -1,32 +1,25 @@
-//! The locket's edge: HTTPS and TCP from outside the locket to the units and loopback ports each
-//! host's ingress states.
+//! The locket's gateway: HTTPS and TCP from outside the locket to the units and loopback ports
+//! each host's `locket.ingress` states.
 //!
-//! [`Gateway`] is the program `locket-gateway`, the unit `gateway` of each host its NixOS module
-//! runs on. It reads one [`Config`], a file in its host's system, which makes it one of two:
+//! [`Gateway`] is the unit `gateway`, the program `locket-gateway`. Its [`Config`], a file in the
+//! host's system, makes it one of two:
 //!
-//! - The edge, the host that sets `locket.gateway.enable`, binds 80, 443 and each TCP ingress's
-//!   port ([`Gateway::ports`]). On 443 it terminates TLS for each HTTP ingress name with a
-//!   certificate by ACME ([`Certificates`]) and forwards each request as HTTP/1.1, on one
-//!   bidirectional stream, to the unit the name's ingress states, on [`HTTP`], with `Forwarded`
-//!   naming the client. Port 80 redirects to HTTPS. A TCP ingress with `implicit-tls` is routed
-//!   by its ClientHello's name, untouched; a plain one by its port alone. Each goes to the
-//!   forwarder of its host on [`TCP`], or, for the edge's own host, to its loopback port.
-//! - A forwarder, on every other host with a TCP ingress, serves [`TCP`] to the edge's unit
-//!   alone: each stream opens with a PROXY protocol version 2 header naming the client, the
-//!   edge's port and, as `PP2_TYPE_AUTHORITY`, the ingress's name, and is delivered behind that
-//!   header to the ingress's port on 127.0.0.1, which trusts it there.
+//! - The edge, on the host that sets `locket.gateway.enable`, binds 80, 443 and each TCP
+//!   ingress's port ([`Gateway::ports`]). It terminates TLS on 443 with a certificate by ACME for
+//!   each HTTP ingress name ([`Certificates`]) and forwards each request on [`HTTP`] to the unit
+//!   the name's ingress states; 80 redirects to HTTPS. A TCP ingress goes to its host's forwarder
+//!   on [`TCP`], or to the loopback port of the edge's own host.
+//! - A forwarder, on every other host with a TCP ingress, serves [`TCP`] to the edge's unit alone
+//!   and delivers each stream to the ingress's port on 127.0.0.1 behind a PROXY protocol version 2
+//!   header naming the client.
 //!
-//! The edge that states [`Config::relay`] runs the locket's relay, iroh's relay server, in its
-//! own process: reached on 443 by its name, with its QUIC address discovery on its UDP port and
-//! iroh's captive portal answer on 80, under the edge's certificate of the name, admitting the
-//! locket's principals alone ([`Gateway::serve`]). The edge serves from the start, while its
-//! unit's client connects through that relay; what needs nothing of the locket, the relay and
-//! the edge's own host's TCP ingress, is reached meanwhile. Every unit a [`Backend`] names
-//! resolves to its endpoint in the newest `Declaration`'s topology as each connection arrives. The gateway keeps no state but its certificates, a cache
-//! in its state directory: lost, they are issued again.
+//! An edge with [`Config::relay`] also runs the locket's relay, iroh's relay server, in the
+//! gateway's process ([`Gateway::serve`]). A [`Backend`] resolves to its endpoint in the newest
+//! `Declaration`'s topology as each connection arrives. The edge's only state is its
+//! certificates, cached in its state directory.
 //!
-//! The library holds no process-wide state: `main` reads the configuration, binds the ports,
-//! names the state directory and the unit's credential, and hands each to [`Gateway`].
+//! `edge` serves the edge's ports, `tcp` the forwarder, `relay` the relay's admission, `tls` the
+//! ClientHello and the certificates, and `config` the configuration and the route of a connection.
 //!
 //! # Examples
 //!
@@ -80,8 +73,8 @@ pub const HTTP: Alpn = Alpn::from_static("locket/http/1");
 /// bidirectional stream per connection, opening with its PROXY protocol version 2 header.
 pub const TCP: Alpn = Alpn::from_static("locket/tcp/1");
 
-/// The unit `gateway` of a host: the edge, or a forwarder, by whether [`Config::edge`] names
-/// another unit.
+/// The unit `gateway` of a host: a forwarder where [`Config::edge`] names the edge's unit, else
+/// the edge.
 #[derive(Debug)]
 pub struct Gateway {
     config: Arc<Config>,
@@ -112,22 +105,18 @@ impl Gateway {
         self.config.http.keys().chain(relay)
     }
 
-    /// Serves until the newest `Declaration` no longer names the unit: each of `listeners`, the
-    /// socket bound to each port of [`Gateway::ports`], with each connection on its own task,
-    /// while each certificate of `certificates` is obtained and renewed; [`TCP`] on the unit's
-    /// endpoint, which serves a forwarder's ingress; and on the edge that runs it, the locket's
-    /// relay ([`Config::relay`]).
+    /// Serves until the newest `Declaration` no longer names the unit.
     ///
-    /// The relay is iroh's relay server in this process: its HTTPS on a port of 127.0.0.1, which
-    /// the edge passes each connection to 443 for the relay's name to, and its QUIC address
-    /// discovery on the relay's UDP port, both under the edge's certificate of the name. It
-    /// admits an endpoint by the unit's client's [`Admission::relays`](client::control::admission::Admission::relays),
-    /// a principal of the newest `Declaration` or an operator whose relay auth token is the
-    /// locket key's signature over its id, and the unit itself and the store hosts its credential
-    /// names, through which the client connects.
+    /// Each of `listeners`, bound to a port of [`Gateway::ports`], serves each connection on its
+    /// own task while each certificate of `certificates` is obtained and renewed. The unit's
+    /// endpoint serves [`TCP`] to the edge. On an edge with [`Config::relay`], the relay serves
+    /// HTTPS on a port of 127.0.0.1, to which the edge passes each connection to 443 for the
+    /// relay's name, and QUIC address discovery on the relay's UDP port. It admits the unit, the
+    /// store hosts its credential names, and whom the unit's client's
+    /// [`Admission::relays`](client::control::admission::Admission::relays) admits.
     ///
-    /// Everything serves from the start, while the client connects: the client is built by
-    /// `client` and connected again after a wait on any failure.
+    /// The ports serve from the start: the unit's client is built by `client` and connected
+    /// again after a wait on each failure.
     ///
     /// # Errors
     ///
@@ -193,8 +182,8 @@ impl Gateway {
     }
 }
 
-/// Returns the builder of the unit's client from `client`, again after a wait from `waits` while
-/// it fails, as while its credential cannot be read.
+/// Returns the builder of the unit's client from `client`, called again after a wait from
+/// `waits` while it fails.
 async fn build(
     client: &mut impl FnMut() -> client::Result<client::Builder>,
     waits: &mut Backoff,

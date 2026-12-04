@@ -1,5 +1,5 @@
-//! TLS at the edge: the name a ClientHello asks for, and on 443 [`Certificates`], one per HTTP
-//! ingress name by ACME.
+//! TLS at the edge: the name a ClientHello asks for, and [`Certificates`], one per HTTP ingress
+//! name by ACME.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -29,7 +29,7 @@ pub(crate) const HANDSHAKE: Duration = Duration::from_secs(10);
 /// The protocols an HTTPS connection speaks, in the edge's order of preference.
 const PROTOCOLS: [&[u8]; 2] = [b"h2", b"http/1.1"];
 
-/// A connection whose first bytes were read for its ClientHello, which it reads again first.
+/// A connection that replays the bytes read for its ClientHello before the rest.
 pub(crate) type Replayed = Join<Chain<Cursor<Vec<u8>>, OwnedReadHalf>, OwnedWriteHalf>;
 
 /// The TLS configuration of each name, by name.
@@ -63,7 +63,7 @@ impl Certificates {
     }
 
     /// Returns the certificates of `names`, each from a test CA of its own, with the roots that
-    /// trust them: the ACME state loads each from its cache and reaches no directory.
+    /// trust them; no ACME directory is reached.
     ///
     /// # Panics
     ///
@@ -120,7 +120,7 @@ impl Certificates {
 ///
 /// # Errors
 ///
-/// An I/O error for a handshake that fails or takes too long.
+/// The I/O error of a handshake that fails or times out.
 pub(crate) async fn accept(
     config: Arc<ServerConfig>,
     stream: Replayed,
@@ -132,11 +132,11 @@ pub(crate) async fn accept(
 }
 
 /// Reads `tcp`'s ClientHello within [`HANDSHAKE`], returning the name it asks for in lowercase,
-/// if any, and the connection, which reads what was read again before the rest.
+/// if any, and the connection, replaying what was read.
 ///
 /// # Errors
 ///
-/// An I/O error for a connection that ends, takes too long, or opens with no ClientHello.
+/// The I/O error of a connection that ends, times out, or opens with no ClientHello.
 pub(crate) async fn hello(tcp: TcpStream) -> io::Result<(Option<String>, Replayed)> {
     let (mut reader, writer) = tcp.into_split();
     let mut read = Vec::new();
@@ -177,8 +177,8 @@ fn replay(read: Vec<u8>, reader: OwnedReadHalf, writer: OwnedWriteHalf) -> Repla
     tokio::io::join(Cursor::new(read).chain(reader), writer)
 }
 
-/// Obtains `name`'s certificate by its ACME `state`, and renews it, while polled: each step
-/// logged, a failed order retried on the state's own backoff.
+/// Obtains and renews `name`'s certificate by its ACME `state` while polled, logging each event;
+/// the state retries a failed order on its own backoff.
 pub(crate) async fn obtain(name: DnsName, mut state: AcmeState<io::Error>) {
     while let Some(event) = state.next().await {
         match event {

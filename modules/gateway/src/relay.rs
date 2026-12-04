@@ -18,10 +18,9 @@ use tracing::debug;
 use crate::config::Relay;
 use crate::edge::Connected;
 
-/// Starts the relay of `relay` under `tls`, the edge's TLS configuration of its name, admitting
-/// as `principals` does: its HTTPS on a port of 127.0.0.1, which the edge passes the relay's
-/// connections to, and its QUIC address discovery on `relay.quic` of every address, under the
-/// same certificate.
+/// Starts the relay of `relay`, admitting `principals`: HTTPS on a port of 127.0.0.1, which the
+/// edge passes the relay's connections to, and QUIC address discovery on `relay.quic` of every
+/// address, both under `tls`, the edge's TLS configuration of the relay's name.
 ///
 /// # Errors
 ///
@@ -34,7 +33,7 @@ pub(crate) async fn spawn(
     let mut tls = tls.clone();
     tls.alpn_protocols = vec![b"http/1.1".to_vec(), ACME_TLS_ALPN_NAME.to_vec()];
     let loopback = (Ipv4Addr::LOCALHOST, 0);
-    // The plain HTTP listener of the relay's captive portal, unreached: the edge answers it on 80.
+    // The relay's plain HTTP listener, never reached: the edge answers the captive portal on 80.
     let mut server = RelayConfig::new(loopback);
     server.tls = Some(TlsConfig::new(
         loopback,
@@ -47,11 +46,12 @@ pub(crate) async fn spawn(
     Server::spawn(config).await
 }
 
-/// Who the locket's relay admits: by the admission of the unit's client once it has connected
-/// ([`Admission::relays`]: a principal of the newest `Declaration`, or an operator whose relay
-/// auth token is the locket key's signature over its id), and before that by an admission of no
-/// `Declaration`, which admits such an operator alone; and at any time the unit itself and the
-/// store hosts its credential names, through which it connects.
+/// Who the locket's relay admits: the unit and the store hosts its credential names, through
+/// which it connects, and whom [`Admission::relays`] admits.
+///
+/// Once the unit's client has connected, its admission admits each principal of the newest
+/// `Declaration` and each operator whose relay auth token is the locket key's signature over its
+/// id; before, an admission of no `Declaration` admits such an operator alone.
 #[derive(Debug)]
 pub(crate) struct Principals {
     unit: EndpointId,
@@ -61,8 +61,8 @@ pub(crate) struct Principals {
 }
 
 impl Principals {
-    /// Returns the principals of the unit of `credential`, by its client's admission once
-    /// `connected` holds it.
+    /// Returns the principals of the unit of `credential`, admitted by the client's admission
+    /// once `connected` holds it.
     pub(crate) fn new(
         credential: &Credential<Unit>,
         connected: watch::Receiver<Option<Arc<Connected>>>,
