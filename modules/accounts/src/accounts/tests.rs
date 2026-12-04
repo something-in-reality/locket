@@ -340,7 +340,7 @@ async fn a_name_in_no_zone_is_unmet() {
     let plan = accounts.plan(&required).await.expect("a plan");
     let unmet = required.unmet([&plan]);
     let name = Requirement::Name {
-        host: Some(name("exeter")),
+        host: name("exeter"),
         name: outside,
     };
     assert!(unmet.contains(&name), "{unmet:?}");
@@ -386,12 +386,13 @@ async fn a_record_another_locket_marks_is_refused_and_the_rest_planned() {
         .await;
     let accounts = fakes.accounts(&root).await;
     let mut required = test_utils::required(&root, "development");
-    required.requirements = requirements(json!({
+    let records = requirements(json!({
         "records": [
             { "name": "012.dev", "type": "TXT", "value": "hello" },
             { "name": "www.012.dev", "type": "TXT", "value": "hello" },
         ],
     }));
+    host(&root, &mut required, "mail", "aarch64-linux", None, records);
     let plan = accounts.plan(&required).await.expect("a plan");
     let [refused] = &plan.refused[..] else {
         panic!("one object refused: {:?}", plan.refused);
@@ -424,9 +425,10 @@ async fn an_apply_makes_what_is_still_planned() {
     let root = root();
     let accounts = fakes.accounts(&root).await;
     let mut required = test_utils::required(&root, "development");
-    required.requirements = requirements(json!({
+    let records = requirements(json!({
         "records": [{ "name": "012.dev", "type": "TXT", "value": "hello" }],
     }));
+    host(&root, &mut required, "mail", "aarch64-linux", None, records);
     let mut stale = accounts.plan(&required).await.expect("a plan");
     stale
         .changes
@@ -442,7 +444,7 @@ async fn an_apply_makes_what_is_still_planned() {
             "success": true, "errors": [], "messages": [],
             "result": { "id": "r1", "type": "TXT", "name": "012.dev", "content": "hello",
                         "ttl": 1, "proxied": false,
-                        "comment": crate::mark::locket(&required.locket.id.to_z32()) },
+                        "comment": crate::mark::host(&required.locket.id.to_z32(), "mail") },
         })))
         .expect(1)
         .mount(&fakes.cloudflare)

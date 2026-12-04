@@ -1,4 +1,4 @@
-//! [`Requirements`]: what a host, or the locket beside its hosts, needs from outside the locket.
+//! [`Requirements`]: what a host needs from outside the locket.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -12,7 +12,7 @@ use serde_with::{DeserializeFromStr, SerializeDisplay};
 
 use crate::error::{Error, Result};
 
-/// What a host, or the locket beside its hosts, needs from outside the locket.
+/// What a host needs from outside the locket.
 ///
 /// Evaluation writes it as JSON into each host's `configuration.json` from `locket.requires` and
 /// `networking.firewall`; every field is absent when empty.

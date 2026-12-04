@@ -8,12 +8,11 @@ use nix::FileSystemObject;
 use crate::error::{Error, Result};
 use crate::locket::Locket;
 use crate::manifest::{self, Document};
-use crate::tree::{self, Import, Root};
+use crate::tree::{self, Root};
 
 impl Locket {
     /// Returns each entry of `modules/` and `users/` that no locket of the chain names, by its
-    /// path relative to the top of the locket's directory: a module no host and no
-    /// `[locket] modules` lists, and a user no host lists.
+    /// path relative to the top of the locket's directory: a module or a user no host lists.
     ///
     /// # Errors
     ///
@@ -22,17 +21,11 @@ impl Locket {
     pub fn unnamed(&self) -> Result<Vec<PathBuf>> {
         let documents = documents(self.directory())?;
         let mut named = Vec::new();
-        for document in &documents {
-            named.extend(
-                document
-                    .locket
-                    .modules
-                    .iter()
-                    .map(|m| Import::Module(m).path()),
-            );
-            for host in document.hosts.values() {
-                named.extend(host.imports().map(|import| import.path()));
-            }
+        for host in documents
+            .iter()
+            .flat_map(|document| document.hosts.values())
+        {
+            named.extend(host.imports().map(|import| import.path()));
         }
         let entries = [Root::Modules, Root::Users].into_iter().flat_map(|root| {
             let root = Path::new(<&str>::from(root));

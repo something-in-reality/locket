@@ -170,7 +170,6 @@ fn required(hosts: impl IntoIterator<Item = Host>) -> Required {
             id: Seed::<Root>::generate().child(&name).id(),
             name,
         },
-        requirements: Requirements::default(),
         hosts: hosts
             .into_iter()
             .map(|host| (host.name.clone(), host))

@@ -22,9 +22,9 @@ fn template(name: Option<&Name>) -> String {
     format!(
         "[locket]\n{name}nixpkgs = \"github:NixOS/nixpkgs/nixos-unstable\"\n\
          # The release each class's first host is installed with; `deploy` tells it.\n\
-         # state-version = {{ nixos = \"26.11\" }}\n\n\
-         # [roles]\n\
-         # store = [\"server\"]  # holds the log and the blob store; the first leads the log\n\
+         # state-version = {{ nixos = \"26.11\" }}\n\
+         # The hosts that hold the log and the blob store; the first leads the log.\n\
+         # store   = [\"server\"]\n\
          #\n# [hosts.server]\n# system  = \"x86_64-linux\"\n\
          # modules = [\"base\"]\n# users   = [\"alice\"]\n"
     )
@@ -250,7 +250,7 @@ mod tests {
     }
 
     // A new locket's file names the locket where `locket.toml` must, and shows commented the
-    // state version, the store role and a host.
+    // state version, the store hosts and a host.
     #[test]
     fn template_renders() {
         expect![[r#"
@@ -259,9 +259,8 @@ mod tests {
             nixpkgs = "github:NixOS/nixpkgs/nixos-unstable"
             # The release each class's first host is installed with; `deploy` tells it.
             # state-version = { nixos = "26.11" }
-
-            # [roles]
-            # store = ["server"]  # holds the log and the blob store; the first leads the log
+            # The hosts that hold the log and the blob store; the first leads the log.
+            # store   = ["server"]
             #
             # [hosts.server]
             # system  = "x86_64-linux"

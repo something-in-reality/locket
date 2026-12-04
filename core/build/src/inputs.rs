@@ -2,13 +2,14 @@
 //!
 //! `[locket]` states `nixpkgs` and `nix-darwin`, the input `locket` is the locket [`source`], and
 //! a part states its own as `inputs.<name> = "<flake reference>";`; one name holds one reference
-//! across the locket. [`lock`] writes `flake.nix` in a scratch directory and has nix lock it; the
-//! lock shows which inputs each input declares, and so which follow the locket's. The locket keeps
-//! the lock beside its file, as `locket.lock` or `chain/<name>.lock`.
+//! across the locket. [`lock`] writes `flake.nix` in a scratch directory and has nix lock it,
+//! starting from the lock the locket keeps beside its file, as `locket.lock` or
+//! `chain/<name>.lock`; the lock shows which inputs each input declares, and so which follow the
+//! locket's. [`update`] and [`write_lock`] write the kept lock; nothing else does.
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use declaration::Locket;
@@ -287,6 +288,49 @@ fn read_lock(path: &Path) -> Result<Option<LockFile>> {
         })
 }
 
+/// The locket's flake as nix locked it in a scratch directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Locked {
+    /// `flake.nix`.
+    pub(crate) flake: String,
+    /// `flake.lock`.
+    pub(crate) lock: Vec<u8>,
+}
+
+impl Locked {
+    /// Returns the flake as a directory: `flake.nix` and `flake.lock`.
+    pub(crate) fn directory(&self) -> Directory {
+        let regular = |contents: &[u8]| FileSystemObject::Regular {
+            executable: false,
+            contents: contents.to_vec(),
+        };
+        BTreeMap::from([
+            (OsString::from(FLAKE), regular(self.flake.as_bytes())),
+            (OsString::from(FLAKE_LOCK), regular(&self.lock)),
+        ])
+    }
+}
+
+/// Returns the path of the lock `declaration` keeps beside its file.
+fn kept(declaration: &Locket) -> PathBuf {
+    declaration
+        .top()
+        .join(declaration::lock(declaration.file()))
+}
+
+/// Writes `lock` as the lock `declaration` keeps beside its file, where it differs.
+///
+/// # Errors
+///
+/// [`Error::Io`] when the kept lock fails to read or write.
+pub(crate) fn write_lock(declaration: &Locket, lock: &[u8]) -> Result<()> {
+    let kept = kept(declaration);
+    if file::optional(fs_err::read(&kept))?.as_deref() != Some(lock) {
+        fs_err::write(&kept, lock)?;
+    }
+    Ok(())
+}
+
 /// The list of modules [`INPUTS`] reads, as TOML.
 #[derive(serde::Serialize)]
 struct Modules<'a> {
@@ -294,15 +338,14 @@ struct Modules<'a> {
 }
 
 /// Derives the flake of `locket` for the locket source `source`, writes it in a scratch
-/// directory, and has nix lock it there into `flake.lock`, locking again the inputs `update`
-/// names; keeps the lock beside the locket's file when it changed, and returns both files by
-/// name, the locket's flake.
+/// directory beside a copy of the lock the locket keeps, and has nix lock it there into
+/// `flake.lock`, locking again the inputs `update` names.
 ///
-/// The inputs are `[locket]`'s and those stated by the parts the hosts and `[locket] modules`
-/// take, read by one evaluation over the declaration on disk; nix drops an input no part states
-/// from the lock. An input follows a locket input only where the lock shows it declares one; when
-/// the lock shows other follows than the flake it locked, as for a new input, the flake is written
-/// and locked again with them.
+/// The inputs are `[locket]`'s and those stated by the parts the hosts take, read by one
+/// evaluation over the declaration on disk; nix drops an input no part states from the lock. An
+/// input follows a locket input only where the lock shows it declares one; when the lock shows
+/// other follows than the flake it locked, as for a new input, the flake is written and locked
+/// again with them. The lock the locket keeps is read and never written.
 ///
 /// # Errors
 ///
@@ -310,13 +353,11 @@ struct Modules<'a> {
 /// stated with two references, [`Error::Nix`] when a part fails to evaluate or nix fails to lock
 /// the flake, as it does for a name `update` holds that is no input, [`Error::Lock`] when
 /// the lock fails to parse, and [`Error::Io`] when a file fails to read or write.
-async fn lock(declaration: &Locket, source: &FlakeRef, update: &Update) -> Result<Directory> {
+async fn lock(declaration: &Locket, source: &FlakeRef, update: &Update) -> Result<Locked> {
     let infrastructure = fs_err::canonicalize(declaration.top())?;
-    let kept = infrastructure.join(declaration::lock(declaration.file()));
     let modules: BTreeSet<&str> = declaration
         .hosts()
         .flat_map(declaration::Host::modules)
-        .chain(declaration.modules())
         .map(String::as_str)
         .collect();
     let modules = toml::to_string(&Modules { modules }).expect("a list of paths is TOML");
@@ -379,8 +420,7 @@ async fn lock(declaration: &Locket, source: &FlakeRef, update: &Update) -> Resul
     let dir = fs_err::canonicalize(scratch.path())?;
     let path = dir.join(FLAKE);
     let lock_path = dir.join(FLAKE_LOCK);
-    let before = file::optional(fs_err::read(&kept))?;
-    if let Some(bytes) = &before {
+    if let Some(bytes) = file::optional(fs_err::read(kept(declaration)))? {
         fs_err::write(&lock_path, bytes)?;
     }
     let flake = |lock: Option<&LockFile>| {
@@ -404,37 +444,28 @@ async fn lock(declaration: &Locket, source: &FlakeRef, update: &Update) -> Resul
         fs_err::write(&path, &text)?;
         reference.lock().await?;
     }
-    let lock_bytes = fs_err::read(&lock_path)?;
-    if before.as_ref() != Some(&lock_bytes) {
-        fs_err::write(&kept, &lock_bytes)?;
-    }
-    let regular = |contents: Vec<u8>| FileSystemObject::Regular {
-        executable: false,
-        contents,
-    };
-    Ok(BTreeMap::from([
-        (OsString::from(FLAKE), regular(text.into_bytes())),
-        (OsString::from(FLAKE_LOCK), regular(lock_bytes)),
-    ]))
+    Ok(Locked {
+        flake: text,
+        lock: fs_err::read(&lock_path)?,
+    })
 }
 
-/// Locks the locket's flake as [`lock`] does, locking again the inputs `update` names, and
-/// returns each input whose locked revision changed, in the order of their names.
+/// Locks the locket's flake as [`lock`] does, locking again the inputs `update` names, writes the
+/// lock beside the locket's file, and returns each input whose locked revision changed, in the
+/// order of their names.
 ///
 /// # Errors
 ///
-/// Each error of [`lock`].
+/// Each error of [`lock`], and of [`write_lock`].
 pub async fn update(
     declaration: &Locket,
     source: &FlakeRef,
     update: &Update,
 ) -> Result<Vec<Moved>> {
-    let lock_path = declaration
-        .top()
-        .join(declaration::lock(declaration.file()));
-    let before = read_lock(&lock_path)?;
-    lock(declaration, source, update).await?;
-    let after = read_lock(&lock_path)?;
+    let before = read_lock(&kept(declaration))?;
+    let locked = lock(declaration, source, update).await?;
+    write_lock(declaration, &locked.lock)?;
+    let after = read_lock(&kept(declaration))?;
     let revisions = |lock: &Option<LockFile>| {
         lock.as_ref().map_or_else(BTreeMap::new, |lock| {
             lock.revisions()
@@ -461,7 +492,7 @@ pub async fn update(
 /// # Errors
 ///
 /// Each error of [`lock`].
-pub(crate) async fn locked(declaration: &Locket, source: &FlakeRef) -> Result<Directory> {
+pub(crate) async fn locked(declaration: &Locket, source: &FlakeRef) -> Result<Locked> {
     lock(declaration, source, &Update::default()).await
 }
 

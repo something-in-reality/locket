@@ -4,8 +4,9 @@
 //! A guest is a host whose `machine = { hypervisor = { host, memory, disk } }` names its Mac
 //! ([`Guest`]). The Mac's system runs it: its darwin module (`nix/darwin.nix`) writes the
 //! hypervisor's file of each guest, `<name>.toml` in [`Hypervisor::GUESTS`], and a launchd agent
-//! that runs the guest once its disk exists. The guest's NixOS module (`nix/module.nix`) imports
-//! the hypervisor's guest module and states its devices and the folders it shares with its Mac.
+//! that runs the guest once its disk exists, every guest with the same devices. The guest's NixOS
+//! module (`nix/module.nix`) imports the hypervisor's guest module and mounts the home of its
+//! Mac's primary user.
 //!
 //! The driver acts on the guest's Mac through commands, each run as this process's user in its
 //! home: on the Mac itself as this machine's processes, and from any other machine over the

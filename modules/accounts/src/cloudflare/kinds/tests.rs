@@ -18,7 +18,7 @@ use crate::google_cloud::{self, AddressState};
 use crate::http::{Failure, Refusal};
 use crate::locket::Locket;
 use crate::resend::{self, Resend};
-use crate::test_utils::{self, answered, requirements, root, table};
+use crate::test_utils::{self, answered, root, table};
 
 const TOKEN: &str = "cloudflare-test-token";
 const ACCOUNT: &str = "0123456789abcdef0123456789abcdef";
@@ -31,7 +31,7 @@ fn id() -> String {
 /// The mapping of the locket `dev`, which requires nothing.
 fn mapped() -> Locket {
     let files = test_utils::files(&[("cloudflare", "012.dev", "")]);
-    Locket::new(&dev(json!([]), None), &files, &root()).expect("mapped")
+    Locket::new(&dev(None), &files, &root()).expect("mapped")
 }
 
 fn token() -> SecretString {
@@ -293,12 +293,11 @@ fn record_content_is_normalised_by_type() {
     }
 }
 
-/// What the locket `dev` requires: `records` beside its hosts, and the host `mail`, a machine of
-/// `acme-infra` where `cloud`, requiring `requirements`.
-fn dev(records: Json, mail: Option<(Json, bool)>) -> Required {
+/// What the locket `dev` requires: of its host `mail`, a machine of `acme-infra` where `cloud`,
+/// `requirements`.
+fn dev(mail: Option<(Json, bool)>) -> Required {
     let root = root();
     let mut required = test_utils::required(&root, "dev");
-    required.requirements = requirements(json!({ "records": records }));
     if let Some((requirements, cloud)) = mail {
         let machine = cloud.then(|| {
             table(
@@ -320,7 +319,7 @@ fn dev(records: Json, mail: Option<(Json, bool)>) -> Required {
     required
 }
 
-/// The mark of what the locket `dev` requires beside its hosts.
+/// The mark of what the locket `dev` requires of a Resend account.
 fn own() -> String {
     crate::mark::locket(&id())
 }
@@ -383,34 +382,33 @@ fn refused(accounts: &Accounts<'_>) -> Refused {
     required(accounts, &Observed::default()).expect_err("refused")
 }
 
-// The records the locket and its hosts require: the one of its type at its name is keyed by its
-// type and name, as a CNAME always is, and two of one type at one name by their content. Each is
-// marked as its source's; an MX record's value is its priority and exchange.
+// The records the locket's hosts require: the one of its type at its name is keyed by its type
+// and name, as a CNAME always is, and two of one type at one name by their content. Each is
+// marked as its host's; an MX record's value is its priority and exchange.
 #[test]
 fn required_records_are_keyed_by_what_shares_their_name() {
-    let own = json!([
+    let mail = json!({ "records": [
         { "name": "012.dev", "type": "TXT", "value": "\"a\"" },
         { "name": "012.dev", "type": "TXT", "value": "b" },
         { "name": "www.012.dev", "type": "CNAME", "value": "Target.Example." },
-    ]);
-    let mail =
-        json!({ "records": [{ "name": "012.dev", "type": "MX", "value": "10 mail.012.dev" }] });
-    let accounts = accounts(&dev(own, Some((mail, false))), None);
-    let (own, mail) = (self::own(), self::mail());
+        { "name": "012.dev", "type": "MX", "value": "10 mail.012.dev" },
+    ] });
+    let accounts = accounts(&dev(Some((mail, false))), None);
+    let mail = self::mail();
     assert_eq!(
         required(&accounts, &Observed::default()).expect("required"),
         [
             (
                 each("TXT", "012.dev", "a"),
-                Known::Now(listed("a", Some(&own)))
+                Known::Now(listed("a", Some(&mail)))
             ),
             (
                 each("TXT", "012.dev", "b"),
-                Known::Now(listed("b", Some(&own)))
+                Known::Now(listed("b", Some(&mail)))
             ),
             (
                 one("CNAME", "www.012.dev"),
-                Known::Now(listed("target.example", Some(&own)))
+                Known::Now(listed("target.example", Some(&mail)))
             ),
             (
                 one("MX", "012.dev"),
@@ -425,7 +423,7 @@ fn required_records_are_keyed_by_what_shares_their_name() {
 #[test]
 fn hosts_name_waits_on_its_address() {
     let mail = json!({ "names": ["mail.012.dev"] });
-    let accounts = accounts(&dev(json!([]), Some((mail, true))), None);
+    let accounts = accounts(&dev(Some((mail, true))), None);
     let key = google_cloud::address_key("us-central1", "mail");
     let after = Address::of::<google_cloud::Address>("acme-infra", &key);
     assert_eq!(
@@ -452,14 +450,13 @@ fn hosts_name_waits_on_its_address() {
 }
 
 // A host's record whose value is the public key of its `ed25519` secret holds that key as a DKIM
-// key record (RFC 8463), marked as the host's; one of the locket, or of a key the host does not
-// derive, is refused.
+// key record (RFC 8463), marked as the host's; one of a key the host does not derive is refused.
 #[test]
 fn hosts_dkim_record_holds_its_public_key() {
     let dkim = json!({ "records": [
         { "name": "mail._domainkey.012.dev", "type": "TXT", "value": { "public-key": "dkim" } },
     ] });
-    let mut stated = dev(json!([]), Some((dkim.clone(), false)));
+    let mut stated = dev(Some((dkim.clone(), false)));
     let mail = stated
         .hosts
         .get_mut(&test_utils::name("mail"))
@@ -477,15 +474,11 @@ fn hosts_dkim_record_holds_its_public_key() {
     );
 
     let files = test_utils::files(&[("cloudflare", "012.dev", "")]);
-    let underived = dev(json!([]), Some((dkim.clone(), false)));
-    let own = dev(dkim["records"].clone(), None);
-    for refused in [underived, own] {
-        let mapped = Locket::new(&refused, &files, &root());
-        assert!(
-            matches!(mapped, Err(crate::Error::Required(_))),
-            "{mapped:?}"
-        );
-    }
+    let underived = Locket::new(&dev(Some((dkim, false))), &files, &root());
+    assert!(
+        matches!(underived, Err(crate::Error::Required(_))),
+        "{underived:?}"
+    );
 }
 
 // What a zone's or the Cloudflare account's file does not hold is refused, naming the field, and
@@ -536,13 +529,13 @@ fn file_refuses_what_its_account_does_not_hold() {
 // Cloudflare's automatic TTL unproxied; a serving that names no required record is a note.
 #[test]
 fn zones_file_serves_its_records() {
-    let own = json!([
+    let mail = json!({ "records": [
         { "name": "www.012.dev", "type": "CNAME", "value": "target.example" },
         { "name": "012.dev", "type": "TXT", "value": "a" },
         { "name": "012.dev", "type": "TXT", "value": "b" },
-    ]);
+    ] });
     let files = test_utils::files(&[("cloudflare", "012.dev", "")]);
-    let locket = Locket::new(&dev(own, None), &files, &root()).expect("mapped");
+    let locket = Locket::new(&dev(Some((mail, false))), &files, &root()).expect("mapped");
     let mut accounts = Accounts::new(locket);
     let file: File = toml::from_str(
         "[records.\"www.012.dev\".CNAME]\nproxied = true\n\
@@ -553,14 +546,14 @@ fn zones_file_serves_its_records() {
     accounts.add::<Cloudflare>("012.dev", file, unread());
     let observed = Observed::default();
     let notes = zone_context(&accounts, &observed, record::Kind::notes);
-    let own = self::own();
+    let mail = self::mail();
     let txt = |content| record::State {
         ttl: 300,
-        ..listed(content, Some(&own))
+        ..listed(content, Some(&mail))
     };
     let proxied = record::State {
         proxied: true,
-        ..listed("target.example", Some(&own))
+        ..listed("target.example", Some(&mail))
     };
     assert_eq!(
         required(&accounts, &observed).expect("required"),
@@ -612,7 +605,7 @@ fn sending(region: &str) -> Held<resend::Domain> {
 // names waits on the domain. A domain below its zone's apex is refused.
 #[test]
 fn resend_domain_requires_the_records_resend_lists() {
-    let team = accounts(&dev(json!([]), None), Some(TEAM));
+    let team = accounts(&dev(None), Some(TEAM));
     let domain: DomainName = "012.dev".parse().expect("a name");
     let after = Address::of::<resend::Domain>("acme", &domain);
     let keys = [
@@ -638,7 +631,7 @@ fn resend_domain_requires_the_records_resend_lists() {
     assert_eq!(required(&team, &held).expect("required"), records);
 
     let below = "[domains.\"mail.012.dev\"]\nregion = \"ap-northeast-1\"\n";
-    let subdomain = accounts(&dev(json!([]), None), Some(below));
+    let subdomain = accounts(&dev(None), Some(below));
     assert!(refused(&subdomain).0.is::<Conflict>());
 }
 
@@ -647,10 +640,8 @@ fn resend_domain_requires_the_records_resend_lists() {
 #[test]
 fn sending_domain_no_resend_team_lists_is_noted() {
     let spf = |text: &str| {
-        dev(
-            json!([{ "name": "012.dev", "type": "TXT", "value": text }]),
-            None,
-        )
+        let mail = json!({ "records": [{ "name": "012.dev", "type": "TXT", "value": text }] });
+        dev(Some((mail, false)))
     };
     let notes =
         |accounts: &Accounts<'_>| zone_context(accounts, &Observed::default(), record::Kind::notes);

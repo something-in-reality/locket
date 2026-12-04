@@ -195,7 +195,6 @@ mod tests {
                 name: name("dev"),
                 id: Seed::<Root>::generate().child(&name("dev")).id(),
             },
-            requirements: Requirements::default(),
             hosts: BTreeMap::from([(host.name.clone(), host.clone())]),
         };
         let planned = driver.plan(&required).await.expect("the plan");

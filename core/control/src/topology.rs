@@ -1,4 +1,4 @@
-//! [`Topology`], the locket's hosts, the [`Roles`] of `[roles]`, and its units.
+//! [`Topology`], the locket's hosts, the [`Roles`] of `[locket] store`, and its units.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -9,7 +9,7 @@ use crate::error::{Error, Result};
 use crate::grant::Unit;
 use log::Prefix;
 
-/// The `[roles]` table: the store hosts, by name, which hold the blob store and follow the log,
+/// The store hosts of `[locket] store`, by name, which hold the blob store and follow the log,
 /// the first leading the log, each named once. Every other role is a host's system's: a builder
 /// is the core's unit `builder` ([`Unit::is_builder`]).
 ///

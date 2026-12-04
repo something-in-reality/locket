@@ -29,10 +29,8 @@ name    = "home"
 nixpkgs = "github:NixOS/nixpkgs/nixos-unstable"
 # The release each class's first host is installed with; `deploy` tells it.
 # state-version = { nixos = "26.11" }
-
-# [roles]
-# store   = ["server"]  # keeps built systems; the first leads the log
-# builder = ["server"]  # builds the NixOS hosts' systems
+# The hosts that hold the log and the blob store; the first leads the log.
+# store   = ["server"]
 #
 # [hosts.server]
 # system  = "x86_64-linux"
@@ -40,15 +38,15 @@ nixpkgs = "github:NixOS/nixpkgs/nixos-unstable"
 # users   = ["alice"]
 ```
 
-The file states the locket, its roles and its hosts, and nothing else. A host's `system` is its
-platform, or where it runs: as a guest of a Mac, or in a Google Cloud project. Everything else is
-an entry of a folder beside the file:
+The file states what a command needs to reach the locket without evaluating anything: its name,
+its store hosts and its relay; and each host's platform and machine. A host's `machine` is where
+it runs: as a guest of a Mac, or in a Google Cloud project. Everything else is an entry of a
+folder beside the file:
 
 | Entry | Is |
 |---|---|
-| `modules/<module>/` | A module a host's `modules` lists: NixOS and nix-darwin configuration, files and secrets |
+| `modules/<module>/` | A module a host's `modules` lists: its parts, NixOS and nix-darwin configuration, files and secrets |
 | `users/<user>/` | A user a host's `users` lists: an account on the host, its files and secrets |
-| `apps/<app>.nix` | An app a host's `apps` lists: its source and its domain |
 | `accounts/<provider>/<account>.toml` | An account, beside the provider's sealed token |
 
 A name with no entry is refused, and `diff` notes an entry nothing names.
@@ -56,13 +54,14 @@ A name with no entry is refused, and `diff` notes an entry nothing names.
 
 ## Roles
 
-A role is what a host does for the whole locket. `[roles]` lists each role's hosts.
+A role is what a host does for the whole locket. A store host, a host of `[locket] store`, keeps
+the log and the blob store; the first leads the log. Every other role is a NixOS option of the
+module that implements it:
 
-| Role | A host of it | May be | Needed |
-|---|---|---|---|
-| `store` | Keeps built systems as blobs. The first listed leads the log; the others keep a copy of it. | Any host | Always |
-| `builder` | Builds the systems of its platform's hosts, and what `locket build` submits for it. | A NixOS host or a Mac | One per platform the locket's hosts run |
-| `gateway` | The public edge: serves HTTPS for each app's domain, and forwards TCP to each service a host lists in `locket.listeners`. | One Google Cloud host | When an app states a domain, or a host lists a service |
+| Option | A host that sets it |
+|---|---|
+| `locket.builder.enable` | Builds the systems of its platform's hosts, and what `locket build` submits for it |
+| `locket.gateway.enable` | The edge: serves HTTPS for each ingress name, forwards TCP to each host's ingress ports, and serves the locket's relay where `[locket] relay` states one |
 
 ## Components
 
@@ -75,14 +74,14 @@ Each component is one layer, built on the ones above it in this table, and one o
 | Layer | Component | What it does | Crates |
 |---|---|---|---|
 | Trust | Identity | Derives every key from one key, and seals the secrets others issue | [`identity`] |
-| Transport | Network | Hosts reach each other by key over iroh; `locket ssh` is the one way in | [`ssh`] |
-| State | Log | One totally ordered store of records: what was declared, built, switched to and reported | [`log`], [`protocol`] |
-| State | Object store | Content-addressed blobs, pulled between hosts by hash | [`object`], [`closure`] |
+| Transport | Network | Hosts reach each other by key over iroh; `locket ssh` is the one way in | [`net`], [`ssh`] |
+| State | Log | One totally ordered store of records: what was declared, built, switched to and reported | [`log`], [`control`] |
+| State | Blob store | Content-addressed blobs, pulled between hosts by hash | [`blob`], [`closure`] |
 | Control | Declaration | Reads the locket's files; the one reader | [`declaration`] |
 | Control | Build | Makes each host's NixOS or nix-darwin system, and a system's disk image | [`build`], [`nix`] |
 | Control | Hosts | One process per host follows the log, installs its system, switches and reports | [`daemon`] |
-| Control | Accounts | Reads each provider account and changes it to agree with its file | [`provision`] |
-| Workloads | Apps | The runtime of WebAssembly components each host runs, served at their domains through the gateway | [`app`] |
+| Control | Accounts | Reads each provider account and changes it to agree with its file | [`accounts`] |
+| Workloads | Apps | The runtime of WebAssembly components each host runs, served at their names through the gateway | [`runner`] |
 | Workloads | Gateway | Takes public traffic and forwards it over iroh to the host that serves it | [`gateway`] |
 
 Each crate's documentation describes its component; `cargo doc --no-deps --workspace` builds it.
@@ -144,15 +143,17 @@ change.
 
 [MIT](LICENSE-MIT).
 
-[`app`]: core/app/src/lib.rs
+[`accounts`]: modules/accounts/src/lib.rs
+[`blob`]: core/blob/src/lib.rs
 [`build`]: core/build/src/lib.rs
 [`closure`]: core/closure/src/lib.rs
+[`control`]: core/control/src/lib.rs
 [`daemon`]: core/daemon/src/lib.rs
-[`gateway`]: core/gateway/src/lib.rs
+[`declaration`]: core/declaration/src/lib.rs
+[`gateway`]: modules/gateway/src/lib.rs
 [`identity`]: core/identity/src/lib.rs
 [`log`]: core/log/src/lib.rs
+[`net`]: core/net/src/lib.rs
 [`nix`]: core/nix/src/lib.rs
-[`object`]: core/object/src/lib.rs
-[`protocol`]: core/protocol/src/lib.rs
-[`provision`]: core/provision/src/lib.rs
+[`runner`]: modules/runner/src/lib.rs
 [`ssh`]: core/ssh/src/lib.rs
