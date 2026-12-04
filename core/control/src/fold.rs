@@ -598,7 +598,8 @@ mod tests {
         let hosts = BTreeMap::from([(name("server"), host(1)), (name("laptop"), laptop())]);
         let topology = |store: &[&str]| {
             let roles = Roles::new(store.iter().map(|host| name(host)).collect());
-            Topology::new(hosts.clone(), roles.expect("the roles"), Vec::new()).expect("a topology")
+            Topology::new(hosts.clone(), roles.expect("the roles"), vec![builder()])
+                .expect("a topology")
         };
         let moved = topology(&["laptop", "server"]);
         let empty = Folds::of(None, Jobs::default(), Runs::default(), Statuses::default());
