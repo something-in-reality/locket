@@ -27,6 +27,9 @@ const GHOST: &str = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a
 /// The id of unit `runner` of `server`.
 const RUNNER: &str = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93";
 
+/// The id of unit `builder` of `server`.
+const BUILDER: &str = "cbdd267a8f54f2b49e5df83dc171809e1f918327031eb449e03516d0ebb4c53f";
+
 fn id<L: identity::Level>(text: &str) -> Id<L> {
     text.parse().expect("an id")
 }
@@ -51,9 +54,9 @@ fn known<T: Format + PartialEq + std::fmt::Debug>(record: &T, known: &str) {
     assert_eq!(&T::decode(&bytes).expect("the vector decodes"), record);
 }
 
-/// The declaration of `server`, its store host, running the unit `runner`, and of `server`'s
-/// build.
-fn declaration() -> Declaration {
+/// The topology of `server`, its store host, running the unit `runner` and, with `builder`, the
+/// unit `builder`.
+fn topology(builder: bool) -> Topology {
     let server = name("server");
     let roles = Roles::new(vec![server.clone()]).expect("the roles");
     let runner = Unit {
@@ -66,17 +69,36 @@ fn declaration() -> Declaration {
             serves: vec![net::Alpn::from_static("locket/http/1")],
         },
     };
+    let builder_unit = Unit {
+        host: id(SERVER),
+        name: name(Unit::BUILDER),
+        id: id(BUILDER),
+        grant: Grant::default(),
+    };
+    let units = [runner]
+        .into_iter()
+        .chain(builder.then_some(builder_unit))
+        .collect();
     let hosts = BTreeMap::from([(server, id(SERVER))]);
-    let topology = Topology::new(hosts, roles, vec![runner]).expect("a topology");
-    let build = Build {
+    Topology::new(hosts, roles, units).expect("a topology")
+}
+
+/// The build of `server`'s system.
+fn build() -> Build {
+    Build {
         derivation: nix::test_utils::derivation(
             DRV.parse().expect("a store path"),
             SYSTEM.parse().expect("a store path"),
         ),
         closure: Closure::from([0x0e; 32]),
         platform: nix::Platform::Aarch64Linux,
-    };
-    Declaration::new(topology, BTreeMap::from([(id(SERVER), build)])).expect("a declaration")
+    }
+}
+
+/// The declaration of [`topology`], with `builder`, and of [`build`].
+fn declaration() -> Declaration {
+    let builds = BTreeMap::from([(id(SERVER), build())]);
+    Declaration::new(topology(true), builds).expect("a declaration")
 }
 
 // The topology: one host by name and id; the store hosts, each by name; the
@@ -90,9 +112,11 @@ fn declaration_is_the_known_answer() {
     let fields = format!(
         "01{server}{SERVER}\
          01{server}\
-         01{SERVER}{runner}{RUNNER}01{prefix}01{read}01{alpn}\
+         02{SERVER}{builder}{BUILDER}000000\
+         {SERVER}{runner}{RUNNER}01{prefix}01{read}01{alpn}\
          01{SERVER}{drv}{system}{closure}{platform}",
         runner = string("runner"),
+        builder = string("builder"),
         prefix = string("runner"),
         read = string("feed/items"),
         alpn = string("locket/http/1"),
@@ -122,14 +146,47 @@ fn declaration_naming_another_host_fails_to_decode() {
         bytes[at..at + ghost.len()].copy_from_slice(&ghost);
         bytes
     };
-    // The ids in order: the host's, the unit's host's, the build's host's.
-    for occurrence in [1, 2] {
+    // The ids in order: the host's, each unit's host's, the build's host's.
+    for occurrence in [1, 2, 3] {
         let refusal = Declaration::decode(&replaced(occurrence)).expect_err("a broken relation");
         assert!(
             matches!(refusal, identity::Error::Decode { .. }),
             "{refusal}"
         );
     }
+}
+
+// A declaration whose build is of a platform no builder of it has is refused, naming the host and
+// the platform, and so is a job of that platform; with a builder, both are taken.
+#[test]
+fn a_build_without_a_builder_of_its_platform_is_refused() {
+    let builds = BTreeMap::from([(id(SERVER), build())]);
+    let refusal = Declaration::new(topology(false), builds).expect_err("no builder");
+    assert!(
+        matches!(&refusal, control::Error::Unbuildable { host, platform: nix::Platform::Aarch64Linux } if *host == id(SERVER)),
+        "{refusal}"
+    );
+    assert_eq!(
+        refusal.to_string(),
+        format!("no builder for host `{SERVER}` on `aarch64-linux`")
+    );
+
+    let declaration = declaration();
+    let target = vec![build().target()];
+    let refusal = Job::submit(&declaration, nix::Platform::Aarch64Darwin, target.clone());
+    let refusal = refusal.expect_err("no darwin builder");
+    assert!(
+        matches!(
+            refusal,
+            control::Error::NoBuilder {
+                platform: nix::Platform::Aarch64Darwin
+            }
+        ),
+        "{refusal}"
+    );
+    assert_eq!(refusal.to_string(), "no builder on `aarch64-darwin`");
+    let submitted = Job::submit(&declaration, nix::Platform::Aarch64Linux, target);
+    assert!(submitted.is_ok());
 }
 
 // The system, the result as `Ok` or as `Err` and its reason, then the locket's version as its

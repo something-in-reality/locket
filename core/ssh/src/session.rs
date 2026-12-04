@@ -1,6 +1,5 @@
 //! [`Session`], an SSH connection to a host's sshd, and [`open`], the stream it runs over.
 
-use std::borrow::Cow;
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,7 +8,7 @@ use identity::EndpointId;
 use net::Endpoint;
 use russh::client::{self, Handle, Msg};
 use russh::keys::{PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
-use russh::{Channel, ChannelMsg, Disconnect, Preferred, Pty, Sig, kex};
+use russh::{Channel, ChannelMsg, Disconnect, Pty, Sig};
 use rustix::process::Signal;
 use rustix::termios::{self, OptionalActions, SpecialCodeIndex, Termios, Winsize};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _};
@@ -27,15 +26,6 @@ const ALIVE: Duration = Duration::from_secs(15);
 
 /// The keepalives left unanswered that end a session, OpenSSH's `ServerAliveCountMax`.
 const ALIVE_MAX: usize = 3;
-
-/// The key exchange a session offers: `mlkem768x25519-sha256` alone, the hybrid of ML-KEM-768 and
-/// X25519, which every sshd locket runs accepts; then the client's markers of extension
-/// negotiation (RFC 8308) and of OpenSSH's strict key exchange, which name no exchange.
-const KEX: &[kex::Name] = &[
-    kex::MLKEM768X25519_SHA256,
-    kex::EXTENSION_SUPPORT_AS_CLIENT,
-    kex::EXTENSION_OPENSSH_STRICT_KEX_AS_CLIENT,
-];
 
 /// The extended data type of standard error (RFC 4254, section 5.2).
 const STDERR: u32 = 1;
@@ -302,15 +292,11 @@ fn number(sig: &Sig) -> Option<Signal> {
     })
 }
 
-/// Returns the configuration of a session: its keepalives, and [`KEX`] as its key exchange.
+/// Returns the configuration of a session: its keepalives, with russh's algorithms.
 fn config() -> client::Config {
     client::Config {
         keepalive_interval: Some(ALIVE),
         keepalive_max: ALIVE_MAX,
-        preferred: Preferred {
-            kex: Cow::Borrowed(KEX),
-            ..Preferred::DEFAULT
-        },
         ..client::Config::default()
     }
 }

@@ -132,7 +132,7 @@
             env = args.env // workspace.templateEnv;
           }
         );
-        # The dependency graph deny.toml bans from: no ring.
+        # The dependency graph deny.toml holds.
         deny = craneLib.cargoDeny (
           commonArgs
           // {

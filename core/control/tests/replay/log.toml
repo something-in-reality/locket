@@ -1,14 +1,15 @@
 # A recorded log of the fixture locket and the decisions it replays to. A record names a host by
 # its id, and the topology gives each id its name. Every host but the laptop is aarch64-linux; the
-# laptop is aarch64-darwin, which no builder builds for, so it builds its own system.
+# laptop is aarch64-darwin and runs the one builder of its platform.
 #
 # The first declaration names server (the store host, running the builder unit), dev-1, dev-2,
-# dev-3 and the laptop. One job builds the four linux systems and every host switches. The second
-# declaration removes dev-2, adds a builder on dev-1, and changes dev-3's system and the laptop's;
-# both builders race to take dev-3's job and dev-1's wins; dev-3's switch fails, and so does the
-# laptop's. dev-2, removed, still reports; nothing reads it. The third declaration changes dev-1's
-# system, whose build fails, and retries dev-3's and the laptop's switches: dev-3's fails again and
-# the laptop's succeeds. Progress follows. The offsets these records skip belong to no topic here.
+# dev-3 and the laptop, running a builder. One job builds the four linux systems, another the
+# laptop's, and every host switches. The second declaration removes dev-2, adds a builder on dev-1,
+# and changes dev-3's system and the laptop's; both linux builders race to take dev-3's job and
+# dev-1's wins; dev-3's switch fails, and so does the laptop's. dev-2, removed, still reports;
+# nothing reads it. The third declaration changes dev-1's system, whose build fails, and retries
+# dev-3's and the laptop's switches: dev-3's fails again and the laptop's succeeds. Progress
+# follows. The offsets these records skip belong to no topic here.
 
 # The first declaration.
 [[declaration]]
@@ -20,6 +21,7 @@ author = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7"
 roles = { store = ["server"] }
 units = [
   { host = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b", name = "builder", id = "cbdd267a8f54f2b49e5df83dc171809e1f918327031eb449e03516d0ebb4c53f" },
+  { host = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa", name = "builder", id = "38c04906ae8ba6493f6592cec0f7c748362a41beeaa1e10907327721cc49b777" },
 ]
 
 [declaration.topology.hosts]
@@ -59,7 +61,7 @@ derivation = { drv_path = "/nix/store/lllllllllllllllllllllllllllllllz-darwin-sy
 closure = "e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0"
 platform = "aarch64-darwin"
 
-# The first deploy's job: each linux build, in the order of the hosts' ids.
+# The first deploy's jobs: each linux build, in the order of the hosts' ids, and the laptop's.
 [[job]]
 offset = 1
 time = "2026-11-01T09:01:00Z"
@@ -72,55 +74,77 @@ targets = [
   { drv_path = "/nix/store/dddddddddddddddddddddddddddddddz-nixos-system-dev-1-26.11.drv", out_path = "/nix/store/dddddddddddddddddddddddddddddddd-nixos-system-dev-1-26.11", closure = "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0" },
 ]
 
-# The builder takes it, and builds each system.
-[[run]]
+# The laptop's build.
+[[job]]
 offset = 2
 time = "2026-11-01T09:02:00Z"
+author = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7"
+platform = "aarch64-darwin"
+targets = [
+  { drv_path = "/nix/store/lllllllllllllllllllllllllllllllz-darwin-system-26.11.drv", out_path = "/nix/store/llllllllllllllllllllllllllllllll-darwin-system-26.11", closure = "e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0" },
+]
+
+# Each builder takes its platform's job, and builds each system.
+[[run]]
+offset = 3
+time = "2026-11-01T09:03:00Z"
 author = "cbdd267a8f54f2b49e5df83dc171809e1f918327031eb449e03516d0ebb4c53f"
 job = 1
 
 [[run]]
-offset = 4
-time = "2026-11-01T09:04:00Z"
+offset = 5
+time = "2026-11-01T09:05:00Z"
 author = "cbdd267a8f54f2b49e5df83dc171809e1f918327031eb449e03516d0ebb4c53f"
 job = 1
 closures = ["c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1", "1111111111111111111111111111111111111111111111111111111111111111", "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"]
 
-[[status]]
-offset = 5
-time = "2026-11-01T09:05:00Z"
-author = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
-system = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-server-26.11"
-
-[[status]]
+[[run]]
 offset = 6
 time = "2026-11-01T09:06:00Z"
-author = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
-system = "/nix/store/dddddddddddddddddddddddddddddddd-nixos-system-dev-1-26.11"
+author = "38c04906ae8ba6493f6592cec0f7c748362a41beeaa1e10907327721cc49b777"
+job = 2
 
-[[status]]
+[[run]]
 offset = 7
 time = "2026-11-01T09:07:00Z"
-author = "0d3ae704a272ab5782b9914b939446127192872801fa551fdd2e60581a2cc410"
-system = "/nix/store/cccccccccccccccccccccccccccccccc-nixos-system-dev-2-26.11"
+author = "38c04906ae8ba6493f6592cec0f7c748362a41beeaa1e10907327721cc49b777"
+job = 2
+closures = ["e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"]
 
 [[status]]
 offset = 8
 time = "2026-11-01T09:08:00Z"
-author = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
-system = "/nix/store/11111111111111111111111111111111-nixos-system-dev-3-26.11"
+author = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
+system = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-server-26.11"
 
-# The laptop builds and switches to its own system.
 [[status]]
 offset = 9
 time = "2026-11-01T09:09:00Z"
+author = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
+system = "/nix/store/dddddddddddddddddddddddddddddddd-nixos-system-dev-1-26.11"
+
+[[status]]
+offset = 10
+time = "2026-11-01T09:10:00Z"
+author = "0d3ae704a272ab5782b9914b939446127192872801fa551fdd2e60581a2cc410"
+system = "/nix/store/cccccccccccccccccccccccccccccccc-nixos-system-dev-2-26.11"
+
+[[status]]
+offset = 11
+time = "2026-11-01T09:11:00Z"
+author = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
+system = "/nix/store/11111111111111111111111111111111-nixos-system-dev-3-26.11"
+
+[[status]]
+offset = 12
+time = "2026-11-01T09:12:00Z"
 author = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"
 system = "/nix/store/llllllllllllllllllllllllllllllll-darwin-system-26.11"
 
 # The second declaration.
 [[declaration]]
-offset = 10
-time = "2026-11-01T09:10:00Z"
+offset = 13
+time = "2026-11-01T09:13:00Z"
 author = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7"
 
 [declaration.topology]
@@ -128,6 +152,7 @@ roles = { store = ["server"] }
 units = [
   { host = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b", name = "builder", id = "cbdd267a8f54f2b49e5df83dc171809e1f918327031eb449e03516d0ebb4c53f" },
   { host = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93", name = "builder", id = "f461c35ac4d3c7db3d0d1d1bffe55415d8b490b55539da522950f01da5d9966d" },
+  { host = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa", name = "builder", id = "38c04906ae8ba6493f6592cec0f7c748362a41beeaa1e10907327721cc49b777" },
 ]
 
 [declaration.topology.hosts]
@@ -160,61 +185,85 @@ derivation = { drv_path = "/nix/store/mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmz-darwin-sy
 closure = "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0"
 platform = "aarch64-darwin"
 
-# dev-3's new system, the one build no job has built.
+# dev-3's new system and the laptop's, the builds no job has built.
 [[job]]
-offset = 11
-time = "2026-11-01T09:11:00Z"
+offset = 14
+time = "2026-11-01T09:14:00Z"
 author = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7"
 platform = "aarch64-linux"
 targets = [
   { drv_path = "/nix/store/2222222222222222222222222222222z-nixos-system-dev-3-26.11.drv", out_path = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11", closure = "2020202020202020202020202020202020202020202020202020202020202020" },
 ]
 
-# dev-1's builder takes it first; server's take loses.
+# The laptop's.
+[[job]]
+offset = 15
+time = "2026-11-01T09:15:00Z"
+author = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7"
+platform = "aarch64-darwin"
+targets = [
+  { drv_path = "/nix/store/mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmz-darwin-system-26.11.drv", out_path = "/nix/store/mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm-darwin-system-26.11", closure = "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0" },
+]
+
+# dev-1's builder takes dev-3's job first; server's take loses.
 [[run]]
-offset = 12
-time = "2026-11-01T09:12:00Z"
+offset = 16
+time = "2026-11-01T09:16:00Z"
 author = "f461c35ac4d3c7db3d0d1d1bffe55415d8b490b55539da522950f01da5d9966d"
-job = 11
+job = 14
 
 [[run]]
-offset = 13
-time = "2026-11-01T09:13:00Z"
+offset = 17
+time = "2026-11-01T09:17:00Z"
 author = "cbdd267a8f54f2b49e5df83dc171809e1f918327031eb449e03516d0ebb4c53f"
-job = 11
+job = 14
 
 [[run]]
-offset = 14
-time = "2026-11-01T09:14:00Z"
+offset = 18
+time = "2026-11-01T09:18:00Z"
 author = "f461c35ac4d3c7db3d0d1d1bffe55415d8b490b55539da522950f01da5d9966d"
-job = 11
+job = 14
 closures = ["2121212121212121212121212121212121212121212121212121212121212121"]
+
+# The laptop's builder builds its system.
+[[run]]
+offset = 19
+time = "2026-11-01T09:19:00Z"
+author = "38c04906ae8ba6493f6592cec0f7c748362a41beeaa1e10907327721cc49b777"
+job = 15
+
+[[run]]
+offset = 20
+time = "2026-11-01T09:20:00Z"
+author = "38c04906ae8ba6493f6592cec0f7c748362a41beeaa1e10907327721cc49b777"
+job = 15
+closures = ["f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"]
 
 # dev-3's switch fails, and so does the laptop's; dev-2, removed, reports.
 [[status]]
-offset = 15
-time = "2026-11-01T09:15:00Z"
+offset = 21
+time = "2026-11-01T09:21:00Z"
 author = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
 error = "activation failed"
 
 [[status]]
-offset = 16
-time = "2026-11-01T09:16:00Z"
+offset = 22
+time = "2026-11-01T09:22:00Z"
 author = "0d3ae704a272ab5782b9914b939446127192872801fa551fdd2e60581a2cc410"
 system = "/nix/store/cccccccccccccccccccccccccccccccc-nixos-system-dev-2-26.11"
 
 [[status]]
-offset = 17
-time = "2026-11-01T09:17:00Z"
+offset = 23
+time = "2026-11-01T09:23:00Z"
 author = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"
 system = "/nix/store/mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm-darwin-system-26.11"
 error = "darwin-rebuild failed"
 
 # The third declaration, which retries the failed switches.
 [[declaration]]
-offset = 18
-time = "2026-11-01T09:18:00Z"
+offset = 24
+time = "2026-11-01T09:24:00Z"
 author = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7"
 
 [declaration.topology]
@@ -222,6 +271,7 @@ roles = { store = ["server"] }
 units = [
   { host = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b", name = "builder", id = "cbdd267a8f54f2b49e5df83dc171809e1f918327031eb449e03516d0ebb4c53f" },
   { host = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93", name = "builder", id = "f461c35ac4d3c7db3d0d1d1bffe55415d8b490b55539da522950f01da5d9966d" },
+  { host = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa", name = "builder", id = "38c04906ae8ba6493f6592cec0f7c748362a41beeaa1e10907327721cc49b777" },
 ]
 
 [declaration.topology.hosts]
@@ -256,8 +306,8 @@ platform = "aarch64-darwin"
 
 # dev-1's new system.
 [[job]]
-offset = 19
-time = "2026-11-01T09:19:00Z"
+offset = 25
+time = "2026-11-01T09:25:00Z"
 author = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7"
 platform = "aarch64-linux"
 targets = [
@@ -265,92 +315,92 @@ targets = [
 ]
 
 [[run]]
-offset = 20
-time = "2026-11-01T09:20:00Z"
+offset = 26
+time = "2026-11-01T09:26:00Z"
 author = "cbdd267a8f54f2b49e5df83dc171809e1f918327031eb449e03516d0ebb4c53f"
-job = 19
+job = 25
 
 # Its build fails.
 [[run]]
-offset = 21
-time = "2026-11-01T09:21:00Z"
+offset = 27
+time = "2026-11-01T09:27:00Z"
 author = "cbdd267a8f54f2b49e5df83dc171809e1f918327031eb449e03516d0ebb4c53f"
-job = 19
+job = 25
 error = "build failed"
 
 # dev-3's retried switch fails again.
 [[status]]
-offset = 22
-time = "2026-11-01T09:22:00Z"
+offset = 28
+time = "2026-11-01T09:28:00Z"
 author = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
 error = "activation failed"
 
-# The laptop's way: build, switch, then a fetch appended late, which tells nothing.
+# The laptop's way: fetch, switch, then a fetch appended late, which tells nothing.
 [[progress]]
-offset = 23
-time = "2026-11-01T09:23:00Z"
+offset = 29
+time = "2026-11-01T09:29:00Z"
 author = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"
 host = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"
-declaration = 18
-stage = "build"
-counts = { done = 3, total = 10 }
+declaration = 24
+stage = "fetch"
+counts = { done = 512, total = 1024 }
 
 [[progress]]
-offset = 24
-time = "2026-11-01T09:24:00Z"
+offset = 30
+time = "2026-11-01T09:30:00Z"
 author = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"
 host = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"
-declaration = 18
+declaration = 24
 stage = "switch"
 
 [[progress]]
-offset = 25
-time = "2026-11-01T09:25:00Z"
+offset = 31
+time = "2026-11-01T09:31:00Z"
 author = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"
 host = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"
-declaration = 18
+declaration = 24
 stage = "fetch"
 counts = { done = 0, total = 1024 }
 
 # dev-1 fetches; a builder's record of dev-3 and dev-3's toward an older declaration tell nothing.
 [[progress]]
-offset = 26
-time = "2026-11-01T09:26:00Z"
+offset = 32
+time = "2026-11-01T09:32:00Z"
 author = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
 host = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
-declaration = 18
+declaration = 24
 stage = "fetch"
 counts = { done = 0, total = 1024 }
 
 [[progress]]
-offset = 27
-time = "2026-11-01T09:27:00Z"
+offset = 33
+time = "2026-11-01T09:33:00Z"
 author = "cbdd267a8f54f2b49e5df83dc171809e1f918327031eb449e03516d0ebb4c53f"
 host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
-declaration = 18
+declaration = 24
 stage = "build"
 counts = { done = 1, total = 2 }
 
 [[progress]]
-offset = 28
-time = "2026-11-01T09:28:00Z"
+offset = 34
+time = "2026-11-01T09:34:00Z"
 author = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
-declaration = 10
+declaration = 13
 stage = "switch"
 
 # The laptop's retried switch succeeds.
 [[status]]
-offset = 29
-time = "2026-11-01T09:29:00Z"
+offset = 35
+time = "2026-11-01T09:35:00Z"
 author = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"
 system = "/nix/store/mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm-darwin-system-26.11"
 
 # Converge's decisions over the whole log: where each host moves from the system it runs, and
 # whether the log lacks a status.
 [decisions]
-at = 29
+at = 35
 
 [[decisions.switch]]
 host = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
@@ -368,6 +418,7 @@ running = "/nix/store/11111111111111111111111111111111-nixos-system-dev-3-26.11"
 host = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"
 running = "/nix/store/llllllllllllllllllllllllllllllll-darwin-system-26.11"
 system = "/nix/store/mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm-darwin-system-26.11"
+closure = "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
 
 [[decisions.missing]]
 host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
@@ -414,7 +465,7 @@ named = false
 # The store host tags each declared build's closure and each closure a run built for it.
 [[decisions.tags]]
 host = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
-closures = ["a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0", "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", "2020202020202020202020202020202020202020202020202020202020202020", "2121212121212121212121212121212121212121212121212121212121212121", "3030303030303030303030303030303030303030303030303030303030303030", "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0"]
+closures = ["a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0", "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", "2020202020202020202020202020202020202020202020202020202020202020", "2121212121212121212121212121212121212121212121212121212121212121", "3030303030303030303030303030303030303030303030303030303030303030", "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0", "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"]
 
 [[decisions.tags]]
 host = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
@@ -424,35 +475,36 @@ closures = []
 # runs, its failed switch, and its phase.
 [[decisions.host]]
 host = "dev-1"
-running = 6
+running = 9
 phase = "build: build failed"
 
 [[decisions.host]]
 host = "dev-3"
-built = 14
-running = 8
-failure = 22
+built = 18
+running = 11
+failure = 28
 phase = "switch: activation failed"
 
 [[decisions.host]]
 host = "laptop"
-running = 29
+built = 20
+running = 35
 phase = "running"
 
 [[decisions.host]]
 host = "server"
-built = 4
-running = 5
+built = 5
+running = 8
 phase = "running"
 
 [decisions.topology]
 hosts = ["6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b", "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93", "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716", "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"]
-providers = ["6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b", "cbdd267a8f54f2b49e5df83dc171809e1f918327031eb449e03516d0ebb4c53f", "f461c35ac4d3c7db3d0d1d1bffe55415d8b490b55539da522950f01da5d9966d"]
+providers = ["6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b", "cbdd267a8f54f2b49e5df83dc171809e1f918327031eb449e03516d0ebb4c53f", "f461c35ac4d3c7db3d0d1d1bffe55415d8b490b55539da522950f01da5d9966d", "38c04906ae8ba6493f6592cec0f7c748362a41beeaa1e10907327721cc49b777"]
 
 # Converge's decisions up to the record at `at`: a host waits for the run that builds its system;
 # a failed switch holds until a newer declaration or run.
 [[retry]]
-at = 13
+at = 17
 
 [[retry.switch]]
 host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
@@ -464,7 +516,7 @@ system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
 missing = true
 
 [[retry]]
-at = 14
+at = 18
 
 [[retry.switch]]
 host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
@@ -473,7 +525,23 @@ system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
 closure = "2121212121212121212121212121212121212121212121212121212121212121"
 
 [[retry]]
-at = 15
+at = 19
+
+[[retry.switch]]
+host = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"
+running = "/nix/store/llllllllllllllllllllllllllllllll-darwin-system-26.11"
+
+[[retry]]
+at = 20
+
+[[retry.switch]]
+host = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"
+running = "/nix/store/llllllllllllllllllllllllllllllll-darwin-system-26.11"
+system = "/nix/store/mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm-darwin-system-26.11"
+closure = "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+
+[[retry]]
+at = 21
 
 [[retry.switch]]
 host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
@@ -486,14 +554,14 @@ error = "activation failed"
 missing = false
 
 [[retry]]
-at = 17
+at = 23
 
 [[retry.switch]]
 host = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"
 running = "/nix/store/llllllllllllllllllllllllllllllll-darwin-system-26.11"
 
 [[retry]]
-at = 18
+at = 24
 
 [[retry.switch]]
 host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
@@ -505,6 +573,7 @@ closure = "2121212121212121212121212121212121212121212121212121212121212121"
 host = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"
 running = "/nix/store/llllllllllllllllllllllllllllllll-darwin-system-26.11"
 system = "/nix/store/mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm-darwin-system-26.11"
+closure = "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
 
 [[retry.missing]]
 host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
@@ -513,73 +582,79 @@ error = "activation failed"
 missing = true
 
 # The jobs `locket deploy` submits with the declaration at `declared`, after the record at `at`:
-# each build of a platform with a builder that no job built, queued or runs, or whose job failed.
+# each build that no job built, queued or runs, or whose job failed, one job per platform.
 [[unbuilt]]
 at = 0
 declared = 0
-targets = ["/nix/store/cccccccccccccccccccccccccccccccz-nixos-system-dev-2-26.11.drv", "/nix/store/1111111111111111111111111111111z-nixos-system-dev-3-26.11.drv", "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaz-nixos-system-server-26.11.drv", "/nix/store/dddddddddddddddddddddddddddddddz-nixos-system-dev-1-26.11.drv"]
-
-[[unbuilt]]
-at = 10
-declared = 10
-targets = ["/nix/store/2222222222222222222222222222222z-nixos-system-dev-3-26.11.drv"]
+targets = ["/nix/store/cccccccccccccccccccccccccccccccz-nixos-system-dev-2-26.11.drv", "/nix/store/1111111111111111111111111111111z-nixos-system-dev-3-26.11.drv", "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaz-nixos-system-server-26.11.drv", "/nix/store/dddddddddddddddddddddddddddddddz-nixos-system-dev-1-26.11.drv", "/nix/store/lllllllllllllllllllllllllllllllz-darwin-system-26.11.drv"]
 
 [[unbuilt]]
 at = 13
-declared = 10
+declared = 13
+targets = ["/nix/store/2222222222222222222222222222222z-nixos-system-dev-3-26.11.drv", "/nix/store/mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmz-darwin-system-26.11.drv"]
+
+[[unbuilt]]
+at = 17
+declared = 13
 targets = []
 
 [[unbuilt]]
-at = 21
-declared = 18
+at = 27
+declared = 24
 targets = ["/nix/store/3333333333333333333333333333333z-nixos-system-dev-1-26.11.drv"]
 
 # Who appends to a topic after the record at `at`, with no operator admitted: the hosts' own
 # records, a builder's runs, and no other topic, `declaration` among them.
 [[appends]]
-at = 18
+at = 24
 endpoint = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
 topic = "declaration"
 appends = false
 
 [[appends]]
-at = 18
+at = 24
 endpoint = "cbdd267a8f54f2b49e5df83dc171809e1f918327031eb449e03516d0ebb4c53f"
 topic = "run"
 appends = true
 
 [[appends]]
-at = 18
+at = 24
 endpoint = "f461c35ac4d3c7db3d0d1d1bffe55415d8b490b55539da522950f01da5d9966d"
 topic = "run"
 appends = true
 
 [[appends]]
-at = 18
+at = 24
 endpoint = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
 topic = "run"
 appends = false
 
 [[appends]]
-at = 18
+at = 24
 endpoint = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 topic = "status"
 appends = true
 
 [[appends]]
-at = 18
+at = 24
 endpoint = "0d3ae704a272ab5782b9914b939446127192872801fa551fdd2e60581a2cc410"
 topic = "status"
 appends = false
 
 [[appends]]
-at = 18
+at = 24
 endpoint = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7"
 topic = "status"
 appends = false
 
 [[appends]]
-at = 18
+at = 24
+endpoint = "38c04906ae8ba6493f6592cec0f7c748362a41beeaa1e10907327721cc49b777"
+topic = "run"
+appends = true
+
+[[appends]]
+at = 24
 endpoint = "cbdd267a8f54f2b49e5df83dc171809e1f918327031eb449e03516d0ebb4c53f"
 topic = "weights"
 appends = false
@@ -627,8 +702,8 @@ awaited = true
 heard = ["server"]
 
 [[plan]]
-at = 9
-declared = 10
+at = 12
+declared = 13
 newest = 0
 
 [[plan.host]]
@@ -668,45 +743,45 @@ heard = ["dev-1", "server"]
 
 # How the hosts `locket deploy` waits for stand together after the record at `at`.
 [[outcome]]
-at = 4
+at = 5
 hosts = ["dev-1", "dev-2", "dev-3", "server"]
 outcome = "Converging"
 
 [[outcome]]
-at = 8
+at = 11
 hosts = ["dev-1", "dev-2", "dev-3", "server"]
 outcome = "Converged"
 
 [[outcome]]
-at = 13
+at = 17
 hosts = ["dev-3"]
 outcome = "Converging"
 
 [[outcome]]
-at = 15
+at = 21
 hosts = ["dev-3", "laptop"]
 outcome = "Failed"
 
 # The `Progress` that tells how far each host's way has come after the record at `at`.
 [[progressed]]
-at = 28
+at = 34
 
 [[progressed.host]]
 host = "dev-1"
-offset = 26
+offset = 32
 
 [[progressed.host]]
 host = "dev-3"
 
 [[progressed.host]]
 host = "laptop"
-offset = 24
+offset = 30
 
 [[progressed.host]]
 host = "server"
 
 [[progressed]]
-at = 29
+at = 35
 
 [[progressed.host]]
 host = "laptop"

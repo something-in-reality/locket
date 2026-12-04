@@ -28,6 +28,10 @@ pub enum Error {
         /// The topic's newest record.
         found: Offset,
     },
+    /// The log's endpoint refused this one: it is no principal of the locket, or reaches the log
+    /// on no protocol ([`net::Error::Refused`]).
+    #[error("failed to reach log")]
+    Net(#[source] net::Error),
     /// The log did not answer within its bound. An append that ends so may still be stored.
     #[error(
         "no answer from log on topic `{topic}` within {}",
@@ -93,6 +97,7 @@ impl Error {
     pub fn is_transient(&self) -> bool {
         match self {
             Error::TimedOut { .. } => true,
+            Error::Net(source) => source.is_transient(),
             Error::Refused { .. }
             | Error::Conflict { .. }
             | Error::Ended { .. }
@@ -111,10 +116,14 @@ impl Error {
         matches!(self, Error::TimedOut { .. })
     }
 
-    /// Returns whether the log refused the request: [`Error::Refused`].
+    /// Returns whether the log refused the request, or its endpoint this one: [`Error::Refused`],
+    /// or [`Error::Net`] of [`net::Error::Refused`].
     #[must_use]
     pub fn is_refused(&self) -> bool {
-        matches!(self, Error::Refused { .. })
+        matches!(
+            self,
+            Error::Refused { .. } | Error::Net(net::Error::Refused { .. })
+        )
     }
 }
 

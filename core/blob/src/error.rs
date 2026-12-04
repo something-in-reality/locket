@@ -1,11 +1,9 @@
 //! The crate's [`Error`].
 
 use std::path::PathBuf;
-use std::time::Duration;
 
 use iroh::EndpointId;
-use iroh_blobs::{Hash, HashAndFormat};
-use url::Url;
+use iroh_blobs::HashAndFormat;
 
 /// The result of a `blob` operation.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -56,50 +54,23 @@ pub enum Error {
         /// The content.
         content: HashAndFormat,
     },
-    /// The disk lacks room for the content: of a store with a bucket, room for a blob above
-    /// [`Bucket::min_free`](crate::Bucket) that evicting every blob the bucket holds would not
-    /// make.
+    /// The disk lacks room for the content.
     #[error(
         "not enough space for `{}`: {needed} bytes needed, {available} free; free space on the \
          blob store's disk",
         content.hash
     )]
     Full {
-        /// The content, or the blob.
+        /// The content.
         content: HashAndFormat,
         /// The bytes the fetch writes.
         needed: u64,
-        /// The bytes free on the disk, above `min_free` for a store with a bucket.
+        /// The bytes free on the disk.
         available: u64,
     },
     /// A consumer's record of what it keeps is not one.
     #[error("failed to read a kept record")]
     Record(#[source] identity::Error),
-    /// The bucket failed, or refused a request.
-    #[error("bucket failed")]
-    Bucket(#[from] object_store::Error),
-    /// A read through to the bucket did not end within its bound.
-    #[error("timed out restoring `{hash}` from the bucket after {limit:?}")]
-    Timeout {
-        /// The blob.
-        hash: Hash,
-        /// The restore's bound.
-        limit: Duration,
-    },
-    /// An object of the bucket holds other content than its key names.
-    #[error("bucket object `{hash}` holds `{found}`")]
-    Mismatch {
-        /// The hash its key names.
-        hash: Hash,
-        /// The hash of what it holds.
-        found: Hash,
-    },
-    /// The URL names no bucket locket reaches.
-    #[error("invalid bucket `{url}`: expected a bucket without a path")]
-    Url {
-        /// The URL.
-        url: Url,
-    },
     /// The free space of the blob store's disk cannot be read.
     #[error("failed to read the free space of `{}`", path.display())]
     Disk {
@@ -114,29 +85,20 @@ impl Error {
     /// Returns whether the operation may succeed if retried as it is.
     ///
     /// A provider not reached, or not serving the content yet, is transient: the content may be
-    /// served later; so is a bucket's failure other than a refusal of the request itself, and a
-    /// read through to it that passed its bound. A failure of this host's own store or disk, a
-    /// disk without room, a bad prefix or bucket, and a bucket object of other content stand
-    /// until someone changes them.
+    /// served later. A failure of this host's own store or disk, a disk without room, a bad
+    /// record and a refused tag stand until someone changes them.
     #[must_use]
     pub fn is_transient(&self) -> bool {
         match self {
             Error::Connect { .. }
             | Error::Unserved { .. }
             | Error::Fetch { .. }
-            | Error::NoProvider { .. }
-            | Error::Timeout { .. } => true,
-            Error::Bucket(source) => matches!(
-                source,
-                object_store::Error::Generic { .. } | object_store::Error::JoinError { .. }
-            ),
+            | Error::NoProvider { .. } => true,
             Error::Store(_)
             | Error::Full { .. }
             | Error::Disk { .. }
-            | Error::Mismatch { .. }
             | Error::Record(_)
-            | Error::Tag { .. }
-            | Error::Url { .. } => false,
+            | Error::Tag { .. } => false,
         }
     }
 }

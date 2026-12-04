@@ -1,8 +1,8 @@
 //! The crate's [`Error`].
 
 use identity::{Host, Id, Name};
-
 use log::Prefix;
+use nix::Platform;
 
 /// The result of a `control` operation.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -59,6 +59,14 @@ pub enum Error {
         /// The other prefix.
         other: Prefix,
     },
+    /// The unit `builder`, which appends by the core's rule, is granted appends.
+    #[error("unit `builder` of host `{host}` granted append to `{prefix}`")]
+    BuilderGrant {
+        /// The host it runs on.
+        host: Id<Host>,
+        /// A prefix it is granted.
+        prefix: Prefix,
+    },
     /// A unit is granted appends to a core topic, or under one, which the core alone writes.
     #[error("prefix `{prefix}` of unit `{unit}` overlaps a core topic")]
     Core {
@@ -72,6 +80,20 @@ pub enum Error {
     Build {
         /// The host the build is for.
         found: Id<Host>,
+    },
+    /// A declaration names the build of a host whose platform no builder of the declaration has.
+    #[error("no builder for host `{host}` on `{platform}`")]
+    Unbuildable {
+        /// The host the build is for.
+        host: Id<Host>,
+        /// Its platform.
+        platform: Platform,
+    },
+    /// A job is of a platform no builder of the newest `Declaration` has.
+    #[error("no builder on `{platform}`")]
+    NoBuilder {
+        /// The job's platform.
+        platform: Platform,
     },
     /// An operator's signature is not the locket's over its endpoint id.
     #[error("signature of operator is not the locket's")]

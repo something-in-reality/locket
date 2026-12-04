@@ -188,8 +188,9 @@ impl Log {
     ///
     /// # Errors
     ///
-    /// [`Error::Refused`] if the log refuses the subscription, and [`Error::TimedOut`] if it sends
-    /// none of the history within the client's timeout.
+    /// - [`Error::Refused`] if the log refuses the subscription.
+    /// - [`Error::Net`] if the log's endpoint refuses this one.
+    /// - [`Error::TimedOut`] if it sends none of the history within the client's timeout.
     pub async fn fold_on<T, S, F>(&self, topic: Topic, mut f: F) -> Result<watch::Receiver<S>>
     where
         T: Format + Send + 'static,
@@ -307,6 +308,18 @@ impl Stores {
             self.named(named.leader);
         }
     }
+}
+
+/// Returns the error a request to `server` that failed with `error` ends with:
+/// [`net::Error::Refused`] if the server's endpoint refused this one, and `None` for a failure the
+/// client outlasts.
+fn refusal(server: EndpointId, error: &irpc::Error) -> Option<Error> {
+    net::is_refused(error).then(|| {
+        Error::Net(net::Error::Refused {
+            peer: server,
+            alpn: ALPN,
+        })
+    })
 }
 
 /// The log's outage as one client sees it.
@@ -495,6 +508,7 @@ impl Writer {
     ///
     /// - [`Error::Refused`] if the log refuses the batch: it is empty, or its author does not
     ///   append to a record's topic.
+    /// - [`Error::Net`] if the log's endpoint refuses this one ([`net::Error::Refused`]).
     /// - [`Error::Conflict`] if a conditional record's topic's newest record is another.
     /// - [`Error::TimedOut`] if the log answers nothing within the client's timeout, naming the
     ///   batch's first topic; the batch may be stored all the same.
@@ -508,7 +522,7 @@ impl Writer {
         let mut backoff = BACKOFF;
         let committed = async {
             loop {
-                let (sent, named) = match self.send(batch).await {
+                let (sent, named) = match self.send(batch).await? {
                     Some((_, Committed::Stored(offsets))) => return Ok(offsets),
                     Some((_, Committed::Conflict { index, newest })) => {
                         return Err(Error::Conflict {
@@ -540,17 +554,28 @@ impl Writer {
 
     /// Sends `batch` once to the store host the client takes to lead, and returns that host and
     /// its answer, or `None` if no store host is reached or the request is left unanswered.
-    async fn send(&self, batch: &Batch) -> Option<(EndpointId, Committed)> {
-        let (leader, client) = self.stores.leader()?;
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Net`] if the store host's endpoint refuses this one.
+    async fn send(&self, batch: &Batch) -> Result<Option<(EndpointId, Committed)>> {
+        let Some((leader, client)) = self.stores.leader() else {
+            return Ok(None);
+        };
         let puts = batch.puts.iter().map(Put::sent).collect();
-        let committed = client.rpc(Commit { puts }).await;
-        let committed = committed
-            .inspect_err(|error| {
-                debug!(%leader, error = %Report::new(error), "failed to commit batch");
-            })
-            .ok()?;
-        self.outage.answered();
-        Some((leader, committed))
+        match client.rpc(Commit { puts }).await {
+            Ok(committed) => {
+                self.outage.answered();
+                Ok(Some((leader, committed)))
+            }
+            Err(error) => {
+                if let Some(refused) = refusal(leader, &error) {
+                    return Err(refused);
+                }
+                debug!(%leader, error = %Report::new(&error), "failed to commit batch");
+                Ok(None)
+            }
+        }
     }
 }
 
@@ -581,6 +606,8 @@ enum Event {
 #[derive(Debug)]
 pub(crate) struct Subscription {
     stores: Arc<Stores>,
+    /// The store host the subscription's stream is from.
+    server: Option<EndpointId>,
     timeout: Option<Duration>,
     outage: Arc<Outage>,
     topic: Topic,
@@ -598,6 +625,7 @@ impl Subscription {
     pub(crate) fn new(log: &Log, topic: Topic) -> Self {
         Subscription {
             stores: Arc::clone(&log.stores),
+            server: None,
             timeout: log.timeout,
             outage: Arc::clone(&log.outage),
             topic,
@@ -614,8 +642,10 @@ impl Subscription {
     ///
     /// # Errors
     ///
-    /// [`Error::Refused`] if the log refuses the subscription, and [`Error::TimedOut`] if a fold's
-    /// history waits longer than the client's timeout for its next event.
+    /// - [`Error::Refused`] if the log refuses the subscription.
+    /// - [`Error::Net`] if the log's endpoint refuses this one.
+    /// - [`Error::TimedOut`] if a fold's history waits longer than the client's timeout for its
+    ///   next event.
     async fn recv(&mut self) -> Result<Event> {
         let bound = if self.live { None } else { self.timeout };
         let topic = self.topic.clone();
@@ -655,8 +685,14 @@ impl Subscription {
                     continue;
                 };
                 match client.server_streaming(request, BUFFER).await {
-                    Ok(items) => self.items.insert(items),
+                    Ok(items) => {
+                        self.server = Some(leader);
+                        self.items.insert(items)
+                    }
                     Err(error) => {
+                        if let Some(refused) = refusal(leader, &error) {
+                            return Err(refused);
+                        }
                         debug!(%leader, "failed to subscribe");
                         debug!(topic = %self.topic, error = %Report::new(&error), "subscribing");
                         self.lost().await;
@@ -681,7 +717,18 @@ impl Subscription {
                     return Ok(Event::Live);
                 }
                 Ok(Some(Item::Refused(reason))) => return Err(Error::Refused { reason }),
-                Ok(None) | Err(_) => {
+                Err(error) => {
+                    let refused = self
+                        .server
+                        .and_then(|server| refusal(server, &error.into()));
+                    if let Some(refused) = refused {
+                        return Err(refused);
+                    }
+                    debug!(topic = %self.topic, "subscription stream failed");
+                    self.items = None;
+                    self.lost().await;
+                }
+                Ok(None) => {
                     debug!(topic = %self.topic, "subscription stream ended");
                     self.items = None;
                     self.lost().await;
