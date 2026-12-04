@@ -74,21 +74,11 @@ pub enum Error {
         /// Where it departs from nix's lock file.
         source: serde_json::Error,
     },
-    /// A built image's `repart-output.json` fails to parse as systemd-repart's description.
-    #[error("failed to parse `{}` as systemd-repart output", .path.display())]
-    Partitions {
-        /// The description.
-        path: PathBuf,
-        /// Where it departs from systemd-repart's JSON output.
-        source: serde_json::Error,
-    },
-    /// A built image's partitions hold no ESP.
-    #[error("missing `esp` partition in `{}`", .path.display())]
-    Esp {
-        /// The description.
-        path: PathBuf,
-        /// The type of each partition it describes.
-        found: Vec<String>,
+    /// locket publishes no base image of a host's platform.
+    #[error("missing base image of platform `{platform}`")]
+    Image {
+        /// The platform.
+        platform: nix::Platform,
     },
     /// A system's `configuration.json` fails to parse as [`System`](crate::System).
     #[error("failed to parse `{}` as a system's configuration", .path.display())]

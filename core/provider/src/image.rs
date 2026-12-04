@@ -1,13 +1,14 @@
 //! [`Image`], a disk image a host's machine boots, and [`volume`], a volume that carries a host's
 //! credential.
 //!
-//! [`Image::stamp`] copies an image with the host's credential on its ESP. [`volume`] writes the
-//! FAT volume labelled `locket` that carries the credential to a disk that holds none; the host's
-//! system takes it at its first boot.
+//! [`Image::decompress`] writes the raw disk of a zstd-compressed image and reads its ESP from its
+//! partition table. [`Image::stamp`] copies an image with the host's credential on its ESP.
+//! [`volume`] writes the FAT volume labelled `locket` that carries the credential to a disk that
+//! holds none; the host's system takes it at its first boot.
 //!
-//! Both write a FAT volume and block, as `std::fs` does: an async caller runs them with
-//! `tokio::task::spawn_blocking`. Each writes its file whole with [`identity::file`], refusing a
-//! file already at its destination, so a failure leaves nothing there.
+//! Each blocks, as `std::fs` does: an async caller runs it with `tokio::task::spawn_blocking`.
+//! Each writes its file whole with [`identity::file`], refusing a file already at its
+//! destination, so a failure leaves nothing there.
 
 use std::fs::File;
 use std::io::{self, Seek as _, SeekFrom, Write as _};
@@ -35,6 +36,31 @@ pub struct Image {
 }
 
 impl Image {
+    /// Decompresses `compressed`, a raw GPT disk of `system` compressed by zstd, into a new file at
+    /// `path`, and returns that disk as an image, its ESP's bounds read from its partition table.
+    /// This blocks.
+    ///
+    /// # Errors
+    ///
+    /// When `compressed` fails to read or to decompress, the disk fails to write or to take its
+    /// place, which includes a file already at `path`, or its partition table fails to read or
+    /// names no ESP, both of kind [`InvalidData`](io::ErrorKind::InvalidData).
+    pub fn decompress(
+        compressed: impl AsRef<Path>,
+        system: Platform,
+        path: impl Into<PathBuf>,
+    ) -> io::Result<Image> {
+        let path = path.into();
+        let mut esp = None;
+        identity::file::create_new(&path, 0o644, |disk| {
+            zstd::stream::copy_decode(File::open(compressed)?, &mut *disk)?;
+            esp = Some(self::esp(disk)?);
+            io::Result::Ok(())
+        })?;
+        let esp = esp.expect("a disk written whole has its ESP read");
+        Ok(Image { path, system, esp })
+    }
+
     /// Copies the image to a new file at `path`, readable and writable by its owner alone, with
     /// `credential` at the root of its ESP, named [`Credential::NAME`].
     ///
@@ -69,6 +95,24 @@ pub fn volume(credential: &Credential<Host>, path: impl AsRef<Path>) -> io::Resu
         fatfs::format_volume(&mut *file, options)?;
         write_credential(file, 0..VOLUME, credential)
     })
+}
+
+/// Returns the bytes of the ESP the partition table of `disk` names, of 512-byte sectors as
+/// image.nix writes it.
+fn esp(disk: &mut File) -> io::Result<Range<u64>> {
+    let table = gpt::GptConfig::new().open_from_device(&mut *disk);
+    let table = table.map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let sector = *table.logical_block_size();
+    let esp = (table.partitions().values())
+        .find(|partition| partition.part_type_guid == gpt::partition_types::EFI)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "missing ESP in the disk's partition table",
+            )
+        })?;
+    let start = esp.bytes_start(sector)?;
+    Ok(start..start + esp.bytes_len(sector)?)
 }
 
 /// Writes `credential` as the file [`Credential::<Host>::NAME`] at the root of the FAT volume at
@@ -126,6 +170,69 @@ mod tests {
                 held
             });
         (fat.volume_label(), names.collect(), held)
+    }
+
+    /// Writes at `path` a raw GPT disk of 4 MiB whose one partition, of `kind`, is a FAT volume,
+    /// and returns that partition's bytes.
+    fn disk(path: &Path, kind: gpt::partition_types::Type) -> Range<u64> {
+        let mut file = File::create_new(path).expect("the disk");
+        file.set_len(4 * VOLUME).expect("its size");
+        let table = gpt::GptConfig::new().writable(true);
+        let mut table = table.create_from_device(&mut file, None).expect("a table");
+        let id = table.add_partition("esp", 2 * VOLUME, kind, 0, None);
+        let partition = table.partitions()[&id.expect("a partition")].clone();
+        table.write().expect("the table");
+        let sector = gpt::disk::LogicalBlockSize::Lb512;
+        let start = partition.bytes_start(sector).expect("its start");
+        let bytes = start..start + partition.bytes_len(sector).expect("its length");
+        let slice =
+            fscommon::StreamSlice::new(&mut file, bytes.start, bytes.end).expect("its bytes");
+        fatfs::format_volume(slice, fatfs::FormatVolumeOptions::new()).expect("FAT");
+        bytes
+    }
+
+    /// Writes `raw` compressed by zstd at `path`.
+    fn compress(raw: &Path, path: &Path) -> io::Result<()> {
+        zstd::stream::copy_encode(File::open(raw)?, File::create_new(path)?, 0)
+    }
+
+    // A compressed disk decompresses to its raw bytes, the ESP its partition table names as the
+    // image's, and the image stamps the credential on that ESP.
+    #[test]
+    fn a_compressed_disk_decompresses_to_an_image_that_stamps() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let raw = dir.path().join("base.raw");
+        let esp = disk(&raw, gpt::partition_types::EFI);
+        let compressed = dir.path().join("base.raw.zst");
+        compress(&raw, &compressed)?;
+        let path = dir.path().join("image.raw");
+        let image = Image::decompress(&compressed, Platform::Aarch64Linux, &path)?;
+        assert_eq!(image.esp, esp);
+        assert_eq!(std::fs::read(&path)?, std::fs::read(&raw)?);
+        let credential = credential();
+        let stamped = dir.path().join("disk.raw");
+        image.stamp(&credential, &stamped)?;
+        let held = read(&stamped, esp).2;
+        assert_eq!(held.as_deref(), Some(&**credential.to_bytes()));
+        Ok(())
+    }
+
+    // A disk whose partition table names no ESP is invalid data, and leaves no image.
+    #[test]
+    fn a_disk_without_an_esp_is_invalid_data() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let raw = dir.path().join("base.raw");
+        disk(&raw, gpt::partition_types::LINUX_FS);
+        let compressed = dir.path().join("base.raw.zst");
+        compress(&raw, &compressed)?;
+        let path = dir.path().join("image.raw");
+        let refused = Image::decompress(&compressed, Platform::Aarch64Linux, &path);
+        assert_eq!(
+            refused.expect_err("no ESP").kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert!(!path.exists());
+        Ok(())
     }
 
     // A volume is FAT labelled `locket`, readable by its owner alone, holding the host's

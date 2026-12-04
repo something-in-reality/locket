@@ -78,7 +78,7 @@ core/closure/       a nix closure as a hash sequence: added from nix's store, in
 core/client/        a unit's place in the locket: its endpoint, its fold of `declaration`, the log, its blob store
 core/provider/      Requirements, Required, Provider and Driver, Existing; Image and the volume that carries a credential
 core/declaration/   the locket's file, the tree walk, secrets, accounts/ handed over
-core/build/         the generated flake, evaluation, each host's configuration.json, images
+core/build/         the generated flake, evaluation, each host's configuration.json, the base image's path
 core/build/nix/     lib.compose, lib.outputs, lib.modules, the core's options, the NixOS and darwin modules
 core/daemon/        `locket-daemon`: one process over systemd or launchd, and its switch
 core/builder/       `locket-builder`, the core's unit `builder`
@@ -567,10 +567,27 @@ of its kind. A NixOS host a driver makes boots the base image of its platform, w
 daemon and the builder, and converges from the log: its builder takes jobs once the newest `Declaration` names it a builder, its system setting
 `locket.builder.enable`; a host that is none waits for a builder of its platform. A new locket's
 first store host boots it too and leads a new log from it, reached through n0's relays until the
-edge serves the locket's. An image carries no credential until the driver stamps the host's onto a
-copy's ESP (`provider::Image::stamp`). Each stage of a change, building an image, writing or
-uploading a disk with its bytes sent, and each wait on a provider, is a line of the run; a made
-machine that never answers prints its console's newest lines (`provider::Driver::console`).
+edge serves the locket's.
+
+The base image is locket's, one per Linux platform, and nothing of a locket enters it:
+`packages.<system>.image`, the base system on locket's nixpkgs with its release as state version, as
+the raw GPT disk `image.nix` writes, compressed by zstd. The releaser uploads it to the release of
+a tag `image-<n>` (Release); locket's flake takes it as the input `image-<system>`, locked by
+`flake.lock`, and every locket's flake reads it as `images.<system>`, absent for a platform with no
+uploaded image, whose machines `deploy` does not make (`build::Error::Image`). `deploy` evaluates it
+(`build::Evaluate::base_image`), which fetches the file into nix's store, so a machine of any
+platform is made from any operator's machine with no builder, and decompresses it
+(`provider::Image::decompress`), its ESP read from its partition table. An image carries no
+credential until the driver stamps the host's onto a copy's ESP (`provider::Image::stamp`). The
+image's daemon reads the deploying release's records and wire as release N-1 reads release N's
+(Stability), so a release that changes either publishes a new image. A change to the base image is
+built as `packages.<system>.image`, published under a new tag `image-<n>` and locked by pointing the
+inputs at it, and `nix flake lock --override-input image-<system> path:<file>` locks a local build
+for a `locket` built from that tree to deploy.
+
+Each stage of a change, fetching an image, writing or uploading a disk with its bytes sent, and
+each wait on a provider, is a line of the run; a made machine that never answers prints its
+console's newest lines (`provider::Driver::console`).
 
 - A guest is a host whose `machine = { hypervisor = { host, memory, disk } }` names its Mac
   (`hypervisor::Guest`). The driver (`hypervisor::Hypervisor`) acts on the Mac itself through
@@ -650,9 +667,9 @@ may lack mail accepted in the seconds before.
    after the run; its host's system is declared and not waited for, and the run exits 75.
 3. It brings in this machine where it is a Mac's host that has not reported, deletes machines,
    applies each provider's plan, then creates, updates and replaces machines, each stage's
-   changes at once, while it builds the image of each machine it creates or replaces; a change
-   whose image fails to build is not made, and the others go on. Each stage prints its outcomes
-   in the plan's order.
+   changes at once, while it fetches and decompresses the image of each machine it creates or
+   replaces; a change whose image fails is not made, and the others go on. Each stage prints its
+   outcomes in the plan's order.
 4. It publishes: appends the `Declaration` conditional on the newest one it planned against
    (`Refusal::Superseded`, or `Refusal::Unread` where the plan read no log), submits each system
    no job has built, queued or runs, or whose job failed, as a `Job` per platform
@@ -743,7 +760,7 @@ the `runner` module's, each refused, naming the feature, without it.
 | Chain | Deploying every locket of a chain in one command; a locket key handed to someone who runs one locket; catching a record two lockets of a chain both derive |
 | Log | Recovering a log whose leader is gone for good, which takes no `Declaration` naming another; finding the log for a principal whose known store hosts have all left `store` while it was away, until its credential is placed again; moving the log to a host the same `deploy` creates; compaction, so a topic keeps every entry and the `progress` topic its superseded records |
 | Relay | Moving the locket's relay (`Refusal::Relay`); an operator's relay token, which never expires and admits its id until the locket's key changes; an endpoint that uses the locket's relay alone, which iroh does not offer: it homes on the fastest relay that answers and has no preference, and the latencies it measures are behind its unstable `net_report` |
-| Hosts | A machine no driver makes that needs a disk written by hand; trial activation on macOS; tunables; moving a host with `snapshots` to another region, whose schedule is replaced while its disk still holds it |
+| Hosts | A machine no driver makes that needs a disk written by hand; trial activation on macOS; tunables; moving a host with `snapshots` to another region, whose schedule is replaced while its disk still holds it; a base image built and uploaded by each release rather than per tag `image-<n>` |
 | Blobs | A store backed by a bucket, which is iroh-blobs' to provide (its issue 163); locket writes no store backend |
 | Mail | Stalwart (`stalwart_1`, RocksDB) acknowledges mail before its write-ahead log is synced, so a snapshot or a power cut can lose mail accepted in the seconds before it; synced commits in Stalwart's store, or a store that syncs each commit (PostgreSQL), would close it |
 | Apps | A watcher's commit whose answer the log loses and whose fold lags: committed twice, `increment`s adding again, which a conditional append would close. A watcher's writes to a container committed with its position. An app's outbound HTTP through the gateway |

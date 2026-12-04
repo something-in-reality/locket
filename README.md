@@ -89,7 +89,7 @@ Each component is one layer, built on the ones above it in this table, and one o
 | State | Log | One totally ordered store of records: what was declared, built, switched to and reported | [`log`], [`control`] |
 | State | Blob store | Content-addressed blobs, pulled between hosts by hash | [`blob`], [`closure`] |
 | Control | Declaration | Reads the locket's files; the one reader | [`declaration`] |
-| Control | Build | Makes each host's NixOS or nix-darwin system, and a system's disk image | [`build`], [`nix`] |
+| Control | Build | Makes each host's NixOS or nix-darwin system, and fetches the base image a new machine boots | [`build`], [`nix`] |
 | Control | Hosts | One process per host follows the log, installs its system, switches and reports | [`daemon`] |
 | Control | Accounts | Reads each provider account and changes it to agree with its file | [`accounts`] |
 | Workloads | Apps | The runtime of WebAssembly components each host runs, served at their names through the gateway | [`runner`] |

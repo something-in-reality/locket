@@ -5,11 +5,11 @@
 //! A machine a driver creates boots the base image of its host's platform, stamped with the
 //! host's credential ([`provider::Boot`]), and converges from the log: its daemon joins, and its
 //! builder builds its system once the newest `Declaration` names it a builder. This machine
-//! builds each image through nix's daemon, all at once, while the run deletes machines and
-//! applies the providers' plans.
+//! fetches each image locket publishes into nix's store and decompresses it, all at once, while
+//! the run deletes machines and applies the providers' plans.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
@@ -17,33 +17,21 @@ use build::Evaluate;
 use declaration::Locket;
 use futures_util::future::join_all;
 use identity::{Name, Root, Seed};
-use nix::{Building, Daemon, Platform};
+use nix::Daemon;
 use provider::{Action, Boot, Change, Driver, Image, Machines, Required, Stage};
 
 use crate::provide;
-use crate::render::{self, Help, Line, Live, Table};
+use crate::render::{self, Line, Live, Table};
 
-/// Returns the refusal of an image of `host` on `platform` that failed to build: one of another
-/// kernel than this machine's names the builder that builds it.
-fn failed(host: &Name, platform: Platform) -> anyhow::Error {
-    let message = format!("failed to build the image of host `{host}`");
-    if platform.is_darwin() == Platform::CURRENT.is_darwin() {
-        return anyhow::anyhow!(message);
-    }
-    let help = format!(
-        "this machine builds `{platform}` through a builder: set `nix.linux-builder.enable` on a Mac"
-    );
-    Help::new(message, help).into()
-}
-
-/// Builds the image `change` of `host`'s machine boots where it creates or replaces one: the
-/// base image of its platform as `evaluate` evaluates it for `locket`, through a connection of
-/// its own to nix's daemon at `nix`, held in nix's store by an out-link in `dir`. A bar in
-/// `live`'s `table` shows it while it evaluates and builds.
+/// Returns the image `change` of `host`'s machine boots where it creates or replaces one: the
+/// base image of its platform as `evaluate` evaluates it for `locket`, fetched into nix's store
+/// and held there by a connection of its own to nix's daemon at `nix` while it decompresses into
+/// `dir`. A bar in `live`'s `table` shows it while it fetches and decompresses.
 ///
 /// # Errors
 ///
-/// A host outside `locket`, and the image failing to evaluate or to build, naming its host.
+/// A host outside `locket`, and the image failing to evaluate, fetch or decompress, naming its
+/// host.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn image(
     evaluate: &dyn Evaluate,
@@ -59,52 +47,22 @@ pub(crate) async fn image(
         return Ok(None);
     }
     let host = locket.host(name)?;
-    let mut bar = live.bar(
-        table,
-        &change.object.as_str().into(),
-        "evaluating its image",
-    );
-    let failed = || failed(name, host.system());
-    let derivation = evaluate.base_image(host).await.with_context(failed)?;
-    bar.phase("building the base image");
+    let mut bar = live.bar(table, &change.object.as_str().into(), "fetching its image");
+    let failed = |action| format!("failed to {action} the image of host `{name}`");
+    let compressed = evaluate.base_image(host).await;
+    let compressed = compressed.with_context(|| failed("fetch"))?;
     let mut daemon = Daemon::connect(nix)
         .await
         .context("failed to connect to nix's daemon")?;
-    let link = dir.join(name.as_str());
-    let mut shown = Shown::default();
-    let built = derivation.build(&mut daemon, &link, |building| {
-        bar.step(&shown.with(building))
+    let held = daemon.add_temp_root(&compressed).await;
+    held.with_context(|| failed("fetch"))?;
+    bar.phase("decompressing its image");
+    let (system, path) = (host.system(), dir.join(name.as_str()));
+    let image = tokio::task::spawn_blocking(move || {
+        Image::decompress(PathBuf::from(&compressed), system, path)
     });
-    let built = built.await.with_context(failed)?;
-    Ok(Some(Image {
-        path: built.disk(),
-        system: host.system(),
-        esp: built.esp(),
-    }))
-}
-
-/// What an image's bar shows of its build: the derivations built of those to build, and the
-/// newest line of a build's log.
-#[derive(Default)]
-pub(crate) struct Shown {
-    built: Option<(u64, u64)>,
-    line: Option<String>,
-}
-
-impl Shown {
-    /// Takes `building` in and returns the step it shows, as `3 / 12 · <line>`.
-    pub(crate) fn with(&mut self, building: Building) -> String {
-        match building {
-            Building::Progress(builds) => self.built = Some((builds.done, builds.expected)),
-            Building::Line(line) => self.line = Some(crate::follow::stored(&line)),
-        }
-        let built = (self.built).map(|(done, expected)| format!("{done} / {expected}"));
-        let shown: Vec<&str> = [built.as_deref(), self.line.as_deref()]
-            .into_iter()
-            .flatten()
-            .collect();
-        shown.join(" · ")
-    }
+    let image = image.await.expect("decompressing an image does not panic");
+    Ok(Some(image.with_context(|| failed("decompress"))?))
 }
 
 /// Each linked driver with its plan of the machines of its kind, or why it failed to plan.

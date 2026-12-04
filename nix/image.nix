@@ -2,8 +2,19 @@
 # no host and runs the daemon and the builder, on this flake's nixpkgs with its release as state
 # version, as image.nix's raw GPT disk compressed by zstd into the one file
 # `base-<system>.raw.zst`, which the releaser uploads to the release of a tag `image-<n>`.
-{ self, inputs, ... }:
+# `images.<system>` is the uploaded file each input `image-<system>` fetches, which lib.outputs
+# hands every locket's flake; a platform with no such input has no attribute.
 {
+  self,
+  inputs,
+  lib,
+  ...
+}:
+{
+  flake.images = lib.mapAttrs' (
+    name: input: lib.nameValuePair (lib.removePrefix "image-" name) input.outPath
+  ) (lib.filterAttrs (name: _: lib.hasPrefix "image-" name) inputs);
+
   perSystem =
     {
       lib,

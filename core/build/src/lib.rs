@@ -1,5 +1,5 @@
 //! The evaluation of a locket: each host's system, what each system states to the rest of the
-//! locket, and its disk image.
+//! locket, and the base image a new machine of its platform boots.
 //!
 //! [`Flake::new`] derives the locket's `flake.nix` from the inputs `[locket]` and the parts state,
 //! with this locket [`source`] as the input `locket`, has nix lock it in a scratch directory from
@@ -9,8 +9,9 @@
 //! [`update`] locks again the inputs an [`Update`] names and keeps that lock.
 //!
 //! [`Evaluate`], which [`Flake`] implements, evaluates a host's system to its
-//! [`nix::Derivation`], its `configuration.json` to a [`System`], and an [`Image`]: the base image
-//! of its platform, or its own.
+//! [`nix::Derivation`], its `configuration.json` to a [`System`], and the base image of its
+//! platform to the published file nix fetches into the store, the input `image-<platform>` of
+//! locket's flake.
 //! [`required`] gathers what each host requires of the world as [`provider::Required`].
 //!
 //! The options a module states and the refusals of evaluation are `CLAUDE.md`'s "What a module
@@ -19,12 +20,10 @@
 mod configuration;
 mod error;
 mod flake;
-mod image;
 mod inputs;
 mod system;
 
 pub use error::{Error, Result};
 pub use flake::{Evaluate, Flake, required};
-pub use image::Image;
 pub use inputs::{FLAKE, FLAKE_LOCK, InputName, Moved, Update, source, update};
 pub use system::{Mount, Persistence, SecretKind, System, Unit};

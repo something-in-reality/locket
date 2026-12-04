@@ -56,8 +56,8 @@ fn source_of(stated: Option<&str>) -> FlakeRef {
 }
 
 /// The `outputs` of the locket's flake: locket's `lib.outputs`, which composes the system of each
-/// file of `hosts/` and of `bases/` in the flake's tree over the declaration tree `infrastructure`
-/// references, with every module of locket's `modules/`.
+/// file of `hosts/` in the flake's tree over the declaration tree `infrastructure` references,
+/// with every module of locket's `modules/`, and holds locket's base images.
 const OUTPUTS: &str = "  outputs = inputs: inputs.locket.lib.outputs inputs;\n";
 
 /// The expression whose attribute `inputs` reads each part's inputs: `inputs` of each part of

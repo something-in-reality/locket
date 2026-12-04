@@ -10,14 +10,10 @@ use serde::Serialize;
 /// platform, the UDP port its endpoint binds, its state version, the parts it takes, its users,
 /// the files it links to their store copies, every secret it may read, its locket's membership,
 /// the locket's store hosts, and where a driver makes it its `machine` table.
-///
-/// The base system's configuration names no host or membership, which TOML omits, and no store
-/// host, and takes no part.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) struct Configuration {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    name: Option<Name>,
+    name: Name,
     system: Platform,
     port: u16,
     state_version: StateVersion,
@@ -25,8 +21,7 @@ pub(crate) struct Configuration {
     users: Vec<UserName>,
     files: Vec<File>,
     readable: Readable<RekeyedSecret>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    membership: Option<Membership>,
+    membership: Membership,
     store: Vec<Name>,
     #[serde(skip_serializing_if = "Option::is_none")]
     machine: Option<Table>,
@@ -36,7 +31,7 @@ impl Configuration {
     /// Returns the configuration of `host`, a host of `locket`, of `state_version`.
     pub(crate) fn host(locket: &Locket, host: &Host, state_version: StateVersion) -> Self {
         Configuration {
-            name: Some(host.name().clone()),
+            name: host.name().clone(),
             system: host.system(),
             port: net::PORT,
             state_version,
@@ -44,26 +39,9 @@ impl Configuration {
             users: host.users().to_vec(),
             files: host.files().to_vec(),
             readable: host.secrets().clone(),
-            membership: Some(locket.membership()),
+            membership: locket.membership(),
             store: locket.store().to_vec(),
             machine: host.machine().cloned(),
-        }
-    }
-
-    /// Returns the configuration of the base system on `system` of `state_version`.
-    pub(crate) fn base(system: Platform, state_version: StateVersion) -> Self {
-        Configuration {
-            name: None,
-            system,
-            port: net::PORT,
-            state_version,
-            modules: Vec::new(),
-            users: Vec::new(),
-            files: Vec::new(),
-            readable: Readable::default(),
-            membership: None,
-            store: Vec::new(),
-            machine: None,
         }
     }
 }
@@ -106,7 +84,7 @@ mod tests {
     }
 
     // Each host of declaration's fixture, of both classes, renders its committed configuration,
-    // which reads back with the locket's membership; and so does the base system.
+    // which reads back with the locket's membership.
     #[test]
     fn configuration_is_the_known_answer() {
         let locket = fixture_declaration();
@@ -118,8 +96,5 @@ mod tests {
             let membership = rendered["membership"].clone().try_into::<Membership>();
             assert_eq!(membership.expect("a membership"), locket.membership());
         }
-        let release = StateVersion::Release("26.11".to_owned());
-        let base = Configuration::base(Platform::Aarch64Linux, release);
-        known(&renderings(), "base", &base);
     }
 }

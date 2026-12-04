@@ -6,6 +6,7 @@
 {
   perSystem =
     {
+      config,
       lib,
       pkgs,
       system,
@@ -51,8 +52,8 @@
       # The fixture's hosts, each on its own platform, by name.
       fixture = lib.genAttrs [ "dev-3" "dev-5" "laptop" "local-server" ] (name: compose (rendered name));
 
-      # The base system of this platform.
-      base = compose (rendered "base" // { inherit system; });
+      # The base system of this platform, which its base image holds.
+      inherit (config.packages.image) base;
 
       # Each module's own checks.
       modules =
@@ -187,6 +188,10 @@
                 lib.elem "/var/lib/locket" base.config.locket.persistence.kept
                 && !lib.elem "/var/lib/locket-builder" base.config.locket.persistence.kept
               )
+            ]
+            [
+              "the base system binds net::PORT"
+              (base.config.locket.port == (rendered "dev-5").port)
             ]
             [
               "users are read-only"

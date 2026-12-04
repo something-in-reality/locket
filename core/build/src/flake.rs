@@ -1,5 +1,5 @@
 //! [`Flake`]: a locket's locked flake in the store with each host's configuration, ready to
-//! evaluate each host's system, its `configuration.json` and its image.
+//! evaluate each host's system, its `configuration.json` and the base image of its platform.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -7,13 +7,12 @@ use std::ffi::OsString;
 use declaration::{Class, Host, Locket, StateVersion};
 use identity::{Name, Root, Seed};
 use nix::{
-    Daemon, Derivation, Expression, FileSystemObject, FlakeRef, Output, Platform, System, Tree,
+    Daemon, Derivation, Expression, FileSystemObject, FlakeRef, Output, StorePath, System, Tree,
 };
 use provider::{Required, Value, async_trait};
 
 use crate::configuration::{self, Configuration};
 use crate::error::{Error, Result};
-use crate::image::Image;
 use crate::inputs::{self, Directory};
 use crate::system;
 
@@ -34,17 +33,15 @@ const STATE_VERSION: &str = r#"{ locket }:
 /// it reads each host's configuration from.
 const HOSTS: &str = "hosts";
 
-/// The output that holds the base system of each platform and state version, and its directory.
-const BASES: &str = "bases";
+/// The output that holds the base image of each platform locket publishes one of, a path in the
+/// store.
+const IMAGES: &str = "images";
 
 /// The file of the tree that holds the reference to the declaration tree.
 const INFRASTRUCTURE: &str = "infrastructure";
 
 /// The attribute of a composed system its toplevel is.
 const TOPLEVEL: &str = "config.system.build.toplevel";
-
-/// The attribute of a composed system its disk image is.
-const IMAGE: &str = "config.system.build.image";
 
 /// The attribute of a composed system its `configuration.json` is.
 const CONFIGURATION: &str = "config.system.build.configuration";
@@ -56,7 +53,7 @@ const READ: &str =
 
 /// A locket's flake ready to evaluate: the [`Locket`] it borrows, its `flake.nix` and
 /// `flake.lock` as a tree in the store, and that tree with the reference to the declaration tree
-/// and each host's configuration, and each host's state version.
+/// and each host's configuration.
 ///
 /// Every output is the input `locket`'s `lib.compose` over a host's configuration, the
 /// declaration tree, the locket's locked inputs and every module of locket's `modules/`.
@@ -86,7 +83,6 @@ pub struct Flake<'a> {
     lock: Vec<u8>,
     flake: Tree,
     systems: Tree,
-    state_versions: BTreeMap<Name, StateVersion>,
 }
 
 impl<'a> Flake<'a> {
@@ -114,7 +110,6 @@ impl<'a> Flake<'a> {
             lock: locked.lock,
             flake,
             systems: Tree::add(daemon, &systems).await?,
-            state_versions,
         })
     }
 
@@ -153,8 +148,8 @@ impl<'a> Flake<'a> {
     }
 }
 
-/// Evaluates what a locket declares: each host's system, its `configuration.json` and its
-/// images. [`Flake`] implements it, and a test's evaluation in its place.
+/// Evaluates what a locket declares: each host's system, its `configuration.json` and the base
+/// image of its platform. [`Flake`] implements it, and a test's evaluation in its place.
 #[async_trait]
 pub trait Evaluate: Send + Sync {
     /// Evaluates `host`'s system, of the host's class, whose toplevel's store path identifies it
@@ -174,14 +169,15 @@ pub trait Evaluate: Send + Sync {
     /// ingress no host implements.
     async fn configuration(&self, host: &Host) -> Result<system::System>;
 
-    /// Evaluates the base image on `host`'s platform and of its state version: the system that
-    /// composes no host and runs the daemon and the builder, which a new host boots with its
-    /// credential and converges from.
+    /// Evaluates the base image of `host`'s platform, which a new host boots with its credential
+    /// and converges from: the raw GPT disk of the system that composes no host and runs the
+    /// daemon and the builder, compressed by zstd, as locket publishes it, fetched into the store.
     ///
     /// # Errors
     ///
-    /// [`Error::Nix`] when the evaluation fails.
-    async fn base_image(&self, host: &Host) -> Result<Derivation<Image>>;
+    /// [`Error::Image`] when locket publishes no image of the platform, and [`Error::Nix`] when
+    /// the evaluation or the fetch fails.
+    async fn base_image(&self, host: &Host) -> Result<StorePath>;
 }
 
 #[async_trait]
@@ -195,9 +191,11 @@ impl Evaluate for Flake<'_> {
         Ok(FlakeRef::from(&self.systems).apply(&path, READ).await?)
     }
 
-    async fn base_image(&self, host: &Host) -> Result<Derivation<Image>> {
-        let base = base(host.system(), &self.state_versions[host.name()]);
-        self.compose(BASES, &base, IMAGE).await
+    async fn base_image(&self, host: &Host) -> Result<StorePath> {
+        let platform = host.system();
+        let image = format!("images: images.\"{platform}\" or null");
+        let image: Option<StorePath> = FlakeRef::from(&self.systems).apply(IMAGES, &image).await?;
+        image.ok_or(Error::Image { platform })
     }
 }
 
@@ -251,9 +249,8 @@ pub fn required(
 }
 
 /// Returns the locket's flake `locked` with what its outputs read, as a tree to add to the
-/// store: the reference to the declaration tree `infrastructure`, each host's configuration as
-/// `hosts/<name>`, and the base system's of each platform and state version of a host as
-/// `bases/<platform>-<state version>`.
+/// store: the reference to the declaration tree `infrastructure`, and each host's configuration,
+/// of its state version of `state_versions`, as `hosts/<name>`.
 fn systems(
     locked: Directory,
     infrastructure: &Tree,
@@ -265,17 +262,13 @@ fn systems(
         contents: text.into_bytes(),
     };
     let mut hosts = BTreeMap::new();
-    let mut bases = BTreeMap::new();
     for host in locket.hosts() {
-        let state_version = &state_versions[host.name()];
-        let configuration = Configuration::host(locket, host, state_version.clone());
+        let state_version = state_versions[host.name()].clone();
+        let configuration = Configuration::host(locket, host, state_version);
         hosts.insert(
             host.name().as_str().into(),
             file(configuration::render(&configuration)),
         );
-        let configuration = Configuration::base(host.system(), state_version.clone());
-        let name = base(host.system(), state_version);
-        bases.insert(name.into(), file(configuration::render(&configuration)));
     }
     let mut entries = locked;
     entries.insert(
@@ -283,16 +276,7 @@ fn systems(
         file(FlakeRef::from(infrastructure).to_string()),
     );
     entries.insert(OsString::from(HOSTS), FileSystemObject::Directory(hosts));
-    entries.insert(OsString::from(BASES), FileSystemObject::Directory(bases));
     FileSystemObject::Directory(entries)
-}
-
-/// Returns the name of the base system on `platform` of `state_version` in the flake's `bases`.
-fn base(platform: Platform, state_version: &StateVersion) -> String {
-    match state_version {
-        StateVersion::Release(release) => format!("{platform}-{release}"),
-        StateVersion::Number(number) => format!("{platform}-{number}"),
-    }
 }
 
 /// Returns each host of `locket` by its name with the state version `[locket] state-version`
@@ -329,6 +313,7 @@ pub(crate) mod tests {
 
     use expect_test::expect;
     use identity::{Root, Seed};
+    use nix::Platform;
     use provider::DomainName;
 
     use super::*;
@@ -465,6 +450,42 @@ pub(crate) mod tests {
             required.hosts[&name("dev-5")].requirements,
             web.requirements
         );
+    }
+
+    // The base image of a platform locket publishes one of is that file in the store; of any
+    // other platform, a refusal naming the platform.
+    #[tokio::test(flavor = "current_thread")]
+    #[ignore = "evaluates a flake through the nix daemon"]
+    async fn base_image_is_the_published_file_of_its_platform() -> Result<()> {
+        let mut daemon = Daemon::connect(Daemon::SOCKET).await?;
+        let file = |text: &str| FileSystemObject::Regular {
+            executable: false,
+            contents: text.into(),
+        };
+        let images = r#"{ outputs = _: { images.aarch64-linux = "${./disk}"; }; }"#;
+        let tree = FileSystemObject::Directory(BTreeMap::from([
+            (OsString::from("flake.nix"), file(images)),
+            (OsString::from("disk"), file("a disk")),
+        ]));
+        let tree = Tree::add(&mut daemon, &tree).await?;
+        let locket = fixture_declaration();
+        let flake = Flake {
+            locket: &locket,
+            lock: Vec::new(),
+            flake: tree.clone(),
+            systems: tree,
+        };
+        let guest = locket.host(&name("dev-3"))?;
+        let image = flake.base_image(guest).await?;
+        assert_eq!(fs::read(PathBuf::from(&image))?, b"a disk");
+        let mac = locket.host(&name("laptop"))?;
+        assert!(matches!(
+            flake.base_image(mac).await,
+            Err(Error::Image {
+                platform: Platform::Aarch64Darwin
+            })
+        ));
+        Ok(())
     }
 
     /// Evaluates `dev-5`'s `configuration.json` of the fixture's `flake` with `module` beside its

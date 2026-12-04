@@ -9,7 +9,7 @@
 //! |---|---|
 //! | [`evaluate`] | Evaluates each host's system and configuration, the topology, what the locket requires, and what `diff` notes of its files |
 //! | [`observe`] | Folds the log and reads the configurations of the systems it names |
-//! | [`machines`] | Plans each driver's machines against the requirements, builds the images they boot, makes a change, and reads a changed machine's console |
+//! | [`machines`] | Plans each driver's machines against the requirements, fetches the images they boot, makes a change, and reads a changed machine's console |
 //! | [`provide`] | Plans each provider against the requirements, and applies a plan |
 //! | [`plan`] | Decides, purely, what the declaration changes against what was observed: [`Plan`] |
 //! | [`publish`] | Adds each system's closure, appends the `Declaration` and its jobs, and serves the closures until a store host holds them |
@@ -18,7 +18,7 @@
 //! [`Verb::Diff`] evaluates, observes, plans and prints the plan; [`Verb::Deploy`] asks once when
 //! the plan changes something, naming the hosts it reboots and the machines it deletes, unless
 //! consented to, then brings in this machine where it is a Mac that is a host and has not
-//! reported ([`darwin`]), builds the images the created and replaced machines boot, deletes
+//! reported ([`darwin`]), fetches the images the created and replaced machines boot, deletes
 //! machines, applies each provider's plan, creates, updates and replaces machines, publishes and
 //! follows.
 //! Before anything changes a run refuses ([`Refusal`]) a requirement no provider satisfies, a
@@ -326,7 +326,7 @@ fn question(yes: bool, changes: bool, reboots: &[Name], deletes: &[Name]) -> Opt
 }
 
 /// A run of the operator's pipeline over one locket: what it reads, and where nix's daemon
-/// answers, which adds the closures it publishes and builds the images it creates machines from.
+/// answers, which adds the closures it publishes and holds the images it creates machines from.
 pub struct Deploy<'a> {
     /// The locket.
     pub locket: &'a Locket,
@@ -487,7 +487,7 @@ impl<'a> Deploy<'a> {
     ///
     /// # Errors
     ///
-    /// Evaluation failing, a [`Refusal`], an image failing to build, the log refusing the
+    /// Evaluation failing, a [`Refusal`], an image failing to fetch, the log refusing the
     /// append, and the closures failing to add.
     pub async fn run(&self, reach: &Reach, verb: Verb) -> Result<Exit> {
         let Planned {
@@ -550,8 +550,9 @@ impl<'a> Deploy<'a> {
         let mut interrupt = tokio::signal::unix::signal(SignalKind::interrupt())
             .context("failed to listen for an interrupt")?;
         let changed = driven.changed(&declared.required);
-        let links = tempfile::tempdir().context("failed to create a directory for the images")?;
-        let (required, dir, live) = (&declared.required, links.path(), &live);
+        let images = tempfile::tempdir_in(identity::file::large_temporary_dir())
+            .context("failed to create a directory for the images")?;
+        let (required, dir, live) = (&declared.required, images.path(), &live);
         let mut marks = Vec::new();
         // This machine is brought in before any machine changes, as a guest's needs its Mac's
         // system.
@@ -572,7 +573,8 @@ impl<'a> Deploy<'a> {
             marks.push(line.mark);
         }
         // Machines are deleted, the providers' plans applied, then machines made, each stage's
-        // changes at once while every image builds; each stage prints in the plan's order.
+        // changes at once while every image is fetched and decompressed; each stage prints in the
+        // plan's order.
         let changes = |deletes: bool| {
             let changes = driven.changes();
             changes.filter(move |(_, _, change)| (change.action == Action::Delete) == deletes)
@@ -642,7 +644,7 @@ impl<'a> Deploy<'a> {
                 }
             });
         settle(join_all(made).await);
-        drop(links);
+        drop(images);
         let mut daemon = nix::Daemon::connect(&self.nix)
             .await
             .context("failed to connect to nix's daemon")?;

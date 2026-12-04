@@ -12,10 +12,9 @@ use std::process::{Command, Stdio};
 use anyhow::{Context as _, Result, bail};
 use declaration::Locket;
 use identity::{Credential, Host, Name, Root, Seed};
-use nix::{Daemon, Platform, System};
+use nix::{Building, Daemon, Platform, System};
 
 use crate::evaluate::{Declared, EXISTING, Evaluated};
-use crate::machines::Shown;
 use crate::plan;
 use crate::render::{Detail, Line, Live, Mark, Table};
 
@@ -73,6 +72,30 @@ pub(crate) async fn bring_in(
     live.suspend(|| switch(&system, &credential))?;
     let line = Line::new(Mark::Done, name.as_str().into());
     Ok(line.with(Detail::Text(plan::version(name, &system))))
+}
+
+/// What the bar of a Mac brought in shows of its system's build: the derivations built of those to build, and the
+/// newest line of a build's log.
+#[derive(Default)]
+struct Shown {
+    built: Option<(u64, u64)>,
+    line: Option<String>,
+}
+
+impl Shown {
+    /// Takes `building` in and returns the step it shows, as `3 / 12 · <line>`.
+    fn with(&mut self, building: Building) -> String {
+        match building {
+            Building::Progress(builds) => self.built = Some((builds.done, builds.expected)),
+            Building::Line(line) => self.line = Some(crate::follow::stored(&line)),
+        }
+        let built = (self.built).map(|(done, expected)| format!("{done} / {expected}"));
+        let shown: Vec<&str> = [built.as_deref(), self.line.as_deref()]
+            .into_iter()
+            .flatten()
+            .collect();
+        shown.join(" · ")
+    }
 }
 
 /// Runs [`commands`] of `system` in turn, `credential` on the standard input of the last.

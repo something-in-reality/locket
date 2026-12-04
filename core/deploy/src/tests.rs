@@ -17,7 +17,7 @@ use expect_test::expect;
 use identity::{EndpointId, Name, Root, Seed};
 use log::{Offset, Record};
 use nix::test_utils::Store;
-use nix::{Derivation, Platform, System};
+use nix::{Derivation, Platform, StorePath, System};
 use provider::{
     Action, Boot, Driver, Existing, Machines, Outcome, Provider, Required, Requirements, Stage,
 };
@@ -143,10 +143,10 @@ impl Evaluate for Fake {
         })
     }
 
-    async fn base_image(&self, host: &Host) -> build::Result<Derivation<build::Image>> {
-        Ok(self
-            .store
-            .derivation("base-image", Ok(host.system().to_string())))
+    async fn base_image(&self, host: &Host) -> build::Result<StorePath> {
+        let image: Derivation<System> =
+            (self.store).derivation("base-image", Ok(host.system().to_string()));
+        Ok(image.out_path().clone())
     }
 }
 
