@@ -8,4 +8,7 @@ exclude-dev = true
 
 [bans]
 multiple-versions = "allow"
-deny = [{ crate = "ring", reason = "the TLS providers are net::tls's" }]
+deny = [
+  # wasmtime-wasi-http's default sender of an app's requests enables rustls's `ring`.
+  { crate = "ring", reason = "the TLS providers are net::tls's", wrappers = ["rustls", "rustls-webpki"] },
+]

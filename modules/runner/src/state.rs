@@ -4,46 +4,23 @@
 use std::sync::Arc;
 
 use client::identity::Name;
-use http_body_util::BodyExt as _;
-use hyper_rustls::HttpsConnector;
-use hyper_util::client::legacy::Client as HttpClient;
-use hyper_util::client::legacy::connect::HttpConnector;
-use hyper_util::rt::TokioExecutor;
 use wasmtime::component::ResourceTable;
 use wasmtime::{Engine, Store, StoreLimits, StoreLimitsBuilder};
 use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 use wasmtime_wasi_config::{WasiConfig, WasiConfigVariables};
-use wasmtime_wasi_http::{
-    Error as HttpError, RequestOptions, WasiBody, WasiHttpCtx, WasiHttpCtxView, WasiHttpHooks,
-    WasiHttpView,
-};
+use wasmtime_wasi_http::{WasiHttpCtx, WasiHttpCtxView, WasiHttpView};
 
 use crate::config::{App, Outgoing};
 use crate::keyvalue::{Pending, Tables};
 use crate::stdio::Output;
 
-/// The client of an app's outgoing HTTP and HTTPS, on the tree's TLS provider.
-pub(crate) type Https = HttpClient<HttpsConnector<HttpConnector>, WasiBody>;
-
-/// Returns the client of the apps' outgoing requests, trusting the web's roots.
-pub(crate) fn https() -> Https {
-    let roots = client::net::tls::client(webpki_roots::TLS_SERVER_ROOTS.iter().cloned().collect());
-    let connector = hyper_rustls::HttpsConnectorBuilder::new()
-        .with_tls_config(roots)
-        .https_or_http()
-        .enable_http1()
-        .build();
-    HttpClient::builder(TokioExecutor::new()).build(connector)
-}
-
-/// What every instance of one app shares: its name and grants, its settings and secrets, the
-/// runner's tables, and the client of its outgoing requests where granted.
+/// What every instance of one app shares: its name and grants, its settings and secrets, and the
+/// runner's tables.
 pub(crate) struct Context {
     pub(crate) name: Name,
     pub(crate) app: App,
     pub(crate) config: WasiConfigVariables,
     pub(crate) tables: Tables,
-    pub(crate) https: Option<Https>,
 }
 
 impl std::fmt::Debug for Context {
@@ -61,7 +38,6 @@ pub(crate) struct State {
     http: WasiHttpCtx,
     pub(crate) table: ResourceTable,
     limits: StoreLimits,
-    hooks: Hooks,
     pub(crate) context: Arc<Context>,
     pub(crate) pending: Option<Pending>,
 }
@@ -87,9 +63,6 @@ impl State {
             limits: StoreLimitsBuilder::new()
                 .memory_size(context.app.memory)
                 .build(),
-            hooks: Hooks {
-                https: context.https.clone(),
-            },
             context,
             pending,
         };
@@ -117,38 +90,9 @@ impl WasiView for State {
 impl WasiHttpView for State {
     fn http(&mut self) -> WasiHttpCtxView<'_> {
         WasiHttpCtxView {
-            hooks: &mut self.hooks,
+            hooks: wasmtime_wasi_http::default_hooks(),
             table: &mut self.table,
             ctx: &mut self.http,
         }
-    }
-}
-
-/// The answers to an app's `wasi:http/client`: its requests sent where it is granted outgoing
-/// HTTP, and denied otherwise.
-struct Hooks {
-    https: Option<Https>,
-}
-
-/// The future `wasi:http` resolves once a request's or response's body is sent.
-type Sent = Box<dyn Future<Output = Result<(), HttpError>> + Send>;
-
-impl WasiHttpHooks for Hooks {
-    fn send_request(
-        &mut self,
-        request: http::Request<WasiBody>,
-        _: Option<RequestOptions>,
-        _: Sent,
-    ) -> Box<dyn Future<Output = Result<(http::Response<WasiBody>, Sent), HttpError>> + Send> {
-        let Some(https) = self.https.clone() else {
-            return Box::new(std::future::ready(Err(HttpError::HttpRequestDenied)));
-        };
-        Box::new(async move {
-            let response = https.request(request).await.map_err(|error| {
-                HttpError::InternalError(Some(client::identity::Report::new(&error).to_string()))
-            })?;
-            let response = response.map(|body| body.map_err(HttpError::from).boxed_unsync());
-            Ok((response, Box::new(std::future::ready(Ok(()))) as Sent))
-        })
     }
 }
