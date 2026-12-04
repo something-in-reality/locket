@@ -9,6 +9,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# For tests of this crate and others: `test_utils`, the app template's component and its names.
+test-utils = []
+
 [dependencies]
 bytes.workspace = true
 # The stream of a blob's bytes an app adds, as the store takes it.
@@ -37,6 +41,11 @@ tracing.workspace = true
 wasmtime = { workspace = true, features = ["wave"] }
 wasmtime-wasi.workspace = true
 wasmtime-wasi-http.workspace = true
+
+# The handler's tests load the template's component from `test_utils`.
+[[test]]
+name = "handler"
+required-features = ["test-utils"]
 
 [dev-dependencies]
 expect-test.workspace = true

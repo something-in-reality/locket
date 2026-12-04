@@ -170,7 +170,7 @@ impl Gateway {
     /// # Errors
     ///
     /// Those of [`Gateway::new`].
-    #[cfg(feature = "test-utils")]
+    #[cfg(any(test, feature = "test-utils"))]
     pub fn with_test_ca(
         endpoint: Endpoint,
         gateway: &process::Gateway,

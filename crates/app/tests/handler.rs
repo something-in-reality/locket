@@ -4,18 +4,13 @@
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 
+use app::test_utils::{APP, COMPONENT, NOTES};
 use app::{App, Apps, Caller, Context, Entry, Error, Handled, Output};
 use http_body_util::{BodyExt as _, Empty};
 use iroh::endpoint::presets;
 use iroh::{Endpoint, RelayMode};
 use iroh_blobs::Hash;
 use log::{Offset, Record};
-
-/// The template's component, as the flake built it.
-const COMPONENT: &str = env!("LOCKET_TEMPLATE_COMPONENT");
-
-/// The topic the template is handed: its own `notes`.
-const NOTES: &str = "app-template/notes";
 
 /// A host running the template as app `app-template`: its blob store.
 struct Host {
@@ -28,10 +23,7 @@ impl Host {
     /// Returns a host whose instances' memory is `memory` bytes.
     async fn new(memory: usize) -> Host {
         let apps = Apps::with_memory(memory).expect("the engine");
-        let app = apps.load(
-            "app-template".parse().expect("a name"),
-            Path::new(COMPONENT),
-        );
+        let app = apps.load(APP.parse().expect("a name"), Path::new(COMPONENT));
         let endpoint = Endpoint::builder(presets::Minimal)
             .relay_mode(RelayMode::Disabled)
             .bind()

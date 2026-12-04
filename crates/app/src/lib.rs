@@ -40,13 +40,16 @@
 //!
 //! An app's bindings are a shim over its plain functions, which its `cargo test` tests on the
 //! native target. Locket's flake builds the template's component, its tests passing, and this
-//! crate's in-process tests load it from `LOCKET_TEMPLATE_COMPONENT`.
+//! crate's in-process tests load it from `LOCKET_TEMPLATE_COMPONENT`, through
+//! `test_utils::COMPONENT`.
 
 mod body;
 mod error;
 mod handler;
 mod runtime;
 mod stdio;
+#[cfg(feature = "test-utils")]
+pub mod test_utils;
 mod topic;
 
 use std::time::Duration;

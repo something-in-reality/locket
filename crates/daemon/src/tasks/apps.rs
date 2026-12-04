@@ -745,6 +745,7 @@ impl Task for Keeper {
 mod tests {
     use std::path::Path;
 
+    use app::test_utils::{APP, COMPONENT, NOTES, SHOUTED};
     use identity::Name;
     use iroh::address_lookup::memory::MemoryLookup;
     use iroh::endpoint::presets;
@@ -756,18 +757,6 @@ mod tests {
 
     use super::*;
     use crate::tasks::supervisor::Supervisor;
-
-    /// The app template's component, as the flake built it.
-    const COMPONENT: &str = env!("LOCKET_TEMPLATE_COMPONENT");
-
-    /// The template's app, whose name its package's namespace is.
-    const APP: &str = "app-template";
-
-    /// The topic the template is handed.
-    const NOTES: &str = "app-template/notes";
-
-    /// The topic the template appends each note to, shouted.
-    const SHOUTED: &str = "app-template/shouted";
 
     /// The longest a test waits for a state.
     const WAIT: Duration = Duration::from_secs(30);
@@ -1113,45 +1102,6 @@ mod tests {
         running.shutdown().await;
     }
 
-    /// Sends `GET /` to the gateway at `https` for `domain` over TLS trusting `roots`, and returns
-    /// the status and the body; none while the gateway has no certificate for `domain` yet.
-    async fn get(
-        https: std::net::SocketAddr,
-        roots: &rustls::RootCertStore,
-        domain: &str,
-    ) -> Option<(http::StatusCode, String)> {
-        use http_body_util::BodyExt as _;
-
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let config = rustls::ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .expect("TLS")
-            .with_root_certificates(roots.clone())
-            .with_no_client_auth();
-        let tls = tokio_rustls::TlsConnector::from(Arc::new(config));
-        let tcp = tokio::net::TcpStream::connect(https)
-            .await
-            .expect("a connection");
-        let name = rustls::pki_types::ServerName::try_from(domain.to_owned()).expect("a name");
-        let tls = tls.connect(name, tcp).await.ok()?;
-        let io = hyper_util::rt::TokioIo::new(tls);
-        let (mut sender, driver) = hyper::client::conn::http1::handshake(io)
-            .await
-            .expect("an HTTP connection");
-        tokio::spawn(driver);
-        let request = http::Request::get("/")
-            .header(http::header::HOST, domain)
-            .body(http_body_util::Empty::<bytes::Bytes>::new())
-            .expect("a request");
-        let response = sender.send_request(request).await.expect("a response");
-        let status = response.status();
-        let body = response.into_body().collect().await.expect("a body");
-        Some((
-            status,
-            String::from_utf8_lossy(&body.to_bytes()).into_owned(),
-        ))
-    }
-
     // The template's component, named by a host's process configuration with a domain, answers
     // HTTPS at that domain through the gateway, which forwards to the host's origin over iroh;
     // an app whose component fails to load answers its domain 503 with why, and is the one its
@@ -1223,12 +1173,13 @@ mod tests {
         let https = bound[&443].local_addr().expect("an address");
         let serving = tokio::spawn(front.serve(bound));
 
+        let client = gateway::test_utils::Client::new(https, roots);
         let answered = |domain: &'static str| {
-            let roots = roots.clone();
+            let client = client.clone();
             async move {
                 loop {
-                    if let Some(answer) = get(https, &roots, domain).await {
-                        return answer;
+                    if let Some((status, body, _)) = client.get(domain, domain, "/").await {
+                        return (status, body);
                     }
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }

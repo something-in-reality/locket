@@ -202,9 +202,7 @@ fn entry(name: &str, params: &[Val]) -> Result<Entry, Answer> {
             },
             _ => unreachable!("the topic's shape is checked at load"),
         };
-        let length = bytes.len();
-        let bytes = <[u8; 32]>::try_from(bytes).map_err(|_| Answer::Hash { length })?;
-        Ok(Hash::from_bytes(bytes))
+        hash(bytes).map_err(|length| Answer::Hash { length })
     });
     Ok(Entry {
         key: bytes(key),
@@ -222,6 +220,23 @@ fn bytes(list: &[Val]) -> Vec<u8> {
     list.iter().map(byte).collect()
 }
 
+/// Returns `bytes` as a `list<u8>`.
+fn list(bytes: &[u8]) -> Val {
+    Val::List(bytes.iter().copied().map(Val::U8).collect())
+}
+
+/// Returns the `blob` record of the hash `hash`.
+fn blob(hash: &[u8]) -> Val {
+    Val::Record(vec![("hash".to_owned(), list(hash))])
+}
+
+/// Returns the hash whose bytes are `bytes`, or their length if it is other than 32.
+fn hash(bytes: Vec<u8>) -> Result<Hash, usize> {
+    let length = bytes.len();
+    let bytes = <[u8; 32]>::try_from(bytes).map_err(|_| length)?;
+    Ok(Hash::from_bytes(bytes))
+}
+
 /// Returns the values `handle` is called with for `entry`, its value parsed from WAVE text as
 /// `value`, the type of the topic's values the app takes.
 ///
@@ -237,12 +252,11 @@ pub(crate) fn params(
         .as_deref()
         .map(|text| wasm_wave::from_str::<Val>(value, text));
     let parsed = parsed.transpose()?.map(Box::new);
-    let list = |bytes: &[u8]| Val::List(bytes.iter().copied().map(Val::U8).collect());
-    let blob = |hash: &Hash| Val::Record(vec![("hash".to_owned(), list(hash.as_bytes()))]);
+    let blobs = entry.blobs.iter().map(|hash| blob(hash.as_bytes()));
     Ok([
         list(&entry.key),
         Val::Option(parsed),
-        Val::List(entry.blobs.iter().map(blob).collect()),
+        Val::List(blobs.collect()),
     ])
 }
 
@@ -298,10 +312,9 @@ impl<U> blobs::HostWithStore<U> for HasSelf<Host> {
         accessor: &Accessor<U, Self>,
         blob: types::Blob,
     ) -> wasmtime::Result<Result<StreamReader<u8>, blobs::Refused>> {
-        let Ok(bytes) = <[u8; 32]>::try_from(blob.hash) else {
+        let Ok(hash) = hash(blob.hash) else {
             return Ok(Err(blobs::Refused::Unnamed));
         };
-        let hash = Hash::from_bytes(bytes);
         let (named, context) = accessor.with(|mut access| -> wasmtime::Result<_> {
             let call = access.get().call.as_mut().ok_or_else(outside)?;
             Ok((call.named.contains(&hash), call.context.clone()))
@@ -438,12 +451,10 @@ mod tests {
     /// Returns the values of a topic's `handle` of `key`, holding the string `value` and naming
     /// the blobs of `blobs`' bytes.
     fn call(key: &[u8], value: Option<&str>, blobs: &[Vec<u8>]) -> [Val; 3] {
-        let list = |bytes: &[u8]| Val::List(bytes.iter().copied().map(Val::U8).collect());
-        let blob = |hash: &Vec<u8>| Val::Record(vec![("hash".to_owned(), list(hash))]);
         [
             list(key),
             Val::Option(value.map(|value| Box::new(Val::String(value.to_owned())))),
-            Val::List(blobs.iter().map(blob).collect()),
+            Val::List(blobs.iter().map(|hash| blob(hash)).collect()),
         ]
     }
 

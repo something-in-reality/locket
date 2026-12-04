@@ -46,6 +46,8 @@ mod error;
 mod gateway;
 mod origin;
 mod tcp;
+#[cfg(any(test, feature = "test-utils"))]
+pub mod test_utils;
 mod tls;
 
 use std::convert::Infallible;
