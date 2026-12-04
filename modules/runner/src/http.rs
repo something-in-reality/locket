@@ -4,13 +4,14 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::task::{Context as Poller, Poll};
 use std::time::Instant;
 
+use client::control::Topology;
 use client::identity::{EndpointId, Report};
 use client::{AcceptError, Bytes, Connection, ProtocolHandler};
-use http::header::{FORWARDED, HOST, HeaderValue};
+use http::header::{FORWARDED, HOST, HeaderMap, HeaderValue};
 use http::{Request, Response, StatusCode};
 use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt as _, Limited};
@@ -30,6 +31,10 @@ use wasmtime_wasi_http::{ErrorResponse, WasiHttpView};
 use crate::state::{Context, State};
 use crate::{BODY, RESPONSE};
 
+/// The name of the unit whose `Forwarded` the runner keeps: the module `gateway`'s, the edge that
+/// forwards each request of an ingress name.
+const FORWARDER: &str = "gateway";
+
 /// A response's body as the runner sends it.
 type Body = UnsyncBoxBody<Bytes, wasmtime_wasi_http::Error>;
 
@@ -41,6 +46,7 @@ pub(crate) type Routes = BTreeMap<String, ProxyHandler<Instances>>;
 #[derive(Clone)]
 pub(crate) struct Ingress {
     routes: watch::Receiver<Arc<Routes>>,
+    topology: Arc<OnceLock<watch::Receiver<Topology>>>,
 }
 
 impl std::fmt::Debug for Ingress {
@@ -51,9 +57,31 @@ impl std::fmt::Debug for Ingress {
 }
 
 impl Ingress {
-    /// Returns the handler answering by `routes`, as they are each time a request arrives.
-    pub(crate) fn new(routes: watch::Receiver<Arc<Routes>>) -> Ingress {
-        Ingress { routes }
+    /// Returns the handler answering by `routes`, as they are each time a request arrives, that
+    /// keeps the `Forwarded` of the unit `gateway` of `topology`, once it is set.
+    pub(crate) fn new(
+        routes: watch::Receiver<Arc<Routes>>,
+        topology: Arc<OnceLock<watch::Receiver<Topology>>>,
+    ) -> Ingress {
+        Ingress { routes, topology }
+    }
+
+    /// Makes `headers`' `Forwarded` name the client of a request from `remote`: kept where
+    /// `remote` is a unit `gateway` of the topology and states one, and naming `remote` itself
+    /// otherwise.
+    fn forwarded(&self, headers: &mut HeaderMap, remote: EndpointId) {
+        let forwarder = self.topology.get().is_some_and(|topology| {
+            let topology = topology.borrow();
+            let unit = topology.unit(&remote);
+            unit.is_some_and(|unit| unit.name.as_str() == FORWARDER)
+        });
+        if !(forwarder && headers.contains_key(FORWARDED)) {
+            let forwarded = HeaderValue::try_from(format!("for=_{remote}"));
+            headers.insert(
+                FORWARDED,
+                forwarded.expect("an endpoint id is a header value"),
+            );
+        }
     }
 
     /// Answers `request` from `remote` by the app its host names; with none, `404`.
@@ -74,14 +102,7 @@ impl Ingress {
         let Some(app) = app else {
             return status(StatusCode::NOT_FOUND);
         };
-        let headers = request.headers_mut();
-        if !headers.contains_key(FORWARDED) {
-            let forwarded = HeaderValue::try_from(format!("for=_{remote}"));
-            headers.insert(
-                FORWARDED,
-                forwarded.expect("an endpoint id is a header value"),
-            );
-        }
+        self.forwarded(request.headers_mut(), remote);
         let head = request.method() == http::Method::HEAD;
         let request = request.map(bounded);
         match app.handle((), request).await {
@@ -273,6 +294,9 @@ impl WorkerExpiration for Expiration {
 
 #[cfg(test)]
 mod tests {
+    use client::Client;
+    use client::control::Grant;
+    use client::test_utils::Locket;
     use http_body_util::Full;
 
     use super::*;
@@ -298,5 +322,38 @@ mod tests {
             past,
             Err(wasmtime_wasi_http::Error::HttpRequestBodySize(Some(_)))
         ));
+    }
+
+    // A request keeps the `Forwarded` a unit `gateway` of the topology states, and from any
+    // other caller, a unit or a host, carries one naming the caller.
+    #[tokio::test]
+    async fn forwarded_is_kept_from_the_gateway_alone() {
+        let locket = Locket::new().await;
+        let (runner, credential) = locket.unit("runner", Grant::default());
+        let (gateway, _) = locket.unit("gateway", Grant::default());
+        let (site, _) = locket.unit("site", Grant::default());
+        let (from_gateway, from_site) = (EndpointId::from(gateway.id), EndpointId::from(site.id));
+        locket.declare([runner, gateway, site]).await;
+        let client = Client::builder(credential).loopback(locket.network());
+        let client = client.connect().await.expect("the runner's client");
+        let topology = Arc::new(OnceLock::from(client.topology()));
+        let ingress = Ingress::new(watch::channel(Arc::default()).1, topology);
+
+        let stated = HeaderValue::from_static("for=192.0.2.1");
+        let forwarded = |remote| {
+            let mut headers = HeaderMap::new();
+            headers.insert(FORWARDED, stated.clone());
+            ingress.forwarded(&mut headers, remote);
+            headers
+                .get_all(FORWARDED)
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(forwarded(from_gateway), std::slice::from_ref(&stated));
+        for remote in [from_site, locket.host().id()] {
+            let named = HeaderValue::try_from(format!("for=_{remote}")).expect("a header value");
+            assert_eq!(forwarded(remote), [named]);
+        }
     }
 }

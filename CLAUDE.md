@@ -742,8 +742,9 @@ component that does not load fails the switch; the system's build runs the same 
 implement or its options do not grant, naming the import.
 
 - HTTP: each bidirectional stream of `locket/http/1` is one HTTP/1.1 connection, each request
-  routed by `Host` to the app whose ingress names it, in a new instance; `Forwarded` passes
-  through, or names the calling endpoint where absent.
+  routed by `Host` to the app whose ingress names it, in a new instance. `Forwarded` is kept
+  from a unit named `gateway` in the topology, the edge's unit, whose grant serves nothing; from
+  any other caller, and where the edge states none, it names the calling endpoint.
 - State: `wasi:keyvalue@0.2.0-draft`, the version `wasmtime serve` implements. Bucket `b` of app
   `a` is the table of topic `a/b`, `""` names `default`, and a name with `/` is that topic, opened
   read-only where `read` holds it. Writes return once the table holds them; `increment` keeps a
