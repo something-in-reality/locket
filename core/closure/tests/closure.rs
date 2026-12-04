@@ -12,6 +12,9 @@ use blob::Store;
 use closure::Error;
 use control::Closure;
 use identity::{EndpointId, SecretKey};
+use iroh_blobs::get::request::get_blob;
+use iroh_blobs::store::mem::MemStore;
+use iroh_blobs::{BlobFormat, BlobsProtocol, Hash};
 use net::{Endpoint, Loopback};
 use nix::test_utils::{self, TempStore};
 use nix::{Daemon, FileSystemObject, PathInfo, StorePath, Tree};
@@ -283,10 +286,6 @@ async fn closure_installs_from_a_provider_when_the_store_fails_to_read_it() {
 // store holds every path.
 #[tokio::test(flavor = "multi_thread")]
 async fn closure_installs_from_the_next_provider_after_one_fails_part_way() {
-    use iroh_blobs::get::request::get_blob;
-    use iroh_blobs::store::mem::MemStore;
-    use iroh_blobs::{BlobFormat, BlobsProtocol, Hash};
-
     let mut builder_nix = TempStore::new().await;
     let store_path = referrer(&mut builder_nix.daemon).await;
     let path_infos = store_path

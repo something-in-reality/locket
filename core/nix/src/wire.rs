@@ -193,7 +193,7 @@ mod tests {
     async fn frames_end_with_an_empty_frame() {
         let mut written = Vec::new();
         let read = frames(&b"nar"[..], &mut written).await.expect("frames");
-        assert!(read.is_ok());
+        read.expect("the source reads whole");
         assert_eq!(
             hex::encode(&written),
             "03000000000000006e61720000000000000000"

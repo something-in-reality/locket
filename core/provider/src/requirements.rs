@@ -290,8 +290,9 @@ mod tests {
                 .every,
             daily.every
         );
-        assert!(read("0s").is_err());
-        assert!(read("daily").is_err());
+        for refused in ["0s", "daily"] {
+            assert!(read(refused).expect_err(refused).is_data(), "{refused}");
+        }
         let none = serde_json::from_value::<Bucket>(serde_json::json!({ "services": ["restic"] }));
         assert_eq!(none.expect("no interval").every, None);
     }

@@ -167,10 +167,17 @@ impl Cli {
 mod tests {
     use std::path::Path;
 
+    use clap::error::ErrorKind;
+
     use super::*;
 
     fn parse(line: &[&str]) -> Result<Cli, clap::Error> {
         Cli::try_parse_from(std::iter::once("locket-daemon").chain(line.iter().copied()))
+    }
+
+    /// Returns the kind of the refusal of `line`.
+    fn refused(line: &[&str]) -> ErrorKind {
+        parse(line).map(drop).expect_err("a refused line").kind()
     }
 
     // The daemon takes its configuration alone on NixOS, where `locket-secrets.service` opens
@@ -180,8 +187,11 @@ mod tests {
         let cli = parse(&["--config", "/c"]).expect("the daemon");
         assert_eq!(cli.config.as_deref(), Some(Path::new("/c")));
         assert!(cli.command.is_none());
-        assert!(parse(&[]).is_err());
-        assert!(parse(&["--config", "/c", "--secrets", "/s"]).is_err());
+        assert_eq!(refused(&[]), ErrorKind::MissingRequiredArgument);
+        assert_eq!(
+            refused(&["--config", "/c", "--secrets", "/s"]),
+            ErrorKind::UnknownArgument
+        );
 
         let cli = parse(&["secrets", "--config", "/c", "--secrets", "/s"]).expect("secrets");
         let Some(Command::Secrets { config, secrets }) = cli.command else {
@@ -191,11 +201,14 @@ mod tests {
             (config.as_path(), secrets.as_path()),
             (Path::new("/c"), Path::new("/s"))
         );
-        assert!(parse(&["secrets", "--config", "/c"]).is_err());
+        assert_eq!(
+            refused(&["secrets", "--config", "/c"]),
+            ErrorKind::MissingRequiredArgument
+        );
         assert!(matches!(
             parse(&["sshd"]).expect("sshd").command,
             Some(Command::Sshd)
         ));
-        assert!(parse(&["sshd", "-i"]).is_err());
+        assert_eq!(refused(&["sshd", "-i"]), ErrorKind::UnknownArgument);
     }
 }

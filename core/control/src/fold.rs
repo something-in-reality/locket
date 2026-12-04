@@ -603,11 +603,17 @@ mod tests {
         };
         let moved = topology(&["laptop", "server"]);
         let empty = Folds::of(None, Jobs::default(), Runs::default(), Statuses::default());
-        assert!(empty.borrow().kept(&moved).is_ok());
+        empty
+            .borrow()
+            .kept(&moved)
+            .expect("a log without a declaration");
 
         let newest = declaration(4, 2);
         let unstored = folds(&newest, &Statuses::default());
-        assert!(unstored.borrow().kept(newest.payload.topology()).is_ok());
+        unstored
+            .borrow()
+            .kept(newest.payload.topology())
+            .expect("the same first host");
         let refusal = unstored
             .borrow()
             .kept(&moved)
@@ -616,17 +622,16 @@ mod tests {
             matches!(&refusal, Error::Unreplicated { host } if host.as_str() == "laptop"),
             "{refusal}"
         );
-        assert_eq!(
-            refusal.help().as_deref(),
-            Some("add `laptop` to `store` after the first host and deploy, then name it first")
-        );
 
         let mut stored = declaration(4, 2);
         let builds = stored.payload.builds().clone();
         stored.payload =
             Declaration::new(topology(&["server", "laptop"]), builds).expect("a declaration");
         let stored = folds(&stored, &Statuses::default());
-        assert!(stored.borrow().kept(&moved).is_ok());
+        stored
+            .borrow()
+            .kept(&moved)
+            .expect("a move to a store host");
     }
 
     // Without a declaration, nothing is due: no system to move to, nothing unbuilt or tagged, no

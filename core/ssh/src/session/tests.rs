@@ -200,7 +200,8 @@ fn threaded_input_never_holds_the_runtime() {
 
     let (input, mut held) = io::pipe().expect("a pipe");
     held.write_all(b"ssh").expect("a write");
-    let ran = std::thread::spawn(move || {
+    let (ran, done) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let runtime = tokio::runtime::Runtime::new().expect("a runtime");
         let read = runtime.block_on(async {
             let mut stream = threaded(input).expect("a stream");
@@ -208,17 +209,12 @@ fn threaded_input_never_holds_the_runtime() {
             stream.read_exact(&mut read).await.map(|_| read)
         });
         drop(runtime);
-        read
+        ran.send(read).expect("the test waits");
     });
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while !ran.is_finished() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "expected the read and the runtime's shutdown within 10 s"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert_eq!(&ran.join().expect("the thread").expect("a read"), b"ssh");
+    let read = done
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the read and the runtime's shutdown within 10 s");
+    assert_eq!(&read.expect("a read"), b"ssh");
 
     let (input, mut held) = io::pipe().expect("a pipe");
     held.write_all(b"end").expect("a write");

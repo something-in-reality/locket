@@ -244,14 +244,11 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(!has().await, "fetched from an unreached provider");
         network.join(&provider);
-        let fetched = async {
-            while !has().await {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        };
-        tokio::time::timeout(WAIT, fetched)
+        // The store answers an observation of its own endpoint once it holds the blob whole.
+        tokio::time::timeout(WAIT, store.await_completion(blob.hash(), host.id()))
             .await
-            .expect("the blob fetched");
+            .expect("the blob fetched")
+            .expect("the store holds the blob");
         keeping.abort();
     }
 }

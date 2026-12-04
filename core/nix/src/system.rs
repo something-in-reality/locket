@@ -144,6 +144,8 @@ mod tests {
         );
     }
 
+    // A link reads as the system it resolves to; a dangling link and a file other than a link
+    // into the store are refused.
     #[test]
     fn link_names_the_system_it_resolves_to() {
         let held = crate::test_utils::held_directories()

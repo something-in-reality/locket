@@ -713,7 +713,7 @@ impl ProtocolHandler for Server {
 mod tests {
     use std::path::PathBuf;
 
-    use futures_util::future;
+    use futures_util::{FutureExt as _, future};
     use identity::Format as _;
     use iroh::protocol::Router;
     use irpc::channel::mpsc;
@@ -932,8 +932,10 @@ mod tests {
             .iter()
             .map(|(offset, topic)| (*offset, (*topic).to_owned()));
         assert_eq!(read, expected.collect::<Vec<_>>());
-        let pending = tokio::time::timeout(Duration::from_millis(50), records.next()).await;
-        assert!(pending.is_err(), "a record past the store's end");
+        assert!(
+            records.next().now_or_never().is_none(),
+            "a record past the store's end"
+        );
         let live = append("note").await.expect("a live record");
         let next = records.next().await.expect("a record").expect("readable");
         assert_eq!(next.1.offset, live);
@@ -1136,7 +1138,12 @@ mod tests {
             })
         });
         let writers: Vec<_> = writers.collect();
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        // The log moves once the writers append.
+        let mut end = a.server().store.end();
+        tokio::time::timeout(WAIT, end.wait_for(|end| *end > Offset::from(1)))
+            .await
+            .expect("the writers append")
+            .expect("the store's end");
         let moved = commit(&operator, &Leader(6)).await;
         b.takes(true).await;
         a.takes(false).await;

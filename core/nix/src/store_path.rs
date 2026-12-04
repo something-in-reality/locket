@@ -187,6 +187,8 @@ impl From<&StorePath> for PathBuf {
 mod tests {
     use super::*;
 
+    // A store path is the store directory, a digest of nix's base-32 and a name; a path outside
+    // the store directory, below a store path, of another alphabet, or without a name is refused.
     #[test]
     fn store_path_is_the_store_dir_a_digest_and_a_name() {
         let text = "/nix/store/7dcp118s2w5k5h55n3a8w8vyxyj1yyli-hello-2.12";
@@ -202,7 +204,11 @@ mod tests {
             "/nix/store/7dcp118s2w5k5h55n3a8w8vyxyj1yyli-a b",
             "/nix/store/7dcp118s2w5k5h55n3a8w8vyxyj1yyli",
         ] {
-            assert!(wrong.parse::<StorePath>().is_err(), "{wrong}");
+            let parsed = wrong.parse::<StorePath>();
+            assert!(
+                matches!(parsed, Err(Error::Value { .. })),
+                "{wrong}: {parsed:?}"
+            );
         }
     }
 }

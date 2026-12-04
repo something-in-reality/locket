@@ -1,6 +1,5 @@
-use std::time::Duration;
-
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use client::blob;
 use client::control::{Build, Closure, Grant};
@@ -15,7 +14,8 @@ const WAIT: Duration = Duration::from_secs(30);
 // A builder that starts holding a job, as one does that ended before the log took the job's
 // `Finished` run, finishes it once: here failed, as its `.drv` closure no provider serves, as
 // when its submitter has gone. It then takes and builds the next job, whose closure its
-// submitter serves, finishes it once, and holds the run's log and output for the store hosts to fetch.
+// submitter serves, finishes it once, and holds the run's log and output for the store hosts to
+// fetch.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_held_job_no_provider_serves_fails_and_the_next_is_built() {
     let dir = tempfile::tempdir().expect("a directory");

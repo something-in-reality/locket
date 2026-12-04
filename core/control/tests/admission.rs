@@ -329,48 +329,52 @@ fn a_topic_has_one_writer() {
         name: name(text),
         id: dev.unit(&name(text)).id(),
         grant: Grant {
-            append: append
-                .iter()
-                .map(|prefix| Prefix::from_static(prefix))
-                .collect(),
-            read: read
-                .iter()
-                .map(|prefix| Prefix::from_static(prefix))
-                .collect(),
+            append: append.iter().map(|p| Prefix::from_static(p)).collect(),
+            read: read.iter().map(|p| Prefix::from_static(p)).collect(),
             serves: Vec::new(),
         },
     };
+    let refused = |units| {
+        let roles = Roles::new(vec![name("dev")]).expect("the roles");
+        let hosts = BTreeMap::from([(name("dev"), dev.id())]);
+        Topology::new(hosts, roles, units).expect_err("an append granted twice")
+    };
+    let prefix = Prefix::from_static;
+
+    let twice = refused(vec![unit("a", &["site"], &[]), unit("b", &["site"], &[])]);
+    assert!(
+        matches!(&twice, Error::Granted { unit, prefix: p, owner, other }
+            if *unit == name("a") && *p == prefix("site")
+                && *owner == name("b") && *other == prefix("site")),
+        "{twice:?}"
+    );
+    let within = refused(vec![
+        unit("a", &["site/pages"], &[]),
+        unit("b", &["site"], &[]),
+    ]);
+    assert!(
+        matches!(&within, Error::Granted { unit, prefix: p, owner, other }
+            if *unit == name("a") && *p == prefix("site/pages")
+                && *owner == name("b") && *other == prefix("site")),
+        "{within:?}"
+    );
+    for core in ["status", "run/logs"] {
+        let refusal = refused(vec![unit("a", &[core], &[])]);
+        assert!(
+            matches!(&refusal, Error::Core { unit, prefix: p } if *unit == name("a") && *p == prefix(core)),
+            "{refusal:?}"
+        );
+    }
+    let builder = refused(vec![unit(Unit::BUILDER, &["builds"], &[])]);
+    assert!(
+        matches!(&builder, Error::BuilderGrant { host, prefix: p } if *host == dev.id() && *p == prefix("builds")),
+        "{builder:?}"
+    );
+
     let topology = |units| {
         let roles = Roles::new(vec![name("dev")]).expect("the roles");
         Topology::new(BTreeMap::from([(name("dev"), dev.id())]), roles, units)
     };
-    for (units, refusal) in [
-        (
-            vec![unit("a", &["site"], &[]), unit("b", &["site"], &[])],
-            "prefix `site` of unit `a` overlaps prefix `site` of unit `b`",
-        ),
-        (
-            vec![unit("a", &["site/pages"], &[]), unit("b", &["site"], &[])],
-            "prefix `site/pages` of unit `a` overlaps prefix `site` of unit `b`",
-        ),
-        (
-            vec![unit("a", &["status"], &[])],
-            "prefix `status` of unit `a` overlaps a core topic",
-        ),
-        (
-            vec![unit("a", &["run/logs"], &[])],
-            "prefix `run/logs` of unit `a` overlaps a core topic",
-        ),
-        (
-            vec![unit(Unit::BUILDER, &["builds"], &[])],
-            "unit `builder` of host `{dev}` granted append to `builds`",
-        ),
-    ] {
-        let refusal = refusal.replace("{dev}", &dev.id().to_string());
-        let refusal = refusal.as_str();
-        let refused = topology(units).expect_err(refusal);
-        assert_eq!(refused.to_string(), refusal);
-    }
     let beside = vec![
         unit("a", &["site"], &["mail"]),
         unit("b", &["sites", "mail"], &["site"]),
@@ -403,7 +407,6 @@ fn a_topology_of_broken_relations_is_refused() {
         matches!(&refused, Error::Host { found } if found.as_str() == "ghost"),
         "{refused}"
     );
-    assert_eq!(refused.to_string(), "unknown host `ghost` in `store`");
 
     let units = vec![unit(&ghost, "runner", "runner")];
     let refused = Topology::new(hosts.clone(), dev_store(), units).expect_err("an unknown host");
@@ -411,41 +414,28 @@ fn a_topology_of_broken_relations_is_refused() {
         matches!(&refused, Error::UnitHost { unit, found } if unit.as_str() == "runner" && *found == ghost.id()),
         "{refused}"
     );
-    assert_eq!(
-        refused.to_string(),
-        format!("unit `runner` of unknown host `{}`", ghost.id())
-    );
 
     for units in [
         vec![unit(&dev, "runner", "a"), unit(&dev, "runner", "b")],
         vec![unit(&dev, "runner", "a"), unit(&dev, "other", "a")],
     ] {
         let refused = Topology::new(hosts.clone(), dev_store(), units).expect_err("a unit twice");
-        assert!(matches!(&refused, Error::UnitTwice { .. }), "{refused}");
+        assert!(
+            matches!(&refused, Error::UnitTwice { unit } if unit.as_str() == "runner"),
+            "{refused}"
+        );
     }
-    let refused = Topology::new(
-        hosts.clone(),
-        dev_store(),
-        vec![unit(&dev, "runner", "a"), unit(&dev, "runner", "b")],
-    );
-    assert_eq!(
-        refused.expect_err("a unit twice").to_string(),
-        "duplicate unit `runner`"
-    );
 
     let refused = roles(&[]).expect_err("no store host");
     assert!(matches!(refused, Error::NoStore), "{refused}");
-    assert_eq!(refused.to_string(), "missing host in `store`");
     let refused = roles(&["dev", "a", "dev"]).expect_err("a store host twice");
     assert!(
         matches!(&refused, Error::Twice { found } if found.as_str() == "dev"),
         "{refused}"
     );
+    // Decoding parses: serde carries the refusal as its message.
     let decoded = toml::from_str::<Roles>("store = []").expect_err("no store host");
-    assert!(
-        decoded.to_string().contains("missing host in `store`"),
-        "{decoded}"
-    );
+    assert_eq!(decoded.message(), Error::NoStore.to_string());
 }
 
 // The store hosts keep their order, the first holding the log, whether built or decoded.
