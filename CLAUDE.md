@@ -118,11 +118,12 @@ impl Endpoint {
     pub fn builder<L: Level>(credential: &Credential<L>) -> Builder;
     /// Connects to `peer` on `alpn`, waiting no longer than `net::ANSWER`.
     pub async fn connect(&self, peer: EndpointId, alpn: &Alpn) -> Result<Connection>;
+    /// The router of this endpoint's protocols, each served to the peers it admits.
+    pub fn router(&self) -> RouterBuilder;
 }
 
 impl Builder {
-    /// Serves `handler` on `alpn` to the peers `admit` admits, as `iroh::protocol::Router` accepts.
-    pub fn accept(self, alpn: Alpn, handler: impl ProtocolHandler) -> Builder;
+    /// Admits the peers `admit` admits, decided in the handshake, before any handler runs.
     pub fn admit(self, admit: impl Admit) -> Builder;
     pub async fn bind(self) -> Result<Endpoint>;
 }
