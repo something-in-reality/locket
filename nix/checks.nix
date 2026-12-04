@@ -438,6 +438,24 @@
               )
             ]
             [
+              "relay"
+              (
+                let
+                  relayed = compose (
+                    lib.recursiveUpdate (rendered "local-server") {
+                      membership.locket.relay = "https://relay.example.org/";
+                    }
+                  );
+                  alone = relayed.extendModules { specialArgs.systems.local-server = alone; };
+                in
+                refused relayed [ ] == [ ]
+                &&
+                  refused alone [ ] == [
+                    "unimplemented relay `https://relay.example.org/`\nhelp: enable on one host a module that sets `locket.ingress.controller`"
+                  ]
+              )
+            ]
+            [
               "duplicate"
               (
                 refused fixture.dev-5 [ { locket.units.copy.service = "web"; } ] == [

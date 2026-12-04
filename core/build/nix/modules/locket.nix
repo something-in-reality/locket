@@ -167,7 +167,7 @@ in
         controller = mkOption {
           type = types.nullOr types.str;
           default = null;
-          description = "The module that implements every host's ingress on this host, set by that module; an ingress is refused while no host of the locket has one.";
+          description = "The module that implements every host's ingress and serves the locket's relay on this host, set by that module; an ingress or a relay is refused while no host of the locket has one.";
         };
       };
 
