@@ -87,7 +87,7 @@ bin/locket/         `locket`, the operator's program: its commands, and the prov
 bin/launcher/       `Locket`, launchd's daemon on a Mac: runs the process, forwards SIGTERM; TCC names it
 modules/accounts/   the Provider of Cloudflare's, GitHub's, Google Cloud's and Resend's accounts; the Driver `google-cloud`; cost; `locket-token`
 modules/hypervisor/ the Driver `hypervisor` of guests on a Mac; a guest's NixOS module and its Mac's darwin module
-modules/runner/     `locket-runner`, the unit `runner`: the host's apps in one wasmtime engine; `template/`, the app a person starts from
+modules/runner/     `locket-runner`, the unit `runner`: the host's apps in one wasmtime engine; `template/`, the app `locket new app` writes; `tests/app/`, the app its tests run
 modules/gateway/    `locket-gateway`, the unit `gateway`: the edge, its relay, and the forwarder to a host's loopback ports
 nix/                locket's packages, checks and development shell
 ```
@@ -721,8 +721,8 @@ concern.
 `deploy`, `diff`, `status`, `cost`, `ssh`, `new`, `seal`, `key`, `update` and `logs`,
 with `-C <DIR>` the one global option. `diff`, `status`, `cost`, `ssh` and `logs` write nothing. A command takes a locket as an argument where one is needed
 (`ssh` as `[USER@][LOCKET/]HOST`, the locket where a host's name is not unique on the chain). `key`
-has `export` and `import`. `cost` is the `accounts` module's and
-is refused, naming the feature, without it.
+has `export` and `import`, and `new` has `app`. `cost` is the `accounts` module's and `new app`
+the `runner` module's, each refused, naming the feature, without it.
 
 ## Not built
 
@@ -771,6 +771,7 @@ newest record naming a leader, and the machine it runs on.
 | A module's evaluation check | `modules/<module>/nix/checks.nix`, a function of `{ self, inputs, lib, pkgs }` to checks by name, which `nix/checks.nix` adds |
 | Thing a host's configuration requires of the locket | A field of `provider::Requirements` and its option in `core/build/nix/modules/requires.nix` |
 | Decision `diff` or `deploy` takes before it changes anything | A pure function of what `deploy::observe` read, in `deploy::Plan::new` or on `control::fold::Ref`/`Topology`, refusing with a variant of `deploy::Refusal`, tested as a unit |
+| App | A repository of its own, written by `locket new app <name>` from `modules/runner/template/`, and a part of the locket taking its flake as an input |
 | Command | Its arguments in `bin/locket/src/main.rs`, its settings in `settings.rs`, and its work in the crate it is about; a command of the deploy pipeline's in `core/deploy` |
 
 ## Working here

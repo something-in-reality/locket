@@ -1,7 +1,8 @@
 //! `locket new [NAME]`: a locket started here, `locket.toml`, or one added to the chain here,
 //! `chain/<NAME>.toml`; and `locket new chain`, which makes the single locket here a chain by
 //! moving its file and lock into `chain/`. Starting a locket creates the key when there is none,
-//! and never replaces one.
+//! and never replaces one. `locket new app <NAME>` writes an app's repository at `./<NAME>` from
+//! the template the binary holds, `modules/runner/template/`, with the feature `runner`.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -116,6 +117,173 @@ fn decide(start: &Path, name: Option<Name>) -> Result<New> {
     }
 }
 
+/// The path of a file of the app template and its contents.
+#[cfg(feature = "runner")]
+macro_rules! template_file {
+    ($path:literal) => {
+        (
+            $path,
+            include_str!(concat!("../../../modules/runner/template/", $path)),
+        )
+    };
+}
+
+/// The files of a new app's repository, by path, with [`PLACEHOLDER`] standing for its name, and
+/// with its hyphens as underscores in a Rust path.
+#[cfg(feature = "runner")]
+const APP: [(&str, &str); 21] = [
+    template_file!(".gitignore"),
+    template_file!("Cargo.lock"),
+    template_file!("Cargo.toml"),
+    template_file!("README.md"),
+    template_file!("flake.nix"),
+    template_file!("rust-toolchain.toml"),
+    template_file!("src/index.html"),
+    template_file!("src/lib.rs"),
+    template_file!("wit/deps/blobstore/blobstore.wit"),
+    template_file!("wit/deps/blobstore/container.wit"),
+    template_file!("wit/deps/blobstore/types.wit"),
+    template_file!("wit/deps/blobstore/world.wit"),
+    template_file!("wit/deps/config/store.wit"),
+    template_file!("wit/deps/config/world.wit"),
+    template_file!("wit/deps/io/io.wit"),
+    template_file!("wit/deps/keyvalue/atomic.wit"),
+    template_file!("wit/deps/keyvalue/batch.wit"),
+    template_file!("wit/deps/keyvalue/store.wit"),
+    template_file!("wit/deps/keyvalue/watch.wit"),
+    template_file!("wit/deps/keyvalue/world.wit"),
+    template_file!("wit/world.wit"),
+];
+
+/// The name of the app `modules/runner/template/` is.
+#[cfg(feature = "runner")]
+const PLACEHOLDER: &str = "app-template";
+
+/// Why `locket new app` writes no app.
+#[cfg(feature = "runner")]
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum Unwritten {
+    /// The name is no WIT identifier, which the app's package `component:<name>` is named by.
+    #[error("invalid app name `{0}`")]
+    Name(Name),
+    /// The app's directory exists.
+    #[error("destination `{}` already exists", .0.display())]
+    Exists(PathBuf),
+    /// The directory it runs in is in a locket's repository.
+    #[error("`{}` is a locket's, not an app's repository", .0.display())]
+    Locket(PathBuf),
+    /// A file of the app failed to write.
+    #[error("failed to write `{}`", .0.display())]
+    Write(PathBuf, #[source] std::io::Error),
+}
+
+#[cfg(feature = "runner")]
+impl Unwritten {
+    /// Returns what a person does about it.
+    fn help(&self) -> &'static str {
+        match self {
+            Unwritten::Name(_) => {
+                "an app's name is words of lowercase letters and digits joined by `-`, each \
+                 starting with a letter"
+            }
+            Unwritten::Exists(_) => "name an app whose directory is not there yet",
+            Unwritten::Locket(_) => {
+                "start it outside the locket: an app is a repository of its own"
+            }
+            Unwritten::Write(..) => "remove the app's directory, then start it again",
+        }
+    }
+}
+
+/// Writes app `name`'s repository at `./<name>` and stages it in a new git repository.
+#[cfg(feature = "runner")]
+pub(crate) fn app(settings: &Settings, name: &Name) -> Result<()> {
+    let dir = scaffold(&settings.start(Path::new("."))?, name).map_err(|refused| {
+        deploy::render::Help::new(format!("failed to start app `{name}`"), refused.help())
+            .caused_by(refused)
+    })?;
+    exec(&dir, "git", &["init", "--quiet"])?;
+    exec(&dir, "git", &["add", "--all"])?;
+    eprintln!("wrote app `{name}` at {}", dir.display());
+    deploy::render::advise(&format!(
+        "build it with `nix build` in {}; its README.md states the part a host runs it from",
+        dir.display()
+    ));
+    Ok(())
+}
+
+/// Refuses `new app` in a build without the template.
+///
+/// # Errors
+///
+/// Always.
+#[cfg(not(feature = "runner"))]
+pub(crate) fn app(_: &Settings, _: &Name) -> Result<()> {
+    let help = "build `locket` with its cargo feature `runner`";
+    Err(deploy::render::Help::new("`new app` holds no app template in this build", help).into())
+}
+
+/// Writes app `name`'s files, [`APP`] named `name`, into the new directory `<start>/<name>` and
+/// returns it.
+///
+/// # Errors
+///
+/// [`Unwritten::Name`] where `name` is no WIT identifier, [`Unwritten::Locket`] where `start` is
+/// in a locket's repository, [`Unwritten::Exists`] where `<start>/<name>` exists, and
+/// [`Unwritten::Write`].
+#[cfg(feature = "runner")]
+fn scaffold(start: &Path, name: &Name) -> Result<PathBuf, Unwritten> {
+    let mut words = name.as_str().split('-');
+    if !words.all(|word| word.starts_with(|c: char| c.is_ascii_lowercase())) {
+        return Err(Unwritten::Name(name.clone()));
+    }
+    if let Some(top) = settings::nearest(start) {
+        return Err(Unwritten::Locket(top));
+    }
+    let dir = start.join(name.as_str());
+    match std::fs::create_dir(&dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(Unwritten::Exists(dir));
+        }
+        Err(error) => return Err(Unwritten::Write(dir, error)),
+    }
+    let (placeholder, rust) = (
+        PLACEHOLDER.replace('-', "_"),
+        name.as_str().replace('-', "_"),
+    );
+    for (path, contents) in APP {
+        let path = dir.join(path);
+        let contents = contents
+            .replace(PLACEHOLDER, name.as_str())
+            .replace(&placeholder, &rust);
+        let parent = path
+            .parent()
+            .expect("a file of the app is below its directory");
+        std::fs::create_dir_all(parent)
+            .and_then(|()| std::fs::write(&path, contents))
+            .map_err(|error| Unwritten::Write(path, error))?;
+    }
+    Ok(dir)
+}
+
+/// Runs `program` with `args` in `dir`, its output on this process's.
+#[cfg(feature = "runner")]
+fn exec(dir: &Path, program: &str, args: &[&str]) -> Result<()> {
+    let line = format!("{program} {}", args.join(" "));
+    let status = std::process::Command::new(program)
+        .args(args)
+        .current_dir(dir)
+        .status()
+        .with_context(|| format!("failed to run `{line}`"))?;
+    anyhow::ensure!(
+        status.success(),
+        "`{line}` failed in `{}`: {status}",
+        dir.display()
+    );
+    Ok(())
+}
+
 /// Moves `top`'s `locket.toml` and its lock into `chain/`, named for the locket, and returns the
 /// file's paths before and after, relative to `top`.
 fn chain(top: &Path) -> Result<(PathBuf, PathBuf)> {
@@ -225,6 +393,71 @@ mod tests {
         assert!(create(top, Some(name("work")), &key).is_err());
         assert!(create(top, None, &key).is_err());
         create(top, Some(name(CHAIN)), &key).expect_err("a chain already");
+    }
+
+    /// Returns the paths of the files below `dir`, relative to it, as its `.gitignore` leaves
+    /// them: without `target` and `result*`.
+    #[cfg(feature = "runner")]
+    fn files(dir: &Path) -> std::collections::BTreeSet<PathBuf> {
+        let mut files = std::collections::BTreeSet::new();
+        let mut directories = vec![dir.to_owned()];
+        while let Some(directory) = directories.pop() {
+            for entry in fs_err::read_dir(&directory).expect("a directory") {
+                let path = entry.expect("an entry").path();
+                let name = path.file_name().expect("a name").to_string_lossy();
+                if directory == dir && (name == "target" || name.starts_with("result")) {
+                    continue;
+                }
+                if path.is_dir() {
+                    directories.push(path);
+                } else {
+                    files.insert(path.strip_prefix(dir).expect("below").to_owned());
+                }
+            }
+        }
+        files
+    }
+
+    // `locket new app <NAME>` writes every file of the template and nothing else, the name
+    // replacing the template's, and in a Rust path with its hyphens as underscores.
+    #[cfg(feature = "runner")]
+    #[test]
+    fn new_app_writes_the_template_named() {
+        let home = tempfile::tempdir().expect("a directory");
+        let dir = scaffold(home.path(), &name("my-site")).expect("an app");
+        let template = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../modules/runner/template");
+        assert_eq!(files(&dir), files(&template));
+        for path in files(&template) {
+            let written = fs_err::read_to_string(dir.join(&path)).expect("a file");
+            let template = fs_err::read_to_string(template.join(&path)).expect("a file");
+            let named = template
+                .replace(PLACEHOLDER, "my-site")
+                .replace("app_template", "my_site");
+            assert_eq!(written, named, "{}", path.display());
+            assert!(!written.contains("app-template"), "{}", path.display());
+            assert!(!written.contains("app_template"), "{}", path.display());
+        }
+        let read = |path: &str| fs_err::read_to_string(dir.join(path)).expect("a file");
+        assert!(read("Cargo.toml").contains("name = \"my-site\""));
+        assert!(read("Cargo.lock").contains("name = \"my-site\""));
+        assert!(read("wit/world.wit").contains("package component:my-site;"));
+    }
+
+    // `locket new app` refuses a name that is no WIT identifier, an app's directory that exists,
+    // and a directory in a locket's repository.
+    #[cfg(feature = "runner")]
+    #[test]
+    fn new_app_refuses_a_name_a_directory_and_a_locket() {
+        let home = tempfile::tempdir().expect("a directory");
+        let refused = scaffold(home.path(), &name("dev-3")).expect_err("no WIT identifier");
+        assert!(matches!(refused, Unwritten::Name(_)), "{refused:?}");
+        assert!(!home.path().join("dev-3").exists());
+        fs_err::create_dir(home.path().join("site")).expect("a directory");
+        let refused = scaffold(home.path(), &name("site")).expect_err("a directory");
+        assert!(matches!(refused, Unwritten::Exists(_)), "{refused:?}");
+        fs_err::write(home.path().join(LOCKET), locket(Some("home"), "a")).expect("locket.toml");
+        let refused = scaffold(home.path(), &name("other")).expect_err("in a locket");
+        assert!(matches!(refused, Unwritten::Locket(_)), "{refused:?}");
     }
 
     // `chain` names no locket: as a new locket's name it means the chain, a directory named

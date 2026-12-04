@@ -4002,6 +4002,7 @@ dependencies = [
  "rustls",
  "ssh",
  "tempfile",
+ "thiserror 2.0.21",
  "tokio",
  "tracing-subscriber",
  "uzers",
