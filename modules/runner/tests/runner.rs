@@ -1,6 +1,7 @@
 //! The template app under the runner, in a locket in process: its HTTP answered on `locket/http/1`,
 //! its state on the log under its prefix, its watcher's derived bucket holding each entry's
-//! effect once across a restart, and a component that imports what it is not granted refused.
+//! effect once across a restart, a watcher's entry committed once when the runner stops while it
+//! handles it, and a component that imports what it is not granted refused.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -145,6 +146,141 @@ async fn the_template_serves_its_table_and_derives_each_entry_once() {
     assert_eq!(again, derived);
 }
 
+/// A watcher of `signal/items` that adds one to `handled` in its bucket `default` for each entry,
+/// then waits until `signal/go` holds the entry's key.
+const COUNTER: &str = r#"
+(component $C
+  (import "wasi:keyvalue/store@0.2.0-draft" (instance $store
+    (export "bucket" (type $bucket (sub resource)))
+    (type $variant (variant (case "no-such-store") (case "access-denied") (case "other" string)))
+    (export "error" (type $error (eq $variant)))
+    (export "open" (func (param "identifier" string) (result (result (own $bucket) (error $error)))))
+    (export "[method]bucket.exists"
+      (func (param "self" (borrow $bucket)) (param "key" string) (result (result bool (error $error)))))))
+  (alias export $store "bucket" (type $bucket))
+  (alias export $store "error" (type $error))
+  (import "wasi:keyvalue/atomics@0.2.0-draft" (instance $atomics
+    (alias outer $C $bucket (type $bucket))
+    (alias outer $C $error (type $error))
+    (export "increment" (func (param "bucket" (borrow $bucket)) (param "key" string) (param "delta" u64)
+      (result (result u64 (error $error)))))))
+  (core module $libc
+    (memory (export "memory") 1)
+    (global $heap (mut i32) (i32.const 1024))
+    (func (export "realloc") (param i32 i32 i32 i32) (result i32)
+      (local $at i32)
+      (local.set $at (i32.and (i32.add (global.get $heap) (i32.sub (local.get 2) (i32.const 1)))
+        (i32.sub (i32.const 0) (local.get 2))))
+      (global.set $heap (i32.add (local.get $at) (local.get 3)))
+      (local.get $at)))
+  (core instance $libc (instantiate $libc))
+  (alias core export $libc "memory" (core memory $memory))
+  (alias core export $libc "realloc" (core func $realloc))
+  (core func $open (canon lower (func $store "open") (memory $memory) (realloc $realloc)))
+  (core func $exists
+    (canon lower (func $store "[method]bucket.exists") (memory $memory) (realloc $realloc)))
+  (core func $increment
+    (canon lower (func $atomics "increment") (memory $memory) (realloc $realloc)))
+  (core module $watcher
+    (import "libc" "memory" (memory 1))
+    (import "kv" "open" (func $open (param i32 i32 i32)))
+    (import "kv" "exists" (func $exists (param i32 i32 i32 i32)))
+    (import "kv" "increment" (func $increment (param i32 i32 i32 i64 i32)))
+    (data (i32.const 16) "handled")
+    (data (i32.const 32) "signal/go")
+    (func $open-bucket (param i32 i32) (result i32)
+      (call $open (local.get 0) (local.get 1) (i32.const 0))
+      (if (i32.load8_u (i32.const 0)) (then unreachable))
+      (i32.load (i32.const 4)))
+    (func (export "on-set") (param i32 i32 i32 i32 i32)
+      (local $go i32)
+      (call $increment (call $open-bucket (i32.const 48) (i32.const 0))
+        (i32.const 16) (i32.const 7) (i64.const 1) (i32.const 0))
+      (if (i32.load8_u (i32.const 0)) (then unreachable))
+      (local.set $go (call $open-bucket (i32.const 32) (i32.const 9)))
+      (loop $wait
+        (call $exists (local.get $go) (local.get 1) (local.get 2) (i32.const 0))
+        (if (i32.load8_u (i32.const 0)) (then unreachable))
+        (br_if $wait (i32.eqz (i32.load8_u (i32.const 4))))))
+    (func (export "on-delete") (param i32 i32 i32)))
+  (core instance $watcher (instantiate $watcher
+    (with "libc" (instance $libc))
+    (with "kv" (instance
+      (export "open" (func $open))
+      (export "exists" (func $exists))
+      (export "increment" (func $increment))))))
+  (func $on-set (param "bucket" (own $bucket)) (param "key" string) (param "value" (list u8))
+    (canon lift (core func $watcher "on-set") (memory $memory) (realloc $realloc)))
+  (func $on-delete (param "bucket" (own $bucket)) (param "key" string)
+    (canon lift (core func $watcher "on-delete") (memory $memory) (realloc $realloc)))
+  (instance $exported (export "on-set" (func $on-set)) (export "on-delete" (func $on-delete)))
+  (export "wasi:keyvalue/watcher@0.2.0-draft" (instance $exported)))
+"#;
+
+/// Returns once `table` holds `value` at `key`, or panics after [`WAIT`].
+async fn holds(table: &client::log::Table, key: &str, value: &str) {
+    let held = async {
+        while table.get(key).as_deref() != Some(value.as_bytes()) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(WAIT, held)
+        .await
+        .expect("the value in time");
+}
+
+// A watcher's writes are committed once with its position: the runner dropped while a watcher
+// handles an entry, the next runner hands it the entry again and counts it once.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_entry_handled_as_the_runner_stops_is_committed_once() {
+    let locket = Locket::new().await;
+    let grant = |append: &'static str, read: Vec<Prefix>| Grant {
+        append: vec![Prefix::from_static(append)],
+        read,
+        serves: vec![runner::ALPN],
+    };
+    let runner_grant = || grant("counter", vec![Prefix::from_static("signal")]);
+    let (counter, credential) = locket.unit("runner", runner_grant());
+    let (signal, signal_credential) = locket.unit("signal", grant("signal", Vec::new()));
+    locket.declare([counter, signal]).await;
+    let directory = tempfile::tempdir().expect("a directory");
+    let path = directory.path().join("counter.wasm");
+    std::fs::write(&path, wat::parse_str(COUNTER).expect("a component")).expect("the file");
+    let config = format!(
+        "[apps.counter]\ncomponent = {path:?}\nwatch = [\"signal/items\"]\nread = [\"signal\"]\n"
+    );
+    let connect = |credential| {
+        let builder = Client::builder(credential).loopback(locket.network());
+        Runner::connect(builder, config.parse().expect("a configuration"))
+    };
+    let signal = Client::builder(signal_credential).loopback(locket.network());
+    let signal = signal.connect().await.expect("the unit `signal`");
+    let table = async |client: &Client, topic: &str| {
+        let topic = topic.parse().expect("a topic");
+        client.log().table(topic).await.expect("a table")
+    };
+    let items = table(&signal, "signal/items").await;
+    let go = table(&signal, "signal/go").await;
+
+    let runner = connect(credential).await.expect("the runner");
+    let counted = table(runner.client(), "counter/default").await;
+    items.set("a", "".into()).await.expect("an item");
+    items.set("b", "".into()).await.expect("an item");
+    go.set("a", "".into()).await.expect("a release");
+    holds(&counted, "handled", "1").await;
+    // The watcher has counted `b` and waits for its release.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    drop(runner);
+
+    let runner = connect(locket.unit("runner", runner_grant()).1).await;
+    let runner = runner.expect("the runner again");
+    let counted = table(runner.client(), "counter/default").await;
+    go.set("b", "".into()).await.expect("a release");
+    holds(&counted, "handled", "2").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(counted.get("handled").as_deref(), Some(&b"2"[..]));
+}
+
 /// Writes the component `text` writes to a file, and returns the configuration of app `app` of
 /// it, granted `outgoing`.
 fn component(directory: &tempfile::TempDir, text: &str, outgoing: &str) -> Config {
@@ -156,7 +292,8 @@ fn component(directory: &tempfile::TempDir, text: &str, outgoing: &str) -> Confi
 }
 
 // `check` refuses a component that imports an interface its options do not grant, or one the
-// runner does not implement, naming the import, and loads it once granted.
+// runner does not implement, naming the import, and loads it once granted, as it loads one that
+// imports what the runner implements.
 #[test]
 fn check_refuses_what_is_not_granted() {
     let directory = tempfile::tempdir().expect("a directory");
@@ -167,6 +304,10 @@ fn check_refuses_what_is_not_granted() {
         "{refused:?}"
     );
     runner::check(&component(&directory, client, "\"http\"")).expect("granted");
+    let blobs = r#"(component
+      (import "wasi:io/streams@0.2.2" (instance))
+      (import "wasi:blobstore/blobstore@0.2.0-draft" (instance)))"#;
+    runner::check(&component(&directory, blobs, "")).expect("implemented");
     let files = r#"(component (import "wasi:filesystem/types@0.3.0" (instance)))"#;
     let refused = runner::check(&component(&directory, files, ""));
     assert!(

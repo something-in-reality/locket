@@ -13,7 +13,7 @@ use tokio::sync::watch;
 
 use crate::HANDLE;
 use crate::engine::Engine;
-use crate::keyvalue::{Pending, Uncommitted, WatchServicePre};
+use crate::keyvalue::{Pending, Shared, Uncommitted, WatchServicePre};
 use crate::state::{Context, State};
 
 /// The waits before an entry is handed again after a failure: from a second, doubling up to five
@@ -58,12 +58,8 @@ async fn follow(
     backoff: &mut Backoff,
 ) -> log::Result<()> {
     let positions = context.tables.open(context.name.as_str().parse()?).await?;
-    let position = positions.table.get(topic.as_str()).and_then(|value| {
-        let bytes = <[u8; 8]>::try_from(value.as_ref()).ok()?;
-        Some(Offset::from(u64::from_be_bytes(bytes)))
-    });
     let source = context.tables.open(topic.clone()).await?;
-    let mut entries = source.table.entries(position);
+    let mut entries = source.table.entries(position(&positions, topic));
     loop {
         let next = tokio::select! {
             _ = stop.wait_for(|stop| *stop) => return Ok(()),
@@ -73,17 +69,19 @@ async fn follow(
             return Ok(());
         };
         let (offset, entry) = next?;
-        let position = Entry {
+        let committed = Entry {
             key: topic.to_string(),
             value: Some(Bytes::copy_from_slice(&u64::from(offset).to_be_bytes())),
         };
-        loop {
+        // An entry is handed again until its position is committed, which a commit whose answer
+        // was lost may have done.
+        while position(&positions, topic) < Some(offset) {
             let handled = handle(engine, pre, context, topic, &entry).await;
             let failure = match handled {
                 Ok(pending) => {
                     let log = context.tables.log();
                     match pending
-                        .commit(log, positions.clone(), position.clone())
+                        .commit(log, positions.clone(), committed.clone())
                         .await
                     {
                         Ok(()) => break,
@@ -99,6 +97,14 @@ async fn follow(
         }
         backoff.reset();
     }
+}
+
+/// Returns the position of `topic`'s watcher, the offset of the last entry whose writes are
+/// committed, as the app's fold of `positions` holds it.
+fn position(positions: &Shared, topic: &Topic) -> Option<Offset> {
+    let value = positions.table.get(topic.as_str())?;
+    let bytes = <[u8; 8]>::try_from(value.as_ref()).ok()?;
+    Some(Offset::from(u64::from_be_bytes(bytes)))
 }
 
 /// Hands `entry` of `topic` to a new instance of the app, and returns what it wrote.
