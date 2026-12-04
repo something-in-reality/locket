@@ -907,8 +907,8 @@ locket ssh laptop -- sh -c 'cd <clone> && nix develop -c cargo check -p daemon -
 - Tests are in-process Rust. Design them so the suite runs in seconds; test behaviour that will
   stay, not code likely to be replaced. No VM tests.
 - A locket is tested in one process, on Linux and macOS and in the build sandbox:
-  `daemon::test_utils::Locket` runs hosts that each run `daemon::test_utils::serve` on a
-  `Platform` of the test's, over a `nix::test_utils::Store` (nix's worker protocol, in memory) and
+  `daemon::test_utils::Locket` runs hosts that each run `daemon::serve` on a `Platform` of the
+  test's, over a `nix::test_utils::Store` (nix's worker protocol, in memory) and
   iroh on loopback. `core/deploy/src/locket.rs` runs `deploy`'s steps against it, and
   `core/daemon/tests/locket.rs` converges hosts, runs jobs and moves the log across it.
 - A unit is tested against `client::test_utils::Locket`: one host's log and blob store on
