@@ -46,7 +46,7 @@ use identity::Name;
 use crate::settings::{HostRef, Settings, Source};
 use crate::ssh::Target;
 use deploy::Verb;
-use deploy::shell::{Closed, failed};
+use deploy::render::{Closed, failed};
 
 /// The styles of the help and of clap's errors.
 const STYLES: Styles = Styles::styled()
@@ -54,7 +54,7 @@ const STYLES: Styles = Styles::styled()
     .usage(AnsiColor::Green.on_default().bold())
     .literal(AnsiColor::Cyan.on_default().bold())
     .placeholder(AnsiColor::Cyan.on_default())
-    .error(deploy::shell::ERROR)
+    .error(deploy::render::ERROR)
     .valid(AnsiColor::Cyan.on_default().bold())
     .invalid(AnsiColor::Yellow.on_default().bold());
 

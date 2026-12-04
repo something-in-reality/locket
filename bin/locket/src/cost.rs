@@ -18,7 +18,7 @@ use provision::google_cloud::{Cost, GoogleCloud};
 use provision::{Failure, engine};
 
 use crate::settings::{self, Settings};
-use deploy::layout::Heading;
+use deploy::render::Heading;
 
 /// Prints the cost of each Google Cloud project locket `locket`, or the only one, uses, and of
 /// each whose file names its billing export, in the directory `settings` finds; a project whose
@@ -39,7 +39,7 @@ pub(crate) async fn run(settings: &Settings, locket: Option<&Name>) -> Result<Ex
     let (text, failures) = report(&costs);
     print!("{text}");
     for failure in &failures {
-        deploy::shell::failed("", failure);
+        deploy::render::failed("", failure);
     }
     Ok(match failures.is_empty() {
         true => ExitCode::SUCCESS,
@@ -87,7 +87,7 @@ async fn costs(
     let token = || (accounts.token(root, GoogleCloud::NAME)).map_err(|error| format!("{error:#}"));
     let costs = provision::google_cloud::cost(&projects, &used, token).await;
     if costs.is_empty() {
-        return Err(deploy::shell::Help::new(
+        return Err(deploy::render::Help::new(
             "no Google Cloud project to read",
             format!(
                 "run a host in one, or name a project's billing export as \
@@ -161,7 +161,7 @@ mod tests {
             ),
         ]);
         let (text, failures) = report(&costs);
-        let failures: Vec<String> = failures.iter().map(deploy::shell::rendered).collect();
+        let failures: Vec<String> = failures.iter().map(deploy::render::rendered).collect();
         expect![[r#"
             google-cloud · plain
               no billing export
@@ -201,7 +201,7 @@ mod tests {
         };
         let refusal = async |file: &Path| {
             let refused = costs(infrastructure, &root, Some(file)).await;
-            deploy::shell::rendered(&refused.expect_err("a refusal"))
+            deploy::render::rendered(&refused.expect_err("a refusal"))
         };
         locket("");
         let mut refusals = vec![refusal(&file).await];

@@ -4,43 +4,43 @@
 //! accounts, each planned and printed; `deploy` then asks once whether to make the changes,
 //! unless told not to ask, and publishes each. A failure of one section is reported and the
 //! other runs on, and the exit status says whether either failed. [`status::run`] prints the
-//! hosts' table from the log. [`reach`] is how every verb reaches the locket, [`layout`] how
-//! lines fit a terminal, and [`shell`] how a failure prints.
+//! hosts' table from the log. [`reach`] is how every verb reaches the locket, and [`render`]
+//! what they print.
 //!
 //! The accounts section ([`Accounts`]) needs the root seed and `accounts/` alone: it plans what
 //! each account holds against its declaration and makes the changes, before the machines' are
 //! published.
 //!
-//! The machines section is these steps, each a type made only from the one before.
+//! A run is these steps, each a type made only from the one before.
 //!
-//! - [`Context::observe`] → [`Observed`] and [`Context`]: what was read, by I/O alone, and what
-//!   acting on the plan takes; nothing changed. It evaluates the system of every host, of either
-//!   class, to its derivation and adds the closure of each derivation the newest `Declaration`
-//!   does not name to a store in memory; folds the log; checks the hosts' credentials
-//!   ([`checked`]); and on a Mac finds its guests whose disk is absent.
+//! - [`observe`] → [`Observed`] and [`Accounts`]: what was read, by I/O alone; nothing changed.
+//!   It evaluates the system of every host, of either class, to its derivation while the log
+//!   folds; plans the accounts with what the hosts require while it adds the closure of each
+//!   derivation the newest `Declaration` does not name to a store in memory; then checks the
+//!   hosts' credentials ([`checked`]) but those of the hosts this run creates.
 //! - [`Plan::new`] → [`Plan`]: what was decided, from what was read against the log's folds, or
 //!   a [`Refusal`]. The plan prints one line per host against the newest `Declaration` the log
 //!   holds ([`report::planned`]), the Mac's with its host name where it names another host.
 //!   `diff` ends there.
-//! - [`Plan::realise`]: what this machine builds of the plan is built before either section
-//!   changes anything ([`create::realise`]): this Mac's system, and the image of each guest it
-//!   creates and of each cloud host whose instance the accounts section creates. A
-//!   failure stops the run with nothing changed. A system a builder host builds is built after
-//!   the `Declaration` is appended; the plan has evaluated it and refused a builder that runs no
-//!   system with the role, and its build's failure is a record.
-//! - [`Plan::create`] → [`Created`]: every absent machine this run can make exists
-//!   ([`create`]): this Mac switched while the log holds no `Status` of it or its host name names
-//!   another host, its system setting the name, and each absent guest of it written. A `Created`
-//!   holds the log's folds: the plan's, or, when the log did not answer the plan, as on a first
-//!   run whose log lives in a guest yet to exist, folded once it answers.
-//! - [`Created::publish`]: serves the closures and appends a `Declaration` conditional on the one
-//!   the plan read; an error before the append leaves the log as it was. Then it waits until an
-//!   object host holds every closure the record names, and follows the locket
-//!   ([`report::follow`]) until every host it waits for runs its system or has failed, or until
-//!   nothing has been heard for [`QUIET`]. It waits for each host the plan names changed or new,
-//!   and each unchanged host that runs another system than its own as the plan is read. A Mac
-//!   other than this one whose process has yet to report is left, its line naming
-//!   `locket deploy` on it.
+//! - [`Run::run`]: prints both plans, asks, and acts in one order. What this machine builds of
+//!   the plan is built before either section changes anything ([`Machines::realise`]): this
+//!   Mac's system, and the image of each guest it creates and of each cloud host whose instance
+//!   the accounts section creates. A failure stops the run with nothing changed. A system a
+//!   builder host builds is built after the `Declaration` is appended; the plan has evaluated it
+//!   and refused a builder that runs no system with the role, and its build's failure is a
+//!   record. Then the accounts are published, then the machines.
+//! - [`Machines::publish`]: every absent machine this run can make exists
+//!   ([`Machines::create`]): this Mac switched while the log holds no `Status` of it or its host
+//!   name names another host, its system setting the name, and each absent guest of it written;
+//!   the log's folds are the plan's or, when the log did not answer the plan, as on a first run
+//!   whose log lives in a guest yet to exist, folded once it answers. It serves the closures and
+//!   appends a `Declaration` conditional on the one the plan read; an error before the append
+//!   leaves the log as it was. Then it waits until a store host holds every closure the record
+//!   names, and follows the locket ([`report::follow`]) until every host it waits for runs its
+//!   system or has failed, or until nothing has been heard for [`QUIET`]. It waits for each host
+//!   the plan names changed or new, and each unchanged host that runs another system than its
+//!   own as the plan is read. A Mac other than this one whose process has yet to report is left,
+//!   its line naming `locket deploy` on it.
 //!
 //! Standard output holds each section's heading, one [`Line`] per host, resource and event,
 //! the plan's totals in words, the [`Live`] lines of work in progress, and under `deploy` one line
@@ -60,37 +60,34 @@ use declaration::{Class, MEMBERSHIP, Membership, Secret};
 use futures_util::future::{join_all, select_ok, try_join_all};
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use identity::{EndpointId, Host, Id, Name, RelayUrl, Root, Seed};
+use iroh::Endpoint;
 use iroh::protocol::Router;
 use iroh_blobs::api::TempTag;
 use log::{Batch, Log, Record};
-use nix::{Daemon, Derivation, System};
+use nix::{Daemon, Derivation, StorePath, System};
 use object::Store;
 use protocol::fold::Ref;
 use protocol::{Build, Change, Closure, Declaration, Diagnostic, Folds, Outcome};
-use tokio::sync::oneshot;
 
 use build::{Evaluate, Requirements, SystemConfiguration};
 
 use crate::create::Disks;
 use crate::credentials::{Credentials, Held};
-use crate::layout::{Count, Layout, Mark};
-use crate::live::Live;
 use crate::mac::Mac;
 use crate::reach::{Reach, warn_skipped};
-use crate::report::{Against, Diagnostics, Followed, Machines, Report, Summary};
+use crate::render::{Count, Heading, Layout, Line, Live, Mark, Section, Summary, Table};
+use crate::report::{Against, Diagnostics, Followed, Report};
 
 mod accounts;
 pub mod create;
 mod credentials;
 pub mod job;
-pub mod layout;
-mod live;
 #[cfg(test)]
 mod locket;
 mod mac;
 pub mod reach;
+pub mod render;
 mod report;
-pub mod shell;
 pub mod status;
 
 use accounts::Accounts;
@@ -171,102 +168,59 @@ impl Written {
 }
 
 /// Runs `verb` in the directory `infrastructure` under the key `root` over the locket
-/// `declared` names, its name and file, or none: plans both sections at once, prints them, and
-/// under [`Verb::Deploy`] publishes each. A chain that holds no locket has an empty machines
-/// section. Returns the run's exit code: a failure unless both sections succeed.
+/// `declared` names, its name and file, or none: observes and plans both sections, then prints
+/// them and under [`Verb::Deploy`] publishes each ([`Run`]). A chain that holds no locket has an
+/// empty machines section. Returns the run's exit code: a failure unless both sections succeed.
 pub async fn run(
     infrastructure: &Path,
     declared: Option<(Name, PathBuf)>,
     root: &Seed<Root>,
     verb: Verb,
 ) -> ExitCode {
-    let layout = Layout::stdout();
-    let written = declared
-        .as_ref()
-        .map(|(_, file)| Written::new(infrastructure, file));
-    let live = Live::new(&layout);
-    let accounts = |hosts| Accounts::plan(infrastructure, root, hosts, None, &live);
-    let (realise, publish) = (Plan::realise, Plan::publish);
+    let live = Live::new(&Layout::stdout());
+    let written = (declared.as_ref()).map(|(_, file)| Written::new(infrastructure, file));
+    let written = written.as_ref();
+    let unobserved = async |machines| {
+        let accounts = Accounts::plan(infrastructure, root, None, None, &live).await;
+        let run = Run { machines, accounts };
+        run.run(verb, written, &live).await.0
+    };
     let (declaration, reach, mut daemon) = match open(declared.as_ref(), root).await {
         Ok(Some(opened)) => opened,
-        unopened => {
-            let (machines, accounts) = (unopened.map(|_| None), accounts(None).await);
-            let sections = sections(machines, accounts, realise, publish, &written, verb, &live);
-            return sections.await.0;
-        }
+        unopened => return unobserved(unopened.map(|_| None)).await,
     };
-    let applied = reach.close_after(async {
-        let flake = build::Flake::new(&mut daemon, &declaration, infrastructure)
-            .await
-            .context("failed to lock the locket's flake and add it to the store");
-        let declaration = &declaration;
-        let flake = match flake {
-            Ok(flake) => flake,
-            Err(error) => {
-                let accounts = accounts(None).await;
-                let sections = sections(
-                    Err(error),
-                    accounts,
-                    realise,
-                    publish,
-                    &written,
-                    verb,
-                    &live,
+    reach
+        .close_after(async {
+            let flake = build::Flake::new(&mut daemon, &declaration, infrastructure).await;
+            let flake = flake.context("failed to lock the locket's flake and add it to the store");
+            let flake = match flake {
+                Ok(flake) => flake,
+                Err(error) => return unobserved(Err(error)).await,
+            };
+            let credentials = Credentials::new(&declaration, root, reach.endpoint().clone());
+            let disks = Disks::new(&flake, root);
+            let nodename = mac::nodename();
+            let mac = Mac::find(&disks, &nodename);
+            if mac.is_none() && cfg!(target_os = "macos") {
+                eprintln!(
+                    "this Mac matches no declared host (host name `{nodename}`); the Mac is left \
+                     as it is"
                 );
-                return sections.await.0;
             }
-        };
-        let credentials = Credentials::new(declaration, root, reach.endpoint().clone());
-        let disks = Disks::new(&flake, root);
-        let nodename = mac::nodename();
-        let mac = Mac::find(&disks, &nodename);
-        if mac.is_none() && cfg!(target_os = "macos") {
-            eprintln!(
-                "this Mac matches no declared host (host name `{nodename}`); the Mac is left as \
-                 it is"
-            );
-        }
-        // The accounts section plans once the hosts have evaluated, and the machines section
-        // checks credentials once it knows the cloud hosts the accounts section creates.
-        let (requires, required) = oneshot::channel::<accounts::Required>();
-        let (creates, created) = oneshot::channel();
-        let accounts = async {
-            let required = required.await;
-            let hosts = required.as_ref().ok().map(|required| accounts::Evaluated {
-                locket: declaration,
-                records: &required.records,
-                requirements: &required.requirements,
-            });
-            let accounts = Accounts::plan(infrastructure, root, hosts, Some(&disks), &live).await;
-            let cloud = accounts.as_ref().map(Accounts::created);
-            creates.send(cloud.unwrap_or_default()).ok();
-            accounts
-        };
-        let created = async { created.await.unwrap_or_default() };
-        let machines = async {
-            let (observed, context) = Context::observe(
-                declaration,
-                &reach,
-                &flake,
+            let opened = Opened {
+                declaration: &declaration,
+                infrastructure,
+                root,
+                reach: &reach,
+                credentials: &credentials,
+                daemon: &mut daemon,
                 mac,
-                &credentials,
-                requires,
-                created,
-                &mut daemon,
-                &live,
-            )
-            .await?;
-            Ok::<_, anyhow::Error>(Some((context.plan(observed)?, context)))
-        };
-        let (machines, accounts) = tokio::join!(machines, accounts);
-        let disks = &disks;
-        let machines = machines
-            .map(|planned| planned.map(|(plan, context)| (plan, Publishing { context, disks })));
-        sections(machines, accounts, realise, publish, &written, verb, &live)
-            .await
-            .0
-    });
-    applied.await
+                disks: Some(&disks),
+            };
+            let run = observe(opened, &flake, &live).await;
+            run.run(verb, written, &live).await.0
+        })
+        .await
 }
 
 /// Opens the locket `declared` names, its name and directory, under `root`: its declaration,
@@ -352,7 +306,7 @@ pub enum Refusal {
 }
 
 impl Refusal {
-    /// Returns what the refusal's reader can do, which [`shell::failed`] prints after it.
+    /// Returns what the refusal's reader can do, which [`render::failed`] prints after it.
     #[must_use]
     pub fn help(&self) -> Option<&'static str> {
         match self {
@@ -376,139 +330,126 @@ fn reported<T>(
 ) -> Option<T> {
     result
         .inspect_err(|error| {
-            shell::failed(&format!("{section}: "), error);
+            render::failed(&format!("{section}: "), error);
             failed.insert(section);
         })
         .ok()
 }
 
-/// Prints the plans of `machines`, `None` when no locket is declared, and `accounts`, each its
-/// section's or why it has none, laid out as `live`, a blank line between them. Under
-/// [`Verb::Diff`], names the lock when it differs from `written`, the locket's lock with its
-/// bytes before the run. Under [`Verb::Deploy`], builds what this machine builds of the
-/// machines through `realise` ([`Plan::realise`]), with the cloud hosts whose instance the
-/// accounts section creates, stopping with nothing changed when that fails; then publishes the
-/// accounts, then the machines through `publish` ([`Plan::publish`]). A failure of one section is
-/// reported and the other runs on. Returns the run's exit code, the machines' when it is a
-/// failure, as an interrupt's, and otherwise a failure when either section failed, with the
-/// [`Summary`] it prints.
-async fn sections<P>(
-    machines: Result<Option<(Plan, P)>>,
-    accounts: Result<Accounts<'_>>,
-    realise: impl AsyncFnOnce(&Plan, &mut P, &BTreeSet<Name>, &Live) -> Result<()>,
-    publish: impl AsyncFnOnce(Plan, P, &BTreeSet<Name>, &Live) -> Result<(ExitCode, Count)>,
-    written: &Option<Written>,
-    verb: Verb,
-    live: &Live,
+/// The plans of both sections, which a run prints and under [`Verb::Deploy`] publishes in one
+/// order: what this machine builds of the machines, then the accounts, then the machines.
+struct Run<'a> {
+    /// The machines' plan with what acting on it takes; `None` when no locket is declared.
+    machines: Result<Option<(Plan, Machines<'a>)>>,
+    accounts: Result<Accounts<'a>>,
+}
+
+impl Run<'_> {
+    /// Prints both plans, a blank line between them; a section's failure is reported and the
+    /// other runs on. Under [`Verb::Diff`], names the lock `written` when the run changed it.
+    /// Under [`Verb::Deploy`], asks where [`Verb::asks`] says; builds what this machine builds of
+    /// the machines, with the cloud hosts the accounts section creates, and stops with nothing
+    /// changed when that fails; then publishes the accounts, then the machines. Returns the
+    /// run's exit code with the [`Summary`] it prints ([`summarise`]).
+    async fn run(self, verb: Verb, written: Option<&Written>, live: &Live) -> (ExitCode, Summary) {
+        let layout = live.layout();
+        let mut failed = BTreeSet::new();
+        let machines = reported("machines", self.machines, &mut failed);
+        let accounts = reported("accounts", self.accounts, &mut failed);
+        let sections = (machines.as_ref())
+            .map(|machines| machines.as_ref().map(|(plan, _)| plan.section(layout)));
+        let resources = (accounts.as_ref()).map(|accounts| (accounts.section(), accounts.count()));
+        let changes = (sections.iter().flatten().chain(&resources)).any(|(_, count)| {
+            [Mark::New, Mark::Change, Mark::Remove]
+                .into_iter()
+                .any(|mark| count.of(mark) > 0)
+        });
+        let sections = sections.as_ref().map(Option::as_ref);
+        print!("{}", render::plans(sections, resources.as_ref(), layout));
+        for note in machines.iter().flatten().flat_map(|(plan, _)| plan.notes()) {
+            eprintln!("{note}");
+        }
+        if accounts.as_ref().is_some_and(Accounts::failed) {
+            failed.insert("accounts");
+        }
+        let mut machines = machines.flatten();
+        if verb == Verb::Diff {
+            if let Some(line) = written.and_then(Written::wrote) {
+                eprintln!("{line}");
+            }
+            return summarise(failed, Count::default(), None);
+        }
+        let reboots: Vec<&Name> = (machines.iter())
+            .flat_map(|(plan, _)| &plan.reboots)
+            .collect();
+        if verb.asks(changes, !reboots.is_empty()) {
+            match ask(&reboots).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    eprintln!("deploy cancelled");
+                    return (ExitCode::FAILURE, Summary::default());
+                }
+                Err(error) => {
+                    render::failed("", &error);
+                    return (ExitCode::from(USAGE), Summary::default());
+                }
+            }
+        }
+        println!();
+        let created = accounts.as_ref().map(Accounts::created);
+        let realised = match &mut machines {
+            Some((plan, machines)) => {
+                let created = created.unwrap_or_default();
+                machines.realise(plan, &created, live).await
+            }
+            None => Ok(()),
+        };
+        let (mut changes, mut hosts) = (Count::default(), None);
+        if reported("machines", realised, &mut failed).is_some() {
+            let restarted = accounts.as_ref().map(Accounts::restarted);
+            if let Some(accounts) = accounts {
+                let published = accounts.publish(live).await;
+                changes = reported("accounts", published, &mut failed).unwrap_or_default();
+            }
+            if let Some((plan, machines)) = machines {
+                let restarted = restarted.unwrap_or_default();
+                let interrupt = tokio::signal::ctrl_c();
+                let published = machines.publish(plan, &restarted, live, interrupt).await;
+                hosts = reported("machines", published, &mut failed);
+            }
+        }
+        let (code, summary) = summarise(failed, changes, hosts);
+        println!("{summary}");
+        (code, summary)
+    }
+}
+
+/// Returns a run's exit code and summary from `failed`, the sections that failed; `changes`, how
+/// each change to the accounts ended; and `hosts`, the machines' exit code and how each host
+/// ended, once published. The code is the machines' when it is a failure, as an interrupt's;
+/// else a failure when a section failed.
+fn summarise(
+    failed: BTreeSet<&'static str>,
+    changes: Count,
+    hosts: Option<(ExitCode, Count)>,
 ) -> (ExitCode, Summary) {
-    let layout = live.layout();
-    let mut failed = BTreeSet::new();
-    let machines = reported("machines", machines, &mut failed);
-    let accounts = reported("accounts", accounts, &mut failed);
-    let sections = machines
-        .as_ref()
-        .map(|machines| machines.as_ref().map(|(plan, _)| plan.section()));
-    let resources = accounts
-        .as_ref()
-        .map(|accounts| (accounts.render(layout), accounts.count()));
-    let hosts = sections
-        .as_ref()
-        .and_then(|machines| machines.as_ref().map(Machines::count));
-    let counts = hosts.iter().chain(resources.iter().map(|(_, count)| count));
-    let changes = counts
-        .flat_map(|count| [Mark::New, Mark::Change, Mark::Remove].map(|mark| count.of(mark)))
-        .sum::<usize>()
-        > 0;
-    print!(
-        "{}",
-        report::plans(sections.as_ref().map(Option::as_ref), resources, layout)
-    );
-    for note in machines.iter().flatten().flat_map(|(plan, _)| plan.notes()) {
-        eprintln!("{note}");
-    }
-    if accounts.as_ref().is_some_and(Accounts::failed) {
-        failed.insert("accounts");
-    }
-    let machines = machines.flatten();
-    if verb == Verb::Diff {
-        if let Some(line) = written.as_ref().and_then(Written::wrote) {
-            eprintln!("{line}");
-        }
-        let code = if failed.is_empty() {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        };
-        let summary = Summary {
-            failed,
-            ..Summary::default()
-        };
-        return (code, summary);
-    }
-    let reboots: Vec<&Name> = (machines.iter())
-        .flat_map(|(plan, _)| &plan.reboots)
-        .collect();
-    if verb.asks(changes, !reboots.is_empty()) {
-        match ask(&reboots).await {
-            Ok(true) => {}
-            Ok(false) => {
-                eprintln!("deploy cancelled");
-                return (ExitCode::FAILURE, Summary::default());
-            }
-            Err(error) => {
-                shell::failed("", &error);
-                return (ExitCode::from(USAGE), Summary::default());
-            }
-        }
-    }
-    println!();
-    let mut summary = Summary::default();
-    let mut machines = machines;
-    if let Some((plan, publishing)) = &mut machines {
-        let created = accounts.as_ref().map(Accounts::created).unwrap_or_default();
-        let realised = realise(plan, publishing, &created, live).await;
-        if reported("machines", realised, &mut failed).is_none() {
-            summary.failed.clone_from(&failed);
-            println!("{summary}");
-            return (ExitCode::FAILURE, summary);
-        }
-    }
-    let restarted = accounts
-        .as_ref()
-        .map(Accounts::restarted)
-        .unwrap_or_default();
-    if let Some(accounts) = accounts {
-        let published = accounts.publish(live).await;
-        let published = reported("accounts", published, &mut failed);
-        summary.changes = published.unwrap_or_default();
-    }
-    let code = match machines {
-        Some((plan, publishing)) => {
-            let published = publish(plan, publishing, &restarted, live).await;
-            reported("machines", published, &mut failed)
-        }
-        None => None,
-    };
-    let code = code.map(|(code, hosts)| {
-        summary.hosts = hosts;
-        code
-    });
-    summary.failed.clone_from(&failed);
-    println!("{summary}");
+    let (code, hosts) = hosts.unzip();
     let code = match code {
         Some(code) if code != ExitCode::SUCCESS => code,
         _ if !failed.is_empty() => ExitCode::FAILURE,
         _ => ExitCode::SUCCESS,
+    };
+    let hosts = hosts.unwrap_or_default();
+    let summary = Summary {
+        failed,
+        hosts,
+        changes,
     };
     (code, summary)
 }
 
 /// Asks on standard error whether to make the changes printed above, rebooting each host of
 /// `reboots`, and reads the answer from standard input: `y` or `yes`, in any case, makes them.
-///
-/// # Errors
-///
-/// Standard input not a terminal, which cannot answer, and the answer failing to read.
 async fn ask(reboots: &[&Name]) -> Result<bool> {
     let (question, help) = if reboots.is_empty() {
         (
@@ -538,13 +479,6 @@ async fn ask(reboots: &[&Name]) -> Result<bool> {
         ))
     });
     read.await?
-}
-
-/// What acting on the machines section's plan takes on this machine: the context, and the disks
-/// it writes images with.
-struct Publishing<'a, 'b> {
-    context: Context<'a>,
-    disks: &'b Disks<'b>,
 }
 
 /// What the machines section decided before it changes anything: the `Declaration` it appends
@@ -620,13 +554,12 @@ impl Plan {
         reboots.chain(missing).chain(unread).chain(unnamed)
     }
 
-    /// Returns what the machines section shows of the plan: the locket, the log's host, what the
-    /// plan is read against, and each host's line ([`report::planned`]), this Mac's with its host
-    /// name and the host's where they differ.
-    fn section(&self) -> Machines<'_> {
+    /// Returns the machines section of the plan with its count: the locket, and when the deploy
+    /// the plan is read against was made, or why every host is new; then each host's line
+    /// ([`report::planned`]), this Mac's with its host name and the host's where they differ.
+    fn section(&self, layout: &Layout) -> (Section, Count) {
         let newest = self.against.newest().map(|newest| &newest.payload);
-        let hosts = self.record.plan(newest).into_iter();
-        let lines = hosts
+        let lines: Vec<Line> = (self.record.plan(newest).into_iter())
             .map(|(host, _, change, system)| {
                 let guest = self.guests.contains(&host);
                 let changes = self.changes.get(&host).map(Vec::as_slice);
@@ -640,216 +573,252 @@ impl Plan {
                 }
             })
             .collect();
-        Machines {
-            locket: &self.locket,
-            log: &self.log,
-            against: &self.against,
-            lines,
-        }
+        let count = lines.iter().map(|line| line.mark).collect();
+        let against = match &self.against {
+            Against::Nothing => format!(
+                " · log host `{}` did not answer within {} · every host is new",
+                self.log,
+                render::duration(log::ANSWER)
+            ),
+            Against::Newest(None) => String::new(),
+            Against::Newest(Some(newest)) => format!(" · {}", layout.time(newest.time)),
+        };
+        let heading = format!("{}  {}{against}", Heading("machines"), self.locket);
+        (Section(vec![(heading, lines)]), count)
+    }
+
+    /// Returns the table of the machines section's lines.
+    fn table(&self, layout: &Layout) -> Table {
+        self.section(layout).0.table(layout)
     }
 }
 
-/// What the machines section acts through once its plan is answered: the locket and its log,
-/// the local nix daemon, the closures held in memory and the builds of the newest `Declaration`
-/// the plan keeps,
-/// this Mac as its darwin host, the hosts' credentials, and the log's folds when the log answered
-/// the plan.
-struct Context<'a> {
+/// What observing an opened locket reads through: the locket, its directory and key, its reach,
+/// its hosts' credentials, the local nix daemon, this Mac as its darwin host, and the disks this
+/// machine writes images with, absent where it builds none.
+struct Opened<'a> {
     declaration: &'a declaration::Locket,
+    infrastructure: &'a Path,
+    root: &'a Seed<Root>,
     reach: &'a Reach,
     credentials: &'a Credentials<'a>,
     daemon: &'a mut Daemon,
-    store: Store,
-    held: Vec<TempTag>,
-    reused: Vec<Build>,
     mac: Option<Mac<'a>>,
-    log: Log,
-    folds: Option<Folds>,
+    disks: Option<&'a Disks<'a>>,
 }
 
-impl<'a> Context<'a> {
-    /// Evaluates every host of `declaration` and the locket's own modules through `evaluate`,
-    /// the locket's flake, and folds the log, and sends the records the locket's modules state
-    /// and what each host requires of the accounts through `requires`; then adds the closure of
-    /// each host whose system the log's newest `Declaration` does not build ([`reuse`]) to a
-    /// store in memory through `daemon`, reads the configurations of each host whose system
-    /// changes, finds the guests of `mac`, this Mac, whose disk is absent, and checks the
-    /// credential of each host [`checked`] gives, but those and the cloud hosts `created` gives,
-    /// whose instances the accounts section creates ([`Credentials::check`]). Returns what was
-    /// read, from which [`Plan::new`] decides, and what acting on the plan takes.
-    ///
-    /// # Errors
-    ///
-    /// A host or the locket's modules failing to evaluate, a closure failing to add, and the log
-    /// refusing the fold of skipped declarations.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the plan's inputs, each from another part of `run`"
-    )]
-    async fn observe(
-        declaration: &'a declaration::Locket,
-        reach: &'a Reach,
-        evaluate: &impl Evaluate,
-        mac: Option<Mac<'a>>,
-        credentials: &'a Credentials<'a>,
-        requires: oneshot::Sender<accounts::Required>,
-        created: impl Future<Output = BTreeSet<Name>>,
-        daemon: &'a mut Daemon,
-        live: &Live,
-    ) -> Result<(Observed, Context<'a>)> {
-        let layout = live.layout();
-        let store = Store::memory(reach.endpoint());
-        let (log, _) = reach.log();
-        let log_host = declaration.topology().roles().log().clone();
-        let ids = declaration.topology().hosts();
-        let names: Vec<layout::Name> = ids
-            .keys()
-            .map(|host| layout::Name::from(host.as_str()))
-            .collect();
-        let table = layout.table(&names);
-        let nodename = mac::nodename();
-        let guests: BTreeSet<Name> = mac
-            .iter()
-            .flat_map(Mac::guests)
-            .filter(|guest| !build::disk(guest.name()).exists())
-            .map(|guest| guest.name().clone())
-            .collect();
-        // Hosts evaluate at once, and the log folds and the credentials are checked beside them.
-        let evaluating = async {
-            let evaluated = stream::iter(ids)
-                .map(|(host, &id)| async move {
-                    let _bar = live.bar(table, &layout::Name::from(host.as_str()), "evaluating");
-                    let declared = declaration.host(host)?;
-                    let (derivation, requirements) =
-                        tokio::join!(evaluate.system(declared), evaluate.requirements(declared));
-                    let derivation =
-                        derivation.with_context(|| format!("failed to evaluate host `{host}`"))?;
-                    let requirements = requirements.with_context(|| {
-                        format!("failed to evaluate what host `{host}` requires")
-                    })?;
-                    let builder =
-                        build::builder(declaration, declared).map(|builder| ids[builder.name()]);
-                    Ok::<_, anyhow::Error>((host, id, builder, derivation, requirements))
-                })
-                .buffered(ids.len());
-            evaluated.try_collect::<Vec<_>>().await
-        };
-        let folding = async {
-            let folded = match Folds::fold(&log).await {
-                Ok(folds) => Some(folds),
-                // The plan is read against nothing; its first line says the log did not answer.
-                Err(error) if error.is_timeout() => None,
-                Err(error) => {
-                    let error = anyhow::Error::from(error);
-                    return Err(
-                        error.context(format!("failed to read the log of host `{log_host}`"))
-                    );
-                }
-            };
-            if folded.is_some() {
-                warn_skipped(&log, &log_host).await?;
-            }
-            Ok::<_, anyhow::Error>(folded)
-        };
-        let checking = async {
-            let created: BTreeSet<Name> = guests.iter().cloned().chain(created.await).collect();
-            credentials.check(&checked(declaration, &created)).await
-        };
-        let records = async {
-            evaluate
-                .records()
-                .await
-                .context("failed to evaluate the locket's modules")
-        };
-        let (evaluated, records, folded) = tokio::try_join!(evaluating, records, folding)?;
-        let requirements = evaluated
-            .iter()
-            .map(|(host, .., requirements)| ((*host).clone(), requirements.accounts.clone()));
-        // The accounts section, which waits for these, has ended when it no longer receives.
-        requires
-            .send(accounts::Required {
-                records,
-                requirements: requirements.collect(),
-            })
-            .ok();
-        let checked = checking.await;
-        let newest = (folded.as_ref()).and_then(|folds| {
-            folds
-                .borrow()
-                .declaration()
-                .map(|newest| newest.payload.clone())
-        });
-        // A host whose system the newest declaration names keeps that build, which the store
-        // hosts hold; the closure of any other is added to the store, in order, through the one
-        // daemon.
-        let mut hosts = Vec::new();
-        let mut held = Vec::new();
-        let mut reused = Vec::new();
-        let mut configurations = BTreeMap::new();
-        for (host, id, builder, derivation, required) in evaluated {
-            let named = newest.as_ref().and_then(|newest| newest.builds().get(&id));
-            let build = match reuse(named, &derivation, builder) {
-                Some(build) => {
-                    reused.push(build.clone());
-                    build
-                }
-                None => {
-                    let (build, tag) = add(&store, derivation, builder, daemon)
-                        .await
-                        .with_context(|| format!("failed to add host `{host}` to the store"))?;
-                    held.push(tag);
-                    build
-                }
-            };
-            // A change whose systems do not read is shown without what it changes.
-            if let Some(named) = named.filter(|named| named.system() != build.system()) {
-                let held = SystemConfiguration::of_derivation(named.derivation.drv_path(), daemon);
-                let held = held.await;
-                let declared =
-                    SystemConfiguration::of_derivation(build.derivation.drv_path(), daemon);
-                if let (Ok(Some(held)), Ok(Some(declared))) = (held, declared.await) {
-                    configurations.insert(host.clone(), (held, declared));
-                }
-            }
-            hosts.push((host.clone(), id, build, required));
+/// Observes `opened` and plans both sections, changing nothing. Evaluates every host and the
+/// locket's own modules through `evaluate` while the log folds ([`evaluated`]); then plans the
+/// accounts with what the hosts require while it adds the closure of each host whose system the
+/// newest `Declaration` does not build to a store in memory ([`add`]) and reads the
+/// configurations of each host whose system changes; then checks the credential of each host
+/// [`checked`] gives, but the guests of this Mac whose disk is absent and the cloud hosts the
+/// accounts section creates ([`Credentials::check`]); and decides the machines' plan
+/// ([`Plan::new`]).
+async fn observe<'a>(opened: Opened<'a>, evaluate: &impl Evaluate, live: &Live) -> Run<'a> {
+    let Opened {
+        declaration,
+        infrastructure,
+        root,
+        reach,
+        credentials,
+        daemon,
+        mac,
+        disks,
+    } = opened;
+    let accounts = async |hosts| Accounts::plan(infrastructure, root, hosts, disks, live).await;
+    let (log, _) = reach.log();
+    let Evaluated {
+        hosts,
+        records,
+        folds,
+    } = match evaluated(declaration, evaluate, &log, live).await {
+        Ok(evaluated) => evaluated,
+        Err(error) => {
+            let accounts = accounts(None).await;
+            let machines = Err(error);
+            return Run { machines, accounts };
         }
+    };
+    let requirements = (hosts.iter())
+        .map(|(host, .., required)| (host.clone(), required.accounts.clone()))
+        .collect();
+    let required = accounts::Evaluated {
+        locket: declaration,
+        records: &records,
+        requirements: &requirements,
+    };
+    let newest = (folds.as_ref())
+        .and_then(|folds| (folds.borrow().declaration()).map(|newest| newest.payload.clone()));
+    let mut provided = Provided::new(reach.endpoint());
+    let adding = async {
+        let hosts = add(hosts, newest.as_ref(), &mut provided, daemon).await?;
+        let configurations = configurations(&hosts, newest.as_ref(), daemon).await;
+        Ok::<_, anyhow::Error>((hosts, configurations))
+    };
+    let (accounts, added) = tokio::join!(accounts(Some(required)), adding);
+    let guests: BTreeSet<Name> = (mac.iter())
+        .flat_map(Mac::guests)
+        .filter(|guest| !build::disk(guest.name()).exists())
+        .map(|guest| guest.name().clone())
+        .collect();
+    let created = guests.iter().cloned();
+    let created: BTreeSet<Name> =
+        (created.chain(accounts.iter().flat_map(Accounts::created))).collect();
+    let machines = async {
+        let (hosts, configurations) = added?;
         let observed = Observed {
             hosts,
             configurations,
-            credentials: checked,
+            credentials: credentials.check(&checked(declaration, &created)).await,
             mac: mac.as_ref().map(|mac| mac.host().name().clone()),
-            unnamed: mac
-                .as_ref()
-                .filter(|mac| !mac.named())
-                .map(|_| nodename.clone()),
+            unnamed: (mac.as_ref().filter(|mac| !mac.named())).map(|_| mac::nodename()),
             guests,
             unnamed_files: declaration.unnamed()?,
         };
-        let context = Context {
+        let plan = Plan::new(
+            declaration,
+            folds.as_ref().map(Folds::borrow).as_ref(),
+            observed,
+        )?;
+        let machines = Machines {
             declaration,
             reach,
             credentials,
             daemon,
-            store,
-            held,
-            reused,
+            provided,
             mac,
+            disks,
             log,
-            folds: folded,
+            folds,
         };
-        Ok((observed, context))
-    }
+        Ok(Some((plan, machines)))
+    };
+    let machines = machines.await;
+    Run { machines, accounts }
+}
 
-    /// Decides the plan from `observed` against the log's folds, when the log answered
-    /// ([`Plan::new`]).
-    ///
-    /// # Errors
-    ///
-    /// What [`Plan::new`] refuses.
-    fn plan(&self, observed: Observed) -> Result<Plan, Refusal> {
-        let folds = self.folds.as_ref().map(Folds::borrow);
-        Plan::new(self.declaration, folds.as_ref(), observed)
+/// A host evaluated: its name, its id, its builder, its system's derivation and what it requires.
+type EvaluatedHost = (
+    Name,
+    Id<Host>,
+    Option<Id<Host>>,
+    Derivation<System>,
+    Requirements,
+);
+
+/// The locket evaluated and the log folded: each host with its id, its builder, its system's
+/// derivation and what it requires; the records the locket's modules state; and the log's
+/// folds, `None` when the log did not answer.
+struct Evaluated {
+    hosts: Vec<EvaluatedHost>,
+    records: declaration::dns::Records,
+    folds: Option<Folds>,
+}
+
+/// Evaluates every host of `declaration`, at once, and the locket's own modules through
+/// `evaluate`, each host a bar of `live`, while `log` folds.
+async fn evaluated(
+    declaration: &declaration::Locket,
+    evaluate: &impl Evaluate,
+    log: &Log,
+    live: &Live,
+) -> Result<Evaluated> {
+    let ids = declaration.topology().hosts();
+    let log_host = declaration.topology().roles().log();
+    let names: Vec<render::Name> = ids.keys().map(|host| host.as_str().into()).collect();
+    let table = live.layout().table(&names);
+    let hosts = stream::iter(ids)
+        .map(|(host, &id)| async move {
+            let _bar = live.bar(table, &host.as_str().into(), "evaluating");
+            let declared = declaration.host(host)?;
+            let (derivation, requirements) =
+                tokio::join!(evaluate.system(declared), evaluate.requirements(declared));
+            let derivation =
+                derivation.with_context(|| format!("failed to evaluate host `{host}`"))?;
+            let requirements = requirements
+                .with_context(|| format!("failed to evaluate what host `{host}` requires"))?;
+            let builder = build::builder(declaration, declared).map(|builder| ids[builder.name()]);
+            Ok::<_, anyhow::Error>((host.clone(), id, builder, derivation, requirements))
+        })
+        .buffered(ids.len())
+        .try_collect::<Vec<_>>();
+    let records = async {
+        let records = evaluate.records().await;
+        records.context("failed to evaluate the locket's modules")
+    };
+    let folds = async {
+        let folds = match Folds::fold(log).await {
+            Ok(folds) => folds,
+            // The plan is read against nothing; its first line says the log did not answer.
+            Err(error) if error.is_timeout() => return Ok(None),
+            Err(error) => {
+                let error = anyhow::Error::from(error);
+                return Err(error.context(format!("failed to read the log of host `{log_host}`")));
+            }
+        };
+        warn_skipped(log, log_host).await?;
+        Ok(Some(folds))
+    };
+    let (hosts, records, folds) = tokio::try_join!(hosts, records, folds)?;
+    Ok(Evaluated {
+        hosts,
+        records,
+        folds,
+    })
+}
+
+/// Returns each of `hosts` with its build, kept from `newest`, the newest `Declaration`, where
+/// that builds the same system ([`reuse`]), which the store hosts hold, and otherwise added to
+/// `provided` in order through `daemon`.
+async fn add(
+    hosts: Vec<EvaluatedHost>,
+    newest: Option<&Declaration>,
+    provided: &mut Provided,
+    daemon: &mut Daemon,
+) -> Result<Vec<(Name, Id<Host>, Build, Requirements)>> {
+    let mut built = Vec::new();
+    for (host, id, builder, derivation, required) in hosts {
+        let named = newest.and_then(|newest| newest.builds().get(&id));
+        let build = match reuse(named, &derivation, builder) {
+            Some(build) => build,
+            None => {
+                let closure = provided.add(derivation.drv_path(), daemon).await;
+                let closure =
+                    closure.with_context(|| format!("failed to add host `{host}` to the store"))?;
+                Build {
+                    derivation,
+                    closure,
+                    builder,
+                }
+            }
+        };
+        built.push((host, id, build, required));
     }
+    Ok(built)
+}
+
+/// Returns the configurations of the system `newest` names and of the one declared, for each of
+/// `hosts` whose system changes, where both read through `daemon`.
+async fn configurations(
+    hosts: &[(Name, Id<Host>, Build, Requirements)],
+    newest: Option<&Declaration>,
+    daemon: &mut Daemon,
+) -> BTreeMap<Name, (SystemConfiguration, SystemConfiguration)> {
+    let mut configurations = BTreeMap::new();
+    for (host, id, build, _) in hosts {
+        let named = newest.and_then(|newest| newest.builds().get(id));
+        let Some(named) = named.filter(|named| named.system() != build.system()) else {
+            continue;
+        };
+        // A change whose systems do not read is shown without what it changes.
+        let held = SystemConfiguration::of_derivation(named.derivation.drv_path(), daemon).await;
+        let declared = SystemConfiguration::of_derivation(build.derivation.drv_path(), daemon);
+        if let (Ok(Some(held)), Ok(Some(declared))) = (held, declared.await) {
+            configurations.insert(host.clone(), (held, declared));
+        }
+    }
+    configurations
 }
 
 /// Returns the hosts of `declaration` whose credential `deploy` checks: each but `created`, the
@@ -862,7 +831,7 @@ fn checked(declaration: &declaration::Locket, created: &BTreeSet<Name>) -> Vec<N
         .collect()
 }
 
-/// What the machines section reads before it decides, by I/O alone ([`Context::observe`]).
+/// What the machines section reads before it decides, by I/O alone ([`observe`]).
 #[derive(Debug)]
 struct Observed {
     /// Each host evaluated, with its id, its build, kept from the newest `Declaration` or added,
@@ -887,12 +856,6 @@ impl Plan {
     /// Decides the plan of `locket` from `observed`, against `folds`, the log's folds when it
     /// answered: the `Declaration` of the observed builds, what changes on each host whose
     /// system changes and whether its switch reboots it, and each secret no host reads.
-    ///
-    /// # Errors
-    ///
-    /// [`Refusal::Declaration`]: a move of the log before both of its hosts reported
-    /// ([`Ref::kept`]), builds assigned to a builder that runs no system with the role
-    /// ([`protocol::Topology::building`]), and builds the topology refuses.
     fn new(
         locket: &declaration::Locket,
         folds: Option<&Ref<'_>>,
@@ -961,215 +924,76 @@ impl Plan {
     }
 }
 
-impl Plan {
-    /// Builds through `context` what this machine builds of the plan, before anything changes
-    /// ([`create::realise`]): this Mac's system, and the images of the guests it creates and of
-    /// `created`, the cloud hosts whose instance the accounts section creates, with its disks.
-    ///
-    /// # Errors
-    ///
-    /// What [`create::realise`] returns.
-    async fn realise(
-        &self,
-        publishing: &mut Publishing<'_, '_>,
-        created: &BTreeSet<Name>,
-        live: &Live,
-    ) -> Result<()> {
-        let Publishing { context, disks } = publishing;
-        let mac = context.mac.as_ref().map(|mac| {
-            let id = self.record.topology().hosts()[mac.host().name()];
-            (mac.host(), &self.record.builds()[&id].derivation)
-        });
-        let table = self.section().table(live.layout());
-        create::realise(
-            disks,
-            mac,
-            &self.guests,
-            created,
-            context.daemon,
-            live,
-            table,
-        )
-        .await
-    }
-
-    /// Makes the absent machines through `publishing` ([`Plan::create`]) and publishes the plan
-    /// ([`Created::publish`]) until an interrupt, waiting for a store host to answer when the
-    /// accounts section `restarted` one; returns the section's exit code and how each host ended.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Plan::create`] and [`Created::publish`].
-    async fn publish(
-        self,
-        publishing: Publishing<'_, '_>,
-        restarted: &BTreeSet<Name>,
-        live: &Live,
-    ) -> Result<(ExitCode, Count)> {
-        let created = self.create(publishing.context, live).await?;
-        let interrupt = tokio::signal::ctrl_c();
-        created.publish(live, interrupt, restarted).await
-    }
-
-    /// Makes every absent machine this run can make exist, through `context`: switches this Mac
-    /// while the log holds no `Status` of it or its host name names another host
-    /// ([`create::switch`]), as a bar of `live`, its system setting the
-    /// name, and checks again the credential of each guest of it the plan did not reach, which
-    /// the switch makes reachable, and creates each guest of it whose disk is absent
-    /// ([`create::guest`]); has each host whose credential differs write the declared one
-    /// ([`Credentials::write`]), naming each that fails, which the next `deploy` checks again; then takes the log's folds, the plan's,
-    /// or, when the log did not answer the plan, folded once it answers ([`create::folds`]).
-    ///
-    /// # Errors
-    ///
-    /// The Mac's switch or a guest's creation failing, the log failing to fold, and a log that
-    /// did not answer the plan holding a `Declaration` once it answers.
-    async fn create<'a>(self, context: Context<'a>, live: &Live) -> Result<Created<'a>> {
-        let plan = self;
-        let Context {
-            declaration,
-            reach,
-            credentials,
-            daemon,
-            store,
-            held,
-            reused,
-            mac,
-            log,
-            folds,
-        } = context;
-        let mut checked = plan.credentials.clone();
-        if let Some(mac) = &mac {
-            let id = plan.record.topology().hosts()[mac.host().name()];
-            let reported = folds
-                .as_ref()
-                .is_some_and(|folds| folds.borrow().statuses().get(id).is_some());
-            if !reported || plan.unnamed.is_some() {
-                let derivation = &plan.record.builds()[&id].derivation;
-                let table = plan.section().table(live.layout());
-                create::switch(mac, derivation, daemon, live, table).await?;
-                // The Mac's switch writes the files its guests are reached through and starts
-                // them, so a guest the plan did not reach is checked again as it boots.
-                let unreached: Vec<Name> = mac
-                    .guests()
-                    .map(|guest| guest.name().clone())
-                    .filter(|guest| matches!(checked.get(guest), Some(Held::Unreached(_))))
-                    .collect();
-                checked.extend(credentials.check_booting(&unreached).await);
-            }
-            for guest in &plan.guests {
-                let guest = declaration.host(guest)?;
-                create::guest(mac, guest, daemon).await?;
-            }
-        }
-        // A credential unchecked is the plan's line already; the next deploy checks it.
-        let differs = checked.iter().filter(|(_, held)| **held == Held::Differs);
-        for (host, _) in differs {
-            match credentials.write(host).await {
-                Ok(()) => eprintln!("wrote credential of host `{host}`"),
-                Err(error) => {
-                    eprintln!("failed to write credential of host `{host}`: {error:#}");
-                    eprintln!("note: the next deploy retries");
-                }
-            }
-        }
-        let folds = match folds {
-            Some(folds) => folds,
-            None => {
-                let folds = create::folds(&log, &plan.log, mac.as_ref()).await?;
-                // The plan read no `Declaration`: a newest one now is what the plan has not
-                // compared.
-                if folds.borrow().declaration().is_some() {
-                    return Err(Refusal::Unread.into());
-                }
-                folds
-            }
-        };
-        Ok(Created {
-            plan,
-            declaration,
-            reach,
-            daemon,
-            store,
-            held,
-            reused,
-            log,
-            folds,
-        })
-    }
-}
-
-/// What publishing acts through once every absent machine this run can make exists: the plan
-/// answered, the locket and its log, the local nix daemon, the closures held in memory and the
-/// builds of the newest `Declaration` the plan keeps, and the log's folds.
-struct Created<'a> {
-    plan: Plan,
+/// What the machines section acts through once planned: the locket, its reach and its hosts'
+/// credentials, the local nix daemon, the closures it provides, this Mac
+/// as its darwin host, the disks it writes images with, and the log with its folds when the log
+/// answered the plan.
+struct Machines<'a> {
     declaration: &'a declaration::Locket,
     reach: &'a Reach,
+    credentials: &'a Credentials<'a>,
     daemon: &'a mut Daemon,
-    store: Store,
-    held: Vec<TempTag>,
-    reused: Vec<Build>,
+    provided: Provided,
+    mac: Option<Mac<'a>>,
+    disks: Option<&'a Disks<'a>>,
     log: Log,
-    folds: Folds,
+    folds: Option<Folds>,
 }
 
-impl Created<'_> {
-    /// Appends the plan's `Declaration`, serving its closures until an object host holds them or
-    /// [`HOLD`] passes, then follows the locket until `interrupt` ends, if it does first,
-    /// printing each host's line in `live` ([`report::follow`]). It waits for a store
-    /// host to answer when the accounts section `restarted` one ([`reachable`]). Returns the section's
-    /// exit code, of the hosts' records alone, with the count of how each host ended: success
-    /// when every host runs its system, failure when one failed, [`UNFINISHED`] when the follow
-    /// ended with hosts on their way, and [`INTERRUPTED`]. A darwin host other than this Mac whose
-    /// process has yet to report is left, its line naming `locket deploy` on it.
-    ///
-    /// # Errors
-    ///
-    /// No object host reachable or a closure failing to add, with nothing appended; the append
-    /// refused; and the log failing to answer the follow.
+impl Machines<'_> {
+    /// Builds what this machine builds of `plan` before anything changes ([`create::realise`]):
+    /// this Mac's system, and the images of the guests it creates and of `created`, the cloud
+    /// hosts whose instance the accounts section creates. Without disks nothing is built.
+    async fn realise(&mut self, plan: &Plan, created: &BTreeSet<Name>, live: &Live) -> Result<()> {
+        let Some(disks) = self.disks else {
+            return Ok(());
+        };
+        let mac = self.mac.as_ref().map(|mac| {
+            let id = plan.record.topology().hosts()[mac.host().name()];
+            (mac.host(), &plan.record.builds()[&id].derivation)
+        });
+        let table = plan.table(live.layout());
+        let daemon = &mut *self.daemon;
+        create::realise(disks, mac, &plan.guests, created, daemon, live, table).await
+    }
+
+    /// Makes every absent machine this run can make exist ([`Machines::create`]), then appends
+    /// `plan`'s `Declaration`, serving its closures until a store host holds them or [`HOLD`]
+    /// passes, and follows the locket until `interrupt` ends, if it does first, printing each
+    /// host's line in `live` ([`report::follow`]). Waits for a store host to answer when the
+    /// accounts section `restarted` one ([`reachable`]). Returns the section's exit code, of the
+    /// hosts' records alone ([`exit_code`]), with how each host ended. A darwin host other than
+    /// this Mac whose process has yet to report is left, its line naming `locket deploy` on it,
+    /// and counted as pending.
     async fn publish(
-        self,
+        mut self,
+        plan: Plan,
+        restarted: &BTreeSet<Name>,
         live: &Live,
         interrupt: impl Future<Output = std::io::Result<()>>,
-        restarted: &BTreeSet<Name>,
     ) -> Result<(ExitCode, Count)> {
-        let Created {
-            plan,
-            declaration,
-            reach,
-            daemon,
-            store,
-            mut held,
-            reused,
-            log,
-            folds,
-        } = self;
-        let table = plan.section().table(live.layout());
-        let log_host = &plan.log;
+        let folds = self.create(&plan, live).await?;
+        let table = plan.table(live.layout());
         let record = &plan.record;
         let newest = plan.against.newest();
         let hosts = record.plan(newest.map(|newest| &newest.payload));
-        let object_hosts = reachable(declaration, reach, restarted).await?;
-        let local = plan.mac.as_ref();
+        let store_hosts = reachable(self.declaration, self.reach, restarted).await?;
         let (unreported, hosts): (Vec<_>, Vec<_>) =
             hosts.into_iter().partition(|(host, id, change, _)| {
-                let declared = declaration.host(host);
+                let declared = self.declaration.host(host);
                 *change != Change::Removed
-                    && Some(host) != local
+                    && Some(host) != plan.mac.as_ref()
                     && declared.is_ok_and(|host| host.class() == Class::Darwin)
                     && folds.borrow().statuses().get(*id).is_none()
             });
         for (host, ..) in &unreported {
             live.print(&table.line(&report::unreported(host)));
         }
-        let waiting: Vec<_> = hosts
-            .iter()
+        let waiting: Vec<_> = (hosts.iter())
             .filter(|(_, id, change, system)| folds.borrow().awaits(*id, *change, system))
             .map(|(host, id, ..)| (host.clone(), *id, record.builder(*id)))
             .collect();
-        let authors: BTreeSet<EndpointId> = waiting
-            .iter()
+        let authors: BTreeSet<EndpointId> = (waiting.iter())
             .flat_map(|(_, id, _)| record.heard(*id))
             .map(EndpointId::from)
             .collect();
@@ -1177,18 +1001,17 @@ impl Created<'_> {
         // The store hosts hold the closures of the builds the plan keeps; this store serves each
         // this machine holds too, for a store host new to the locket. A closure this machine does
         // not hold is not its to serve, so its failure to add is dropped.
-        for build in &reused {
-            if let Ok((_, tag)) = closure::add(&store, build.derivation.drv_path(), daemon).await {
-                held.push(tag);
-            }
+        let kept = kept(record, newest.map(|newest| &newest.payload));
+        for build in &kept {
+            self.provided
+                .add(build.derivation.drv_path(), self.daemon)
+                .await
+                .ok();
         }
-        let router = Router::builder(reach.endpoint().clone())
-            .accept(object::ALPN, store.clone())
-            .spawn();
-        let closures = added(record, &reused);
+        let router = self.provided.serve(self.reach.endpoint());
+        let closures = added(record, &kept);
         let planned = newest.map(|newest| newest.offset);
-        let committed = log
-            .writer()
+        let committed = (self.log.writer())
             .commit(Batch::new().put_after(record, planned))
             .await;
         let appended = committed
@@ -1196,7 +1019,8 @@ impl Created<'_> {
             .map_err(|error| match error {
                 log::Error::Conflict { .. } => anyhow!(Refusal::Superseded),
                 error if error.is_timeout() => anyhow::Error::from(error).context(format!(
-                    "timed out waiting for log host `{log_host}` to confirm the declaration"
+                    "timed out waiting for log host `{}` to confirm the declaration",
+                    plan.log
                 )),
                 error => anyhow::Error::from(error),
             })?;
@@ -1204,9 +1028,9 @@ impl Created<'_> {
 
         // A delivery not seen is no failure: the hosts fetch from this process's store while the
         // follow runs, and their records decide the outcome.
-        match hold(&store, &object_hosts, &closures).await {
-            Ok(object_host) => {
-                tracing::info!(%object_host, closures = closures.len(), "store host holds closures");
+        match hold(&self.provided.store, &store_hosts, &closures).await {
+            Ok(store_host) => {
+                tracing::info!(%store_host, closures = closures.len(), "store host holds closures");
             }
             Err(error) => live.print(&format!("{error:#}")),
         }
@@ -1216,21 +1040,132 @@ impl Created<'_> {
                 diagnostics.insert(record.author, record);
             }
         };
-        let diagnostics = log
-            .after(appended)
-            .fold(insert)
-            .await
-            .with_context(|| format!("failed to read the log of host `{log_host}`"))?;
+        let diagnostics = (self.log.after(appended).fold(insert).await)
+            .with_context(|| format!("failed to read the log of host `{}`", plan.log))?;
         let mut report = Report::new(appended, waiting.into_iter());
         let followed = Followed { folds, diagnostics };
         let outcome = report::follow(&mut report, live, table, followed, interrupt).await?;
-        drop(held);
+        drop(self.provided);
         // The outcome is the records'; a router that fails to stop changes none of them.
         router.shutdown().await.ok();
-        let code = exit_code(outcome);
-        // A Mac left for its own `deploy` is counted as pending.
         let left = unreported.iter().map(|_| Mark::Working);
-        Ok((code, report.marks().chain(left).collect()))
+        Ok((exit_code(outcome), report.marks().chain(left).collect()))
+    }
+
+    /// Makes every absent machine `plan` names that this run can make: switches this Mac while
+    /// the log holds no `Status` of it or its host name names another host ([`create::switch`]),
+    /// its system setting the name, and checks again the credential of each guest of it the plan
+    /// did not reach, which the switch makes reachable, and creates each guest of it whose disk is
+    /// absent ([`create::guest`]); has each host whose credential differs write the declared one
+    /// ([`Credentials::write`]), naming each that fails, which the next `deploy` checks again.
+    /// Returns the log's folds: the plan's, or, when the log did not answer the plan, folded once
+    /// it answers ([`create::folds`]).
+    async fn create(&mut self, plan: &Plan, live: &Live) -> Result<Folds> {
+        let mut checked = plan.credentials.clone();
+        if let Some(mac) = &self.mac {
+            let id = plan.record.topology().hosts()[mac.host().name()];
+            let reported = (self.folds.as_ref())
+                .is_some_and(|folds| folds.borrow().statuses().get(id).is_some());
+            if !reported || plan.unnamed.is_some() {
+                let derivation = &plan.record.builds()[&id].derivation;
+                let table = plan.table(live.layout());
+                create::switch(mac, derivation, self.daemon, live, table).await?;
+                // The Mac's switch writes the files its guests are reached through and starts
+                // them, so a guest the plan did not reach is checked again as it boots.
+                let unreached: Vec<Name> = (mac.guests())
+                    .map(|guest| guest.name().clone())
+                    .filter(|guest| matches!(checked.get(guest), Some(Held::Unreached(_))))
+                    .collect();
+                checked.extend(self.credentials.check_booting(&unreached).await);
+            }
+            for guest in &plan.guests {
+                let guest = self.declaration.host(guest)?;
+                create::guest(mac, guest, self.daemon).await?;
+            }
+        }
+        // A credential unchecked is the plan's line already; the next deploy checks it.
+        let differs = checked.iter().filter(|(_, held)| **held == Held::Differs);
+        for (host, _) in differs {
+            match self.credentials.write(host).await {
+                Ok(()) => eprintln!("wrote credential of host `{host}`"),
+                Err(error) => {
+                    eprintln!("failed to write credential of host `{host}`: {error:#}");
+                    eprintln!("note: the next deploy retries");
+                }
+            }
+        }
+        if let Some(folds) = &self.folds {
+            return Ok(folds.clone());
+        }
+        let folds = create::folds(&self.log, &plan.log, self.mac.as_ref()).await?;
+        // The plan read no `Declaration`: a newest one now is what the plan has not compared.
+        if folds.borrow().declaration().is_some() {
+            return Err(Refusal::Unread.into());
+        }
+        Ok(folds)
+    }
+}
+
+/// Closures this process provides on its endpoint from a store in memory, each added from nix's
+/// store and held until this is dropped, served once [`Provided::serve`] spawns the router.
+pub(crate) struct Provided {
+    store: Store,
+    held: Vec<TempTag>,
+}
+
+impl Provided {
+    /// Returns an empty store on `endpoint`.
+    pub(crate) fn new(endpoint: &Endpoint) -> Provided {
+        Provided {
+            store: Store::memory(endpoint),
+            held: Vec::new(),
+        }
+    }
+
+    /// Adds the closure of `drv` from `daemon`'s store, and returns it.
+    pub(crate) async fn add(&mut self, drv: &StorePath, daemon: &mut Daemon) -> Result<Closure> {
+        let added = closure::add(&self.store, drv, daemon).await;
+        let (closure, tag) =
+            added.with_context(|| format!("failed to add `{drv}` to the store"))?;
+        self.held.push(tag);
+        Ok(closure)
+    }
+
+    /// Serves the store on `endpoint` until the router returned shuts down or drops.
+    pub(crate) fn serve(&self, endpoint: &Endpoint) -> Router {
+        Router::builder(endpoint.clone())
+            .accept(object::ALPN, self.store.clone())
+            .spawn()
+    }
+}
+
+/// What a [`wait`] ended with.
+pub(crate) enum Waited<T, I> {
+    /// What it waited for.
+    Came(T),
+    /// The deadline passed first.
+    Passed,
+    /// The interrupt came first, with its output.
+    Interrupted(I),
+}
+
+/// Waits for `until` until `deadline` passes, when one is given, or `interrupt` completes,
+/// whichever is first.
+pub(crate) async fn wait<T, I>(
+    until: impl Future<Output = T>,
+    deadline: Option<tokio::time::Instant>,
+    interrupt: impl Future<Output = I>,
+) -> Waited<T, I> {
+    let passed = async {
+        match deadline {
+            Some(deadline) => tokio::time::sleep_until(deadline).await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        came = until => Waited::Came(came),
+        () = passed => Waited::Passed,
+        interrupted = interrupt => Waited::Interrupted(interrupted),
     }
 }
 
@@ -1244,23 +1179,15 @@ fn exit_code(outcome: Option<Outcome>) -> ExitCode {
     }
 }
 
-/// Adds the closure of `derivation`'s `.drv` file to `store` from the store `daemon` holds, and
-/// returns the host's build, built by `builder`, with the temporary tag that holds the closure.
-async fn add(
-    store: &Store,
-    derivation: Derivation<System>,
-    builder: Option<Id<Host>>,
-    daemon: &mut Daemon,
-) -> Result<(Build, TempTag)> {
-    let (closure, tag) = closure::add(store, derivation.drv_path(), daemon)
-        .await
-        .with_context(|| format!("failed to add `{}` to the store", derivation.drv_path()))?;
-    let build = Build {
-        derivation,
-        closure,
-        builder,
-    };
-    Ok((build, tag))
+/// Returns the builds of `record` kept from `newest`, the newest `Declaration`: each whose
+/// closure is the one `newest` builds for its host, which the store hosts hold.
+fn kept(record: &Declaration, newest: Option<&Declaration>) -> Vec<Build> {
+    let builds = record.builds().iter();
+    let kept = builds.filter(|(id, build)| {
+        let named = newest.and_then(|newest| newest.builds().get(id));
+        named.is_some_and(|named| named.closure == build.closure)
+    });
+    kept.map(|(_, build)| build.clone()).collect()
 }
 
 /// Returns the build of a host whose system evaluates to `derivation`, built by `builder`, kept
@@ -1312,7 +1239,7 @@ async fn hold(
         .map_err(|_| {
             anyhow!(
                 "timed out sending systems to a store host after {}",
-                layout::duration(HOLD)
+                render::duration(HOLD)
             )
         })
         .and_then(|held| held.map(|(name, _)| name))
@@ -1350,7 +1277,7 @@ async fn reachable(
             }
         })
         .await;
-    answered.with_context(|| format!("no answer within {}", layout::duration(QUIET)))
+    answered.with_context(|| format!("no answer within {}", render::duration(QUIET)))
 }
 
 /// Returns each object host that answers on the object store's protocol within
@@ -1368,7 +1295,7 @@ async fn answering(
             Ok(connected) => connected.with_context(|| host.clone()),
             Err(_) => Err(anyhow!(
                 "timed out connecting to store host `{name}` after {}",
-                layout::duration(log::ANSWER)
+                render::duration(log::ANSWER)
             )),
         };
         (name.clone(), id, connected)
@@ -1521,25 +1448,21 @@ pub(crate) mod tests {
         };
         let derivation = instantiate("x86_64");
         let other = instantiate("aarch64");
-        let endpoint = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+        let endpoint = Endpoint::builder(iroh::endpoint::presets::Minimal)
             .relay_mode(iroh::RelayMode::Disabled)
             .bind()
             .await
             .expect("an endpoint");
-        let store = Store::memory(&endpoint);
-        let (build, _tag) = add(
-            &store,
-            derivation.clone(),
-            Some(id(A)),
-            &mut evaluated.daemon,
-        )
-        .await
-        .expect("the closure");
+        let mut provided = Provided::new(&endpoint);
+        let closure = provided
+            .add(derivation.drv_path(), &mut evaluated.daemon)
+            .await;
+        let closure = closure.expect("the closure");
 
         let mut installed = TestStore::new().await;
         closure::install(
-            build.closure,
-            Some(&store),
+            closure,
+            Some(&provided.store),
             &endpoint,
             [],
             &mut installed.daemon,
@@ -1676,14 +1599,12 @@ pub(crate) mod tests {
         }
     }
 
-    /// Returns `text` without its ANSI styles.
-    pub(crate) fn plain(text: &str) -> String {
-        anstream::adapter::strip_str(text).to_string()
-    }
+    pub(crate) use crate::render::plain;
 
     /// Returns `diff` as `diff` prints it to a pipe, without its styles: its lines.
     fn printed(plan: &Plan) -> Vec<String> {
-        plain(&plan.section().render(&Layout::default()))
+        let layout = Layout::default();
+        plain(&plan.section(&layout).0.render(&layout))
             .lines()
             .map(str::to_owned)
             .collect()
@@ -1803,7 +1724,7 @@ pub(crate) mod tests {
                 ),
             ]
         );
-        let at_80 = plain(&changed.section().render(&terminal(80)));
+        let at_80 = plain(&changed.section(&terminal(80)).0.render(&terminal(80)));
         assert_eq!(
             at_80.lines().skip(2).collect::<Vec<_>>(),
             [
@@ -1870,14 +1791,17 @@ pub(crate) mod tests {
                 format!("  = laptop  {}", shown("laptop", 1)),
             ]
         );
-        assert_eq!(unchanged.section().count().of(Mark::Unchanged), 2);
+        assert_eq!(
+            unchanged.section(&Layout::default()).1.of(Mark::Unchanged),
+            2
+        );
 
         let changed = plan(&[("a", 1), ("laptop", 2)], against());
         assert_eq!(
             printed(&changed)[2],
             format!("  ~ laptop  {}", shown("laptop", 2))
         );
-        let count = changed.section().count();
+        let count = changed.section(&Layout::default()).1;
         assert_eq!((count.of(Mark::Unchanged), count.of(Mark::Change)), (1, 1));
     }
 
@@ -1941,10 +1865,10 @@ pub(crate) mod tests {
             ..plan(&[("a", 1), ("b", 2)], Against::Newest(Some(newest)))
         };
         let accounts = accounts::tests::esther();
-        let section = machines.section();
-        let resources = (accounts.render(&layout), accounts.count());
-        let mut printed = report::plans(Some(Some(&section)), Some(resources), &layout) + "\n";
-        let table = accounts.table(&layout);
+        let section = machines.section(&layout);
+        let resources = (accounts.section(), accounts.count());
+        let mut printed = render::plans(Some(Some(&section)), Some(&resources), &layout) + "\n";
+        let table = resources.0.table(&layout);
         let made = |word, detail: &str| provision::Outcome::Made(word, detail.to_owned());
         let limited = provision::Outcome::Failed(provision::Failure::Limited {
             after: None,
@@ -1971,7 +1895,7 @@ pub(crate) mod tests {
             changes.push(line.mark);
             printed += &(table.line(&line) + "\n");
         }
-        let hosts = machines.section().table(&layout);
+        let hosts = machines.table(&layout);
         let declared = record(10, PROCESS, declaration(&[("a", 1), ("b", 2)]));
         let mut deploys = Deploys::default();
         deploys.insert(deploy(11, B, 10, Ok(2)));
@@ -1998,7 +1922,7 @@ pub(crate) mod tests {
     /// A terminal `width` columns wide, twelve minutes after the deploy of 09:00.
     fn terminal(width: usize) -> Layout {
         let now = "2026-11-18T09:12:00Z".parse().expect("a time");
-        Layout(Some(layout::Terminal { width, now }))
+        Layout(Some(render::Terminal { width, now }))
     }
 
     // On an 80-column terminal the TXT record's long content is cut at the width, a change prints
@@ -2107,11 +2031,12 @@ pub(crate) mod tests {
         let machines = plan(&[], Against::Newest(None));
         let accounts = accounts::tests::empty();
         let layout = terminal(80);
-        let resources = (accounts.render(&layout), accounts.count());
+        let resources = (accounts.section(), accounts.count());
+        let machines = machines.section(&layout);
         assert_eq!(
-            plain(&report::plans(
-                Some(Some(&machines.section())),
-                Some(resources),
+            plain(&render::plans(
+                Some(Some(&machines)),
+                Some(&resources),
                 &layout
             )),
             "machines  dev\n\n  no changes\n"
@@ -2166,21 +2091,6 @@ pub(crate) mod tests {
         assert!(!Verb::Diff.asks(true, true));
     }
 
-    /// Fails to build here what a plan holds.
-    async fn unbuilt(_: &Plan, (): &mut (), _: &BTreeSet<Name>, _: &Live) -> Result<()> {
-        Err(anyhow!("failed to build the system of host `m`"))
-    }
-
-    /// Publishes nothing, as a run whose build here failed must not.
-    async fn unpublished(
-        _: Plan,
-        (): (),
-        _: &BTreeSet<Name>,
-        _: &Live,
-    ) -> Result<(ExitCode, Count)> {
-        panic!("a run whose build here failed publishes nothing")
-    }
-
     // A `deploy` whose plans change something asks first, and where standard input is no
     // terminal it cannot, so it is refused as a usage error with nothing changed; told not to
     // ask, it makes the changes. On a terminal the question would wait for its answer, so the
@@ -2196,48 +2106,35 @@ pub(crate) mod tests {
             (true, ExitCode::from(USAGE), BTreeSet::new()),
             (false, ExitCode::FAILURE, BTreeSet::from(["accounts"])),
         ] {
-            let accounts = Ok(accounts::tests::unopened());
+            let run = Run {
+                machines: Ok(None),
+                accounts: Ok(accounts::tests::unopened()),
+            };
             let deploy = Verb::Deploy { ask, reboot: false };
-            let sections = sections(
-                Ok(None),
-                accounts,
-                unbuilt,
-                unpublished,
-                &None,
-                deploy,
-                &live,
-            );
-            let (exited, summary) = sections.await;
+            let (exited, summary) = run.run(deploy, None, &live).await;
             assert_eq!((exited, summary.failed), (code, failed), "asked: {ask}");
         }
     }
 
-    // A `deploy` whose own build fails changes nothing: the accounts section, whose plan holds
-    // changes, does not run, and the machines are not published.
-    #[tokio::test]
-    async fn a_build_here_that_fails_changes_nothing() {
-        let layout = Layout::default();
-        let live = Live::new(&layout);
-        let accounts = accounts::tests::unopened();
-        assert_eq!(accounts.count().of(Mark::New), 1, "the accounts' plan");
-        let machines = Ok(Some((plan(&[("a", 1)], Against::Newest(None)), ())));
-        let deploy = Verb::Deploy {
-            ask: false,
-            reboot: false,
-        };
-        let sections = sections(
-            machines,
-            Ok(accounts),
-            unbuilt,
-            unpublished,
-            &None,
-            deploy,
-            &live,
-        );
-        let (code, summary) = sections.await;
-        assert_eq!(code, ExitCode::FAILURE);
-        assert_eq!(summary.failed, BTreeSet::from(["machines"]));
-        assert_eq!(summary.changes, Count::default());
+    // A run's exit code is the machines' when it is a failure, as an interrupt's, else a failure
+    // when a section failed, as the machines' build here, which publishes nothing.
+    #[test]
+    fn a_run_exits_with_the_machines_failure_first() {
+        let hosts = |code: u8| Some((ExitCode::from(code), Count::default()));
+        let failed = |sections: &[&'static str]| sections.iter().copied().collect();
+        for (sections, hosts, code) in [
+            (failed(&["machines"]), None, ExitCode::FAILURE),
+            (
+                failed(&["accounts"]),
+                hosts(INTERRUPTED),
+                ExitCode::from(INTERRUPTED),
+            ),
+            (failed(&["accounts"]), hosts(0), ExitCode::FAILURE),
+            (failed(&[]), hosts(UNFINISHED), ExitCode::from(UNFINISHED)),
+            (failed(&[]), hosts(0), ExitCode::SUCCESS),
+        ] {
+            assert_eq!(summarise(sections, Count::default(), hosts).0, code);
+        }
     }
 
     // A host this run creates, a guest of this Mac or a cloud host whose instance the accounts

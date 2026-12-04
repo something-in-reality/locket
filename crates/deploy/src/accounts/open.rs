@@ -28,13 +28,6 @@ pub(crate) struct Evaluated<'a> {
 /// provider's client, its token opened under `root`, with `images`, if given, as the disks of
 /// the cloud hosts. The hosts of `evaluated` declare their Google Cloud projects' objects and
 /// the records of the zones; without them no project or zone is read ([`provision::open`]).
-///
-/// # Errors
-///
-/// - [`declaration::Error`] if `accounts/` cannot be read or holds what its layout does not name,
-///   or a host's requirements break the locket's gateway.
-/// - [`provision::Error`] if an account breaks its provider's grammar.
-/// - A cloud host without its requirements evaluated.
 pub(super) fn open<'a>(
     infrastructure: &Path,
     root: &Seed<Root>,
@@ -58,11 +51,6 @@ pub(super) fn open<'a>(
 /// each host's requirements, its instance when it is a cloud host, and the public key of each
 /// signing key its DKIM records name and of its P-256 key of each bucket it writes to, derived
 /// from the host's seed.
-///
-/// # Errors
-///
-/// A host's requirements breaking the locket's gateway, the chain's lockets failing to read, or
-/// a cloud host without its requirements evaluated.
 fn locket(
     infrastructure: &Path,
     root: &Seed<Root>,

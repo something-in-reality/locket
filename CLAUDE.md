@@ -446,7 +446,7 @@ the machine it runs on.
 | Device a guest's hypervisor gives it | An option of `crates/build/nix/modules/devices.nix`, its key in `crates/build/nix/modules/darwin/guests.nix`, and its words in `SystemConfiguration::changes` |
 | Kind of value a host derives by name | A context label beside `DERIVED_SECRET` in `identity::seed`, through `Seed<Host>::derived` |
 | Thing a host's configuration requires of the locket | A field of `build::Requirements`, read by `diff` |
-| Decision `diff` or `deploy` takes before it changes anything | A pure function of what `deploy::Context::observe` read, in `deploy::Plan::new` or on `protocol::fold::Ref`/`Topology`, refusing with a variant of `deploy::Refusal`, tested as a unit |
+| Decision `diff` or `deploy` takes before it changes anything | A pure function of what `deploy::observe` read, in `deploy::Plan::new` or on `protocol::fold::Ref`/`Topology`, refusing with a variant of `deploy::Refusal`, tested as a unit |
 | Command | Its arguments in `bin/locket/src/main.rs`, its settings in `settings.rs`, and its work in the crate it is about; a command of the deploy pipeline's in `crates/deploy` |
 
 ## Working here
@@ -477,9 +477,10 @@ locket ssh laptop -- sh -c 'cd <clone> && nix develop -c cargo check -p daemon -
 - Tests are in-process Rust. Design them so the suite runs in seconds; test behaviour that will
   stay, not code likely to be replaced. No VM tests.
 - A locket is tested in one process, on Linux and macOS and in the build sandbox:
-  `crates/deploy/src/locket.rs` runs `deploy`'s steps against hosts that each run
-  `daemon::test_utils::serve` on a `Platform` of the test's, over a `nix::test_utils::Store`
-  (nix's worker protocol, in memory) and iroh on loopback.
+  `daemon::test_utils::Locket` runs hosts that each run `daemon::test_utils::serve` on a
+  `Platform` of the test's, over a `nix::test_utils::Store` (nix's worker protocol, in memory) and
+  iroh on loopback. `crates/deploy/src/locket.rs` runs `deploy`'s steps against it, and
+  `crates/daemon/src/seat/locket.rs` moves the log across it.
 - The real machines alone show NixOS's switch, trial and boot counting, a Mac's launchd and
   switch, `locket ssh` sessions, relays and direct paths across networks, a booted image, and the
   journal's forwarding.

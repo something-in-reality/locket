@@ -15,20 +15,11 @@ use provision::engine::Provider as _;
 use provision::{Address, Change, Entry, Outcome};
 
 use crate::create::Disks;
-use crate::layout::{Count, Detail, Heading, Layout, Line, Mark, Name, Table};
-use crate::live::Live;
+use crate::render::{Count, Detail, Heading, Line, Live, Mark, Name, Section};
 
 mod open;
 
 pub(super) use open::Evaluated;
-
-/// What the locket's evaluation gives the accounts section: the records the locket's modules
-/// state, and what each host requires of the accounts, by name.
-#[derive(Debug, Default)]
-pub(super) struct Required {
-    pub(super) records: declaration::dns::Records,
-    pub(super) requirements: BTreeMap<identity::Name, declaration::Requirements>,
-}
 
 /// The accounts section's plan: the accounts, and what each holds against its declaration.
 #[derive(Debug)]
@@ -44,11 +35,6 @@ impl<'a> Accounts<'a> {
     /// the evaluated hosts no project or zone is read. Refuses the plan when it fails the
     /// instance of a cloud host, as the project does when it keeps no image the host boots and
     /// this machine cannot build one ([`Disks::unbuildable`]), so nothing is made in its project.
-    ///
-    /// # Errors
-    ///
-    /// `accounts/` failing to read, an account's file breaking its provider's grammar, and a
-    /// cloud host's instance the plan fails.
     pub(super) async fn plan(
         infrastructure: &Path,
         root: &Seed<Root>,
@@ -100,10 +86,6 @@ impl<'a> Accounts<'a> {
 
     /// Refuses the plan when it fails the instance of a cloud host: the project's provider says
     /// why, as when this machine cannot give the image the host boots.
-    ///
-    /// # Errors
-    ///
-    /// The first such instance, with why it fails.
     fn imaged(&self) -> Result<()> {
         let failed = self.instances().find_map(|entry| match &entry.change {
             Change::Failed(failure) => Some(failure),
@@ -123,44 +105,44 @@ impl<'a> Accounts<'a> {
         })
     }
 
-    /// Returns the lines of each account, by its heading, `<provider> · <account>`: each object
-    /// that is new, changes, is deleted or failed, ordered by mark and name; why an account could
-    /// not be planned; and each note of an account. An account with no change, failure or note
-    /// has no lines.
-    fn accounts(&self) -> BTreeMap<String, Vec<Line>> {
+    /// Returns the section: under each account's heading, `<provider> · <account>`, each object
+    /// that is new, changes, is deleted or failed, why the account could not be planned, and each
+    /// of its notes, ordered by mark and name; `accounts  <count> unchanged` when no account has
+    /// a line, and nothing when no account holds an object.
+    pub(super) fn section(&self) -> Section {
         let mut accounts: BTreeMap<String, Vec<Line>> = BTreeMap::new();
+        let mut add = |provider: &str, account: &str, line: Line| {
+            let heading = Heading(format!("{provider} · {account}")).to_string();
+            accounts.entry(heading).or_default().push(line);
+        };
         for entry in &self.plan.entries {
-            accounts
-                .entry(heading(entry.address.provider, &entry.address.account))
-                .or_default()
-                .push(planned(entry));
+            add(
+                entry.address.provider,
+                &entry.address.account,
+                planned(entry),
+            );
         }
         for failed in &self.plan.failed {
-            let line = Line::new(Mark::Failed, Name::default())
-                .with(Detail::text(failed.failure.message()));
-            accounts
-                .entry(heading(failed.provider, &failed.account))
-                .or_default()
-                .push(line);
+            let reason = Detail::text(failed.failure.message());
+            let line = Line::new(Mark::Failed, Name::default()).with(reason);
+            add(failed.provider, &failed.account, line);
         }
         for note in self.plan.notes.iter() {
             let name = Name::new(note.kind.replace('_', " "), "");
             let line = Line::new(Mark::Left, name).with(Detail::text(&note.text));
-            accounts
-                .entry(heading(note.provider, &note.account))
-                .or_default()
-                .push(line);
+            add(note.provider, &note.account, line);
         }
         for lines in accounts.values_mut() {
             lines.sort_by(|one, two| (one.mark, &one.name).cmp(&(two.mark, &two.name)));
         }
-        accounts
-    }
-
-    /// Returns the table of every account's lines, laid out for `layout`.
-    pub(super) fn table(&self, layout: &Layout) -> Table {
-        let accounts = self.accounts();
-        layout.table(accounts.values().flatten().map(|line| &line.name))
+        match (accounts.is_empty(), self.plan.unchanged) {
+            (true, 0) => Section::default(),
+            (true, unchanged) => {
+                let heading = format!("{}  {unchanged} unchanged", Heading("accounts"));
+                Section(vec![(heading, Vec::new())])
+            }
+            (false, _) => Section(accounts.into_iter().collect()),
+        }
     }
 
     /// Returns the section's count: the mark of each object, and a failure for each account
@@ -173,29 +155,6 @@ impl<'a> Accounts<'a> {
         marks.chain(failed).chain(unchanged).collect()
     }
 
-    /// Returns the section laid out for `layout`: each account's heading and lines, a blank line
-    /// between them, or `accounts  <count> unchanged` when no account has a line. Nothing when no
-    /// account holds an object.
-    pub(super) fn render(&self, layout: &Layout) -> String {
-        let accounts = self.accounts();
-        if accounts.is_empty() {
-            let unchanged = self.plan.unchanged;
-            if unchanged == 0 {
-                return String::new();
-            }
-            return format!("{}  {unchanged} unchanged\n", Heading("accounts"));
-        }
-        let table = self.table(layout);
-        let accounts: Vec<String> = accounts
-            .iter()
-            .map(|(heading, lines)| {
-                let lines: String = lines.iter().map(|line| table.line(line) + "\n").collect();
-                format!("{}\n{lines}", Heading(heading))
-            })
-            .collect();
-        accounts.join("\n")
-    }
-
     /// Returns whether the section printed a failed line: an account that could not be planned,
     /// or an object whose plan failed.
     pub(super) fn failed(&self) -> bool {
@@ -206,14 +165,9 @@ impl<'a> Accounts<'a> {
     /// Plans again and makes the plan's changes still as shown, with a bar in `live` while it
     /// runs, printing a line of each change made and of each object changed since the plan,
     /// laid out for `layout`. Returns the count of each change's outcome.
-    ///
-    /// # Errors
-    ///
-    /// A change failing, which stops its account; an object left, as one changed since the plan
-    /// or of an account stopped.
     pub(super) async fn publish(self, live: &Live) -> Result<Count> {
         let layout = live.layout();
-        let table = self.table(layout);
+        let table = self.section().table(layout);
         let mut marks = Vec::new();
         let mut stopped = Vec::new();
         let report = |address: &Address, made: &Outcome| {
@@ -245,11 +199,6 @@ impl From<&Change> for Mark {
             Change::Failed(_) => Mark::Failed,
         }
     }
-}
-
-/// Returns an account's heading: `<provider> · <account>`.
-fn heading(provider: &str, account: &str) -> String {
-    format!("{provider} · {account}")
 }
 
 /// Returns the name of the object at `address` below its account: its kind with `_` as a space,
@@ -332,10 +281,7 @@ pub(super) mod tests {
     use serde_json::{Value as Json, json};
 
     use super::*;
-
-    fn plain(text: &str) -> String {
-        anstream::adapter::strip_str(text).to_string()
-    }
+    use crate::render::{Layout, plain};
 
     /// The zone of the fixtures.
     const ZONE: &str = "esther-research.org";
@@ -492,7 +438,7 @@ pub(super) mod tests {
             github · 012-dev
               ✗ secret `accounts/github/token.secret` not found; seal it with `locket seal accounts/github/token.secret`
         "#]]
-        .assert_eq(&plain(&unread.render(&layout)));
+        .assert_eq(&plain(&unread.section().render(&layout)));
 
         let repository = |name: &str| at("github", "012-dev", "repository", name);
         let entries = vec![
@@ -541,7 +487,7 @@ pub(super) mod tests {
               - membership someone  role member
               - repository old      read-only once archived
         "#]]
-        .assert_eq(&plain(&accounts.render(&layout)));
+        .assert_eq(&plain(&accounts.section().render(&layout)));
     }
 
     // A record's mark is not printed: a host's record is printed from the host and the locket's
@@ -588,7 +534,7 @@ pub(super) mod tests {
               + dns record MX other.example.com  content mail.example.com · priority 10 · proxied false · ttl 1
                                                  from the locket
         "#]]
-        .assert_eq(&plain(&accounts.render(&Layout::default())));
+        .assert_eq(&plain(&accounts.section().render(&Layout::default())));
     }
 
     // A section with no change, failure or note is one line of its total; an account's note
@@ -600,7 +546,7 @@ pub(super) mod tests {
             ..Plan::default()
         });
         assert_eq!(
-            plain(&accounts.render(&Layout::default())),
+            plain(&accounts.section().render(&Layout::default())),
             "accounts  1 unchanged\n"
         );
         let note = Note {
@@ -615,7 +561,7 @@ pub(super) mod tests {
             ..Plan::default()
         });
         assert_eq!(
-            plain(&accounts.render(&Layout::default())),
+            plain(&accounts.section().render(&Layout::default())),
             "github · 012-dev\n  · repository  `notes` is held and not declared, and kept\n"
         );
     }

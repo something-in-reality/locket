@@ -27,18 +27,18 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use declaration::Membership;
 use declaration::{Locket, Machine};
 use identity::{EndpointId, Name, Root, Seed};
-use iroh::protocol::Router;
 use iroh_blobs::{Hash, HashAndFormat};
 use log::{Batch, Log, Offset, Record};
 use nix::{Building, Daemon, Derivation, Output as _, Platform, StorePath};
-use object::Store;
 use protocol::job::{self, Job, Jobs, Run, Runs, State, Target};
 use protocol::{Declaration, Topology};
 use tokio::signal::unix::{SignalKind, signal};
+use tokio::time::Instant;
 
 use crate::create::Disks;
 use crate::reach::{self, Reach};
-use crate::shell::Help;
+use crate::render::Help;
+use crate::{Provided, Waited};
 
 /// How long a submitted job waits for a builder to take it while no builder of its platform runs
 /// another job.
@@ -90,38 +90,23 @@ pub async fn outputs(
 }
 
 /// Evaluates each of `outputs` and returns their platform and derivations, in order.
-///
-/// # Errors
-///
-/// An output failing to evaluate, and outputs of more than one platform.
 async fn evaluate(outputs: &[String]) -> Result<(Platform, Vec<Derivation<StorePath>>)> {
-    let mut evaluated: Vec<(Derivation<StorePath>, Platform)> = Vec::new();
+    let mut derivations = Vec::new();
+    let mut platform = None;
     for output in outputs {
-        let derivation = nix::installable::<StorePath>(output)
-            .await
-            .with_context(|| format!("failed to evaluate `{output}`"))?;
-        evaluated.push(derivation);
+        let evaluated = nix::installable::<StorePath>(output).await;
+        let (derivation, of) =
+            evaluated.with_context(|| format!("failed to evaluate `{output}`"))?;
+        let first = *platform.get_or_insert(of);
+        if of != first {
+            bail!(Help::new(
+                format!("`{output}` builds on {of} and `{}` on {first}", outputs[0]),
+                "build one platform's outputs at a time"
+            ));
+        }
+        derivations.push(derivation);
     }
-    let platform = evaluated.first().map(|(_, platform)| *platform);
-    let platform = platform.context("no output to build")?;
-    if let Some(((_, other), output)) =
-        (evaluated.iter().zip(outputs)).find(|((_, of), _)| *of != platform)
-    {
-        bail!(Help::new(
-            format!(
-                "`{output}` builds on {other} and `{}` on {platform}",
-                outputs[0]
-            ),
-            "build one platform's outputs at a time"
-        ));
-    }
-    Ok((
-        platform,
-        evaluated
-            .into_iter()
-            .map(|(derivation, _)| derivation)
-            .collect(),
-    ))
+    Ok((platform.context("no output to build")?, derivations))
 }
 
 /// Builds the image a new machine for `name` boots, a host of `declaration`, whose directory is
@@ -233,10 +218,6 @@ impl Place<'_> {
 
 /// Builds `derivations` on a builder of `place`'s platform, or here when the locket runs none,
 /// and leaves their outputs in `daemon`'s store.
-///
-/// # Errors
-///
-/// The errors of [`outputs`] but evaluation's.
 async fn realise(
     place: &Place<'_>,
     derivations: &[Derivation<StorePath>],
@@ -276,10 +257,6 @@ async fn realise(
 }
 
 /// Returns the payload of the newest `Declaration` `log` holds.
-///
-/// # Errors
-///
-/// The log refusing the fold or not answering within its timeout.
 async fn newest(log: &Log) -> log::Result<Option<Declaration>> {
     let newest = |newest: &mut Option<Declaration>, record: Record<Declaration>| {
         *newest = Some(record.payload);
@@ -291,10 +268,6 @@ async fn newest(log: &Log) -> log::Result<Option<Declaration>> {
 
 /// Builds `derivations` through `daemon`, printing each build log line to standard error as it
 /// arrives, each output rooted until the build ends.
-///
-/// # Errors
-///
-/// A build failing.
 async fn locally(derivations: &[Derivation<StorePath>], daemon: &mut Daemon) -> Result<Realised> {
     let links = tempfile::tempdir()?;
     for (index, derivation) in derivations.iter().enumerate() {
@@ -312,23 +285,9 @@ async fn locally(derivations: &[Derivation<StorePath>], daemon: &mut Daemon) -> 
     Ok(Realised::Built)
 }
 
-/// What the submitter waits for in a job's run.
-enum Waited<T> {
-    /// What it waited for.
-    Came(T),
-    /// [`TAKE`] passed with no builder taking the job and none of its platform running another.
-    Untaken,
-    /// A signal ([`interrupted`]).
-    Interrupted,
-}
-
 /// Submits `derivations` as a job of `platform` through `reach`, whose topology is `topology`,
 /// serving their `.drv` files' closures until the job ends; prints the build log; and installs
 /// the outputs' closures from the builder into `daemon`'s store.
-///
-/// # Errors
-///
-/// The errors of [`outputs`] but evaluation's.
 async fn remotely(
     reach: &Reach,
     topology: &Topology,
@@ -337,22 +296,17 @@ async fn remotely(
     daemon: &mut Daemon,
 ) -> Result<Realised> {
     let (log, _) = reach.log();
-    let store = Store::memory(reach.endpoint());
-    let _router = Router::builder(reach.endpoint().clone())
-        .accept(object::ALPN, store.clone())
-        .spawn();
-    let mut held = Vec::new();
+    let mut provided = Provided::new(reach.endpoint());
     let mut targets = Vec::new();
     for derivation in derivations {
-        let (closure, tag) = closure::add(&store, derivation.drv_path(), daemon)
-            .await
-            .with_context(|| format!("failed to add `{}` to the store", derivation.drv_path()))?;
-        held.push(tag);
+        let closure = provided.add(derivation.drv_path(), daemon).await?;
+        let derivation = derivation.clone();
         targets.push(Target {
-            derivation: derivation.clone(),
+            derivation,
             closure,
         });
     }
+    let _router = provided.serve(reach.endpoint());
     let folds = tokio::try_join!(
         log.fold::<Job, Jobs, _>(Jobs::insert),
         log.fold::<Run, Runs, _>(Runs::insert),
@@ -365,18 +319,19 @@ async fn remotely(
     let job = committed.context("failed to submit the build")?.start;
 
     let builder = loop {
-        let taken = tokio::time::timeout(TAKE, runs.wait_for(|runs| runs.get(job).is_some()));
-        let waited = tokio::select! {
-            taken = taken => match taken {
-                Ok(taken) => Waited::Came(taken.context("the log stream ended")?.get(job).map(|taken| taken.builder)),
-                Err(_) => Waited::Untaken,
-            },
-            _ = &mut interrupted => Waited::Interrupted,
+        let taken = async {
+            let taken = runs.wait_for(|runs| runs.get(job).is_some()).await;
+            taken.map(|runs| runs.get(job).map(|taken| taken.builder))
         };
+        let deadline = Some(Instant::now() + TAKE);
+        let waited = crate::wait(taken, deadline, &mut interrupted).await;
         match waited {
-            Waited::Came(builder) => break builder.expect("the run of a taken job"),
-            Waited::Untaken if job::running(&jobs.borrow(), &runs.borrow(), platform) => {}
-            Waited::Untaken => {
+            Waited::Came(taken) => {
+                let taken = taken.context("the log stream ended")?;
+                break taken.expect("the run of a taken job");
+            }
+            Waited::Passed if job::running(&jobs.borrow(), &runs.borrow(), platform) => {}
+            Waited::Passed => {
                 withdraw(&log, job).await?;
                 return Err(Help::new(
                     format!("no builder for {platform} has taken the build"),
@@ -385,7 +340,7 @@ async fn remotely(
                 )
                 .into());
             }
-            Waited::Interrupted => {
+            Waited::Interrupted(()) => {
                 withdraw(&log, job).await?;
                 return Ok(Realised::Interrupted);
             }
@@ -396,15 +351,16 @@ async fn remotely(
         .map_or_else(|| builder.to_string(), |(name, _)| name.to_string());
     eprintln!("building on `{name}`");
 
-    let finished =
-        runs.wait_for(|runs| (runs.get(job)).is_some_and(|taken| taken.finished.is_some()));
-    let finished = tokio::select! {
-        finished = finished => {
+    let finished = runs.wait_for(|runs| (runs.get(job)).is_some_and(|run| run.finished.is_some()));
+    let finished = match crate::wait(finished, None, &mut interrupted).await {
+        Waited::Came(finished) => {
             let runs = finished.context("the log stream ended")?;
             let run = runs.get(job).and_then(|taken| taken.finished.clone());
-            run.expect("the finished run of a finished job").payload.state
+            run.expect("the finished run of a finished job")
+                .payload
+                .state
         }
-        _ = &mut interrupted => {
+        Waited::Passed | Waited::Interrupted(()) => {
             withdraw(&log, job).await?;
             return Ok(Realised::Interrupted);
         }
@@ -418,11 +374,11 @@ async fn remotely(
     };
     let fetched = async {
         if build_log != Hash::EMPTY {
-            store
+            (provided.store)
                 .fetch(HashAndFormat::raw(build_log), [builder])
                 .await
                 .with_context(|| format!("failed to fetch the build log from `{name}`"))?;
-            let bytes = store
+            let bytes = (provided.store)
                 .get_bytes(build_log)
                 .await
                 .context("failed to read the build log")?;
@@ -444,21 +400,16 @@ async fn remotely(
                     format!("failed to fetch `{}` from `{name}`", derivation.out_path())
                 })?;
         }
-        drop(held);
         anyhow::Ok(Realised::Built)
     };
-    tokio::select! {
-        realised = fetched => realised,
-        () = &mut interrupted => Ok(Realised::Interrupted),
+    match crate::wait(fetched, None, interrupted).await {
+        Waited::Came(realised) => realised,
+        Waited::Passed | Waited::Interrupted(()) => Ok(Realised::Interrupted),
     }
 }
 
 /// Returns what completes at the first SIGINT, SIGTERM or SIGHUP the process takes from this call
 /// on: an interrupt, `kill` or `timeout`, and a closed terminal.
-///
-/// # Errors
-///
-/// A signal failing to be listened for.
 fn interrupted() -> Result<impl Future<Output = ()>> {
     let mut interrupt = signal(SignalKind::interrupt()).context("failed to handle SIGINT")?;
     let mut terminate = signal(SignalKind::terminate()).context("failed to handle SIGTERM")?;
@@ -473,10 +424,6 @@ fn interrupted() -> Result<impl Future<Output = ()>> {
 }
 
 /// Withdraws the job at `job`.
-///
-/// # Errors
-///
-/// The log failing to take the withdrawal.
 async fn withdraw(log: &Log, job: Offset) -> Result<()> {
     let withdrawn = Job::Withdrawn { job };
     log.writer()

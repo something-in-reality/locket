@@ -19,7 +19,7 @@ pub(crate) const LONGEST: Duration = Duration::from_hours(1);
 /// What the supervisor does once a task's run ends, as systemd's `Restart=` states it for a unit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(
-    not(feature = "test-utils"),
+    not(any(test, feature = "test-utils")),
     expect(unreachable_pub, reason = "exported under `test-utils`")
 )]
 pub enum Restart {
@@ -35,7 +35,7 @@ pub enum Restart {
 /// A long-running task of the process: its name, its run on the log's folds, and what its end
 /// means ([`Restart`]).
 #[cfg_attr(
-    not(feature = "test-utils"),
+    not(any(test, feature = "test-utils")),
     expect(unreachable_pub, reason = "exported under `test-utils`")
 )]
 pub trait Task: Send + 'static {
@@ -80,7 +80,7 @@ pub(crate) async fn changed(folds: &mut Folds) -> Result<(), Ended> {
 /// [`Restart`] says, a failed run after a backoff from the first wait.
 #[derive(Debug)]
 #[cfg_attr(
-    not(feature = "test-utils"),
+    not(any(test, feature = "test-utils")),
     expect(unreachable_pub, reason = "exported under `test-utils`")
 )]
 pub struct Supervisor {
@@ -93,7 +93,7 @@ impl Supervisor {
     /// Returns a supervisor of no task, which runs each on `folds` and waits `first` after a
     /// task's first failed run, doubling up to an hour.
     #[cfg_attr(
-        not(feature = "test-utils"),
+        not(any(test, feature = "test-utils")),
         expect(unreachable_pub, reason = "exported under `test-utils`")
     )]
     #[must_use]
@@ -107,7 +107,7 @@ impl Supervisor {
 
     /// Runs `task` as its [`Restart`] says.
     #[cfg_attr(
-        not(feature = "test-utils"),
+        not(any(test, feature = "test-utils")),
         expect(unreachable_pub, reason = "exported under `test-utils`")
     )]
     pub fn spawn<T: Task>(&mut self, task: T) {
@@ -123,7 +123,7 @@ impl Supervisor {
     ///
     /// The task's failure, and no task running.
     #[cfg_attr(
-        not(feature = "test-utils"),
+        not(any(test, feature = "test-utils")),
         expect(unreachable_pub, reason = "exported under `test-utils`")
     )]
     pub async fn run(&mut self) -> Result<()> {
@@ -137,7 +137,7 @@ impl Supervisor {
 
     /// Ends every task, and returns once each has ended.
     #[cfg_attr(
-        not(feature = "test-utils"),
+        not(any(test, feature = "test-utils")),
         expect(unreachable_pub, reason = "exported under `test-utils`")
     )]
     pub async fn shutdown(&mut self) {

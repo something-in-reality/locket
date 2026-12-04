@@ -9,7 +9,7 @@ use anyhow::{Context as _, Result, bail};
 use identity::{Root, Seed};
 use zeroize::Zeroizing;
 
-use deploy::shell::Help;
+use deploy::render::Help;
 
 use crate::settings;
 
@@ -44,7 +44,7 @@ fn words(path: &Path, out: Option<impl io::Write>) -> Result<()> {
     out.write_all(rows(&words).as_bytes())?;
     out.flush()?;
     eprintln!("id {}", key.id());
-    deploy::shell::advise("write the words on paper; whoever holds them holds the key");
+    deploy::render::advise("write the words on paper; whoever holds them holds the key");
     Ok(())
 }
 
@@ -210,7 +210,7 @@ mod tests {
         let mut note = |case: &str, error: anyhow::Error| {
             rendered.push_str(&format!(
                 "{case}\n{}\n",
-                at(deploy::shell::rendered(&error))
+                at(deploy::render::rendered(&error))
             ));
         };
         note(

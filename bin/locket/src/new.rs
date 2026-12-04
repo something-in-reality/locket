@@ -115,7 +115,7 @@ fn decide(start: &Path, name: Option<Name>) -> Result<New> {
             if chain {
                 return Ok(New::Chain(top));
             }
-            bail!(deploy::shell::Help::new(
+            bail!(deploy::render::Help::new(
                 format!("`{}` holds a single locket", top.display()),
                 format!("make it a chain first with `locket new {CHAIN}`")
             ))
@@ -128,7 +128,7 @@ fn decide(start: &Path, name: Option<Name>) -> Result<New> {
                 top.display()
             ),
         },
-        None if chain => bail!(deploy::shell::Help::new(
+        None if chain => bail!(deploy::render::Help::new(
             "no locket here to make a chain of",
             "start one with `locket new`"
         )),
@@ -162,7 +162,7 @@ pub(crate) fn app(settings: &Settings, name: &Name) -> Result<()> {
     let message = format!("feat: start app {name}");
     exec(&dir, "git", &["commit", "--quiet", "--message", &message])?;
     eprintln!("wrote app `{name}` at {}", dir.display());
-    deploy::shell::advise(&format!(
+    deploy::render::advise(&format!(
         "write `apps/{name}.nix` as `{{ source = \"<flake reference>\"; }}` and list it in a host's `apps`"
     ));
     Ok(())
@@ -250,7 +250,7 @@ fn key(path: &Path) -> Result<Option<Seed<Root>>> {
     let key = Seed::<Root>::create_new(path)
         .with_context(|| format!("failed to create the key at `{}`", path.display()))?;
     eprintln!("created the key at {}", path.display());
-    deploy::shell::advise(
+    deploy::render::advise(
         "back it up with `locket key export`, every locket's keys derive from it",
     );
     Ok(Some(key))
@@ -380,7 +380,7 @@ mod tests {
         let at = |path: &Path| path.display().to_string();
         let mut rendered = String::new();
         let mut note = |case: &str, error: anyhow::Error, path: &Path| {
-            let shown = deploy::shell::rendered(&error).replace(&at(path), "<dir>");
+            let shown = deploy::render::rendered(&error).replace(&at(path), "<dir>");
             rendered.push_str(&format!("{case}\n{shown}\n"));
         };
         note(
