@@ -1,5 +1,6 @@
 name = "local-server"
 system = "x86_64-linux"
+port = 23566
 state-version = "26.11"
 modules = ["modules/default/ssh", "modules/default/time.nix", "modules/nixos/firewall.nix", "modules/nixos/openssh.nix", "modules/nixos/tuning.nix", "modules/builder/builder.nix", "users/dyl"]
 users = ["dyl"]

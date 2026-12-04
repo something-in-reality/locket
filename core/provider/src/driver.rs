@@ -105,6 +105,8 @@ impl Driver for Existing {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
     use crate::requirements::Requirements;
     use identity::{Root, Seed};
@@ -118,6 +120,7 @@ mod tests {
             system: Platform::Aarch64Darwin,
             machine: None,
             requirements: Requirements::default(),
+            public_keys: BTreeMap::new(),
         }
     }
 

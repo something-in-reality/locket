@@ -1,13 +1,17 @@
 //! [`Image`]: a composed system's raw GPT disk, built into the store, with its ESP's bounds, which
 //! a [`provider::Image`] carries to the driver that copies it with a host's credential.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+use declaration::Locket;
+use identity::Name;
 use nix::{Derivation, Output, StorePath};
 use serde::Deserialize;
 
 use crate::error::{Error, Result};
+use crate::system::System;
 
 /// The file a built `system.build.image` holds its disk in: image.nix's `image.repart.name`, raw.
 /// A guest's disk on its hypervisor has the same name.
@@ -124,4 +128,54 @@ fn esp(partitions: &Path) -> Result<Range<u64>> {
             .map(|partition| partition.kind)
             .collect(),
     })
+}
+/// Returns whether the NixOS host `host` boots an image of its own system rather than the base
+/// image: when it is the first store host, which no log answers until it serves one, or when no
+/// other host builds for its platform, so no job builds its system until it runs. `systems` holds
+/// each host's evaluated system by name; a builder is a host whose system holds the core's unit
+/// [`control::Unit::BUILDER`].
+#[must_use]
+pub fn boots_own_image(
+    locket: &Locket,
+    host: &declaration::Host,
+    systems: &BTreeMap<Name, System>,
+) -> bool {
+    let builds = |other: &declaration::Host| {
+        let system = systems.get(other.name());
+        let units = system.into_iter().flat_map(|system| system.units.keys());
+        units
+            .into_iter()
+            .any(|unit| unit.as_str() == control::Unit::BUILDER)
+    };
+    let others = locket.hosts().filter(|other| other.name() != host.name());
+    let builders = others.filter(|other| other.system() == host.system() && builds(other));
+    locket.store().first() == Some(host.name()) || builders.count() == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::flake::tests::fixture_declaration;
+    use crate::system::tests::composed;
+
+    // In the fixture every NixOS host boots its own image: `dev-3` is the first store host, and
+    // `dev-5` and `local-server` are each the one builder of their platform. Once `dev-3` builds
+    // for its platform too, `dev-5` boots the base image, and `dev-3` still its own.
+    #[test]
+    fn the_bootstrap_boots_its_own_image() {
+        let locket = fixture_declaration();
+        let name = |text: &str| text.parse::<Name>().expect("a name");
+        let own = |systems: &BTreeMap<Name, System>, host: &str| {
+            let host = locket.host(&name(host)).expect("the host");
+            boots_own_image(&locket, host, systems)
+        };
+        let hosts = ["dev-3", "dev-5", "local-server"];
+        let mut systems: BTreeMap<Name, System> =
+            hosts.map(|host| (name(host), composed(host))).into();
+        assert_eq!(hosts.map(|host| own(&systems, host)), [true; 3]);
+        let builder = systems[&name("dev-5")].units[&name("builder")].clone();
+        let dev_3 = systems.get_mut(&name("dev-3")).expect("the system");
+        dev_3.units.insert(name("builder"), builder);
+        assert_eq!(hosts.map(|host| own(&systems, host)), [true, false, true]);
+    }
 }

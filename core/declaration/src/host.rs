@@ -5,7 +5,8 @@ use std::fmt;
 use identity::{Id, Name, UserName};
 use nix::Platform;
 use provider::Table;
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::error::Error;
 use crate::file::File;
@@ -86,6 +87,21 @@ pub(crate) struct Declared {
     /// The users it carries, each with an account.
     #[serde(default)]
     pub(crate) users: Vec<UserName>,
+    /// `state-version`, refused: the locket states each class's.
+    #[serde(
+        default,
+        rename = "state-version",
+        deserialize_with = "refuse_state_version"
+    )]
+    state_version: (),
+}
+
+/// Refuses a host's `state-version`, naming where the locket states it.
+fn refuse_state_version<'de, D: Deserializer<'de>>(_: D) -> Result<(), D::Error> {
+    Err(D::Error::custom(
+        "unsupported `state-version` of a host: the locket states each class's as \
+         `[locket] state-version = { nixos = \"<release>\", darwin = <number> }`",
+    ))
 }
 
 impl Declared {

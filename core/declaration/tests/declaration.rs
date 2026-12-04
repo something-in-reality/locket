@@ -407,7 +407,7 @@ fn locket_refuses_each_broken_relation() {
             "users   = [\"sam\", \"dyl\"]",
             "users   = [\"sam\", \"ann\"]",
         ),
-        ("state-version", "modules = [\"ghost\"]\nstate-version"),
+        ("modules       = [\"zone\"]", "modules = [\"ghost\"]"),
     ] {
         let dir = fixture_copy();
         rewrite(dir.path(), MANIFEST, |text| {
@@ -424,6 +424,32 @@ fn locket_refuses_each_broken_relation() {
     )
     .expect("a sealed file in a home");
     rendered.push(render(&open(dir.path()).expect_err("a sealed home file")));
+    let secrets = |dir: &Path| dir.join("modules/dev-3/relay/secrets");
+    // Version 1, then a length past the bytes that follow it.
+    let dir = fixture_copy();
+    fs::write(
+        secrets(dir.path()).join("relay-key.secret"),
+        b"\x00plaintext",
+    )
+    .expect("a file");
+    let refused = open(dir.path()).expect_err("no sealed bytes");
+    assert!(matches!(refused, Error::Sealed { .. }), "{refused:?}");
+    let dir = fixture_copy();
+    let relay_key = secrets(dir.path()).join("relay-key.secret");
+    fs::copy(&relay_key, secrets(dir.path()).join("Relay.secret")).expect("a copy");
+    rendered.push(render(&open(dir.path()).expect_err("no secret's name")));
+    let dir = fixture_copy();
+    let part = dir.path().join("modules/dev-3/relay-2");
+    fs::create_dir_all(part.join("secrets")).expect("the directory");
+    fs::write(part.join("default.nix"), "{ }\n").expect("the part");
+    fs::copy(
+        secrets(dir.path()).join("relay-key.secret"),
+        part.join("secrets/relay-key.secret"),
+    )
+    .expect("a copy");
+    rendered.push(render(
+        &open(dir.path()).expect_err("one name in two parts"),
+    ));
     expect![[r#"
         host `dev-3`: unknown module `ghost`
           help: create `modules/ghost/`, a folder of parts
@@ -431,6 +457,149 @@ fn locket_refuses_each_broken_relation() {
           help: create `users/ann/`, one part
         unknown module `ghost`
           help: create `modules/ghost/`, a folder of parts
-        host `dev-3`: unsupported `users/dyl/home/.netrc.secret`: a `home/` tree holds plain files alone; seal the secret as `users/dyl/secrets/<name>.secret` and set `locket.secrets.<name>.path = ".netrc"`"#]]
+        host `dev-3`: unsupported `users/dyl/home/.netrc.secret`: a `home/` tree holds plain files alone; seal the secret as `users/dyl/secrets/<name>.secret` and set `locket.secrets.<name>.path = ".netrc"`
+        unsupported sealed file `modules/dev-3/relay/secrets/Relay.secret`: a secret is a module's own secret, held by one of its parts, `modules/<module>/<part>/secrets/<name>.secret`, a user's, `users/<user>/secrets/<name>.secret`, or a sealed file of `accounts/`, `accounts/<path>/<name>.secret`
+        duplicate secret `relay-key` of `modules/dev-3`: `modules/dev-3/relay-2/secrets/relay-key.secret` and `modules/dev-3/relay/secrets/relay-key.secret`"#]]
     .assert_eq(&rendered.join("\n"));
+}
+
+// Two sources of one destination on a host are refused, naming both.
+#[test]
+fn a_host_refuses_two_sources_for_one_destination() {
+    let dir = fixture_copy();
+    fs::create_dir_all(dir.path().join("users/sam/home")).expect("the home tree");
+    fs::write(dir.path().join("users/sam/home/.hushlogin"), "").expect("a second source");
+    let refused = open(dir.path()).expect_err("two sources");
+    assert!(matches!(refused, Error::Declared { .. }), "{refused:?}");
+    expect!["duplicate source for `~sam/.hushlogin` on host `laptop`: `modules/laptop/computer/home/.hushlogin` and `users/sam/home/.hushlogin`"].assert_eq(&render(&refused));
+}
+
+// The directory value keeps hidden files, executable bits and links, and leaves out `.git` and
+// what an ignore file excludes.
+#[test]
+fn directory_is_the_tree_less_what_ignore_files_exclude() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use nix::FileSystemObject;
+
+    let dir = tempfile::tempdir().expect("a directory");
+    let write = |relative: &str, contents: &str| {
+        let path = dir.path().join(relative);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("directories");
+        fs::write(path, contents).expect("a file");
+    };
+    write(".gitignore", "result\n");
+    write("result", "a build\n");
+    write("nested/.gitignore", "*.log\n");
+    write("nested/run.log", "a log\n");
+    write("nested/.hidden", "hidden\n");
+    write("nested/run.sh", "#!/bin/sh\n");
+    write(".git/config", "[core]\n");
+    let mode = fs::Permissions::from_mode(0o755);
+    fs::set_permissions(dir.path().join("nested/run.sh"), mode).expect("the mode");
+    std::os::unix::fs::symlink("run.sh", dir.path().join("nested/link")).expect("a link");
+
+    let regular = |contents: &str, executable| FileSystemObject::Regular {
+        executable,
+        contents: contents.as_bytes().to_vec(),
+    };
+    let nested = FileSystemObject::Directory(
+        [
+            (".gitignore".into(), regular("*.log\n", false)),
+            (".hidden".into(), regular("hidden\n", false)),
+            (
+                "link".into(),
+                FileSystemObject::Symlink {
+                    target: "run.sh".into(),
+                },
+            ),
+            ("run.sh".into(), regular("#!/bin/sh\n", true)),
+        ]
+        .into(),
+    );
+    let expected = FileSystemObject::Directory(
+        [
+            (".gitignore".into(), regular("result\n", false)),
+            ("nested".into(), nested),
+        ]
+        .into(),
+    );
+    assert_eq!(
+        declaration::directory(dir.path()).expect("the directory"),
+        expected
+    );
+}
+
+// A secret that an ignore file excludes is no part of the locket: no host may read it.
+#[test]
+fn ignored_secret_is_never_rekeyed() {
+    let dir = fixture_copy();
+    fs::write(dir.path().join(".gitignore"), "git-credentials.secret\n").expect("an ignore file");
+    let locket = open(dir.path()).expect("the locket");
+    for host in locket.hosts() {
+        let users = host.secrets().users.values();
+        let names = users
+            .flat_map(|secrets| secrets.keys())
+            .map(ToString::to_string);
+        assert!(
+            names.into_iter().all(|name| name != "git-credentials"),
+            "{}",
+            host.name()
+        );
+    }
+    let rekeyed = |locket: &Locket| {
+        locket
+            .secrets()
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        !rekeyed(&locket)
+            .iter()
+            .any(|secret| secret.ends_with("git-credentials.secret"))
+    );
+    let all = open(&fixture()).expect("the fixture");
+    assert!(
+        rekeyed(&all)
+            .iter()
+            .any(|secret| secret.ends_with("git-credentials.secret"))
+    );
+}
+
+// The locket's relay is the one its file names: every credential and the membership carry it,
+// and a membership read from the locket's file alone is the locket's.
+#[test]
+fn relay_is_the_one_the_locket_names() {
+    let locket = open(&fixture()).expect("the fixture");
+    let host = locket.host(&name("dev-3")).expect("the host");
+    let credential = locket
+        .credential(&known_root(), host)
+        .expect("a credential");
+    assert_eq!(
+        (locket.membership().locket().relay(), credential.relay()),
+        (None, None)
+    );
+
+    let dir = fixture_copy();
+    rewrite(dir.path(), MANIFEST, |text| {
+        let darwin = "nix-darwin    = \"github:nix-darwin/nix-darwin\"";
+        assert!(text.contains(darwin));
+        text.replacen(
+            darwin,
+            &format!("{darwin}\nrelay = \"https://relay.example.org\""),
+            1,
+        )
+    });
+    let locket = open(dir.path()).expect("a locket with a relay");
+    let host = locket.host(&name("dev-3")).expect("the host");
+    let credential = locket
+        .credential(&known_root(), host)
+        .expect("a credential");
+    let relay = credential.relay().map(|relay| relay.as_str());
+    assert_eq!(relay, Some("https://relay.example.org/"));
+    assert_eq!(locket.membership().locket().relay(), credential.relay());
+    let membership =
+        Membership::open(dir.path().join(MANIFEST), &known_root()).expect("the membership");
+    assert_eq!(membership, locket.membership());
 }

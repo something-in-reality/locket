@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use identity::{Name, RelayUrl, file};
 use nix::{FileSystemObject, FlakeRef};
-use serde::de::{SeqAccess, Visitor};
+use serde::de::{Error as _, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
 use crate::error::{Error, Result};
@@ -120,6 +120,17 @@ pub(crate) struct Document {
     pub(crate) roles: Roles,
     #[serde(default)]
     pub(crate) hosts: BTreeMap<Name, Declared>,
+    /// `[defaults]`, refused with what states each of its keys.
+    #[serde(default, deserialize_with = "refuse_defaults")]
+    defaults: (),
+}
+
+/// Refuses `[defaults]`, naming what states each of its keys.
+fn refuse_defaults<'de, D: Deserializer<'de>>(_: D) -> std::result::Result<(), D::Error> {
+    Err(D::Error::custom(
+        "unsupported `[defaults]`: each host states its own `modules` and `users`, and the \
+         locket `[locket] state-version`",
+    ))
 }
 
 /// `[roles]`: `store`, the hosts that hold the log and the blob store, the first leading the log.
@@ -487,6 +498,10 @@ mod tests {
                 "system = \"aarch64-linux\"\ndescription = \" \"",
                 "one non-empty line",
             ),
+            (
+                "system = \"aarch64-linux\"\nstate-version = \"26.11\"",
+                "the locket states each class's",
+            ),
         ] {
             let refusal = chain(&parse(&host(keys)).expect_err(keys));
             assert!(refusal.contains(named), "{keys}: {refusal}");
@@ -533,7 +548,7 @@ mod tests {
               help: the locket has no darwin host"#]]
         .assert_eq(&rendered);
         for (from, to, named) in [
-            ("[roles]", "[defaults]\n[roles]", "unknown field `defaults`"),
+            ("[roles]", "[defaults]\n[roles]", "unsupported `[defaults]`"),
             (
                 "[roles]",
                 "repositories = 1\n[roles]",

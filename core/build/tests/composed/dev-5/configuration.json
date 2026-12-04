@@ -74,6 +74,10 @@
       ],
       "udp": [
         {
+          "end": 23566,
+          "start": 23566
+        },
+        {
           "end": 60010,
           "start": 60000
         }
@@ -84,10 +88,19 @@
         "name": "example.com",
         "type": "MX",
         "value": "10 mail.example.com"
+      },
+      {
+        "name": "web._domainkey.example.com",
+        "type": "TXT",
+        "value": {
+          "public-key": "dkim"
+        }
       }
     ]
   },
-  "secrets": {},
+  "secrets": {
+    "dkim": "ed25519"
+  },
   "sources": {
     "modules/builder/builder.nix": "",
     "modules/default/ssh": "",

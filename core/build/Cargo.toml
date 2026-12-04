@@ -16,6 +16,8 @@ declaration.workspace = true
 # The path an `io::Error` drops, folded back in where the read happens.
 fs-err.workspace = true
 identity.workspace = true
+# The UDP port every host's endpoint binds, which its firewall admits.
+net.workspace = true
 nix.workspace = true
 provider.workspace = true
 serde.workspace = true

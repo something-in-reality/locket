@@ -1,5 +1,6 @@
-# A unit, `web`, granted its prefix and serving HTTP; what its host requires of the world; and
-# the name and port it is reached at through the locket's edge.
+# A unit, `web`, granted its prefix and serving HTTP; what its host requires of the world, a DKIM
+# record of its signing key among it; and the name and port it is reached at through the locket's
+# edge.
 {
   nixos = {
     locket.units.web = {
@@ -11,6 +12,7 @@
     systemd.services.web = {
       wantedBy = [ "multi-user.target" ];
       script = "exec sleep infinity";
+      secrets.dkim = "ed25519";
     };
     locket.requires = {
       names = [ "www.example.com" ];
@@ -19,6 +21,11 @@
           name = "example.com";
           type = "MX";
           value = "10 mail.example.com";
+        }
+        {
+          name = "web._domainkey.example.com";
+          type = "TXT";
+          value.public-key = "dkim";
         }
       ];
       buckets.media.service = "web";
