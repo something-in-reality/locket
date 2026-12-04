@@ -241,11 +241,16 @@ fn rekeyed_secret_opens_at_its_host_and_associated_data_alone() {
     let rekeyed = rekeyed(&locket);
     assert_eq!(rekeyed.len(), 10, "{rekeyed:?}");
     for (host, secret, plaintext) in &rekeyed {
-        let opened = secret.open(&seed.child(host)).expect("its own secret opens");
+        let opened = secret
+            .open(&seed.child(host))
+            .expect("its own secret opens");
         assert_eq!(*opened, *plaintext, "{host}");
         for other in ["dev-3", "local-server", "laptop", "dev-5"].map(name) {
             if &other != host {
-                assert!(secret.open(&seed.child(&other)).is_err(), "{host} for {other}");
+                assert!(
+                    secret.open(&seed.child(&other)).is_err(),
+                    "{host} for {other}"
+                );
             }
         }
         let [source, _] = &secret.associated_data;
@@ -264,11 +269,17 @@ fn hosts_resolve_their_parts_files_and_machines() {
     let locket = open(&fixture()).expect("the fixture");
     assert_eq!(locket.name().as_str(), "dev");
     assert_eq!(locket.store(), ["dev-3", "local-server"].map(name));
-    assert_eq!(locket.bucket().map(|bucket| bucket.kind.as_str()), Some("google-cloud"));
+    assert_eq!(
+        locket.bucket().map(|bucket| bucket.kind.as_str()),
+        Some("google-cloud")
+    );
     let seed = known_root().child(&name("dev"));
     assert_eq!(locket.id(), seed.id());
     let log = seed.child(&name("dev-3")).open_log(locket.log());
-    assert_eq!(log.expect("sealed to the first store host").id(), seed.log().id());
+    assert_eq!(
+        log.expect("sealed to the first store host").id(),
+        seed.log().id()
+    );
     let dev_3 = locket.host(&name("dev-3")).expect("dev-3");
     assert_eq!(dev_3.id(), seed.child(&name("dev-3")).id());
     assert_eq!(dev_3.system(), Platform::Aarch64Linux);
@@ -292,8 +303,14 @@ fn hosts_resolve_their_parts_files_and_machines() {
         ]
     );
     let files: Vec<String> = dev_3.files().iter().map(ToString::to_string).collect();
-    assert_eq!(files, ["~dyl/.ssh/config", "~dyl/.zshrc", "~dyl/.config/git/config"]);
-    assert_eq!(dev_3.state_version(), Some(&StateVersion::Release("26.11".to_owned())));
+    assert_eq!(
+        files,
+        ["~dyl/.ssh/config", "~dyl/.zshrc", "~dyl/.config/git/config"]
+    );
+    assert_eq!(
+        dev_3.state_version(),
+        Some(&StateVersion::Release("26.11".to_owned()))
+    );
     let laptop = locket.host(&name("laptop")).expect("laptop");
     assert_eq!((laptop.class(), laptop.machine()), (Class::Darwin, None));
     assert_eq!(laptop.state_version(), Some(&StateVersion::Number(6)));
@@ -309,7 +326,9 @@ fn hosts_resolve_their_parts_files_and_machines() {
 fn credential_is_minted_under_the_locket_key_alone() {
     let locket = open(&fixture()).expect("the fixture");
     let host = locket.host(&name("local-server")).expect("local-server");
-    let credential = locket.credential(&known_root(), host).expect("a credential");
+    let credential = locket
+        .credential(&known_root(), host)
+        .expect("a credential");
     assert_eq!(credential.seed().id(), host.id());
     assert_eq!(credential.locket(), locket.id());
     let refusal = locket
@@ -324,14 +343,26 @@ fn credential_is_minted_under_the_locket_key_alone() {
 #[test]
 fn an_entry_nothing_names_is_noted() {
     let dir = fixture_copy();
-    assert!(open(dir.path()).expect("the fixture").unnamed().expect("unnamed").is_empty());
+    assert!(
+        open(dir.path())
+            .expect("the fixture")
+            .unnamed()
+            .expect("unnamed")
+            .is_empty()
+    );
     for path in ["modules/spare/tool.nix", "users/ann/default.nix"] {
         let path = dir.path().join(path);
         fs::create_dir_all(path.parent().expect("a parent")).expect("directories");
         fs::write(path, "{ }\n").expect("a part");
     }
-    let unnamed = open(dir.path()).expect("the fixture").unnamed().expect("unnamed");
-    assert_eq!(unnamed, [PathBuf::from("modules/spare"), PathBuf::from("users/ann")]);
+    let unnamed = open(dir.path())
+        .expect("the fixture")
+        .unnamed()
+        .expect("unnamed");
+    assert_eq!(
+        unnamed,
+        [PathBuf::from("modules/spare"), PathBuf::from("users/ann")]
+    );
 }
 
 // `accounts/` is handed over whole, and a sealed file there opens under the key.
@@ -339,14 +370,26 @@ fn an_entry_nothing_names_is_noted() {
 fn accounts_are_handed_over_with_their_sealed_files() {
     let dir = fixture_copy();
     let token: Secret = "accounts/github/token.secret".parse().expect("a secret");
-    token.write(&known_root(), dir.path(), b"a token").expect("sealed");
-    fs::write(dir.path().join("accounts/github/acme.toml"), "owner = \"acme\"\n").expect("a file");
+    token
+        .write(&known_root(), dir.path(), b"a token")
+        .expect("sealed");
+    fs::write(
+        dir.path().join("accounts/github/acme.toml"),
+        "owner = \"acme\"\n",
+    )
+    .expect("a file");
     let accounts = open(dir.path()).expect("the fixture").accounts();
     assert_eq!(accounts.path(), dir.path().join("accounts"));
-    let opened = accounts.open(&known_root(), "github/token.secret").expect("the token");
+    let opened = accounts
+        .open(&known_root(), "github/token.secret")
+        .expect("the token");
     assert_eq!(*opened, b"a token");
-    let absent = accounts.open(&known_root(), "resend/token.secret").expect_err("absent");
-    let other = accounts.open(&Seed::<Root>::generate(), "github/token.secret").expect_err("key");
+    let absent = accounts
+        .open(&known_root(), "resend/token.secret")
+        .expect_err("absent");
+    let other = accounts
+        .open(&Seed::<Root>::generate(), "github/token.secret")
+        .expect_err("key");
     let rendered = [render(&absent), render(&other)].join("\n");
     expect![[r#"
         secret `accounts/resend/token.secret` not found; seal it with `locket seal accounts/resend/token.secret`
@@ -367,7 +410,10 @@ fn locket_refuses_each_broken_relation() {
     let mut rendered = Vec::new();
     for (from, to) in [
         ("\"dev-3\", \"shell\"]", "\"dev-3\", \"ghost\"]"),
-        ("users   = [\"sam\", \"dyl\"]", "users   = [\"sam\", \"ann\"]"),
+        (
+            "users   = [\"sam\", \"dyl\"]",
+            "users   = [\"sam\", \"ann\"]",
+        ),
         ("state-version", "modules = [\"ghost\"]\nstate-version"),
     ] {
         let dir = fixture_copy();
@@ -379,7 +425,8 @@ fn locket_refuses_each_broken_relation() {
     }
     let dir = fixture_copy();
     fs::copy(
-        dir.path().join("modules/dev-3/relay/secrets/relay-key.secret"),
+        dir.path()
+            .join("modules/dev-3/relay/secrets/relay-key.secret"),
         dir.path().join("users/dyl/home/.netrc.secret"),
     )
     .expect("a sealed file in a home");

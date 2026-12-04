@@ -513,7 +513,9 @@ mod tests {
         let seed = directory.path().join("seed");
         fs_err::write(&seed, "07".repeat(32)).expect("the seed");
         let root = Seed::<Root>::read(&seed).expect("the root seed");
-        let secret: Secret = "accounts/cloudflare/token.secret".parse().expect("a secret");
+        let secret: Secret = "accounts/cloudflare/token.secret"
+            .parse()
+            .expect("a secret");
         let infrastructure = directory.path().join("infrastructure");
         secret
             .write(&Seed::<Root>::generate(), &infrastructure, b"token")

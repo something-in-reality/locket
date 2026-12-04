@@ -24,7 +24,13 @@ impl Locket {
         let documents = documents(self.directory())?;
         let mut named = Vec::new();
         for document in &documents {
-            named.extend(document.locket.modules.iter().map(|m| Import::Module(m).path()));
+            named.extend(
+                document
+                    .locket
+                    .modules
+                    .iter()
+                    .map(|m| Import::Module(m).path()),
+            );
             for host in document.hosts.values() {
                 named.extend(host.imports().map(|import| import.path()));
             }

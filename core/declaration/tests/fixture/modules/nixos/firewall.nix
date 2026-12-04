@@ -1,1 +1,5 @@
-{ nixos = { networking.firewall.enable = true; }; }
+{
+  nixos = {
+    networking.firewall.enable = true;
+  };
+}

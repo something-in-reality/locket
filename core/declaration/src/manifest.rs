@@ -415,11 +415,26 @@ mod tests {
         assert_eq!(document.roles.store, [name("a"), name("laptop")]);
         for (roles, named) in [
             ("store = []", "missing host of role `store`"),
-            ("store = \"a\"", "unsupported host `a`: expected a list, `[\"a\"]`"),
-            ("store = [\"a\", \"b\", \"a\"]", "duplicate host `a` in role `store`"),
-            ("store = [\"ghost\"]", "unknown host `ghost` in role `store`"),
-            ("store = [\"a\"]\nbuilder = [\"b\"]", "unknown field `builder`"),
-            ("store = [\"a\"]\ngateway = [\"b\"]", "unknown field `gateway`"),
+            (
+                "store = \"a\"",
+                "unsupported host `a`: expected a list, `[\"a\"]`",
+            ),
+            (
+                "store = [\"a\", \"b\", \"a\"]",
+                "duplicate host `a` in role `store`",
+            ),
+            (
+                "store = [\"ghost\"]",
+                "unknown host `ghost` in role `store`",
+            ),
+            (
+                "store = [\"a\"]\nbuilder = [\"b\"]",
+                "unknown field `builder`",
+            ),
+            (
+                "store = [\"a\"]\ngateway = [\"b\"]",
+                "unknown field `gateway`",
+            ),
             ("builder = [\"a\"]", "unknown field `builder`"),
         ] {
             let refusal = chain(&parse(&with(roles)).expect_err(roles));
@@ -455,14 +470,26 @@ mod tests {
                 "system = \"aarch64-linux\"\nmachine = { a = 1 }",
                 "expected one kind holding a table",
             ),
-            ("system = \"aarch64-linux\"\napps = [\"hello\"]", "unknown field `apps`"),
-            ("system = \"aarch64-linux\"\nmodules = [\"apps/alt\"]", "a module's name"),
-            ("system = \"aarch64-linux\"\nusers = [\"root\"]", "other than `root`"),
+            (
+                "system = \"aarch64-linux\"\napps = [\"hello\"]",
+                "unknown field `apps`",
+            ),
+            (
+                "system = \"aarch64-linux\"\nmodules = [\"apps/alt\"]",
+                "a module's name",
+            ),
+            (
+                "system = \"aarch64-linux\"\nusers = [\"root\"]",
+                "other than `root`",
+            ),
             (
                 "system = \"aarch64-linux\"\nusers = [\"dyl\", \"dyl\"]",
                 "duplicate `dyl` in `users` of host `dev`",
             ),
-            ("system = \"aarch64-linux\"\ndescription = \" \"", "one non-empty line"),
+            (
+                "system = \"aarch64-linux\"\ndescription = \" \"",
+                "one non-empty line",
+            ),
         ] {
             let refusal = chain(&parse(&host(keys)).expect_err(keys));
             assert!(refusal.contains(named), "{keys}: {refusal}");
@@ -487,7 +514,10 @@ mod tests {
             locket.relay.as_ref().map(|relay| relay.as_str()),
             Some("https://relay.example.org/")
         );
-        assert_eq!(locket.bucket.map(|bucket| bucket.kind).as_deref(), Some("google-cloud"));
+        assert_eq!(
+            locket.bucket.map(|bucket| bucket.kind).as_deref(),
+            Some("google-cloud")
+        );
         let mut rendered = String::new();
         for (from, to) in [
             ("[roles]", "modules = [\"zones\", \"zones\"]\n[roles]"),
@@ -497,7 +527,11 @@ mod tests {
             rendered.push_str(&format!("{}\n", render(&refusal)));
         }
         let only_linux = base
-            .replacen("[hosts.laptop]\n            system = \"aarch64-darwin\"", "", 1)
+            .replacen(
+                "[hosts.laptop]\n            system = \"aarch64-darwin\"",
+                "",
+                1,
+            )
             .replacen("[roles]", "state-version = { darwin = 6 }\n[roles]", 1);
         rendered.push_str(&render(&parse(&only_linux).expect_err("no Mac")));
         expect![[r#"
@@ -508,9 +542,21 @@ mod tests {
         .assert_eq(&rendered);
         for (from, to, named) in [
             ("[roles]", "[defaults]\n[roles]", "unknown field `defaults`"),
-            ("[roles]", "repositories = 1\n[roles]", "unknown field `repositories`"),
-            ("[roles]", "state-version = { freebsd = 1 }\n[roles]", "unknown field `freebsd`"),
-            ("[roles]", "relay = \"relay.example.org\"\n[roles]", "relative URL without a base"),
+            (
+                "[roles]",
+                "repositories = 1\n[roles]",
+                "unknown field `repositories`",
+            ),
+            (
+                "[roles]",
+                "state-version = { freebsd = 1 }\n[roles]",
+                "unknown field `freebsd`",
+            ),
+            (
+                "[roles]",
+                "relay = \"relay.example.org\"\n[roles]",
+                "relative URL without a base",
+            ),
         ] {
             let refusal = chain(&parse(&base.replacen(from, to, 1)).expect_err(to));
             assert!(refusal.contains(named), "{to}: {refusal}");
@@ -532,9 +578,15 @@ mod tests {
             ("/top/other.toml", None),
         ] {
             let refusal = locate(Path::new(path), stated.as_ref()).expect_err(path);
-            assert!(matches!(refusal, Error::Declared { .. }), "{path}: {refusal}");
+            assert!(
+                matches!(refusal, Error::Declared { .. }),
+                "{path}: {refusal}"
+            );
         }
-        assert_eq!(lock(Path::new("chain/dev.toml")), Path::new("chain/dev.lock"));
+        assert_eq!(
+            lock(Path::new("chain/dev.toml")),
+            Path::new("chain/dev.lock")
+        );
         assert_eq!(chained(&name("dev")), Path::new("chain/dev.toml"));
     }
 }
