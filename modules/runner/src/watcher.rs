@@ -1,0 +1,137 @@
+//! An app's watcher: each entry of a bucket it watches handed to its `wasi:keyvalue/watcher`, in
+//! order, one at a time, its writes committed with the entry's position.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use client::Bytes;
+use client::identity::Report;
+use client::log::{self, Entry, Offset, Topic};
+use client::net::Backoff;
+use futures_util::StreamExt as _;
+use tokio::sync::watch;
+
+use crate::HANDLE;
+use crate::engine::Engine;
+use crate::keyvalue::{Pending, Uncommitted, WatchServicePre};
+use crate::state::{Context, State};
+
+/// The waits before an entry is handed again after a failure: from a second, doubling up to five
+/// minutes.
+const BACKOFF: Backoff = Backoff::new(Duration::from_secs(1), Duration::from_mins(5));
+
+/// Hands each entry of `topic` after its position to `context`'s app, until `stop` is set; then
+/// returns between entries.
+pub(crate) async fn watch(
+    engine: Engine,
+    pre: WatchServicePre<State>,
+    context: Arc<Context>,
+    topic: Topic,
+    mut stop: watch::Receiver<bool>,
+) {
+    let app = context.name.clone();
+    let mut backoff = BACKOFF;
+    loop {
+        let watched = follow(&engine, &pre, &context, &topic, &mut stop, &mut backoff);
+        match watched.await {
+            Ok(()) => return,
+            Err(error) => {
+                tracing::warn!(%app, %topic, error = %Report::new(&error), "watcher failed");
+            }
+        }
+        let wait = tokio::time::sleep(backoff.next());
+        tokio::select! {
+            _ = stop.wait_for(|stop| *stop) => return,
+            () = wait => {}
+        }
+    }
+}
+
+/// Hands each entry of `topic` after its position to the app, and returns once `stop` is set, or
+/// with the log's error.
+async fn follow(
+    engine: &Engine,
+    pre: &WatchServicePre<State>,
+    context: &Arc<Context>,
+    topic: &Topic,
+    stop: &mut watch::Receiver<bool>,
+    backoff: &mut Backoff,
+) -> log::Result<()> {
+    let positions = context.tables.open(context.name.as_str().parse()?).await?;
+    let position = positions.table.get(topic.as_str()).and_then(|value| {
+        let bytes = <[u8; 8]>::try_from(value.as_ref()).ok()?;
+        Some(Offset::from(u64::from_be_bytes(bytes)))
+    });
+    let source = context.tables.open(topic.clone()).await?;
+    let mut entries = source.table.entries(position);
+    loop {
+        let next = tokio::select! {
+            _ = stop.wait_for(|stop| *stop) => return Ok(()),
+            next = entries.next() => next,
+        };
+        let Some(next) = next else {
+            return Ok(());
+        };
+        let (offset, entry) = next?;
+        let position = Entry {
+            key: topic.to_string(),
+            value: Some(Bytes::copy_from_slice(&u64::from(offset).to_be_bytes())),
+        };
+        loop {
+            let handled = handle(engine, pre, context, topic, &entry).await;
+            let failure = match handled {
+                Ok(pending) => {
+                    let log = context.tables.log();
+                    match pending
+                        .commit(log, positions.clone(), position.clone())
+                        .await
+                    {
+                        Ok(()) => break,
+                        Err(Uncommitted::Stale) => continue,
+                        Err(Uncommitted::Log(error)) => Report::new(&error).to_string(),
+                    }
+                }
+                Err(error) => format!("{error:#}"),
+            };
+            let app = &context.name;
+            tracing::warn!(%app, %topic, %offset, error = failure, "failed to handle entry");
+            tokio::time::sleep(backoff.next()).await;
+        }
+        backoff.reset();
+    }
+}
+
+/// Hands `entry` of `topic` to a new instance of the app, and returns what it wrote.
+async fn handle(
+    engine: &Engine,
+    pre: &WatchServicePre<State>,
+    context: &Arc<Context>,
+    topic: &Topic,
+    entry: &Entry,
+) -> wasmtime::Result<Pending> {
+    let mut store = State::store(
+        &engine.engine,
+        Arc::clone(context),
+        Some(Pending::default()),
+    );
+    let called = async {
+        let service = pre.instantiate_async(&mut store).await?;
+        let bucket = store.data_mut().watched(topic).await?;
+        let watcher = service.wasi_keyvalue_watcher();
+        match &entry.value {
+            Some(value) => {
+                watcher
+                    .call_on_set(&mut store, bucket, &entry.key, value)
+                    .await
+            }
+            None => watcher.call_on_delete(&mut store, bucket, &entry.key).await,
+        }
+    };
+    tokio::time::timeout(HANDLE, called)
+        .await
+        .map_err(|_| wasmtime::format_err!("no answer within {HANDLE:?}"))??;
+    Ok(store
+        .into_data()
+        .pending
+        .expect("a watcher's store holds its writes"))
+}
