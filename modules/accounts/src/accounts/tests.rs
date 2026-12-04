@@ -368,6 +368,50 @@ async fn a_name_two_hosts_require_is_refused() {
     );
 }
 
+// A declared record at a key another locket's mark holds is refused, naming that locket, and
+// every other object is planned.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_another_locket_marks_is_refused_and_the_rest_planned() {
+    let fakes = Fakes::empty().await;
+    let root = root();
+    let other = root.child(&name("other")).id().to_z32();
+    let held = json!([{
+        "id": "r9", "type": "TXT", "name": "012.dev", "content": "theirs", "ttl": 1,
+        "proxied": false, "comment": crate::mark::locket(&other),
+    }]);
+    Mock::given(method("GET"))
+        .and(path("/zones/z0/dns_records"))
+        .respond_with(cloudflare(held))
+        .with_priority(1)
+        .mount(&fakes.cloudflare)
+        .await;
+    let accounts = fakes.accounts(&root).await;
+    let mut required = test_utils::required(&root, "development");
+    required.requirements = requirements(json!({
+        "records": [
+            { "name": "012.dev", "type": "TXT", "value": "hello" },
+            { "name": "www.012.dev", "type": "TXT", "value": "hello" },
+        ],
+    }));
+    let plan = accounts.plan(&required).await.expect("a plan");
+    let [refused] = &plan.refused[..] else {
+        panic!("one object refused: {:?}", plan.refused);
+    };
+    assert_eq!(refused.object, "cloudflare/012.dev/dns_record/TXT/012.dev");
+    assert!(refused.reason.contains(&other), "{}", refused.reason);
+    let records: Vec<_> = (plan.changes.iter())
+        .filter(|change| change.object.starts_with("cloudflare/012.dev/"))
+        .map(|change| (change.action, change.object.as_str()))
+        .collect();
+    assert_eq!(
+        records,
+        [(
+            provider::Action::Create,
+            "cloudflare/012.dev/dns_record/TXT/www.012.dev"
+        )]
+    );
+}
+
 // An apply makes each change the owner saw that the accounts, read again, still plan, reporting
 // it with the id its account gave it, reports a change they no longer plan as left, and makes
 // no change the owner did not see.
