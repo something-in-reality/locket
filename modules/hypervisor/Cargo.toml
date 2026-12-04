@@ -1,0 +1,33 @@
+[package]
+name = "hypervisor"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# A guest's disk: the image's ESP found in its partition table and written as FAT.
+fatfs.workspace = true
+fscommon.workspace = true
+gpt.workspace = true
+identity.workspace = true
+nix.workspace = true
+provider.workspace = true
+# This machine's host name, which names the Mac it is.
+rustix = { workspace = true, features = ["system"] }
+serde.workspace = true
+# `Size` through its `Display` and `FromStr`.
+serde_with.workspace = true
+thiserror.workspace = true
+# The disk written off the runtime, and `hypervisor connect`'s streams.
+tokio = { workspace = true, features = ["fs", "io-util", "process", "rt"] }
+# The machine table, and the hypervisor's file of a guest.
+toml.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
