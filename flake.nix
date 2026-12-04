@@ -55,11 +55,12 @@
         "x86_64-linux"
         "aarch64-darwin"
       ];
-      # What builds, checks and develops locket.
+      # What builds, checks and develops locket, and its base image.
       imports = [
         ./nix/package.nix
         ./nix/checks.nix
         ./nix/dev.nix
+        ./nix/image.nix
       ];
     };
 }
