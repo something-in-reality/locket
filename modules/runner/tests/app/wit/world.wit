@@ -1,0 +1,7 @@
+package runner:test-app;
+
+// The app's world: `wasi:keyvalue`'s store, atomics and batch, and the watcher it exports.
+// `wasi:http/service` comes from the `wasip3` crate.
+world app {
+  include wasi:keyvalue/watch-service@0.2.0-draft;
+}

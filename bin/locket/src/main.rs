@@ -114,10 +114,33 @@ or the file LOCKET_KEY names. It never replaces a key.
 In a chain, writes chain/NAME.toml. `locket new chain` makes the locket here a
 chain: it moves locket.toml to chain/<name>.toml, and nothing else changes.
 
+`locket new app NAME` writes an app's repository at ./NAME; `locket new app
+--help` states what an app is.
+
 Examples:
   locket new
   locket new chain
-  locket new work";
+  locket new work
+  locket new app site";
+
+/// What `new app` writes, and what an app is.
+const NEW_APP: &str = "\
+Outside a locket, writes the git repository of app NAME at ./NAME: a component
+of standard WASI worlds, built for wasm32-wasip3 by `nix build` into
+result/component.wasm, which exports wasi:http/handler and answers
+src/index.html at /. A host's unit `runner` runs it from a part that takes its
+flake as an input and states `locket.runner.apps.NAME`, and gives it:
+
+  wasi:http/handler          exported: the names of its `ingress`
+  wasi:keyvalue              the log: bucket B is the table of topic NAME/B
+  wasi:keyvalue/watcher      exported: each entry of the buckets it `watch`es
+  wasi:blobstore             container C is the table of topic NAME/blobs/C
+  wasi:config/store          its `config` and `secrets`
+  wasi:cli                   stdout and stderr, to the journal
+  wasi:http/client, sockets  where its `outgoing` grants them
+
+Examples:
+  locket new app site";
 
 /// How `seal` reads the secret.
 const SEAL: &str = "\
@@ -183,6 +206,17 @@ struct Arguments {
     command: Command,
 }
 
+/// What `locket new` starts besides a locket.
+#[derive(Debug, Subcommand)]
+enum NewApp {
+    /// Start an app at ./NAME
+    #[command(after_help = NEW_APP)]
+    App {
+        /// Name of the app
+        name: Name,
+    },
+}
+
 /// What `locket key` does.
 #[derive(Debug, Subcommand)]
 enum KeyAction {
@@ -238,11 +272,13 @@ enum Command {
         #[arg(last = true)]
         command: Vec<String>,
     },
-    /// Start a locket or a chain
-    #[command(after_help = NEW)]
+    /// Start a locket, a chain or an app
+    #[command(after_help = NEW, args_conflicts_with_subcommands = true)]
     New {
         /// Name of the locket, or `chain`
         name: Option<Name>,
+        #[command(subcommand)]
+        app: Option<NewApp>,
     },
     /// Seal a secret
     #[command(after_help = SEAL)]
@@ -384,7 +420,11 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
         Command::Ssh { host, command } => {
             return Ok(ssh::run(settings, host, &command).await?.into());
         }
-        Command::New { name } => new::run(settings, name)?,
+        Command::New {
+            app: Some(NewApp::App { name }),
+            ..
+        } => new::app(settings, &name)?,
+        Command::New { name, app: None } => new::run(settings, name)?,
         Command::Seal { path, from } => seal::run(settings, &path, from.as_deref())?,
         Command::Key {
             action: KeyAction::Export,
@@ -536,7 +576,7 @@ mod tests {
               status  Show hosts
               cost    Show what each Google Cloud project costs
               ssh     Connect to a host
-              new     Start a locket or a chain
+              new     Start a locket, a chain or an app
               seal    Seal a secret
               key     Print or restore the key as words
               update  Update pinned inputs
@@ -603,6 +643,28 @@ mod tests {
             refused.kind(),
             clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
         );
+    }
+
+    // `new` takes a locket's name, `chain`, or `app` and an app's name.
+    #[test]
+    fn new_takes_a_name_chain_or_app() {
+        assert!(matches!(
+            command(&["new"]),
+            Command::New {
+                name: None,
+                app: None
+            }
+        ));
+        assert!(matches!(
+            command(&["new", "chain"]),
+            Command::New { name: Some(name), app: None } if name.as_str() == "chain"
+        ));
+        assert!(matches!(
+            command(&["new", "app", "site"]),
+            Command::New { name: None, app: Some(NewApp::App { name }) } if name.as_str() == "site"
+        ));
+        assert!(parse(&["new", "app"]).is_err());
+        assert!(parse(&["new", "a", "b"]).is_err());
     }
 
     #[test]

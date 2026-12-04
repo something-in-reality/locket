@@ -127,7 +127,7 @@
           args
           // {
             cargoClippyExtraArgs = "--all-targets -- --deny warnings";
-            env = args.env // workspace.templateEnv;
+            env = args.env // workspace.appsEnv;
           }
         );
         # The dependency graph deny.toml holds.
@@ -145,7 +145,7 @@
             cargoNextestExtraArgs = "--no-tests=pass --ignore-default-filter --no-fail-fast";
             postCheck = "cargoWithProfile test --locked --doc";
             nativeBuildInputs = args.nativeBuildInputs ++ tools;
-            env = args.env // workspace.templateEnv;
+            env = args.env // workspace.appsEnv;
           }
         );
         # The core alone builds and its tests pass, its lock written again without the modules.

@@ -27,6 +27,7 @@ $ nix profile add github:something-in-reality/locket
 $ locket new home   # write locket.toml, and the key where there is none
 $ locket diff       # show what deploy would change
 $ locket deploy     # make the machines and accounts match the locket
+$ locket new app site   # write the repository of app site at ./site
 ```
 
 ## The locket's file
@@ -123,7 +124,6 @@ A command runs on the nearest locket from the current directory up; `-C <DIR>` s
 - A Mac's switch has no trial.
 - Two chains that share one Resend team remove each other's domains.
 - A machine that already runs NixOS is not adopted; a host is created by locket.
-- An app handles records in no order: none of one key waits for another.
 
 ## Built on
 

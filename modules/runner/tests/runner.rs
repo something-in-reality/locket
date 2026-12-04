@@ -1,7 +1,8 @@
-//! The template app under the runner, in a locket in process: its HTTP answered on `locket/http/1`,
-//! its state on the log under its prefix, its watcher's derived bucket holding each entry's
-//! effect once across a restart, a watcher's entry committed once when the runner stops while it
-//! handles it, and a component that imports what it is not granted refused.
+//! The app template and the test app under the runner, in a locket in process: the template's
+//! page answered on `locket/http/1`; the test app's state on the log under its prefix, and its
+//! watcher's derived bucket holding each entry's effect once across a restart; a watcher's entry
+//! committed once when the runner stops while it handles it; and a component that imports what it
+//! is not granted refused.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -17,18 +18,23 @@ use http_body_util::{BodyExt as _, Full};
 use hyper_util::rt::TokioIo;
 use runner::{Config, Error, Outgoing, Runner};
 
-/// The template's component, as its own flake builds it.
+/// The app template's component, as its own flake builds it.
 const TEMPLATE: &str = env!("LOCKET_RUNNER_TEMPLATE");
 
-/// The host name the template answers.
+/// The test app's component, as its own flake builds it.
+const APP: &str = env!("LOCKET_RUNNER_APP");
+
+/// The host name the app answers.
 const HOST: &str = "site.example";
 
 /// The longest a test waits for the runner to reach a state.
 const WAIT: Duration = Duration::from_secs(30);
 
-/// Returns the configuration running the template as app `site`, watching its own bucket.
-fn config() -> Config {
-    format!("[apps.site]\ncomponent = {TEMPLATE:?}\ningress = [{HOST:?}]\nwatch = [\"\"]\n")
+/// Returns the configuration running `component` as app `site`, watching its own bucket where
+/// `watch` holds.
+fn config(component: &str, watch: bool) -> Config {
+    let watch = if watch { "watch = [\"\"]\n" } else { "" };
+    format!("[apps.site]\ncomponent = {component:?}\ningress = [{HOST:?}]\n{watch}")
         .parse()
         .expect("a configuration")
 }
@@ -45,14 +51,14 @@ fn unit(locket: &Locket) -> (client::control::Unit, Credential<Unit>) {
 }
 
 /// Sends `method` to `path` with `body` from the locket's host to `runner` on its ALPN, and
-/// returns the answer's status and body.
-async fn send(
+/// returns the answer.
+async fn answer(
     locket: &Locket,
     runner: EndpointId,
     method: Method,
     path: &str,
     body: &str,
-) -> (u16, String) {
+) -> http::Response<String> {
     let connection = locket.host().connect(runner, &runner::ALPN).await;
     let connection = connection.expect("a connection to the runner");
     let (send, receive) = connection.open_bi().await.expect("a stream");
@@ -68,12 +74,22 @@ async fn send(
         .body(Full::new(client::Bytes::copy_from_slice(body.as_bytes())))
         .expect("a request");
     let response = sender.send_request(request).await.expect("an answer");
-    let status = response.status().as_u16();
-    let body = response.into_body().collect().await.expect("a body");
-    (
-        status,
-        String::from_utf8_lossy(&body.to_bytes()).into_owned(),
-    )
+    let (parts, body) = response.into_parts();
+    let body = body.collect().await.expect("a body").to_bytes();
+    http::Response::from_parts(parts, String::from_utf8_lossy(&body).into_owned())
+}
+
+/// Sends `method` to `path` with `body` as [`answer`] does, and returns the answer's status and
+/// body.
+async fn send(
+    locket: &Locket,
+    runner: EndpointId,
+    method: Method,
+    path: &str,
+    body: &str,
+) -> (u16, String) {
+    let answer = answer(locket, runner, method, path, body).await;
+    (answer.status().as_u16(), answer.into_body())
 }
 
 /// Returns `GET path`'s body once `done` holds of it, or panics after [`WAIT`].
@@ -97,17 +113,39 @@ async fn until(
         .expect("the state in time")
 }
 
-// The template answers HTTP through the runner: a write in one request is read by the next, its
+// The app template loads as its options state it and answers its page at `/` alone, as HTML.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_template_serves_its_page() {
+    let locket = Locket::new().await;
+    let (declared, credential) = unit(&locket);
+    locket.declare([declared]).await;
+    let builder = Client::builder(credential).loopback(locket.network());
+    let runner = Runner::connect(builder, config(TEMPLATE, false)).await;
+    let runner = runner.expect("the runner");
+    let id = EndpointId::from(runner.client().id());
+
+    let page = answer(&locket, id, Method::GET, "/", "").await;
+    assert_eq!(page.status(), 200);
+    assert_eq!(
+        page.headers()[http::header::CONTENT_TYPE],
+        "text/html; charset=utf-8"
+    );
+    assert!(page.body().contains("<title>app-template</title>"));
+    let (status, _) = send(&locket, id, Method::GET, "/missing", "").await;
+    assert_eq!(status, 404);
+}
+
+// The test app answers HTTP through the runner: a write in one request is read by the next, its
 // entries are on the log under its prefix, and its watcher derives each item once, across a
 // restart of the runner while it handles them.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_template_serves_its_table_and_derives_each_entry_once() {
+async fn the_app_serves_its_table_and_derives_each_entry_once() {
     let locket = Locket::new().await;
     let (declared, credential) = unit(&locket);
     locket.declare([declared]).await;
     let connect = |credential| {
         let builder = Client::builder(credential).loopback(locket.network());
-        Runner::connect(builder, config())
+        Runner::connect(builder, config(APP, true))
     };
     let runner = connect(credential).await.expect("the runner");
     let id = EndpointId::from(runner.client().id());

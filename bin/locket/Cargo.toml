@@ -13,11 +13,13 @@ publish.workspace = true
 workspace = true
 
 [features]
-default = ["accounts", "hypervisor"] # module
+default = ["accounts", "hypervisor", "runner"] # module
 # The provider of the accounts of `accounts/`, and the driver of Compute Engine instances.
 accounts = ["dep:accounts"] # module
 # The driver of a Mac's guests.
 hypervisor = ["dep:hypervisor"] # module
+# The app template, `modules/runner/template/`, which `new app` writes.
+runner = [] # module
 
 [dependencies]
 accounts = { workspace = true, optional = true } # module
@@ -51,6 +53,8 @@ rpassword.workspace = true
 rustls.workspace = true
 # ssh to a host over the locket's network or its machine's channel.
 ssh.workspace = true
+# The refusals of `new app`.
+thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal"] }
 tracing-subscriber.workspace = true
 # The name of this process's user, whom `locket ssh` logs in by default, as `ssh` does.

@@ -32,7 +32,7 @@
           inherit (config.checks) tests;
         };
         packages = [ pkgs.cargo-nextest ];
-        env = workspace.templateEnv // {
+        env = workspace.appsEnv // {
           LOCKET_OPENSSH = openssh;
         };
       };
