@@ -63,7 +63,6 @@ mod tests {
 
     use control::{Build, Closure, Declaration, Grant, Roles, Topology, Unit};
     use identity::{Name, SecretKey};
-    use iroh_blobs::Hash;
     use log::Record;
     use net::{Endpoint, Loopback};
 
@@ -140,7 +139,7 @@ mod tests {
         keep(&store, id, &folds).await.expect("the closure fetched");
         let kept = store.tagged(&control::CLOSURES).await.expect("the tags");
         assert!(kept.contains(&closure::content(closure)));
-        let fetched = store.blobs().has(Hash::from(blob.hash())).await;
+        let fetched = store.blobs().has(blob.hash()).await;
         assert!(fetched.expect("the store answers"));
     }
 }

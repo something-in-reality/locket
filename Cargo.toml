@@ -46,7 +46,6 @@ provider = { path = "core/provider" }
 declaration = { path = "core/declaration" }
 ssh = { path = "core/ssh" }
 closure = { path = "core/closure" }
-daemon = { path = "core/daemon", package = "locket-daemon" }
 builder = { path = "core/builder", package = "locket-builder" }
 # Object-safe async traits, the form a `Box<dyn Provider>` is called through.
 async-trait = "0.1"
