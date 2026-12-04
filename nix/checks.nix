@@ -90,6 +90,9 @@
           lib.filter (assertion: !assertion.assertion)
             (composed.extendModules { inherit modules; }).config.assertions
         );
+      # Whether `composed` writes its `configuration.json`, which every failed assertion refuses.
+      written =
+        composed: (builtins.tryEval (builtins.readFile composed.config.system.build.configuration)).success;
       # Whether `composed` with `module` evaluates its configuration.
       evaluates =
         composed: module:
@@ -179,7 +182,12 @@
             ]
             [
               "opened units"
-              (web.locket.opened.units == [ "web" ])
+              (
+                web.locket.opened.units == [
+                  "builder"
+                  "web"
+                ]
+              )
             ]
             [
               "after the opener"
@@ -280,6 +288,32 @@
                 ]
               )
             ]
+            [
+              "builder"
+              (
+                let
+                  alone = fixture.dev-3.extendModules { specialArgs.systems.dev-3 = alone; };
+                in
+                refused alone [ ] == [
+                  "missing builder of platform `aarch64-linux` for host `dev-3`\nhelp: set `locket.builder.enable` on a host of that platform"
+                ]
+              )
+            ]
+            [
+              "gateway"
+              (
+                refused fixture.dev-5 [
+                  ../modules/gateway/nix/module.nix
+                  { locket.units.web.serves = lib.mkForce [ ]; }
+                ] == [
+                  "unit `web` of ingress `www.example.com` does not serve `locket/http/1`\nhelp: add it to `locket.units.web.serves`"
+                ]
+              )
+            ]
+            [
+              "configuration.json refuses"
+              (!written (fixture.dev-5.extendModules { modules = [ { locket.units.copy.service = "web"; } ]; }))
+            ]
           ];
 
         # Each host installs its locket's membership, and the first store host alone holds the log.
@@ -302,16 +336,31 @@
             ]
           ];
 
-        # The Mac composes through nix-darwin: its configuration holds no unit and its users'
-        # homes are below /Users.
+        # The Mac composes through nix-darwin: it is the builder of its platform, the unit
+        # `builder`, and its users' homes are below /Users.
         darwin =
           let
             laptop = fixture.laptop.config;
           in
           holds "darwin" [
             [
-              "units"
-              (composed.laptop.units == { })
+              "builder"
+              (composed.laptop.units.builder.service == "locket-builder")
+            ]
+            [
+              "refused without a builder"
+              (
+                let
+                  alone = fixture.laptop.extendModules {
+                    modules = [ { locket.builder.enable = lib.mkForce false; } ];
+                    specialArgs.systems.laptop = alone;
+                  };
+                in
+                refused alone [ ] == [
+                  "missing builder of platform `aarch64-darwin` for host `laptop`\nhelp: set `locket.builder.enable` on a host of that platform"
+                ]
+                && !written alone
+              )
             ]
             [
               "homes"

@@ -53,12 +53,14 @@
     "modules/inputs/alt",
     "modules/shell/tmux.nix",
     "modules/shell/zsh",
+    "modules/builder/builder.nix",
     "users/sam",
     "users/dyl"
   ],
   "requirements": {},
   "secrets": {},
   "sources": {
+    "modules/builder/builder.nix": "",
     "modules/darwin/dock.nix": "",
     "modules/default/ssh": "",
     "modules/default/ssh/home/.ssh/config": "",
@@ -74,7 +76,14 @@
     "users/sam": "",
     "users/sam/home/.config/git/config": ""
   },
-  "units": {},
+  "units": {
+    "builder": {
+      "append": [],
+      "read": [],
+      "serves": [],
+      "service": "locket-builder"
+    }
+  },
   "users": [
     "sam",
     "dyl"

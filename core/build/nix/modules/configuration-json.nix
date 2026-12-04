@@ -3,11 +3,13 @@
 # `requirements`, provider::Requirements; what it was composed from: its `modules`, `users` and
 # `files`, each secret its services read by its kind, each input of the locket's flake by its
 # short revision, and `sources`, the store path of each part and managed file by its path in the
-# declaration; and what each class adds under `locket.configuration`. build::System reads it. Evaluating it refuses, in locket's words, what
-# the module system's types cannot: a unit's name or prefix out of their grammar, two units of one
-# service, an ingress to a unit the host has not, and an ingress no host of the locket implements,
-# which it reads of every host's `locket.ingress.controller` through `systems`. A toplevel's
-# assertions refuse the same.
+# declaration; and what each class adds under `locket.configuration`. build::System reads it.
+#
+# A refusal is an assertion, in locket's words, which both the toplevel and this file evaluate, on
+# either class: a unit's name or prefix out of their grammar, two units of one service, an ingress
+# to a unit the host has not, an ingress no host of the locket implements, read of every host's
+# `locket.ingress.controller` through `systems`, and a host whose platform no host's
+# `locket.builder.enable` builds for; and each module's own, the gateway's among them.
 { source }:
 {
   config,
@@ -60,7 +62,14 @@ let
   ingress =
     lib.optional (offers && !implemented)
       "unimplemented ingress of host `${toString cfg.name}`\nhelp: enable on one host a module that sets `locket.ingress.controller`";
-  refusals = names ++ prefixes ++ services ++ targets ++ ingress;
+  # A host of the locket, not the base system, needs a builder of its platform.
+  built = lib.any (
+    system: system.config.locket.builder.enable && system.config.locket.system == cfg.system
+  ) (lib.attrValues systems);
+  builder =
+    lib.optional (cfg.name != null && !built)
+      "missing builder of platform `${cfg.system}` for host `${cfg.name}`\nhelp: set `locket.builder.enable` on a host of that platform";
+  refusals = names ++ prefixes ++ services ++ targets ++ ingress ++ builder;
   revision = input: input.shortRev or input.narHash or "";
   paths = cfg.modules ++ map (file: file.source) cfg.files;
 in
@@ -97,10 +106,9 @@ in
       assertion = false;
       inherit message;
     }) refusals;
+    # The file refuses as the toplevel does: by every failed assertion of the host's modules.
     system.build.configuration = builtins.toFile "configuration.json" (
-      builtins.toJSON (
-        if refusals == [ ] then cfg.configuration else throw (lib.concatStringsSep "\n" refusals)
-      )
+      lib.asserts.checkAssertWarn config.assertions [ ] (builtins.toJSON cfg.configuration)
     );
     system.systemBuilderCommands = "ln -s ${config.system.build.configuration} $out/configuration.json";
   };

@@ -8,7 +8,8 @@
     (import ../locket.nix { inherit self; })
     (import ../files.nix { inherit source; })
     (import ../configuration-json.nix { inherit source; })
-    (import ./builder.nix { inherit self; })
+    (import ../builder.nix { inherit self; })
+    ./builder.nix
     ./boot.nix
     ./daemon.nix
     ./filesystem.nix
