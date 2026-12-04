@@ -718,7 +718,9 @@ impl Subscription {
                 }
                 Ok(Some(Item::Refused(reason))) => return Err(Error::Refused { reason }),
                 Err(error) => {
-                    let refused = self.server.and_then(|server| refusal(server, &error.into()));
+                    let refused = self
+                        .server
+                        .and_then(|server| refusal(server, &error.into()));
                     if let Some(refused) = refused {
                         return Err(refused);
                     }

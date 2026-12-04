@@ -67,7 +67,9 @@ impl Locket {
         let locket = root.child(&name(Locket::NAME));
         let (admission, admitted) = watch::channel(Admission::new(credential.locket()));
         let admit = admission::host(admitted.clone(), [log::ALPN, blob::ALPN, blob::TAG]);
-        let host = Endpoint::builder(&credential).loopback(&network).admit(admit);
+        let host = Endpoint::builder(&credential)
+            .loopback(&network)
+            .admit(admit);
         let host = host.bind().await.expect("the host's endpoint");
         let store = tempfile::tempdir().expect("a temporary directory");
         let server = log::server::Server::open(store.path(), host.id(), admitted.clone());
