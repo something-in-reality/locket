@@ -6,6 +6,10 @@ use clap::{CommandFactory as _, Parser as _};
 use daemon::Cli;
 
 fn main() -> ExitCode {
+    // The process's one TLS provider, for the dependencies that take the process default.
+    rustls::crypto::ring::default_provider()
+        .install_default()
+        .expect("no provider is installed before `main`'s");
     clap_complete::CompleteEnv::with_factory(Cli::command).complete();
     let cli = Cli::parse();
     let runtime = tokio::runtime::Builder::new_multi_thread()

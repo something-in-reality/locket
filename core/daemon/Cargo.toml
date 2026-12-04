@@ -90,6 +90,7 @@ sd-notify.workspace = true
 systemd.workspace = true
 # A Compute Engine instance's id, from its metadata server over plain HTTP.
 reqwest = { version = "0.13", default-features = false }
+rustls.workspace = true
 tracing-journald.workspace = true
 # systemd's manager over D-Bus: a transient unit, a reload, a unit's state.
 zbus.workspace = true

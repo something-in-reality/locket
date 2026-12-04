@@ -4054,6 +4054,7 @@ dependencies = [
  "nix 1.0.0",
  "p256",
  "reqwest",
+ "rustls",
  "sd-notify",
  "serde",
  "serde_json",
