@@ -173,7 +173,10 @@ daemon and a unit each take an `Endpoint` from their credential (`Endpoint::buil
 - `Endpoint::connect` waits no longer than `net::ANSWER`; `Endpoint::router` is iroh's router of
   the endpoint's protocols.
 - An operator's endpoint presents the signature on the admission handshake before it connects to
-  a peer (`Builder::present`), and to the locket's relay alone as its auth token.
+  a peer (`Builder::present`), and to the locket's relay alone as its auth token. A presentation
+  belongs to the peer's process: a refusal over one an earlier connection made presents again and
+  is not final, as after the peer's daemon restarts; one straight after presenting is final
+  (`Endpoint::refused`).
 
 Cryptography is each library's own default: iroh's handshake, rustls's provider, russh's key
 exchange; `locket` installs rustls's aws-lc-rs provider as the process default for the dependencies

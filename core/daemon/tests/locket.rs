@@ -4,12 +4,13 @@
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, TcpListener};
 
-use control::job::{Run, State};
-use daemon::test_utils::Locket;
+use control::job::{Job, Run, State};
+use daemon::test_utils::{Locket, eventually};
 use futures_util::StreamExt as _;
 use identity::RelayUrl;
 use iroh::Watcher as _;
 use iroh_relay::server::{CertConfig, RelayConfig, Server, ServerConfig, TlsConfig};
+use log::Record;
 use nix::{Platform, StorePath};
 
 /// The platform of a Mac in a test.
@@ -80,7 +81,7 @@ async fn each_builder_takes_the_jobs_of_its_platform() {
             .derivation::<StorePath>(host, Ok(host.to_owned()));
         jobs.insert(host, locket.submit(platform, &[derivation]).await);
     }
-    let finished = |runs: &[log::Record<Run>], job| {
+    let finished = |runs: &[Record<Run>], job| {
         runs.iter()
             .find(|run| {
                 run.payload.job == job && matches!(run.payload.state, State::Finished { .. })
@@ -89,7 +90,7 @@ async fn each_builder_takes_the_jobs_of_its_platform() {
     };
     let mut folded = locket
         .log()
-        .fold(Vec::<log::Record<Run>>::push)
+        .fold(Vec::<Record<Run>>::push)
         .await
         .expect("the runs");
     let both = folded.wait_for(|runs| jobs.values().all(|job| finished(runs, *job).is_some()));
@@ -174,7 +175,7 @@ async fn a_base_image_host_named_a_builder_builds_its_own_system() {
 
     let mut runs = locket
         .log()
-        .fold(Vec::<log::Record<Run>>::push)
+        .fold(Vec::<Record<Run>>::push)
         .await
         .expect("the runs");
     let builder =
@@ -252,6 +253,35 @@ async fn a_new_store_host_follows_a_leader_that_restarts_before_it_serves() {
     locket.hosts["a"].stop().await;
     locket.hosts["a"].start().await;
     locket.converged().await;
+}
+
+// The operator's live fold outlasts the store host's daemon restarting, as every switch restarts
+// it: the operator signs in to the new process, and a record it commits after the restart reaches
+// the fold.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_operator_fold_outlasts_the_store_host_restarting() {
+    let locket = Locket::new(&[("a", Platform::CURRENT)]).await;
+    locket.boot("a", locket.config(&["a"], &[]));
+    locket.start().await;
+    let folded = locket
+        .log()
+        .fold(|offsets: &mut Vec<_>, record: Record<Job>| {
+            offsets.push(record.offset);
+        });
+    let folded = folded.await.expect("the fold");
+    let before = locket.submit(Platform::CURRENT, &[]).await;
+    eventually("the fold to hold the first job", || {
+        folded.borrow().contains(&before)
+    })
+    .await;
+
+    locket.hosts["a"].stop().await;
+    locket.hosts["a"].start().await;
+    let after = locket.submit(Platform::CURRENT, &[]).await;
+    eventually("the fold to hold the job after the restart", || {
+        folded.borrow().contains(&after)
+    })
+    .await;
 }
 
 /// Serves a relay on `port` of 127.0.0.1, admitting every endpoint, as the edge serves the

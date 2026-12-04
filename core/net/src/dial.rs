@@ -55,7 +55,8 @@ impl RemoteConnection for Dialled {
     }
 
     /// Opens a stream on the open connection, or else on a new one, connecting again once when
-    /// the open connection fails to open it, unless the peer refused this endpoint on it.
+    /// the open connection fails to open it, unless the peer refused this endpoint on it finally
+    /// ([`Endpoint::refused`]).
     ///
     /// A refusal fails as the peer's close with [`NOT_ADMITTED`], and the next request connects
     /// again.
@@ -71,7 +72,11 @@ impl RemoteConnection for Dialled {
                         *connection = Some(open);
                         return Ok(pair);
                     }
-                    Err(error) if closed_so(&error) => return Err(error.into()),
+                    Err(error)
+                        if closed_so(&error) && this.0.endpoint.refused(this.0.peer).await =>
+                    {
+                        return Err(error.into());
+                    }
                     Err(_) => {}
                 }
             }

@@ -120,10 +120,36 @@ impl Endpoint {
     ///
     /// # Errors
     ///
+    /// A refusal over a presentation an earlier connection made, which an earlier process of the
+    /// peer took, presents again and connects once more ([`Endpoint::refused`]).
+    ///
+    /// # Errors
+    ///
     /// - [`Error::Refused`] if the peer has closed the connection as not admitting this endpoint.
     /// - [`Error::Connect`] if the connection fails otherwise.
     /// - [`Error::TimedOut`] if it is not made in time.
     pub async fn connect(&self, peer: EndpointId, alpn: &Alpn) -> Result<Connection> {
+        match self.connect_once(peer, alpn).await {
+            Err(Error::Refused { .. }) if !self.refused(peer).await => {
+                self.connect_once(peer, alpn).await
+            }
+            connected => connected,
+        }
+    }
+
+    /// Returns whether `peer`'s refusal of this endpoint, its close with [`NOT_ADMITTED`], is
+    /// final. A presentation belongs to the peer's process: one an earlier connection made is
+    /// dropped, so the next connection presents again, and the refusal is not final; one made
+    /// for the refused connection, or none presenting, makes it final.
+    pub async fn refused(&self, peer: EndpointId) -> bool {
+        match &self.hooks.0.present {
+            Some(present) => !present.stale(peer).await,
+            None => true,
+        }
+    }
+
+    /// Connects to `peer` on `alpn` once, as [`Endpoint::connect`] does.
+    async fn connect_once(&self, peer: EndpointId, alpn: &Alpn) -> Result<Connection> {
         let connecting = self.endpoint.connect(peer, alpn.as_bytes());
         let refused = || Error::Refused {
             peer,
@@ -505,12 +531,13 @@ struct Shared {
 }
 
 /// An endpoint's presentation: its signature, the protocol it is presented on, the endpoint once
-/// bound, and the connection held open to each peer presented to.
+/// bound, and the connection held open to each peer presented to, with whether a connection
+/// after the one it was made for has used it.
 struct Present {
     signature: Signature,
     alpn: Alpn,
     endpoint: Mutex<Option<iroh::Endpoint>>,
-    held: Mutex<BTreeMap<EndpointId, Arc<tokio::sync::Mutex<Option<Connection>>>>>,
+    held: Mutex<BTreeMap<EndpointId, Arc<tokio::sync::Mutex<Option<(Connection, bool)>>>>>,
 }
 
 impl Present {
@@ -519,17 +546,37 @@ impl Present {
     async fn presented(&self, peer: EndpointId) -> bool {
         let slot = Arc::clone(lock(&self.held).entry(peer).or_default());
         let mut held = slot.lock().await;
-        if held
-            .as_ref()
-            .is_some_and(|connection| connection.close_reason().is_none())
+        if let Some((connection, reused)) = held.as_mut()
+            && connection.close_reason().is_none()
         {
+            *reused = true;
             return true;
         }
         let Some(endpoint) = lock(&self.endpoint).clone() else {
             return false;
         };
-        *held = self.present(&endpoint, peer).await;
+        *held = (self.present(&endpoint, peer).await).map(|connection| (connection, false));
         held.is_some()
+    }
+
+    /// Drops the presentation to `peer` that a connection after the one it was made for used,
+    /// and returns whether it held one; one made for the last connection is kept.
+    async fn stale(&self, peer: EndpointId) -> bool {
+        let Some(slot) = lock(&self.held).get(&peer).cloned() else {
+            return true;
+        };
+        let mut held = slot.lock().await;
+        match held.take() {
+            Some((connection, true)) => {
+                connection.close(0u32.into(), b"presenting again");
+                true
+            }
+            Some(fresh) => {
+                *held = Some(fresh);
+                false
+            }
+            None => true,
+        }
     }
 
     /// Opens a connection to `peer` on the presentation's protocol, sends the signature, and

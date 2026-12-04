@@ -233,6 +233,25 @@ struct Known {
 }
 
 impl Stores {
+    /// Returns the error a request to `server` that failed with `error` ends with:
+    /// [`net::Error::Refused`] if the server's endpoint refused this one finally
+    /// ([`Endpoint::refused`]), and `None` for a failure the client outlasts, as a refusal by a
+    /// new process of a server presented to earlier.
+    async fn refusal(&self, server: EndpointId, error: &irpc::Error) -> Option<Error> {
+        if !net::is_refused(error) {
+            return None;
+        }
+        if let Some(endpoint) = &self.endpoint
+            && !endpoint.refused(server).await
+        {
+            return None;
+        }
+        Some(Error::Net(net::Error::Refused {
+            peer: server,
+            alpn: ALPN,
+        }))
+    }
+
     /// Returns the store hosts `stores`, the first taken to lead, dialled with `endpoint`, and
     /// `local`'s reached through its client.
     fn new(
@@ -310,18 +329,6 @@ impl Stores {
             self.named(named.leader);
         }
     }
-}
-
-/// Returns the error a request to `server` that failed with `error` ends with:
-/// [`net::Error::Refused`] if the server's endpoint refused this one, and `None` for a failure the
-/// client outlasts.
-fn refusal(server: EndpointId, error: &irpc::Error) -> Option<Error> {
-    net::is_refused(error).then(|| {
-        Error::Net(net::Error::Refused {
-            peer: server,
-            alpn: ALPN,
-        })
-    })
 }
 
 /// The log's outage as one client sees it: since when the log has answered nothing, and whether
@@ -562,7 +569,7 @@ impl Writer {
                 Ok(Some((leader, committed)))
             }
             Err(error) => {
-                if let Some(refused) = refusal(leader, &error) {
+                if let Some(refused) = self.stores.refusal(leader, &error).await {
                     return Err(refused);
                 }
                 debug!(%leader, error = %Report::new(&error), "failed to commit batch");
@@ -683,7 +690,7 @@ impl Subscription {
                         self.items.insert(items)
                     }
                     Err(error) => {
-                        if let Some(refused) = refusal(leader, &error) {
+                        if let Some(refused) = self.stores.refusal(leader, &error).await {
                             return Err(refused);
                         }
                         debug!(%leader, "failed to subscribe");
@@ -711,9 +718,10 @@ impl Subscription {
                 }
                 Ok(Some(Item::Refused(reason))) => return Err(Error::Refused { reason }),
                 Err(error) => {
-                    let refused = self
-                        .server
-                        .and_then(|server| refusal(server, &error.into()));
+                    let refused = match self.server {
+                        Some(server) => self.stores.refusal(server, &error.into()).await,
+                        None => None,
+                    };
                     if let Some(refused) = refused {
                         return Err(refused);
                     }
