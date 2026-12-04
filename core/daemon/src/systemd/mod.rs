@@ -20,8 +20,8 @@ use anyhow::{Context as _, Result};
 use control::Folds;
 use identity::{Credential, Host};
 use log::Log;
-use tokio::sync::Mutex;
 use nix::{Profile, System};
+use tokio::sync::Mutex;
 use tracing_subscriber::prelude::*;
 
 pub(crate) use self::platform::Systemd;
@@ -117,7 +117,10 @@ fn ready() -> Result<()> {
 /// appends to `log`, waits on `folds` while the log refuses, and keeps its cursor in `state`; and
 /// the check of what the host keeps ([`unkept`]).
 fn spawn(tasks: &mut Supervisor, log: &Log, folds: &Folds, state: &Path) {
-    let units: Vec<_> = [UNIT, SWITCH_UNIT].into_iter().flat_map(journal::unit).collect();
+    let units: Vec<_> = [UNIT, SWITCH_UNIT]
+        .into_iter()
+        .flat_map(journal::unit)
+        .collect();
     let (cursor, writer) = (state.join(JOURNAL_CURSOR), log.writer());
     let folds = Arc::new(Mutex::new(folds.clone()));
     tasks.spawn("journal", Restart::Always, move || {

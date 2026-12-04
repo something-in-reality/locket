@@ -1,8 +1,8 @@
 //! [`serve`]: a host's daemon on any platform; and what its endpoints admit ([`Admitted`]).
 
 use std::sync::Arc;
-use std::time::Duration;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use control::Folds;
@@ -299,13 +299,15 @@ pub async fn serve(
     let router = router.shutdown().await;
     stopped.push(router.context("failed to stop the router"));
     // The first error is the daemon's; each failure to stop after it is logged.
-    stopped.into_iter().fold(result, |result, stopped| match (result, stopped) {
-        (Err(error), Err(stopping)) => {
-            warn!(error = %format_args!("{stopping:#}"), "failed to stop");
-            Err(error)
-        }
-        (result, stopped) => result.and(stopped),
-    })
+    stopped
+        .into_iter()
+        .fold(result, |result, stopped| match (result, stopped) {
+            (Err(error), Err(stopping)) => {
+                warn!(error = %format_args!("{stopping:#}"), "failed to stop");
+                Err(error)
+            }
+            (result, stopped) => result.and(stopped),
+        })
 }
 
 /// The host's ssh server and the admission it names peers by, logging which principal each
@@ -359,7 +361,10 @@ mod tests {
         let admitted = Admitted(watch::channel(admission).1);
 
         let stranger = SecretKey::from_bytes(&[3; 32]).public();
-        let (host, unit) = (EndpointId::from(host.seed().id()), runner.seed().id().into());
+        let (host, unit) = (
+            EndpointId::from(host.seed().id()),
+            runner.seed().id().into(),
+        );
         for alpn in [admission::ALPN, log::ALPN, blob::ALPN, blob::TAG, ssh::ALPN] {
             assert!(admitted.admits(&host, &alpn), "{alpn:?}");
             let reaches = UNITS.contains(&alpn);

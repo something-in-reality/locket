@@ -9,9 +9,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Result;
+use control::Status;
 use identity::{Format, file};
 use nix::System;
-use control::Status;
 use serde::{Deserialize, Serialize};
 
 use super::{TRIAL, UNCONFIRMED};

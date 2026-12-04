@@ -124,7 +124,9 @@ impl Platform for Launchd {
             if running == *system {
                 Ok(())
             } else {
-                Err(format!("failed to switch to `{system}`: the Mac runs `{running}`"))
+                Err(format!(
+                    "failed to switch to `{system}`: the Mac runs `{running}`"
+                ))
             }
         }))
     }
@@ -257,7 +259,9 @@ mod tests {
         drop((output, command));
 
         let started = Instant::now();
-        let again = locked(&path).await.expect("the lock, once the command exits");
+        let again = locked(&path)
+            .await
+            .expect("the lock, once the command exits");
         assert!(started.elapsed() >= Duration::from_secs(1));
         assert_eq!(tail(&path, LINES), ["activated"]);
 

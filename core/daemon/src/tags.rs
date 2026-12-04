@@ -118,15 +118,24 @@ mod tests {
         let blob = held.add_slice(b"system").temp_tag().await.expect("a blob");
         let root = held.add_hash_seq([blob.hash()]).temp_tag().await;
         let closure = closure::from_hash(root.expect("a hash sequence").hash());
-        let tagged = held.tag(&control::CLOSURES, [closure::content(closure)]).await;
+        let tagged = held
+            .tag(&control::CLOSURES, [closure::content(closure)])
+            .await;
         tagged.expect("the closure tagged");
         let _router = provider.router().accept(blob::ALPN, held.clone()).spawn();
 
         let id: Id<Host> = host.id().to_string().parse().expect("an id");
         let declaration = declaration(id, &provider, closure);
-        let folds = Folds::of(Some(declaration), Default::default(), Default::default(), Default::default());
+        let folds = Folds::of(
+            Some(declaration),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+        );
         let store = Store::memory(&host);
-        keep(&store, id, &folds).await.expect_err("an unreached provider");
+        keep(&store, id, &folds)
+            .await
+            .expect_err("an unreached provider");
         network.join(&provider);
         keep(&store, id, &folds).await.expect("the closure fetched");
         let kept = store.tagged(&control::CLOSURES).await.expect("the tags");

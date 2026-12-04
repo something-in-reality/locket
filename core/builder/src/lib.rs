@@ -35,8 +35,8 @@ use client::control::{self, Closure, Declaration, Declarations};
 use client::identity::{EndpointId, Report, file};
 use client::log::{Batch, Record};
 use client::net::Backoff;
-use iroh_blobs::api::TempTag;
 use iroh_blobs::HashAndFormat;
+use iroh_blobs::api::TempTag;
 use nix::{Building, Daemon, Platform, StorePath};
 use tokio::sync::watch;
 use tracing::{info, warn};
@@ -147,13 +147,13 @@ impl Builder {
             let (state, _held) = self.build(&record, &targets, &jobs).await?;
             let run = Run { job, state };
             let appended = log.writer().commit(Batch::new().put(&run)).await;
-            let offset = appended.map_err(|source| Error::Append { job, source })?.start;
+            let offset = appended
+                .map_err(|source| Error::Append { job, source })?
+                .start;
             info!(%job, %offset, "finished the job");
             clear(&self.dir).map_err(Error::Files)?;
-            let finished = runs.wait_for(|runs| {
-                runs.get(job)
-                    .is_some_and(|taken| taken.finished.is_some())
-            });
+            let finished =
+                runs.wait_for(|runs| runs.get(job).is_some_and(|taken| taken.finished.is_some()));
             finished.await.map_err(|_| Error::Ended)?;
             backoff.reset();
         }
@@ -354,14 +354,19 @@ impl Builder {
     /// Connects to the nix daemon.
     async fn daemon(&self) -> Result<Daemon> {
         let connected = tokio::time::timeout(DAEMON, Daemon::connect(&self.nix)).await;
-        connected.map_err(|_| Error::Timeout(DAEMON))?.map_err(Error::Nix)
+        connected
+            .map_err(|_| Error::Timeout(DAEMON))?
+            .map_err(Error::Nix)
     }
 }
 
 /// Returns whether `daemon`'s store holds `store_path`.
 async fn held(daemon: &mut Daemon, store_path: &StorePath) -> Result<bool> {
     let held = tokio::time::timeout(DAEMON, daemon.query_path_info(store_path)).await;
-    Ok(held.map_err(|_| Error::Timeout(DAEMON))?.map_err(Error::Nix)?.is_some())
+    Ok(held
+        .map_err(|_| Error::Timeout(DAEMON))?
+        .map_err(Error::Nix)?
+        .is_some())
 }
 
 /// Empties `dir`, which holds the files of the job running: its log and its outputs' links.

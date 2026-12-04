@@ -191,7 +191,9 @@ fn write(cursor: &Path, saved: Option<&str>) -> Result<()> {
             file::write(cursor, 0o600, |file| file.write_all(saved.as_bytes()))?;
         }
         None => {
-            let dir = cursor.parent().context("cursor path has no parent directory")?;
+            let dir = cursor
+                .parent()
+                .context("cursor path has no parent directory")?;
             tempfile::tempfile_in(dir)?.write_all(&[0; 128])?;
         }
     }
@@ -499,7 +501,12 @@ mod tests {
         let server = Server::open(state.path().join("log"), Everyone).expect("a log");
         let log = server.client(&endpoint(7).await);
         let cursor = state.path().join("cursor");
-        let mut folds = Folds::of(None, Default::default(), Default::default(), Default::default());
+        let mut folds = Folds::of(
+            None,
+            Default::default(),
+            Default::default(),
+            Default::default(),
+        );
         let writer = log.writer();
         let forwarded = forward_from(yielding(journal), &cursor, &writer, &mut folds);
         forwarded.await.expect("the journal forwarded to its end");
@@ -538,7 +545,12 @@ mod tests {
         assert_eq!(first.after, None);
         let server = Server::open(state.path().join("log"), Everyone).expect("a log");
         let writer = server.client(&endpoint(7).await).writer();
-        let mut folds = Folds::of(None, Default::default(), Default::default(), Default::default());
+        let mut folds = Folds::of(
+            None,
+            Default::default(),
+            Default::default(),
+            Default::default(),
+        );
         let journal = yielding(vec![line(0, "one"), line(1, "two")]);
         let forwarding = forward_from(journal, &cursor, &writer, &mut folds);
         forwarding.await.expect("the journal forwarded to its end");
@@ -585,8 +597,12 @@ mod tests {
         let (journal, mut yielded) = mpsc::unbounded_channel();
         let (writer, saved_at) = (log.writer(), cursor.clone());
         let forwarding = tokio::spawn(async move {
-            let mut folds =
-                Folds::of(None, Default::default(), Default::default(), Default::default());
+            let mut folds = Folds::of(
+                None,
+                Default::default(),
+                Default::default(),
+                Default::default(),
+            );
             let yielded = futures_util::stream::poll_fn(move |cx| yielded.poll_recv(cx));
             forward_from(yielded, &saved_at, &writer, &mut folds).await
         });

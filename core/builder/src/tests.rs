@@ -25,7 +25,9 @@ async fn a_held_job_no_provider_serves_fails_and_the_next_is_built() {
     let declared = locket.declare([unit]).await;
     // The same topology, with a build of the builder's host on this platform, which the builder
     // takes as its own.
-    let system: StorePath = format!("/nix/store/{}-system", "s".repeat(32)).parse().expect("a path");
+    let system: StorePath = format!("/nix/store/{}-system", "s".repeat(32))
+        .parse()
+        .expect("a path");
     let drv: StorePath = format!("{system}.drv").parse().expect("a path");
     let build = Build {
         derivation: nix::test_utils::derivation(drv, system),
@@ -34,15 +36,25 @@ async fn a_held_job_no_provider_serves_fails_and_the_next_is_built() {
     };
     let builds = BTreeMap::from([(host, build)]);
     let declaration = Declaration::new(declared.topology().clone(), builds).expect("a declaration");
-    let appended = locket.log().writer().commit(Batch::new().put(&declaration)).await;
+    let appended = locket
+        .log()
+        .writer()
+        .commit(Batch::new().put(&declaration))
+        .await;
     appended.expect("the declaration");
     let client = Client::builder(credential).loopback(locket.network());
     let client = client.connect().await.expect("the builder's client");
 
     let submitted = nix::test_utils::Store::serve(&dir.path().join("submitted.socket"));
-    let mut daemon = Daemon::connect(submitted.socket()).await.expect("the daemon");
+    let mut daemon = Daemon::connect(submitted.socket())
+        .await
+        .expect("the daemon");
     let served = blob::Store::memory(locket.operator());
-    let _router = locket.operator().router().accept(blob::ALPN, served.clone()).spawn();
+    let _router = locket
+        .operator()
+        .router()
+        .accept(blob::ALPN, served.clone())
+        .spawn();
     let unserved = blob::Store::memory(locket.operator());
     let mut targets = Vec::new();
     let mut held = Vec::new();
@@ -113,9 +125,15 @@ async fn a_held_job_no_provider_serves_fails_and_the_next_is_built() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };
-    tokio::time::timeout(WAIT, kept).await.expect("the run's blobs kept");
+    tokio::time::timeout(WAIT, kept)
+        .await
+        .expect("the run's blobs kept");
     running.abort();
-    let records = locket.log().fold(Vec::<Record<Run>>::push).await.expect("the fold");
+    let records = locket
+        .log()
+        .fold(Vec::<Record<Run>>::push)
+        .await
+        .expect("the fold");
     let records = records.borrow();
     for job in jobs {
         let finished = records.iter().filter(|record| {

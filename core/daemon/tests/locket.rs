@@ -37,7 +37,10 @@ async fn three_hosts_converge_and_a_unit_joins_with_its_placed_credential() {
         .await;
     locket.converged().await;
 
-    let runner = locket.hosts["b"].client("runner").await.expect("the unit joins");
+    let runner = locket.hosts["b"]
+        .client("runner")
+        .await
+        .expect("the unit joins");
     let b = identity::EndpointId::from(locket.hosts["b"].id);
     let blobs = runner.endpoint().connect(b, &blob::ALPN).await;
     blobs.expect("a unit reaches its host's blob store");
@@ -67,13 +70,17 @@ async fn each_builder_takes_the_jobs_of_its_platform() {
 
     let mut jobs = BTreeMap::new();
     for (host, platform) in [("a", Platform::CURRENT), ("mac", MAC)] {
-        let derivation = locket.store().derivation::<StorePath>(host, Ok(host.to_owned()));
+        let derivation = locket
+            .store()
+            .derivation::<StorePath>(host, Ok(host.to_owned()));
         jobs.insert(host, locket.submit(platform, &[derivation]).await);
     }
     let finished = |runs: &[log::Record<Run>], job| {
-        runs.iter().find(|run| {
-            run.payload.job == job && matches!(run.payload.state, State::Finished { .. })
-        }).cloned()
+        runs.iter()
+            .find(|run| {
+                run.payload.job == job && matches!(run.payload.state, State::Finished { .. })
+            })
+            .cloned()
     };
     let runs = async {
         loop {
@@ -127,13 +134,17 @@ async fn the_log_is_handed_over_to_a_newly_named_first_store_host() {
         ("a", locket.config("a", false, &["builder"])),
         ("b", locket.config("b", true, &["builder", "other"])),
     ]);
-    locket.deploy(&["b"], &[("b", "builder"), ("b", "other")], &configs).await;
+    locket
+        .deploy(&["b"], &[("b", "builder"), ("b", "other")], &configs)
+        .await;
     locket
         .until("b to run its third system", |folds| {
             let b = locket.hosts["b"].id;
             let newest = folds.declaration().expect("a declaration");
             let system = newest.payload.build(b).expect("b's build").system();
-            folds.running(b).is_some_and(|running| running.payload.system == system)
+            folds
+                .running(b)
+                .is_some_and(|running| running.payload.system == system)
         })
         .await;
 }

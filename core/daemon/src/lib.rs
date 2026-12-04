@@ -182,8 +182,13 @@ impl Cli {
             None => {
                 let config = Config::read(&self.config.expect("clap requires `--config`"))?;
                 let secrets = self.secrets.expect("clap requires `--secrets`");
-                serve(darwin::Launchd::new(secrets), credential, &config, Settings::default())
-                    .await
+                serve(
+                    darwin::Launchd::new(secrets),
+                    credential,
+                    &config,
+                    Settings::default(),
+                )
+                .await
             }
             Some(Command::Secrets { config, secrets }) => {
                 secrets::open(&secrets::read(&config)?, &credential, &secrets)
@@ -216,9 +221,15 @@ mod tests {
         let Some(Command::Secrets { config, secrets }) = cli.command else {
             panic!("expected secrets");
         };
-        assert_eq!((config.as_path(), secrets.as_path()), (Path::new("/c"), Path::new("/s")));
+        assert_eq!(
+            (config.as_path(), secrets.as_path()),
+            (Path::new("/c"), Path::new("/s"))
+        );
         assert!(parse(&["secrets", "--config", "/c"]).is_err());
-        assert!(matches!(parse(&["sshd"]).expect("sshd").command, Some(Command::Sshd)));
+        assert!(matches!(
+            parse(&["sshd"]).expect("sshd").command,
+            Some(Command::Sshd)
+        ));
         assert!(parse(&["sshd", "-i"]).is_err());
     }
 }

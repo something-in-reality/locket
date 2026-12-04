@@ -44,17 +44,17 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use crate::layout::{Layout, Persistence, VOLATILE};
 use anyhow::{Context as _, Result, anyhow, bail};
 use identity::file;
 use nix::{Profile, StorePath, System};
-use crate::layout::{Layout, Persistence, VOLATILE};
 use tokio::process::Command;
 use tokio::sync::OnceCell;
 use tracing::{info, warn};
 
 use super::manager::Manager;
-use super::{CONFIRM_UNIT, SWITCH_UNIT, UNIT};
 use super::trial::{self, POLL, Phase, Trial};
+use super::{CONFIRM_UNIT, SWITCH_UNIT, UNIT};
 
 /// The longest systemd takes to start a transient unit, and to answer whether the switch runs.
 const START: Duration = Duration::from_secs(30);

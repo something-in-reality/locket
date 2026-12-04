@@ -32,7 +32,9 @@ pub(crate) async fn follow(
     until(folds, None, |folds| {
         let newest = folds.declaration();
         let stated = newest.map(|record| record.payload.relay());
-        declared = stated.filter(|relay| *relay != held.as_ref()).map(Option::<&_>::cloned);
+        declared = stated
+            .filter(|relay| *relay != held.as_ref())
+            .map(Option::<&_>::cloned);
         declared.is_some()
     })
     .await?;
@@ -74,7 +76,12 @@ mod tests {
             author: SecretKey::from_bytes(&[9; 32]).public(),
             payload: declaration.with_relay(relay),
         };
-        Folds::of(Some(record), Default::default(), Default::default(), Default::default())
+        Folds::of(
+            Some(record),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+        )
     }
 
     // A declaration stating another relay has the daemon write its credential on that relay, the

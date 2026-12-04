@@ -62,7 +62,9 @@ impl Composed {
     /// Panics if the store lacks the system or it is no composed system.
     #[must_use]
     pub fn read(store: &Store, system: &System) -> Composed {
-        let contents = store.contents(system.store_path()).expect("the system held");
+        let contents = store
+            .contents(system.store_path())
+            .expect("the system held");
         toml::from_str(std::str::from_utf8(&contents).expect("text")).expect("a composed system")
     }
 
@@ -109,7 +111,9 @@ impl Platform for Machine {
     /// Appends the `Status` of the system the machine runs, as a Mac's does.
     async fn report(&self, reporter: &mut Reporter<'_>) -> anyhow::Result<System> {
         let running = running(&self.dir);
-        reporter.append(&Status::new(running.clone(), Ok(()))).await?;
+        reporter
+            .append(&Status::new(running.clone(), Ok(())))
+            .await?;
         Ok(running)
     }
 
@@ -168,7 +172,13 @@ pub struct Node {
 impl Node {
     /// Starts the machine of the host `names` names under `root`, in `dir`, its daemon stopped,
     /// on a thread named for it.
-    fn spawn(root: &Seed<Root>, names: Names, platform: Nix, dir: &Path, network: &Loopback) -> Node {
+    fn spawn(
+        root: &Seed<Root>,
+        names: Names,
+        platform: Nix,
+        dir: &Path,
+        network: &Loopback,
+    ) -> Node {
         fs_err::create_dir_all(dir.join("state")).expect("the state directory");
         let credential = Credential::new(root, names.clone(), None);
         let (control, _) = watch::channel(Run::Stopped);
@@ -247,7 +257,10 @@ impl Node {
     /// What [`client::Builder::connect`] returns.
     pub async fn client(&self, unit: &str) -> client::Result<Client> {
         let credential = self.credential(unit).await;
-        Client::builder(credential).loopback(&self.network).connect().await
+        Client::builder(credential)
+            .loopback(&self.network)
+            .connect()
+            .await
     }
 
     /// Runs the unit `builder` of this host until the returned handle drops: a
@@ -263,7 +276,10 @@ impl Node {
                 let ran = async {
                     eventually("the builder's credential", || credential.exists()).await;
                     let credential = Credential::read(&credential).expect("its credential");
-                    let client = Client::builder(credential).loopback(&network).connect().await?;
+                    let client = Client::builder(credential)
+                        .loopback(&network)
+                        .connect()
+                        .await?;
                     let builder = builder::Builder::new(client, &dir).nix(&socket);
                     builder.run().await?;
                     anyhow::Ok(())
@@ -373,7 +389,9 @@ impl Booted {
                 .name(self.credential.names().host.to_string())
                 .spawn(daemon)
                 .expect("the daemon's thread");
-            let served = exited.await.unwrap_or_else(|_| Err(anyhow::anyhow!("the daemon crashed")));
+            let served = exited
+                .await
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("the daemon crashed")));
             released(&dir.join("state/log/lock")).await;
             released(&dir.join("state/blobs/blobs.db")).await;
             serving.send_replace(false);
@@ -428,7 +446,10 @@ impl Locket {
             ((*host).to_owned(), node)
         });
         let hosts = nodes.collect();
-        let operator = admission::operator(&seed, None).loopback(&network).bind().await;
+        let operator = admission::operator(&seed, None)
+            .loopback(&network)
+            .bind()
+            .await;
         let operator = operator.expect("the operator's endpoint");
         let blobs = blob::Store::memory(&operator);
         let router = operator.router().accept(blob::ALPN, blobs.clone()).spawn();
@@ -499,7 +520,9 @@ impl Locket {
             host: host.to_owned(),
             config,
         };
-        let path = node.store.add(&format!("system-{host}"), composed.text().as_bytes(), []);
+        let path = node
+            .store
+            .add(&format!("system-{host}"), composed.text().as_bytes(), []);
         fs_err::write(node.dir.join("current"), path.to_string()).expect("the link");
     }
 
@@ -520,7 +543,9 @@ impl Locket {
     /// Returns the closure of `derivation`'s `.drv` file in the operator's blob store, which
     /// the operator serves.
     async fn closure(&self, derivation: &Derivation<StorePath>) -> control::Closure {
-        let mut daemon = Daemon::connect(self.store.socket()).await.expect("the store");
+        let mut daemon = Daemon::connect(self.store.socket())
+            .await
+            .expect("the store");
         let added = closure::add(&self.blobs, derivation.drv_path(), &mut daemon).await;
         let (closure, held) = added.expect("the closure");
         // The operator's store keeps what it adds until it drops.
@@ -556,17 +581,29 @@ impl Locket {
                 derivation.drv_path().clone(),
                 derivation.out_path().clone(),
             );
-            builds.insert(node.id, Build {
-                derivation: system,
+            builds.insert(
+                node.id,
+                Build {
+                    derivation: system,
+                    closure,
+                    platform: node.platform,
+                },
+            );
+            let target = Target {
+                derivation,
                 closure,
-                platform: node.platform,
-            });
-            let target = Target { derivation, closure };
+            };
             jobs.entry(node.platform).or_default().push(target);
         }
-        let hosts = self.hosts.iter().map(|(host, node)| (name(host), node.id)).collect();
+        let hosts = self
+            .hosts
+            .iter()
+            .map(|(host, node)| (name(host), node.id))
+            .collect();
         let roles = Roles::new(store.iter().map(|host| name(host)).collect()).expect("the roles");
-        let units = units.iter().map(|(host, unit)| self.unit(host, unit, Grant::default()));
+        let units = units
+            .iter()
+            .map(|(host, unit)| self.unit(host, unit, Grant::default()));
         let topology = Topology::new(hosts, roles, units.collect()).expect("a topology");
         let declaration = Declaration::new(topology, builds).expect("a declaration");
         let offset = self.append(&declaration).await;
@@ -598,7 +635,10 @@ impl Locket {
         let mut targets = Vec::new();
         for derivation in derivations {
             let closure = self.closure(derivation).await;
-            targets.push(Target { derivation: derivation.clone(), closure });
+            targets.push(Target {
+                derivation: derivation.clone(),
+                closure,
+            });
         }
         self.append(&Job::Submitted { platform, targets }).await
     }

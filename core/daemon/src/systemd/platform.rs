@@ -22,10 +22,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
+use control::{Folds, Status};
 use identity::{Credential, Format as _, Host};
 use log::{Log, Record};
 use nix::System;
-use control::{Folds, Status};
 use tracing::{info, warn};
 
 use super::switch::Launcher;
@@ -651,7 +651,9 @@ mod tests {
         async fn declaration(&self, target: &System) -> Record<Declaration> {
             let name: Name = "host".parse().expect("a name");
             let roles = Roles::new(vec![name.clone()]).expect("the roles");
-            let drv_path: StorePath = format!("{}.drv", target.store_path()).parse().expect("a path");
+            let drv_path: StorePath = format!("{}.drv", target.store_path())
+                .parse()
+                .expect("a path");
             let out = target.store_path().clone();
             let closure = closure::from_hash(iroh_blobs::Hash::new(b"derivation"));
             let build = Build {
@@ -680,8 +682,15 @@ mod tests {
                     closure,
                 }],
             };
-            let job = writer.commit(Batch::new().put(&job)).await.expect("the job").start;
-            let taken = Run { job, state: State::Taken };
+            let job = writer
+                .commit(Batch::new().put(&job))
+                .await
+                .expect("the job")
+                .start;
+            let taken = Run {
+                job,
+                state: State::Taken,
+            };
             let built = Run {
                 job,
                 state: State::Finished {
