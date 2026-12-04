@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use client::control::{Grant, Prefix};
-use client::identity::{EndpointId, Format as _, SecretKey};
+use client::identity::{self, Credential, EndpointId, Format as _, SecretKey};
 use client::log::{Batch, Entry, Topic};
 use client::net::{Alpn, Endpoint};
 use client::test_utils::Locket;
@@ -59,6 +59,12 @@ fn topic(text: &str) -> Topic {
     text.parse().expect("a topic")
 }
 
+/// Connects the client of the unit of `credential` to `locket`.
+async fn connect(locket: &Locket, credential: Credential<identity::Unit>) -> Client {
+    let builder = Client::builder(credential).loopback(locket.network());
+    builder.connect().await.expect("the unit's client")
+}
+
 // A unit sets and gets a key in a table of its prefix, and is refused appending outside its grant
 // and reading a prefix it is not granted; a second unit granted to read the prefix sees the
 // entry, and is refused appending to it.
@@ -68,15 +74,8 @@ async fn a_unit_keeps_its_table_and_a_granted_unit_reads_it() {
     let (site, site_credential) = locket.unit("site", grant(&["site"], &[], &[]));
     let (reader, reader_credential) = locket.unit("reader", grant(&[], &["site"], &[]));
     locket.declare([site, reader]).await;
-    let connect = |credential| {
-        Client::builder(credential)
-            .loopback(locket.network())
-            .connect()
-    };
-    let site = connect(site_credential).await.expect("the site's client");
-    let reader = connect(reader_credential)
-        .await
-        .expect("the reader's client");
+    let site = connect(&locket, site_credential).await;
+    let reader = connect(&locket, reader_credential).await;
 
     let notes = site
         .log()
@@ -123,15 +122,8 @@ async fn a_blob_a_unit_names_is_fetched_by_another() {
     let (site, site_credential) = locket.unit("site", grant(&["site"], &[], &[]));
     let (reader, reader_credential) = locket.unit("reader", Grant::default());
     locket.declare([site, reader]).await;
-    let connect = |credential| {
-        Client::builder(credential)
-            .loopback(locket.network())
-            .connect()
-    };
-    let site = connect(site_credential).await.expect("the site's client");
-    let reader = connect(reader_credential)
-        .await
-        .expect("the reader's client");
+    let site = connect(&locket, site_credential).await;
+    let reader = connect(&locket, reader_credential).await;
 
     let added = site.blobs().add_bytes(b"a page".to_vec()).temp_tag().await;
     let added = added.expect("the blob added");
@@ -171,8 +163,7 @@ async fn a_handler_is_reached_by_principals_on_a_served_alpn_alone() {
         .connect()
         .await
         .expect("the site's client");
-    let peer = Client::builder(peer_credential).loopback(locket.network());
-    let peer = peer.connect().await.expect("the peer's client");
+    let peer = connect(&locket, peer_credential).await;
     let stranger = net::Builder::new(SecretKey::generate(), None);
     let stranger = stranger.loopback(locket.network()).bind().await;
     let stranger = stranger.expect("the stranger's endpoint");
@@ -193,15 +184,8 @@ async fn a_removed_unit_is_refused_and_learns_it() {
     let (site, site_credential) = locket.unit("site", grant(&["site"], &[], &[]));
     let (kept, kept_credential) = locket.unit("kept", Grant::default());
     locket.declare([site, kept.clone()]).await;
-    let connect = |credential| {
-        Client::builder(credential)
-            .loopback(locket.network())
-            .connect()
-    };
-    let site = connect(site_credential).await.expect("the site's client");
-    let kept_client = connect(kept_credential)
-        .await
-        .expect("the kept unit's client");
+    let site = connect(&locket, site_credential).await;
+    let kept_client = connect(&locket, kept_credential).await;
     let notes = site
         .log()
         .table(topic("site/notes"))
@@ -216,7 +200,7 @@ async fn a_removed_unit_is_refused_and_learns_it() {
     let set = notes.set("page", Bytes::from_static(b"two")).await;
     assert!(set.is_err_and(|error| error.is_refused()));
     let open = tokio::time::timeout(Duration::from_millis(100), kept_client.closed()).await;
-    assert!(open.is_err());
+    assert!(open.is_err(), "the declared unit's client closed");
     assert_eq!(kept_client.topology().borrow().units().len(), 1);
 }
 
@@ -228,19 +212,15 @@ async fn an_undeclared_unit_learns_it_at_once() {
     let (site, _) = locket.unit("site", Grant::default());
     let (_, undeclared) = locket.unit("other", Grant::default());
     locket.declare([site]).await;
-    let started = std::time::Instant::now();
-    let connected = Client::builder(undeclared)
+    let connecting = Client::builder(undeclared)
         .loopback(locket.network())
-        .connect()
-        .await;
+        .connect();
+    let connected = tokio::time::timeout(Duration::from_secs(1), connecting)
+        .await
+        .expect("the refusal arrives at once");
     assert!(
         matches!(connected, Err(client::Error::Undeclared { .. })),
         "{:?}",
         connected.err()
-    );
-    assert!(
-        started.elapsed() < Duration::from_secs(1),
-        "{:?}",
-        started.elapsed()
     );
 }
