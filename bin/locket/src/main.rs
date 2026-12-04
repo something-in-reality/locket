@@ -489,12 +489,13 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
 }
 
 /// Runs `verb` over locket `locket`, or the only one, in the directory `settings` finds, under
-/// the key, with the providers and drivers of the modules the binary links.
+/// the key, with the providers and drivers of the modules the binary links; `deploy` writes the
+/// flake's lock beside the locket's file.
 ///
 /// # Errors
 ///
 /// The directory, the locket, the key or `accounts/` failing to read, the flake failing to lock,
-/// and the run's.
+/// its lock failing to write, and the run's.
 async fn pipeline(settings: &Settings, locket: Option<Name>, verb: Verb) -> anyhow::Result<Exit> {
     let root = settings::root()?;
     let top = settings.top()?;
@@ -503,6 +504,11 @@ async fn pipeline(settings: &Settings, locket: Option<Name>, verb: Verb) -> anyh
     let mut daemon = daemon().await?;
     let flake = ::build::Flake::new(&mut daemon, &locket, &::build::source()).await;
     let flake = flake.context("failed to lock the locket's flake")?;
+    if let Verb::Deploy { .. } = verb {
+        flake
+            .write_lock()
+            .context("failed to write the locket's lock")?;
+    }
     let modules = Modules::open(&locket, &root)?;
     let linked = modules.linked();
     let reach = settings::reach(&locket.membership(), &root).await?;

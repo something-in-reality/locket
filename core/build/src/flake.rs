@@ -83,15 +83,17 @@ const READ: &str =
 #[derive(Debug, Clone, PartialEq)]
 pub struct Flake<'a> {
     locket: &'a Locket,
+    lock: Vec<u8>,
     flake: Tree,
     systems: Tree,
     state_versions: BTreeMap<Name, StateVersion>,
 }
 
 impl<'a> Flake<'a> {
-    /// Derives and locks the flake of `locket` for the locket source `source`, adds the locket's
-    /// directory and the flake to the store through `daemon`, and writes each host's
-    /// configuration with its state version.
+    /// Derives and locks the flake of `locket` for the locket source `source` in a scratch
+    /// directory, adds the locket's directory and the flake to the store through `daemon`, and
+    /// writes each host's configuration with its state version. The lock beside the locket's file
+    /// is read, never written: [`Flake::write_lock`] writes it.
     ///
     /// # Errors
     ///
@@ -103,16 +105,27 @@ impl<'a> Flake<'a> {
     /// of.
     pub async fn new(daemon: &mut Daemon, locket: &'a Locket, source: &FlakeRef) -> Result<Self> {
         let locked = inputs::locked(locket, source).await?;
-        let flake = Tree::add(daemon, &FileSystemObject::Directory(locked.clone())).await?;
+        let flake = Tree::add(daemon, &FileSystemObject::Directory(locked.directory())).await?;
         let state_versions = state_versions(locket, &FlakeRef::from(&flake)).await?;
         let infrastructure = Tree::add(daemon, locket.directory()).await?;
-        let systems = systems(locked, &infrastructure, locket, &state_versions);
+        let systems = systems(locked.directory(), &infrastructure, locket, &state_versions);
         Ok(Flake {
             locket,
+            lock: locked.lock,
             flake,
             systems: Tree::add(daemon, &systems).await?,
             state_versions,
         })
+    }
+
+    /// Writes the flake's lock beside the locket's file, as `locket.lock` or `chain/<name>.lock`,
+    /// where it differs.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] when the lock fails to read or write.
+    pub fn write_lock(&self) -> Result<()> {
+        inputs::write_lock(self.locket, &self.lock)
     }
 
     /// Returns the locket.
