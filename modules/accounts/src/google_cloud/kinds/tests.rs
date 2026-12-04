@@ -825,6 +825,7 @@ fn instance_state(machine_type: &str, disk_gb: u64) -> InstanceState {
         status: String::from("RUNNING"),
         resource_policies: Vec::new(),
         source_snapshot: None,
+        reported: false,
     }
 }
 
@@ -1162,39 +1163,97 @@ async fn the_driver_plans_an_instance_against_its_table() {
     );
 }
 
-// The instance of a host that has never reported is replaced, though it is as its table states;
-// once the host has reported, it is left.
+// An unlabelled instance whose host has not reported is replaced, though it is as its table
+// states; one whose host has reported is labelled in place; a labelled one is never replaced so,
+// and one of a host not known to have reported or not is left.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_instance_of_a_host_that_never_reported_is_replaced() {
+async fn an_instance_is_replaced_as_never_reported_only_while_unlabelled() {
     use ::provider::Driver as _;
-    let server = MockServer::start().await;
     let ours = mark(&dev());
-    serve_instances(
+    let forge = test_utils::name("forge");
+    let planned = |labelled: bool, reported: Option<bool>| {
+        let forge = forge.clone();
+        let ours = ours.clone();
+        async move {
+            let server = MockServer::start().await;
+            let mut instance = held_named("dev-forge", Some(&ours));
+            if labelled {
+                instance["labels"] = json!({ REPORTED: "true" });
+            }
+            let disk = held_disk("dev-forge", Some(&ours), &[], None);
+            serve_instances(&server, json!([instance]), json!([disk])).await;
+            let mut required = new_forge(NEW);
+            required.hosts.get_mut(&forge).expect("forge").reported = reported;
+            let compute = driver(&server, &fake::Project::default(), &required).await;
+            let plan = compute.plan(&required).await.expect("a plan");
+            (plan.changes.get(&forge).cloned()).map(|change| (change.action, change.differences))
+        }
+    };
+    assert_eq!(planned(false, None).await, None);
+    assert_eq!(planned(true, Some(false)).await, None);
+    assert_eq!(
+        planned(false, Some(true)).await,
+        Some((
+            ::provider::Action::Update,
+            vec![String::from("reported: false -> true")]
+        ))
+    );
+    assert_eq!(
+        planned(false, Some(false)).await,
+        Some((
+            ::provider::Action::Replace,
+            vec![
+                String::from("its host has never reported on the log"),
+                String::from("deletes its disks; the driver makes it again"),
+            ]
+        ))
+    );
+}
+
+// An instance is labelled reported in place beside its other labels, with their fingerprint.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_instance_is_labelled_reported_in_place() {
+    let server = MockServer::start().await;
+    let instance = compute("zones/us-central1-a/instances/dev-forge");
+    let mut held_ = held_instance("RUNNING", "c4a-standard-4");
+    held_["labels"] = json!({ "team": "ops" });
+    held_["labelFingerprint"] = json!("Zm9v");
+    Mock::given(method("GET"))
+        .and(path(instance.as_str()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(held_))
+        .expect(2)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(compute("zones/us-central1-a/disks/dev-forge")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(held_disk(
+            "dev-forge",
+            Some(&mark(&dev())),
+            &[],
+            None,
+        )))
+        .expect(2)
+        .mount(&server)
+        .await;
+    operation(
         &server,
-        json!([held_named("dev-forge", Some(&ours))]),
-        json!([held_disk("dev-forge", Some(&ours), &[], None)]),
+        "POST",
+        &format!("{instance}/setLabels"),
+        json!({ "labels": { "team": "ops", REPORTED: "true" }, "labelFingerprint": "Zm9v" }),
     )
     .await;
-    let mut required = new_forge(NEW);
-    let compute = driver(&server, &fake::Project::default(), &required).await;
-    let reported = compute.plan(&required).await.expect("a plan");
-    assert!(reported.changes.is_empty());
-
-    let forge = test_utils::name("forge");
-    required.unreported.insert(forge.clone());
-    let unreported = compute.plan(&required).await.expect("a plan");
-    let replace = ::provider::Change {
-        action: ::provider::Action::Replace,
-        object: String::from("google-cloud/acme-infra/instance/forge"),
-        differences: vec![
-            String::from("its host has never reported on the log"),
-            String::from("deletes its disks; the driver makes it again"),
-        ],
+    let held = Held::<Instance> {
+        key: Key::Marked(String::from("forge")),
+        id: String::from("us-central1-a/dev-forge"),
+        state: instance_state("c4a-standard-4", 100),
     };
-    assert_eq!(
-        unreported.changes.into_iter().collect::<Vec<_>>(),
-        [(forge, replace)]
-    );
+    let desired = InstanceState {
+        reported: true,
+        ..held.state.clone()
+    };
+    Instance::update(&client(&server), &held, &desired)
+        .await
+        .expect("labelled");
 }
 
 // The driver makes an instance of an image the project keeps by staging the host's volume alone

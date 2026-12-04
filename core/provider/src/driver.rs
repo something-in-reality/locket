@@ -30,8 +30,9 @@ pub trait Driver: Send + Sync {
     ///
     /// The machine of a host of `required` whose `machine` is of this kind is created where
     /// absent, and set in place or replaced where it differs from its table. A driver that
-    /// replaces machines replaces that of a host of [`Required::unreported`], which boots its
-    /// image again. A machine that carries the mark of `required`'s locket, of a host `required`
+    /// replaces machines marks the machine of a host that has reported
+    /// ([`Host::reported`](crate::Host::reported)) in place, and replaces an unmarked one whose
+    /// host has not, which boots its image again; it never replaces a marked one so. A machine that carries the mark of `required`'s locket, of a host `required`
     /// no longer has, is deleted.
     ///
     /// # Errors
@@ -189,6 +190,7 @@ mod tests {
             machine: None,
             requirements: Requirements::default(),
             public_keys: BTreeMap::new(),
+            reported: None,
         }
     }
 
@@ -204,7 +206,6 @@ mod tests {
                 id: Seed::<Root>::generate().child(&name("dev")).id(),
             },
             hosts: BTreeMap::from([(host.name.clone(), host.clone())]),
-            unreported: BTreeSet::new(),
         };
         let planned = driver.plan(&required).await.expect("the plan");
         assert!(planned.changes.is_empty() && planned.unavailable.is_empty());

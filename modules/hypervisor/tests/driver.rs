@@ -165,6 +165,7 @@ fn guest() -> Host {
         machine: Some(Table::try_from(table).expect("one kind")),
         requirements: Requirements::default(),
         public_keys: std::collections::BTreeMap::new(),
+        reported: None,
     }
 }
 
@@ -180,7 +181,6 @@ fn required(hosts: impl IntoIterator<Item = Host>) -> Required {
             .into_iter()
             .map(|host| (host.name.clone(), host))
             .collect(),
-        unreported: BTreeSet::new(),
     }
 }
 

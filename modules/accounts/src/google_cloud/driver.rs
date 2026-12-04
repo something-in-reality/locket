@@ -27,7 +27,8 @@ use crate::locket::GOOGLE_CLOUD;
 /// [`Driver::plan`] reads the instances the locket's mark carries in every project of
 /// `accounts/google-cloud/` (the instance kind's list): a host's absent instance is created, one that
 /// differs from its table is set in place or, where Compute cannot set the difference, replaced,
-/// as is one whose host has never reported ([`Required::unreported`]), and the instance of a
+/// as is an unlabelled one whose host has not reported ([`provider::Host::reported`]); the
+/// instance of a host that has reported is labelled `locket-reported` in place, and the instance of a
 /// host the locket no longer has is deleted, its disks with it.
 /// [`Driver::apply`] makes the instance from the host's image, kept in the project as
 /// `<locket>-<digest>` once imported, by one of the instances made at once, or from the snapshot its table's `restore` names, with the
@@ -158,13 +159,13 @@ impl Compute {
     }
 
     /// Returns the change `host`'s instance needs, `held` where a project holds it: created where
-    /// absent; replaced where it is in another project, its host is `unreported`, or it differs as
-    /// Compute cannot set; and set in place where it differs otherwise.
+    /// absent; replaced where it is in another project, it lacks the label `locket-reported` and its
+    /// host has not reported, or it differs as Compute cannot set; and set in place where it
+    /// differs otherwise, labelled once its host has reported.
     fn change(
         &self,
         host: &Host,
         held: Option<&(String, Held<Instance>)>,
-        unreported: bool,
     ) -> provider::Result<Option<Change>> {
         let (declared, _, _) = self.open(host)?;
         let object = |project: &str| format!("{GOOGLE_CLOUD}/{project}/instance/{}", host.name);
@@ -185,7 +186,7 @@ impl Compute {
                 ],
             }));
         }
-        if unreported {
+        if !held.state.reported && host.reported == Some(false) {
             return Ok(Some(Change {
                 action: Action::Replace,
                 object: object(project),
@@ -195,7 +196,7 @@ impl Compute {
                 ],
             }));
         }
-        let wanted = InstanceState::declared(&self.locket, &declared, Some(&held.state));
+        let wanted = wanted(&self.locket, &declared, host, &held.state);
         let differences = differences(&held.state, &wanted);
         if differences.is_empty() {
             return Ok(None);
@@ -316,8 +317,7 @@ impl Driver for Compute {
                 }
                 continue;
             }
-            let unreported = required.unreported.contains(name);
-            if let Some(change) = self.change(host, held.as_ref(), unreported)? {
+            if let Some(change) = self.change(host, held.as_ref())? {
                 machines.changes.insert(name.clone(), change);
             }
         }
@@ -366,10 +366,7 @@ impl Driver for Compute {
         let (mut instances, _) = self.instances(&required.hosts).await?;
         let held = instances.remove(host.as_str());
         let needed = match declared {
-            Some(declared) => {
-                let unreported = required.unreported.contains(host);
-                self.change(declared, held.as_ref(), unreported)?
-            }
+            Some(declared) => self.change(declared, held.as_ref())?,
             None => held.as_ref().map(|(project, _)| Change {
                 action: Action::Delete,
                 object: format!("{GOOGLE_CLOUD}/{project}/instance/{host}"),
@@ -385,7 +382,7 @@ impl Driver for Compute {
             (Action::Update, Some(declared), Some((project, held))) => outcome(
                 async {
                     let (table, client, _) = self.open(declared)?;
-                    let wanted = InstanceState::declared(&self.locket, &table, Some(&held.state));
+                    let wanted = wanted(&self.locket, &table, declared, &held.state);
                     report(Stage::Enters(waiting("update", &held)));
                     let updated = Instance::update(&client, &held, &wanted).await;
                     let updated = updated.map_err(|failure| {
@@ -426,6 +423,18 @@ impl Driver for Compute {
             .await;
         console.map_err(|failure| failure.into_error(format!("instance `{name}`")))
     }
+}
+
+/// Returns the state `host`'s instance, declared as `table` and held as `held`, is held to:
+/// labelled `locket-reported` once labelled or once its host has reported.
+fn wanted(
+    locket: &Locket,
+    table: &super::Host,
+    host: &Host,
+    held: &InstanceState,
+) -> InstanceState {
+    let reported = held.reported || host.reported == Some(true);
+    InstanceState::declared(locket, table, Some(held), reported)
 }
 
 /// Returns what a change of `held` waits on: Compute Engine to `action` the instance.

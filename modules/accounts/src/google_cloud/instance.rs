@@ -7,7 +7,8 @@ use std::time::Duration;
 use google_cloud_compute_v1::model::{
     self, AccessConfig, AttachedDisk, AttachedDiskInitializeParams, Disk,
     DisksAddResourcePoliciesRequest, DisksRemoveResourcePoliciesRequest, DisksResizeRequest,
-    Instance, InstancesSetMachineTypeRequest, NetworkInterface, ShieldedInstanceConfig, Tags,
+    Instance, InstancesSetLabelsRequest, InstancesSetMachineTypeRequest, NetworkInterface,
+    ShieldedInstanceConfig, Tags,
 };
 use google_cloud_gax::paginator::Paginator as _;
 
@@ -127,6 +128,8 @@ pub(super) struct Edit<'a> {
     pub(super) detach: Vec<&'a str>,
     /// Whether the instance is started when neither of the above stopped it.
     pub(super) start: bool,
+    /// Whether the label [`REPORTED`](super::kinds::REPORTED) is added to its labels.
+    pub(super) reported: bool,
 }
 
 /// Returns the links of the snapshot schedules `names` in `region`.
@@ -339,6 +342,23 @@ impl Client {
         edit: &Edit<'_>,
     ) -> Call<(Instance, Disk)> {
         let sdk = self.sdk().await?;
+        if edit.reported {
+            let (instance, _) = self.get_instance(zone, name).await?;
+            let mut labels = instance.labels;
+            labels.insert(super::kinds::REPORTED.to_owned(), String::from("true"));
+            let label = sdk
+                .instances
+                .set_labels()
+                .set_project(&self.project)
+                .set_zone(zone)
+                .set_instance(name)
+                .set_body(
+                    InstancesSetLabelsRequest::new()
+                        .set_labels(labels)
+                        .set_or_clear_label_fingerprint(instance.label_fingerprint),
+                );
+            self.done(label.poller()).await?;
+        }
         if let Some(size) = edit.disk {
             let resize = sdk
                 .disks

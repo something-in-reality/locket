@@ -48,7 +48,7 @@ use disk::Disk;
 use firewall::Firewall;
 use host_bucket::HostBucket;
 use image::Image;
-pub(crate) use instance::{Instance, InstanceState};
+pub(crate) use instance::{Instance, InstanceState, REPORTED};
 use network::Network;
 use pool::Pool;
 use provider::PoolProvider;

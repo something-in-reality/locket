@@ -237,11 +237,13 @@ machine it runs on, and opened on another machine it takes a new log id before i
 the first offset. Each host then reconciles to the newest `Declaration` the restored log holds,
 which may be older than the system it runs; the next `deploy` brings them forward.
 
-A made machine whose host has never reported, the log holding no `Status` of it, is replaced by
-the next `deploy`, as is the first store host's while no store host answers the log; a store host
-is never replaced this way while the log answers. A store host that led a log and does not answer
-is told from one that never led by nothing the operator reads, so its replacement is shown in the
-plan and asked for like any other.
+A machine a driver made carries whether its host has reported on the log (Compute: the label
+`locket-reported`), which it gains in place in the run that made it once `follow` sees the host's
+`Status`, or in any later run that sees one. An unmarked machine is replaced as never reported
+where the log answers and holds no `Status` of its host, or where no store host answers and its
+host is a store host; a marked one never is. A host that reported in a run interrupted before
+its mark, whose next run reaches no store host, is the one left: as a store host, its
+replacement is offered in the plan and asked for like any other.
 
 ## The blob store
 
@@ -414,8 +416,9 @@ pub trait Sessions: Send + Sync {
   has that carries the locket's mark; a machine it creates or replaces boots an `Image` stamped
   with the host's credential (`Boot`), reporting each `Stage` it enters. `provider::Existing` is
   the core's driver of a machine that exists already.
-- A driver that replaces machines replaces that of a host of `Required::unreported`, one that has
-  never reported on the log (`deploy::plan::unreported`), so it boots the base image again.
+- A driver that replaces machines marks in place the machine of a host that has reported on the
+  log (`provider::Host::reported`, from `deploy::plan::reported`), and replaces an unmarked one
+  whose host has not, so it boots the base image again; a marked machine is never replaced so.
 - A host whose machine a driver cannot read, what holds it not answering, is in
   `Machines::unavailable` with that `provider::Error`, and the driver plans the other hosts.
 - A driver that acts on another host of the locket does so through `provider::Sessions`, which

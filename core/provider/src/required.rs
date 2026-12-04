@@ -85,6 +85,11 @@ pub struct Host {
     /// The Ed25519 public key of each signing key its records name, by the secret's name.
     #[serde(default)]
     pub public_keys: BTreeMap<String, [u8; 32]>,
+    /// Whether it has reported on the log: `Some(true)` where the log holds a `Status` of it;
+    /// `Some(false)` where the log holds none, or, for a store host, no store host answers;
+    /// `None` where that is unknown.
+    #[serde(default)]
+    pub reported: Option<bool>,
 }
 
 /// Everything a locket requires of the world: each host's requirements and machine.
@@ -94,10 +99,6 @@ pub struct Required {
     pub locket: Locket,
     /// Its hosts, by name.
     pub hosts: BTreeMap<Name, Host>,
-    /// The hosts that have never reported on the log, whose machines a driver makes again
-    /// ([`Driver::plan`](crate::Driver::plan)).
-    #[serde(default)]
-    pub unreported: BTreeSet<Name>,
 }
 
 impl Required {

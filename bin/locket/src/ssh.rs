@@ -118,6 +118,7 @@ async fn driven(
         machine: host.machine().cloned(),
         requirements: provider::Requirements::default(),
         public_keys: std::collections::BTreeMap::new(),
+        reported: None,
     };
     match driver.reach(&declared).await {
         Ok(stream) => Ok(Some(stream)),

@@ -237,6 +237,7 @@ pub fn required(
             machine: host.machine().cloned(),
             requirements: system.requirements.clone(),
             public_keys,
+            reported: None,
         };
         hosts.insert(host.name().clone(), required);
     }
@@ -246,7 +247,6 @@ pub fn required(
             id: locket.id(),
         },
         hosts,
-        unreported: BTreeSet::new(),
     })
 }
 

@@ -1,10 +1,10 @@
 //! [`Plan`]: what a declaration changes against what a run observed, decided purely, and what
 //! `diff` prints of it.
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use control::{Change, Declaration, fold::Ref};
+use control::{Change, Declaration, Folds, fold::Ref};
+
 use identity::{Host, Id, Name};
 use log::Record;
 use nix::System;
@@ -94,23 +94,25 @@ pub fn made(declared: &Declared, linked: &Linked<'_>) -> Result<(), Refusal> {
     }
 }
 
-/// Returns the hosts of `declared` that have never reported on the log as `observed` read it,
-/// whose machines their drivers make again ([`provider::Required::unreported`]).
+/// Returns what `declared` requires, each host with whether it has reported on the log as `log`
+/// folds it ([`provider::Host::reported`]), `None` where no store host answered.
 ///
 /// Where the log answered, a host has reported once it holds a `Status` of it, which its daemon
-/// appends as the newest `Declaration` names it; a store host is never among them, as one
-/// answered. Where no store host answered, the host that leads the log is, and no other: no log
-/// tells it from one that led a log and does not answer.
+/// appends as the newest `Declaration` names it. Where none answered, a store host has not, and
+/// whether any other has is unknown: a driver replaces the machine of a store host it has not
+/// marked reported, as no log tells one that never led from one that does not answer.
 #[must_use]
-pub fn unreported(declared: &Declared, observed: &Observed) -> BTreeSet<Name> {
+pub fn reported(declared: &Declared, log: Option<&Folds>) -> provider::Required {
     let topology = &declared.topology;
-    let Some(folds) = &observed.log else {
-        return BTreeSet::from([topology.roles().log().clone()]);
-    };
-    let folds = folds.borrow();
-    let hosts = (declared.hosts.iter())
-        .filter(|(_, host)| !topology.stores(host.id) && folds.statuses().get(host.id).is_none());
-    hosts.map(|(name, _)| name.clone()).collect()
+    let folds = log.map(Folds::borrow);
+    let mut required = declared.required.clone();
+    for host in required.hosts.values_mut() {
+        host.reported = match &folds {
+            Some(folds) => Some(folds.statuses().get(host.id).is_some()),
+            None => topology.stores(host.id).then_some(false),
+        };
+    }
+    required
 }
 
 impl Plan {

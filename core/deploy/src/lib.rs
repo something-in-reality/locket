@@ -385,8 +385,62 @@ impl Planned<'_> {
 }
 
 impl<'a> Deploy<'a> {
+    /// Has each driver mark in place the machine of each host whose machine `driven` created or
+    /// replaced and that has reported on the log as `log` folds it
+    /// ([`provider::Host::reported`]), printing each change in `live`'s `table`. A mark that
+    /// fails is a warning: the next run marks it.
+    async fn mark(
+        &self,
+        declared: &Declared,
+        driven: &Driven<'_>,
+        log: &control::Folds,
+        live: &Live,
+        table: render::Table,
+    ) {
+        let required = plan::reported(declared, Some(log));
+        let made: BTreeSet<&Name> = (driven.changes())
+            .filter(|(_, host, change)| {
+                matches!(change.action, Action::Create | Action::Replace)
+                    && required
+                        .hosts
+                        .get(*host)
+                        .is_some_and(|host| host.reported == Some(true))
+            })
+            .map(|(_, host, _)| host)
+            .collect();
+        if made.is_empty() {
+            return;
+        }
+        let marking = machines::plan(&self.linked.drivers, &required).await;
+        let changes = (marking.changes())
+            .filter(|(_, host, change)| made.contains(host) && change.action == Action::Update);
+        let applied = changes.map(|(driver, host, change)| {
+            let applied = machines::apply(
+                driver,
+                &required,
+                host,
+                change,
+                None,
+                self.locket,
+                self.root,
+                live,
+                table,
+            );
+            async move { (host, applied.await) }
+        });
+        for (host, applied) in join_all(applied).await {
+            match applied {
+                Ok(line) => live.print(&table.line(&line)),
+                Err(error) => anstream::eprintln!(
+                    "warning: {:?}",
+                    error.context(format!("failed to mark the machine of `{host}` reported"))
+                ),
+            }
+        }
+    }
+
     /// Plans the locket against what `reach` reaches: evaluates it, observes the log and then
-    /// plans each driver with the hosts that never reported ([`plan::unreported`]) while each
+    /// plans each driver with whether each host has reported ([`plan::reported`]) while each
     /// provider plans, and decides the plan.
     ///
     /// # Errors
@@ -397,10 +451,7 @@ impl<'a> Deploy<'a> {
         plan::made(&declared, self.linked)?;
         let driving = async {
             let observed = observe::observe(reach, Path::new(&self.nix)).await?;
-            let required = provider::Required {
-                unreported: plan::unreported(&declared, &observed),
-                ..declared.required.clone()
-            };
+            let required = plan::reported(&declared, observed.log.as_ref());
             let driven = machines::plan(&self.linked.drivers, &required).await;
             anyhow::Ok((observed, required, driven))
         };
@@ -568,6 +619,8 @@ impl<'a> Deploy<'a> {
         summary.changes = marks.into_iter().collect();
         let published = publish::publish(reach, &declared, &plan, &mut daemon, &changed).await?;
         let waited = follow::follow(reach, &published, &changed, &layout, interrupt.recv()).await?;
+        self.mark(&declared, &driven, &published.folds, live, table)
+            .await;
         summary.hosts = waited.marks;
         let skipped = (plan.hosts.iter())
             .filter_map(|planned| Some((&planned.host, planned.skipped.as_deref()?)));

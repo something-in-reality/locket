@@ -16,6 +16,9 @@ use crate::google_cloud::table::Architecture;
 use crate::google_cloud::{Collection, Locket, last};
 use crate::http::{Call, Failure, Refusal};
 
+/// The label of an instance whose host has reported on the log, beside the locket's mark.
+pub(crate) const REPORTED: &str = "locket-reported";
+
 /// The instance of a host, `<locket>-<host>`.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Instance;
@@ -39,13 +42,20 @@ pub(crate) struct InstanceState {
     pub(crate) resource_policies: Vec<String>,
     /// The snapshot its boot disk was made from; `None` for an image.
     pub(crate) source_snapshot: Option<String>,
+    /// Whether it carries the label [`REPORTED`]: its host has reported on the log.
+    pub(crate) reported: bool,
 }
 
 impl InstanceState {
     /// Returns the state the instance of `host` of `locket` is declared in, `held` where the
     /// project holds it: running, its disk made from the snapshot it names or else as it was
-    /// made.
-    pub(crate) fn declared(locket: &Locket, host: &Host, held: Option<&InstanceState>) -> Self {
+    /// made, labelled [`REPORTED`] where `reported`.
+    pub(crate) fn declared(
+        locket: &Locket,
+        host: &Host,
+        held: Option<&InstanceState>,
+        reported: bool,
+    ) -> Self {
         let source_snapshot = match &host.restore {
             Some(snapshot) => Some(snapshot.to_string()),
             None => held.and_then(|held| held.source_snapshot.clone()),
@@ -60,6 +70,7 @@ impl InstanceState {
                 .map(|_| locket.named(&host.name))
                 .collect(),
             source_snapshot,
+            reported,
         }
     }
 
@@ -92,6 +103,7 @@ impl InstanceState {
             },
             resource_policies: Vec::new(),
             source_snapshot: None,
+            reported: instance.labels.contains_key(REPORTED),
         }
         .with_disk(boot.and_then(|boot| {
             let source = disk_path(boot.source.as_deref()?);
@@ -154,7 +166,8 @@ impl Kind for Instance {
             .filter_map(|host| {
                 let key = Key::Marked(host.name.clone());
                 let held = cx.observed.get::<Instance>(cx.account, &key)?;
-                let state = InstanceState::declared(locket, host, Some(&held.state));
+                let reported = held.state.reported;
+                let state = InstanceState::declared(locket, host, Some(&held.state), reported);
                 Some((key, Known::Now(state)))
             })
             .collect())
@@ -216,8 +229,8 @@ impl Kind for Instance {
         }
     }
 
-    /// Grows the disk in place, sets the machine type with the instance stopped, and starts it
-    /// where it stopped or is not running.
+    /// Labels it [`REPORTED`], grows the disk in place, sets the machine type with the instance
+    /// stopped, and starts it where it stopped or is not running.
     async fn update(
         c: &Client<'_, Self>,
         held_: &Held<Self>,
@@ -236,6 +249,7 @@ impl Kind for Instance {
             machine_type: (was.machine_type != desired.machine_type)
                 .then_some(desired.machine_type.as_str()),
             start: was.status != desired.status,
+            reported: desired.reported && !was.reported,
             attach: (desired.resource_policies.iter())
                 .filter(|policy| !was.resource_policies.contains(policy))
                 .map(String::as_str)
