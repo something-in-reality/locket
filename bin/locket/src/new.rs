@@ -11,6 +11,7 @@ use std::process::Command;
 use anyhow::{Context as _, Result, bail, ensure};
 use declaration::{CHAIN, LOCKET};
 use identity::{Name, Root, Seed};
+use protocol::app::PACKAGE;
 
 use crate::settings::{self, Settings};
 
@@ -176,7 +177,7 @@ pub(crate) fn app(settings: &Settings, name: &Name) -> Result<()> {
 fn write_app(start: &Path, name: &Name) -> Result<PathBuf> {
     ensure!(
         protocol::app::is_namespace(name),
-        "app `{name}` is no WIT namespace, which its package `{name}:topics` needs: each word \
+        "app `{name}` is no WIT namespace, which its package `{name}:{PACKAGE}` needs: each word \
          between `-` starts with a letter"
     );
     if let Some(top) = settings::nearest(start) {

@@ -117,7 +117,10 @@ pub fn topic(app: &Name, name: &str) -> String {
     format!("{app}/{name}")
 }
 
-/// Returns whether `app` is a WIT namespace, which the package of its topics, `<app>:topics`,
+/// The WIT package of an app's topics, under the app's name as its namespace: `<app>:topics`.
+pub const PACKAGE: &str = "topics";
+
+/// Returns whether `app` is a WIT namespace, which the package of its topics, `<app>:`[`PACKAGE`],
 /// needs: each word between `-` starts with a letter.
 #[must_use]
 pub fn is_namespace(app: &Name) -> bool {
