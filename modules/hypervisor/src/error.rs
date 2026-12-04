@@ -39,14 +39,28 @@ pub enum Error {
         /// The platform stated.
         system: Platform,
     },
-    /// This machine is not the guest's Mac, which alone makes it.
-    #[error("a guest is made on its Mac `{mac}`, not on this machine")]
-    Elsewhere {
+    /// A command on the guest's Mac failed to carry its streams or its exit.
+    #[error("failed to {action} the guest on Mac `{mac}`")]
+    Run {
         /// The guest's Mac.
         mac: Name,
+        /// What the command does to the guest, as `read the console of`.
+        action: &'static str,
+        /// The I/O error.
+        #[source]
+        source: io::Error,
     },
-    /// The guest's disk, directory or hypervisor file failed to read or write, or its disk
-    /// exists already.
+    /// A command on the guest's Mac exited with a failure.
+    #[error("failed to {action} the guest on Mac `{mac}`: exited with {code}")]
+    Exited {
+        /// The guest's Mac.
+        mac: Name,
+        /// What the command does to the guest, as `read the console of`.
+        action: &'static str,
+        /// Its exit code.
+        code: u8,
+    },
+    /// The guest's stamped disk, or the hypervisor's file of it, failed to read or write.
     #[error("failed to read or write `{}`", path.display())]
     Io {
         /// The file.
@@ -67,17 +81,18 @@ pub enum Error {
 }
 
 impl Error {
-    /// Returns whether asking again may succeed: a guest that did not answer may yet.
+    /// Returns whether asking again may succeed: a guest, or a session with its Mac, that did
+    /// not answer may yet.
     #[must_use]
     pub fn is_transient(&self) -> bool {
         match self {
-            Error::Connect { .. } => true,
+            Error::Connect { .. } | Error::Run { .. } => true,
             Error::Kind
             | Error::Table(_)
             | Error::Size { .. }
             | Error::Memory { .. }
             | Error::System { .. }
-            | Error::Elsewhere { .. }
+            | Error::Exited { .. }
             | Error::Io { .. } => false,
         }
     }
