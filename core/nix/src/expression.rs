@@ -53,8 +53,8 @@ struct Installable {
 /// # Errors
 ///
 /// [`Error::Io`](crate::Error::Io) or [`Error::Exit`](crate::Error::Exit) if nix fails,
-/// [`Error::Json`](crate::Error::Json) if the installable is not a derivation, and the error of
-/// a platform locket does not build for.
+/// [`Error::Json`](crate::Error::Json) if the installable is not a derivation, and
+/// [`Error::Value`](crate::Error::Value) if it builds on a platform locket does not know.
 pub async fn installable<T: Output>(installable: &str) -> Result<(Derivation<T>, Platform)> {
     let mut command = nix();
     command
