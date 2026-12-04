@@ -176,8 +176,8 @@ impl Client {
     pub fn topology(&self) -> watch::Receiver<Topology>;
     /// The log: a topic's table, and a batch across topics.
     pub fn log(&self) -> &Log;
-    /// The object store: fetch by hash, add and tag under the unit's prefixes.
-    pub fn objects(&self) -> &Store;
+    /// The blob store: fetch by hash, add and tag under the unit's prefixes.
+    pub fn blobs(&self) -> &blob::Store;
     /// The unit's endpoint, to dial a principal.
     pub fn endpoint(&self) -> &net::Endpoint;
 }
