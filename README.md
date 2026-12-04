@@ -60,7 +60,7 @@ module that implements it:
 
 | Option | A host that sets it |
 |---|---|
-| `locket.builder.enable` | Builds the systems of its platform's hosts, and what `locket build` submits for it |
+| `locket.builder.enable` | Builds the systems of its platform's hosts; a host booted from the base image runs it |
 | `locket.gateway.enable` | The edge: serves HTTPS for each ingress name, forwards TCP to each host's ingress ports, and serves the locket's relay where `[locket] relay` states one |
 
 ## Components
@@ -99,7 +99,6 @@ Each crate's documentation describes its component; `cargo doc --no-deps --works
 | `seal <PATH>` | Seal a secret into a `.secret` file |
 | `key export`, `key import` | Print the key as 24 words, or restore it from them |
 | `update [INPUT]...` | Move the pinned inputs |
-| `build <OUTPUT>...` | Build flake outputs on a builder; `build image <HOST>` builds a machine's disk image |
 | `logs <HOST> [UNIT]` | Print a NixOS host's journal; `--since`, `--until`, `--follow` |
 | `cost [LOCKET]` | Print what the locket's Google Cloud projects are charged, from the billing account's cost export |
 

@@ -82,7 +82,7 @@ core/build/         the generated flake, evaluation, each host's configuration.j
 core/build/nix/     lib.compose, lib.outputs, lib.modules, the core's options, the NixOS and darwin modules
 core/daemon/        `locket-daemon`: one process over systemd or launchd, and its switch
 core/builder/       `locket-builder`, the core's unit `builder`
-core/deploy/        `diff`, `deploy`, `status` and build jobs: one module a stage, and render
+core/deploy/        `diff`, `deploy` and `status`: one module a stage, and render
 bin/locket/         `locket`, the operator's program: its commands, and the providers and drivers its features link
 bin/launcher/       `Locket`, launchd's daemon on a Mac: runs the process, forwards SIGTERM; TCC names it
 modules/accounts/   the Provider of Cloudflare's, GitHub's, Google Cloud's and Resend's accounts; the Driver `google-cloud`; cost; `locket-token`
@@ -203,7 +203,7 @@ every entry; a table is its reader's fold from the topic's first record. `Table:
 | Record | Topic | Holds |
 |---|---|---|
 | `Declaration` | `declaration` | The topology (hosts, store hosts, units with their grants), each host's `Build` (derivation, `.drv` closure, platform), and the relay |
-| `Job` | `job` | Derivations to build on one platform: each host's system, or what `locket build` submits; or its withdrawal |
+| `Job` | `job` | Derivations to build on one platform, each host's system; or a job's withdrawal, which the fold reads and nothing appends |
 | `Run` | `run` | A builder's take of a job, its progress on the target it builds (derivations built, as nix's `Builds` activity reports them, and the newest line of the build log), then its outcome: each output's closure and the log, or why it failed |
 | `Status` | `status` | What a host runs, or failed to switch to |
 | `Progress` | `progress` | A stage of a host's way to its system (fetch, switch, confirm) with its counts, bytes of the closure held; the build stage's is its run's (`control::fold::Ref::progress`) |
@@ -382,8 +382,18 @@ pub trait Provider: Send + Sync {
 pub trait Driver: Send + Sync {
     fn kind(&self) -> &'static str;     // as a host's `machine = { <kind> = { .. } }` names it
     async fn plan(&self, required: &Required) -> Result<Machines>;
-    async fn apply(&self, required: &Required, host: &Name, change: &Change, boot: Option<Boot<'_>>) -> Result<Outcome>;
+    async fn apply(&self, required: &Required, host: &Name, change: &Change, boot: Option<Boot<'_>>,
+                   report: &mut (dyn FnMut(Stage) + Send)) -> Result<Outcome>;
     async fn reach(&self, host: &Host) -> Result<Reach>;
+    async fn console(&self, host: &Host) -> Result<String>;     // the newest output of its console
+}
+
+/// What a driver's change is doing: a stage it enters, or the bytes it has sent of a total.
+pub enum Stage { Enters(String), Sent { sent: u64, total: u64 } }
+
+/// Commands on the locket's hosts, each over a session `locket ssh` opens.
+pub trait Sessions: Send + Sync {
+    async fn spawn(&self, host: &Name, argv: &[String]) -> Result<Child>;
 }
 ```
 
@@ -392,8 +402,11 @@ pub trait Driver: Send + Sync {
   satisfies; `Required::unmet` is what none does.
 - A driver plans create, update, replace, or delete of a machine of a host the locket no longer
   has that carries the locket's mark; a machine it creates or replaces boots an `Image` stamped
-  with the host's credential (`Boot`). `provider::Existing` is the core's driver of a machine that
-  exists already.
+  with the host's credential (`Boot`), reporting each `Stage` it enters. `provider::Existing` is
+  the core's driver of a machine that exists already.
+- A driver that acts on another host of the locket does so through `provider::Sessions`, which
+  `bin/locket` implements over `locket ssh`'s sessions, as libvirt's `qemu+ssh` reaches a remote
+  hypervisor.
 - A provider and a driver plan in the same words (`Change`, `Action`, `Outcome`). `deploy` prints
   a provider's plan and counts its changes and never reads into them.
 - `bin/locket/src/modules.rs` registers the providers and drivers its cargo features link
@@ -505,8 +518,8 @@ which systemd and NixOS create at boot, lose nothing.
 
 ### Build jobs
 
-A build is a job, one path: `deploy` submits each host's system and `locket build` what it is
-given as a `control::Job` per platform, which one builder of that platform takes and runs. A
+A build is a job, one path: `deploy` submits each host's system as a `control::Job` per
+platform, which one builder of that platform takes and runs. A
 builder runs as many jobs at once as nix's `max-jobs`, first those it took and has yet to finish,
 and takes the oldest open job of its platform with a `Taken` run conditional on the `run` topic's
 newest record. For each target in turn it installs the `.drv` closure unless nix's store holds the
@@ -518,23 +531,31 @@ outside a job.
 
 ### How a machine comes to exist
 
-A Mac by `deploy` on it; a machine of its own from `locket build image`; any other by the driver
-of its machine's kind. A new NixOS host boots the base image and converges from it, unless no other
-host can build for it: the first store host, or a host no other host builds for
-(`build::boots_own_image`), which boots its own. An image carries no credential until the driver
-stamps the host's onto a copy's ESP (`provider::Image::stamp`).
+A Mac by `deploy` on it; any other by the driver of its machine's kind. A NixOS host a driver makes
+boots the base image of its platform, which runs the daemon and the builder, and converges from
+the log: its builder builds its system once the newest `Declaration` names it. The first store host
+of a locket whose log holds no `Declaration` boots its own system's image instead
+(`deploy::machines::boots_own`): nothing reaches a locket before its store host and the relay its
+edge serves are up. An image carries no credential until the driver stamps the host's onto a
+copy's ESP (`provider::Image::stamp`). Each stage of a change, building an image, writing or
+uploading a disk with its bytes sent, and each wait on a provider, is a line of the run; a made
+machine that never answers prints its console's newest lines (`provider::Driver::console`).
 
 - A guest is a host whose `machine = { hypervisor = { host, memory, disk } }` names its Mac
-  (`hypervisor::Guest`). Its Mac alone makes and reaches it (`hypervisor::Hypervisor`): the disk is
-  the image with the guest's credential on its ESP, and its sshd is reached by `hypervisor
-  connect`; elsewhere it is reached on the locket's network alone. The Mac's system reads each
-  guest's system through `systems` and writes the hypervisor's file of it and its launchd agent.
+  (`hypervisor::Guest`). The driver (`hypervisor::Hypervisor`) runs one set of commands on the
+  Mac: as this machine's processes on the Mac itself, and over the locket's SSH from any other
+  machine. The disk is the image with the guest's credential on its ESP, its sshd is reached by
+  `hypervisor connect`, and its console is the end of the hypervisor's `console.log`. A Mac that
+  is not yet a host of the locket is refused, with help to run `locket deploy` on it. The Mac's
+  system reads each guest's system through `systems` and writes the hypervisor's file of it and
+  its launchd agent.
   A guest's hardware is its `machine` table and nothing of its system: every guest has sound
   output and input and the hypervisor's display device; its displays are opened on its Mac with
   `hypervisor display <guest>`.
 - A cloud host is `machine = { google-cloud = { .. } }`, made by `accounts::Compute` from the
-  host's image, kept in the project as `<locket>-<digest>`, or from the snapshot its table
-  restores. It holds a made instance to its table in place, replaces one it cannot, and deletes the
+  host's image, kept in the project as `<locket>-<digest>`, which a second host of the same image
+  boots without an upload, or from the snapshot its table restores. Its console is the instance's
+  first serial port. It holds a made instance to its table in place, replaces one it cannot, and deletes the
   marked instance of a host the locket no longer has. An instance the locket neither names nor
   marks is never planned.
 
@@ -576,11 +597,11 @@ may lack mail accepted in the seconds before.
 |---|---|
 | `evaluate` | Each host's system, the topology, the requirements, and the notes of the files: a user missing a secret `locket.secrets` names, a secret no host reads, an entry nothing names (`Declared`) |
 | `observe` | The log's folds and the systems the newest `Declaration` names (`Observed`) |
-| `machines` | Each driver's plan of its machines (`Driven`), the images the created and replaced ones boot, and each change made |
+| `machines` | Each driver's plan of its machines (`Driven`), the images the created and replaced ones boot, each change made with its stages, and the consoles of the machines it changed (`Changed`) |
 | `provide` | Each provider's plan against the requirements (`Provided`), and its apply |
 | `plan` | Pure: one line per host against the newest `Declaration`, its machine's change beside it, and the refusals (`Plan::new`) |
 | `publish` | The `Declaration`, the unbuilt systems as jobs, and each closure served until a store host holds it |
-| `follow` | Each host's phase until it runs its system, fails, or `deploy::QUIET` passes with no progress |
+| `follow` | Each host's phase until it runs its system, fails, or `deploy::QUIET` passes with no progress, then the console of each made machine that has not answered |
 | `render` | The plan, the live table and the summary |
 
 1. `deploy` plans and prints what `diff` prints. It asks once on the terminal when something
@@ -597,7 +618,8 @@ may lack mail accepted in the seconds before.
    no job has built, queued or runs, or whose job failed, as a `Job` per platform
    (`control::fold::Ref::unbuilt`, by derivation), and serves each closure for up to
    `deploy::HOLD` until a store host holds it. A store host whose machine it changed is asked
-   again every 2 seconds, for up to `deploy::QUIET`; any other unanswered log fails the publish.
+   again every 2 seconds, for up to `deploy::QUIET`; any other unanswered log fails the publish,
+   and one that never answers prints the consoles of the store hosts it changed.
 5. A builder of the platform takes the job and appends its `Run`; each host installs its system,
    switches, and appends a `Status`, which `follow` reads.
 
@@ -668,10 +690,10 @@ concern.
 
 ## Commands
 
-`deploy`, `diff`, `status`, `cost`, `ssh`, `new`, `seal`, `key`, `update`, `build` and `logs`,
+`deploy`, `diff`, `status`, `cost`, `ssh`, `new`, `seal`, `key`, `update` and `logs`,
 with `-C <DIR>` the one global option. `diff`, `status`, `cost`, `ssh` and `logs` write nothing. A command takes a locket as an argument where one is needed
 (`ssh` as `[USER@][LOCKET/]HOST`, the locket where a host's name is not unique on the chain). `key`
-has `export` and `import`, and `build` has `image <HOST>`. `cost` is the `accounts` module's and
+has `export` and `import`. `cost` is the `accounts` module's and
 is refused, naming the feature, without it.
 
 ## Not built
@@ -681,7 +703,7 @@ is refused, naming the feature, without it.
 | Chain | Deploying every locket of a chain in one command; a locket key handed to someone who runs one locket; catching a record two lockets of a chain both derive |
 | Log | Recovering a log whose leader is gone for good, which takes no `Declaration` naming another; finding the log for a principal whose known store hosts have all left `store` while it was away, until its credential is placed again; moving the log to a host the same `deploy` creates; compaction, so a topic keeps every entry and the `progress` topic its superseded records |
 | Relay | Moving the locket's relay (`Refusal::Relay`); an operator's relay token, which never expires and admits its id until the locket's key changes |
-| Hosts | Trial activation on macOS; tunables; moving a host with `snapshots` to another region, whose schedule is replaced while its disk still holds it |
+| Hosts | A machine no driver makes that needs a disk written by hand; trial activation on macOS; tunables; moving a host with `snapshots` to another region, whose schedule is replaced while its disk still holds it |
 | Blobs | A store backed by a bucket, which is iroh-blobs' to provide (its issue 163); locket writes no store backend |
 | Mail | Stalwart (`stalwart_1`, RocksDB) acknowledges mail before its write-ahead log is synced, so a snapshot or a power cut can lose mail accepted in the seconds before it; synced commits in Stalwart's store, or a store that syncs each commit (PostgreSQL), would close it |
 | Apps | A watcher's commit whose answer the log loses and whose fold lags: committed twice, `increment`s adding again, which a conditional append would close. A watcher's writes to a container committed with its position. An app's outbound HTTP through the gateway |
@@ -731,11 +753,11 @@ newest record naming a leader, and the machine it runs on.
 nix/cg check -p <crate>     # while writing; the workspace's log crate is `-p log@1.0.0`
 nix/cg test -p <crate>
 
-# The rapid gate, before every merge, on a builder of the locket.
-locket build .#checks.aarch64-linux.{treefmt,clippy,tests}
+# The rapid gate, before every merge, on an aarch64-linux host.
+nix build .#checks.aarch64-linux.{treefmt,clippy,tests}
 
 # The build gate: every check.
-locket build $(nix eval --json .#checks.aarch64-linux --apply builtins.attrNames |
+nix build $(nix eval --json .#checks.aarch64-linux --apply builtins.attrNames |
   jq -r '.[] | ".#checks.aarch64-linux.\(.)"')
 
 # macOS-only code, in a Mac-local clone.

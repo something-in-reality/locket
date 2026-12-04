@@ -2,8 +2,7 @@
 //! `-C` or the current directory as git finds its root: the nearest directory holding
 //! `locket.toml` or `chain/`. A command that takes a locket's name uses it; otherwise the only
 //! locket, or the one chosen at a terminal. The key is `LOCKET_KEY`, by default `locket/key`
-//! below the user's configuration directory; what locket writes to keep, as an image, is below
-//! `locket/` of the user's cache directory, each by the XDG Base Directory specification.
+//! below the user's configuration directory by the XDG Base Directory specification.
 //!
 //! A command that reads the locket's files opens it ([`Settings::declaration`]). A command that
 //! reaches the locket's hosts reads its name and pinned identity alone ([`Settings::source`]):
