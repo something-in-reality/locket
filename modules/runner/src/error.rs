@@ -72,7 +72,7 @@ pub enum Error {
         import: String,
     },
     /// The component imports an interface its options do not grant.
-    #[error("app `{app}` imports `{import}`, which needs outgoing `{grant:?}`")]
+    #[error("app `{app}` imports `{import}`, which needs outgoing `{grant}`")]
     Ungranted {
         /// The app.
         app: Name,

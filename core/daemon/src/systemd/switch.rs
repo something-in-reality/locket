@@ -242,15 +242,12 @@ async fn switch(
     warn!(%system, error = %format_args!("{error:#}"), "switching back");
     let failed = trial.with(Phase::Failed(format!("{error:#}")));
     if let Err(unrecorded) = trial::record(state, &failed) {
-        error = error.context(format!("failed to record the failure: {unrecorded:#}"));
+        warn!(error = %format_args!("{unrecorded:#}"), "failed to record the failure");
+        error = error.context("failed to record the failure");
     }
     if let Err(back) = host.activate(running, "test").await {
-        let back = format!("{back:#}");
-        warn!(running = %running.display(), error = back, "failed to switch back");
-        error = error.context(format!(
-            "failed to switch back to `{}`: {back:#}",
-            running.display()
-        ));
+        warn!(running = %running.display(), error = %format_args!("{back:#}"), "failed to switch back");
+        error = error.context(format!("failed to switch back to `{}`", running.display()));
     }
     if let Err(reload) = host.reload().await {
         warn!(error = %format_args!("{reload:#}"), "failed to reload host process");
@@ -1082,10 +1079,10 @@ mod tests {
               error: failed to commit the confirmed system: `new boot` exited with 1
               recorded: failed to commit the confirmed system: `new boot` exited with 1
             the way back fails
-              error: failed to switch back to `/nix/store/00000000000000000000000000000000-stuck`: `stuck test` exited with 1: `new test` exited with 1
+              error: failed to switch back to `/nix/store/00000000000000000000000000000000-stuck`: `new test` exited with 1
               recorded: `new test` exited with 1
             the failure is unrecorded
-              error: failed to record the failure: File exists (os error 17): `new test` exited with 1
+              error: failed to record the failure: `new test` exited with 1
         "#]].assert_eq(&rendered);
     }
 }

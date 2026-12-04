@@ -67,8 +67,12 @@ async fn fold(reach: &Reach) -> Result<Option<Folds>> {
     if let Some(newest) = undecoded.borrow().as_ref()
         && let Err(error) = newest.payload.decoded()
     {
-        let error = identity::Report::new(&error);
-        anstream::eprintln!("warning: declaration {} unreadable: {error}", newest.offset);
+        let context = format!(
+            "failed to read the `Declaration` at offset {}",
+            newest.offset
+        );
+        let error = anyhow::Error::from(error).context(context);
+        anstream::eprintln!("warning: {error:?}");
         render::advise("update locket");
     }
     Ok(Some(folds))
