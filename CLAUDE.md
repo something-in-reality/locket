@@ -80,7 +80,7 @@ pub struct Unit {
 
 /// What a unit may do in the locket.
 pub struct Grant {
-    /// The prefixes it appends to and tags blobs under. No other unit is granted one of them.
+    /// The prefixes it appends to. No other unit is granted one of them.
     pub append: Vec<Prefix>,
     /// The prefixes it reads beside those.
     pub read: Vec<Prefix>,
@@ -96,7 +96,7 @@ log, the blob store and each endpoint alike:
 |---|---|
 | Connect to an endpoint of the locket | An operator, a host, a unit |
 | Append to a core topic | By the core's rule for the topic: `declaration` and `job` an operator, `run` a builder, `status`, `progress` and `diagnostic` a host |
-| Append to any other topic; tag a blob | The one unit granted a prefix of it |
+| Append to any other topic, an entry that names a blob included | The one unit granted a prefix of it |
 | Read a topic | An operator, any; a host, the core's; a unit, `declaration` and those it is granted |
 | Fetch a blob by its hash | Any principal |
 | Connect to a unit on an ALPN | Any principal, on an ALPN its grant serves |
@@ -178,7 +178,7 @@ impl Client {
     pub fn topology(&self) -> watch::Receiver<Topology>;
     /// The log: a topic's table, and a batch across topics.
     pub fn log(&self) -> &Log;
-    /// The blob store: fetch by hash, add and tag under the unit's prefixes.
+    /// The blob store: fetch by hash and add; an entry of a `blobs` topic keeps a blob.
     pub fn blobs(&self) -> &blob::Store;
     /// The unit's endpoint, to dial a principal.
     pub fn endpoint(&self) -> &net::Endpoint;
