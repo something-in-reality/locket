@@ -37,7 +37,7 @@ enum Error {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    // The process's one TLS provider, which the edge's and the relay's certificates take.
+    // The process's default TLS provider, for a dependency that builds its configuration on it.
     rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .expect("no provider is installed before `main`'s");

@@ -89,7 +89,7 @@ impl Certificates {
     }
 
     /// Returns the certificates of `names`, each by the ACME configuration `acme` gives it, on
-    /// rustls's default provider.
+    /// aws-lc-rs.
     fn new<'a>(
         names: impl IntoIterator<Item = &'a DnsName>,
         mut acme: impl FnMut(&str) -> AcmeConfig<io::Error>,
@@ -98,7 +98,10 @@ impl Certificates {
         let mut states = Vec::new();
         for name in names {
             let state = acme(name.as_str()).state();
-            let mut config = ServerConfig::builder()
+            let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+            let mut config = ServerConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .expect("aws-lc-rs supports rustls's default protocol versions")
                 .with_no_client_auth()
                 .with_cert_resolver(state.resolver());
             config.alpn_protocols = PROTOCOLS.map(<[u8]>::to_vec).to_vec();

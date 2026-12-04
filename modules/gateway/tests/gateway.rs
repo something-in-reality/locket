@@ -115,7 +115,10 @@ async fn bind() -> TcpListener {
 
 /// Returns the TLS client configuration trusting `roots`.
 fn tls(roots: RootCertStore) -> rustls::ClientConfig {
-    rustls::ClientConfig::builder()
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("aws-lc-rs supports rustls's default protocol versions")
         .with_root_certificates(roots)
         .with_no_client_auth()
 }

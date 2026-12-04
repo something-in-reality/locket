@@ -146,8 +146,8 @@ const METADATA_SERVER: &str = "http://169.254.169.254";
 const METADATA: Duration = Duration::from_secs(10);
 
 /// Returns the instance's id the Compute Engine metadata server at `server` answers, within
-/// [`METADATA`]. reqwest's client takes rustls's process default provider: ring is installed as
-/// it unless one is.
+/// [`METADATA`]. reqwest's client takes rustls's process default provider: aws-lc-rs is
+/// installed as it unless one is.
 ///
 /// # Errors
 ///

@@ -31,21 +31,23 @@ pub(crate) fn agent() -> String {
     format!("locket/{}", identity::VERSION)
 }
 
-/// Installs ring, the tree's one provider, as rustls's process default, which every client of
-/// the providers' APIs and a credential's signing take; a default already installed is kept.
+/// Installs aws-lc-rs, the tree's one provider, as rustls's process default, which the SDKs'
+/// clients and a credential's signing take; a default already installed is kept.
 pub(crate) fn provider() {
     // An error is a default already installed, which stays.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
-/// Returns the client every provider's calls go through: rustls on ring ([`provider()`]) with the
-/// Mozilla roots, each request bounded and naming locket as its agent.
+/// Returns the client every provider's calls go through: rustls on aws-lc-rs with the Mozilla
+/// roots, each request bounded and naming locket as its agent.
 pub(crate) fn client() -> reqwest::Client {
-    provider();
     let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     reqwest::Client::builder()
         .tls_backend_preconfigured(
-            rustls::ClientConfig::builder()
+            rustls::ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .expect("aws-lc-rs supports rustls's default protocol versions")
                 .with_root_certificates(roots)
                 .with_no_client_auth(),
         )
