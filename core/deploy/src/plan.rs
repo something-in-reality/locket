@@ -105,7 +105,8 @@ impl Plan {
         linked: &Linked<'_>,
     ) -> Result<Plan, Refusal> {
         if let Some(plans) = provided.planned() {
-            let requirements = declared.required.unmet(plans);
+            let mut requirements = declared.required.unmet(plans);
+            requirements.retain(|requirement| !driven.satisfies(requirement));
             if !requirements.is_empty() {
                 return Err(Refusal::Unmet {
                     requirements,

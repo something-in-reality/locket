@@ -211,7 +211,7 @@ impl Driver for Cloud {
         }
         Ok(Machines {
             changes,
-            notes: Vec::new(),
+            ..Machines::default()
         })
     }
 

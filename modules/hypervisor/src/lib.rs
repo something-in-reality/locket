@@ -41,7 +41,8 @@ use std::process::Stdio;
 
 use identity::{Credential, Name};
 use provider::{
-    Action, Boot, Change, Driver, Host, Machines, Outcome, Reach, Required, async_trait,
+    Action, Boot, Change, Driver, Host, Machines, Outcome, Reach, Required, Requirement,
+    async_trait,
 };
 use serde::Deserialize;
 use tokio::io::AsyncReadExt as _;
@@ -258,6 +259,11 @@ impl Driver for Hypervisor {
             (host.machine.as_ref()).is_some_and(|machine| machine.kind == Guest::KIND)
         });
         for host in guests {
+            // A guest's ports are reached from its Mac, where nothing stands before them.
+            let ports = Requirement::Ports {
+                host: host.name.clone(),
+            };
+            machines.satisfies.insert(ports);
             let refused = |error: Error| error.of(&host.name);
             let guest = match self.guest(host) {
                 Ok(guest) => guest,

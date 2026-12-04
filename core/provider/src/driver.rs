@@ -1,7 +1,7 @@
 //! [`Driver`]: what makes a host's machine exist and holds it to its table, and [`Existing`], the
 //! driver of one that exists already.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use async_trait::async_trait;
 use identity::{Credential, Name};
@@ -10,7 +10,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use crate::error::{Error, Result};
 use crate::image::Image;
 use crate::plan::{Change, Outcome};
-use crate::required::{Host, Required};
+use crate::required::{Host, Required, Requirement};
 
 /// Makes the machines of one kind exist, and holds them to their hosts' tables: creates, sets in
 /// place, replaces and deletes them.
@@ -66,6 +66,8 @@ pub struct Machines {
     pub changes: BTreeMap<Name, Change>,
     /// What `deploy` prints beside the changes and acts on in no way.
     pub notes: Vec<String>,
+    /// The requirements its machines meet as they are made, with nothing for a provider to do.
+    pub satisfies: BTreeSet<Requirement>,
 }
 
 /// What a machine a driver creates or replaces boots: an image, and the host's credential, placed

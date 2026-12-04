@@ -103,6 +103,17 @@ pub struct Driven<'a> {
     pub plans: Vec<(&'a dyn Driver, Result<Machines>)>,
 }
 
+impl Driven<'_> {
+    /// Returns whether a driver's machines meet `requirement` as they are made.
+    #[must_use]
+    pub fn satisfies(&self, requirement: &provider::Requirement) -> bool {
+        let plans = self.plans.iter().filter_map(|(_, plan)| plan.as_ref().ok());
+        plans
+            .into_iter()
+            .any(|plan| plan.satisfies.contains(requirement))
+    }
+}
+
 impl std::fmt::Debug for Driven<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let plans = (self.plans.iter()).map(|(driver, plan)| (driver.kind(), plan));
