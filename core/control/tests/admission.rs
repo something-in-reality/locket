@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 
 use control::admission::{self, Admission};
 use control::{Declaration, Error, Grant, Prefix, Roles, Topology, Unit};
-use identity::{EndpointId, Host, Locket, Name, Root, Seed};
-use log::{Follower, Topic};
+use identity::{EndpointId, Format as _, Host, Locket, Name, Root, Seed};
+use log::{Authorizer as _, Topic};
 use net::{Admit as _, Alpn};
 
 /// An action of the table, asked of an admission for a principal.
@@ -235,19 +235,37 @@ fn each_principal_is_admitted_to_its_rows_alone() {
     }
 }
 
-// The log's host's successor is the log's host; another store host follows as a replica; no other
-// principal follows. Each endpoint admits a principal on any protocol, and any peer to the
-// handshake alone.
+// A store host follows the log, and no other principal does. Each endpoint admits a principal on
+// any protocol, and any peer to the handshake alone.
 #[test]
 fn followers_and_endpoints_admit_by_the_table() {
     let locket = Fixture::new();
-    let follows = locket.row(|a, p| a.follows(p) == Some(Follower::Successor));
+    let follows = locket.row(Admission::follows);
     assert_eq!(follows, [false, false, true, false, false, false, false]);
     let log = Alpn::from_static("locket/log/1");
     let admits = locket.row(|a, p| a.admits(p, &log));
     assert_eq!(admits, [true, true, true, true, true, true, false]);
     let handshake = locket.row(|a, p| a.admits(p, &admission::ALPN));
     assert_eq!(handshake, [true; 7]);
+}
+
+// A `Declaration` names its first store host to lead the log; a record of another topic, and
+// bytes that are no `Declaration`, name none.
+#[test]
+fn a_declaration_names_its_first_store_host_to_lead_the_log() {
+    let locket: Seed<Locket> = Seed::<Root>::generate().child(&name("home"));
+    let (server, dev): (Seed<Host>, Seed<Host>) =
+        (locket.child(&name("server")), locket.child(&name("dev")));
+    let roles = Roles::new(vec![name("dev"), name("server")]).expect("the roles");
+    let hosts = BTreeMap::from([(name("server"), server.id()), (name("dev"), dev.id())]);
+    let topology = Topology::new(hosts, roles, Vec::new()).expect("a topology");
+    let declaration = Declaration::new(topology, BTreeMap::new()).expect("a declaration");
+    let admission = Admission::new(locket.id());
+    let bytes = declaration.encode();
+    let named = admission.leader(&topic("declaration"), &bytes);
+    assert_eq!(named, Some(EndpointId::from(dev.id())));
+    assert_eq!(admission.leader(&topic("status"), &bytes), None);
+    assert_eq!(admission.leader(&topic("declaration"), b"none"), None);
 }
 
 // An operator is admitted by the locket's signature over its endpoint id alone, and no longer once

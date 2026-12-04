@@ -24,7 +24,7 @@ pub enum Error {
         /// The text offered.
         found: String,
     },
-    /// `store` names no host, whose first holds the log.
+    /// `store` names no host, whose first leads the log.
     #[error("missing host in `store`")]
     NoStore,
     /// `store` names a host twice.
@@ -76,18 +76,24 @@ pub enum Error {
     /// An operator's signature is not the locket's over its endpoint id.
     #[error("signature of operator is not the locket's")]
     Signature(#[source] identity::Error),
-    /// A declaration moves the log while the host that holds it, or the host it names, has no
-    /// `Status` in the log ([`Ref::kept`](crate::fold::Ref::kept)).
-    #[error(
-        "host `{host}` has not reported to the log; deploy with `{held}` first in `store` first, \
-         so `{host}` joins, then name `{named}` first in the next deploy"
-    )]
-    Unreported {
-        /// The host with no `Status`.
+    /// A declaration names first in `store` a host that was no store host, so holds no copy of
+    /// the log ([`Ref::kept`](crate::fold::Ref::kept)).
+    #[error("host `{host}` named first in `store` holds no copy of the log")]
+    Unreplicated {
+        /// The host named first.
         host: Name,
-        /// The log's host in the newest `Declaration`.
-        held: Name,
-        /// The log's host the declaration names.
-        named: Name,
     },
+}
+
+impl Error {
+    /// Returns what the error's reader can do, which follows it as its own `help:` line.
+    #[must_use]
+    pub fn help(&self) -> Option<String> {
+        match self {
+            Error::Unreplicated { host } => Some(format!(
+                "add `{host}` to `store` after the first host and deploy, then name it first"
+            )),
+            _ => None,
+        }
+    }
 }
