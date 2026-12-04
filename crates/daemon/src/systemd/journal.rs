@@ -31,7 +31,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use futures_util::{Stream, StreamExt as _};
-use identity::Backoff;
+use identity::{Backoff, file};
 use iroh::endpoint::Connection;
 use iroh::protocol::{AcceptError, ProtocolHandler};
 use irpc::WithChannels;
@@ -128,11 +128,8 @@ impl Task for Journal {
     /// Always once it ends: the cursor's file failing to read, the journal failing to open, read
     /// or end, an append failing other than by a refusal or the log's bound, and [`Ended`].
     async fn run(&mut self, folds: &mut Folds) -> Result<()> {
-        let after = match fs_err::read_to_string(&self.cursor) {
-            Ok(cursor) => Some(cursor.trim().to_owned()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error.into()),
-        };
+        let after = file::optional(fs_err::read_to_string(&self.cursor))?
+            .map(|cursor| cursor.trim().to_owned());
         let read = Read {
             matches: self.matches.clone(),
             start: after.map_or(Start::Head, Start::After),
@@ -226,7 +223,7 @@ impl Journal {
     fn write(&self, cursor: Option<&str>) -> Result<()> {
         match cursor {
             Some(cursor) => {
-                identity::file::write(&self.cursor, 0o600, |file| {
+                file::write(&self.cursor, 0o600, |file| {
                     file.write_all(cursor.as_bytes())
                 })?;
             }

@@ -14,6 +14,7 @@ use std::path::Path;
 use std::str::FromStr;
 
 use declaration::Locket;
+use identity::file;
 use nix::{Expression, FileSystemObject, FlakeRef, LockFile};
 
 use crate::error::{Error, Result};
@@ -286,10 +287,8 @@ fn path_reference(path: &Path) -> FlakeRef {
 ///
 /// [`Error::Io`] when it fails to read, and [`Error::Lock`] when it fails to parse.
 fn read_lock(path: &Path) -> Result<Option<LockFile>> {
-    let bytes = match fs_err::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.into()),
+    let Some(bytes) = file::optional(fs_err::read(path))? else {
+        return Ok(None);
     };
     serde_json::from_slice(&bytes)
         .map(Some)
@@ -410,11 +409,7 @@ async fn lock(declaration: &Locket, infrastructure: &Path, update: &Update) -> R
     let dir = fs_err::canonicalize(scratch.path())?;
     let path = dir.join(FLAKE);
     let lock_path = dir.join(FLAKE_LOCK);
-    let before = match fs_err::read(&kept) {
-        Ok(bytes) => Some(bytes),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
-    };
+    let before = file::optional(fs_err::read(&kept))?;
     if let Some(bytes) = &before {
         fs_err::write(&lock_path, bytes)?;
     }

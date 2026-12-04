@@ -4,6 +4,7 @@
 //! and never replaces one. `locket new app <NAME>` writes an app's repository at `./<NAME>`, from
 //! `crates/app/template/`.
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -232,14 +233,7 @@ fn chain(top: &Path) -> Result<(PathBuf, PathBuf)> {
 
 /// Writes `contents` to a new file at `path`, refusing one already there.
 fn write(path: &Path, contents: &str) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        fs_err::create_dir_all(parent)?;
-    }
-    let mut file = fs_err::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)?;
-    std::io::Write::write_all(&mut file, contents.as_bytes())
+    identity::file::create_new(path, 0o644, |file| file.write_all(contents.as_bytes()))
         .with_context(|| format!("failed to write `{}`", path.display()))
 }
 
@@ -251,12 +245,6 @@ fn key(path: &Path) -> Result<Option<Seed<Root>>> {
         .with_context(|| format!("failed to read `{}`", path.display()))?
     {
         return Ok(None);
-    }
-    if let Some(parent) = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
-        fs_err::create_dir_all(parent)?;
     }
     let key = Seed::<Root>::create_new(path)
         .with_context(|| format!("failed to create the key at `{}`", path.display()))?;

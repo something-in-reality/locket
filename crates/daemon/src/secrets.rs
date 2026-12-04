@@ -10,7 +10,7 @@
 //! read by the user alone.
 
 use std::fs::Permissions;
-use std::io::{self, Write as _};
+use std::io::Write as _;
 use std::ops::Deref;
 use std::os::unix::fs::{PermissionsExt as _, fchown};
 use std::path::Path;
@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use anyhow::{Context as _, Result, bail};
 use ed25519_dalek::pkcs8::spki::der::pem::LineEnding;
 use ed25519_dalek::pkcs8::{EncodePrivateKey as _, KeypairBytes};
-use identity::{Host, Seed, UserName};
+use identity::{Host, Seed, UserName, file};
 use protocol::process::{RekeyedSecret, Secret, Secrets as Read};
 #[cfg(target_os = "linux")]
 use serde::Deserialize;
@@ -102,10 +102,7 @@ pub(crate) fn open(secrets: &Read, seed: &Seed<Host>, link: &Path) -> Result<()>
     // Beside the link, so the rename stays within the link's filesystem: the generations may be
     // a mount of their own.
     let swapped = link.with_extension("link");
-    match fs_err::remove_file(&swapped) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
-        _ => {}
-    }
+    file::optional(fs_err::remove_file(&swapped))?;
     fs_err::os::unix::fs::symlink(&directory, &swapped)?;
     fs_err::rename(&swapped, link)?;
     for entry in fs_err::read_dir(&generations)? {
@@ -122,7 +119,7 @@ pub(crate) fn open(secrets: &Read, seed: &Seed<Host>, link: &Path) -> Result<()>
 /// `<user>/<name>` in a directory given to the user.
 fn fill(secrets: &Read, seed: &Seed<Host>, directory: &Path) -> Result<()> {
     let write = |path: &Path, plaintext: &[u8], owner: Option<(u32, u32)>| {
-        identity::file::write(path, MODE, |opened| {
+        file::write(path, MODE, |opened| {
             opened.write_all(plaintext)?;
             match owner {
                 Some((uid, gid)) => fchown(&*opened, Some(uid), Some(gid)),

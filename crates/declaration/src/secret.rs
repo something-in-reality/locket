@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
 
@@ -76,10 +77,7 @@ impl Secret {
     ) -> Result<()> {
         let sealed = root.seal(&[self.0.as_bytes()], plaintext);
         let path = workdir.as_ref().join(&self.0);
-        if let Some(parent) = path.parent() {
-            fs_err::create_dir_all(parent)?;
-        }
-        fs_err::write(path, sealed.encode())?;
+        identity::file::write(path, 0o644, |file| file.write_all(&sealed.encode()))?;
         Ok(())
     }
 

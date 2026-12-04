@@ -18,7 +18,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use identity::{EndpointId, Host, Id, Report};
+use identity::{EndpointId, Host, Id, Report, file};
 use iroh_blobs::api::TempTag;
 use iroh_blobs::{Hash, HashAndFormat};
 use log::{Batch, Log, Offset, Record};
@@ -258,10 +258,7 @@ fn unserved(error: &anyhow::Error) -> bool {
 ///
 /// The directory failing to be removed or created.
 fn clear(dir: &Path) -> std::io::Result<()> {
-    match fs_err::remove_dir_all(dir) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
-        _ => {}
-    }
+    file::optional(fs_err::remove_dir_all(dir))?;
     fs_err::create_dir_all(dir)
 }
 
