@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use blob::Store;
-use control::{Closure, Declaration, Folds, Source, Stage, Status};
+use control::{Closure, Declaration, Folds, Stage, Status};
 use identity::{EndpointId, Host, Id};
 use log::server::Server;
 use log::{Log, Record, Writer};
@@ -184,11 +184,7 @@ impl<P: Platform> Converge<P> {
                 let newest = folds.declaration().cloned();
                 folds.next(self.host, &committed, leads).zip(newest)
             };
-            let Some(((system, source), declaration)) = next else {
-                return Ok(());
-            };
-            let Source::Closure(closure) = source else {
-                info!(%system, "no builder of the host's platform");
+            let Some(((system, closure), declaration)) = next else {
                 return Ok(());
             };
             let stores = declaration.payload.topology().stores(self.host);

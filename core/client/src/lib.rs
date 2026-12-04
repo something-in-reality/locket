@@ -230,7 +230,7 @@ impl Builder {
         let (topology, receiver) = watch::channel(topology);
         tokio::spawn(follow(declarations, admission.clone(), topology));
         let blobs = match &self.blobs {
-            Some(dir) => blob::Store::open(dir, &endpoint, None)
+            Some(dir) => blob::Store::open(dir, &endpoint)
                 .await
                 .map_err(Error::Blobs)?,
             None => blob::Store::memory(&endpoint),

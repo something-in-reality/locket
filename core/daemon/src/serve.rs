@@ -1,4 +1,4 @@
-//! [`serve`]: a host's daemon on any platform; and what its endpoints admit ([`Admitted`]).
+//! [`serve`]: a host's daemon on any platform.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -7,12 +7,12 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use control::Folds;
 use control::admission::{self, Admission, Handshake, Principal};
-use identity::{Credential, EndpointId, Host, Id, RelayUrl, SecretKey};
+use identity::{Credential, Host, Id, RelayUrl, SecretKey};
 use iroh::endpoint::Connection;
 use iroh::protocol::{AcceptError, ProtocolHandler};
 use log::Log;
 use log::server::Server;
-use net::{Admit, Alpn};
+use net::Alpn;
 use tokio::sync::{Mutex, watch};
 use tracing::{info, warn};
 
@@ -28,32 +28,17 @@ use crate::{relay, secrets, tags};
 pub const EVENTS: &str =
     "info,noq_proto=error,iroh::protocol=error,iroh_util::connection_pool=warn";
 
-/// The protocols a unit reaches on a host's endpoints: the handshake, the log, the blob store and
-/// its tags. ssh is an operator's and a host's alone.
-const UNITS: [Alpn; 4] = [admission::ALPN, log::ALPN, blob::ALPN, blob::TAG];
+/// The protocols a unit reaches on a host's endpoints beside the handshake: the log, the blob store
+/// and its tags. ssh is an operator's and a host's alone.
+const UNITS: [Alpn; 3] = [log::ALPN, blob::ALPN, blob::TAG];
 
-/// What a host's endpoints admit, by the newest `Declaration` the admission holds: any peer to the
-/// admission handshake, a unit to the protocols units reach ([`UNITS`]), and an operator or a host
-/// to every protocol.
-#[derive(Debug, Clone)]
-pub(crate) struct Admitted(pub(crate) watch::Receiver<Admission>);
-
-impl Admit for Admitted {
-    fn admits(&self, peer: &EndpointId, alpn: &Alpn) -> bool {
-        match self.0.borrow().principal(peer) {
-            None => *alpn == admission::ALPN,
-            Some(Principal::Unit(_)) => UNITS.contains(alpn),
-            Some(Principal::Operator | Principal::Host(_)) => true,
-        }
-    }
-}
-
-/// How the daemon's endpoints bind: on the credential's relay, admitting as [`Admitted`] does,
-/// and under `test-utils` on the settings' network.
+/// How the daemon's endpoints bind: on the credential's relay, admitting by the newest
+/// `Declaration` the admission holds ([`admission::host`], units to [`UNITS`]), and under
+/// `test-utils` on the settings' network.
 #[derive(Debug, Clone)]
 pub(crate) struct Binder {
     relay: Option<RelayUrl>,
-    admitted: Admitted,
+    admitted: watch::Receiver<Admission>,
     #[cfg(feature = "test-utils")]
     network: Option<net::Loopback>,
 }
@@ -61,7 +46,8 @@ pub(crate) struct Binder {
 impl Binder {
     /// Returns the builder of an endpoint under `key`, on any port.
     pub(crate) fn builder(&self, key: SecretKey) -> net::Builder {
-        let builder = net::Builder::new(key, self.relay.clone()).admit(self.admitted.clone());
+        let builder = net::Builder::new(key, self.relay.clone())
+            .admit(admission::host(self.admitted.clone(), UNITS));
         #[cfg(feature = "test-utils")]
         let builder = match &self.network {
             Some(network) => builder.loopback(network),
@@ -108,8 +94,8 @@ fn seated(folds: &control::fold::Ref<'_>, host: Id<Host>, seeded: bool) -> Optio
 /// over, or its seat in the log changes; then ends every task, stops the seat, and shuts the
 /// router down, which closes the blob store.
 ///
-/// The daemon binds the host's endpoint on the credential's relay, admitting as [`Admitted`]
-/// does, and serves on one router admission's handshake, the blob store and its tags, and ssh,
+/// The daemon binds the host's endpoint on the credential's relay, admitting by
+/// [`admission::host`], and serves on one router admission's handshake, the blob store and its tags, and ssh,
 /// whose sshd logs in `config`'s users. A store host, or one whose
 /// configuration carries the log's sealed seed, takes the log's [`Seat`]. Where the platform names
 /// a link for them, the daemon opens `config`'s secrets below it. It tells its service manager it
@@ -135,7 +121,7 @@ pub async fn serve(
     let (admission, admitted) = watch::channel(Admission::new(credential.locket()));
     let binder = Binder {
         relay: credential.relay().cloned(),
-        admitted: Admitted(admitted.clone()),
+        admitted: admitted.clone(),
         #[cfg(feature = "test-utils")]
         network: settings.network.clone(),
     };
@@ -166,7 +152,7 @@ pub async fn serve(
     );
     let (leads, leading) = watch::channel(seat.as_ref().is_some_and(|seat| seat.leads()));
 
-    let store = blob::Store::open(state.join(BLOBS), &endpoint, None).await?;
+    let store = blob::Store::open(state.join(BLOBS), &endpoint).await?;
     let keys = ssh::Keys::from(credential.seed());
     let ssh = ssh::Server::new(state.join(SSH), &keys, &config.users)
         .context("failed to write the sshd files")?;
@@ -323,54 +309,5 @@ impl ProtocolHandler for Ssh {
             _ => info!(%remote, "ssh from an operator"),
         }
         self.0.accept(connection).await
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use control::{Declaration, Grant, Roles, Topology, Unit};
-    use identity::{Names, Root, Seed};
-    use std::collections::BTreeMap;
-
-    use super::*;
-
-    // A host's endpoints admit an operator and a host to every protocol, a unit to the
-    // handshake, the log, the blob store and its tags alone, and a stranger to the handshake
-    // alone.
-    #[test]
-    fn units_reach_the_log_and_the_blob_store_alone() {
-        let root = Seed::<Root>::generate();
-        let names = |host: &str| Names {
-            locket: "dev".parse().expect("a name"),
-            host: host.parse().expect("a name"),
-        };
-        let host = Credential::new(&root, names("dev-3"), None);
-        let runner = host.unit(&"runner".parse().expect("a name"));
-        let unit = Unit {
-            host: host.seed().id(),
-            name: "runner".parse().expect("a name"),
-            id: runner.seed().id(),
-            grant: Grant::default(),
-        };
-        let hosts = BTreeMap::from([("dev-3".parse().expect("a name"), host.seed().id())]);
-        let roles = Roles::new(vec!["dev-3".parse().expect("a name")]).expect("the roles");
-        let topology = Topology::new(hosts, roles, vec![unit]).expect("a topology");
-        let declaration = Declaration::new(topology, BTreeMap::new()).expect("a declaration");
-        let mut admission = Admission::new(host.locket());
-        admission.declare(&declaration);
-        let admitted = Admitted(watch::channel(admission).1);
-
-        let stranger = SecretKey::from_bytes(&[3; 32]).public();
-        let (host, unit) = (
-            EndpointId::from(host.seed().id()),
-            runner.seed().id().into(),
-        );
-        for alpn in [admission::ALPN, log::ALPN, blob::ALPN, blob::TAG, ssh::ALPN] {
-            assert!(admitted.admits(&host, &alpn), "{alpn:?}");
-            let reaches = UNITS.contains(&alpn);
-            assert_eq!(admitted.admits(&unit, &alpn), reaches, "{alpn:?}");
-            let handshake = alpn == admission::ALPN;
-            assert_eq!(admitted.admits(&stranger, &alpn), handshake, "{alpn:?}");
-        }
     }
 }
