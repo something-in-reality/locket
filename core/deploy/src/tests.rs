@@ -9,7 +9,9 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use build::Evaluate;
 use control::job::{Job, Jobs, Run, Runs, State};
-use control::{Build, Change, Closure, Declaration, Folds, Grant, Roles, Statuses, Topology};
+use control::{
+    Build, Change, Closure, Declaration, Folds, Grant, Roles, Status, Statuses, Topology,
+};
 use declaration::{Host, Locket};
 use expect_test::expect;
 use identity::{EndpointId, Name, Root, Seed};
@@ -149,10 +151,11 @@ impl Evaluate for Fake {
 }
 
 /// A driver of the kind `cloud` whose machines exist where `made` names them, each with the size
-/// its table stated.
+/// its table stated, and whose machines of the hosts `away` do not answer.
 #[derive(Debug, Default)]
 pub(crate) struct Cloud {
     pub(crate) made: Mutex<BTreeMap<Name, String>>,
+    pub(crate) away: BTreeSet<Name>,
 }
 
 /// Returns the size `host`'s table of kind `cloud` states.
@@ -179,8 +182,17 @@ impl Driver for Cloud {
             differences,
         };
         let mut changes = BTreeMap::new();
+        let mut unavailable = BTreeMap::new();
         for host in required.hosts.values() {
             let Some(size) = size(host) else { continue };
+            if self.away.contains(&host.name) {
+                let error = provider::Error::Unavailable {
+                    what: host.name.to_string(),
+                    source: Box::new(io::Error::from(io::ErrorKind::TimedOut)),
+                };
+                unavailable.insert(host.name.clone(), Arc::new(error));
+                continue;
+            }
             match made.get(&host.name) {
                 None => changes.insert(
                     host.name.clone(),
@@ -204,6 +216,7 @@ impl Driver for Cloud {
         }
         Ok(Machines {
             changes,
+            unavailable,
             ..Machines::default()
         })
     }
@@ -481,23 +494,58 @@ async fn unanswered_log_plans_every_host_new() {
     );
 }
 
+// Against a log that answered, a host has never reported while the log holds no `Status` of it,
+// and the store host, which answered, never; against a log that did not answer, the store host
+// that leads it has never reported, and no other host is known not to have.
+#[tokio::test]
+async fn unreported_hosts_are_those_the_log_holds_no_status_of() {
+    let planned = Planned::new(&[("a", ""), ("b", ""), ("c", "")]);
+    let declared = planned.declared().await;
+    let b = &declared.hosts[&name("b")];
+    let mut statuses = Statuses::default();
+    statuses.insert(Record {
+        offset: Offset::from(5),
+        time: "2026-11-18T09:01:00Z".parse().expect("a time"),
+        author: EndpointId::from(b.id),
+        payload: Status::new(b.system(), Ok(())),
+    });
+    let mut observed = Observed {
+        log: Some(Folds::of(None, Jobs::default(), Runs::default(), statuses)),
+        held: BTreeMap::new(),
+    };
+    assert_eq!(
+        plan::unreported(&declared, &observed),
+        BTreeSet::from([name("c")])
+    );
+    observed.log = None;
+    assert_eq!(
+        plan::unreported(&declared, &observed),
+        BTreeSet::from([name("a")])
+    );
+}
+
 // A machine its driver plans to create is new, with its system, and boots an image; one it
 // updates is a change of the host beside its system, the change's differences below; one of a
 // host removed from the locket's file is deleted, after the hosts, and asked for. A provider's
 // plan is a section of its own, a line per change and its notes, counted beside the hosts. Against
-// a log that did not answer, the heading says every host is new.
+// a log that did not answer, the heading says every host is new. A machine its driver could not
+// read is skipped, with why, and its host's system declared.
 #[tokio::test]
 async fn machine_changes_print_beside_their_hosts_and_a_provider_in_its_own_section() {
     let planned = Planned::new(&[
         ("a", ""),
         ("web", "machine = { cloud = { size = \"small\" } }"),
         ("db", "machine = { cloud = { size = \"large\" } }"),
+        ("far", "machine = { cloud = { size = \"small\" } }"),
     ]);
     planned.fake.set("web", Declares::new("web 1", &[]));
     planned.fake.set("db", Declares::new("db 1", &[]));
     let declared = planned.declared().await;
     let record = planned.record(&declared);
-    let cloud = Cloud::default();
+    let cloud = Cloud {
+        away: BTreeSet::from([name("far")]),
+        ..Cloud::default()
+    };
     let made = [("db", "small"), ("old", "small")];
     *cloud.made.lock().expect("the machines") = made
         .map(|(host, size)| (name(host), size.to_owned()))
@@ -533,6 +581,14 @@ async fn machine_changes_print_beside_their_hosts_and_a_provider_in_its_own_sect
     let mut observed = observed(Some(record));
     let plan = Plan::new(&declared, &observed, &driven, &provided, &linked).expect("a plan");
     assert_eq!(plan.deletions(), [name("old")]);
+    let skipped = plan
+        .hosts
+        .iter()
+        .filter(|planned| planned.skipped.is_some());
+    assert_eq!(
+        skipped.map(|planned| &planned.host).collect::<Vec<_>>(),
+        [&name("far")]
+    );
     let mut rendered = render::plain(&plan.render(&provided, &Layout::default()));
     observed.log = None;
     let unanswered = Plan::new(&declared, &observed, &driven, &provided, &linked);
@@ -546,6 +602,8 @@ async fn machine_changes_print_beside_their_hosts_and_a_provider_in_its_own_sect
           = a    26.11 (…)
           ~ db   26.11 (…)
                  update `cloud/db` · size: small -> large
+          = far  26.11 (…)
+                 machine skipped: `far` is unavailable: timed out
           + web  new machine (…)
           - old  delete `cloud/old` · deletes its disks
 
@@ -554,7 +612,7 @@ async fn machine_changes_print_beside_their_hosts_and_a_provider_in_its_own_sect
           ✗ dns/example.com/TXT/web  held by locket `other`
           · note: zone `example.com` is held by this account
 
-          1 host new · 1 host changes · 1 host removed · 1 host unchanged · 1 resource new · 2 resources unchanged
+          1 host new · 1 host changes · 1 host removed · 2 hosts unchanged · 1 resource new · 2 resources unchanged
         machines  test · no store host answered within 30s · every host is new"#]]
     .assert_eq(&masked(&rendered));
 
@@ -781,6 +839,32 @@ async fn a_log_moved_to_an_unreplicated_host_and_a_moved_relay_are_refused() {
     assert!(matches!(refused, Err(Refusal::Relay { .. })), "{refused:?}");
 }
 
+// A host whose platform no host runs the unit `builder` on is refused before anything changes,
+// naming the platform: the base image's builder of a host the locket does not name a builder
+// takes no job.
+#[tokio::test]
+async fn a_host_of_a_platform_without_a_builder_is_refused() {
+    let planned = Planned::new(&[("a", ""), ("b", "")]);
+    planned.fake.set("a", Declares::new("a 1", &[]));
+    let declared = planned.declared().await;
+    let refused = Plan::new(
+        &declared,
+        &observed(None),
+        &undriven(),
+        &unprovided(),
+        &Linked::default(),
+    )
+    .map(|_| ());
+    assert!(
+        matches!(
+            &refused,
+            Err(Refusal::Declaration(control::Error::Unbuildable { host, platform: PLATFORM }))
+                if *host == name("a")
+        ),
+        "{refused:?}"
+    );
+}
+
 // `deploy` asks once before a plan that changes something, naming the hosts it reboots and the
 // machines it deletes; `--yes` consents to the plan as printed, and nothing changing asks nothing.
 #[test]
@@ -902,7 +986,7 @@ async fn a_host_line_is_its_phase_and_the_system_it_runs() {
         offset: Offset::from(6),
         time: "2026-11-18T09:05:00Z".parse().expect("a time"),
         author: EndpointId::from(id),
-        payload: control::Status::new(system.clone(), result),
+        payload: Status::new(system.clone(), result),
     };
     let build = record.payload.build(id).expect("the build of `a`").clone();
     fn at<T>(offset: u64, time: jiff::Timestamp, author: EndpointId, payload: T) -> Record<T> {

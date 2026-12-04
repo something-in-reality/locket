@@ -94,6 +94,10 @@ pub struct Required {
     pub locket: Locket,
     /// Its hosts, by name.
     pub hosts: BTreeMap<Name, Host>,
+    /// The hosts that have never reported on the log, whose machines a driver makes again
+    /// ([`Driver::plan`](crate::Driver::plan)).
+    #[serde(default)]
+    pub unreported: BTreeSet<Name>,
 }
 
 impl Required {

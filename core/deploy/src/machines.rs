@@ -8,6 +8,7 @@
 //! builds each image through nix's daemon before anything changes.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 use build::Evaluate;
@@ -161,6 +162,15 @@ impl<'a> Driven<'a> {
     pub fn change(&self, host: &Name) -> Option<&Change> {
         let mut changes = self.changes();
         changes.find_map(|(_, planned, change)| (planned == host).then_some(change))
+    }
+
+    /// Returns why `host`'s machine is skipped: its driver could not read it.
+    #[must_use]
+    pub fn unavailable(&self, host: &Name) -> Option<&Arc<provider::Error>> {
+        let plans = self.plans.iter().filter_map(|(_, plan)| plan.as_ref().ok());
+        plans
+            .into_iter()
+            .find_map(|plan| plan.unavailable.get(host))
     }
 
     /// Returns every driver's notes.

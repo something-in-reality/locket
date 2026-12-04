@@ -246,6 +246,7 @@ pub fn required(
             id: locket.id(),
         },
         hosts,
+        unreported: BTreeSet::new(),
     })
 }
 

@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Seek as _, SeekFrom};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use identity::{Credential, Name};
@@ -25,7 +26,8 @@ use crate::locket::GOOGLE_CLOUD;
 /// [`Driver::plan`] reads the instances the locket's mark carries in every project of
 /// `accounts/google-cloud/` (the instance kind's list): a host's absent instance is created, one that
 /// differs from its table is set in place or, where Compute cannot set the difference, replaced,
-/// and the instance of a host the locket no longer has is deleted, its disks with it.
+/// as is one whose host has never reported ([`Required::unreported`]), and the instance of a
+/// host the locket no longer has is deleted, its disks with it.
 /// [`Driver::apply`] makes the instance from the host's image, kept in the project as
 /// `<locket>-<digest>` once imported, or from the snapshot its table's `restore` names, with the
 /// host's credential on a volume its first boot takes it from; the network, address, firewall
@@ -148,12 +150,13 @@ impl Compute {
     }
 
     /// Returns the change `host`'s instance needs, `held` where a project holds it: created where
-    /// absent, replaced where it is in another project or differs as Compute cannot set, and set in
-    /// place where it differs otherwise.
+    /// absent; replaced where it is in another project, its host is `unreported`, or it differs as
+    /// Compute cannot set; and set in place where it differs otherwise.
     fn change(
         &self,
         host: &Host,
         held: Option<&(String, Held<Instance>)>,
+        unreported: bool,
     ) -> provider::Result<Option<Change>> {
         let (declared, _, _) = self.open(host)?;
         let object = |project: &str| format!("{GOOGLE_CLOUD}/{project}/instance/{}", host.name);
@@ -170,6 +173,16 @@ impl Compute {
                 object: object(&declared.project),
                 differences: vec![
                     format!("project: {project} -> {}", declared.project),
+                    String::from("deletes its disks; the driver makes it again"),
+                ],
+            }));
+        }
+        if unreported {
+            return Ok(Some(Change {
+                action: Action::Replace,
+                object: object(project),
+                differences: vec![
+                    String::from("its host has never reported on the log"),
                     String::from("deletes its disks; the driver makes it again"),
                 ],
             }));
@@ -259,8 +272,23 @@ impl Driver for Compute {
         GOOGLE_CLOUD
     }
 
+    /// Plans each host's instance; while a project does not answer, every host's is unavailable.
     async fn plan(&self, required: &Required) -> provider::Result<Machines> {
-        let (mut instances, notes) = self.instances(&required.hosts).await?;
+        let (mut instances, notes) = match self.instances(&required.hosts).await {
+            Ok(read) => read,
+            Err(error @ provider::Error::Unavailable { .. }) => {
+                let error = Arc::new(error);
+                let ours = (required.hosts.values()).filter(|host| {
+                    (host.machine.as_ref()).is_some_and(|table| table.kind == GOOGLE_CLOUD)
+                });
+                let unavailable = ours.map(|host| (host.name.clone(), Arc::clone(&error)));
+                return Ok(Machines {
+                    unavailable: unavailable.collect(),
+                    ..Machines::default()
+                });
+            }
+            Err(error) => return Err(error),
+        };
         let mut machines = Machines {
             notes,
             ..Machines::default()
@@ -279,7 +307,8 @@ impl Driver for Compute {
                 }
                 continue;
             }
-            if let Some(change) = self.change(host, held.as_ref())? {
+            let unreported = required.unreported.contains(name);
+            if let Some(change) = self.change(host, held.as_ref(), unreported)? {
                 machines.changes.insert(name.clone(), change);
             }
         }
@@ -328,7 +357,10 @@ impl Driver for Compute {
         let (mut instances, _) = self.instances(&required.hosts).await?;
         let held = instances.remove(host.as_str());
         let needed = match declared {
-            Some(declared) => self.change(declared, held.as_ref())?,
+            Some(declared) => {
+                let unreported = required.unreported.contains(host);
+                self.change(declared, held.as_ref(), unreported)?
+            }
             None => held.as_ref().map(|(project, _)| Change {
                 action: Action::Delete,
                 object: format!("{GOOGLE_CLOUD}/{project}/instance/{host}"),

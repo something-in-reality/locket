@@ -180,6 +180,7 @@ fn required(hosts: impl IntoIterator<Item = Host>) -> Required {
             .into_iter()
             .map(|host| (host.name.clone(), host))
             .collect(),
+        unreported: BTreeSet::new(),
     }
 }
 
@@ -312,15 +313,18 @@ async fn a_guest_is_made_from_another_machine_through_its_mac() {
     );
 }
 
-// A guest whose Mac does not answer fails the plan as unavailable, which asking again may
-// mend.
+// A guest whose Mac does not answer is unavailable, which asking again may mend: the plan
+// names it with the error and plans it no change.
 #[tokio::test]
 async fn a_guest_whose_mac_does_not_answer_is_unavailable() {
     let mac = Mac::new();
     let driver = mac.elsewhere(Remote::new(mac.dir.path(), false));
-    let planned = driver.plan(&required([guest()])).await;
+    let planned = driver.plan(&required([guest()])).await.expect("a plan");
+    assert!(planned.changes.is_empty());
+    let dev: Name = "dev".parse().expect("a name");
+    let unavailable = planned.unavailable.get(&dev).map(|error| &**error);
     assert!(
-        matches!(planned, Err(error @ provider::Error::Unavailable { .. }) if error.is_transient())
+        matches!(unavailable, Some(error @ provider::Error::Unavailable { .. }) if error.is_transient())
     );
 }
 

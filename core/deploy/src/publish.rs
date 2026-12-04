@@ -99,6 +99,7 @@ pub async fn publish(
             _ => {}
         }
         let awaited = (plan.hosts.iter())
+            .filter(|planned| planned.skipped.is_none())
             .filter(|planned| borrowed.awaits(planned.id, planned.change, &planned.system))
             .map(|planned| (planned.host.clone(), planned.id))
             .collect();

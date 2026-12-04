@@ -135,11 +135,17 @@ impl Count {
 
 impl FromIterator<Mark> for Count {
     fn from_iter<I: IntoIterator<Item = Mark>>(marks: I) -> Count {
-        let mut count = BTreeMap::new();
+        let mut count = Count(BTreeMap::new());
+        count.extend(marks);
+        count
+    }
+}
+
+impl Extend<Mark> for Count {
+    fn extend<I: IntoIterator<Item = Mark>>(&mut self, marks: I) {
         for mark in marks {
-            *count.entry(mark).or_default() += 1;
+            *self.0.entry(mark).or_default() += 1;
         }
-        Count(count)
     }
 }
 
@@ -463,7 +469,7 @@ pub(crate) fn plans(sections: &[(&Section, &Count, &str)], layout: &Layout) -> S
 }
 
 /// What a `deploy` did, as its last line says: the sections that failed, how each host it waited
-/// for ended, and each change to the accounts.
+/// for ended, a host whose machine it skipped as left, and each change to the accounts.
 #[derive(Debug, Default)]
 pub(crate) struct Summary {
     pub(crate) failed: BTreeSet<&'static str>,
@@ -473,14 +479,14 @@ pub(crate) struct Summary {
 
 impl Display for Summary {
     /// Writes `<mark> <counts>`: failed when a section, a host or a change failed, in progress
-    /// when a host is, and done otherwise; then each section that failed and each count that is
-    /// not zero, or `no changes`; as `✓ 2 hosts running · 5 changes`.
+    /// when a host is pending or skipped, and done otherwise; then each section that failed and
+    /// each count that is not zero, or `no changes`; as `✓ 2 hosts running · 5 changes`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (hosts, changes) = (&self.hosts, &self.changes);
         let failures = hosts.of(Mark::Failed) + changes.of(Mark::Failed);
         let mark = if !self.failed.is_empty() || failures > 0 {
             Mark::Failed
-        } else if hosts.of(Mark::Working) > 0 {
+        } else if hosts.of(Mark::Working) + hosts.of(Mark::Left) > 0 {
             Mark::Working
         } else {
             Mark::Done
@@ -490,6 +496,7 @@ impl Display for Summary {
             counted(changes.of(Mark::Failed), "change", " failed"),
             counted(hosts.of(Mark::Done), "host", " running"),
             counted(hosts.of(Mark::Working), "host", " pending"),
+            counted(hosts.of(Mark::Left), "host", " skipped"),
             counted(changes.of(Mark::Done), "change", ""),
             counted(changes.of(Mark::Left), "change", " left"),
         ];
@@ -1042,6 +1049,32 @@ mod tests {
               (empty)
         "#]]
         .assert_eq(&rendered.concat());
+    }
+
+    // A deploy's last line is failed while anything failed, in progress while a host is pending
+    // or its machine skipped, and done otherwise, with each count that is not zero.
+    #[test]
+    fn a_summary_counts_hosts_and_changes() {
+        let summary = |failed: &[&'static str], hosts: &[Mark], changes: &[Mark]| Summary {
+            failed: failed.iter().copied().collect(),
+            hosts: hosts.iter().copied().collect(),
+            changes: changes.iter().copied().collect(),
+        };
+        let summaries = [
+            summary(&[], &[], &[]),
+            summary(&[], &[Mark::Done, Mark::Done], &[Mark::Done, Mark::Left]),
+            summary(&[], &[Mark::Done, Mark::Working], &[]),
+            summary(&[], &[Mark::Done, Mark::Left], &[]),
+            summary(&["accounts"], &[Mark::Failed, Mark::Done], &[Mark::Failed]),
+        ];
+        let rendered: Vec<String> = summaries.iter().map(ToString::to_string).collect();
+        expect_test::expect![[r#"
+            ✓ no changes
+            ✓ 2 hosts running · 1 change · 1 change left
+            … 1 host running · 1 host pending
+            … 1 host running · 1 host skipped
+            ✗ accounts failed · 1 host failed · 1 change failed · 1 host running"#]]
+        .assert_eq(&plain(&rendered.join("\n")));
     }
 
     #[test]

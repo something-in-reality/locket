@@ -2,6 +2,7 @@
 //! driver of one that exists already.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use identity::{Credential, Name};
@@ -24,14 +25,18 @@ pub trait Driver: Send + Sync {
 
     /// Reads the machines of its kind and returns the change each needs, by host.
     ///
+    /// A host whose machine cannot be read because what holds it does not answer is named in
+    /// [`Machines::unavailable`] and planned no change, and the other hosts are planned.
+    ///
     /// The machine of a host of `required` whose `machine` is of this kind is created where
-    /// absent, and set in place or replaced where it differs from its table. A machine that
-    /// carries the mark of `required`'s locket, of a host `required` no longer has, is deleted.
+    /// absent, and set in place or replaced where it differs from its table. A driver that
+    /// replaces machines replaces that of a host of [`Required::unreported`], which boots its
+    /// image again. A machine that carries the mark of `required`'s locket, of a host `required`
+    /// no longer has, is deleted.
     ///
     /// # Errors
     ///
-    /// [`Error::Unavailable`] when what holds the machines does not answer, [`Error::Refused`]
-    /// when it or a host's table refuses the read.
+    /// [`Error::Refused`] when what holds the machines or a host's table refuses the read.
     async fn plan(&self, required: &Required) -> Result<Machines>;
 
     /// Makes `change`, which [`Driver::plan`] planned for `host`'s machine, and returns how it
@@ -87,10 +92,13 @@ pub enum Stage {
 }
 
 /// The machines of a driver's kind, as it plans them.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Default)]
 pub struct Machines {
     /// The change of each machine that needs one, by its host.
     pub changes: BTreeMap<Name, Change>,
+    /// The hosts whose machines the driver could not read, what holds them not answering
+    /// ([`Error::Unavailable`]), each with that error: `deploy` skips their machines.
+    pub unavailable: BTreeMap<Name, Arc<Error>>,
     /// What `deploy` prints beside the changes and acts on in no way.
     pub notes: Vec<String>,
     /// The requirements its machines meet as they are made, with nothing for a provider to do.
@@ -196,9 +204,10 @@ mod tests {
                 id: Seed::<Root>::generate().child(&name("dev")).id(),
             },
             hosts: BTreeMap::from([(host.name.clone(), host.clone())]),
+            unreported: BTreeSet::new(),
         };
         let planned = driver.plan(&required).await.expect("the plan");
-        assert_eq!(planned, Machines::default());
+        assert!(planned.changes.is_empty() && planned.unavailable.is_empty());
         let reached = driver.reach(&host).await;
         assert!(
             matches!(&reached, Err(Error::Unreachable { host: unreachable }) if *unreachable == host.name),

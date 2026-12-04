@@ -1,7 +1,7 @@
 //! What the tests build a locket's requirements and its accounts from: a known key, account files
 //! from TOML, and a [`Required`] host by host.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use identity::{Name, Root, Seed};
 use provider::{Locket, Required, Requirements, Table};
@@ -58,6 +58,7 @@ pub(crate) fn required(root: &Seed<Root>, name: &str) -> Required {
             name,
         },
         hosts: BTreeMap::new(),
+        unreported: BTreeSet::new(),
     }
 }
 

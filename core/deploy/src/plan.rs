@@ -1,6 +1,9 @@
 //! [`Plan`]: what a declaration changes against what a run observed, decided purely, and what
 //! `diff` prints of it.
 
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
 use control::{Change, Declaration, fold::Ref};
 use identity::{Host, Id, Name};
 use log::Record;
@@ -35,7 +38,7 @@ impl Against {
 }
 
 /// How one host's system and machine change.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct HostPlan {
     /// The host.
     pub host: Name,
@@ -47,13 +50,17 @@ pub struct HostPlan {
     pub system: System,
     /// The change its driver planned of its machine.
     pub machine: Option<provider::Change>,
+    /// Why its machine is skipped: its driver could not read it, what holds it not answering
+    /// ([`provider::Machines::unavailable`]). Its system is declared, and `deploy` does not wait
+    /// for it.
+    pub skipped: Option<Arc<provider::Error>>,
     /// What differs from the held system's configuration, where this machine holds it.
     pub changes: Vec<String>,
 }
 
 /// What a declaration changes: each host's system and machine against the log's newest
 /// `Declaration`, the hosts that reboot into theirs, and what `diff` notes beside them.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Plan {
     /// The locket's name.
     pub locket: Name,
@@ -87,12 +94,33 @@ pub fn made(declared: &Declared, linked: &Linked<'_>) -> Result<(), Refusal> {
     }
 }
 
+/// Returns the hosts of `declared` that have never reported on the log as `observed` read it,
+/// whose machines their drivers make again ([`provider::Required::unreported`]).
+///
+/// Where the log answered, a host has reported once it holds a `Status` of it, which its daemon
+/// appends as the newest `Declaration` names it; a store host is never among them, as one
+/// answered. Where no store host answered, the host that leads the log is, and no other: no log
+/// tells it from one that led a log and does not answer.
+#[must_use]
+pub fn unreported(declared: &Declared, observed: &Observed) -> BTreeSet<Name> {
+    let topology = &declared.topology;
+    let Some(folds) = &observed.log else {
+        return BTreeSet::from([topology.roles().log().clone()]);
+    };
+    let folds = folds.borrow();
+    let hosts = (declared.hosts.iter())
+        .filter(|(_, host)| !topology.stores(host.id) && folds.statuses().get(host.id).is_none());
+    hosts.map(|(name, _)| name.clone()).collect()
+}
+
 impl Plan {
     /// Returns the plan of `declared` against `observed`, with `driven`'s plans of the machines
     /// and `provided`'s of the providers `linked`.
     ///
     /// # Errors
     ///
+    /// - [`Refusal::Declaration`] if a host's platform has no builder: no host of that platform
+    ///   runs the unit `builder` ([`control::Topology::buildable`]).
     /// - [`Refusal::Unmet`] if every provider planned and a requirement none satisfies remains.
     /// - [`Refusal::Relay`] if the declared relay differs from the newest `Declaration`'s.
     /// - [`Refusal::Declaration`] if the newest `Declaration` refuses the topology
@@ -104,6 +132,8 @@ impl Plan {
         provided: &Provided<'_>,
         linked: &Linked<'_>,
     ) -> Result<Plan, Refusal> {
+        let platforms = (declared.hosts.values()).map(|host| (host.id, host.platform));
+        declared.topology.buildable(&platforms.collect())?;
         if let Some(plans) = provided.planned() {
             let mut unmet = declared.required.unmet(plans.iter().map(|(_, plan)| *plan));
             unmet.retain(|requirement| !driven.satisfies(requirement));
@@ -127,6 +157,7 @@ impl Plan {
         let mut plan = Plan::against(declared, observed, folds.as_ref())?;
         for planned in &mut plan.hosts {
             planned.machine = driven.change(&planned.host).cloned();
+            planned.skipped = driven.unavailable(&planned.host).cloned();
         }
         let orphans = (driven.changes())
             .filter(|(_, host, _)| !plan.hosts.iter().any(|planned| planned.host == **host));
@@ -188,6 +219,7 @@ impl Plan {
                 change,
                 system,
                 machine: None,
+                skipped: None,
                 changes,
             });
         }
@@ -202,6 +234,7 @@ impl Plan {
                     change: Change::Removed,
                     system,
                     machine: None,
+                    skipped: None,
                     changes: Vec::new(),
                 })
             })
@@ -301,10 +334,20 @@ pub fn line(planned: &HostPlan) -> Line {
         _ => Detail::Text(version(&planned.host, &planned.system)),
     };
     let line = Line::new(mark, planned.host.as_str().into()).with(detail);
-    match planned.machine.as_ref().map(machine) {
+    let line = match planned.machine.as_ref().map(machine) {
         Some(items) if !items.is_empty() => line.with(Detail::Items(items)),
         _ => line,
+    };
+    match &planned.skipped {
+        Some(error) => line.with(Detail::Text(skipped(error))),
+        None => line,
     }
+}
+
+/// Returns why a host's machine is skipped, as its line and the run's result say it.
+#[must_use]
+pub fn skipped(error: &provider::Error) -> String {
+    format!("machine skipped: {}", identity::Report::new(error))
 }
 
 /// Returns the items of a machine's `change`: what it does to the driver's object, but for a

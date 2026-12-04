@@ -384,22 +384,30 @@ impl Planned<'_> {
 }
 
 impl<'a> Deploy<'a> {
-    /// Plans the locket against what `reach` reaches: evaluates it, observes the log while each
-    /// driver and each provider plans, and decides the plan.
+    /// Plans the locket against what `reach` reaches: evaluates it, observes the log and then
+    /// plans each driver with the hosts that never reported ([`plan::unreported`]) while each
+    /// provider plans, and decides the plan.
     ///
     /// # Errors
     ///
     /// Evaluation failing, the log refusing the operator, and a [`Refusal`].
     pub async fn plan(&self, reach: &Reach) -> Result<Planned<'a>> {
-        let declared = evaluate::evaluate(self.locket, self.root, self.evaluate).await?;
+        let mut declared = evaluate::evaluate(self.locket, self.root, self.evaluate).await?;
         plan::made(&declared, self.linked)?;
-        let required = &declared.required;
-        let (observed, driven, provided) = tokio::join!(
-            observe::observe(reach, Path::new(&self.nix)),
-            machines::plan(&self.linked.drivers, required),
-            provide::plan(&self.linked.providers, required),
-        );
-        let plan = Plan::new(&declared, &observed?, &driven, &provided, self.linked)?;
+        let driving = async {
+            let observed = observe::observe(reach, Path::new(&self.nix)).await?;
+            let required = provider::Required {
+                unreported: plan::unreported(&declared, &observed),
+                ..declared.required.clone()
+            };
+            let driven = machines::plan(&self.linked.drivers, &required).await;
+            anyhow::Ok((observed, required, driven))
+        };
+        let provided = provide::plan(&self.linked.providers, &declared.required);
+        let (driving, provided) = tokio::join!(driving, provided);
+        let (observed, required, driven) = driving?;
+        declared.required = required;
+        let plan = Plan::new(&declared, &observed, &driven, &provided, self.linked)?;
         Ok(Planned {
             declared,
             driven,
@@ -554,6 +562,12 @@ impl<'a> Deploy<'a> {
         let published = publish::publish(reach, &declared, &plan, &mut daemon, &changed).await?;
         let waited = follow::follow(reach, &published, &changed, &layout, interrupt.recv()).await?;
         summary.hosts = waited.marks;
+        let skipped = (plan.hosts.iter())
+            .filter_map(|planned| Some((&planned.host, planned.skipped.as_deref()?)));
+        for (host, error) in skipped {
+            anstream::eprintln!("warning: host `{host}`: {}", plan::skipped(error));
+            summary.hosts.extend([Mark::Left]);
+        }
         eprintln!("{summary}");
         let exit = waited.exit;
         Ok(match exit {
@@ -562,6 +576,7 @@ impl<'a> Deploy<'a> {
             {
                 Exit::Failed
             }
+            Exit::Converged if summary.hosts.of(Mark::Left) > 0 => Exit::Unfinished,
             exit => exit,
         })
     }

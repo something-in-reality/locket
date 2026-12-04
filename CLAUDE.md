@@ -237,6 +237,12 @@ machine it runs on, and opened on another machine it takes a new log id before i
 the first offset. Each host then reconciles to the newest `Declaration` the restored log holds,
 which may be older than the system it runs; the next `deploy` brings them forward.
 
+A made machine whose host has never reported, the log holding no `Status` of it, is replaced by
+the next `deploy`, as is the first store host's while no store host answers the log; a store host
+is never replaced this way while the log answers. A store host that led a log and does not answer
+is told from one that never led by nothing the operator reads, so its replacement is shown in the
+plan and asked for like any other.
+
 ## The blob store
 
 The blob store is iroh-blobs' own store on a host's disk (`blob::Store`), served on `blob::ALPN`,
@@ -368,8 +374,8 @@ Each host's toplevel links `configuration.json` (`build::System`): `units`, `req
 `modules`, `users`, `files`, `secrets`, `user-secrets`, `inputs`, `sources`, and on NixOS `mounts`
 and `persistence`. A refusal is an assertion, evaluated by the toplevel and `configuration.json`
 alike: a unit name or prefix out of its grammar, two units of one service, an ingress to a unit the
-host lacks, an ingress or a relay no host implements, a host whose platform no builder has, a
-record of the public key of no `ed25519` secret, and each module's own. A module's evaluation
+host lacks, an ingress or a relay no host implements, a record of the public key of no `ed25519`
+secret, and each module's own. A module's evaluation
 checks are `modules/<module>/nix/checks.nix`.
 
 ## What is outside the locket: `provider`
@@ -408,6 +414,10 @@ pub trait Sessions: Send + Sync {
   has that carries the locket's mark; a machine it creates or replaces boots an `Image` stamped
   with the host's credential (`Boot`), reporting each `Stage` it enters. `provider::Existing` is
   the core's driver of a machine that exists already.
+- A driver that replaces machines replaces that of a host of `Required::unreported`, one that has
+  never reported on the log (`deploy::plan::unreported`), so it boots the base image again.
+- A host whose machine a driver cannot read, what holds it not answering, is in
+  `Machines::unavailable` with that `provider::Error`, and the driver plans the other hosts.
 - A driver that acts on another host of the locket does so through `provider::Sessions`, which
   `bin/locket` implements over `locket ssh`'s sessions, as libvirt's `qemu+ssh` reaches a remote
   hypervisor.
@@ -489,12 +499,13 @@ binaries: the operator's holds no switch and a host's no evaluation.
 
 ## Hosts
 
-Every host runs `locket-daemon`. It joins with the host's `Credential<Host>`; on one router serves
-the admission handshake, the blob store, SSH, and on a store host the log; on a store host holds
-its seat in the log, leading or following it and keeping what its copy names; folds the log and
-converges the host to the newest `Declaration`; and appends `Status` and `Progress`. A daemon whose
-seat the newest `Declaration` changes ends, to start again with it. Its state directory is its
-alone: the log, the blob store, the sshd files, the trial and the journal's cursor.
+Every host runs `locket-daemon`, on NixOS once `network-online.target` is reached. It joins with the
+host's `Credential<Host>`; on one router serves the admission handshake, the blob store, SSH, and on
+a store host the log; on a store host holds its seat in the log, leading or following it and keeping
+what its copy names; folds the log and converges the host to the newest `Declaration`; and appends
+`Status` and `Progress`. A daemon whose seat the newest `Declaration` changes ends, to start again
+with it. Its state directory is its alone: the log, the blob store, the sshd files, the trial and
+the journal's cursor.
 
 Before a unit's service starts, the opener places the host's secrets and each unit's
 `Credential<Unit>` at `units/<unit>`: on NixOS `locket-daemon secrets`, run by
@@ -522,22 +533,24 @@ which systemd and NixOS create at boot, lose nothing.
 
 ### Build jobs
 
-A build is a job, one path: `deploy` submits each host's system as a `control::Job` per
-platform, which one builder of that platform takes and runs. A
-builder runs as many jobs at once as nix's `max-jobs`, first those it took and has yet to finish,
-and takes the oldest open job of its platform with a `Taken` run conditional on the `run` topic's
-newest record. For each target in turn it installs the `.drv` closure unless nix's store holds the
-output or the `.drv`, and builds through the nix daemon, appending a `Progress` run at once and at
-most every two seconds; it then adds the log and each output's closure to its blob store and
-appends the `Finished` run, which names them. A `Declaration` with a host whose platform no
-builder has is refused, as is a job for such a platform (`control::Job::submit`). No host builds
+A build is a job, one path: `deploy` submits each host's system as a `control::Job` per platform,
+which one builder of that platform takes and runs: a host whose system sets `locket.builder.enable`,
+the first to append its `Taken` run. A builder runs as many jobs at once as nix's `max-jobs`, first
+those it took and has yet to finish, and takes the oldest open job of its platform with a `Taken`
+run conditional on the `run` topic's newest record. For each target in turn it installs the `.drv`
+closure unless nix's store holds the output or the `.drv`, and builds through the nix daemon,
+appending a `Progress` run at once and at most every two seconds; it then adds the log and each
+output's closure to its blob store and appends the `Finished` run, which names them. A `Declaration`
+with a host whose platform no builder has is refused (`control::Topology::buildable`), by `deploy`
+before anything changes, as is a job for such a platform (`control::Job::submit`). No host builds
 outside a job.
 
 ### How a machine comes to exist
 
 A Mac by `deploy` on it; any other by the driver of its machine's kind. A NixOS host a driver makes
-boots the base image of its platform, which runs the daemon and the builder, and converges from
-the log: its builder builds its system once the newest `Declaration` names it. A new locket's
+boots the base image of its platform, which runs the daemon and the builder, and converges from the
+log: its builder takes jobs once the newest `Declaration` names it a builder, its system setting
+`locket.builder.enable`; a host that is none waits for a builder of its platform. A new locket's
 first store host boots it too and leads a new log from it, reached through n0's relays until the
 edge serves the locket's. An image carries no credential until the driver stamps the host's onto a
 copy's ESP (`provider::Image::stamp`). Each stage of a change, building an image, writing or
@@ -599,8 +612,8 @@ may lack mail accepted in the seconds before.
 | Stage | Does |
 |---|---|
 | `evaluate` | Each host's system, the topology, the requirements, and the notes of the files: a user missing a secret `locket.secrets` names, a secret no host reads, an entry nothing names (`Declared`) |
-| `observe` | The log's folds and the systems the newest `Declaration` names (`Observed`) |
-| `machines` | Each driver's plan of its machines (`Driven`), the images the created and replaced ones boot, each change made with its stages, and the consoles of the machines it changed (`Changed`) |
+| `observe` | The log's folds and the systems the newest `Declaration` names (`Observed`), and the hosts that never reported on it |
+| `machines` | Each driver's plan of its machines once the log is observed (`Driven`), the images the created and replaced ones boot, each change made with its stages, and the consoles of the machines it changed (`Changed`) |
 | `provide` | Each provider's plan against the requirements (`Provided`), and its apply |
 | `plan` | Pure: one line per host against the newest `Declaration`, its machine's change beside it, and the refusals (`Plan::new`) |
 | `publish` | The `Declaration`, the unbuilt systems as jobs, and each closure served until a store host holds it |
@@ -612,8 +625,10 @@ may lack mail accepted in the seconds before.
    as printed, reboots and deletions included, and with no terminal and no `--yes` it is refused.
 2. Before anything changes it refuses (`deploy::Refusal`): a requirement no linked provider
    satisfies and a machine kind no linked driver makes, each naming its cargo feature; a driver
-   that fails to plan; a `Declaration` the log's newest refuses, among them a log moved to a host
-   that held none of it; a relay other than the newest `Declaration`'s.
+   that fails to plan; a host whose platform no builder has; a `Declaration` the log's newest
+   refuses, among them a log moved to a host that held none of it; a relay other than the newest
+   `Declaration`'s. A machine its driver could not read is skipped, with why, on its plan line and
+   after the run; its host's system is declared and not waited for, and the run exits 75.
 3. It builds the images of the machines it creates or replaces, deletes machines, applies each
    provider's plan, then creates, updates and replaces machines.
 4. It publishes: appends the `Declaration` conditional on the newest one it planned against

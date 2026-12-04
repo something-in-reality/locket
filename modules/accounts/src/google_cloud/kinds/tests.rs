@@ -1162,6 +1162,41 @@ async fn the_driver_plans_an_instance_against_its_table() {
     );
 }
 
+// The instance of a host that has never reported is replaced, though it is as its table states;
+// once the host has reported, it is left.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_instance_of_a_host_that_never_reported_is_replaced() {
+    use ::provider::Driver as _;
+    let server = MockServer::start().await;
+    let ours = mark(&dev());
+    serve_instances(
+        &server,
+        json!([held_named("dev-forge", Some(&ours))]),
+        json!([held_disk("dev-forge", Some(&ours), &[], None)]),
+    )
+    .await;
+    let mut required = new_forge(NEW);
+    let compute = driver(&server, &fake::Project::default(), &required).await;
+    let reported = compute.plan(&required).await.expect("a plan");
+    assert!(reported.changes.is_empty());
+
+    let forge = test_utils::name("forge");
+    required.unreported.insert(forge.clone());
+    let unreported = compute.plan(&required).await.expect("a plan");
+    let replace = ::provider::Change {
+        action: ::provider::Action::Replace,
+        object: String::from("google-cloud/acme-infra/instance/forge"),
+        differences: vec![
+            String::from("its host has never reported on the log"),
+            String::from("deletes its disks; the driver makes it again"),
+        ],
+    };
+    assert_eq!(
+        unreported.changes.into_iter().collect::<Vec<_>>(),
+        [(forge, replace)]
+    );
+}
+
 // The driver makes an instance of an image the project keeps by staging the host's volume alone
 // and creating the instance on the locket's network and the host's address.
 #[tokio::test(flavor = "multi_thread")]

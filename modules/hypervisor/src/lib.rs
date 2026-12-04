@@ -159,6 +159,27 @@ impl Hypervisor {
         }
     }
 
+    /// Plans the guest `host` on its Mac: its creation where its disk is absent, else the note
+    /// of how its file differs from its table, if it does.
+    async fn plan_guest(&self, host: &Host) -> provider::Result<Planned> {
+        let (guest, mac) = self.guest(host)?;
+        if !mac.exists().await? {
+            return Ok(Planned::Create(Change {
+                action: Action::Create,
+                object: format!("hypervisor/{}/guest/{}", guest.host, host.name),
+                differences: Vec::new(),
+            }));
+        }
+        let differences = mac.file().await?.differences(&guest);
+        Ok(Planned::Held((!differences.is_empty()).then(|| {
+            format!(
+                "guest `{}` differs from its table until its Mac's system writes its file: {}",
+                host.name,
+                differences.join(", ")
+            )
+        })))
+    }
+
     /// Returns the guest `host` is, and its Mac.
     ///
     /// # Errors
@@ -179,6 +200,13 @@ impl Hypervisor {
         };
         Ok((guest, mac))
     }
+}
+
+/// A guest as [`Hypervisor::plan_guest`] plans it: created, or held with the note of how its
+/// file differs from its table.
+enum Planned {
+    Create(Change),
+    Held(Option<String>),
 }
 
 /// Returns the name of the Mac whose host name is `nodename`: its first label, lowercase, less
@@ -572,6 +600,7 @@ impl Driver for Hypervisor {
 
     /// Plans each guest of `required` on its Mac: one whose disk is absent is created, and a
     /// difference between its file and its table is a note, as the Mac's system writes the file.
+    /// A guest whose Mac does not answer is unavailable.
     async fn plan(&self, required: &Required) -> provider::Result<Machines> {
         let mut machines = Machines::default();
         let guests = required.hosts.values().filter(|host| {
@@ -583,23 +612,18 @@ impl Driver for Hypervisor {
                 host: host.name.clone(),
             };
             machines.satisfies.insert(ports);
-            let (guest, mac) = self.guest(host)?;
-            if !mac.exists().await? {
-                let change = Change {
-                    action: Action::Create,
-                    object: format!("hypervisor/{}/guest/{}", guest.host, host.name),
-                    differences: Vec::new(),
-                };
-                machines.changes.insert(host.name.clone(), change);
-                continue;
-            }
-            let differences = mac.file().await?.differences(&guest);
-            if !differences.is_empty() {
-                machines.notes.push(format!(
-                    "guest `{}` differs from its table until its Mac's system writes its file: {}",
-                    host.name,
-                    differences.join(", ")
-                ));
+            match self.plan_guest(host).await {
+                Ok(Planned::Create(change)) => {
+                    machines.changes.insert(host.name.clone(), change);
+                }
+                Ok(Planned::Held(Some(note))) => machines.notes.push(note),
+                Ok(Planned::Held(None)) => {}
+                Err(error @ provider::Error::Unavailable { .. }) => {
+                    machines
+                        .unavailable
+                        .insert(host.name.clone(), Arc::new(error));
+                }
+                Err(error) => return Err(error),
             }
         }
         Ok(machines)
