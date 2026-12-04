@@ -2,6 +2,7 @@
 
 use std::ops::Range;
 
+use identity::EndpointId;
 use irpc::channel::{mpsc, oneshot};
 use irpc::rpc_requests;
 use serde::{Deserialize, Serialize};
@@ -28,25 +29,29 @@ pub(crate) enum Protocol {
         /// The id of the log the subscriber followed, if any.
         log: Option<u128>,
     },
-    /// Follows the log from `from`.
+    /// Follows the store's copy of the log from `from`.
     ///
-    /// The log answers [`Followed::Opened`], or [`Followed::Refused`] if the endpoint does not
-    /// follow it, then sends every record from
-    /// `from` in offset order, new records as they are stored. Once the log has ended on its
-    /// store, it sends [`Followed::End`] after its last record, and the follower answers with the
-    /// end once it leads from it. A store failure ends the stream.
-    #[rpc(tx = mpsc::Sender<Followed>, rx = mpsc::Receiver<Offset>)]
+    /// The store answers [`Followed::Opened`], or [`Followed::Refused`] if the endpoint does not
+    /// follow the log, then sends every record from `from` in offset order, [`Followed::Live`]
+    /// once it has sent each it held when the stream opened, and new records as they are stored.
+    /// A store failure ends the stream.
+    #[rpc(tx = mpsc::Sender<Followed>)]
     #[wrap(Follow)]
     Follow {
         /// The first offset the follower reads.
         from: Offset,
     },
+    /// Asks for the store's newest record naming a leader, which any principal may.
+    #[rpc(tx = oneshot::Sender<Option<Named>>)]
+    #[wrap(Leader)]
+    Leader,
     /// Commits a batch: every record or none.
     ///
     /// The log answers [`Committed::Stored`] once every record is stored, at consecutive
     /// offsets in the batch's order, [`Committed::Conflict`] if a conditional record's topic
-    /// holds a record at or after its end, or [`Committed::Refused`] if the batch is empty or the
-    /// author does not write a record's topic. A store failure ends the request unanswered.
+    /// holds a record at or after its end, [`Committed::Refused`] if the batch is empty or the
+    /// author does not write a record's topic, or [`Committed::NotLeader`] if the store takes no
+    /// append. A store failure ends the request unanswered.
     #[rpc(tx = oneshot::Sender<Committed>)]
     #[wrap(Commit)]
     Commit {
@@ -81,6 +86,18 @@ pub(crate) enum Committed {
     },
     /// The batch is refused, for the reason given.
     Refused(String),
+    /// Nothing is stored: the store takes no append, and names the leader its newest record
+    /// naming one names, if any.
+    NotLeader(Option<EndpointId>),
+}
+
+/// A record naming a leader: its offset, and the leader it names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Named {
+    /// The record's offset.
+    pub(crate) at: Offset,
+    /// The leader it names.
+    pub(crate) leader: EndpointId,
 }
 
 /// What a subscription carries.
@@ -102,13 +119,17 @@ pub(crate) enum Item {
 /// What a follower's stream carries.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Followed {
-    /// The stream follows the log of this id.
-    Opened(u128),
+    /// The stream follows the log of this id, from a store that leads it if `leads`.
+    Opened {
+        /// The log's id.
+        log: u128,
+        /// Whether the store leads the log.
+        leads: bool,
+    },
     /// The stream is refused, for the reason given.
     Refused(String),
     /// A record of the topic named, its payload encoded.
-    Record(String, Record<Vec<u8>>),
-    /// The log has ended on the leader's store at this offset, after the last record sent; the
-    /// follower leads from it.
-    End(Offset),
+    Record(Topic, Record<Vec<u8>>),
+    /// Every record the log held when the stream opened has been sent; live records follow.
+    Live,
 }

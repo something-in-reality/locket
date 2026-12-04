@@ -1,11 +1,13 @@
 //! [`Store`], the log's records in fjall.
 //!
 //! One keyspace per topic holds its records, keyed by big-endian offset; a meta keyspace holds the
-//! log's id and the store's [`Mode`]. One writer thread assigns offsets, stamps times, checks
-//! conditional records, ingests a leader's records, changes the mode, and writes each group of
-//! queued writes in one fjall write batch, synced once. A batch a writer commits sits whole in one
-//! group, and fjall writes the group to its journal as one entry, recovered whole or not at all:
-//! no crash stores part of a batch. A failed commit stops the thread, as fjall refuses every
+//! log's id, the store's [`Role`] and its newest record naming a leader. One writer
+//! thread assigns offsets, stamps times, checks conditional records, ingests a leader's records,
+//! changes the role, and writes each group of queued writes in one fjall write batch, synced once.
+//! A batch a writer commits sits whole in one group, and fjall writes the group to its journal as
+//! one entry, recovered whole or not at all: no crash stores part of a batch. A record naming
+//! another leader is stored in the batch that stops the store's appends, so the leader it names
+//! finds the log's end at that record. A failed commit stops the thread, as fjall refuses every
 //! later write.
 
 use std::collections::HashMap;
@@ -21,11 +23,11 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot, watch};
 use tracing::error;
 
-use crate::MAX_TOPIC;
 use crate::error::{Error, Result};
 use crate::offset::Offset;
-use crate::protocol::Committed;
+use crate::protocol::{Committed, Named};
 use crate::record::Record;
+use crate::topic::{MAX_TOPIC, Topic};
 
 /// The keyspace that holds the log's id.
 const META: &str = "meta";
@@ -39,8 +41,8 @@ const REPLICA: &[u8] = b"replica";
 /// The key in [`META`] of the machine the store runs on.
 const MACHINE: &[u8] = b"machine";
 
-/// The key in [`META`] of the offset a log ended at on this store.
-const ENDED: &[u8] = b"ended";
+/// The key in [`META`] of the newest record naming a leader: its offset's key, then the leader.
+const LEADER: &[u8] = b"leader";
 
 /// The prefix of a topic's keyspace name.
 const TOPIC: &str = "topic.";
@@ -69,16 +71,43 @@ impl Format for Entry {
     const NAME: &'static str = "a stored record";
 }
 
-/// What a store takes: appends while it leads, a leader's records while a replica, and neither
-/// once its log has ended.
+/// A store's role in the log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mode {
-    /// The store leads: it takes appends and assigns their offsets.
+pub enum Role {
+    /// The store holds the log's end: once its process has taken the lead
+    /// ([`Server::run`](super::Server::run)), it takes appends while no record names another
+    /// leader, and once one does, takes none.
     Leader,
-    /// The store follows a leader: it ingests the leader's records at their offsets.
+    /// The store follows the log: it ingests another store's records at their offsets.
     Replica,
-    /// The log ended on this store at this offset, its end, and continues on its follower.
-    Ended(Offset),
+}
+
+/// What a store is: its stored role, its newest record naming a leader, and whether this process
+/// has taken the lead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct State {
+    pub(crate) role: Role,
+    pub(crate) named: Option<Named>,
+    pub(crate) leads: bool,
+}
+
+impl State {
+    /// Returns the leader the store's newest record naming one names.
+    pub(crate) fn leader(&self) -> Option<EndpointId> {
+        self.named.map(|named| named.leader)
+    }
+
+    /// Returns whether the store of `host` takes appends: it has taken the lead, and no record
+    /// names another leader.
+    pub(crate) fn takes(&self, host: EndpointId) -> bool {
+        self.leads && self.leader().is_none_or(|leader| leader == host)
+    }
+
+    /// Returns whether the store of `host` hands the log over: it is the leader, and a record
+    /// names another.
+    pub(crate) fn hands_over(&self, host: EndpointId) -> bool {
+        self.role == Role::Leader && self.leader().is_some_and(|leader| leader != host)
+    }
 }
 
 /// A writer's batch waiting for the writer thread: its author and records.
@@ -88,18 +117,20 @@ struct Commit {
     stored: oneshot::Sender<Result<Committed>>,
 }
 
-/// One record of a batch: its topic's keyspace, its payload, and, for a conditional record, the
-/// offset its topic's records must end before.
+/// One record of a batch: its topic's keyspace, its payload, for a conditional record the offset
+/// its topic's records must end before, and the leader it names, if any.
 pub(crate) struct Put {
     pub(crate) keyspace: Keyspace,
     pub(crate) payload: Vec<u8>,
     pub(crate) end: Option<Offset>,
+    pub(crate) leader: Option<EndpointId>,
 }
 
-/// A leader's record waiting for the writer thread.
+/// A leader's record waiting for the writer thread, with the leader it names, if any.
 struct Ingest {
     keyspace: Keyspace,
     record: Record<Vec<u8>>,
+    leader: Option<EndpointId>,
     stored: oneshot::Sender<Result<()>>,
 }
 
@@ -109,20 +140,18 @@ enum Write {
     Commit(Commit),
     /// A leader's record, stored at its offset while the store is a replica.
     Ingest(Ingest),
-    /// A change of mode, stored with the writes queued before it, answered with the store's
+    /// A change of role, stored with the writes queued before it, answered with the store's
     /// end.
-    Mode(Change, oneshot::Sender<Result<Offset>>),
+    Role(Change, oneshot::Sender<Result<Offset>>),
 }
 
-/// A change of a store's [`Mode`].
+/// A change of a store's [`Role`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Change {
-    /// A leader ends the log at its end: it takes no append after.
-    End,
-    /// A replica holding every record below its leader's end, `end`, takes the lead; a leader at
-    /// that end stays one.
-    Lead(Offset),
-    /// An ended log becomes a replica of the log's next leader.
+    /// A store whose newest record naming a leader names its host, or that holds none, takes
+    /// the lead; a store that leads keeps it.
+    Lead,
+    /// A store that takes no append becomes a replica; a replica stays one.
     Follow,
     /// The store takes the leader's id: an empty store as it is, a replica after discarding its
     /// records.
@@ -137,9 +166,10 @@ type Newest = Option<(Offset, EndpointId, Vec<u8>)>;
 pub(crate) struct Store {
     db: Database,
     meta: Keyspace,
+    host: EndpointId,
     id: Arc<Mutex<u128>>,
     end: watch::Receiver<Offset>,
-    mode: watch::Receiver<Mode>,
+    state: watch::Receiver<State>,
     writes: mpsc::Sender<Write>,
 }
 
@@ -163,13 +193,13 @@ impl Store {
         Ok(())
     }
 
-    /// Opens the store in `dir`, creating it as a leader with a new id if absent, and starts the
-    /// writer thread after its newest record, in its stored mode.
-    pub(crate) fn open(dir: &Path) -> Result<Store> {
+    /// Opens the store of `host` in `dir`, creating it as a leader with a new id if absent, and
+    /// starts the writer thread after its newest record, in its stored state.
+    pub(crate) fn open(dir: &Path, host: EndpointId) -> Result<Store> {
         let db = Database::builder(dir).open()?;
         let meta = db.keyspace(META, KeyspaceCreateOptions::default)?;
         let id = id(&db, &meta)?;
-        let mode = mode(&meta)?;
+        let state = state(&meta)?;
         let stored = db
             .list_keyspace_names()
             .iter()
@@ -181,13 +211,15 @@ impl Store {
             |(offset, time)| (offset.next(), time),
         );
         let (end, watched) = watch::channel(next);
-        let (modes, mode) = watch::channel(mode);
+        let (states, watched_state) = watch::channel(state);
         let (writes, queued) = mpsc::channel(QUEUE);
         let writer = Writer {
             db: db.clone(),
             meta: meta.clone(),
+            host,
             end,
-            mode: modes,
+            published: states,
+            state,
             next,
             clock,
             topics: HashMap::new(),
@@ -199,9 +231,10 @@ impl Store {
         Ok(Store {
             db,
             meta,
+            host,
             id: Arc::new(Mutex::new(id)),
             end: watched,
-            mode,
+            state: watched_state,
             writes,
         })
     }
@@ -236,6 +269,11 @@ impl Store {
         Ok(())
     }
 
+    /// Returns the endpoint of the host the store is on.
+    pub(crate) fn host(&self) -> EndpointId {
+        self.host
+    }
+
     /// Takes the leader's `id` as the log's, and returns whether the store discarded records to
     /// take it: a store without records adopts it, a replica holding another id's records, as a
     /// leader restored from a snapshot leaves it, discards them, and any other store must hold
@@ -251,7 +289,7 @@ impl Store {
             return Ok(false);
         }
         let discards = *self.end.borrow() != Offset::default();
-        if discards && *self.mode.borrow() != Mode::Replica {
+        if discards && self.state.borrow().role != Role::Replica {
             return Err(Error::Layout {
                 expected: "the records of the log it follows",
                 found: format!("the records of another log, {held:032x}"),
@@ -262,9 +300,9 @@ impl Store {
         Ok(discards)
     }
 
-    /// Returns the store's mode.
-    pub(crate) fn mode(&self) -> watch::Receiver<Mode> {
-        self.mode.clone()
+    /// Returns the store's state.
+    pub(crate) fn state(&self) -> watch::Receiver<State> {
+        self.state.clone()
     }
 
     /// Returns the log's end: the offset the next append takes.
@@ -295,8 +333,8 @@ impl Store {
             .map_err(|_| Error::from(fjall::Error::Poisoned))
     }
 
-    /// Queues a leader's `record` to be stored in `keyspace` as it is, at its offset, and returns
-    /// the future of its storing.
+    /// Queues a leader's `record`, naming `leader` if any, to be stored in `keyspace` as it is,
+    /// at its offset, and returns the future of its storing.
     ///
     /// # Errors
     ///
@@ -306,11 +344,13 @@ impl Store {
         &self,
         keyspace: &Keyspace,
         record: Record<Vec<u8>>,
+        leader: Option<EndpointId>,
     ) -> Result<impl Future<Output = Result<()>> + use<>> {
         let (stored, answer) = oneshot::channel();
         let ingest = Ingest {
             keyspace: keyspace.clone(),
             record,
+            leader,
             stored,
         };
         self.queue(Write::Ingest(ingest)).await?;
@@ -324,43 +364,30 @@ impl Store {
     /// Stores `change` after every write queued before it, and returns the store's end.
     async fn change(&self, change: Change) -> Result<Offset> {
         let (changed, answer) = oneshot::channel();
-        self.queue(Write::Mode(change, changed)).await?;
+        self.queue(Write::Role(change, changed)).await?;
         answer
             .await
             .unwrap_or_else(|_| Err(Error::from(fjall::Error::Poisoned)))
     }
 
-    /// Ends the log on this store, a leader, and returns its end.
-    ///
-    /// Every append stored before is in the log; every append after is refused. The end is stored
-    /// in the batch that stops the appends. Ending an ended log returns its end.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Unwritable`] if the store is a replica, and [`Error::Store`] if the change cannot
-    /// be stored.
-    pub(crate) async fn end_log(&self) -> Result<Offset> {
-        self.change(Change::End).await
-    }
-
-    /// Makes this store, a replica holding every record below `end`, the log's leader.
-    ///
-    /// A leader at `end` stays one, so an end marker delivered again is taken again.
+    /// Makes this store, whose newest record naming a leader names its host, or that holds none,
+    /// the log's leader, and returns its end, where it leads from. A store that leads keeps the
+    /// lead.
     ///
     /// # Errors
     ///
-    /// [`Error::Unwritable`] if the store's end is another or its log has ended, and
+    /// [`Error::Unwritable`] if the store's newest record naming a leader names another, and
     /// [`Error::Store`] if the change cannot be stored.
-    pub(crate) async fn lead(&self, end: Offset) -> Result<()> {
-        self.change(Change::Lead(end)).await.map(drop)
+    pub(crate) async fn lead(&self) -> Result<Offset> {
+        self.change(Change::Lead).await
     }
 
-    /// Makes this store, whose log ended on it, a replica; a replica stays one.
+    /// Makes this store, which takes no append, a replica; a replica stays one.
     ///
     /// # Errors
     ///
-    /// [`Error::Unwritable`] if the store leads, and [`Error::Store`] if the change cannot be
-    /// stored.
+    /// [`Error::Unwritable`] if the store takes appends, and [`Error::Store`] if the change
+    /// cannot be stored.
     pub(crate) async fn follow(&self) -> Result<()> {
         self.change(Change::Follow).await.map(drop)
     }
@@ -369,11 +396,16 @@ impl Store {
     /// order, each with its topic.
     ///
     /// The log's offsets are dense, so reading each topic below `from` plus [`READ`] suffices.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Layout`] if a keyspace's name is no topic, and [`Error::Store`] or
+    /// [`Error::Entry`] if a record cannot be read.
     pub(crate) async fn read_all(
         &self,
         from: Offset,
         end: Offset,
-    ) -> Result<Vec<(String, Record<Vec<u8>>)>> {
+    ) -> Result<Vec<(Topic, Record<Vec<u8>>)>> {
         let bound = Offset::from(u64::from(from).saturating_add(READ as u64)).min(end);
         if bound <= from {
             return Ok(Vec::new());
@@ -383,7 +415,13 @@ impl Store {
             .list_keyspace_names()
             .iter()
             .filter_map(|name| name.strip_prefix(TOPIC).map(str::to_owned))
-            .map(|topic| Ok((topic.clone(), self.keyspace(&topic)?)))
+            .map(|name| {
+                let topic = name.parse::<Topic>().map_err(|_| Error::Layout {
+                    expected: "a topic as a keyspace's name",
+                    found: name.clone(),
+                })?;
+                Ok((topic, self.keyspace(&name)?))
+            })
             .collect::<Result<Vec<_>>>()?;
         let keys = from.to_key()..bound.to_key();
         tokio::task::spawn_blocking(move || {
@@ -474,6 +512,7 @@ impl std::fmt::Debug for Store {
         f.debug_struct("Store")
             .field("id", &self.id)
             .field("end", &*self.end.borrow())
+            .field("state", &*self.state.borrow())
             .finish_non_exhaustive()
     }
 }
@@ -500,20 +539,33 @@ fn id(db: &Database, meta: &Keyspace) -> Result<u128> {
     Ok(u128::from_be_bytes(bytes))
 }
 
-/// Returns the store's mode from `meta`: ended at the offset [`ENDED`] holds, else a replica if
-/// it holds [`REPLICA`], else the leader.
-fn mode(meta: &Keyspace) -> Result<Mode> {
-    if let Some(bytes) = meta.get(ENDED)? {
-        let offset = Offset::from_key(&bytes).ok_or_else(|| Error::Layout {
-            expected: "an 8-byte offset as the end",
-            found: format!("{} bytes", bytes.len()),
-        })?;
-        return Ok(Mode::Ended(offset));
-    }
-    Ok(if meta.contains_key(REPLICA)? {
-        Mode::Replica
+/// Returns the store's state from `meta`, before its process takes the lead: a replica if it
+/// holds [`REPLICA`], else the leader, and the record naming a leader [`LEADER`] holds.
+fn state(meta: &Keyspace) -> Result<State> {
+    let role = if meta.contains_key(REPLICA)? {
+        Role::Replica
     } else {
-        Mode::Leader
+        Role::Leader
+    };
+    let named = meta.get(LEADER)?.map(|bytes| named(&bytes)).transpose()?;
+    Ok(State {
+        role,
+        named,
+        leads: false,
+    })
+}
+
+/// Returns the record naming a leader `bytes` holds: its offset's key, then the leader's id.
+fn named(bytes: &[u8]) -> Result<Named> {
+    let layout = || Error::Layout {
+        expected: "an 8-byte offset and an endpoint id as the leader",
+        found: format!("{bytes:02x?}"),
+    };
+    let (at, leader) = bytes.split_at_checked(8).ok_or_else(layout)?;
+    let leader: [u8; 32] = leader.try_into().map_err(|_| layout())?;
+    Ok(Named {
+        at: Offset::from_key(at).ok_or_else(layout)?,
+        leader: EndpointId::from_bytes(&leader).map_err(|_| layout())?,
     })
 }
 
@@ -592,14 +644,16 @@ fn conditional(
     })
 }
 
-/// The writer thread's state: the database and its meta keyspace, the log's end and the store's
-/// mode it publishes, the offset the next record takes, the log's clock, and each topic's newest
-/// record it has read.
+/// The writer thread's state: the database and its meta keyspace, the store's host, the log's end
+/// and the store's state it publishes, the state as of the writes taken so far, the offset the
+/// next record takes, the log's clock, and each topic's newest record it has read.
 struct Writer {
     db: Database,
     meta: Keyspace,
+    host: EndpointId,
     end: watch::Sender<Offset>,
-    mode: watch::Sender<Mode>,
+    published: watch::Sender<State>,
+    state: State,
     next: Offset,
     clock: Timestamp,
     topics: HashMap<String, Newest>,
@@ -611,15 +665,17 @@ enum Answered {
     Commit(oneshot::Sender<Result<Committed>>, Range<Offset>),
     /// An ingested record.
     Ingest(oneshot::Sender<Result<()>>),
-    /// A change of mode, answered with the end.
-    Mode(oneshot::Sender<Result<Offset>>),
+    /// A change of role, answered with the end.
+    Role(oneshot::Sender<Result<Offset>>),
 }
 
 impl Writer {
     /// Writes each group of queued writes in one batch, synced once, moves the log's end past
-    /// the batch and publishes the mode it leaves, and answers each write: a writer's batch with
+    /// the batch and publishes the state it leaves, and answers each write: a writer's batch with
     /// its offsets, or, for a conditional record its topic has moved past, as [`conditional`]
-    /// finds it; a write the mode refuses with [`Error::Unwritable`].
+    /// finds it; a write the state refuses with [`Error::Unwritable`]. Each write is taken in the
+    /// state the writes before it in the group leave, so no append after a record naming another
+    /// leader is stored.
     ///
     /// A failed commit answers its writes with the failure and ends the thread: fjall poisons
     /// its database when a commit fails, and refuses every write after. The thread also ends
@@ -633,25 +689,21 @@ impl Writer {
                 group.push(write);
             }
             let mut batch = self.db.batch().durability(Some(PersistMode::SyncAll));
-            let mut mode = *self.mode.borrow();
             let mut answers = Vec::with_capacity(group.len());
             for write in group {
                 match write {
                     Write::Commit(commit) => {
-                        if let Some(answered) = self.commit(&mut batch, mode, commit) {
+                        if let Some(answered) = self.commit(&mut batch, commit) {
                             answers.push(answered);
                         }
                     }
                     Write::Ingest(ingest) => {
-                        if let Some(answered) = self.ingest(&mut batch, mode, ingest) {
+                        if let Some(answered) = self.ingest(&mut batch, ingest) {
                             answers.push(answered);
                         }
                     }
-                    Write::Mode(change, changed) => match self.change(&mut batch, mode, change) {
-                        Ok(changed_to) => {
-                            mode = changed_to;
-                            answers.push(Answered::Mode(changed));
-                        }
+                    Write::Role(change, changed) => match self.change(&mut batch, change) {
+                        Ok(()) => answers.push(Answered::Role(changed)),
                         Err(error) => drop(changed.send(Err(error))),
                     },
                 }
@@ -664,41 +716,46 @@ impl Writer {
                     match answered {
                         Answered::Commit(stored, _) => drop(stored.send(Err(failed()))),
                         Answered::Ingest(stored) => drop(stored.send(Err(failed()))),
-                        Answered::Mode(changed) => drop(changed.send(Err(failed()))),
+                        Answered::Role(changed) => drop(changed.send(Err(failed()))),
                     }
                 }
                 return;
             }
             self.end.send_replace(self.next);
-            self.mode.send_replace(mode);
+            self.published.send_replace(self.state);
             for answered in answers {
                 match answered {
                     Answered::Commit(stored, offsets) => {
                         drop(stored.send(Ok(Committed::Stored(offsets))));
                     }
                     Answered::Ingest(stored) => drop(stored.send(Ok(()))),
-                    Answered::Mode(changed) => drop(changed.send(Ok(self.next))),
+                    Answered::Role(changed) => drop(changed.send(Ok(self.next))),
                 }
             }
         }
     }
 
-    /// Adds `commit`'s records to `batch` at consecutive offsets while the store, in `mode`,
-    /// leads, and returns where it is answered once the batch commits; answers it at once when it
-    /// is refused, a conditional record conflicts, or the batch was stored before.
+    /// Adds `commit`'s records to `batch` at consecutive offsets while the store takes appends,
+    /// and returns where it is answered once the batch commits; answers it at once when it is
+    /// refused, a conditional record conflicts, or the batch was stored before.
     ///
     /// Every condition is checked before any record is added, so the batch is added whole or not
-    /// at all. A batch delivered again is found by its conditional record at `index`, stored at
-    /// the offset `index` past the batch's first.
-    fn commit(
-        &mut self,
-        batch: &mut fjall::OwnedWriteBatch,
-        mode: Mode,
-        commit: Commit,
-    ) -> Option<Answered> {
-        if mode != Mode::Leader {
-            let reason = format!("the store takes no batch as {mode:?}");
-            commit.stored.send(Err(Error::Unwritable { reason })).ok();
+    /// at all. A record naming another leader is the last the store takes, so a batch holding
+    /// one before its last record is refused. A batch delivered again is found by its conditional
+    /// record at `index`, stored at the offset `index` past the batch's first.
+    fn commit(&mut self, batch: &mut fjall::OwnedWriteBatch, commit: Commit) -> Option<Answered> {
+        if !self.state.takes(self.host) {
+            let leader = self.state.leader();
+            commit.stored.send(Ok(Committed::NotLeader(leader))).ok();
+            return None;
+        }
+        let last = commit.puts.len().saturating_sub(1);
+        let early = commit.puts[..last].iter().find_map(|put| {
+            let named = put.leader.filter(|named| *named != self.host)?;
+            Some(format!("a record naming leader `{named}` ends no batch"))
+        });
+        if let Some(reason) = early {
+            commit.stored.send(Ok(Committed::Refused(reason))).ok();
             return None;
         }
         let count = commit.puts.len() as u64;
@@ -730,46 +787,52 @@ impl Writer {
                 author: commit.author,
                 payload: put.payload,
             };
-            self.insert(batch, &put.keyspace, record);
+            self.insert(batch, &put.keyspace, record, put.leader);
         }
         Some(Answered::Commit(commit.stored, first..self.next))
     }
 
-    /// Adds `ingest`'s record to `batch` at its own offset while the store, in `mode`, is a
-    /// replica whose end is that offset, and returns where it is answered once the batch commits;
-    /// answers it at once when it is refused.
-    fn ingest(
-        &mut self,
-        batch: &mut fjall::OwnedWriteBatch,
-        mode: Mode,
-        ingest: Ingest,
-    ) -> Option<Answered> {
+    /// Adds `ingest`'s record to `batch` at its own offset while the store is a replica whose end
+    /// is that offset, and returns where it is answered once the batch commits; answers it at
+    /// once when it is refused.
+    fn ingest(&mut self, batch: &mut fjall::OwnedWriteBatch, ingest: Ingest) -> Option<Answered> {
         let offset = ingest.record.offset;
-        let refusal = match mode {
-            Mode::Replica if offset == self.next => None,
-            Mode::Replica => Some(format!(
+        let refusal = match self.state.role {
+            Role::Replica if offset == self.next => None,
+            Role::Replica => Some(format!(
                 "the replica's next record is at offset {}, not {offset}",
                 self.next
             )),
-            mode => Some(format!("the store ingests no record as {mode:?}")),
+            Role::Leader => Some(String::from("the store ingests no record as the leader")),
         };
         if let Some(reason) = refusal {
             ingest.stored.send(Err(Error::Unwritable { reason })).ok();
             return None;
         }
         self.clock = self.clock.max(ingest.record.time);
-        self.insert(batch, &ingest.keyspace, ingest.record);
+        self.insert(batch, &ingest.keyspace, ingest.record, ingest.leader);
         Some(Answered::Ingest(ingest.stored))
     }
 
-    /// Adds `record` to `batch` in `keyspace` at its offset, holds it as its topic's newest, and
-    /// moves the next offset past it, which it returns.
+    /// Adds `record`, naming `leader` if any, to `batch` in `keyspace` at its offset, holds it as
+    /// its topic's newest, stores the leader it names, and moves the next offset past it, which
+    /// it returns.
     fn insert(
         &mut self,
         batch: &mut fjall::OwnedWriteBatch,
         keyspace: &Keyspace,
         record: Record<Vec<u8>>,
+        leader: Option<EndpointId>,
     ) -> Offset {
+        if let Some(leader) = leader {
+            let at = record.offset;
+            batch.insert(
+                &self.meta,
+                LEADER,
+                [&at.to_key()[..], leader.as_bytes()].concat(),
+            );
+            self.state.named = Some(Named { at, leader });
+        }
         let entry = Entry {
             time: record.time,
             author: record.author,
@@ -783,37 +846,28 @@ impl Writer {
         record.offset
     }
 
-    /// Adds `change` of the store, in `mode`, to `batch`, and returns the mode it leaves.
-    fn change(
-        &mut self,
-        batch: &mut fjall::OwnedWriteBatch,
-        mode: Mode,
-        change: Change,
-    ) -> Result<Mode> {
+    /// Adds `change` of the store to `batch`, and moves the store's state to the one it leaves.
+    fn change(&mut self, batch: &mut fjall::OwnedWriteBatch, change: Change) -> Result<()> {
+        let state = self.state;
         let refused = || {
-            let reason = format!("the store takes no {change:?} as {mode:?}");
+            let reason = format!("the store takes no {change:?} as {state:?}");
             Err(Error::Unwritable { reason })
         };
-        match (change, mode) {
-            (Change::End, Mode::Leader) => {
-                batch.insert(&self.meta, ENDED, self.next.to_key());
-                Ok(Mode::Ended(self.next))
-            }
-            (Change::End, Mode::Ended(end)) => Ok(Mode::Ended(end)),
-            (Change::Lead(end), Mode::Replica | Mode::Leader) if end == self.next => {
+        match change {
+            Change::Lead if state.leader().is_none_or(|leader| leader == self.host) => {
                 batch.remove(&self.meta, REPLICA);
-                Ok(Mode::Leader)
+                self.state.role = Role::Leader;
+                self.state.leads = true;
+                Ok(())
             }
-            (Change::Follow, Mode::Ended(_) | Mode::Replica) => {
-                batch.remove(&self.meta, ENDED);
+            Change::Follow if !state.takes(self.host) => {
                 batch.insert(&self.meta, REPLICA, []);
-                Ok(Mode::Replica)
+                self.state.role = Role::Replica;
+                Ok(())
             }
             // Each topic is cleared before the batch stores the id: a store stopped between them
             // still holds the previous id, and discards again when it next follows.
-            (Change::Adopt(id), mode)
-                if mode == Mode::Replica || self.next == Offset::default() =>
-            {
+            Change::Adopt(id) if state.role == Role::Replica || self.next == Offset::default() => {
                 for name in self.db.list_keyspace_names().iter() {
                     if name.starts_with(TOPIC) {
                         self.db
@@ -822,12 +876,14 @@ impl Writer {
                     }
                 }
                 batch.insert(&self.meta, ID, id.to_be_bytes());
+                batch.remove(&self.meta, LEADER);
+                self.state.named = None;
                 self.next = Offset::default();
                 self.clock = Timestamp::UNIX_EPOCH;
                 self.topics.clear();
-                Ok(mode)
+                Ok(())
             }
-            _ => refused(),
+            Change::Lead | Change::Follow | Change::Adopt(_) => refused(),
         }
     }
 }
@@ -913,11 +969,13 @@ mod tests {
     fn a_store_on_another_machine_takes_a_new_id() {
         let dir = tempfile::tempdir().expect("a directory");
         let placed = |machine| {
-            let store = Store::open(dir.path()).expect("the store");
+            let store = Store::open(dir.path(), endpoint(5)).expect("the store");
             store.place(machine).expect("the machine");
             store.id()
         };
-        let created = Store::open(dir.path()).expect("the store").id();
+        let created = Store::open(dir.path(), endpoint(5))
+            .expect("the store")
+            .id();
         assert_eq!(placed("first"), created);
         assert_eq!(placed("first"), created);
         let second = placed("second");
@@ -941,6 +999,7 @@ mod tests {
             keyspace: keyspace.clone(),
             payload: Vec::new(),
             end: None,
+            leader: None,
         }
     }
 
@@ -951,7 +1010,8 @@ mod tests {
     async fn batch_commits_whole_or_not_at_all() {
         let dir = tempfile::tempdir().expect("a directory");
         let author = identity::SecretKey::from_bytes(&[2; 32]).public();
-        let store = Store::open(dir.path()).expect("the store");
+        let store = Store::open(dir.path(), endpoint(5)).expect("the store");
+        store.lead().await.expect("the lead");
         let note = store.keyspace("note").expect("the topic");
         let mark = store.keyspace("mark").expect("the topic");
         let commit = |puts| {
@@ -959,9 +1019,9 @@ mod tests {
             async move { store.submit(author, puts).await?.await }
         };
         let after = |payload: &[u8], end| Put {
-            keyspace: note.clone(),
-            payload: payload.to_vec(),
             end: Some(Offset::from(end)),
+            payload: payload.to_vec(),
+            ..put(&note)
         };
         let at = |first: u64, end: u64| Committed::Stored(first.into()..end.into());
 
@@ -984,69 +1044,105 @@ mod tests {
         assert_eq!(*store.end().borrow(), Offset::from(3));
     }
 
-    // A replica ingests a leader's records in order at their offsets and takes no append; it
-    // leads from its end alone; a leader ends the log at its end and takes no append after; an
-    // ended log becomes a replica; and each mode holds across a reopen.
+    /// Returns the endpoint of the key of `seed`.
+    fn endpoint(seed: u8) -> EndpointId {
+        identity::SecretKey::from_bytes(&[seed; 32]).public()
+    }
+
+    // A replica ingests a leader's records in order at their offsets and refuses appends,
+    // naming the leader it knows; it leads once its newest record naming a leader names its host,
+    // and not before. A leader takes a batch naming another leader at its last record alone, and
+    // no append after. A reopened leader takes no append until it takes the lead again; each role,
+    // and the record naming a leader, hold across a reopen.
     #[tokio::test]
-    async fn modes_take_their_writes_and_hold_across_a_reopen() {
+    async fn roles_take_their_writes_and_hold_across_a_reopen() {
         let dir = tempfile::tempdir().expect("a directory");
         let dir = dir.path().join("log");
-        let author = identity::SecretKey::from_bytes(&[2; 32]).public();
+        let (host, other) = (endpoint(5), endpoint(6));
+        let author = endpoint(2);
         Store::create_replica(&dir).expect("the replica");
-        let store = Store::open(&dir).expect("the store");
-        assert_eq!(*store.mode().borrow(), Mode::Replica);
+        let store = Store::open(&dir, host).expect("the store");
+        assert_eq!(store.state.borrow().role, Role::Replica);
         let keyspace = store.keyspace("note").expect("the topic");
-        let ingest = |offset| {
+        let ingest = |offset, leader| {
             let store = store.clone();
             let keyspace = keyspace.clone();
-            async move { store.ingest(&keyspace, record(offset)).await?.await }
+            async move { store.ingest(&keyspace, record(offset), leader).await?.await }
         };
-        let append = || async { store.submit(author, vec![put(&keyspace)]).await?.await };
-        assert!(matches!(ingest(1).await, Err(Error::Unwritable { .. })));
-        ingest(0).await.expect("the first record");
-        ingest(1).await.expect("the second record");
-        assert!(matches!(append().await, Err(Error::Unwritable { .. })));
+        let naming = |leader| Put {
+            leader: Some(leader),
+            ..put(&keyspace)
+        };
+        let commit = |puts| {
+            let store = store.clone();
+            async move { store.submit(author, puts).await?.await }
+        };
+        let elsewhere = |leader| Committed::NotLeader(Some(leader));
         assert!(matches!(
-            store.lead(Offset::from(5)).await,
+            ingest(1, None).await,
             Err(Error::Unwritable { .. })
         ));
+        ingest(0, None).await.expect("the first record");
+        ingest(1, Some(other))
+            .await
+            .expect("a record naming another");
+        let refused = commit(vec![put(&keyspace)]).await.expect("an answer");
+        assert_eq!(refused, elsewhere(other));
+        assert!(matches!(store.lead().await, Err(Error::Unwritable { .. })));
         let read = store
             .read_all(Offset::default(), Offset::from(2))
             .await
             .expect("the records");
-        assert_eq!(
-            read,
-            [
-                ("note".to_owned(), record(0)),
-                ("note".to_owned(), record(1))
-            ]
-        );
+        let note: Topic = "note".parse().expect("a topic");
+        assert_eq!(read, [(note.clone(), record(0)), (note, record(1))]);
 
-        store.lead(Offset::from(2)).await.expect("the lead");
-        store.lead(Offset::from(2)).await.expect("the lead again");
-        assert!(matches!(ingest(2).await, Err(Error::Unwritable { .. })));
-        assert_eq!(
-            append().await.expect("an append"),
-            Committed::Stored(Offset::from(2)..Offset::from(3))
-        );
-        assert_eq!(store.end_log().await.expect("the end"), Offset::from(3));
-        assert_eq!(
-            store.end_log().await.expect("the end again"),
-            Offset::from(3)
-        );
-        assert!(matches!(append().await, Err(Error::Unwritable { .. })));
-        drop((store, keyspace));
-
-        let store = Store::open(&dir).expect("the store");
-        assert_eq!(*store.mode().borrow(), Mode::Ended(Offset::from(3)));
+        ingest(2, Some(host))
+            .await
+            .expect("a record naming the host");
+        assert_eq!(store.lead().await.expect("the lead"), Offset::from(3));
+        assert_eq!(store.lead().await.expect("the lead again"), Offset::from(3));
         assert!(matches!(
-            store.lead(Offset::from(3)).await,
+            ingest(3, None).await,
             Err(Error::Unwritable { .. })
         ));
+        assert!(matches!(
+            store.follow().await,
+            Err(Error::Unwritable { .. })
+        ));
+        let stored = |first: u64, end: u64| Committed::Stored(first.into()..end.into());
+        let renamed = vec![naming(host), put(&keyspace)];
+        assert_eq!(commit(renamed).await.expect("a batch"), stored(3, 5));
+        let early = vec![naming(other), put(&keyspace)];
+        let refused = commit(early).await.expect("an answer");
+        assert!(matches!(refused, Committed::Refused(_)), "{refused:?}");
+        let last = vec![put(&keyspace), naming(other)];
+        assert_eq!(commit(last).await.expect("a batch"), stored(5, 7));
+        let refused = commit(vec![put(&keyspace)]).await.expect("an answer");
+        assert_eq!(refused, elsewhere(other));
+        drop((store, keyspace));
+
+        let store = Store::open(&dir, host).expect("the store");
+        let handing = State {
+            role: Role::Leader,
+            named: Some(Named {
+                at: Offset::from(6),
+                leader: other,
+            }),
+            leads: false,
+        };
+        assert_eq!(*store.state.borrow(), handing);
+        assert_eq!(*store.end.borrow(), Offset::from(7));
         store.follow().await.expect("the follow");
         drop(store);
-        let store = Store::open(&dir).expect("the store");
-        assert_eq!(*store.mode().borrow(), Mode::Replica);
-        assert_eq!(*store.end().borrow(), Offset::from(3));
+        let store = Store::open(&dir, host).expect("the store");
+        assert_eq!(store.state.borrow().role, Role::Replica);
+        assert_eq!(store.state.borrow().leader(), Some(other));
+
+        let fresh = dir.with_file_name("fresh");
+        let store = Store::open(&fresh, host).expect("the store");
+        let keyspace = store.keyspace("note").expect("the topic");
+        let submitted = store.submit(author, vec![put(&keyspace)]).await;
+        let refused = submitted.expect("a queued batch").await.expect("an answer");
+        assert_eq!(refused, Committed::NotLeader(None));
     }
 }
