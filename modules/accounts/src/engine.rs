@@ -4,8 +4,8 @@
 //! A provider is a [`Provider`]: the grammar of its account files, the client its token opens,
 //! and the [`Kinds`] of object it holds, each a [`Kind`] with a typed key and
 //! [`State`](Kind::State). The engine knows no provider and no kind: a new kind is one file
-//! implementing [`Kind`] and one [`Kinds::with`] line. [`observe`] lists each account, [`plan`]
-//! decides each object's [`Change`] from what is declared and held, and [`apply`] makes the
+//! implementing [`Kind`] and one [`Kinds::with`] line. [`observe`] lists each account, [`plan()`]
+//! decides each object's [`Change`] from what is declared and held, and [`apply()`] makes the
 //! changes still as planned.
 
 mod accounts;

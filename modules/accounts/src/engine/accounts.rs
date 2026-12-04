@@ -243,7 +243,7 @@ impl<'c> Accounts<'c> {
 ///
 /// # Errors
 ///
-/// [`Error::File`](crate::Error::File) if `table` does not read as `P`'s grammar.
+/// [`Error::File`](crate::Error::File) if `table` breaks `P`'s grammar.
 pub(crate) fn read<P: Provider>(
     account: &str,
     table: &toml::Table,

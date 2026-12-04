@@ -1,7 +1,7 @@
 //! The grammar of a table under the kind `google-cloud`, a host's `machine` ([`Machine`]), with
-//! the names Compute Engine takes in them ([`Zone`],
-//! [`MachineType`], [`Schedule`], [`SnapshotName`]) and what a host's system states of its
-//! instance ([`Architecture`], [`Port`]).
+//! the names Compute Engine takes in them ([`Zone`], [`MachineType`], [`Schedule`],
+//! [`SnapshotName`]) and what a host's system states of its instance ([`Architecture`],
+//! [`Port`]).
 
 use std::fmt;
 use std::ops::RangeInclusive;
@@ -242,7 +242,7 @@ impl TryFrom<Stated> for Schedule {
 }
 
 /// The name of a snapshot, as Compute Engine names one: a lower-case letter, then lower-case
-/// letters, digits and `-`, ending in no `-`, at most [`LONGEST`] characters.
+/// letters, digits and `-`, ending in no `-`, at most 63 characters.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
 pub struct SnapshotName(String);

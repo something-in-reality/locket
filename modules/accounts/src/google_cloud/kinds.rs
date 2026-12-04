@@ -11,8 +11,9 @@
 //! An object belongs to the locket its mark names. Each kind's `list` returns only the objects
 //! the locket may act on: [`Key::Marked`] by the part of its name the locket derives, and
 //! [`Key::Unmarked`] for an object of no mark ([`Client::sorted`]). An object another locket
-//! marks is never changed or deleted, and a declared object at its name is refused; an unmarked object Google made for a service of its own (a `goog-*` label, an
-//! instance group's instance, a GKE or Kubernetes firewall rule) is a note and left.
+//! marks is never changed or deleted, and a declared object at its name is refused; an unmarked
+//! object Google made for a service of its own (a `goog-*` label, an instance group's instance, a
+//! GKE or Kubernetes firewall rule) is a note and left.
 
 use std::fmt;
 
@@ -115,9 +116,9 @@ fn written<'a>(cx: &Context<'a, GoogleCloud>) -> Result<Vec<&'a Written>, Refuse
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Key {
     /// An object of the locket's mark, by the part of its name the locket derives: the host for
-    /// a firewall rule, an instance or a staging, `<region>/<host>` for an address, the
-    /// locket's name for its network, the account id for its service account, and the bucket's
-    /// name.
+    /// a firewall rule, an instance, a snapshot schedule or a staging, `<region>/<host>` for an
+    /// address, the locket's name for its network, the pool's id for its pool, and
+    /// `<host>/<name>` for a host's bucket and its provider.
     Marked(String),
     /// An object of no mark, by its region or zone, `None` for a global object, and its name.
     Unmarked {

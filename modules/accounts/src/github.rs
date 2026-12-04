@@ -3,10 +3,9 @@
 //! An account is an owner, a user or an organization, `accounts/github/<login>.toml`: the
 //! organization's settings, its members, the settings every repository of the owner shares
 //! (`[repository]`), and each repository (`[repositories.<name>]`), its own settings over the
-//! shared ones, and its deploy keys. The provider's token,
-//! `accounts/github/token.secret`, is a personal access token that reaches every owner; GitHub
-//! says whether an owner is the token's user or an organization. A field the declaration leaves
-//! out is GitHub's.
+//! shared ones, and its deploy keys. The provider's token, `accounts/github/token.secret`, is a
+//! personal access token that reaches every owner; GitHub says whether an owner is the token's
+//! user or an organization. A field the declaration leaves out is GitHub's.
 //!
 //! ```toml
 //! # accounts/github/012-dev.toml
@@ -27,8 +26,7 @@
 //! read_only = true
 //! ```
 //!
-//! A repository is archived, never deleted. An archived repository is frozen: GitHub holds it
-//! read-only, so the plan compares its `archived` alone.
+//! A repository is archived, never deleted.
 //!
 //! Every request is sent again as [`http::retry`] says: a rate limit, a 403 or 429 with
 //! `Retry-After` or with `X-RateLimit-Remaining` at zero until `X-RateLimit-Reset`, is waited out

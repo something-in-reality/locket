@@ -1,9 +1,8 @@
 //! The provider of a host's bucket in the locket's pool, `<host>-<name>`, marked as the host's by
-//! its description: an OIDC provider whose JWKS holds the public key of the host's P-256 key of
-//! the bucket's name, which admits a token of its own subject alone
-//! ([`federation`](crate::google_cloud::federation)). Google keeps a deleted provider's id for 30
-//! days, so it is never deleted: once nothing declares it, it is disabled, and declared again
-//! enabled.
+//! its description: an OIDC provider whose JWKS holds the public key of the host's P-256 key of the
+//! bucket's name, which admits a token of its own subject alone ([`federation`]). Google keeps a
+//! deleted provider's id for 30 days, so it is never deleted: once nothing declares it, it is
+//! disabled, and declared again enabled.
 
 use serde::Serialize;
 
@@ -116,7 +115,7 @@ impl Kind for PoolProvider {
         })
     }
 
-    /// Disabling one makes its host's token admitted no longer.
+    /// Disabling one makes it admit no token.
     fn effect(_: &Key, _: &ProviderState, desired: Option<&ProviderState>) -> Option<&'static str> {
         desired
             .is_some_and(|desired| desired.disabled)

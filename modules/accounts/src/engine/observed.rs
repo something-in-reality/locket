@@ -48,7 +48,7 @@ impl fmt::Display for Address {
 pub(super) trait Listed: Any + fmt::Debug + Send + Sync {
     fn clone_box(&self) -> Box<dyn Listed>;
     /// Holds `held`, a `Held<K>` of the listed kind, in place of the object of its id, which the
-    /// list may have keyed otherwise ([`Kind::matched`](super::Kind::matched)).
+    /// list may have keyed otherwise ([`Kind::matched`]).
     fn put(&mut self, held: Box<dyn Any + Send + Sync>);
     /// Drops the object whose key prints as `key`.
     fn remove(&mut self, key: &str);

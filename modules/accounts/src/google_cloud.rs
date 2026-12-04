@@ -11,18 +11,17 @@
 //! Compute's roles, Storage Admin and IAM Workload Identity Pool Admin in the project, and IAM's
 //! API enabled.
 //!
-//! Every object the locket makes in a project is marked as its own ([`Locket`]): a Compute
-//! object's and a pool's `description` is `locket <id>`, the locket's id in
-//! iroh's z-base-32 form, and a bucket, which has no description, carries the id as its label
-//! `locket-cluster`, a staging bucket and a host's bucket its host as `locket-host`. A list reads
-//! the locket's objects by that mark and never by a name, and leaves those another locket marks,
-//! so one project holds a chain's lockets. Each object is named after the locket, `<locket>` or
-//! `<locket>-<host>`, and a locket whose names Compute, Cloud Storage or IAM would refuse is
-//! refused ([`Locket::refused`]).
+//! Every object the locket makes in a project is marked as its own: a Compute object's and a pool's
+//! `description` is `locket <id>`, the locket's id in iroh's z-base-32 form, and a bucket, which
+//! has no description, carries the id as its label `locket-cluster`, a staging bucket and a host's
+//! bucket its host as `locket-host`. A list reads the locket's objects by that mark and never by a
+//! name, and leaves those another locket marks, so one project holds a chain's lockets. Each object
+//! is named after the locket, `<locket>` or `<locket>-<host>`, and a locket whose names Compute,
+//! Cloud Storage or IAM would refuse is refused.
 //!
-//! Compute's and Cloud Storage's calls go through Google's SDKs, an
-//! operation waited on to its end. IAM's workload identity pools, which no SDK covers, go through
-//! its JSON API over locket's client ([`federation`]).
+//! Compute's and Cloud Storage's calls go through Google's SDKs, an operation waited on to its
+//! end. IAM's workload identity pools, which no SDK covers, go through its JSON API over locket's
+//! client (`federation`).
 //!
 //! ```toml
 //! # locket.toml

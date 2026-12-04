@@ -1,8 +1,7 @@
-//! The locket's workload identity pool in a project, `locket-<locket>`, marked as the locket's
-//! by its description, whose providers admit its hosts' tokens of their buckets
-//! ([`federation`](crate::google_cloud::federation)). Google keeps a deleted pool's id for 30
-//! days, so it is never deleted: once nothing declares it, it is disabled, and declared again
-//! enabled.
+//! The locket's workload identity pool in a project, `locket-<locket>`, marked as the locket's by
+//! its description, whose providers admit its hosts' tokens of their buckets ([`federation`]).
+//! Google keeps a deleted pool's id for 30 days, so it is never deleted: once nothing declares it,
+//! it is disabled, and declared again enabled.
 
 use serde::Serialize;
 

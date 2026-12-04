@@ -68,7 +68,7 @@ pub(crate) trait Kind: Sized + Clone + fmt::Debug + Send + Sync + 'static {
     const RECREATES: bool = true;
 
     /// Returns the objects the declaration states, by key, each with its state or the object it
-    /// waits on. None.
+    /// waits on. By default, none.
     ///
     /// # Errors
     ///
@@ -78,7 +78,7 @@ pub(crate) trait Kind: Sized + Clone + fmt::Debug + Send + Sync + 'static {
     }
 
     /// Returns what the plan notes of the declaration in `cx`, such as what another account
-    /// leaves unmet. None.
+    /// leaves unmet. By default, nothing.
     fn notes(_cx: &Context<'_, Self::Provider>) -> Vec<String> {
         Vec::new()
     }
@@ -89,7 +89,7 @@ pub(crate) trait Kind: Sized + Clone + fmt::Debug + Send + Sync + 'static {
     }
 
     /// Returns what a change of `held` at `key` to `desired`, or its deletion with `None`, does
-    /// beyond setting its fields. None.
+    /// beyond setting its fields. By default, nothing.
     fn effect(
         _key: &Self::Key,
         _held: &Self::State,
@@ -109,11 +109,11 @@ pub(crate) trait Kind: Sized + Clone + fmt::Debug + Send + Sync + 'static {
 
     /// Keys `held` against `declared`, the kind's whole declaration as the plan reads it: an
     /// object the declaration states by another key than its listed one takes that key, so it is
-    /// changed rather than replaced. Keys stay unique. None is rekeyed.
+    /// changed in place. Keys stay unique. By default, none is rekeyed.
     fn matched(_held: &mut [Held<Self>], _declared: &[(Self::Key, Known<Self::State>)]) {}
 
-    /// Creates the object `key` as `desired`, and returns it as the provider then holds it.
-    /// Refused.
+    /// Creates the object `key` as `desired`, and returns it as the provider then holds it. By
+    /// default, refused.
     fn create(
         _c: &Client<'_, Self>,
         _key: &Self::Key,
@@ -122,7 +122,8 @@ pub(crate) trait Kind: Sized + Clone + fmt::Debug + Send + Sync + 'static {
         async { Err(unsupported::<Self>("created")) }
     }
 
-    /// Sets `held` to `desired`, and returns it as the provider then holds it. Refused.
+    /// Sets `held` to `desired`, and returns it as the provider then holds it. By default,
+    /// refused.
     fn update(
         _c: &Client<'_, Self>,
         _held: &Held<Self>,
@@ -131,7 +132,7 @@ pub(crate) trait Kind: Sized + Clone + fmt::Debug + Send + Sync + 'static {
         async { Err(unsupported::<Self>("set in place")) }
     }
 
-    /// Deletes `held`. Refused.
+    /// Deletes `held`. By default, refused.
     fn delete(_c: &Client<'_, Self>, _held: &Held<Self>) -> impl Future<Output = Call<()>> + Send {
         async { Err(unsupported::<Self>("deleted")) }
     }

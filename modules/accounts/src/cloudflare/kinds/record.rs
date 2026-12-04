@@ -2,12 +2,12 @@
 //!
 //! A record is keyed by its type and name where the declaration states one record of its type at
 //! its name, a CNAME always, and otherwise by its type, name and content. A held record is listed
-//! by its content and takes the declared key at the plan ([`Kind::matched`]): a changed content
+//! by its content and takes the declared key at the plan ([`Kind::matched`](crate::engine::Kind::matched)): a changed content
 //! or mark of the one record is an update of it. The records the declaration requires are
-//! [`required`](super::required)'s. A record's state is its content,
-//! TTL, proxying, priority and the mark in its comment, normalised as it is parsed: a name in
-//! Punycode, lower case, without a trailing dot, a host name or an address as it is compared,
-//! and TXT content as its text whatever its quoting.
+//! [`required`](super::required)'s. A record's state is its content, TTL, proxying, priority and
+//! the mark in its comment, normalised as it is parsed: a name in Punycode, lower case, without a
+//! trailing dot, a host name or an address as it is compared, and TXT content as its text
+//! whatever its quoting.
 
 use std::fmt;
 use std::net::Ipv6Addr;

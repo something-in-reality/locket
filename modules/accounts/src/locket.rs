@@ -49,7 +49,7 @@ impl Source {
 }
 
 impl std::fmt::Display for Source {
-    /// Writes `the locket` or `host `<name>``.
+    /// Writes `the locket` or ``host `<name>` ``.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Source::Locket => f.write_str("the locket"),
@@ -134,10 +134,10 @@ impl Locket {
     ///
     /// # Errors
     ///
-    /// [`Error::Table`] and [`Error::Project`] for a `google-cloud` table that does not read or
-    /// names an undeclared project; [`Error::Required`] for what no account can hold as stated:
-    /// two hosts requiring one name, a record at another host's name, a record twice, a mark
-    /// longer than Cloudflare holds, or a name Compute Engine, Cloud Storage or IAM refuses.
+    /// [`Error::Table`] and [`Error::Project`] for a `google-cloud` table that breaks its grammar
+    /// or names an undeclared project; [`Error::Required`] for what no account can hold as
+    /// stated: two hosts requiring one name, a record at another host's name, a record twice, a
+    /// mark longer than Cloudflare holds, or a name Compute Engine, Cloud Storage or IAM refuses.
     pub(crate) fn new(
         required: &Required,
         files: &Files,

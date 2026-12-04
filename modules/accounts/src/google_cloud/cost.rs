@@ -336,8 +336,8 @@ impl fmt::Display for Costs {
 ///
 /// # Errors
 ///
-/// [`Error::Table`] for a machine's table that does not read, [`Error::Project`] for a machine
-/// in a project no file states, and [`Error::NoProject`] when there is no project to read.
+/// [`Error::Table`] for a machine's table that breaks its grammar, [`Error::Project`] for a
+/// machine in a project no file states, and [`Error::NoProject`] when there is no project to read.
 pub(crate) async fn costs<'t>(
     machines: impl IntoIterator<Item = (&'t identity::Name, &'t provider::Table)>,
     projects: &BTreeMap<String, Project>,
