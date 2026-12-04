@@ -57,14 +57,13 @@ A principal is an ed25519 endpoint id.
 ```
 Seed<Root>           the key
 └─ Seed<Locket>      by the locket's name
-   ├─ Seed<Host>     by the host's name
-   │  └─ Seed<Unit>  by the unit's name
-   └─ Seed<Log>      apart from any host
+   └─ Seed<Host>     by the host's name
+      └─ Seed<Unit>  by the unit's name
 ```
 
 `deploy` computes a unit's id from its host's seed, as it computes the host's. A principal on a
-host holds one `identity::Credential<L>`: its seed, the locket's name and id, the log's id and the
-relay. The host's is `Credential<Host>`, as on `main`; a unit's is `Credential<Unit>`, which the
+host holds one `identity::Credential<L>`: its seed, the locket's name and id, the store hosts' ids when it was
+placed, and the relay. The host's is `Credential<Host>`, as on `main`; a unit's is `Credential<Unit>`, which the
 host derives from its own and places with its secrets as the systemd credential `locket` of the
 unit's service. No unit holds its host's seed. Every derivation label says `locket`.
 
@@ -222,7 +221,7 @@ with its own store limits and epoch deadline) implements each interface over its
 | Serves HTTP | exports `wasi:http/service` | The names its ingress states, reached on `locket/http/1` |
 | Keeps state | imports `wasi:keyvalue/{store, atomics, batch}` | The log: bucket `notes` is the table of topic `<app>/notes` |
 | Reacts to state | exports `wasi:keyvalue/watcher` | Each entry of the buckets it watches, in order, one at a time |
-| Keeps files | imports `wasi:blobstore` | The blob store, each object a tag under `<app>/` |
+| Keeps files | imports `wasi:blobstore` | The blob store, container `c` the table of topic `<app>/blobs/c`, an object's name to its hash |
 | Reads settings and secrets | imports `wasi:config/store` | Its `config`, and its secrets as the runner's credentials |
 | Logs | `wasi:cli`'s stdout and stderr | The journal |
 | Calls out | imports `wasi:http/client`, `wasi:sockets` | Linked only where its options grant them |
@@ -347,8 +346,20 @@ bucket is a backup: a service on the store host copies the log's and the blob st
 to a bucket it requires with `locket.requires.buckets`. A store backed by a bucket is iroh-blobs'
 to provide (its issue 163); locket writes no store backend. A host's journal entries of the locket's units reach the locket
 one way, forwarded to `diagnostic`, which `locket logs` reads; no protocol queries a journal.
-The log has two roles, leader and replica: the `Declaration` that names a new first store host is
-the last record the old leader accepts, and the replica it names leads once it holds that record.
+The log has no key of its own: it is served by the store hosts at their own ids, the first of
+`roles.store` leading and the others replicas that follow it and serve reads. A principal dials the
+first store host of the newest `Declaration` it holds, and on a refusal that names another leader,
+or no answer, reads `declaration` from the other store hosts it knows. The `Declaration` that names
+a new first store host is the last record the old leader accepts; the old leader then follows the
+new one, which leads once it holds that record. A host is named first only after a declaration that
+had it as a store host. A store host that starts reads `declaration` from the other store hosts
+before it leads.
+
+A blob is kept while the log names it, and that is the one rule: the closures of the newest
+declarations and of the runs the core keeps, and every hash an entry holds in a topic with the
+segment `blobs` (`<prefix>/blobs/<name>`, an entry's value a hash and its format). Appending such
+an entry is what the grant's `append` admits; there is no tag protocol. A blob added and not yet
+named is kept for a bounded time.
 
 ### Layout
 
