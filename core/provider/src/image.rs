@@ -101,7 +101,7 @@ mod tests {
             locket: "home".parse().expect("a name"),
             host: "dev".parse().expect("a name"),
         };
-        Credential::new(&Seed::<Root>::generate(), names, None)
+        Credential::new(&Seed::<Root>::generate(), names, &[], None)
     }
 
     /// The label of the FAT volume at `bytes` of the file at `path`, the names at its root, and
