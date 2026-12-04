@@ -90,7 +90,9 @@ impl Locket {
             .accept(blob::ALPN, blobs)
             .accept(admission::ALPN, Handshake::new(admission.clone()));
 
-        let operator = admission::operator(&locket, None).loopback(&network);
+        let operator = admission::operator(&locket, None)
+            .loopback(&network)
+            .admit(admission::host(admitted.clone(), [blob::ALPN]));
         let operator = operator.bind().await.expect("the operator's endpoint");
         Locket {
             log: Log::new(operator.clone(), credential.stores().iter().copied()),
@@ -117,7 +119,8 @@ impl Locket {
     }
 
     /// Returns the operator's endpoint, admitted by the handshake, which appends the
-    /// `Declaration` and any other record an operator appends.
+    /// `Declaration` and any other record an operator appends, and admits the locket's principals,
+    /// units on the blob store alone, as an operator serving its closures does.
     #[must_use]
     pub fn operator(&self) -> &Endpoint {
         &self.operator
