@@ -28,17 +28,17 @@
         root = ../.;
         fileset = lib.fileset.unions [
           (craneLib.fileset.commonCargoSources ../.)
-          (lib.fileset.fileFilter (file: file.hasExt "stderr") ../crates)
-          ../crates/nix/tests
-          ../crates/build/tests
-          ../crates/declaration/tests
-          ../crates/app/template
+          (lib.fileset.fileFilter (file: file.hasExt "stderr") ../core)
+          ../core/nix/tests
+          ../core/build/tests
+          ../core/declaration/tests
+          ../core/app/template
         ];
       };
 
       # The app template's component, as the template's own flake builds it, evaluated with
       # locket's inputs: the component `app`'s and `daemon`'s tests load.
-      template = ((import ../crates/app/template/flake.nix).outputs inputs).packages.${system}.default;
+      template = ((import ../core/app/template/flake.nix).outputs inputs).packages.${system}.default;
       # The template's component's path, as `app`'s and `daemon`'s tests read it at compile time.
       componentEnv.LOCKET_TEMPLATE_COMPONENT = "${template}/component.wasm";
       # The OpenSSH sshd locket runs: built with its configuration directory in the store, where

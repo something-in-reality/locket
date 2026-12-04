@@ -63,9 +63,9 @@
       # which composes each host with `lib.compose` and evaluates the locket's own modules with
       # `lib.locket`.
       flake.lib = {
-        compose = import ./crates/build/nix/compose.nix { inherit self; };
-        locket = import ./crates/build/nix/locket.nix;
-        outputs = import ./crates/build/nix/outputs.nix { inherit self; };
+        compose = import ./core/build/nix/compose.nix { inherit self; };
+        locket = import ./core/build/nix/locket.nix;
+        outputs = import ./core/build/nix/outputs.nix { inherit self; };
       };
     };
 }

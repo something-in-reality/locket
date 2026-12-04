@@ -25,7 +25,7 @@
       ];
 
       # The configuration build renders of the fixture's host `name`.
-      rendered = name: lib.importTOML ../crates/build/tests/configuration/${name}.toml;
+      rendered = name: lib.importTOML ../core/build/tests/configuration/${name}.toml;
 
       # The system of `configuration` over declaration's fixture locket, with this flake's nixpkgs
       # and nix-darwin as the locket's, as lib.outputs composes it: a darwin host reads its guests'
@@ -34,7 +34,7 @@
         configuration:
         self.lib.compose {
           inherit configuration;
-          infrastructure = ../crates/declaration/tests/fixture;
+          infrastructure = ../core/declaration/tests/fixture;
           inputs = { inherit (inputs) nixpkgs nix-darwin; };
           systems = fixture;
         };
@@ -67,11 +67,11 @@
         };
       };
 
-      # What lib.locket evaluates of crates/build/tests/locket, whose module `zones` states a
+      # What lib.locket evaluates of core/build/tests/locket, whose module `zones` states a
       # record of the locket's own, as the locket's `[locket] modules`.
       locket = self.lib.locket {
         configuration.modules = [ "modules/zones/placeholder.nix" ];
-        infrastructure = ../crates/build/tests/locket;
+        infrastructure = ../core/build/tests/locket;
         inputs = { inherit (inputs) nixpkgs; };
       };
 
@@ -177,7 +177,7 @@
         # The configuration is read-only: a module that sets any of it, a role, a user, a file,
         # fails to evaluate, and the base system evaluates without one; a module sets the secrets
         # the host's users read. What the fixture's hosts compose is the committed
-        # crates/build/tests/composed, which `passthru.composed` builds: copying it there rewrites
+        # core/build/tests/composed, which `passthru.composed` builds: copying it there rewrites
         # them.
         configuration =
           let
@@ -194,7 +194,7 @@
           assert !evaluates { locket.files = [ ]; };
           assert !evaluates { locket.membership.name = "other"; };
           pkgs.runCommand "configuration" { passthru = { inherit composed; }; } ''
-            diff --recursive --unified ${../crates/build/tests/composed} ${composed}
+            diff --recursive --unified ${../core/build/tests/composed} ${composed}
             touch $out
           '';
         # A guest's shares, on declaration's fixture guest: each mounts at its path below its
@@ -405,7 +405,7 @@
                   configuration:
                   self.lib.compose {
                     inherit configuration;
-                    infrastructure = ../crates/declaration/tests/fixture;
+                    infrastructure = ../core/declaration/tests/fixture;
                     inputs = { inherit (inputs) nixpkgs nix-darwin; };
                     systems = locket;
                   };

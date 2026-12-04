@@ -32,7 +32,7 @@
 //! 1. `build::configuration::process` renders the gateway's `protocol::process::Gateway`, each
 //!    host's id by name and each app's domain with the app and its hosts, into the gateway's
 //!    closure.
-//! 2. `crates/build/nix/modules/nixos/gateway.nix` adds every host's `locket.listeners`, read
+//! 2. `core/build/nix/modules/nixos/gateway.nix` adds every host's `locket.listeners`, read
 //!    through `lib.compose`'s `systems`; opens 80, 443 and each listener's port, which no other
 //!    module opens; and adds each domain and listener name to `locket.names`, so the cloud
 //!    firewall rule and the address records derive as any host's.

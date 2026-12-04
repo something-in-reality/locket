@@ -583,7 +583,7 @@ mod tests {
         assert_eq!(source_of(Some(stated)).to_string(), stated);
         let source = source_of(None).to_string();
         let checkout = source.strip_prefix("git+file://").expect("a git checkout");
-        let manifest = Path::new(checkout).join("crates/build/Cargo.toml");
+        let manifest = Path::new(checkout).join("core/build/Cargo.toml");
         assert!(manifest.is_file(), "{source}");
     }
 

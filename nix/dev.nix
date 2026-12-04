@@ -70,7 +70,7 @@
           package = craneLib.rustfmt;
         };
         # The declaration crate's fixture: its bytes are hashed into the lock committed beside it.
-        settings.global.excludes = [ "crates/declaration/tests/fixture/**" ];
+        settings.global.excludes = [ "core/declaration/tests/fixture/**" ];
       };
     };
 }

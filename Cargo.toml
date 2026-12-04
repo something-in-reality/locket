@@ -1,12 +1,12 @@
 [workspace]
 resolver = "3"
 members = [
-  "crates/*",
+  "core/*",
   "bin/launcher",
   "bin/locket",
 ]
 # The app template is a crate of its own, built for `wasm32-wasip3`.
-exclude = ["crates/app/template"]
+exclude = ["core/app/template"]
 
 [workspace.package]
 edition = "2024"
@@ -37,20 +37,20 @@ private_intra_doc_links = "warn"
 all = { level = "warn", priority = -1 }
 
 [workspace.dependencies]
-app = { path = "crates/app" }
-build = { path = "crates/build" }
-closure = { path = "crates/closure" }
-daemon = { path = "crates/daemon" }
-declaration = { path = "crates/declaration" }
-deploy = { path = "crates/deploy" }
-gateway = { path = "crates/gateway" }
-identity = { path = "crates/identity" }
-log = { path = "crates/log" }
-nix = { path = "crates/nix" }
-object = { path = "crates/object" }
-protocol = { path = "crates/protocol" }
-provision = { path = "crates/provision" }
-ssh = { path = "crates/ssh" }
+app = { path = "core/app" }
+build = { path = "core/build" }
+closure = { path = "core/closure" }
+daemon = { path = "core/daemon" }
+declaration = { path = "core/declaration" }
+deploy = { path = "core/deploy" }
+gateway = { path = "core/gateway" }
+identity = { path = "core/identity" }
+log = { path = "core/log" }
+nix = { path = "core/nix" }
+object = { path = "core/object" }
+protocol = { path = "core/protocol" }
+provision = { path = "core/provision" }
+ssh = { path = "core/ssh" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The paths of a deserialized value that its type does not read.

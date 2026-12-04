@@ -52,7 +52,7 @@ an entry of a folder beside the file:
 | `accounts/<provider>/<account>.toml` | An account, beside the provider's sealed token |
 
 A name with no entry is refused, and `diff` notes an entry nothing names.
-[`declaration`](crates/declaration/src/lib.rs) is the reference.
+[`declaration`](core/declaration/src/lib.rs) is the reference.
 
 ## Roles
 
@@ -144,15 +144,15 @@ change.
 
 [MIT](LICENSE-MIT).
 
-[`app`]: crates/app/src/lib.rs
-[`build`]: crates/build/src/lib.rs
-[`closure`]: crates/closure/src/lib.rs
-[`daemon`]: crates/daemon/src/lib.rs
-[`gateway`]: crates/gateway/src/lib.rs
-[`identity`]: crates/identity/src/lib.rs
-[`log`]: crates/log/src/lib.rs
-[`nix`]: crates/nix/src/lib.rs
-[`object`]: crates/object/src/lib.rs
-[`protocol`]: crates/protocol/src/lib.rs
-[`provision`]: crates/provision/src/lib.rs
-[`ssh`]: crates/ssh/src/lib.rs
+[`app`]: core/app/src/lib.rs
+[`build`]: core/build/src/lib.rs
+[`closure`]: core/closure/src/lib.rs
+[`daemon`]: core/daemon/src/lib.rs
+[`gateway`]: core/gateway/src/lib.rs
+[`identity`]: core/identity/src/lib.rs
+[`log`]: core/log/src/lib.rs
+[`nix`]: core/nix/src/lib.rs
+[`object`]: core/object/src/lib.rs
+[`protocol`]: core/protocol/src/lib.rs
+[`provision`]: core/provision/src/lib.rs
+[`ssh`]: core/ssh/src/lib.rs

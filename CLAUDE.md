@@ -248,22 +248,22 @@ the log's folds.
 In dependency order:
 
 ```
-crates/identity/      seeds, ids, names, sealing, the credential, the persisted Format, Report, Backoff
-crates/ssh/           SSH over a stream: keys a seed derives, sshd per connection, the client session
-crates/nix/           the nix daemon's protocol, evaluation, flakes, profiles, a Mac's switch
-crates/log/           the log's client (writer and fold) and its server on fjall
-crates/object/        the blob store over iroh-blobs: fetch, per-consumer tags, pull only, the bucket
-crates/protocol/      the records, the topology, admission, the relay preset, the folds and decisions
-crates/closure/       a nix closure as a hash sequence: added from nix's store, installed into it
-crates/declaration/   the locket's file, the tree walk, secrets, accounts/ as TOML tables, and what a host requires of them: names, DNS records, ports
-crates/provision/     each provider's grammar read from those tables, the plan, each provider, cloud hosts
-crates/build/         the locket's flake, evaluation, each host's configuration, images and disks
-crates/build/nix/     lib.compose, lib.locket, lib.outputs, options.locket, the NixOS and darwin modules
-crates/app/           the runtime apps run in: wasmtime, `wasi:http/service`, an app's topics as WIT
-crates/app/template/  the repository `locket new app` writes: `app-template`, its `wit/`
-crates/gateway/       the public edge: HTTPS by ACME and TCP to listeners, over iroh to their hosts
-crates/daemon/        `locket daemon`: one process over a platform, systemd's or launchd's, and its switch
-crates/deploy/        `diff`, `deploy`, `status` and `build`: observe, plan, create, publish; what they print; reach
+core/identity/      seeds, ids, names, sealing, the credential, the persisted Format, Report, Backoff
+core/ssh/           SSH over a stream: keys a seed derives, sshd per connection, the client session
+core/nix/           the nix daemon's protocol, evaluation, flakes, profiles, a Mac's switch
+core/log/           the log's client (writer and fold) and its server on fjall
+core/object/        the blob store over iroh-blobs: fetch, per-consumer tags, pull only, the bucket
+core/protocol/      the records, the topology, admission, the relay preset, the folds and decisions
+core/closure/       a nix closure as a hash sequence: added from nix's store, installed into it
+core/declaration/   the locket's file, the tree walk, secrets, accounts/ as TOML tables, and what a host requires of them: names, DNS records, ports
+core/provision/     each provider's grammar read from those tables, the plan, each provider, cloud hosts
+core/build/         the locket's flake, evaluation, each host's configuration, images and disks
+core/build/nix/     lib.compose, lib.locket, lib.outputs, options.locket, the NixOS and darwin modules
+core/app/           the runtime apps run in: wasmtime, `wasi:http/service`, an app's topics as WIT
+core/app/template/  the repository `locket new app` writes: `app-template`, its `wit/`
+core/gateway/       the public edge: HTTPS by ACME and TCP to listeners, over iroh to their hosts
+core/daemon/        `locket daemon`: one process over a platform, systemd's or launchd's, and its switch
+core/deploy/        `diff`, `deploy`, `status` and `build`: observe, plan, create, publish; what they print; reach
 bin/locket/           the commands: argument parsing, settings and discovery, and calls into the crates
 bin/launcher/         `Locket`, launchd's daemon on a Mac: runs the process, forwards SIGTERM; TCC names it
 nix/                  locket's package, checks and development shell
@@ -359,7 +359,7 @@ input `app-<app>`, and a domain a zone holds (`declaration`).
 | `locket.listeners` | TCP services behind the gateway | See "Gateway" |
 | `locket.displays`, `locket.sound` | A guest's devices | Its hypervisor's file for it |
 
-`crates/build/nix/modules/nixos/accounts.nix` reads a host's into `locket.requirements.accounts`;
+`core/build/nix/modules/nixos/accounts.nix` reads a host's into `locket.requirements.accounts`;
 each kind's `desired` in `provision` derives the objects from it, through `provision::Locket`.
 
 ### Secrets
@@ -404,7 +404,7 @@ on a Mac), which follows the log, switches the host and reports what it runs.
 
 One way for each place a host runs: a Mac by `deploy` on it, a machine of its own from
 `locket build image`, a guest by `deploy` on its Mac, a cloud host by `deploy`'s accounts section
-(`crates/deploy/src/create.rs`). A new NixOS host boots the base image and converges from it, unless
+(`core/deploy/src/create.rs`). A new NixOS host boots the base image and converges from it, unless
 it is the bootstrap; images and guests are `build`'s.
 
 ### Google Cloud objects
@@ -633,8 +633,8 @@ the machine it runs on.
 
 | Invariant | Held by |
 |---|---|
-| Decisions are pure | `crates/protocol/clippy.toml` refuses `now()`; `protocol/tests/replay.rs` |
-| Illegal states do not compile | `crates/*/tests/ui`, held by `trybuild` |
+| Decisions are pure | `core/protocol/clippy.toml` refuses `now()`; `protocol/tests/replay.rs` |
+| Illegal states do not compile | `core/*/tests/ui`, held by `trybuild` |
 | A persisted value has one encoding | `protocol/tests/golden.rs` and each format's known-answer test |
 | Nix reads what Rust writes, and Rust what Nix writes | `build/tests/configuration/`, `BLESS=1`; `build/tests/composed/`, the `configuration` check's `composed` |
 | Failures are records | `deploy::locket::{failed_build, failed_switch}`; the log client's and the daemon's tests |
@@ -646,18 +646,18 @@ the machine it runs on.
 
 | The next | Goes in |
 |---|---|
-| Place a host runs | A variant of `declaration::Machine`, and its row in `crates/deploy/src/create.rs` |
-| Kind of host | A class in `crates/build/nix/compose.nix` with its `modules/<class>/`, and a `Platform` in `daemon` |
+| Place a host runs | A variant of `declaration::Machine`, and its row in `core/deploy/src/create.rs` |
+| Kind of host | A class in `core/build/nix/compose.nix` with its `modules/<class>/`, and a `Platform` in `daemon` |
 | Role | A variant of `declaration::Role`, its `Definition` (what it does, what it requires of a host and of the locket, what it enables, when it is needed) and the hosts it admits; a refused host prints that definition |
 | Record | A `log::Payload` with its topic, its writers in `protocol`'s `Writers::of`, and its decisions on `protocol::fold::Ref`, or, for a topic folded apart as `job` and `run` are, pure functions beside its fold |
 | Provider | A module of `provision` implementing `engine::Provider`, a file per `engine::Kind`, and its arm in `provision::open` |
 | Kind of object a provider holds | A file implementing `engine::Kind` and its `Kinds::with` line in its provider's `kinds()` |
-| Secret a NixOS unit reads | `modules/<module>/<part>/secrets/<name>.secret` and `systemd.services.<unit>.secrets.<name> = "sealed"`, or `"derived"`, `"ed25519"` or `"p256"` with no file (`crates/build/nix/modules/nixos/secrets.nix`) |
-| Device a guest's hypervisor gives it | An option of `crates/build/nix/modules/devices.nix`, its key in `crates/build/nix/modules/darwin/guests.nix`, and its words in `SystemConfiguration::changes` |
+| Secret a NixOS unit reads | `modules/<module>/<part>/secrets/<name>.secret` and `systemd.services.<unit>.secrets.<name> = "sealed"`, or `"derived"`, `"ed25519"` or `"p256"` with no file (`core/build/nix/modules/nixos/secrets.nix`) |
+| Device a guest's hypervisor gives it | An option of `core/build/nix/modules/devices.nix`, its key in `core/build/nix/modules/darwin/guests.nix`, and its words in `SystemConfiguration::changes` |
 | Kind of value a host derives by name | A context label beside `DERIVED_SECRET` in `identity::seed`, through `Seed<Host>::derived` |
 | Thing a host's configuration requires of the locket | A field of `build::Requirements`, read by `diff` |
 | Decision `diff` or `deploy` takes before it changes anything | A pure function of what `deploy::observe` read, in `deploy::Plan::new` or on `protocol::fold::Ref`/`Topology`, refusing with a variant of `deploy::Refusal`, tested as a unit |
-| Command | Its arguments in `bin/locket/src/main.rs`, its settings in `settings.rs`, and its work in the crate it is about; a command of the deploy pipeline's in `crates/deploy` |
+| Command | Its arguments in `bin/locket/src/main.rs`, its settings in `settings.rs`, and its work in the crate it is about; a command of the deploy pipeline's in `core/deploy` |
 
 ## Working here
 
@@ -689,8 +689,8 @@ locket ssh laptop -- sh -c 'cd <clone> && nix develop -c cargo check -p daemon -
 - A locket is tested in one process, on Linux and macOS and in the build sandbox:
   `daemon::test_utils::Locket` runs hosts that each run `daemon::test_utils::serve` on a
   `Platform` of the test's, over a `nix::test_utils::Store` (nix's worker protocol, in memory) and
-  iroh on loopback. `crates/deploy/src/locket.rs` runs `deploy`'s steps against it, and
-  `crates/daemon/src/seat/locket.rs` moves the log across it.
+  iroh on loopback. `core/deploy/src/locket.rs` runs `deploy`'s steps against it, and
+  `core/daemon/src/seat/locket.rs` moves the log across it.
 - The real machines alone show NixOS's switch, trial and boot counting, a Mac's launchd and
   switch, `locket ssh` sessions, relays and direct paths across networks, a booted image, and the
   journal's forwarding.
@@ -794,7 +794,7 @@ In flight, the credential's relay:
 | Release | Does |
 |---|---|
 | This | Reads a `Declaration` stating its relay (version 2) and writes version 1 |
-| Next | `deploy` states the relay (`Declaration::with_relay`), publishes a relay change through the old relay and has `diff` wait on each host's `Status` on the new one; deletes `crates/deploy/src/credentials.rs`, its `Remote`, and the `credential` change of `diff` |
+| Next | `deploy` states the relay (`Declaration::with_relay`), publishes a relay change through the old relay and has `diff` wait on each host's `Status` on the new one; deletes `core/deploy/src/credentials.rs`, its `Remote`, and the `credential` change of `diff` |
 | After | Reads version 2 alone and drops version 1's `Fields`/`First` |
 
 ## Release
