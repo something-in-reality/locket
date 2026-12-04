@@ -585,7 +585,6 @@ mod tests {
                     socket: socket.to_owned(),
                 },
                 platform: Arc::new(systemd),
-                seat: None,
                 reloads: watch::channel(()).1,
                 folds: self.folds().await,
                 log,
@@ -726,7 +725,7 @@ mod tests {
 
         /// Returns the system this host moves to from `committed` ([`Ref::next`]).
         fn target(&self, folds: &Folds, committed: &System) -> Option<System> {
-            let next = folds.borrow().next(self.host, committed, false);
+            let next = folds.borrow().next(self.host, committed);
             next.map(|(system, _)| system)
         }
     }

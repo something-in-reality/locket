@@ -26,7 +26,6 @@ use tracing::{info, warn};
 
 use crate::platform::{LOG, Platform, Reporter};
 use crate::progress::Appender;
-use crate::seat::Seat;
 use crate::supervisor::changed;
 
 /// The longest the nix daemon takes to accept a connection or answer a query.
@@ -97,7 +96,7 @@ pub(crate) fn providers(declaration: &Record<Declaration>) -> Vec<EndpointId> {
 }
 
 /// The converge task: this host, its writer of `Status`, its appender of `Progress`, the log, how
-/// it installs, its platform, the log's seat on a store host, and the daemon's reloads.
+/// it installs, its platform, and the daemon's reloads.
 pub(crate) struct Converge<P> {
     pub(crate) host: Id<Host>,
     pub(crate) writer: Writer,
@@ -105,7 +104,6 @@ pub(crate) struct Converge<P> {
     pub(crate) log: Log,
     pub(crate) installer: Installer,
     pub(crate) platform: Arc<P>,
-    pub(crate) seat: Option<Arc<Seat>>,
     pub(crate) reloads: watch::Receiver<()>,
     pub(crate) folds: Folds,
 }
@@ -178,12 +176,11 @@ impl<P: Platform> Converge<P> {
         loop {
             let platform = Arc::clone(&self.platform);
             let committed = platform.report(&mut self.reporter()).await?;
-            let leads = self.seat.as_ref().is_some_and(|seat| seat.leads());
             // The system, its source and the providers to fetch it from are one declaration's.
             let next = {
                 let folds = self.folds.borrow();
                 let newest = folds.declaration().cloned();
-                folds.next(self.host, &committed, leads).zip(newest)
+                folds.next(self.host, &committed).zip(newest)
             };
             let Some(((system, closure), declaration)) = next else {
                 return Ok(());

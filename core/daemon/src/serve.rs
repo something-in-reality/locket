@@ -182,7 +182,6 @@ pub async fn serve(
                 socket: settings.nix.clone(),
             },
             platform: Arc::clone(&platform),
-            seat: seat.clone(),
             reloads: reloads.clone(),
             folds: folds.clone(),
         }));
