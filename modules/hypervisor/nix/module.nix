@@ -1,9 +1,9 @@
 # A guest of the hypervisor: a NixOS host whose `locket.machine` is
 # `{ hypervisor = { host; memory; disk; }; }`, run by its Mac, the darwin host `host`. It imports
-# the hypervisor's guest module, whose sshd on vsock runs locket's; states the devices its Mac
-# gives it, `locket.displays` and `locket.sound`; and mounts `locket.shares`, folders of the home
-# of its Mac's `system.primaryUser`, who runs the hypervisor. Its Mac reads these options of its
-# system (darwin.nix). Any other host is refused them.
+# the hypervisor's guest module, whose sshd on vsock runs locket's; states whether its Mac gives
+# it sound, `locket.sound`; and mounts `locket.shares`, folders of the home of its Mac's
+# `system.primaryUser`, who runs the hypervisor. Its Mac reads these options of its system
+# (darwin.nix). Any other host is refused them.
 {
   config,
   lib,
@@ -61,7 +61,6 @@ let
 
   # Each option's value on a host that is no guest.
   devices = {
-    displays = 0;
     sound = false;
     shares = [ ];
   };
@@ -70,11 +69,6 @@ in
   imports = [ onGuest ];
 
   options.locket = {
-    displays = mkOption {
-      type = types.ints.u32;
-      default = 0;
-      description = "The guest's displays, each a window on its Mac; 0, headless. A guest with a display is powered off at stop instead of saved.";
-    };
     sound = mkOption {
       type = types.bool;
       default = false;

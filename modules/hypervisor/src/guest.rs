@@ -13,8 +13,8 @@ use crate::Error;
 /// A guest, as its host's `machine = { hypervisor = { host, memory, disk } }` states it, with
 /// `nested-virtualization` false unless stated.
 ///
-/// The guest is given every core of its Mac but two. Its devices and the folders it shares with
-/// its Mac are its own system's (`locket.displays`, `locket.sound`, `locket.shares`).
+/// The guest is given every core of its Mac but two. Its sound and the folders it shares with its
+/// Mac are its own system's (`locket.sound`, `locket.shares`).
 ///
 /// # Examples
 ///

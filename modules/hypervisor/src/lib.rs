@@ -13,7 +13,7 @@
 //! |---|---|---|
 //! | [`plan`](provider::Driver::plan) | A guest whose disk, `<name>/disk.raw`, is absent is created; what its file holds against its table is a note, as the Mac's system writes the file | A note |
 //! | [`apply`](provider::Driver::apply) | The disk written from the image with the guest's credential on its ESP | Refused, [`Error::Elsewhere`] |
-//! | [`reach`](provider::Driver::reach) | `hypervisor connect <file>`, the guest's sshd on vsock | [`provider::Error::Unreachable`] |
+//! | [`reach`](provider::Driver::reach) | `hypervisor connect <name>`, the guest's sshd on vsock | [`provider::Error::Unreachable`] |
 //!
 //! The driver never replaces or deletes a guest: the Mac's system stops running a guest the
 //! locket no longer has.
@@ -318,8 +318,8 @@ impl Driver for Hypervisor {
         Ok(Outcome::Done(Some(host.to_string())))
     }
 
-    /// Returns `hypervisor connect <file>`'s standard streams, joined to the guest's sshd on
-    /// vsock, once the guest answers with its first byte.
+    /// Returns `hypervisor connect <name>`'s standard streams, joined to the sshd on vsock of the
+    /// running guest the hypervisor names `name`, once the guest answers with its first byte.
     async fn reach(&self, host: &Host) -> provider::Result<Reach> {
         self.here(host)?;
         let connect = |source| {
@@ -331,7 +331,7 @@ impl Driver for Hypervisor {
         };
         let mut child = tokio::process::Command::new(&self.program)
             .arg("connect")
-            .arg(self.file(&host.name))
+            .arg(host.name.as_str())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()

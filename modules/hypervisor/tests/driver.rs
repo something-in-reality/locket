@@ -18,7 +18,7 @@ use provider::{
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 /// A fake Mac `laptop`: its guests' directory, and its hypervisor's program, which answers
-/// `connect <file of dev>` as a guest's sshd would, its banner first, and fails otherwise.
+/// `connect dev` as a guest's sshd would, its banner first, and fails otherwise.
 struct Mac {
     dir: tempfile::TempDir,
 }
@@ -28,14 +28,10 @@ impl Mac {
         let dir = tempfile::tempdir().expect("a directory");
         fs::create_dir(dir.path().join("guests")).expect("the guests' directory");
         let mac = Mac { dir };
-        let file = mac.guests().join("dev.toml");
-        let script = format!(
-            "#!/bin/sh\ntest \"$1 $2\" = \"connect {}\" || exit 1\nprintf SSH-2.0\ncat\n",
-            file.display()
-        );
+        let script = "#!/bin/sh\ntest \"$1 $2\" = \"connect dev\" || exit 1\nprintf SSH-2.0\ncat\n";
         for (program, script) in [
             (mac.program(), script),
-            (mac.silent(), "#!/bin/sh\nexit 1\n".to_owned()),
+            (mac.silent(), "#!/bin/sh\nexit 1\n"),
         ] {
             fs::write(&program, script).expect("the program");
             fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("executable");
@@ -166,7 +162,7 @@ async fn an_absent_guest_is_created_and_an_existing_one_left() {
         (0o600, 0o700)
     );
 
-    let file = "name = \"dev\"\nmemory = \"8GiB\"\ndisk_size = \"64GiB\"\ndisplays = 1\n";
+    let file = "name = \"dev\"\nmemory = \"8GiB\"\ndisk_size = \"64GiB\"\n";
     fs::write(mac.guests().join("dev.toml"), file).expect("the file");
     let planned = driver.plan(&required).await.expect("a plan");
     assert!(planned.changes.is_empty());

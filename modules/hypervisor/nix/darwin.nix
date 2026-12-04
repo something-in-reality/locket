@@ -1,10 +1,10 @@
 # A Mac's guests: each host whose `locket.machine.hypervisor.host` names this Mac, read through
 # `systems`, run by the hypervisor as the primary user's launchd agent `hypervisor-<name>`. Its
 # file, `<name>.toml` in /var/lib/locket/guests (`hypervisor::Hypervisor::GUESTS`), holds its
-# memory, disk and nested virtualization from its table, and from its system its devices,
-# whether its home is mounted, and the folders of the primary user's home it mounts. Activation
-# installs the app in `~/Applications`, signed with that user's identity, so macOS's permissions
-# name one program.
+# memory, disk and nested virtualization from its table, and from its system its sound, whether
+# its home is mounted, and the folders of the primary user's home it mounts. Activation installs
+# the app in `~/Applications`, signed with that user's identity, so macOS's permissions name one
+# program, and `hypervisor` on the PATH runs it: `hypervisor display <guest>` opens a display.
 {
   config,
   lib,
@@ -46,7 +46,6 @@ let
       output = system.config.locket.sound;
       input = system.config.locket.sound;
     };
-    inherit (system.config.locket) displays;
     share = map (share: { path = "${home}/${share}"; }) system.config.locket.shares;
   };
   toml = name: (pkgs.formats.toml { }).generate "${name}.toml" config.locket.guests.${name};
@@ -85,6 +84,7 @@ in
         message = "host `${config.locket.name}` runs guests and states no `system.primaryUser`\nhelp: set the user who runs the hypervisor";
       }
     ];
+    environment.systemPackages = [ (pkgs.writeShellScriptBin "hypervisor" ''exec ${program} "$@"'') ];
     launchd.user.agents = lib.mapAttrs' (
       name: _: lib.nameValuePair "hypervisor-${name}" (agent name)
     ) hosted;

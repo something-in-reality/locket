@@ -527,8 +527,9 @@ stamps the host's onto a copy's ESP (`provider::Image::stamp`).
   the image with the guest's credential on its ESP, and its sshd is reached by `hypervisor
   connect`; elsewhere it is reached on the locket's network alone. The Mac's system reads each
   guest's system through `systems` and writes the hypervisor's file of it and its launchd agent;
-  the guest's system states its devices and shares (`locket.displays`, `locket.sound`,
-  `locket.shares`), each refused on a host that is no guest.
+  the guest's system states its sound and shares (`locket.sound`, `locket.shares`), each refused
+  on a host that is no guest. Every guest has the hypervisor's display device; its displays are
+  opened on its Mac with `hypervisor display <guest>`.
 - A cloud host is `machine = { google-cloud = { .. } }`, made by `accounts::Compute` from the
   host's image, kept in the project as `<locket>-<digest>`, or from the snapshot its table
   restores. It holds a made instance to its table in place, replaces one it cannot, and deletes the
