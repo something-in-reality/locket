@@ -3,12 +3,11 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::fmt;
-use std::net::SocketAddr;
 use std::sync::Arc;
 
 use app::{App, Caller};
 use futures_util::FutureExt as _;
-use http::header::{FORWARDED, HOST};
+use http::header::FORWARDED;
 use http::{Request, Response, StatusCode};
 use hyper::body::Incoming;
 use hyper_util::rt::TokioIo;
@@ -17,13 +16,13 @@ use iroh::endpoint::Connection;
 use iroh::protocol::{AcceptError, ProtocolHandler};
 use tracing::debug;
 
-use crate::{ALPN, Body, Handler, Trusted, answer, boxed};
+use crate::{ALPN, Body, Handler, Trusted, answer, boxed, domain};
 
 /// A host's apps, each at its domain: the [`ProtocolHandler`] of [`ALPN`], and the gateway's way
 /// to an app on its own host.
 ///
-/// A request goes to the app at its `Host`. Its caller is the client a trusted endpoint names in
-/// `Forwarded: for="<address>"`, as the gateway writes it, or else the endpoint itself.
+/// A request goes to the app at the domain it names. Its caller is the client a trusted endpoint
+/// names in `Forwarded: for="<address>"`, as the gateway writes it, or else the endpoint itself.
 #[derive(Clone)]
 pub struct Origin {
     apps: Arc<BTreeMap<String, Handler>>,
@@ -52,17 +51,13 @@ impl Origin {
         }
     }
 
-    /// Answers `request` from `caller` by the app at its `Host`; with none there, `404`.
+    /// Answers `request` from `caller` by the app at the domain it names; with none there, `404`.
     pub(crate) async fn handle(
         &self,
         request: Request<Incoming>,
         caller: Caller,
     ) -> Response<Body> {
-        let host = request
-            .headers()
-            .get(HOST)
-            .and_then(|host| host.to_str().ok());
-        let domain = host.map(|host| host.split(':').next().unwrap_or(host));
+        let domain = domain(&request);
         match domain.and_then(|domain| self.apps.get(domain)) {
             Some(app) => app(request, caller).await,
             None => answer(
@@ -74,14 +69,10 @@ impl Origin {
 
     /// Returns who sent `request` over a connection from `remote`.
     fn caller(&self, remote: EndpointId, request: &Request<Incoming>) -> Caller {
-        let client = || {
-            let forwarded = request.headers().get(FORWARDED)?.to_str().ok()?;
-            let address = forwarded.strip_prefix("for=\"")?.strip_suffix('"')?;
-            address.parse::<SocketAddr>().ok()
-        };
-        match (self.trusted)(&remote).then(client).flatten() {
-            Some(address) => Caller::Client(address),
-            None => Caller::Endpoint(remote),
+        let forwarded = || Caller::from_forwarded(request.headers().get(FORWARDED)?);
+        match (self.trusted)(&remote).then(forwarded).flatten() {
+            Some(client @ Caller::Client(_)) => client,
+            _ => Caller::Endpoint(remote),
         }
     }
 }

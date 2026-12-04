@@ -395,12 +395,27 @@ pub enum Caller {
 impl Caller {
     /// Returns the `Forwarded` header naming the caller (RFC 7239): its address, or its id as an
     /// obfuscated identifier.
-    fn forwarded(&self) -> HeaderValue {
+    #[must_use]
+    pub fn forwarded(&self) -> HeaderValue {
         let value = match self {
             Caller::Client(address) => format!("for=\"{address}\""),
             Caller::Endpoint(id) => format!("for=_{id}"),
         };
         HeaderValue::try_from(value).expect("an address or an id is a header value")
+    }
+
+    /// Returns the caller `forwarded` names, a `Forwarded` header as [`Caller::forwarded`]
+    /// writes it, or `None` for any other header.
+    #[must_use]
+    pub fn from_forwarded(forwarded: &HeaderValue) -> Option<Caller> {
+        let node = forwarded.to_str().ok()?.strip_prefix("for=")?;
+        match node.strip_prefix('_') {
+            Some(id) => id.parse().ok().map(Caller::Endpoint),
+            None => {
+                let address = node.strip_prefix('"')?.strip_suffix('"')?;
+                address.parse().ok().map(Caller::Client)
+            }
+        }
     }
 }
 
@@ -601,7 +616,7 @@ mod tests {
     }
 
     // A caller is named in `Forwarded` by its address, or by its endpoint id as an obfuscated
-    // identifier (RFC 7239).
+    // identifier (RFC 7239), and read back from it; another header names none.
     #[test]
     fn forwarded_names_the_caller() {
         let client = Caller::Client("[2001:db8::1]:4711".parse().expect("an address"));
@@ -609,5 +624,10 @@ mod tests {
         let id = iroh_base::SecretKey::from_bytes(&[7; 32]).public();
         let endpoint = Caller::Endpoint(id);
         assert_eq!(endpoint.forwarded(), format!("for=_{id}").as_str());
+        for caller in [client, endpoint] {
+            assert_eq!(Caller::from_forwarded(&caller.forwarded()), Some(caller));
+        }
+        let other = HeaderValue::from_static("for=unknown");
+        assert_eq!(Caller::from_forwarded(&other), None);
     }
 }

@@ -29,7 +29,7 @@ use tracing::{debug, warn};
 use crate::error::{Error, Result};
 use crate::origin::Origin;
 use crate::tls::{self, Certificates};
-use crate::{ALPN, Body, TCP_ALPN, answer, boxed, tcp};
+use crate::{ALPN, Body, TCP_ALPN, answer, boxed, domain, tcp};
 
 /// The pause after a failed accept, as in axum's `serve`: the error is most often a full table of
 /// file descriptors, which a pause lets drain.
@@ -365,7 +365,7 @@ impl Edge {
         request: Request<Incoming>,
         client: SocketAddr,
     ) -> Response<Body> {
-        if self::domain(&request).is_some_and(|named| named != domain) {
+        if crate::domain(&request).is_some_and(|named| named != domain) {
             return answer(
                 StatusCode::MISDIRECTED_REQUEST,
                 format!("connection is to `{domain}`"),
@@ -446,16 +446,6 @@ where
     }
 }
 
-/// Returns the domain `request` names: its URI's host, or else its `Host` header's, without a
-/// port.
-fn domain<B>(request: &Request<B>) -> Option<&str> {
-    let host = request.uri().host().or_else(|| {
-        let host = request.headers().get(header::HOST)?.to_str().ok()?;
-        host.split(':').next()
-    })?;
-    Some(host)
-}
-
 /// Returns `request` as the origin is handed it: HTTP/1.1 to its path at `Host: <domain>`,
 /// without the headers of the client's connection, and naming `client` in `Forwarded`.
 fn forwarded(
@@ -470,11 +460,7 @@ fn forwarded(
     strip(headers);
     let host = HeaderValue::try_from(domain).expect("a domain is a header value");
     headers.insert(header::HOST, host);
-    let named = HeaderValue::try_from(format!("for=\"{client}\""));
-    headers.insert(
-        header::FORWARDED,
-        named.expect("an address is a header value"),
-    );
+    headers.insert(header::FORWARDED, Caller::Client(client).forwarded());
     request
 }
 
