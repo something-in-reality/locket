@@ -42,6 +42,11 @@ control = { path = "core/control" }
 nix = { path = "core/nix" }
 provider = { path = "core/provider" }
 declaration = { path = "core/declaration" }
+ssh = { path = "core/ssh" }
+closure = { path = "core/closure" }
+client = { path = "core/client" }
+daemon = { path = "core/daemon", package = "locket-daemon" }
+builder = { path = "core/builder", package = "locket-builder" }
 # Object-safe async traits, the form a `Box<dyn Provider>` is called through.
 async-trait = "0.1"
 # A DNS name's A-labels (Punycode).
@@ -138,6 +143,24 @@ futures-util = "0.3"
 # TLS on aws-lc-rs, the one provider of the tree, which offers ML-KEM: `identity::tls` builds it.
 rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 tokio-util = { version = "0.7", features = ["io", "io-util"] }
+# A binary's failure, with its chain of causes.
+anyhow = "1"
+# A binary's command line.
+clap = { version = "4", features = ["derive", "env"] }
+# A command line's shell completions, computed by the program itself from `COMPLETE=<shell>`.
+clap_complete = { version = "4.6", features = ["unstable-dynamic"] }
+# A service's events, to systemd's journal.
+tracing-journald = "0.3"
+# A service's readiness, to systemd.
+sd-notify = "0.5"
+# The journal, read through libsystemd's sd-journal.
+systemd = { version = "0.11.1", default-features = false, features = ["journal"] }
+# systemd's manager over D-Bus: the proxies of its interfaces, generated from systemd's own.
+zbus_systemd = { version = "0.26201", features = ["systemd1", "zbus-async-tokio"] }
+# The D-Bus connection those proxies use, on tokio.
+zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] }
+# A unix user's and group's ids, by name.
+uzers = { version = "0.12", default-features = false }
 bytes = "1"
 # The locket a host reports running.
 semver = { version = "1", features = ["serde"] }
