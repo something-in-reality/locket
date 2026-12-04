@@ -1,0 +1,149 @@
+//! [`plan`] and [`apply`]: each provider's plan of what the locket requires, and its changes made.
+
+use anyhow::Result;
+use futures_util::future::join_all;
+use provider::{Action, Change, Outcome, Provider, Required};
+
+use crate::render::{Count, Detail, Heading, Layout, Line, Mark, Name, Section, Table};
+
+/// Each linked provider with its plan, or why it failed to plan.
+pub struct Provided<'a> {
+    /// The providers and their plans, in the order they are linked.
+    pub plans: Vec<(&'a dyn Provider, Result<provider::Plan>)>,
+}
+
+impl std::fmt::Debug for Provided<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let plans = self
+            .plans
+            .iter()
+            .map(|(provider, plan)| (provider.name(), plan));
+        f.debug_map().entries(plans).finish()
+    }
+}
+
+impl Provided<'_> {
+    /// Returns every provider's plan, or `None` when one failed.
+    #[must_use]
+    pub fn planned(&self) -> Option<Vec<&provider::Plan>> {
+        self.plans
+            .iter()
+            .map(|(_, plan)| plan.as_ref().ok())
+            .collect()
+    }
+
+    /// Returns whether a plan changes something.
+    #[must_use]
+    pub fn changes(&self) -> bool {
+        let plans = self.plans.iter().filter_map(|(_, plan)| plan.as_ref().ok());
+        plans.into_iter().any(|plan| !plan.changes.is_empty())
+    }
+
+    /// Returns the section of each provider that planned: its name as the heading, a line per
+    /// change, then its notes; with the count of its changes' marks and the objects it leaves.
+    #[must_use]
+    pub(crate) fn sections(&self) -> Vec<(Section, Count)> {
+        let plans = self.plans.iter();
+        let plans =
+            plans.filter_map(|(provider, plan)| Some((provider.name(), plan.as_ref().ok()?)));
+        plans
+            .map(|(name, plan)| {
+                let mut lines: Vec<Line> = plan.changes.iter().map(planned).collect();
+                lines.extend(plan.notes.iter().map(|note| {
+                    Line::new(Mark::Left, Name::default())
+                        .with(Detail::text(format!("note: {note}")))
+                }));
+                let marks = plan.changes.iter().map(|change| Mark::from(change.action));
+                let unchanged = std::iter::repeat_n(Mark::Unchanged, plan.unchanged);
+                let count = marks.chain(unchanged).collect();
+                (Section(vec![(Heading(name).to_string(), lines)]), count)
+            })
+            .collect()
+    }
+
+    /// Returns the table every provider's lines align in.
+    #[must_use]
+    pub fn table(&self, layout: &Layout) -> Table {
+        let sections = self.sections();
+        let lines = sections.iter().flat_map(|(section, _)| &section.0);
+        let names = lines.flat_map(|(_, lines)| lines).map(|line| &line.name);
+        layout.table(names)
+    }
+}
+
+/// Plans each of `providers` against `required`, at once.
+pub async fn plan<'a>(providers: &[&'a dyn Provider], required: &Required) -> Provided<'a> {
+    let plans = providers.iter().map(|provider| async move {
+        let plan = provider.plan(required).await.map_err(|error| {
+            anyhow::Error::from(error).context(format!("failed to plan `{}`", provider.name()))
+        });
+        (*provider, plan)
+    });
+    Provided {
+        plans: join_all(plans).await,
+    }
+}
+
+/// Applies `provider`'s `plan` for `required`, printing each change's outcome in `table` as it
+/// ends, and returns the mark of each.
+///
+/// # Errors
+///
+/// The provider failing to read its accounts again.
+pub async fn apply(
+    provider: &dyn Provider,
+    required: &Required,
+    plan: &provider::Plan,
+    table: &Table,
+) -> Result<Vec<Mark>> {
+    let mut marks = Vec::new();
+    let mut report = |change: &Change, outcome: &Outcome| {
+        let line = outcome_line(change, outcome);
+        marks.push(line.mark);
+        anstream::println!("{}", table.line(&line));
+    };
+    provider
+        .apply(required, plan, &mut report)
+        .await
+        .map_err(|error| {
+            anyhow::Error::from(error).context(format!("failed to apply `{}`", provider.name()))
+        })?;
+    Ok(marks)
+}
+
+/// Returns the line of a planned `change`: its action's mark, the object, and each difference.
+fn planned(change: &Change) -> Line {
+    let line = Line::new(change.action.into(), change.object.as_str().into());
+    match change.differences.as_slice() {
+        [] => line,
+        differences => line.with(Detail::Items(differences.to_vec())),
+    }
+}
+
+/// Returns the line of `change` once it ended with `outcome`: done, left with why, or failed with
+/// its error's chain.
+fn outcome_line(change: &Change, outcome: &Outcome) -> Line {
+    let name = Name::from(change.object.as_str());
+    match outcome {
+        Outcome::Done(None) => Line::new(Mark::Done, name),
+        Outcome::Done(Some(id)) => {
+            Line::new(Mark::Done, name).with(Detail::Text(format!("`{id}`")))
+        }
+        Outcome::Left(why) => Line::new(Mark::Left, name).with(Detail::text(why.as_str())),
+        Outcome::Failed(error) => {
+            let error = identity::Report::new(error.as_ref());
+            Line::new(Mark::Failed, name).with(Detail::Text(error.to_string()))
+        }
+    }
+}
+
+impl From<Action> for Mark {
+    fn from(action: Action) -> Mark {
+        match action {
+            Action::Create => Mark::New,
+            Action::Update => Mark::Change,
+            Action::Replace => Mark::Replace,
+            Action::Delete => Mark::Remove,
+        }
+    }
+}
