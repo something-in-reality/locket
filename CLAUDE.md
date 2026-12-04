@@ -728,8 +728,8 @@ credential the daemon places. Its platform is its host's, as the newest `Declara
 finishes a job it took before it takes another, takes the oldest open job of its platform with a
 `Taken` run conditional on the `run` topic's newest record, installs each target's `.drv`
 closure unless nix's store holds the output or the `.drv`, builds through the nix daemon, adds the
-log and each output's closure to its blob store, and appends the `Finished` run once. The blobs of
-its newest `builder::KEPT` finished runs stay tagged under `control::RUNS`. A job of a platform
+log and each output's closure to its blob store, and appends the `Finished` run once, which names
+them; it holds them for `blob::UNNAMED` while the store hosts fetch them. A job of a platform
 no builder has is refused (`control::Job::submit`), and no host builds outside a job.
 
 ## Services on a host
@@ -741,7 +741,7 @@ no builder has is refused (`control::Job::submit`), and no host builds outside a
 | Blobs | `blob::ALPN`, iroh-blobs' own | Every host; pull only | Endpoints admission admits |
 | HTTP for an ingress name | `locket/http/1` (`gateway::HTTP`) | The unit the name's ingress states; `runner` (`runner::ALPN`) for an app | Any principal, by the unit's grant; the edge forwards to it |
 | TCP for an ingress port | `locket/tcp/1` (`gateway::TCP`) | The unit `gateway` of a host with a TCP ingress, not the edge | The edge's unit `gateway` alone |
-| SSH | `locket/ssh/1` | Every host (`ssh::Server`) | Operators and hosts; a unit reaches the log, blobs and tags alone |
+| SSH | `locket/ssh/1` | Every host (`ssh::Server`) | Operators and hosts; a unit reaches the log and blobs alone |
 
 ### Blob store
 
@@ -871,7 +871,7 @@ newest record naming a leader, and the machine it runs on.
 | Nix reads what Rust writes, and Rust what Nix writes | `build/tests/configuration/`, `BLESS=1`; `build/tests/composed/<host>/configuration.json`, the `configuration` check's `passthru.composed` |
 | Failures are records | `deploy::locket::{failed_build, failed_switch}`; the daemon's `failed_switch_*` and `failures_render`, the builder's failed run |
 | A trial confirms only a process that can take the next deploy | `daemon`'s `systemd::platform` tests `trial_is_confirmed_by_the_reconcile_that_reaches_its_switch` and `trial_stays_unconfirmed_while_systemd_refuses_a_call`, over a fake systemd that refuses what systemd refuses |
-| Derived, not stored | `deploy::locket::wiped_state`; the builder's runs tagged under `control::RUNS` (`builder`'s test) |
+| Derived, not stored | `deploy::locket::wiped_state`; a store host's tags, what its copy of the log names (`daemon::kept`) |
 
 ## Where the next thing goes
 
