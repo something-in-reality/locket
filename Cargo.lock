@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "accounts"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "async-trait",
  "backon",
@@ -28,7 +28,7 @@ dependencies = [
  "identity",
  "idna",
  "jiff 1.0.1",
- "nix 0.0.0",
+ "nix 1.0.0",
  "octocrab",
  "p256",
  "provider",
@@ -603,7 +603,7 @@ dependencies = [
 
 [[package]]
 name = "blob"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "blake3",
  "futures-util",
@@ -611,7 +611,7 @@ dependencies = [
  "iroh",
  "iroh-blobs",
  "irpc",
- "log 0.0.0",
+ "log 1.0.0",
  "net",
  "rustix",
  "serde",
@@ -715,16 +715,16 @@ dependencies = [
 
 [[package]]
 name = "build"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "control",
  "declaration",
  "expect-test",
  "fs-err",
  "identity",
- "log 0.0.0",
+ "log 1.0.0",
  "net",
- "nix 0.0.0",
+ "nix 1.0.0",
  "provider",
  "serde",
  "serde_json",
@@ -970,7 +970,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "client"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "blob",
  "bytes",
@@ -979,7 +979,7 @@ dependencies = [
  "futures-util",
  "identity",
  "iroh",
- "log 0.0.0",
+ "log 1.0.0",
  "net",
  "tempfile",
  "thiserror 2.0.21",
@@ -988,7 +988,7 @@ dependencies = [
 
 [[package]]
 name = "closure"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "bao-tree",
  "blob",
@@ -999,9 +999,9 @@ dependencies = [
  "identity",
  "iroh",
  "iroh-blobs",
- "log 0.0.0",
+ "log 1.0.0",
  "net",
- "nix 0.0.0",
+ "nix 1.0.0",
  "serde",
  "tempfile",
  "thiserror 2.0.21",
@@ -1102,7 +1102,7 @@ dependencies = [
 
 [[package]]
 name = "control"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "blob",
  "bytes",
@@ -1111,9 +1111,9 @@ dependencies = [
  "iroh",
  "iroh-blobs",
  "jiff 1.0.1",
- "log 0.0.0",
+ "log 1.0.0",
  "net",
- "nix 0.0.0",
+ "nix 1.0.0",
  "semver",
  "serde",
  "serde_json",
@@ -1604,13 +1604,13 @@ checksum = "092966b41edc516079bdf31ec78a2e0588d1d0c08f78b91d8307215928642b2b"
 
 [[package]]
 name = "declaration"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "expect-test",
  "fs-err",
  "identity",
  "ignore",
- "nix 0.0.0",
+ "nix 1.0.0",
  "provider",
  "serde",
  "strum",
@@ -1634,7 +1634,7 @@ dependencies = [
 
 [[package]]
 name = "deploy"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "anstream",
  "anstyle",
@@ -1654,9 +1654,9 @@ dependencies = [
  "iroh-blobs",
  "jiff 1.0.1",
  "locket-daemon",
- "log 0.0.0",
+ "log 1.0.0",
  "net",
- "nix 0.0.0",
+ "nix 1.0.0",
  "provider",
  "rustix",
  "serde_json",
@@ -2269,7 +2269,7 @@ dependencies = [
 
 [[package]]
 name = "gateway"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "bytes",
  "client",
@@ -3044,12 +3044,12 @@ dependencies = [
 
 [[package]]
 name = "hypervisor"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "fatfs",
  "fscommon",
  "identity",
- "nix 0.0.0",
+ "nix 1.0.0",
  "provider",
  "rustix",
  "serde",
@@ -3181,7 +3181,7 @@ checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 
 [[package]]
 name = "identity"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "aes 0.9.4",
  "aes-siv",
@@ -3915,7 +3915,7 @@ dependencies = [
 
 [[package]]
 name = "launcher"
-version = "0.0.0"
+version = "1.0.0"
 
 [[package]]
 name = "lazy_static"
@@ -3976,8 +3976,9 @@ dependencies = [
 
 [[package]]
 name = "locket"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
+ "accounts",
  "anstream",
  "anyhow",
  "build",
@@ -3991,8 +3992,8 @@ dependencies = [
  "hypervisor",
  "identity",
  "jiff 1.0.1",
- "log 0.0.0",
- "nix 0.0.0",
+ "log 1.0.0",
+ "nix 1.0.0",
  "provider",
  "rpassword",
  "rustls",
@@ -4006,7 +4007,7 @@ dependencies = [
 
 [[package]]
 name = "locket-builder"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "clap",
  "clap_complete",
@@ -4014,7 +4015,7 @@ dependencies = [
  "closure",
  "fs-err",
  "iroh-blobs",
- "nix 0.0.0",
+ "nix 1.0.0",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -4024,7 +4025,7 @@ dependencies = [
 
 [[package]]
 name = "locket-daemon"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "blob",
@@ -4043,9 +4044,9 @@ dependencies = [
  "jiff 1.0.1",
  "locket-builder",
  "locket-daemon",
- "log 0.0.0",
+ "log 1.0.0",
  "net",
- "nix 0.0.0",
+ "nix 1.0.0",
  "p256",
  "reqwest",
  "sd-notify",
@@ -4068,7 +4069,13 @@ dependencies = [
 
 [[package]]
 name = "log"
-version = "0.0.0"
+version = "0.4.35"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
+name = "log"
+version = "1.0.0"
 dependencies = [
  "bytes",
  "fjall",
@@ -4078,7 +4085,7 @@ dependencies = [
  "iroh",
  "irpc",
  "jiff 1.0.1",
- "log 0.0.0",
+ "log 1.0.0",
  "net",
  "postcard",
  "serde",
@@ -4090,12 +4097,6 @@ dependencies = [
  "tracing-subscriber",
  "trybuild",
 ]
-
-[[package]]
-name = "log"
-version = "0.4.35"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "loom"
@@ -4409,7 +4410,7 @@ dependencies = [
 
 [[package]]
 name = "net"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "futures-util",
  "identity",
@@ -4593,12 +4594,24 @@ dependencies = [
 
 [[package]]
 name = "nix"
-version = "0.0.0"
+version = "0.31.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2bc81ce8148d3b4f3274da811f11cdd824ae661ee4ef732cdb229825cf5be7f7"
+dependencies = [
+ "bitflags 2.13.2",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
+]
+
+[[package]]
+name = "nix"
+version = "1.0.0"
 dependencies = [
  "anstream",
  "base64 0.23.1",
  "hex",
- "nix 0.0.0",
+ "nix 1.0.0",
  "nix-base32",
  "serde",
  "serde_json",
@@ -4610,18 +4623,6 @@ dependencies = [
  "tokio",
  "tracing",
  "trybuild",
-]
-
-[[package]]
-name = "nix"
-version = "0.31.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2bc81ce8148d3b4f3274da811f11cdd824ae661ee4ef732cdb229825cf5be7f7"
-dependencies = [
- "bitflags 2.13.2",
- "cfg-if",
- "cfg_aliases",
- "libc",
 ]
 
 [[package]]
@@ -5546,7 +5547,7 @@ dependencies = [
 
 [[package]]
 name = "provider"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "async-trait",
  "fatfs",
@@ -5554,7 +5555,7 @@ dependencies = [
  "identity",
  "idna",
  "jiff 1.0.1",
- "nix 0.0.0",
+ "nix 1.0.0",
  "serde",
  "serde_json",
  "serde_with",
@@ -6063,7 +6064,7 @@ dependencies = [
 
 [[package]]
 name = "runner"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "clap",
  "client",
@@ -6917,7 +6918,7 @@ checksum = "3a0219bd7d979d58245a4f41f695e1ac9f8befdffadd7f61f1bae9e39abc6620"
 
 [[package]]
 name = "ssh"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "fs-err",
  "identity",

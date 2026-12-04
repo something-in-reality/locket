@@ -17,9 +17,8 @@
       craneLib = (inputs.crane.mkLib pkgs).overrideToolchain toolchain;
       inherit (pkgs.stdenv) hostPlatform;
 
-      # The release version. Cargo's is `0.0.0`, so a release leaves the lock and the manifests, and
-      # with them the dependency build, as they were.
-      version = "1.0.0";
+      # The release version, the workspace's, which `LOCKET_VERSION` gives `identity::VERSION`.
+      version = (lib.importTOML ../Cargo.toml).workspace.package.version;
 
       # The workspace's Cargo sources, the fixtures its tests read, and the compiler messages its
       # compile-fail tests expect.

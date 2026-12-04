@@ -80,8 +80,8 @@ pub use report::Report;
 pub use sealed::Sealed;
 pub use seed::Seed;
 
-/// The release version: the flake's `LOCKET_VERSION` at build time, or `0.0.0` outside it.
+/// The release version: the flake's `LOCKET_VERSION` at build time, or the workspace's outside it.
 pub const VERSION: &str = match option_env!("LOCKET_VERSION") {
     Some(version) => version,
-    None => "0.0.0",
+    None => env!("CARGO_PKG_VERSION"),
 };
