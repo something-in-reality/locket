@@ -1,6 +1,6 @@
 # locket
 
-Run your own machines and accounts from one key.
+Run your own machines and accounts.
 
 - Identity and secrets from one key.
 - A replicated log as the control plane.
@@ -9,6 +9,8 @@ Run your own machines and accounts from one key.
 - Machines from drivers.
 - Ingress and a relay.
 - A WebAssembly runtime for apps.
+
+## Terms
 
 - **Locket**: a set of hosts and accounts, declared and deployed as one.
 - **Key**: the root secret. Every identity is derived from it.
