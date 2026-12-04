@@ -3,8 +3,9 @@
 # kept path from the same path under /pool, and a backup copies the kept paths off the host. Its
 # shape is impermanence's without the root: system `directories` and `files`, and
 # `users.<name>.directories` and `files` relative to the user's home; `exclude`, at either level,
-# are globs of paths under those that stay on the host and are never copied off it. Definitions
-# from several modules merge.
+# are globs of paths under those that stay on the host and are never copied off it; `mounted` are
+# absolute paths other filesystems hold, at or below which nothing is kept. Definitions from
+# several modules merge.
 #
 # Kept and excluded on every host: the host's own state, which a rebuilt host makes anew and which
 # holds its identity: the users' and groups' ids, systemd's timers and random seed, the journal,
@@ -63,18 +64,27 @@ let
 
   # The users whose homes hold a ~/.config/locket.
   normal = lib.filterAttrs (_: user: user.isNormalUser) config.users.users;
-  # Each directory kept, but one below another kept directory, which the other's bind holds.
-  directories = lib.filter (path: !lib.any (other: lib.hasPrefix "${other}/" path) cfg.directories) (
-    lib.unique cfg.directories
-  );
+  # Whether `path`, absolute, is the root filesystem's: at or below no mounted path.
+  own = path: !lib.any (mounted: path == mounted || lib.hasPrefix "${mounted}/" path) cfg.mounted;
 
-  files = lib.unique cfg.files;
+  # Each directory kept, but one below another kept directory, which the other's bind holds.
+  directories = lib.filter (
+    path: own path && !lib.any (other: lib.hasPrefix "${other}/" path) cfg.directories
+  ) (lib.unique cfg.directories);
+
+  files = lib.filter own (lib.unique cfg.files);
 
   # What the host keeps of each user's home, each path relative to it.
-  users = lib.mapAttrs (_: user: {
-    directories = lib.unique user.directories;
-    files = lib.unique user.files;
-  }) cfg.users;
+  users = lib.mapAttrs (
+    name: user:
+    let
+      home = path: own "${config.users.users.${name}.home}/${path}";
+    in
+    {
+      directories = lib.filter home (lib.unique user.directories);
+      files = lib.filter home (lib.unique user.files);
+    }
+  ) cfg.users;
 
   # Every kept path, absolute.
   kept =
@@ -93,6 +103,12 @@ in
     directories = paths "directories, as absolute paths," [ "/var/lib/stalwart-mail" ];
     files = paths "files, as absolute paths," [ "/etc/adjtime" ];
     exclude = exclude "under `directories` and `files`, absolute";
+    mounted = mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      example = [ "/home/alice/code" ];
+      description = "Absolute paths another filesystem holds: no directory or file at or below one is kept, the users' included.";
+    };
     users = mkOption {
       type = types.attrsOf (
         types.submodule {

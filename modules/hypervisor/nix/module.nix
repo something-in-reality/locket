@@ -134,6 +134,9 @@ in
         StateDirectory = "locket";
       };
 
+      # A share is the Mac's, never kept on the guest's own disk.
+      locket.persistence.mounted = map (share: share.path) shares;
+
       # A share the Mac does not offer leaves its path empty and the boot unaffected. The
       # directories between the home and a share are the user's, as the home is.
       fileSystems = lib.listToAttrs (

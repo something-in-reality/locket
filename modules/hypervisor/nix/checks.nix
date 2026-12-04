@@ -1,8 +1,9 @@
 # The check `hypervisor`, over declaration's fixture: its Mac `laptop`, whose primary user is
 # `dyl`, and its guest `dev-3`, which states one display, sound, two shares and nested
 # virtualization, composed with this module and build's test module `edge`. Each share mounts at
-# its path below the user's home, and the directory above the nested one is that user's; a share
-# with an empty, `.` or `..` segment is refused. The guest imports the hypervisor's module, which
+# its path below the user's home, and the directory above the nested one is that user's; neither
+# share is kept or bound from the guest's disk, though the core keeps `.config/locket` and a part
+# `code`; a share with an empty, `.` or `..` segment is refused. The guest imports the hypervisor's module, which
 # serves that user's home, and its vsock socket runs locket's sshd. The Mac holds the guest's file
 # and its agent, which names no store path: a change of the guest's devices or of the hypervisor
 # leaves the agent, and so the running guest, as it is, and the hypervisor applies the file at the
@@ -28,6 +29,7 @@ let
           "code"
           ".config/locket"
         ];
+        locket.persistence.users.dyl.directories = [ "code" ];
       }
     ];
   };
@@ -58,6 +60,8 @@ let
     );
 
   guest = fixture.dev-3.config;
+  # The paths the guest binds from its disk, as impermanence's mounts state them.
+  bound = map (mount: mount.where) guest.systemd.mounts;
   parents = guest.systemd.tmpfiles.settings."10-locket-shares";
   ssh = guest.systemd.services."hypervisor-ssh@".serviceConfig;
   mac = fixture.laptop.config;
@@ -86,6 +90,11 @@ in
       guest.fileSystems."/home/dyl/code".device
       == builtins.substring 0 36 (builtins.hashString "sha256" "/Users/dyl/code");
     assert lib.attrNames parents == [ "/home/dyl/.config" ];
+    assert lib.all (share: !lib.elem share (guest.locket.persistence.kept ++ bound)) [
+      "/home/dyl/code"
+      "/home/dyl/.config/locket"
+    ];
+    assert lib.elem "/var/lib/locket" guest.locket.persistence.kept;
     assert
       parents."/home/dyl/.config".d.user == "dyl" && parents."/home/dyl/.config".d.group == "users";
     assert guest.hypervisor.home == "dyl" && guest.services.samba.settings.dev-3.path == "/home/dyl";
