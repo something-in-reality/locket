@@ -190,7 +190,7 @@ impl Store {
 
     /// Adds the hash sequence that lists `hashes`, as [`add_bytes`] adds a blob.
     ///
-    /// [`add_bytes`]: iroh_blobs::api::Store::add_bytes
+    /// [`add_bytes`]: iroh_blobs::api::blobs::Blobs::add_bytes
     pub fn add_hash_seq(&self, hashes: impl IntoIterator<Item = Hash>) -> AddProgress<'_> {
         let sequence: HashSeq = hashes.into_iter().collect();
         self.add_bytes_with_opts((sequence.into_inner(), BlobFormat::HashSeq))
