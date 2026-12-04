@@ -15,21 +15,6 @@
         "type": "github"
       }
     },
-    "crane_2": {
-      "locked": {
-        "lastModified": 1796168165,
-        "narHash": "sha256-YWX0RjFUUEPLpV0YAtHc9YNWkcR8Y7RDJ97E5Dmo5gE=",
-        "owner": "ipetkov",
-        "repo": "crane",
-        "rev": "5b11710bb76ad7a97764dc630775a89d34d8c019",
-        "type": "github"
-      },
-      "original": {
-        "owner": "ipetkov",
-        "repo": "crane",
-        "type": "github"
-      }
-    },
     "flake-parts": {
       "inputs": {
         "nixpkgs-lib": [
@@ -72,7 +57,9 @@
     },
     "hypervisor": {
       "inputs": {
-        "crane": "crane_2",
+        "crane": [
+          "crane"
+        ],
         "nixpkgs": [
           "nixpkgs"
         ],
@@ -81,11 +68,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796387009,
-        "narHash": "sha256-euuU58h3cDmhUZXDuyEkCRbwG0HGyEMUmTHf7TWJI4k=",
+        "lastModified": 1796391106,
+        "narHash": "sha256-PmMITd0kDdoCugC9KnR7HKPtLnnjxSBsZhvc1/GCMcU=",
         "owner": "something-in-reality",
         "repo": "hypervisor",
-        "rev": "32ba08a59dae7c97c2e439bdf9348c873e59c097",
+        "rev": "448918673c2432c65839b3a79ff2b8cafbbd1c59",
         "type": "github"
       },
       "original": {
