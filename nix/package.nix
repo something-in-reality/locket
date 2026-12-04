@@ -112,7 +112,10 @@
           ;
       };
 
-      packages = {
+      packages = rec {
+        # The operator's program, whose source is the input `locket` of every flake it derives.
+        locket = binary "locket" { LOCKET_SOURCE = "path:${inputs.self}"; };
+        default = locket;
         # A host's daemon, and the core's unit `builder`, which the core's NixOS modules run.
         locket-daemon = binary "locket-daemon" { };
         locket-builder = binary "locket-builder" { };
