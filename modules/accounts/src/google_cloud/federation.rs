@@ -366,6 +366,17 @@ impl Client {
         Ok(pool.await?.clone())
     }
 
+    /// Returns the id of the locket another pool of the locket's pool's id is marked as, where
+    /// the project holds one.
+    pub(super) async fn foreign_pool(&self) -> Call<Option<String>> {
+        let pools: Vec<Held> = self.list(&self.pools(None)).await?;
+        let pool = self.locket.pool();
+        Ok(pools.into_iter().find_map(|held| {
+            let marked = held.description.as_deref().and_then(mark::id)?;
+            (held.id() == pool && marked != self.locket.id).then(|| marked.to_owned())
+        }))
+    }
+
     /// Returns each provider of the locket's pool.
     pub(super) async fn list_providers(&self) -> Call<Vec<Held>> {
         self.list(&self.providers(None)).await

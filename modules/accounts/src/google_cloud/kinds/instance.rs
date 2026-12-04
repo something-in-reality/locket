@@ -36,8 +36,6 @@ pub(crate) struct InstanceState {
     /// `RUNNING`, where Compute holds it running or on its way to running, and otherwise
     /// Compute's status.
     pub(crate) status: String,
-    /// The service account it runs as, `None` for none.
-    pub(crate) service_account: Option<String>,
     /// The snapshot schedules its boot disk is under, by name.
     pub(crate) resource_policies: Vec<String>,
     /// The snapshot its boot disk was made from; `None` for an image.
@@ -46,14 +44,9 @@ pub(crate) struct InstanceState {
 
 impl InstanceState {
     /// Returns the state the instance of `host` of `locket` is declared in, `held` where the
-    /// project holds it: running, as the locket's bucket's service account `email` where the
-    /// host is a store host, its disk made from the snapshot it names or else as it was made.
-    pub(crate) fn declared(
-        locket: &Locket,
-        project: &str,
-        host: &Host,
-        held: Option<&InstanceState>,
-    ) -> Self {
+    /// project holds it: running, its disk made from the snapshot it names or else as it was
+    /// made.
+    pub(crate) fn declared(locket: &Locket, host: &Host, held: Option<&InstanceState>) -> Self {
         let source_snapshot = match &host.restore {
             Some(snapshot) => Some(snapshot.to_string()),
             None => held.and_then(|held| held.source_snapshot.clone()),
@@ -64,7 +57,6 @@ impl InstanceState {
             disk_gb: host.disk,
             architecture: Some(host.architecture),
             status: RUNNING.to_owned(),
-            service_account: host.store.then(|| locket.email(project)),
             resource_policies: (host.snapshots.iter())
                 .map(|_| locket.named(&host.name))
                 .collect(),
@@ -99,10 +91,6 @@ impl InstanceState {
             } else {
                 status.to_owned()
             },
-            service_account: instance
-                .service_accounts
-                .first()
-                .and_then(|account| account.email.clone()),
             resource_policies: Vec::new(),
             source_snapshot: None,
         }
@@ -155,13 +143,7 @@ impl Kind for Instance {
     type State = InstanceState;
 
     const NAME: &'static str = "instance";
-    const AFTER: &[&'static str] = &[
-        "network",
-        "address",
-        "firewall",
-        "service_account",
-        "snapshots",
-    ];
+    const AFTER: &[&'static str] = &["network", "address", "firewall", "snapshots"];
     const RECREATES: bool = false;
 
     /// The instance of each host of the project the project holds, as its host's table states
@@ -173,7 +155,7 @@ impl Kind for Instance {
             .filter_map(|host| {
                 let key = Key::Marked(host.name.clone());
                 let held = cx.observed.get::<Instance>(cx.account, &key)?;
-                let state = InstanceState::declared(locket, cx.account, host, Some(&held.state));
+                let state = InstanceState::declared(locket, host, Some(&held.state));
                 Some((key, Known::Now(state)))
             })
             .collect())
@@ -209,8 +191,8 @@ impl Kind for Instance {
         }))
     }
 
-    /// A deletion or a replacement deletes the instance's disks; a machine type or a service
-    /// account is set with the instance stopped; a larger disk grows its pool at the next boot;
+    /// A deletion or a replacement deletes the instance's disks; a machine type is set with the
+    /// instance stopped; a larger disk grows its pool at the next boot;
     /// a schedule is attached or detached in place.
     fn effect(
         _: &Key,
@@ -222,10 +204,7 @@ impl Kind for Instance {
             Some(desired) if Self::replaces(held, desired) => {
                 Some("deletes its disks; the driver makes it again")
             }
-            Some(desired)
-                if held.machine_type != desired.machine_type
-                    || held.service_account != desired.service_account =>
-            {
+            Some(desired) if held.machine_type != desired.machine_type => {
                 Some("stops and starts the instance")
             }
             Some(desired) if held.disk_gb != desired.disk_gb => {
@@ -238,8 +217,7 @@ impl Kind for Instance {
         }
     }
 
-    /// Grows the disk in place, sets the machine type and the service account with the instance
-    /// stopped, and starts it where it stopped or is not running.
+    /// Grows the disk in place, sets the machine type with the instance stopped, and starts it where it stopped or is not running.
     async fn update(
         c: &Client<'_, Self>,
         held_: &Held<Self>,
@@ -255,8 +233,6 @@ impl Kind for Instance {
                 .then(|| i64::try_from(desired.disk_gb).unwrap_or(i64::MAX)),
             machine_type: (was.machine_type != desired.machine_type)
                 .then_some(desired.machine_type.as_str()),
-            account: (was.service_account != desired.service_account)
-                .then_some(desired.service_account.as_deref()),
             start: was.status != desired.status,
             attach: (desired.resource_policies.iter())
                 .filter(|policy| !was.resource_policies.contains(policy))

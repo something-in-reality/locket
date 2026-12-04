@@ -94,10 +94,9 @@ google-cloud-compute-v1 = { version = "4.2", default-features = false, features 
 # Compute's are.
 google-cloud-bigquery-v2 = { version = "1.1", default-features = false }
 # Cloud Storage's API: `StorageControl` over gRPC for buckets, their IAM policies and objects,
-# `Storage` over JSON for an object's upload. IAM's API for service accounts. A bucket's policy is
-# `iam-v1`'s, a duration and a field mask `wkt`'s. Default features are off, as Compute's are.
+# `Storage` over JSON for an object's upload. A bucket's policy is `iam-v1`'s, a duration and a
+# field mask `wkt`'s. Default features are off, as Compute's are.
 google-cloud-storage = { version = "1.22", default-features = false }
-google-cloud-iam-admin-v1 = { version = "1.14", default-features = false }
 google-cloud-iam-v1 = { version = "1.13", default-features = false }
 google-cloud-wkt = { version = "1.11", default-features = false }
 google-cloud-gax = { version = "1.15", default-features = false }

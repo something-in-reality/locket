@@ -13,7 +13,7 @@ use secrecy::SecretString;
 use super::instance::{Boot, CREATION, Spec};
 use super::kinds::InstanceState;
 use super::table::Machine as Table;
-use super::{Client, Endpoints, Locket, Project, Store};
+use super::{Client, Endpoints, Locket, Project};
 use crate::engine::{bounded, differences};
 use crate::http::{Call, Failure};
 use crate::locket::GOOGLE_CLOUD;
@@ -42,10 +42,6 @@ const VOLUME: u64 = 1 << 20;
 #[derive(Debug)]
 pub struct Compute {
     locket: Locket,
-    /// The project of the locket's bucket, whose store hosts run as its service account.
-    store: Option<String>,
-    /// The locket's store hosts.
-    hosts: Vec<identity::Name>,
     projects: BTreeMap<String, Project>,
     key: Result<SecretString, Failure>,
     endpoints: Endpoints,
@@ -54,43 +50,21 @@ pub struct Compute {
 impl Compute {
     /// Returns the driver of `locket`'s machines in `projects`, reached with the token `key`
     /// against `endpoints`.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Table`](crate::Error::Table) when the locket's `bucket` of kind `google-cloud`
-    /// does not read.
     pub(crate) fn new(
         locket: &provider::Locket,
         projects: BTreeMap<String, Project>,
         key: Result<SecretString, Failure>,
         endpoints: Endpoints,
-    ) -> Result<Compute, crate::Error> {
-        let store = match (locket.bucket.as_ref()).filter(|table| table.kind == GOOGLE_CLOUD) {
-            Some(table) => {
-                let store: Store =
-                    table
-                        .value
-                        .clone()
-                        .try_into()
-                        .map_err(|source| crate::Error::Table {
-                            owner: String::from("[locket] bucket"),
-                            source,
-                        })?;
-                Some(store.project)
-            }
-            None => None,
-        };
-        Ok(Compute {
+    ) -> Compute {
+        Compute {
             locket: Locket {
                 name: locket.name.to_string(),
                 id: locket.id.to_z32(),
             },
-            store,
-            hosts: locket.store.clone(),
             projects,
             key,
             endpoints,
-        })
+        }
     }
 
     /// Returns `host`'s machine table, the project's client, and the instance's name.
@@ -113,9 +87,7 @@ impl Compute {
                 project: machine.project.clone(),
             }))
         })?;
-        let store =
-            self.hosts.contains(&host.name) && self.store.as_ref() == Some(&machine.project);
-        let declared = super::Host::new(host, machine, store);
+        let declared = super::Host::new(host, machine);
         let client = Client::new(
             &declared.project,
             self.locket.clone(),
@@ -148,8 +120,7 @@ impl Compute {
         (instance, disk): &(model::Instance, model::Disk),
     ) -> Machine {
         let held = InstanceState::of(instance, [disk]);
-        let wanted =
-            InstanceState::declared(&self.locket, &declared.project, declared, Some(&held));
+        let wanted = InstanceState::declared(&self.locket, declared, Some(&held));
         Machine {
             id: format!(
                 "{}/{}",
@@ -188,14 +159,12 @@ impl Driver for Compute {
         let failed = |failure: Failure| failure.into_error(format!("instance `{name}`"));
         let volume = volume(credential).map_err(|error| failed(unknown(&error)))?;
         let architecture = declared.architecture.to_string();
-        let account = declared.store.then(|| self.locket.email(&declared.project));
         let policies: Vec<String> = (declared.snapshots.iter()).map(|_| name.clone()).collect();
         let spec = Spec {
             zone: &declared.zone.to_string(),
             machine_type: &declared.machine_type,
             architecture: &architecture,
             disk: declared.disk,
-            account: account.as_deref(),
             policies: &policies,
         };
         let restore = declared.restore.as_ref().map(ToString::to_string);

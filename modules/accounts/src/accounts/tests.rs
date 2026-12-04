@@ -27,16 +27,14 @@ fn port() -> Json {
     json!({ "start": 23566, "end": 23566 })
 }
 
-/// What the locket `development` requires: its bucket in the project, held by its store host
-/// `exeter`; `laptop`, a Mac; `dev`, its guest, whose service `rustic-backup` writes its bucket
-/// `backup`; `exeter`, a cloud host snapshotted daily, which serves mail and the edge at its
+/// What the locket `development` requires: `laptop`, a Mac; `dev`, its guest, whose service
+/// `rustic-backup` writes its bucket `backup` a snapshot daily; `exeter`, a cloud host snapshotted daily, which serves mail and the edge at its
 /// names, with the mail records of `dylan-jude.com`; and `build`, a cloud host that builds. Every
 /// NixOS host's firewall admits its endpoint's port; `exeter`'s also admits the mail and HTTPS
 /// ports.
 fn development() -> Required {
     let root = root();
-    let bucket = table("google-cloud", &format!("project = \"{PROJECT}\""));
-    let mut required = test_utils::required(&root, "development", Some(bucket), &["exeter"]);
+    let mut required = test_utils::required(&root, "development");
     let nothing = requirements(json!({}));
     host(
         &root,
@@ -52,7 +50,7 @@ fn development() -> Required {
     );
     let dev = requirements(json!({
         "ports": { "udp": [port()] },
-        "buckets": { "backup": { "service": "rustic-backup" } },
+        "buckets": { "backup": { "service": "rustic-backup", "every": "1d" } },
     }));
     host(
         &root,
@@ -244,10 +242,10 @@ fn render(plan: &provider::Plan, required: &Required) -> String {
 // accounts held: in each zone the mail records `exeter` requires, and an address record of each
 // of its names, waiting on its address; the Resend domain and the records Resend lists of it,
 // waiting on the domain; in the project the locket's network, each cloud host's address and
-// firewall rule, `exeter`'s snapshot schedule, the store hosts' service account and the locket's
-// bucket, and the pool, provider and bucket of `dev`'s bucket `backup`, placed in the region of
-// the project's first cloud host. The instances are the driver's. The ports of `dev`, whose
-// machine no account holds, are the one requirement no account satisfies.
+// firewall rule, `exeter`'s snapshot schedule, and the pool, provider and bucket of `dev`'s
+// bucket `backup`, placed in the region of the project's first cloud host. The instances are the
+// driver's. The ports of `dev`, whose machine no account holds, are the one requirement no
+// account satisfies.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_development_locket_plans_its_objects() {
     let fakes = Fakes::empty().await;
@@ -384,7 +382,7 @@ async fn an_apply_makes_what_is_still_planned() {
     let fakes = Fakes::empty().await;
     let root = root();
     let accounts = fakes.accounts(&root).await;
-    let mut required = test_utils::required(&root, "development", None, &[]);
+    let mut required = test_utils::required(&root, "development");
     required.requirements = requirements(json!({
         "records": [{ "name": "012.dev", "type": "TXT", "value": "hello" }],
     }));

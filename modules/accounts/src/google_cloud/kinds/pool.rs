@@ -51,9 +51,14 @@ impl Kind for Pool {
             .collect())
     }
 
+    /// Lists the locket's pool, and another locket's of its id.
     async fn list(c: &Client<'_, Self>, _: &[(Key, Known<PoolState>)]) -> Call<Listing<Self>> {
+        let key = || Key::Marked(c.locket.pool());
         Ok(Listing {
             held: c.read_pool().await?.iter().map(held).collect(),
+            foreign: (c.foreign_pool().await?.into_iter())
+                .map(|owner| (key(), owner))
+                .collect(),
             ..Listing::default()
         })
     }

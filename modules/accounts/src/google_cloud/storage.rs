@@ -1,8 +1,6 @@
-//! The project's buckets through Cloud Storage's SDK: the bucket `<project>-<locket>` that backs
-//! the blob store of the locket's store hosts in the project, whose one member of the role
-//! [`ROLE`] is the service account its instances run as; the bucket
-//! `<project>-<locket>-<host>-<name>` a host writes to, whose one member is its federated
-//! principal ([`federation`](super::federation)); and an instance's staging bucket
+//! The project's buckets through Cloud Storage's SDK: the bucket
+//! `<project>-<locket>-<host>-<name>` a host's service writes, whose one member of the role
+//! [`ROLE`] is its federated principal ([`federation`](super::federation)); and an instance's staging bucket
 //! ([`staging`](super::staging)).
 //!
 //! A bucket is marked by its label `locket-cluster`; a host's bucket by its host's,
@@ -22,10 +20,11 @@ use google_cloud_storage::model::bucket::{
     IamConfig, Lifecycle, SoftDeletePolicy, iam_config::UniformBucketLevelAccess,
 };
 use google_cloud_wkt::{Duration, FieldMask};
+use jiff::Timestamp;
 
-use crate::http::{self, Call, Failure};
+use crate::http::{Call, Failure};
 
-use super::{Client, called, unseen_account};
+use super::{Client, called};
 
 /// How long Cloud Storage keeps an object deleted from a bucket, or the bucket, restorable: 90
 /// days, the longest it takes, which gives the most time to notice a mistake and keeps what a
@@ -36,8 +35,8 @@ pub(super) const RETENTION: u64 = 90 * 24 * 60 * 60;
 /// objects, and nothing of the bucket's own settings.
 const ROLE: &str = "roles/storage.objectUser";
 
-/// The scope of an instance's service account's tokens: Cloud Storage, read and write.
-pub(super) const SCOPE: &str = "https://www.googleapis.com/auth/devstorage.read_write";
+/// The prefix of a restic repository's snapshot files.
+const SNAPSHOTS: &str = "snapshots/";
 
 /// Returns the resource name of the bucket `name`: `projects/_/buckets/<name>`.
 pub(super) fn path(name: &str) -> String {
@@ -162,8 +161,7 @@ impl Client {
     }
 
     /// Sets the members of [`ROLE`] on the bucket `name` to `members`, keeping its policy's other
-    /// bindings, and returns the members the policy then holds; sent again while IAM does not yet
-    /// show a service account it names ([`http::settled`]).
+    /// bindings, and returns the members the policy then holds.
     pub(super) async fn set_members(&self, name: &str, members: &[String]) -> Call<Vec<String>> {
         let control = &self.clients().await?.control;
         let mut policy = called(
@@ -180,24 +178,31 @@ impl Client {
                 .set_members(members.iter().cloned());
             policy.bindings.push(binding);
         }
-        let emails: Vec<String> = (members.iter())
-            .filter_map(|member| member.strip_prefix("serviceAccount:"))
-            .map(str::to_owned)
-            .collect();
-        http::settled(
-            |failure| unseen_account(failure, &emails),
-            || async {
-                let set = control
-                    .set_iam_policy()
-                    .set_resource(path(name))
-                    .set_policy(policy.clone())
-                    .send()
-                    .await;
-                called(set)
-            },
-        )
-        .await
-        .map(self::members)
+        let set = control
+            .set_iam_policy()
+            .set_resource(path(name))
+            .set_policy(policy)
+            .send()
+            .await;
+        called(set).map(self::members)
+    }
+
+    /// Returns when the newest snapshot of the bucket `name` was written, when it holds one.
+    pub(super) async fn newest(&self, name: &str) -> Call<Option<Timestamp>> {
+        let control = &self.clients().await?.control;
+        let mut objects = control
+            .list_objects()
+            .set_parent(path(name))
+            .set_prefix(SNAPSHOTS)
+            .by_item();
+        let mut newest = None;
+        while let Some(object) = objects.next().await {
+            let created = called(object)?.create_time.map(|time| {
+                Timestamp::new(time.seconds(), time.nanos()).unwrap_or(Timestamp::UNIX_EPOCH)
+            });
+            newest = newest.max(created);
+        }
+        Ok(newest)
     }
 
     /// Deletes each version of each object of the bucket `name`, then the bucket.

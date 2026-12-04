@@ -151,11 +151,8 @@ impl<'a> Accounts<'a> {
 
     /// Returns the driver of `locket`'s machines of kind `google-cloud`, each in a project of
     /// `accounts/google-cloud/`.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Table`] when the locket's `bucket` of kind `google-cloud` does not read.
-    pub fn compute(&self, locket: &provider::Locket) -> Result<Compute, Error> {
+    #[must_use]
+    pub fn compute(&self, locket: &provider::Locket) -> Compute {
         Compute::new(
             locket,
             self.projects(),
@@ -208,6 +205,9 @@ impl<'a> Accounts<'a> {
     fn engine(&self, locket: Locket) -> engine::Accounts<'static> {
         let id = locket.owner.id.clone();
         let owner = locket.owner.clone();
+        let intervals: BTreeMap<String, jiff::SignedDuration> = (locket.buckets.iter())
+            .filter_map(|bucket| Some((format!("{}/{}", bucket.host, bucket.name), bucket.every?)))
+            .collect();
         let mut accounts = engine::Accounts::new(locket);
         for (provider, account, table) in self.files.iter() {
             let token = self.token(provider);
@@ -239,7 +239,8 @@ impl<'a> Accounts<'a> {
                         file.number,
                         token.as_ref(),
                         &self.endpoints.google_cloud,
-                    );
+                    )
+                    .map(|client| client.with_intervals(intervals.clone()));
                     accounts.add::<GoogleCloud>(account, file, client);
                 }
                 Resend::NAME => {

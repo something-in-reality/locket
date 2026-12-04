@@ -1,5 +1,5 @@
-//! The grammar of a table under the kind `google-cloud`: a host's `machine` ([`Machine`]) and the
-//! locket's `bucket` ([`Store`]), with the names Compute Engine takes in them ([`Zone`],
+//! The grammar of a table under the kind `google-cloud`, a host's `machine` ([`Machine`]), with
+//! the names Compute Engine takes in them ([`Zone`],
 //! [`MachineType`], [`Schedule`], [`SnapshotName`]) and what a host's system states of its
 //! instance ([`Architecture`], [`Port`]).
 
@@ -63,15 +63,6 @@ pub struct Machine {
     pub snapshots: Option<Schedule>,
     /// The snapshot a new instance's boot disk is made from; none for the host's image.
     pub restore: Option<SnapshotName>,
-}
-
-/// The locket's bucket of kind `google-cloud`, `[locket] bucket = { google-cloud = { project } }`:
-/// the Cloud Storage bucket `<project>-<locket>` in `project`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Store {
-    /// The project, an account of `accounts/google-cloud/`.
-    pub project: String,
 }
 
 /// A GiB, the unit Compute Engine sizes a disk in.

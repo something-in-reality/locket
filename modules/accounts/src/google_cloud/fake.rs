@@ -1,5 +1,4 @@
-//! Cloud Storage's buckets, their IAM policies and objects, and IAM's service accounts, held in
-//! memory behind the SDKs' stubs, as the APIs answer: what a test's project holds, and each call
+//! Cloud Storage's buckets, their IAM policies and objects, held in memory behind the SDK's stub, as the APIs answer: what a test's project holds, and each call
 //! it was made, in order.
 
 use std::collections::BTreeMap;
@@ -9,7 +8,6 @@ use google_cloud_gax::error::Error;
 use google_cloud_gax::error::rpc::{Code, Status};
 use google_cloud_gax::options::RequestOptions;
 use google_cloud_gax::response::Response;
-use google_cloud_iam_admin_v1::model as iam;
 use google_cloud_iam_v1::model::{Binding, GetIamPolicyRequest, Policy, SetIamPolicyRequest};
 use google_cloud_storage::model::{
     Bucket, CreateBucketRequest, DeleteBucketRequest, DeleteObjectRequest, ListBucketsRequest,
@@ -29,17 +27,13 @@ pub(crate) struct Held {
     pub(crate) policies: BTreeMap<String, Policy>,
     /// Each bucket's objects, every version, by its name.
     pub(crate) objects: BTreeMap<String, Vec<Object>>,
-    /// The service accounts.
-    pub(crate) accounts: Vec<iam::ServiceAccount>,
-    /// How many writes of a policy are refused as naming a service account IAM does not yet show.
-    pub(crate) unseen: u32,
     /// The refusal of the next creation of a bucket.
     pub(crate) refused: Option<Status>,
     /// Each call, its method and its resource's name.
     pub(crate) calls: Vec<String>,
 }
 
-/// A project of Cloud Storage and IAM in memory. A bucket is created with the binding of the
+/// A project of Cloud Storage in memory. A bucket is created with the binding of the
 /// role `roles/storage.legacyBucketOwner` to the project's owners, as Cloud Storage creates one.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Project(Arc<Mutex<Held>>);
@@ -72,7 +66,6 @@ impl Project {
         Clients {
             control: google_cloud_storage::client::StorageControl::from_stub(self.clone()),
             storage,
-            iam: google_cloud_iam_admin_v1::client::Iam::from_stub(self.clone()),
         }
     }
 
@@ -214,18 +207,6 @@ impl google_cloud_storage::stub::StorageControl for Project {
         let name = bucket(&request.resource);
         let mut held = self.call(format!("set_iam_policy {name}"));
         let policy = request.policy.unwrap_or_default();
-        if held.unseen > 0 {
-            held.unseen -= 1;
-            let members = policy.bindings.iter().flat_map(|binding| &binding.members);
-            let account = members
-                .filter_map(|member| member.strip_prefix("serviceAccount:"))
-                .next()
-                .unwrap_or_default();
-            return Err(error(
-                Code::InvalidArgument,
-                format!("Service account {account} does not exist."),
-            ));
-        }
         let Some(held_policy) = held.policies.get_mut(&name) else {
             return Err(error(Code::NotFound, format!("bucket `{name}` not found")));
         };
@@ -239,47 +220,5 @@ impl google_cloud_storage::stub::StorageControl for Project {
         etag.push(b'1');
         *held_policy = policy.set_etag(bytes::Bytes::from(etag));
         Ok(Response::from(held_policy.clone()))
-    }
-}
-
-impl google_cloud_iam_admin_v1::stub::Iam for Project {
-    async fn list_service_accounts(
-        &self,
-        _: iam::ListServiceAccountsRequest,
-        _: RequestOptions,
-    ) -> Result<iam::ListServiceAccountsResponse> {
-        let held = self.call(String::from("list_service_accounts"));
-        let accounts = held.accounts.iter().cloned();
-        Ok(Response::from(
-            iam::ListServiceAccountsResponse::new().set_accounts(accounts),
-        ))
-    }
-
-    async fn create_service_account(
-        &self,
-        request: iam::CreateServiceAccountRequest,
-        _: RequestOptions,
-    ) -> Result<iam::ServiceAccount> {
-        let project = super::last(&request.name).to_owned();
-        let email = format!("{}@{project}.iam.gserviceaccount.com", request.account_id);
-        let mut held = self.call(format!("create_service_account {email}"));
-        let account = (request.service_account.unwrap_or_default()).set_email(email);
-        held.accounts.push(account.clone());
-        Ok(Response::from(account))
-    }
-
-    async fn delete_service_account(
-        &self,
-        request: iam::DeleteServiceAccountRequest,
-        _: RequestOptions,
-    ) -> Result<()> {
-        let email = super::last(&request.name).to_owned();
-        let mut held = self.call(format!("delete_service_account {email}"));
-        let before = held.accounts.len();
-        held.accounts.retain(|account| account.email != email);
-        match held.accounts.len() < before {
-            true => Ok(Response::from(())),
-            false => Err(error(Code::NotFound, format!("`{email}` not found"))),
-        }
     }
 }

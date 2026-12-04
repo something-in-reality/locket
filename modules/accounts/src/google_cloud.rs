@@ -1,7 +1,6 @@
 //! Google Cloud: a project's Compute Engine instances, one per host whose machine is of kind
-//! `google-cloud`, with the network, address, firewall rule and snapshot schedule each needs, the
-//! locket's bucket and the service account of its store hosts, and the buckets hosts' services
-//! write.
+//! `google-cloud`, with the network, address, firewall rule and snapshot schedule each needs, and
+//! the buckets hosts' services write.
 //!
 //! An account is a project, `accounts/google-cloud/<project>.toml`, which states the project's
 //! number and at most its billing account's cost export ([`Project`]), read by
@@ -9,19 +8,19 @@
 //! kind of them an engine kind of its own file here. A host's machine is a [`Machine`] table, made
 //! by [`Compute`], the driver of kind `google-cloud`. The provider's token,
 //! `accounts/google-cloud/token.secret`, is a service account's key as JSON. It needs, beside
-//! Compute's roles, Storage Admin, Service Account Admin, Service Account User and IAM Workload
-//! Identity Pool Admin in the project, and IAM's API enabled.
+//! Compute's roles, Storage Admin and IAM Workload Identity Pool Admin in the project, and IAM's
+//! API enabled.
 //!
 //! Every object the locket makes in a project is marked as its own ([`Locket`]): a Compute
-//! object's, a service account's and a pool's `description` is `locket <id>`, the locket's id in
+//! object's and a pool's `description` is `locket <id>`, the locket's id in
 //! iroh's z-base-32 form, and a bucket, which has no description, carries the id as its label
 //! `locket-cluster`, a staging bucket and a host's bucket its host as `locket-host`. A list reads
 //! the locket's objects by that mark and never by a name, and leaves those another locket marks,
 //! so one project holds a chain's lockets. Each object is named after the locket, `<locket>` or
 //! `<locket>-<host>`, and a locket whose names Compute, Cloud Storage or IAM would refuse is
-//! refused ([`Locket::refused`], [`Locket::refused_account`]).
+//! refused ([`Locket::refused`]).
 //!
-//! Compute's, Cloud Storage's and IAM's service accounts' calls go through Google's SDKs, an
+//! Compute's and Cloud Storage's calls go through Google's SDKs, an
 //! operation waited on to its end. IAM's workload identity pools, which no SDK covers, go through
 //! its JSON API over locket's client ([`federation`]).
 //!
@@ -33,7 +32,7 @@
 //!                              disk = "100GiB", snapshots = { every = "4h", keep = "14d" } } }
 //! ```
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
@@ -42,8 +41,8 @@ use google_cloud_compute_v1::client;
 use google_cloud_compute_v1::model;
 use google_cloud_gax::error::Error as SdkError;
 use google_cloud_gax::error::rpc::Code;
-use google_cloud_iam_admin_v1::client::Iam;
 use google_cloud_storage::client::{Storage, StorageControl};
+use jiff::SignedDuration;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Value as Json;
 use tokio::sync::OnceCell;
@@ -80,8 +79,7 @@ pub(crate) use kinds::{Address, GoogleCloud};
 pub use project::{Dataset, Project};
 pub(crate) use table::LONGEST;
 pub use table::{
-    Architecture, Invalid, Machine, MachineType, Port, Protocol, Schedule, SnapshotName, Store,
-    Zone,
+    Architecture, Invalid, Machine, MachineType, Port, Protocol, Schedule, SnapshotName, Zone,
 };
 
 /// The label of a staging bucket, and of a host's bucket, naming its host, beside the locket's
@@ -99,10 +97,6 @@ const COMPUTE: &str = "https://compute.googleapis.com";
 
 /// IAM's API.
 const IAM: &str = "https://iam.googleapis.com/";
-
-/// The longest account id of a service account IAM takes: `accountId` of
-/// `projects.serviceAccounts.create` is 6 to 30 characters, and `<locket>-store` is never under 6.
-const LONGEST_ACCOUNT: usize = 30;
 
 /// The locket a project's objects belong to: its name, which names them, and its id in iroh's
 /// z-base-32 form, which marks them.
@@ -130,31 +124,6 @@ impl Locket {
         labels.get(mark::LABEL) == Some(&self.id)
     }
 
-    /// Returns the account id of the service account its store hosts run as: `<locket>-store`.
-    fn account(&self) -> String {
-        format!("{}-store", self.name)
-    }
-
-    /// Returns the email of the service account its store hosts in `project` run as.
-    #[must_use]
-    pub(crate) fn email(&self, project: &str) -> String {
-        format!("{}@{project}.iam.gserviceaccount.com", self.account())
-    }
-
-    /// Returns why IAM would refuse the account id of the locket's service account: one longer
-    /// than 30 characters.
-    #[must_use]
-    pub(crate) fn refused_account(&self) -> Option<String> {
-        let account = self.account();
-        (account.len() > LONGEST_ACCOUNT).then(|| {
-            format!(
-                "invalid locket `{}` of store hosts in Google Cloud: its service account \
-                 `{account}` is longer than {LONGEST_ACCOUNT} characters",
-                self.name
-            )
-        })
-    }
-
     /// Returns the name of `host`'s address, firewall rule, instance, boot disk and volume's
     /// image: `<locket>-<host>`.
     fn named(&self, host: &str) -> String {
@@ -170,11 +139,6 @@ impl Locket {
     /// `<locket>-<digest>`.
     fn kept(&self, digest: &str) -> String {
         format!("{}-{digest}", self.name)
-    }
-
-    /// Returns the locket's bucket in `project`, behind its blob store: `<project>-<locket>`.
-    pub(crate) fn store(&self, project: &str) -> String {
-        format!("{project}-{}", self.name)
     }
 
     /// Returns the bucket the instance of `host` in `project` is staged in:
@@ -294,15 +258,6 @@ fn ended(operation: &model::Operation) -> Option<Failure> {
     })
 }
 
-/// Returns whether `failure` says one of the service accounts `emails` does not exist: IAM
-/// answers so for a service account made seconds before, which the other Google APIs do not yet
-/// show. Only an account the same change names counts.
-fn unseen_account(failure: &Failure, emails: &[String]) -> bool {
-    matches!(failure, Failure::Refused(message)
-        if message.contains("does not exist")
-            && emails.iter().any(|email| message.contains(email.as_str())))
-}
-
 /// Returns the credentials of the service account key `key`, Google Cloud's token. Its signing
 /// takes rustls's process default provider ([`net::tls::install`]).
 ///
@@ -339,15 +294,13 @@ struct Sdk {
     machine_types: client::MachineTypes,
 }
 
-/// The SDK's clients of Cloud Storage and of IAM's service accounts.
+/// The SDK's clients of Cloud Storage.
 #[derive(Debug, Clone)]
 pub(crate) struct Clients {
     /// Buckets, their IAM policies and their objects.
     pub(crate) control: StorageControl,
     /// An object's upload.
     pub(crate) storage: Storage,
-    /// Service accounts.
-    pub(crate) iam: Iam,
 }
 
 /// What one observe read of a project that several kinds' lists share, each read once.
@@ -373,6 +326,8 @@ pub(crate) struct Client {
     http: reqwest::Client,
     read: Mutex<Arc<Read>>,
     number: u64,
+    /// How often each host's bucket, by `<host>/<name>`, is written a snapshot.
+    intervals: BTreeMap<String, SignedDuration>,
 }
 
 impl fmt::Debug for Client {
@@ -465,7 +420,15 @@ impl Client {
             http: http::client(),
             read: Mutex::default(),
             number,
+            intervals: BTreeMap::new(),
         })
+    }
+
+    /// Returns the client, whose read notes each host's bucket of `intervals`, by `<host>/<name>`,
+    /// whose newest snapshot is missing or older than twice its interval.
+    #[must_use]
+    pub(crate) fn with_intervals(self, intervals: BTreeMap<String, SignedDuration>) -> Client {
+        Client { intervals, ..self }
     }
 
     /// Drops what the current observe read: the next list reads the project again.
@@ -499,7 +462,7 @@ impl Client {
             .await
     }
 
-    /// Returns the SDKs' clients of Cloud Storage and IAM's service accounts, built on first use.
+    /// Returns the SDKs' clients of Cloud Storage, built on first use.
     async fn clients(&self) -> Call<&Clients> {
         self.clients
             .get_or_try_init(|| async {
@@ -507,7 +470,6 @@ impl Client {
                 Ok::<_, Failure>(Clients {
                     control: built!(StorageControl, credentials),
                     storage: built!(Storage, credentials),
-                    iam: built!(Iam, credentials),
                 })
             })
             .await

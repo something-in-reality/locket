@@ -43,21 +43,13 @@ pub(crate) fn requirements(json: serde_json::Value) -> Requirements {
     serde_json::from_value(json).expect("requirements")
 }
 
-/// Returns what the locket `name` of `root` requires: nothing yet, its bucket `bucket` held by
-/// its store hosts `store`.
-pub(crate) fn required(
-    root: &Seed<Root>,
-    name: &str,
-    bucket: Option<Table>,
-    store: &[&str],
-) -> Required {
+/// Returns what the locket `name` of `root` requires: nothing yet.
+pub(crate) fn required(root: &Seed<Root>, name: &str) -> Required {
     let name = self::name(name);
     Required {
         locket: Locket {
             id: root.child(&name).id(),
             name,
-            bucket,
-            store: store.iter().map(|host| self::name(host)).collect(),
         },
         requirements: Requirements::default(),
         hosts: BTreeMap::new(),

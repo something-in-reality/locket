@@ -4,9 +4,8 @@
 //! The mapping is the crate's table "From requirements to objects": a name becomes an address
 //! record of its host's Compute Engine address in the zone that holds it, a record a record
 //! there, a host's ports its instance's firewall rule, a host's bucket a Cloud Storage bucket with
-//! its provider in the locket's workload identity pool, and the locket's bucket the store's
-//! bucket and service account. A requirement no account holds is unmet, with a note of why; one
-//! no account can hold as stated is refused.
+//! its provider in the locket's workload identity pool. A requirement no account holds is unmet,
+//! with a note of why; one no account can hold as stated is refused.
 
 use std::collections::BTreeSet;
 
@@ -18,10 +17,10 @@ use crate::cloudflare::{self, COMMENT_LENGTH};
 use crate::engine::Provider as _;
 use crate::error::Error;
 use crate::files::Files;
-use crate::google_cloud::{self, Machine, Store as StoreTable, federation};
+use crate::google_cloud::{self, Machine, federation};
 use crate::{dns, mark};
 
-/// The kind of the tables this crate reads: a host's `machine`, the locket's `bucket`.
+/// The kind of the machine tables this crate reads.
 pub(crate) const GOOGLE_CLOUD: &str = "google-cloud";
 
 /// What requires a record: the locket beside its hosts, or a host.
@@ -99,6 +98,8 @@ pub(crate) struct Written {
     pub(crate) key: VerifyingKey,
     /// The region it is created in.
     pub(crate) region: String,
+    /// How often its service writes a snapshot to it, which its read notes it late against.
+    pub(crate) every: Option<jiff::SignedDuration>,
 }
 
 impl Written {
@@ -106,15 +107,6 @@ impl Written {
     pub(crate) fn subject(&self) -> String {
         federation::subject(self.host.as_str(), self.name.as_str())
     }
-}
-
-/// The locket's bucket, `<project>-<locket>`, and the store hosts that write it.
-#[derive(Debug, Clone)]
-pub(crate) struct Store {
-    /// The project that holds it.
-    pub(crate) project: String,
-    /// The region of its first store host in the project, which it is created in.
-    pub(crate) region: String,
 }
 
 /// What the locket requires, mapped onto the objects of its accounts.
@@ -130,8 +122,6 @@ pub(crate) struct Locket {
     pub(crate) cloud: Vec<google_cloud::Host>,
     /// The buckets its hosts' services write.
     pub(crate) buckets: Vec<Written>,
-    /// The bucket behind its blob store, where it is of kind `google-cloud`.
-    pub(crate) store: Option<Store>,
     /// The requirements the accounts hold.
     pub(crate) satisfies: BTreeSet<Requirement>,
     /// Why each requirement the accounts do not hold is unmet.
@@ -163,7 +153,6 @@ impl Locket {
             names: Vec::new(),
             cloud: Vec::new(),
             buckets: Vec::new(),
-            store: None,
             satisfies: BTreeSet::new(),
             unmet: Vec::new(),
         };
@@ -176,21 +165,15 @@ impl Locket {
             .map(|(project, _)| project)
             .collect();
         locket.machines(required, &projects)?;
-        locket.store(required, &projects)?;
-        let store = locket.store.as_ref().map(|store| store.project.clone());
-        for host in &mut locket.cloud {
-            host.store &= store.as_ref() == Some(&host.project);
-        }
         for requirement in required.iter() {
             let met = match &requirement {
-                Requirement::Store => continue,
                 Requirement::Record { host, record } => {
                     locket.record(&zones, Source::of(host.as_ref()), record)?
                 }
                 Requirement::Name { host, name } => locket.name(&zones, host.as_ref(), name)?,
                 Requirement::Ports { host } => locket.ports(host),
                 Requirement::Bucket { host, name } => {
-                    locket.bucket(root, required, &projects, host.as_ref(), name)?
+                    locket.bucket(root, required, host.as_ref(), name)?
                 }
             };
             match met {
@@ -215,7 +198,6 @@ impl Locket {
             names: Vec::new(),
             cloud: Vec::new(),
             buckets: Vec::new(),
-            store: None,
             satisfies: BTreeSet::new(),
             unmet: Vec::new(),
         }
@@ -233,11 +215,6 @@ impl Locket {
         self.buckets
             .iter()
             .filter(move |bucket| bucket.project == project)
-    }
-
-    /// Returns the store's bucket, where it is in `project`.
-    pub(crate) fn stored(&self, project: &str) -> Option<&Store> {
-        self.store.as_ref().filter(|store| store.project == project)
     }
 
     /// Reads each host's machine of kind `google-cloud`.
@@ -262,63 +239,10 @@ impl Locket {
                     project: machine.project,
                 });
             }
-            let store = required.locket.store.contains(name);
-            if let Some(refused) = self
-                .owner
-                .refused(&machine.project, name.as_str())
-                .or_else(|| store.then(|| self.owner.refused_account()).flatten())
-            {
+            if let Some(refused) = self.owner.refused(&machine.project, name.as_str()) {
                 return Err(Error::Required(refused));
             }
-            self.cloud
-                .push(google_cloud::Host::new(host, machine, store));
-        }
-        Ok(())
-    }
-
-    /// Reads the locket's bucket, where it is of kind `google-cloud`: in the region of its
-    /// first store host in its project, and unmet where none runs there.
-    fn store(&mut self, required: &Required, projects: &[&str]) -> Result<(), Error> {
-        let Some(table) =
-            (required.locket.bucket.as_ref()).filter(|table| table.kind == GOOGLE_CLOUD)
-        else {
-            return Ok(());
-        };
-        let owner = || String::from("[locket] bucket");
-        let store: StoreTable = table
-            .value
-            .clone()
-            .try_into()
-            .map_err(|source| Error::Table {
-                owner: owner(),
-                source,
-            })?;
-        if !projects.contains(&store.project.as_str()) {
-            return Err(Error::Project {
-                owner: owner(),
-                project: store.project,
-            });
-        }
-        if let Some(refused) = self.owner.refused_account() {
-            return Err(Error::Required(refused));
-        }
-        let first = (required.locket.store.iter()).find_map(|name| {
-            self.hosts(&store.project)
-                .find(|host| host.name == name.as_str())
-        });
-        match first {
-            Some(host) => {
-                self.store = Some(Store {
-                    region: host.zone.region().to_owned(),
-                    project: store.project,
-                });
-                self.satisfies.insert(Requirement::Store);
-            }
-            None => self.unmet.push(format!(
-                "{}: no store host runs in project `{}`",
-                Requirement::Store,
-                store.project
-            )),
+            self.cloud.push(google_cloud::Host::new(host, machine));
         }
         Ok(())
     }
@@ -413,43 +337,38 @@ impl Locket {
         }
     }
 
-    /// Maps the bucket `name`, which `host` requires, onto a bucket of the locket's project: the
-    /// store's, else the one `accounts/` declares; in the host's region where it is a cloud host
-    /// of the project, else the project's first cloud host's.
+    /// Maps the bucket `name`, which `host` requires, onto a bucket of the project the host's
+    /// machine runs in, or else of the one project the locket's cloud hosts run in, in the
+    /// region of the host, or else of the project's first cloud host.
     fn bucket(
         &mut self,
         root: &Seed<Root>,
         required: &Required,
-        projects: &[&str],
         host: Option<&Name>,
         name: &Name,
     ) -> Result<Result<(), String>, Error> {
         let Some(host) = host else {
             return Ok(Err(String::from("a bucket is written by a host's service")));
         };
-        let project = match (&self.store, projects) {
-            (Some(store), _) => store.project.clone(),
-            (None, [project]) => (*project).to_owned(),
+        let own = self.cloud.iter().find(|cloud| cloud.name == host.as_str());
+        let projects: BTreeSet<&str> = (self.cloud.iter())
+            .map(|cloud| cloud.project.as_str())
+            .collect();
+        let cloud = match (own, projects.len()) {
+            (Some(own), _) => own,
+            (None, 1) => &self.cloud[0],
+            (None, 0) => {
+                return Ok(Err(String::from(
+                    "no host's machine is of kind `google-cloud`, whose project holds it",
+                )));
+            }
             (None, _) => {
                 return Ok(Err(String::from(
-                    "no project holds it: name one as `[locket] bucket = { google-cloud = { \
-                     project } }`, or declare one project in `accounts/google-cloud/`",
+                    "the locket's hosts of kind `google-cloud` run in several projects",
                 )));
             }
         };
-        let region = match (self
-            .hosts(&project)
-            .find(|cloud| cloud.name == host.as_str()))
-        .or_else(|| self.hosts(&project).next())
-        {
-            Some(cloud) => cloud.zone.region().to_owned(),
-            None => {
-                return Ok(Err(format!(
-                    "no host whose machine is of kind `google-cloud` runs in project \
-                     `{project}`, whose region it takes"
-                )));
-            }
-        };
+        let (project, region) = (cloud.project.clone(), cloud.zone.region().to_owned());
         let stored = self.owner.stored(&project, host.as_str(), name.as_str());
         let subject = federation::subject(host.as_str(), name.as_str());
         let refused = |why: String| {
@@ -468,6 +387,9 @@ impl Locket {
         {
             return Err(refused(why));
         }
+        let every = (required.hosts.get(host))
+            .and_then(|stated| stated.requirements.buckets.get(name))
+            .and_then(|bucket| bucket.every);
         let seed = root.child(&required.locket.name).child(host);
         let key = *seed.p256_key(name.as_str()).verifying_key();
         self.buckets.push(Written {
@@ -476,6 +398,7 @@ impl Locket {
             name: name.clone(),
             key,
             region,
+            every,
         });
         Ok(Ok(()))
     }
@@ -541,7 +464,7 @@ mod tests {
     /// with whether its machine is of `acme-infra`, what it requires.
     fn dev(own: Json, hosts: &[(&str, bool, Json)]) -> Required {
         let root = root();
-        let mut required = test_utils::required(&root, "dev", None, &[]);
+        let mut required = test_utils::required(&root, "dev");
         required.requirements = requirements(json!({ "records": own }));
         for (name, cloud, requires) in hosts {
             let machine = cloud.then(|| table(GOOGLE_CLOUD, MACHINE));
@@ -610,7 +533,7 @@ mod tests {
 
     // What no account holds is unmet, with why: a name or a record in no zone, a record of a type
     // no account holds, a name or the ports of a host whose machine no account holds, and a bucket
-    // in a project no cloud host runs in.
+    // of a locket with no cloud host, whose project would hold it.
     #[test]
     fn what_no_account_holds_is_unmet_with_why() {
         let outside = json!([{ "name": "example.org", "type": "TXT", "value": "x" }]);
@@ -628,8 +551,36 @@ mod tests {
             record `_sip._tcp.012.dev SRV 0 5 5060 sip.012.dev`: no account holds a record of type SRV
             name `laptop.012.dev` of `laptop`: only a host whose machine is of kind `google-cloud` has an address its account holds
             ports of `laptop`: only a host whose machine is of kind `google-cloud` has a firewall its account holds
-            bucket `backup` of `laptop`: no host whose machine is of kind `google-cloud` runs in project `acme-infra`, whose region it takes"#]].assert_eq(&mapped.unmet.join("\n"));
+            bucket `backup` of `laptop`: no host's machine is of kind `google-cloud`, whose project holds it"#]].assert_eq(&mapped.unmet.join("\n"));
         assert!(mapped.satisfies.is_empty(), "{:?}", mapped.satisfies);
+    }
+
+    // A bucket of a host whose machine no account holds is in the one project the locket's cloud
+    // hosts run in, in the region of the first, with the interval its requirement states.
+    #[test]
+    fn a_bucket_of_a_host_of_no_account_takes_the_lockets_project() {
+        let laptop = json!({ "buckets": { "backup": { "service": "restic", "every": "1d" } } });
+        let required = dev(
+            json!([]),
+            &[("laptop", false, laptop), ("mail", true, json!({}))],
+        );
+        let mapped = mapped(&required).expect("mapped");
+        assert!(mapped.unmet.is_empty(), "{:?}", mapped.unmet);
+        let written: Vec<_> = (mapped.buckets.iter())
+            .map(|bucket| {
+                let every = bucket.every.map(|every| every.as_secs());
+                (
+                    bucket.project.as_str(),
+                    bucket.host.as_str(),
+                    bucket.region.as_str(),
+                    every,
+                )
+            })
+            .collect();
+        assert_eq!(
+            written,
+            [("acme-infra", "laptop", "us-central1", Some(86_400))]
+        );
     }
 
     // A machine in a project `accounts/` does not declare, and a machine table that does not
@@ -637,7 +588,7 @@ mod tests {
     #[test]
     fn a_machine_of_no_declared_project_is_refused() {
         let root = root();
-        let mut required = test_utils::required(&root, "dev", None, &[]);
+        let mut required = test_utils::required(&root, "dev");
         let elsewhere = MACHINE.replace("acme-infra", "elsewhere");
         let none = Requirements::default();
         host(
@@ -649,7 +600,7 @@ mod tests {
             none.clone(),
         );
         assert!(matches!(mapped(&required), Err(Error::Project { .. })));
-        let mut required = test_utils::required(&root, "dev", None, &[]);
+        let mut required = test_utils::required(&root, "dev");
         let unread = table(GOOGLE_CLOUD, "project = \"acme-infra\"");
         host(
             &root,

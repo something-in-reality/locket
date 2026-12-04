@@ -3,14 +3,13 @@
 //!
 //! What each kind declares derives from the locket's mapping ([`crate::locket`]): its hosts
 //! whose machine runs in the project and the buckets it holds there. The network, address,
-//! firewall, service account, pool, provider, store bucket, host bucket, snapshot schedule and
-//! instance kinds declare the locket's objects; the subnetwork, bucket, disk, image and staging
+//! firewall, pool, provider, host bucket, snapshot schedule and instance kinds declare the locket's objects; the subnetwork, bucket, disk, image and staging
 //! kinds declare nothing, so the plan deletes each object they hold.
 //!
 //! An object belongs to the locket its mark names. Each kind's `list` returns only the objects
 //! the locket may act on: [`Key::Marked`] by the part of its name the locket derives, and
 //! [`Key::Unmarked`] for an object of no mark ([`Client::sorted`]). An object another locket
-//! marks is left; an unmarked object Google made for a service of its own (a `goog-*` label, an
+//! marks is never changed or deleted, and a declared object at its name is refused; an unmarked object Google made for a service of its own (a `goog-*` label, an
 //! instance group's instance, a GKE or Kubernetes firewall rule) is a note and left.
 
 use std::fmt;
@@ -32,9 +31,7 @@ mod network;
 mod pool;
 mod provider;
 mod schedule;
-mod service_account;
 mod staging;
-mod store_bucket;
 mod subnetwork;
 #[cfg(test)]
 mod tests;
@@ -53,14 +50,11 @@ use network::Network;
 use pool::Pool;
 use provider::PoolProvider;
 use schedule::SnapshotSchedule;
-use service_account::ServiceAccount;
 use staging::Staging;
-use store_bucket::StoreBucket;
 use subnetwork::Subnetwork;
 
 /// Google Cloud: a project's network, each of the locket's hosts' address, firewall rule,
-/// snapshot schedule and instance, its store hosts' bucket and service account, the buckets its
-/// hosts write to with the locket's pool and their providers, and what nothing declares.
+/// snapshot schedule and instance, the buckets its hosts write to with the locket's pool and their providers, and what nothing declares.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct GoogleCloud;
 
@@ -85,10 +79,8 @@ impl Provider for GoogleCloud {
             .with::<Subnetwork>()
             .with::<Address>()
             .with::<Firewall>()
-            .with::<ServiceAccount>()
             .with::<Pool>()
             .with::<PoolProvider>()
-            .with::<StoreBucket>()
             .with::<HostBucket>()
             .with::<Bucket>()
             .with::<SnapshotSchedule>()
@@ -213,7 +205,11 @@ impl Client {
                         });
                     }
                 }
-                Some(_) => {}
+                Some(marked) => {
+                    if let Some(own) = own {
+                        listing.foreign.push((Key::Marked(own), marked.to_owned()));
+                    }
+                }
                 None if google => listing.notes.push(format!("`{name}` is made by Google")),
                 None => listing.held.push(Held {
                     key: Key::Unmarked { location, name },

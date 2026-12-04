@@ -1,6 +1,6 @@
 //! The Google Cloud kinds against Compute Engine, IAM's workload identity pools and Cloud
 //! Storage's uploads served on loopback, each exchange as the APIs' references state it, and
-//! Cloud Storage's buckets and IAM's service accounts held in memory behind the SDKs' stubs
+//! Cloud Storage's buckets held in memory behind the SDK's stub
 //! ([`fake`](crate::google_cloud::fake)): each kind's list read into `Held`, its create, update
 //! and delete as requests, the mark's filtering, and the plan of a project.
 
@@ -11,7 +11,6 @@ use std::io::Write as _;
 use crate::google_cloud::{Architecture, Port, Protocol};
 use expect_test::expect;
 use google_cloud_auth::credentials::anonymous;
-use google_cloud_iam_admin_v1::model::ServiceAccount as Account;
 use google_cloud_iam_v1::model::{Binding, Policy};
 use google_cloud_storage::model::{Bucket as Stored, Object};
 use serde_json::{Value as Json, json};
@@ -20,12 +19,12 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::address::AddressState;
 use super::firewall::FirewallState;
+use super::host_bucket::BucketState;
 use super::network::NetworkState;
 use super::pool::PoolState;
 use super::provider::ProviderState;
 use super::schedule::ScheduleState;
 use super::staging::StagingState;
-use super::store_bucket::BucketState;
 use super::*;
 use crate::engine::{
     Accounts, Context, Held, Kind, Known, Listing, Observed, Refused, observe, plan, render,
@@ -107,7 +106,7 @@ fn done() -> ResponseTemplate {
 }
 
 /// Returns Compute, IAM and BigQuery at `server`, with no credentials, the SDKs on the provider
-/// `locket`'s main installs, and Cloud Storage and IAM's service accounts at `clients`.
+/// `locket`'s main installs, and Cloud Storage at `clients`.
 pub(crate) fn endpoints(server: &MockServer, clients: Option<Clients>) -> Endpoints {
     net::tls::install();
     Endpoints {
@@ -137,8 +136,8 @@ fn client_of(server: &MockServer, locket: Locket) -> Client {
     .expect("a client")
 }
 
-/// Returns the client of `dev`'s objects against `server`, reaching Cloud Storage and IAM's
-/// service accounts in `project`, its uploads going to `server`.
+/// Returns the client of `dev`'s objects against `server`, reaching Cloud Storage in
+/// `project`, its uploads going to `server`.
 async fn reaching(server: &MockServer, project: &fake::Project) -> Client {
     let clients = project.clients(&server.uri()).await;
     let unused = Failure::Refused(String::from("no key"));
@@ -201,11 +200,6 @@ fn calls(project: &fake::Project, method: &str) -> Vec<String> {
         .filter(|call| call.starts_with(method))
         .cloned()
         .collect()
-}
-
-/// The email of `dev`'s store hosts' service account in the project.
-fn store_email() -> String {
-    format!("dev-store@{PROJECT}.iam.gserviceaccount.com")
 }
 
 /// An error answer of Compute or Cloud Storage, of `status` with `message`.
@@ -859,7 +853,6 @@ fn instance_state(machine_type: &str, disk_gb: u64) -> InstanceState {
         disk_gb,
         architecture: Some(Architecture::Arm64),
         status: String::from("RUNNING"),
-        service_account: None,
         resource_policies: Vec::new(),
         source_snapshot: None,
     }
@@ -917,8 +910,7 @@ async fn an_instance_is_listed_and_replaced_as_compute_allows() {
                             Arm64,
                         ),
                         status: "RUNNING",
-                        service_account: None,
-                        resource_policies: [
+                                        resource_policies: [
                             "dev-forge",
                         ],
                         source_snapshot: Some(
@@ -939,8 +931,7 @@ async fn an_instance_is_listed_and_replaced_as_compute_allows() {
                             Arm64,
                         ),
                         status: "RUNNING",
-                        service_account: None,
-                        resource_policies: [],
+                                        resource_policies: [],
                         source_snapshot: None,
                     },
                 },
@@ -960,8 +951,7 @@ async fn an_instance_is_listed_and_replaced_as_compute_allows() {
                             Arm64,
                         ),
                         status: "RUNNING",
-                        service_account: None,
-                        resource_policies: [],
+                                        resource_policies: [],
                         source_snapshot: None,
                     },
                 },
@@ -1011,7 +1001,7 @@ async fn an_instance_is_listed_and_replaced_as_compute_allows() {
         Some("deletes its disks; the driver makes it again")
     );
     assert_eq!(
-        effect(|state| state.service_account = Some(store_email())),
+        effect(|state| state.machine_type = String::from("c4a-standard-8")),
         Some("stops and starts the instance")
     );
     assert_eq!(
@@ -1039,7 +1029,7 @@ disk = "100GiB"
 /// What the locket `dev` requires of its one host `forge`, whose machine is `machine`.
 fn new_forge(machine: &str) -> ::provider::Required {
     let root = root();
-    let mut required = test_utils::required(&root, "dev", None, &[]);
+    let mut required = test_utils::required(&root, "dev");
     let machine = test_utils::table("google-cloud", machine);
     let nothing = ::provider::Requirements::default();
     test_utils::host(
@@ -1054,7 +1044,7 @@ fn new_forge(machine: &str) -> ::provider::Required {
 }
 
 /// Makes the machine of `forge` of `required` through the driver against `server`, reaching
-/// Cloud Storage and IAM's service accounts in `storage`, from an image of [`DISK`] and with its
+/// Cloud Storage in `storage`, from an image of [`DISK`] and with its
 /// credential.
 async fn create(
     server: &MockServer,
@@ -1066,8 +1056,7 @@ async fn create(
     let projects = BTreeMap::from([(PROJECT.to_owned(), project())]);
     let unused = Err(Failure::Refused(String::from("no key")));
     let endpoints = endpoints(server, Some(clients));
-    let compute =
-        crate::Compute::new(&required.locket, projects, unused, endpoints).expect("the driver");
+    let compute = crate::Compute::new(&required.locket, projects, unused, endpoints);
     let mut disk = tempfile::NamedTempFile::new().expect("a disk");
     disk.write_all(DISK).expect("its bytes");
     let image = ::provider::Image {
@@ -1093,8 +1082,7 @@ fn failure(error: &::provider::Error) -> Option<&Failure> {
     source.downcast_ref::<Failure>()
 }
 
-/// The driver of `dev`'s machines against `server`, reaching Cloud Storage and IAM's service
-/// accounts in `storage`.
+/// The driver of `dev`'s machines against `server`, reaching Cloud Storage in `storage`.
 async fn driver(
     server: &MockServer,
     storage: &fake::Project,
@@ -1109,7 +1097,6 @@ async fn driver(
         unused,
         endpoints(server, Some(clients)),
     )
-    .expect("the driver")
 }
 
 // The driver observes a host's instance with what differs from its table, and none where the
@@ -1434,59 +1421,6 @@ async fn a_failed_creation_deletes_what_it_staged() {
     assert_staged(&project, 1);
 }
 
-// A host that becomes a store host has its service account set with its instance stopped, then
-// started.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_service_account_is_set_with_the_instance_stopped() {
-    let server = MockServer::start().await;
-    let instance = compute("zones/us-central1-a/instances/dev-forge");
-    for (call, body) in [
-        ("stop", json!({})),
-        (
-            "setServiceAccount",
-            json!({ "email": store_email(),
-                    "scopes": ["https://www.googleapis.com/auth/devstorage.read_write"] }),
-        ),
-        ("start", json!({})),
-    ] {
-        operation(&server, "POST", &format!("{instance}/{call}"), body).await;
-    }
-    serve(
-        &server,
-        &instance,
-        held_instance("RUNNING", "c4a-standard-4"),
-    )
-    .await;
-    serve_disk(&server, &[]).await;
-    let held = Held::<Instance> {
-        key: Key::Marked(String::from("forge")),
-        id: String::from("us-central1-a/dev-forge"),
-        state: instance_state("c4a-standard-4", 100),
-    };
-    let desired = InstanceState {
-        service_account: Some(store_email()),
-        ..held.state.clone()
-    };
-    Instance::update(&client(&server), &held, &desired)
-        .await
-        .expect("updated");
-    let order: Vec<String> = requests(&server)
-        .await
-        .iter()
-        .map(|request| request.rsplit('/').next().unwrap_or_default().to_owned())
-        .collect();
-    assert_eq!(
-        order,
-        [
-            "stop",
-            "setServiceAccount",
-            "start",
-            "dev-forge",
-            "dev-forge"
-        ]
-    );
-}
-
 // An operation Compute ends `DONE` with an error fails its change with the error's code and
 // message, under the status the request would have answered.
 #[tokio::test(flavor = "multi_thread")]
@@ -1529,18 +1463,13 @@ async fn serve_lists(server: &MockServer) {
     serve_pools(server).await;
 }
 
-/// Returns the project's Cloud Storage and IAM's service accounts: buckets, `dev`'s in
-/// `EUROPE-WEST4` with soft delete of 7 days, its role's member the store hosts' service account,
-/// `ops`'s, one of no mark, `forge`'s bucket `backup`, with a snapshot written an hour ago, and
-/// the staging of `old`; and service accounts, `ops`'s and the project's own.
+/// Returns the project's Cloud Storage: buckets, `ops`'s, one of no mark, `forge`'s bucket
+/// `backup`, with a snapshot written an hour ago, and the staging of `old`.
 fn holding() -> fake::Project {
     let project = fake::Project::default();
     let (cluster, host) = (("locket-cluster", dev().id), "locket-host");
-    let member = format!("serviceAccount:{}", store_email());
     let role = |members: &[&str]| policy(&[("roles/storage.objectUser", members)]);
     let labelled = [(cluster.0, cluster.1.as_str())];
-    let dev_bucket = bucket("acme-infra-dev", "EUROPE-WEST4", &labelled, Some(604_800));
-    hold(&project, dev_bucket, role(&[&member]), Vec::new());
     let old = bucket(
         "acme-infra-dev-old",
         "US-CENTRAL1",
@@ -1568,12 +1497,6 @@ fn holding() -> fake::Project {
             jiff::Timestamp::now() - jiff::SignedDuration::from_hours(1),
         )],
     );
-    project.held().accounts = vec![
-        Account::new()
-            .set_email(format!("ops-store@{PROJECT}.iam.gserviceaccount.com"))
-            .set_description(mark(&ops())),
-        Account::new().set_email(format!("deploy@{PROJECT}.iam.gserviceaccount.com")),
-    ];
     project
 }
 
@@ -1592,9 +1515,8 @@ fn backup(host: &str) -> Stored {
     )
 }
 
-/// Mounts the lists of the project but its pools, Cloud Storage and IAM's service accounts
-/// ([`holding`]), which holds the objects of two lockets, `dev` and `ops`, of one chain, and of
-/// none: networks, of which `legacy` is custom-mode with a subnet; `dev`'s host `forge`'s
+/// Mounts the lists of the project but its pools and Cloud Storage ([`holding`]), which holds
+/// the objects of two lockets, `dev` and `ops`, and of none: networks, of which `legacy` is custom-mode with a subnet; `dev`'s host `forge`'s
 /// address, firewall rule and instance, of the machine type `c4a-standard-2`; disks, one used
 /// and one not; images, `dev`'s kept image and what an interrupted creation of its host `old`
 /// staged; snapshot schedules, `dev`'s of `forge`, of `gone`, which holds a snapshot, and of
@@ -1770,8 +1692,7 @@ fn keys<K: Kind>(listing: &Listing<K>) -> Vec<String> {
 // What nothing declares lists by its mark: a custom-mode network's subnet, a disk no instance
 // uses and an image of no mark are held, `dev`'s and `ops`'s are not, and what Google made is a
 // note; what an interrupted creation staged is held by its host, an image and a bucket as one;
-// `dev`'s bucket is noted while it declares none, so the plan never removes it; a service
-// account is held only marked `dev`'s.
+// another locket's bucket is not held.
 #[tokio::test(flavor = "multi_thread")]
 async fn what_nothing_declares_is_listed_by_its_mark() {
     let server = MockServer::start().await;
@@ -1783,11 +1704,6 @@ async fn what_nothing_declares_is_listed_by_its_mark() {
         keys(&Image::list(&c, &[]).await.expect("images")),
         keys(&Bucket::list(&c, &[]).await.expect("buckets")),
         keys(&Staging::list(&c, &[]).await.expect("stagings")),
-        keys(
-            &ServiceAccount::list(&c, &[])
-                .await
-                .expect("service accounts"),
-        ),
     ];
     expect![[r#"
         [
@@ -1807,7 +1723,6 @@ async fn what_nothing_declares_is_listed_by_its_mark() {
             [
                 "old",
             ],
-            [],
         ]
     "#]]
     .assert_debug_eq(&lines);
@@ -1906,50 +1821,50 @@ async fn what_nothing_declares_is_deleted() {
     );
 }
 
-/// The bucket of `dev` in the project, as it is declared with the store host `forge`.
+/// The bucket `backup` of `dev`'s host `forge`, as it is declared.
 fn declared_bucket() -> BucketState {
     BucketState {
         location: String::from("US-CENTRAL1"),
         soft_delete: Some(90 * 24 * 60 * 60),
-        members: vec![format!("serviceAccount:{}", store_email())],
+        members: vec![String::from("principal://p/subject/forge-backup")],
     }
 }
 
-// The service account is created marked the locket's; the bucket is created in its region,
-// marked the locket's, private, with soft delete of 90 days and aborting incomplete uploads,
-// and its role is set to its members beside the policy's other bindings.
+// A host's bucket is created in its region, labelled the locket's and its host's bucket,
+// private, with soft delete of 90 days and aborting incomplete uploads, and its role is set to
+// its members beside the policy's other bindings.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_bucket_and_its_service_account_are_created() {
+async fn a_hosts_bucket_is_created_private_and_labelled() {
     let server = MockServer::start().await;
     let project = fake::Project::default();
     let c = reaching(&server, &project).await;
-    let account = ServiceAccount::create(&c, &Key::Marked(String::from("dev-store")), &())
-        .await
-        .expect("created");
-    assert_eq!(account.id, store_email());
-    let bucket = StoreBucket::create(
+    let created = HostBucket::create(
         &c,
-        &Key::Marked(String::from("acme-infra-dev")),
+        &Key::Marked(String::from("forge/backup")),
         &declared_bucket(),
     )
     .await
     .expect("created");
-    assert_eq!(bucket.state, declared_bucket());
+    assert_eq!(created.state, declared_bucket());
 
     let held = project.held();
-    let account = &held.accounts[..];
-    assert!(
-        matches!(account, [account] if account.email == store_email()
-            && account.description == mark(&dev())),
-        "{account:?}"
-    );
-    let bucket = &held.buckets["acme-infra-dev"];
+    let name = "acme-infra-dev-forge-backup";
+    let bucket = &held.buckets[name];
+    let labels: Vec<(&str, &str)> = (bucket.labels.iter())
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
+    let cluster = dev().id;
+    let mut expected = vec![
+        ("locket-bucket", "backup"),
+        ("locket-cluster", cluster.as_str()),
+        ("locket-host", "forge"),
+    ];
+    let mut labels = labels;
+    labels.sort_unstable();
+    expected.sort_unstable();
     assert_eq!(
-        (
-            bucket.location.as_str(),
-            bucket.labels.get("locket-cluster")
-        ),
-        ("US-CENTRAL1", Some(&dev().id))
+        (bucket.location.as_str(), labels),
+        ("US-CENTRAL1", expected)
     );
     assert_eq!(bucket.project, format!("projects/{PROJECT}"));
     let iam = bucket.iam_config.as_ref().expect("its access");
@@ -1969,8 +1884,7 @@ async fn the_bucket_and_its_service_account_are_created() {
             .is_some_and(|action| action.r#type == "AbortIncompleteMultipartUpload")),
         "{rules:?}"
     );
-    let member = format!("serviceAccount:{}", store_email());
-    let bindings: Vec<(&str, &[String])> = (held.policies["acme-infra-dev"].bindings.iter())
+    let bindings: Vec<(&str, &[String])> = (held.policies[name].bindings.iter())
         .map(|binding| (binding.role.as_str(), &binding.members[..]))
         .collect();
     assert_eq!(
@@ -1980,7 +1894,7 @@ async fn the_bucket_and_its_service_account_are_created() {
                 "roles/storage.legacyBucketOwner",
                 &[format!("projectOwner:{PROJECT}")][..]
             ),
-            ("roles/storage.objectUser", &[member][..]),
+            ("roles/storage.objectUser", &declared_bucket().members[..]),
         ]
     );
 }
@@ -1991,35 +1905,43 @@ async fn the_bucket_and_its_service_account_are_created() {
 async fn a_buckets_soft_delete_is_patched_alone() {
     let server = MockServer::start().await;
     let project = fake::Project::default();
-    let member = format!("serviceAccount:{}", store_email());
     let cluster = dev().id;
+    let labels = [
+        ("locket-cluster", cluster.as_str()),
+        ("locket-host", "forge"),
+        ("locket-bucket", "backup"),
+    ];
+    let held_bucket = bucket(
+        "acme-infra-dev-forge-backup",
+        "US-CENTRAL1",
+        &labels,
+        Some(604_800),
+    );
     hold(
         &project,
-        bucket(
-            "acme-infra-dev",
-            "US-CENTRAL1",
-            &[("locket-cluster", &cluster)],
-            Some(604_800),
-        ),
-        policy(&[("roles/storage.objectUser", &[&member])]),
+        held_bucket,
+        policy(&[(
+            "roles/storage.objectUser",
+            &["principal://p/subject/forge-backup"],
+        )]),
         Vec::new(),
     );
-    let held = Held::<StoreBucket> {
-        key: Key::Marked(String::from("acme-infra-dev")),
-        id: String::from("acme-infra-dev"),
+    let name = "acme-infra-dev-forge-backup";
+    let held = Held::<HostBucket> {
+        key: Key::Marked(String::from("forge/backup")),
+        id: String::from(name),
         state: BucketState {
             soft_delete: Some(604_800),
             ..declared_bucket()
         },
     };
     let c = reaching(&server, &project).await;
-    let updated = StoreBucket::update(&c, &held, &declared_bucket())
+    let updated = HostBucket::update(&c, &held, &declared_bucket())
         .await
         .expect("updated");
     assert_eq!(updated.state, declared_bucket());
-    assert_eq!(project.held().calls, ["update_bucket acme-infra-dev"]);
-    let retention =
-        crate::google_cloud::storage::retention(&project.held().buckets["acme-infra-dev"]);
+    assert_eq!(project.held().calls, [format!("update_bucket {name}")]);
+    let retention = crate::google_cloud::storage::retention(&project.held().buckets[name]);
     assert_eq!(retention, Some(7_776_000));
 }
 
@@ -2042,8 +1964,7 @@ fn ports_are_allowed_as_compute_reads_them() {
 
 // A locket's name starts with a lower-case letter, as a Compute name does; each name of a
 // host's objects, the longest its volume's disk, its kept image and its staging bucket, fits in
-// 63 characters; a host's boot disk is no other host's volume's disk; and the service account of
-// its store hosts fits in IAM's 30 characters.
+// 63 characters; and a host's boot disk is no other host's volume's disk.
 #[test]
 fn names_google_cloud_refuses_are_refused() {
     let named = |locket: &str, host: &str| {
@@ -2070,13 +1991,6 @@ fn names_google_cloud_refuses_are_refused() {
     );
     expect!["invalid locket `012` of cloud host `forge`: Compute Engine names its objects `012-…`, and a name starts with a lower-case letter"]
         .assert_eq(&named("012", "forge").expect("refused"));
-    let long = Locket {
-        name: String::from("a-locket-named-at-lengths"),
-        ..dev()
-    };
-    expect!["invalid locket `a-locket-named-at-lengths` of store hosts in Google Cloud: its service account `a-locket-named-at-lengths-store` is longer than 30 characters"]
-        .assert_eq(&long.refused_account().expect("refused"));
-    assert_eq!(dev().refused_account(), None);
 }
 
 /// The public key of the P-256 key `forge` signs its bucket `backup`'s tokens with.
@@ -2097,18 +2011,17 @@ disk = "100GiB"
 snapshots = { every = "1d", keep = "7d" }
 "#;
 
-/// What the locket `dev` requires: its bucket in the project, held by its store host `forge`,
-/// whose machine is `machine`, which answers to `names`, admits HTTPS and the daemon's port, and
-/// whose service `restic` writes its bucket `backup`.
+/// What the locket `dev` requires of its host `forge`, whose machine is `machine`, which answers
+/// to `names`, admits HTTPS and the daemon's port, and whose service `restic` writes its bucket
+/// `backup` a snapshot daily.
 pub(crate) fn forge_required(names: &[&str], machine: &str) -> ::provider::Required {
     let root = root();
-    let bucket = test_utils::table("google-cloud", "project = \"acme-infra\"");
-    let mut required = test_utils::required(&root, "dev", Some(bucket), &["forge"]);
+    let mut required = test_utils::required(&root, "dev");
     let requirements = test_utils::requirements(json!({
         "names": names,
         "ports": { "tcp": [{ "start": 443, "end": 443 }],
                    "udp": [{ "start": 23566, "end": 23566 }, { "start": 443, "end": 443 }] },
-        "buckets": { "backup": { "service": "restic" } },
+        "buckets": { "backup": { "service": "restic", "every": "1d" } },
     }));
     let machine = test_utils::table("google-cloud", machine);
     test_utils::host(
@@ -2136,16 +2049,74 @@ fn forge_locket(names: &[&str]) -> crate::locket::Locket {
     crate::locket::Locket::new(&forge_required(names, FORGE), &files(), &root()).expect("mapped")
 }
 
+// A required bucket of an interval is noted when it holds no snapshot or its newest is older
+// than twice the interval, and one written within it is not; a bucket another locket marks is
+// held by no key and taken as foreign at its key, which a declared bucket is refused at.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hosts_bucket_late_to_snapshot_is_noted_and_another_lockets_is_foreign() {
+    let server = MockServer::start().await;
+    serve_pools(&server).await;
+    let project = fake::Project::default();
+    let now = jiff::Timestamp::now();
+    let role = || policy(&[("roles/storage.objectUser", &["principal://p/subject/x"])]);
+    hold(&project, backup("laptop"), role(), Vec::new());
+    let late = vec![object(
+        "snapshots/1",
+        1,
+        now - jiff::SignedDuration::from_hours(72),
+    )];
+    hold(&project, backup("forge"), role(), late);
+    let fresh = vec![object(
+        "snapshots/1",
+        1,
+        now - jiff::SignedDuration::from_hours(1),
+    )];
+    hold(&project, backup("web"), role(), fresh);
+    let theirs = ops().id;
+    let labels = [
+        ("locket-cluster", theirs.as_str()),
+        ("locket-host", "mail"),
+        ("locket-bucket", "backup"),
+    ];
+    let other = bucket("acme-infra-dev-mail-backup", "US-CENTRAL1", &labels, None);
+    hold(&project, other, role(), Vec::new());
+    let clients = project.clients(&server.uri()).await;
+    let unused = Failure::Refused(String::from("no key"));
+    let endpoints = endpoints(&server, Some(clients));
+    let daily = jiff::SignedDuration::from_hours(24);
+    let intervals = ["laptop", "forge", "web"].map(|host| (format!("{host}/backup"), daily));
+    let c = Client::new(PROJECT, dev(), NUMBER, Err(&unused), &endpoints)
+        .expect("a client")
+        .with_intervals(BTreeMap::from(intervals));
+    let declared: Vec<(Key, Known<BucketState>)> = ["laptop", "forge", "web", "mail"]
+        .map(|host| {
+            let key = Key::Marked(format!("{host}/backup"));
+            (key, Known::Now(declared_bucket()))
+        })
+        .into();
+    let listing = HostBucket::list(&c, &declared).await.expect("a list");
+    let mut lines: Vec<String> = (listing.notes.iter())
+        .map(|note| note.split(", over").next().unwrap_or_default().to_owned())
+        .collect();
+    lines.extend(listing.held.iter().map(|held| format!("held {}", held.key)));
+    lines.extend((listing.foreign.iter()).map(|(key, owner)| {
+        format!(
+            "foreign {key} of {}",
+            if *owner == theirs { "ops" } else { owner }
+        )
+    }));
+    expect![[r#""#]].assert_debug_eq(&lines);
+}
+
 /// The client of `dev`'s objects in the project against `server` and `project`.
 async fn stating(server: &MockServer, project: &fake::Project) -> Client {
     reaching(server, project).await
 }
 
-// The project's plan against what it holds, with `forge` a store host snapshotted daily that
-// writes to its bucket `backup`: the service account is created; the store hosts' bucket's soft
-// delete is updated and its location, which only its creation sets, agrees; `forge`'s provider
-// admits its key, and its bucket its principal; its schedule is set daily and its disk put under
-// it; the instance's machine type and service account are set, stopping it; what agrees is
+// The project's plan against what it holds, with `forge` snapshotted daily, whose service writes
+// its bucket `backup`: `forge`'s provider admits its key, and its bucket its principal; its
+// schedule is set daily and its disk put under it; the instance's machine type is set, stopping
+// it; what agrees is
 // unchanged; and every object of no mark, the staging, and a schedule of the locket's that holds
 // no snapshot are deleted, in the reverse of the kinds' order, while one that holds a snapshot
 // is kept. Google's objects, and the objects of `ops`, are left. The project's buckets, images,
@@ -2694,65 +2665,9 @@ async fn a_providers_jwks_is_its_keys_not_its_text() {
     );
 }
 
-// A bucket's member that IAM made seconds before is refused once as not existing, which the
-// other Google APIs do not yet show; the write is sent again and accepted. Only an answer that
-// a service account the change names does not exist is waited out.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_member_just_made_is_set_once_the_bucket_api_shows_it() {
-    let server = MockServer::start().await;
-    let project = fake::Project::default();
-    let cluster = dev().id;
-    hold(
-        &project,
-        bucket(
-            "acme-infra-dev",
-            "US-CENTRAL1",
-            &[("locket-cluster", &cluster)],
-            Some(7_776_000),
-        ),
-        policy(&[]),
-        Vec::new(),
-    );
-    project.held().unseen = 1;
-    let held = Held::<StoreBucket> {
-        key: Key::Marked(String::from("acme-infra-dev")),
-        id: String::from("acme-infra-dev"),
-        state: BucketState {
-            members: Vec::new(),
-            ..declared_bucket()
-        },
-    };
-    let c = reaching(&server, &project).await;
-    let updated = StoreBucket::update(&c, &held, &declared_bucket())
-        .await
-        .expect("updated once the account shows");
-    assert_eq!(updated.state, declared_bucket());
-    assert_eq!(calls(&project, "set_iam_policy").len(), 2);
-
-    let unseen = crate::google_cloud::unseen_account;
-    let email = store_email();
-    let emails = [email.clone()];
-    let refused = |message: String| Failure::Refused(message);
-    assert!(unseen(
-        &refused(format!("Service account {email} does not exist.")),
-        &emails
-    ));
-    assert!(!unseen(
-        &refused(String::from(
-            "Service account other@x.iam.gserviceaccount.com does not exist."
-        )),
-        &emails
-    ));
-    assert!(!unseen(&refused(format!("{email} is denied")), &emails));
-    assert!(!unseen(
-        &Failure::Absent(format!("Service account {email} does not exist.")),
-        &emails
-    ));
-}
-
 // A project whose pools the deploy identity may not list fails its pool and what comes after
-// it, the providers and the hosts' buckets, alone: its network, address, firewall rule, store
-// hosts' bucket, schedule and instance plan as they would, and so does a zone's record of the
+// it, the providers and the hosts' buckets, alone: its network, address, firewall rule,
+// schedule and instance plan as they would, and so does a zone's record of the
 // host's name, which reads the address.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pool_list_refused_fails_what_comes_after_it_alone() {
