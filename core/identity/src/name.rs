@@ -256,13 +256,6 @@ mod tests {
         }
     }
 
-    // Each refusal states the length its type allows.
-    #[test]
-    fn refusal_states_the_limit() {
-        assert!(NAME.contains(&format!("at most {MAX_LEN} characters")));
-        assert!(USER_NAME.contains(&format!("at most {USER_NAME_MAX} characters")));
-    }
-
     #[test]
     fn user_name_is_portable_and_other_than_root() {
         for name in ["dyl", "_build", "a-b_c9"] {

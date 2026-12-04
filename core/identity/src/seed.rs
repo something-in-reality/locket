@@ -851,11 +851,6 @@ mod tests {
         }
     }
 
-    /// Returns the root seed of `bytes`.
-    fn root_of(bytes: [u8; 32]) -> Seed<Root> {
-        Seed::new(Zeroizing::new(bytes))
-    }
-
     // The words of 32 bytes are the BIP-39 English mnemonic of that entropy, the checksum word
     // last: the published vectors for 256 bits read both ways.
     #[test]
@@ -879,7 +874,7 @@ mod tests {
             ([0xff; 32], repeated("zoo", "vote")),
         ];
         for (bytes, words) in vectors {
-            assert_eq!(root_of(bytes).words().as_str(), words);
+            assert_eq!(fixture::seed::<Root>(bytes).words().as_str(), words);
             let read = Seed::<Root>::from_words(&words).expect("the vector's words");
             assert_eq!(read.as_bytes(), &bytes);
         }
@@ -889,7 +884,7 @@ mod tests {
     // the key.
     #[test]
     fn words_read_across_whitespace() {
-        let root = root_of([0x42; 32]);
+        let root = fixture::seed::<Root>([0x42; 32]);
         let broken = root.words().replace(' ', "\n  ");
         let read = Seed::<Root>::from_words(&format!("\t{broken}\n")).expect("the words");
         assert_eq!(read.as_bytes(), root.as_bytes());
@@ -899,7 +894,7 @@ mod tests {
     // refusal of their own kind; a shorter phrase that is valid BIP-39 is still no key.
     #[test]
     fn words_refuse_what_is_not_a_key() {
-        let valid = root_of([0x42; 32]).words();
+        let valid = fixture::seed::<Root>([0x42; 32]).words();
         let words: Vec<&str> = valid.split(' ').collect();
         let refused = |text: &str| match Seed::<Root>::from_words(text) {
             Err(Error::Words(refusal)) => refusal,
@@ -934,14 +929,17 @@ mod tests {
             .expect("the secret");
         assert_eq!(opened.as_slice(), b"hunter2");
         let other = Seed::<Root>::generate();
-        assert!(other.open(&[b"secrets/token"], &sealed).is_err());
+        assert!(matches!(
+            other.open(&[b"secrets/token"], &sealed),
+            Err(Error::Open)
+        ));
     }
 
     proptest! {
         // Any 32 bytes are 24 words and read back as the bytes.
         #[test]
         fn words_round_trip(bytes in any::<[u8; 32]>()) {
-            let root = root_of(bytes);
+            let root = fixture::seed::<Root>(bytes);
             let read = Seed::<Root>::from_words(&root.words()).expect("the words");
             prop_assert_eq!(read.as_bytes(), &bytes);
         }

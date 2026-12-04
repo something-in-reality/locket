@@ -269,7 +269,10 @@ mod tests {
         let failed = create_new_from(&from, &path, 0o600, |_| {
             Err(io::Error::other("the fill failed"))
         });
-        assert!(failed.is_err());
+        assert_eq!(
+            failed.expect_err("the fill fails").kind(),
+            io::ErrorKind::Other
+        );
         let missing = create_new_from(dir.path().join("missing"), &path, 0o600, |_| {
             Ok::<_, io::Error>(())
         });
