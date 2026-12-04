@@ -251,11 +251,12 @@ pub async fn serve(
         tasks.shutdown().await;
     }
     let mut stopped = Vec::new();
-    if let Some(seat) = &seat {
-        if unseat.load(Ordering::SeqCst) && !seat.leads() {
-            let removed = fs_err::remove_dir_all(state.join(LOG));
-            stopped.push(removed.context("failed to remove the log's replica"));
-        }
+    if let Some(seat) = &seat
+        && unseat.load(Ordering::SeqCst)
+        && !seat.leads()
+    {
+        let removed = fs_err::remove_dir_all(state.join(LOG));
+        stopped.push(removed.context("failed to remove the log's replica"));
     }
     let router = router.shutdown().await;
     stopped.push(router.context("failed to stop the router"));
