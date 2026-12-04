@@ -419,12 +419,13 @@ the log's folds.
 In dependency order:
 
 ```
-core/identity/      seeds, ids, names, sealing, the credential, the persisted Format, Report, Backoff
-core/ssh/           SSH over a stream: keys a seed derives, sshd per connection, the client session
+core/identity/      seeds (`Seed<Unit>` among them), ids, names, sealing, `Credential<L>`, the persisted Format, Report
+core/net/           a principal's endpoint from its credential, `Alpn`, `Admit`, the TLS providers, Backoff, loopback for tests
+core/ssh/           SSH over a stream on a net endpoint: keys a seed derives, sshd per connection, the client session
 core/nix/           the nix daemon's protocol, evaluation, flakes, profiles, a Mac's switch
-core/log/           the log's client (writer and fold) and its server on fjall
-core/object/        the blob store over iroh-blobs: fetch, per-consumer tags, pull only, the bucket
-core/protocol/      the records, the topology, admission, the relay preset, the folds and decisions
+core/log/           the log's client (writer, fold, `Table`) and its server on fjall, asking an `Authorizer`; `Topic`, `Prefix`, `Entry`
+core/blob/          the blob store over iroh-blobs: fetch, per-consumer tags under a `Prefix`, pull only, the tag protocol, the bucket by URL
+core/control/       the control plane's state: the records, the topology with units and grants, admission, jobs, the folds and decisions
 core/closure/       a nix closure as a hash sequence: added from nix's store, installed into it
 core/declaration/   the locket's file, the tree walk, secrets, accounts/ as TOML tables, and what a host requires of them: names, DNS records, ports
 core/provision/     each provider's grammar read from those tables, the plan, each provider, cloud hosts
@@ -561,10 +562,13 @@ options above and the Resend domains `accounts/resend/` lists: the rules are `pr
 Seed<Root>           the key
 └─ Seed<Locket>      by the locket's name
    ├─ Seed<Host>     by the host's name
+   │  └─ Seed<Unit>  by the unit's name; its host derives it
    └─ Seed<Log>      apart from any host; sealed to the first `store` host; its id names the log
 ```
 
-Derivation, the credential each host holds and how `deploy` keeps it current are `identity`'s.
+Derivation and the credential each principal holds (`Credential<L>`, of which a host's derives
+each of its units') are `identity`'s; a principal's endpoint is built from its credential alone
+(`net::Endpoint::builder`).
 
 ## Hosts
 
@@ -603,7 +607,7 @@ One totally ordered store of records, each under a topic.
 It is written one way, `log::Writer::commit` of a batch stored whole or not at all, and read one
 way, `log::Log::fold`; batches are stored at least once, so every fold is idempotent (`log`).
 
-- Every decision is a method of `protocol::fold::Ref` and reads time only from records, so a log
+- Every decision is a method of `control::fold::Ref` and reads time only from records, so a log
   replays to the same decisions.
 - Every persisted value is an `identity::Format`: a version, then postcard.
 
@@ -611,16 +615,15 @@ way, `log::Log::fold`; batches are stored at least once, so every fold is idempo
 
 | Record | Holds |
 |---|---|
-| `Declaration` | The topology, and each host's derivation, closure and builder |
-| `Deploy` | A build's result |
+| `Declaration` | The topology (hosts, store hosts, units with their grants), each host's derivation, closure and platform, and the relay |
 | `Status` | What a host runs, or failed to switch to |
 | `Diagnostic` | A journal entry |
 | `Progress` | A stage of a host's way to its system (build, fetch, switch, confirm) with its counts: derivations built, as nix's `Builds` activity reports them, and bytes of the closure held |
 | `Entry` | An app's key and value on its own topic `<app>/<name>`, the newest entry of a key as a Kafka Streams changelog topic holds it, and the blobs it names |
 | `Position` | An app's acknowledgement of one record of an input, on its topic `<app>/position` in the batch of the entries handling it wrote: the record, the input's committed offset, and the topics written |
 | `Load` | Every app a host runs and each that failed to load, with why, appended as its process starts when it differs from the host's newest |
-| `Job` | Derivations `locket build` submits, or its withdrawal |
-| `Run` | A builder's take of a job, then its outcome |
+| `Job` | Derivations to build on one platform: each host's system, which `deploy` submits, or what `locket build` submits; or its withdrawal |
+| `Run` | A builder's take of a job, then its outcome: each output's closure, or why it failed |
 
 ### Moving the log
 
@@ -654,12 +657,13 @@ runs; the next `deploy` brings them forward.
    to `deploy::QUIET`, while it does not answer.
 4. It publishes: appends the `Declaration` and serves each derivation's closure until a store
    host holds it.
-5. A builder installs the derivation closure, builds, and appends a `Deploy`. A Mac has no
-   builder: it builds its own.
+5. It submits each host's system no job has built as a `Job` per platform; a builder of the
+   platform, the core's unit `builder`, takes it, installs the derivation closure, builds, and
+   appends its `Run`. A host with no builder of its platform builds its own.
 6. A host installs its system's closure, switches, and appends a `Status`.
 
 - A closure is one iroh-blobs hash sequence, verified by BLAKE3. One path installs it: the blob
-  protocol (`object::ALPN`) from the providers, the closure's producer among them, into a store
+  protocol (`blob::ALPN`) from the providers, the closure's producer among them, into a store
   host's blob store and from there into nix's store. Any other host, and a store host whose blob
   store holds a closure whole but fails to read a blob (a data file lost under it), installs
   straight into nix's store.
@@ -684,33 +688,36 @@ that cannot confirms nothing; it records why, and the switch fails with that cau
 A Mac runs `darwin-rebuild`'s commands with no trial (`daemon`). A system that drops or changes a
 filesystem of the running one is committed and booted into, and one is refused while `/pool`
 holds an entry no path it keeps holds whose tree holds data, a file of nonzero length or a link
-but one into `/nix/store`, naming each (`protocol::persistence`); empty directories and files,
+but one into `/nix/store`, naming each (`daemon`); empty directories and files,
 which systemd and NixOS create at boot, lose nothing.
 
 ### Build jobs
 
-`locket build` submits derivations as a `Job` that one builder of their platform takes and runs
-(`protocol::job`, `daemon`); with no such builder, or no answer from the log, the asking machine
-builds them. A host's system is not a job.
+A build is a job, one path: `deploy` submits each host's system and `locket build` what it is
+given as a `Job` that one builder of their platform takes and runs (`control::job`, `builder`);
+with no such builder the host builds its own system, and `locket build` builds where it runs.
 
 ## Services on a host
 
 | Protocol | ALPN | Served by | To |
 |---|---|---|---|
-| The log and admission | `log::ALPNS` | The log's host, under `Seed<Log>`'s key | Endpoints admission admits |
-| Blobs | `object::ALPN`, iroh-blobs' own | Every host; pull only | |
+| The log | `locket/log/1` (`log::ALPN`) | The log's host, under `Seed<Log>`'s key | Endpoints admission admits, each request by `control::Admission` |
+| Admission | `locket/admission/1` (`control::admission::ALPN`) | Every endpoint of the locket | Any peer: an operator presents the locket's signature |
+| Blobs | `blob::ALPN`, iroh-blobs' own | Every host; pull only | Endpoints admission admits |
+| Tags | `locket/tag/1` (`blob::TAG`) | A store host | A unit, under its granted prefixes |
 | An app's HTTP origin | `locket/http/0` | Every host (`gateway::Origin`) | Hosts of the locket |
 | A TCP listener | `locket/tcp/0` | Every host (`gateway::Listeners`) | Hosts of the locket |
-| SSH | `locket/ssh/0` | Every host (`ssh::Server`) | Endpoints admission admits |
-| The journal | `locket/journal/0` | A NixOS host (`daemon::systemd::journal::Server`) | Endpoints admission admits |
+| SSH | `locket/ssh/1` | Every host (`ssh::Server`) | Endpoints admission admits |
+| The journal | `locket/journal/1` | A NixOS host (`daemon`) | Endpoints admission admits |
 
 ### Bucket
 
-The object store is one content-addressed blob store with one interface (`object::Store`).
-`[locket] bucket` names the Google Cloud project of a store host; the bucket `<project>-<locket>`
-there is then the system of record for the locket's blobs, and the disk of each store host running
-in that project is a cache of it, evicting blobs the bucket holds and no reader holds, least
-recently read first, while free space is under `object::Bucket`'s `min_free` (`object`). `deploy`
+The blob store is one content-addressed store with one interface (`blob::Store`). `[locket]
+bucket` places object storage for it; a store host opens it by its URL through `object_store`, with
+the credentials of its environment and no provider named (`blob::Bucket::open`). The bucket is
+then the system of record for the locket's blobs, and the disk of each store host that reaches it
+is a cache of it, evicting blobs the bucket holds and no reader holds, least recently read first,
+while free space is under `blob::Bucket`'s `min_free` (`blob`). `deploy`
 declares the bucket with the store hosts' service account (`provision`'s `google_cloud`) and never
 removes it: without the key the plan removes the service account, and the project's read notes the
 bucket. Any other host, and every host of a locket that declares no bucket, has none: its disk is
@@ -718,14 +725,14 @@ the backing store.
 
 - Writes are write-behind: a store host holds a blob on its disk before it uploads it, retried
   after a wait doubling from a second to an hour.
-- A peer waiting for a store host to hold a blob (`object::Store::await_completion`), as
+- A peer waiting for a store host to hold a blob (`blob::Store::await_completion`), as
   `deploy` waits for its closures and an app's producer for the blobs its outputs name, sees it
   held once the store host's bucket holds it, and on a store host without one once its disk
   does; a store host waiting on itself answers by the same rule. A producer therefore releases a
   blob only once it is in the system of record.
 - A read of a blob the disk has evicted is a read-through: the store host waits for room on its
   disk, restores the blob from the bucket and only then answers. One that takes longer than 5
-  minutes and a second for every MiB of the blob fails (`object::Error::Timeout`) and leaves
+  minutes and a second for every MiB of the blob fails (`blob::Error::Timeout`) and leaves
   the disk no entry of the blob; a peer's request is then served what the disk holds.
 
 ### SSH
@@ -820,14 +827,14 @@ the machine it runs on.
 | Place a host runs | A variant of `declaration::Machine`, and its row in `core/deploy/src/create.rs` |
 | Kind of host | A class in `core/build/nix/compose.nix` with its `modules/<class>/`, and a `Platform` in `daemon` |
 | Role | A variant of `declaration::Role`, its `Definition` (what it does, what it requires of a host and of the locket, what it enables, when it is needed) and the hosts it admits; a refused host prints that definition |
-| Record | A `log::Payload` with its topic, its writers in `protocol`'s `Writers::of`, and its decisions on `protocol::fold::Ref`, or, for a topic folded apart as `job` and `run` are, pure functions beside its fold |
+| Record | A `log::Payload` with its topic, its writers by `control::Admission`'s core rule, and its decisions on `control::fold::Ref`, or, for a topic folded apart as `progress` is, pure functions beside its fold |
 | Provider | A module of `provision` implementing `engine::Provider`, a file per `engine::Kind`, and its arm in `provision::open` |
 | Kind of object a provider holds | A file implementing `engine::Kind` and its `Kinds::with` line in its provider's `kinds()` |
 | Secret a NixOS unit reads | `modules/<module>/<part>/secrets/<name>.secret` and `systemd.services.<unit>.secrets.<name> = "sealed"`, or `"derived"`, `"ed25519"` or `"p256"` with no file (`core/build/nix/modules/nixos/secrets.nix`) |
 | Device a guest's hypervisor gives it | An option of `core/build/nix/modules/devices.nix`, its key in `core/build/nix/modules/darwin/guests.nix`, and its words in `SystemConfiguration::changes` |
 | Kind of value a host derives by name | A context label beside `DERIVED_SECRET` in `identity::seed`, through `Seed<Host>::derived` |
 | Thing a host's configuration requires of the locket | A field of `build::Requirements`, read by `diff` |
-| Decision `diff` or `deploy` takes before it changes anything | A pure function of what `deploy::observe` read, in `deploy::Plan::new` or on `protocol::fold::Ref`/`Topology`, refusing with a variant of `deploy::Refusal`, tested as a unit |
+| Decision `diff` or `deploy` takes before it changes anything | A pure function of what `deploy::observe` read, in `deploy::Plan::new` or on `control::fold::Ref`/`Topology`, refusing with a variant of `deploy::Refusal`, tested as a unit |
 | Command | Its arguments in `bin/locket/src/main.rs`, its settings in `settings.rs`, and its work in the crate it is about; a command of the deploy pipeline's in `core/deploy` |
 
 ## Working here
@@ -940,7 +947,7 @@ locket ssh laptop -- sh -c 'cd <clone> && nix develop -c cargo check -p daemon -
 ## Stability
 
 Hosts upgrade through the log: a host on release N-1 reads release N's `Declaration` to switch to
-N, its `Deploy` for the closure, and on a move a holder reads its successor's `Status`. So every
+N, the `Run` that built its closure, and on a move a holder reads its successor's `Status`. So every
 change to a record or to the log's wire reaches the hosts in two releases:
 
 | Release | Reads | Writes |
