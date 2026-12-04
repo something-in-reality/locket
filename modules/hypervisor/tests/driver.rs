@@ -72,7 +72,7 @@ impl Mac {
 
 /// The guest `dev` of `laptop`.
 fn guest() -> Host {
-    let machine = r#"hypervisor = { host = "laptop", memory = "12GiB", disk = "64GiB" }"#;
+    let machine = r#"hypervisor = { host = "laptop", memory = "12GiB", disk = "64GiB", nested-virtualization = true }"#;
     let table: toml::Table = toml::from_str(machine).expect("a table");
     let name: identity::Name = "dev".parse().expect("a name");
     Host {
@@ -130,7 +130,10 @@ async fn an_absent_guest_is_created_and_an_existing_one_left() {
     let observed = driver.observe(&dev).await.expect("an observation");
     assert_eq!(
         observed.expect("the guest").differences,
-        ["memory: 8GiB -> 12GiB"]
+        [
+            "memory: 8GiB -> 12GiB",
+            "nested-virtualization: false -> true"
+        ]
     );
     let again = driver.create(&dev, &image, &self::credential()).await;
     assert!(matches!(refusal(again), Error::Io { .. }));

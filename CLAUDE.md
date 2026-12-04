@@ -578,8 +578,8 @@ One way for each place a host runs: a Mac by `deploy` on it, a machine of its ow
 (`core/deploy/src/create.rs`). A new NixOS host boots the base image and converges from it, unless
 it is the bootstrap; images are `build`'s.
 
-A guest is a host whose `machine = { hypervisor = { host, memory, disk } }` names its Mac
-(`hypervisor::Guest`). Its Mac alone makes and reaches it (`hypervisor::Hypervisor`): the disk is
+A guest is a host whose `machine = { hypervisor = { host, memory, disk } }` names its Mac,
+`nested-virtualization` optional (`hypervisor::Guest`). Its Mac alone makes and reaches it (`hypervisor::Hypervisor`): the disk is
 the image copied with the guest's credential on its ESP, at `/var/lib/locket/guests/<name>/disk.raw`,
 and the guest's sshd is reached by `hypervisor connect`; elsewhere the guest is reached on the
 locket's network alone. The Mac's system reads each guest's system through `systems` and writes

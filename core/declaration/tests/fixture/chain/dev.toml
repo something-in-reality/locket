@@ -23,7 +23,7 @@ users   = ["sam", "dyl"]
 
 [hosts.dev-3]
 system      = "aarch64-linux"
-machine     = { hypervisor = { host = "laptop", memory = "12GiB", disk = "64GiB" } }
+machine     = { hypervisor = { host = "laptop", memory = "12GiB", disk = "64GiB", nested-virtualization = true } }
 description = "the edge and the log"
 modules     = ["default", "nixos", "dev-3", "shell"]
 users       = ["dyl"]

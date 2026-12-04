@@ -140,13 +140,26 @@ impl Hypervisor {
             source,
         })?;
         let differences = [
-            ("memory", held.memory, guest.memory),
-            ("disk", held.disk_size, guest.disk),
+            (
+                "memory",
+                held.memory.map(|held| held.to_string()),
+                guest.memory.to_string(),
+            ),
+            (
+                "disk",
+                held.disk_size.map(|held| held.to_string()),
+                guest.disk.to_string(),
+            ),
+            (
+                "nested-virtualization",
+                Some(held.nested_virtualization.to_string()),
+                guest.nested_virtualization.to_string(),
+            ),
         ]
         .into_iter()
-        .filter(|(_, held, declared)| *held != Some(*declared))
+        .filter(|(_, held, declared)| held.as_ref() != Some(declared))
         .map(|(field, held, declared)| {
-            let held = held.map_or_else(|| "none".to_owned(), |held| held.to_string());
+            let held = held.as_deref().unwrap_or("none");
             format!("{field}: {held} -> {declared}")
         })
         .collect();
@@ -178,6 +191,8 @@ fn mac(nodename: &str) -> String {
 struct File {
     memory: Option<Size>,
     disk_size: Option<Size>,
+    #[serde(default)]
+    nested_virtualization: bool,
 }
 
 impl File {

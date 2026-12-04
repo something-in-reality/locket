@@ -1,7 +1,7 @@
 # A Mac's guests: each host whose `locket.machine.hypervisor.host` names this Mac, read through
 # `systems`, run by the hypervisor as the launchd agent `hypervisor-<name>` of the primary user.
 # Its file, `<name>.toml` in /var/lib/locket/guests (`hypervisor::Hypervisor::GUESTS`), holds its
-# memory and disk as its table states them and, of its own system, its devices, whether its home
+# memory, disk and nested virtualization as its table states them and, of its own system, its devices, whether its home
 # is mounted and the folders of the primary user's home it mounts. Activation installs the app in
 # `~/Applications`, signed with that user's identity, so macOS's permissions name one program.
 {
@@ -39,6 +39,7 @@ let
     directory = directory name;
     inherit (machine system) memory;
     disk_size = (machine system).disk;
+    nested_virtualization = (machine system).nested-virtualization or false;
     home = system.config.hypervisor.home != null;
     sound = {
       output = system.config.locket.sound;
