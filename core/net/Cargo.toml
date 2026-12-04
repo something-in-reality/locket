@@ -11,7 +11,7 @@ workspace = true
 
 [features]
 # `Builder::loopback`: endpoints on loopback alone that find each other in process.
-test-utils = []
+test-utils = ["iroh/test-utils"]
 
 [dependencies]
 # The address lookup of a locket with one relay.
