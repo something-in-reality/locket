@@ -111,7 +111,7 @@ topic granted for appending: a topic has one writer.
 daemon, a unit and a `locket` process each take an endpoint from a credential.
 
 ```rust
-/// A principal's endpoint in the locket: its key, the locket's relay, and TLS as `net::tls` sets it.
+/// A principal's endpoint in the locket: its key and the locket's relay, on iroh's own handshake.
 pub struct Endpoint { /* iroh's, and what admits its peers */ }
 
 impl Endpoint {
@@ -134,7 +134,9 @@ pub trait Admit: Send + Sync + 'static {
 }
 ```
 
-`net` holds `Alpn`, the TLS providers, `Backoff` and, for tests, the loopback endpoint. It knows no
+`net` holds `Alpn`, `Backoff` and, for tests, the loopback endpoint. Cryptography is each library's
+own default: iroh's handshake, rustls's provider, russh's key exchange. Locket configures none, bans
+no provider and tests no negotiated group. It knows no
 record: `control::Admission` implements `Admit`. `log`, `blob` and `ssh` are each one protocol
 served on a `net` endpoint and build none of their own.
 
@@ -344,7 +346,7 @@ takes it and appends its outcome; with no such builder the host builds its own s
 
 ```
 core/identity      seeds (with Seed<Unit>), ids, names, sealing, Credential<L>, Format
-core/net           a principal's endpoint, Alpn, Admit, tls, Backoff
+core/net           a principal's endpoint, Alpn, Admit, Backoff
 core/nix           kept
 core/log           kept, served on net, with Topic, Entry and Table
 core/blob          `main`'s object, served on net: the blob store, its bucket by URL
