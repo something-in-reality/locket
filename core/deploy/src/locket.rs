@@ -14,7 +14,7 @@ use provider::Existing;
 
 use crate::plan::Against;
 use crate::render::{self, Layout};
-use crate::tests::{Declares, Fake, PLATFORM, locket, name};
+use crate::tests::{Accounts, Declares, Fake, PLATFORM, locket, name};
 use crate::{Consent, Deploy, Exit, Linked, Reach, Refusal, Verb, follow, publish, status};
 
 /// What deploys without the question, reboots included.
@@ -219,6 +219,51 @@ async fn failed_switch() {
     assert_eq!(fixture.hosts.hosts["broken"].running(), ran);
     let a = fixture.fake.derivation("a");
     assert_eq!(fixture.hosts.hosts["a"].running(), nix::System::from(&a));
+}
+
+// A provider whose plan refuses an object fails `diff`, and `deploy` changes nothing: no
+// provider's change is made and no host's system.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_object_fails_diff_and_deploy_changes_nothing() {
+    let fixture = Fixture::new(&["a", "b"]).await;
+    let accounts = Accounts {
+        plan: provider::Plan {
+            changes: vec![provider::Change {
+                action: provider::Action::Create,
+                object: String::from("dns/example.com/A/b"),
+                differences: Vec::new(),
+            }],
+            refused: vec![provider::Refused {
+                object: String::from("dns/example.com/TXT/b"),
+                reason: String::from("`TXT/b` is locket `other`'s"),
+            }],
+            ..provider::Plan::default()
+        },
+        ..Accounts::default()
+    };
+    let linked = Linked {
+        providers: vec![&accounts],
+        drivers: vec![&Existing],
+        unlinked: Vec::new(),
+    };
+    let deploy = Deploy {
+        linked: &linked,
+        ..fixture.deploy()
+    };
+    let diff = deploy.run(&fixture.reach, Verb::Diff).await;
+    assert_eq!(diff.expect("the diff runs"), Exit::Failed);
+    let ran = fixture.running();
+    let exit = deploy.run(&fixture.reach, YES).await;
+    assert_eq!(exit.expect("the deploy runs"), Exit::Failed);
+    assert!(accounts.applied.lock().expect("the changes").is_empty());
+    assert!(
+        fixture
+            .hosts
+            .records::<control::job::Job>()
+            .await
+            .is_empty()
+    );
+    assert_eq!(fixture.running(), ran);
 }
 
 // A store host fetches a published closure from the operator, whose endpoint admits it to the

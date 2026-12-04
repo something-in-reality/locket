@@ -512,7 +512,10 @@ async fn machine_changes_print_beside_their_hosts_and_a_provider_in_its_own_sect
             satisfies: BTreeSet::new(),
             notes: vec![String::from("zone `example.com` is held by this account")],
             unchanged: 2,
-            refused: Vec::new(),
+            refused: vec![provider::Refused {
+                object: String::from("dns/example.com/TXT/web"),
+                reason: String::from("`TXT/web` is locket `other`'s"),
+            }],
         },
         ..Accounts::default()
     };
@@ -546,6 +549,7 @@ async fn machine_changes_print_beside_their_hosts_and_a_provider_in_its_own_sect
 
         accounts
           + dns/example.com/A/web
+          ✗ dns/example.com/TXT/web  `TXT/web` is locket `other`'s
           · note: zone `example.com` is held by this account
 
           1 host new · 1 host changes · 1 host removed · 1 host unchanged · 1 resource new · 2 resources unchanged
@@ -672,6 +676,32 @@ async fn an_unmet_requirement_and_an_unmade_kind_are_refused_naming_the_feature(
     };
     assert_eq!(requirements.len(), 1);
     assert_eq!(feature, Some("accounts"));
+}
+
+// A host's ports no provider satisfies are refused, unless its driver's plan satisfies them.
+#[tokio::test]
+async fn ports_no_provider_satisfies_are_met_by_the_hosts_driver() {
+    let planned = Planned::new(&[("a", "")]);
+    let mut requires = Declares::new("a 1", &["builder"]);
+    requires.requirements.ports.udp.push(23566..=23566);
+    planned.fake.set("a", requires);
+    let declared = planned.declared().await;
+    let observed = observed(None);
+    let linked = Linked::default();
+    let ports = provider::Requirement::Ports { host: name("a") };
+    let refused = Plan::new(&declared, &observed, &undriven(), &unprovided(), &linked);
+    let Err(Refusal::Unmet { requirements, .. }) = refused else {
+        panic!("ports no provider satisfies are refused: {refused:?}");
+    };
+    assert_eq!(requirements, [ports.clone()]);
+    let machines = Machines {
+        satisfies: BTreeSet::from([ports]),
+        ..Machines::default()
+    };
+    let driven = Driven {
+        plans: vec![(&Existing, Ok(machines))],
+    };
+    Plan::new(&declared, &observed, &driven, &unprovided(), &linked).expect("a plan");
 }
 
 // The log moves only to a host that holds a copy: naming first a host the newest `Declaration`
