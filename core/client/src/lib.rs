@@ -182,9 +182,9 @@ impl Builder {
     /// # Errors
     ///
     /// - [`Error::Bind`] if the endpoint cannot bind.
-    /// - [`Error::Log`] if the log refuses the fold, as of an endpoint no `Declaration` names, or
-    ///   does not answer.
-    /// - [`Error::Undeclared`] if the newest `Declaration` does not name the unit.
+    /// - [`Error::Undeclared`] if the newest `Declaration` does not name the unit, as the log's
+    ///   endpoint refusing it tells at once.
+    /// - [`Error::Log`] if the log refuses the fold otherwise, or does not answer.
     pub async fn connect(self) -> Result<Client> {
         let id = self.credential.seed().id();
         let (admission, admitted) = watch::channel(Admission::new(self.credential.locket()));
@@ -200,7 +200,11 @@ impl Builder {
         };
         let endpoint = endpoint.bind().await.map_err(Error::Bind)?;
         let log = Log::new(endpoint.clone(), self.credential.log());
-        let mut declarations = log.fold(Declaration::newest).await.map_err(Error::Log)?;
+        let declarations = log.fold(Declaration::newest).await;
+        let mut declarations = declarations.map_err(|error| match error {
+            log::Error::Net(net::Error::Refused { .. }) => Error::Undeclared { unit: id },
+            error => Error::Log(error),
+        })?;
         let topology = {
             let newest = declarations.borrow_and_update();
             let declared = newest.as_ref().map(|record| &record.payload);

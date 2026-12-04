@@ -23,8 +23,8 @@ pub type Declarations = watch::Receiver<Option<Record<Declaration>>>;
 /// each host's system; and the relay every endpoint of the locket homes on. An operator appends
 /// it; the newest is the locket's declaration.
 ///
-/// Each build is of a host of the topology: [`Declaration::new`] holds this, and deserializing
-/// goes through it.
+/// Each build is of a host of the topology, on a platform one of its builders has:
+/// [`Declaration::new`] holds this, and deserializing goes through it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Fields", into = "Fields")]
 pub struct Declaration {
@@ -61,8 +61,8 @@ impl From<Declaration> for Fields {
     }
 }
 
-/// One host's system as `locket deploy` evaluated it: built by a job on a builder of its
-/// platform, or by the host itself where the locket has none.
+/// One host's system as `locket deploy` evaluated it, built by a job on a builder of its
+/// platform.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Build {
     /// The system's derivation: its `.drv` file and the toplevel it builds.
@@ -110,16 +110,28 @@ impl Declaration {
     ///
     /// # Errors
     ///
-    /// [`Error::Build`] if a build is of a host outside the topology.
+    /// - [`Error::Build`] if a build is of a host outside the topology.
+    /// - [`Error::Unbuildable`] if a build is of a platform no builder has
+    ///   ([`Declaration::builders`]).
     pub fn new(topology: Topology, builds: BTreeMap<Id<Host>, Build>) -> Result<Self> {
         if let Some(&found) = builds.keys().find(|host| topology.name(**host).is_none()) {
             return Err(Error::Build { found });
         }
-        Ok(Declaration {
+        let declaration = Declaration {
             topology,
             builds,
             relay: None,
-        })
+        };
+        let mut builds = declaration.builds.iter();
+        if let Some((&host, build)) =
+            builds.find(|(_, build)| declaration.builders(build.platform).next().is_none())
+        {
+            return Err(Error::Unbuildable {
+                host,
+                platform: build.platform,
+            });
+        }
+        Ok(declaration)
     }
 
     /// Returns the declaration homing every endpoint on `relay`, or on n0's relays for `None`.
@@ -174,14 +186,6 @@ impl Declaration {
             self.build(unit.host)
                 .is_some_and(|b| b.platform == platform)
         })
-    }
-
-    /// Returns whether `host` builds its own system: the declaration names no builder of its
-    /// build's platform.
-    #[must_use]
-    pub fn builds_itself(&self, host: Id<Host>) -> bool {
-        let build = self.build(host);
-        build.is_some_and(|build| self.builders(build.platform).next().is_none())
     }
 }
 

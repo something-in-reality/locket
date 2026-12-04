@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use blob::{Store, Tags};
-use control::admission::Admission;
+use control::admission::{self, Admission};
 use control::{Declaration, Grant, Roles, Topology, Unit};
 use identity::{Host, Locket, Name, Root, SecretKey, Seed};
 use iroh_blobs::HashAndFormat;
@@ -25,7 +25,7 @@ async fn store(
 ) -> (Endpoint, Store, iroh::protocol::Router) {
     let builder = net::Builder::new(key, None).loopback(network);
     let endpoint = builder
-        .admit(admission.clone())
+        .admit(admission::host(admission.clone(), [blob::ALPN, blob::TAG]))
         .bind()
         .await
         .expect("an endpoint");

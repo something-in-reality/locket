@@ -21,7 +21,7 @@ pub struct Unit {
 
 impl Unit {
     /// The name of the core's own unit that takes jobs and appends their runs, granted by the
-    /// core's rule rather than by its grant.
+    /// core's rule and by no grant of appends ([`Topology::new`](crate::Topology::new)).
     pub const BUILDER: &'static str = "builder";
 
     /// Returns whether the unit is a builder: the core's unit [`Unit::BUILDER`].

@@ -13,7 +13,7 @@ use nix::{Platform, System};
 use tokio::sync::watch;
 
 use crate::closure::Closure;
-use crate::declaration::{Build, Declaration, Declarations};
+use crate::declaration::{Declaration, Declarations};
 use crate::error::{Error, Result};
 use crate::job::{self, Building, Job, Jobs, Runs, Target};
 use crate::progress::{Progress, Stage};
@@ -124,15 +124,6 @@ impl Progresses {
 /// Returns the order of `record` among one host's `Progress`: by stage, then by offset.
 fn furthest(record: &Record<Progress>) -> (Stage, Offset) {
     (record.payload.stage, record.offset)
-}
-
-/// Where the system a host moves to comes from ([`Ref::next`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Source {
-    /// The system's closure, which a builder's run built.
-    Closure(Closure),
-    /// The build no builder of its platform takes, which the host builds itself.
-    Build(Build),
 }
 
 /// The folds of the `declaration`, `job`, `run` and `status` topics, kept current by the log's
@@ -345,14 +336,6 @@ impl Ref<'_> {
         job::building(&self.jobs, &self.runs, build.drv_path())
     }
 
-    /// Returns whether `host` builds its own system: the newest `Declaration` names no builder of
-    /// its platform ([`Declaration::builds_itself`]).
-    #[must_use]
-    pub fn builds_itself(&self, host: Id<Host>) -> bool {
-        let declaration = self.declaration();
-        declaration.is_some_and(|newest| newest.payload.builds_itself(host))
-    }
-
     /// Returns how far `host`'s way to the system the newest `Declaration` names for it has come:
     /// its furthest `Progress` toward that declaration ([`Progresses::get`]), until its newest
     /// successful `Status` names the system.
@@ -381,13 +364,10 @@ impl Ref<'_> {
     }
 
     /// Returns the offset of the record `host`'s switch to its target is tried from: the newest
-    /// `Declaration`, or the run that built the target if it is newer. A host with a builder of
-    /// its platform has none before a run built the target.
+    /// `Declaration`, or the run that built the target if it is newer; none before a run built
+    /// the target.
     fn tried(&self, host: Id<Host>) -> Option<Offset> {
         let declared = self.declaration()?.offset;
-        if self.builds_itself(host) {
-            return Some(declared);
-        }
         match self.build(host)? {
             Building::Built { run, .. } => Some(run.offset.max(declared)),
             _ => None,
@@ -399,7 +379,7 @@ impl Ref<'_> {
     ///
     /// A failure is the newest failed `Status` naming the target that is newer than the record the
     /// switch is tried from: the newest `Declaration`, or the run that built the target if newer.
-    /// Without a run, a host with a builder of its platform has no failure.
+    /// Without a run, a host has no failure.
     #[must_use]
     pub fn failure(&self, host: Id<Host>) -> Option<&Record<Status>> {
         let system = self.declaration()?.payload.build(host)?.system();
@@ -425,12 +405,11 @@ impl Ref<'_> {
         (running.payload.system == system).then_some(named)
     }
 
-    /// Returns the system `host` moves to from its committed system `from`, and its source.
+    /// Returns the system `host` moves to from its committed system `from`, and its closure.
     ///
     /// The target is the system the newest `Declaration` names for `host`, if it differs from
     /// `from` and its switch has not failed ([`Ref::failure`]). It comes as the closure a run
-    /// built ([`Ref::build`]) and is not due before; a host with no builder of its platform
-    /// builds it itself.
+    /// built ([`Ref::build`]) and is not due before.
     ///
     /// A host that `leads` the log moves nowhere while the newest `Declaration` names another
     /// host for the log: the new system lacks the log's seed, so the host keeps its own until it
@@ -439,7 +418,7 @@ impl Ref<'_> {
     /// A newer `Declaration`, or a newer run that builds the target, retries a failed system; a
     /// host running its target uncommitted, as after an interrupted switch, switches again.
     #[must_use]
-    pub fn next(&self, host: Id<Host>, from: &System, leads: bool) -> Option<(System, Source)> {
+    pub fn next(&self, host: Id<Host>, from: &System, leads: bool) -> Option<(System, Closure)> {
         if leads && self.log() != Some(host) {
             return None;
         }
@@ -448,11 +427,8 @@ impl Ref<'_> {
         if system == *from || self.failure(host).is_some() {
             return None;
         }
-        if self.builds_itself(host) {
-            return Some((system, Source::Build(build.clone())));
-        }
         match self.build(host)? {
-            Building::Built { closure, .. } => Some((system, Source::Closure(closure))),
+            Building::Built { closure, .. } => Some((system, closure)),
             _ => None,
         }
     }
@@ -483,17 +459,14 @@ impl Ref<'_> {
     }
 
     /// Returns the jobs `locket deploy` submits with `declared`, the `Declaration` it appends:
-    /// one per platform that has a builder in `declared`, of each build no job has built, queued
-    /// or runs, in the order of the hosts' ids. A build whose newest job failed is submitted
-    /// again.
+    /// one per platform, of each build no job has built, queued or runs, in the order of the
+    /// hosts' ids. A build whose newest job failed is submitted again.
     #[must_use]
     pub fn unbuilt(&self, declared: &Declaration) -> Vec<Job> {
         let mut targets: BTreeMap<Platform, Vec<Target>> = BTreeMap::new();
         let mut submitted = BTreeSet::new();
         for build in declared.builds().values() {
-            if declared.builders(build.platform).next().is_none()
-                || !submitted.insert(build.drv_path())
-            {
+            if !submitted.insert(build.drv_path()) {
                 continue;
             }
             let building = job::building(&self.jobs, &self.runs, build.drv_path());
@@ -542,6 +515,9 @@ mod tests {
     use nix::test_utils::{derivation, system};
 
     use super::*;
+    use crate::declaration::Build;
+    use crate::grant::{Grant, Unit};
+    use crate::job::{Run, State};
     use crate::topology::{Roles, Topology};
 
     /// The id of the host whose endpoint key is 32 bytes of `seed`.
@@ -550,9 +526,30 @@ mod tests {
         endpoint.to_string().parse().expect("an id")
     }
 
-    /// The darwin host, which builds its own system.
+    /// The darwin host, which runs the builder of its platform.
     fn laptop() -> Id<Host> {
         host(2)
+    }
+
+    /// The laptop's unit `builder`.
+    fn builder() -> Unit {
+        let endpoint = SecretKey::from_bytes(&[3; 32]).public();
+        Unit {
+            host: laptop(),
+            name: Unit::BUILDER.parse().expect("a name"),
+            id: endpoint.to_string().parse().expect("an id"),
+            grant: Grant::default(),
+        }
+    }
+
+    /// The record of `payload` at `offset` by `author`.
+    fn record<T>(offset: u64, author: EndpointId, payload: T) -> Record<T> {
+        Record {
+            offset: Offset::from(offset),
+            time: "2026-12-01T09:00:00Z".parse().expect("a time"),
+            author,
+            payload,
+        }
     }
 
     /// The toplevel of the darwin system of generation `generation`.
@@ -562,13 +559,13 @@ mod tests {
         system(path.parse().expect("a store path"))
     }
 
-    /// The declaration at `offset` of `server`, the store host, and the laptop, whose build of
-    /// generation `generation` no builder of its platform takes.
+    /// The declaration at `offset` of `server`, the store host, and the laptop, running its
+    /// builder, with the laptop's build of generation `generation`.
     fn declaration(offset: u64, generation: u8) -> Record<Declaration> {
         let name = |text: &str| text.parse().expect("a name");
         let roles = Roles::new(vec![name("server")]);
         let hosts = BTreeMap::from([(name("server"), host(1)), (name("laptop"), laptop())]);
-        let topology = Topology::new(hosts, roles.expect("the roles"), Vec::new());
+        let topology = Topology::new(hosts, roles.expect("the roles"), vec![builder()]);
         let out_path = toplevel(generation).store_path().clone();
         let drv_path = format!("{out_path}.drv").parse().expect("a store path");
         let build = Build {
@@ -598,9 +595,32 @@ mod tests {
         }
     }
 
-    /// Returns the folds holding `declaration` and `statuses`, and no job.
+    /// Returns the folds holding `declaration`, `statuses`, and the job and runs by which the
+    /// laptop's builder built the laptop's system.
     fn folds(declaration: &Record<Declaration>, statuses: &Statuses) -> Folds {
-        let (jobs, runs) = (Jobs::default(), Runs::default());
+        let build = declaration
+            .payload
+            .build(laptop())
+            .expect("the laptop's build");
+        let operator = SecretKey::from_bytes(&[9; 32]).public();
+        let submitted = Job::Submitted {
+            platform: build.platform,
+            targets: vec![build.target()],
+        };
+        let mut jobs = Jobs::default();
+        jobs.insert(record(0, operator, submitted));
+        let finished = State::Finished {
+            log: iroh_blobs::Hash::new(b"log"),
+            result: Ok(vec![[0xb0; 32].into()]),
+        };
+        let mut runs = Runs::default();
+        for (offset, state) in [(2, State::Taken), (3, finished)] {
+            let run = Run {
+                job: Offset::from(0),
+                state,
+            };
+            runs.insert(record(offset, EndpointId::from(builder().id), run));
+        }
         Folds::of(Some(declaration.clone()), jobs, runs, statuses.clone())
     }
 
@@ -650,7 +670,7 @@ mod tests {
         let roles = Roles::new(vec![name("laptop"), name("server")]);
         let hosts = BTreeMap::from([(name("server"), host(1)), (name("laptop"), laptop())]);
         let topology =
-            Topology::new(hosts, roles.expect("the roles"), Vec::new()).expect("a topology");
+            Topology::new(hosts, roles.expect("the roles"), vec![builder()]).expect("a topology");
         moved.payload =
             Declaration::new(topology, moved.payload.builds().clone()).expect("a declaration");
         let mut statuses = Statuses::default();

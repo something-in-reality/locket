@@ -6,8 +6,7 @@
 //! - Records, each a `log::Payload` on a core topic ([`TOPICS`]): an operator appends a
 //!   [`Declaration`] of the [`Topology`], with its units and their [`Grant`]s, and each host's
 //!   [`Build`]; an operator submits each build as a [`job::Job`], and the builder of its platform
-//!   that takes it appends its [`job::Run`]s, while a host with no builder of its platform builds
-//!   its own; each host appends a [`Status`] of the system it runs, a [`Diagnostic`] per journal
+//!   that takes it appends its [`job::Run`]s; each host appends a [`Status`] of the system it runs, a [`Diagnostic`] per journal
 //!   entry of locket's units, and [`Progress`] as its way to its system goes on.
 //! - [`admission`]: who may do what in the locket, a pure function of the newest `Declaration` and
 //!   the operators' signatures ([`admission::Admission`]), and the handshake that admits an
@@ -52,7 +51,7 @@ pub use closure::Closure;
 pub use declaration::{Build, Declaration, Declarations};
 pub use diagnostic::{Diagnostic, Priority};
 pub use error::{Error, Result};
-pub use fold::{Folds, Progresses, Source, Statuses};
+pub use fold::{Folds, Progresses, Statuses};
 pub use grant::{Grant, Unit};
 pub use log::Prefix;
 pub use plan::{Change, Failure, Outcome, Phase};

@@ -1,6 +1,6 @@
 //! The table of principal and action: each row of `Admission`'s table, asked of an operator, a
-//! host, a builder, a unit with a grant, a unit without one, and a stranger; and the topologies
-//! `Topology::new` refuses so that each topic has one writer.
+//! host, a store host, a builder, a unit with a grant, a unit without one, and a stranger; and the
+//! topologies `Topology::new` refuses so that each topic has one writer.
 
 use std::collections::BTreeMap;
 
@@ -9,14 +9,16 @@ use control::{Declaration, Error, Grant, Prefix, Roles, Topology, Unit};
 use identity::{EndpointId, Host, Locket, Name, Root, Seed};
 use log::{Follower, Topic};
 use net::{Admit as _, Alpn};
+use tokio::sync::watch;
 
 /// An action of the table, asked of an admission for a principal.
 type Action = dyn Fn(&Admission, &EndpointId) -> bool;
 
 /// The principals, in the order of each row's answers.
-const PRINCIPALS: [&str; 6] = [
+const PRINCIPALS: [&str; 7] = [
     "operator",
     "host",
+    "store",
     "builder",
     "unit",
     "idle unit",
@@ -25,6 +27,12 @@ const PRINCIPALS: [&str; 6] = [
 
 /// The ALPN the granted unit serves.
 const HTTP: Alpn = Alpn::from_static("locket/http/1");
+
+/// The ALPN of SSH, which a host serves to operators and hosts alone.
+const SSH: Alpn = Alpn::from_static("locket/ssh/1");
+
+/// The protocols a host's endpoint serves to units.
+const OPEN: [Alpn; 3] = [log::ALPN, blob::ALPN, blob::TAG];
 
 fn name(text: &str) -> Name {
     text.parse().expect("a name")
@@ -102,8 +110,9 @@ impl Fixture {
     }
 }
 
-// Every row of the admission table, by principal: connecting; appending to each core topic by its
-// rule; appending to and tagging under a granted prefix, and outside it; reading any topic, the
+// Every row of the admission table, by principal: connecting; reaching each protocol of a host's
+// endpoint; appending to each core topic by its rule; appending to and tagging under a granted
+// prefix, and outside it, and tagging under a core topic by its rule; reading any topic, the
 // core's, `declaration`, a granted one and another; fetching a blob; and connecting to a unit on
 // an ALPN its grant serves and on another.
 #[test]
@@ -116,6 +125,36 @@ fn each_principal_is_admitted_to_its_rows_alone() {
             "connect",
             [yes, yes, yes, yes, yes, yes, no],
             Box::new(|a, p| a.connects(p)),
+        ),
+        (
+            "reach the handshake",
+            [yes, yes, yes, yes, yes, yes, yes],
+            Box::new(|a, p| a.reaches(p, &admission::ALPN, &OPEN)),
+        ),
+        (
+            "reach the log",
+            [yes, yes, yes, yes, yes, yes, no],
+            Box::new(|a, p| a.reaches(p, &log::ALPN, &OPEN)),
+        ),
+        (
+            "reach blobs",
+            [yes, yes, yes, yes, yes, yes, no],
+            Box::new(|a, p| a.reaches(p, &blob::ALPN, &OPEN)),
+        ),
+        (
+            "reach tags",
+            [yes, yes, yes, yes, yes, yes, no],
+            Box::new(|a, p| a.reaches(p, &blob::TAG, &OPEN)),
+        ),
+        (
+            "reach ssh",
+            [yes, yes, yes, no, no, no, no],
+            Box::new(|a, p| a.reaches(p, &SSH, &OPEN)),
+        ),
+        (
+            "reach the journal",
+            [yes, yes, yes, no, no, no, no],
+            Box::new(|a, p| a.reaches(p, &Alpn::from_static("locket/journal/1"), &OPEN)),
         ),
         (
             "append declaration",
@@ -173,9 +212,19 @@ fn each_principal_is_admitted_to_its_rows_alone() {
             Box::new(|a, p| a.tags(p, &Prefix::from_static("feed"))),
         ),
         (
-            "tag core",
-            [no, no, no, no, no, no, no],
+            "tag declaration",
+            [yes, no, no, no, no, no, no],
             Box::new(|a, p| a.tags(p, &control::CLOSURES)),
+        ),
+        (
+            "tag run",
+            [no, no, no, yes, no, no, no],
+            Box::new(|a, p| a.tags(p, &control::RUNS)),
+        ),
+        (
+            "tag under run",
+            [no, no, no, no, no, no, no],
+            Box::new(|a, p| a.tags(p, &Prefix::from_static("run/logs"))),
         ),
         (
             "read declaration",
@@ -220,7 +269,7 @@ fn each_principal_is_admitted_to_its_rows_alone() {
         (
             "serve other",
             [no, no, no, no, no, no, no],
-            Box::new(move |a, p| a.serves(runner, p, &Alpn::from_static("locket/ssh/1"))),
+            Box::new(move |a, p| a.serves(runner, p, &SSH)),
         ),
     ];
     for (action, expected, admitted) in rows {
@@ -235,19 +284,23 @@ fn each_principal_is_admitted_to_its_rows_alone() {
     }
 }
 
-// The log's host's successor is the log's host; another store host follows as a replica; no other
-// principal follows. Each endpoint admits a principal on any protocol, and any peer to the
-// handshake alone.
+// The log's host's successor is the log's host; no other principal follows. A host's endpoint
+// admits as the admission it watches has each principal reach each protocol.
 #[test]
 fn followers_and_endpoints_admit_by_the_table() {
     let locket = Fixture::new();
     let follows = locket.row(|a, p| a.follows(p) == Some(Follower::Successor));
     assert_eq!(follows, [false, false, true, false, false, false, false]);
-    let log = Alpn::from_static("locket/log/1");
-    let admits = locket.row(|a, p| a.admits(p, &log));
-    assert_eq!(admits, [true, true, true, true, true, true, false]);
-    let handshake = locket.row(|a, p| a.admits(p, &admission::ALPN));
-    assert_eq!(handshake, [true; 7]);
+    let (_admission, admitted) = watch::channel(locket.admission.clone());
+    let host = admission::host(admitted, OPEN);
+    for alpn in [admission::ALPN, log::ALPN, blob::TAG, SSH] {
+        let admits = locket.row(|_, p| host.admits(p, &alpn));
+        assert_eq!(
+            admits,
+            locket.row(|a, p| a.reaches(p, &alpn, &OPEN)),
+            "{alpn}"
+        );
+    }
 }
 
 // An operator is admitted by the locket's signature over its endpoint id alone, and no longer once
@@ -270,9 +323,9 @@ fn an_operator_is_admitted_by_the_lockets_signature() {
     assert!(!admission.connects(&operator));
 }
 
-// A topic has one writer: two units granted one prefix, a prefix within another unit's, and a core
-// topic granted for appending are refused, naming the units and prefixes; a prefix beside
-// another's, and a read grant of anything, are not.
+// A topic has one writer: two units granted one prefix, a prefix within another unit's, a core
+// topic granted for appending, and the unit `builder` granted any append are refused, naming the
+// units and prefixes; a prefix beside another's, and a read grant of anything, are not.
 #[test]
 fn a_topic_has_one_writer() {
     let locket: Seed<Locket> = Seed::<Root>::generate().child(&name("home"));
@@ -314,7 +367,13 @@ fn a_topic_has_one_writer() {
             vec![unit("a", &["run/logs"], &[])],
             "prefix `run/logs` of unit `a` overlaps a core topic",
         ),
+        (
+            vec![unit(Unit::BUILDER, &["builds"], &[])],
+            "unit `builder` of host `{dev}` granted append to `builds`",
+        ),
     ] {
+        let refusal = refusal.replace("{dev}", &dev.id().to_string());
+        let refusal = refusal.as_str();
         let refused = topology(units).expect_err(refusal);
         assert_eq!(refused.to_string(), refusal);
     }

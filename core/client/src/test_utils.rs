@@ -67,19 +67,25 @@ impl Locket {
         let credential = Credential::new(&root, names, None);
         let locket = root.child(&name(Locket::NAME));
         let (admission, admitted) = watch::channel(Admission::new(credential.locket()));
-        let bind =
-            |builder: net::Builder| builder.loopback(&network).admit(admitted.clone()).bind();
+        let bind = |builder: net::Builder, open_to_units| {
+            let admit = admission::host(admitted.clone(), open_to_units);
+            builder.loopback(&network).admit(admit).bind()
+        };
 
         let store = tempfile::tempdir().expect("a temporary directory");
         let server = log::server::Server::open(store.path(), admitted.clone()).expect("the log");
-        let log = bind(net::Builder::new(locket.log().endpoint_key(), None)).await;
+        let log = bind(
+            net::Builder::new(locket.log().endpoint_key(), None),
+            vec![log::ALPN],
+        )
+        .await;
         let log = log.expect("the log's endpoint");
         let log = log
             .router()
             .accept(log::ALPN, server)
             .accept(admission::ALPN, Handshake::new(admission.clone()));
 
-        let host = bind(Endpoint::builder(&credential)).await;
+        let host = bind(Endpoint::builder(&credential), vec![blob::ALPN, blob::TAG]).await;
         let host = host.expect("the host's endpoint");
         let blobs = blob::Store::memory(&host);
         let tags = blob::Tags::new(blobs.clone(), admitted.clone());

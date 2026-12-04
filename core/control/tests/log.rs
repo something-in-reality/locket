@@ -1,5 +1,6 @@
-//! A log's server deciding by an `Admission`, in process: its endpoint admits by the admission
-//! and its server authorizes each append and read by it, every endpoint on loopback.
+//! A log's server deciding by an `Admission`, in process: its endpoint admits by the admission,
+//! open to units on the log, and its server authorizes each append and read by it, every endpoint
+//! on loopback.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -14,7 +15,7 @@ use net::{Endpoint, Loopback};
 use nix::StorePath;
 use tokio::sync::watch;
 
-/// The longest a refused client waits for the log.
+/// The longest a client waits for the log.
 const BOUND: Duration = Duration::from_secs(2);
 
 fn name(text: &str) -> Name {
@@ -25,7 +26,8 @@ fn topic(text: &str) -> Topic {
     text.parse().expect("a topic")
 }
 
-/// Binds an endpoint under `key` on `network`, admitting by `admission`.
+/// Binds an endpoint under `key` on `network`, admitting as a host's endpoint open to units on the
+/// log by `admission`.
 async fn endpoint(
     network: &Loopback,
     key: SecretKey,
@@ -33,7 +35,7 @@ async fn endpoint(
 ) -> Endpoint {
     let builder = net::Builder::new(key, None)
         .loopback(network)
-        .admit(admission.clone());
+        .admit(admission::host(admission.clone(), [log::ALPN]));
     builder.bind().await.expect("an endpoint")
 }
 
@@ -49,8 +51,9 @@ fn entry(topic: Topic, key: &str) -> Batch {
 }
 
 // The log admits its locket's host to its own topics, a unit to the topics it is granted, and an
-// operator once its handshake presents the locket's signature; and it refuses the unit outside its grant, appending and reading, and a stranger at the connection, so
-// the stranger's client hears no answer.
+// operator once its handshake presents the locket's signature; and it refuses the unit outside
+// its grant, appending and reading, and a stranger at the connection, which the stranger's client
+// learns at once.
 #[tokio::test]
 async fn the_log_admits_by_the_admission() {
     let locket: Seed<Locket> = Seed::<Root>::generate().child(&name("home"));
@@ -145,18 +148,17 @@ async fn the_log_admits_by_the_admission() {
 
     let stranger = endpoint(&network, SecretKey::from_bytes(&[8; 32]), &admitted).await;
     let stranger = Log::new(stranger, id).timeout(Some(BOUND));
-    let appended = stranger
-        .writer()
-        .commit(&entry(topic("runner"), "page"))
-        .await;
-    assert!(
-        appended.as_ref().is_err_and(log::Error::is_timeout),
-        "{appended:?}"
-    );
-    let read = stranger.table(topic("runner/site/notes")).await;
-    assert!(
-        read.as_ref().is_err_and(log::Error::is_timeout),
-        "{:?}",
-        read.err()
-    );
+    let refused = |error: &log::Error| matches!(error, log::Error::Net(net::Error::Refused { .. }));
+    let requests = async {
+        let appended = stranger
+            .writer()
+            .commit(&entry(topic("runner"), "page"))
+            .await;
+        assert!(appended.as_ref().is_err_and(refused), "{appended:?}");
+        let read = stranger.table(topic("runner/site/notes")).await;
+        assert!(read.as_ref().is_err_and(refused), "{:?}", read.err());
+    };
+    tokio::time::timeout(Duration::from_secs(1), requests)
+        .await
+        .expect("both refused within a second");
 }
