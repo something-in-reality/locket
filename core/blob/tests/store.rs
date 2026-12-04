@@ -27,7 +27,12 @@ const FILE: usize = 300 << 20;
 /// Binds an endpoint under the key of `seed` on `network`.
 async fn endpoint(seed: u8, network: &Loopback) -> Endpoint {
     let builder = net::Builder::new(SecretKey::from_bytes(&[seed; 32]), None);
-    builder.loopback(network).bind().await.expect("an endpoint")
+    builder
+        .loopback(network)
+        .admit(net::Open)
+        .bind()
+        .await
+        .expect("an endpoint")
 }
 
 // A publisher adds a file of 300 MiB to its store and serves it. A second store tags the file
@@ -45,7 +50,7 @@ async fn file_moves_between_stores_and_outlives_its_publisher() {
     let lookup = Loopback::default();
     let publisher = endpoint(1, &lookup).await;
     let (publisher_dir, publisher_root) = directory();
-    let publisher_store = Store::open(&publisher_root, &publisher, None)
+    let publisher_store = Store::open(&publisher_root, &publisher)
         .await
         .expect("a store");
     let held = publisher_store
@@ -62,9 +67,7 @@ async fn file_moves_between_stores_and_outlives_its_publisher() {
 
     let (_keeper_dir, keeper_root) = directory();
     let keeper = endpoint(2, &lookup).await;
-    let keeper_store = Store::open(&keeper_root, &keeper, None)
-        .await
-        .expect("a store");
+    let keeper_store = Store::open(&keeper_root, &keeper).await.expect("a store");
     let keeper_router = keeper
         .router()
         .accept(blob::ALPN, keeper_store.clone())
@@ -96,7 +99,7 @@ async fn file_moves_between_stores_and_outlives_its_publisher() {
     keeper_router.shutdown().await.expect("the router stops");
     drop(keeper_store);
 
-    let keeper_store = Store::open(&keeper_root, &keeper, None)
+    let keeper_store = Store::open(&keeper_root, &keeper)
         .await
         .expect("the store again");
     keeper_store
@@ -339,7 +342,7 @@ async fn store_that_was_not_shut_down_says_so_and_fetches_again() {
 
     let (_keeper_dir, keeper_root) = directory();
     let keeper = endpoint(2, &lookup).await;
-    let running = Store::open(keeper_root.join("running"), &keeper, None)
+    let running = Store::open(keeper_root.join("running"), &keeper)
         .await
         .expect("a store");
     running.tag(&MODELS, [content]).await.expect("tagged");
@@ -349,7 +352,7 @@ async fn store_that_was_not_shut_down_says_so_and_fetches_again() {
         .expect("the sequence fetched");
     copy(&keeper_root.join("running"), &keeper_root.join("killed"));
 
-    let store = Store::open(keeper_root.join("killed"), &keeper, None)
+    let store = Store::open(keeper_root.join("killed"), &keeper)
         .await
         .expect("the store again");
     let said = messages.0.lock().expect("the messages").clone();

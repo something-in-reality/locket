@@ -1,4 +1,4 @@
-//! What the store's and the bucket's tests share.
+//! What the store's tests share.
 
 use std::path::PathBuf;
 
