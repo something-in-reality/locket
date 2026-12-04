@@ -1,21 +1,20 @@
-//! A build job: `locket build` submits a [`Job`], one builder of its platform takes it and
-//! reports how it ran as [`Run`]s, and the folds of both topics ([`Jobs`], [`Runs`]) decide what
-//! a builder takes next ([`next`]), what it took and has yet to finish ([`held`]), and whether a
-//! job waits on another of its platform ([`running`]).
+//! A build job, the one way anything is built: `locket deploy` submits each host's system and
+//! `locket build` what it is given as a [`Job`], one builder of its platform takes it and reports
+//! how it ran as [`Run`]s, and the folds of both topics ([`Jobs`], [`Runs`]) decide what a builder
+//! takes next ([`next`]), what it took and has yet to finish ([`held`]), whether a job waits on
+//! another of its platform ([`running`]), and where the build of a derivation stands
+//! ([`building`]).
 //!
 //! A job names derivations the submitter evaluated, each with the closure of its `.drv` file,
-//! which the submitter provides as blobs until the job ends, as `deploy` provides a host's. A
+//! which the submitter provides as blobs until the job ends. A
 //! builder takes a job by appending its `Taken` run conditional on the `run` topic's newest
 //! record, so of builders racing for one job one takes it and every other's append conflicts. It
 //! builds each derivation, adds the outputs' closures and the build log to its blob store, and
 //! appends the `Finished` run, the outputs' closures or why the build failed. A withdrawn job is
 //! not taken, and a builder running it leaves it.
 //!
-//! A builder takes jobs of its own platform alone, with no emulation, and runs one at a time.
-//!
-//! A host's system is not a job: `deploy`'s build is assigned by the `Declaration` to one named
-//! builder, rooted per host and released on reassignment, superseded by the next `Declaration`
-//! rather than withdrawn, and its result is a `Deploy`.
+//! A builder is the core's unit `builder` on a host; it takes jobs of its host's platform alone,
+//! with no emulation, and runs one at a time.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -242,6 +241,77 @@ pub fn held<'a>(
         (taken.builder == builder && taken.finished.is_none()).then_some((record, targets))
     });
     held.collect()
+}
+
+/// Where the build of one derivation stands, from the jobs that target it ([`building`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Building<'a> {
+    /// An open job targets it and no builder has taken it.
+    Queued,
+    /// A builder took an open job that targets it and has yet to finish.
+    Running {
+        /// The builder's endpoint.
+        builder: EndpointId,
+    },
+    /// A run built it.
+    Built {
+        /// The `Finished` run.
+        run: &'a Record<Run>,
+        /// The closure of its output.
+        closure: Closure,
+    },
+    /// The newest job that targets it failed.
+    Failed {
+        /// The `Finished` run.
+        run: &'a Record<Run>,
+        /// Why.
+        error: &'a str,
+    },
+}
+
+/// Returns where the build of the derivation of `drv_path` stands, or `None` if no job targets
+/// it.
+///
+/// The newest run that built it decides, by any job of any submitter, since a derivation's output
+/// is the same whichever job built it; without one, the newest open job that targets it: queued,
+/// running or failed. A withdrawn job is ignored.
+#[must_use]
+pub fn building<'a>(jobs: &'a Jobs, runs: &'a Runs, drv_path: &StorePath) -> Option<Building<'a>> {
+    let targeting = jobs.submitted.keys().rev().filter_map(|&job| {
+        let (_, _, targets) = jobs.open(job)?;
+        let index = targets
+            .iter()
+            .position(|t| t.derivation.drv_path() == drv_path)?;
+        Some((job, index))
+    });
+    let mut newest = None;
+    for (job, index) in targeting {
+        let taken = runs.get(job);
+        let finished = taken.and_then(|taken| taken.finished.as_ref());
+        let state = match (taken, finished) {
+            (None, _) => Building::Queued,
+            (Some(taken), None) => Building::Running {
+                builder: taken.builder,
+            },
+            (Some(_), Some(run)) => match &run.payload.state {
+                State::Finished {
+                    result: Ok(closures),
+                    ..
+                } => {
+                    let Some(&closure) = closures.get(index) else {
+                        continue;
+                    };
+                    return Some(Building::Built { run, closure });
+                }
+                State::Finished {
+                    result: Err(error), ..
+                } => Building::Failed { run, error },
+                State::Taken => continue,
+            },
+        };
+        newest.get_or_insert(state);
+    }
+    newest
 }
 
 #[cfg(test)]

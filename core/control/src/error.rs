@@ -2,26 +2,17 @@
 
 use identity::{Host, Id, Name};
 
-use crate::topology::Role;
 use log::Prefix;
 
 /// The result of a `control` operation.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
-/// Returns `names`, each in backticks, joined by commas.
-fn quoted(names: &[Name]) -> String {
-    let quoted: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
-    quoted.join(", ")
-}
-
 /// What `control` refuses.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// A role names a host the topology lacks.
-    #[error("unknown host `{found}` in role `{role}`")]
+    /// `store` names a host the topology lacks.
+    #[error("unknown host `{found}` in `store`")]
     Host {
-        /// The role.
-        role: Role,
         /// The name it gives.
         found: Name,
     },
@@ -33,14 +24,12 @@ pub enum Error {
         /// The text offered.
         found: String,
     },
-    /// The roles name no store host, whose first holds the log.
-    #[error("missing host of role `store`")]
+    /// `store` names no host, whose first holds the log.
+    #[error("missing host in `store`")]
     NoStore,
-    /// A role's list names a host twice.
-    #[error("duplicate host `{found}` in role `{role}`")]
+    /// `store` names a host twice.
+    #[error("duplicate host `{found}` in `store`")]
     Twice {
-        /// The role.
-        role: Role,
         /// The name it gives twice.
         found: Name,
     },
@@ -70,8 +59,8 @@ pub enum Error {
         /// The other prefix.
         other: Prefix,
     },
-    /// A unit is granted appends to a core topic, which the core alone writes.
-    #[error("prefix `{prefix}` of unit `{unit}` holds a core topic")]
+    /// A unit is granted appends to a core topic, or under one, which the core alone writes.
+    #[error("prefix `{prefix}` of unit `{unit}` overlaps a core topic")]
     Core {
         /// The unit.
         unit: Name,
@@ -82,14 +71,6 @@ pub enum Error {
     #[error("build of unknown host `{found}`")]
     Build {
         /// The host the build is for.
-        found: Id<Host>,
-    },
-    /// A declaration's build names a builder its topology's roles lack.
-    #[error("unknown builder `{found}` for build of `{host}`")]
-    Builder {
-        /// The host the build is for.
-        host: Name,
-        /// The builder it names.
         found: Id<Host>,
     },
     /// An operator's signature is not the locket's over its endpoint id.
@@ -108,20 +89,5 @@ pub enum Error {
         held: Name,
         /// The log's host the declaration names.
         named: Name,
-    },
-    /// A declaration assigns builds to a builder that runs no system with the `builder` role
-    /// ([`Topology::building`](crate::Topology::building)).
-    #[error(
-        "host `{builder}` builds the systems of {} but runs no system with the `builder` role, so \
-         nothing would build them: deploy first with `{builder}` in `builder` after a builder of \
-         its platform that runs the role, which builds `{builder}`'s system with it, then deploy \
-         this locket",
-        quoted(.built)
-    )]
-    Unbuilt {
-        /// The builder.
-        builder: Name,
-        /// The hosts whose systems it builds.
-        built: Vec<Name>,
     },
 }

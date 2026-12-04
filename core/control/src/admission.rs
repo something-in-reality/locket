@@ -14,14 +14,13 @@ use tokio::sync::watch;
 use tracing::debug;
 
 use crate::declaration::Declaration;
-use crate::deploy::Deploy;
 use crate::diagnostic::Diagnostic;
 use crate::error::{Error, Result};
 use crate::grant::Unit;
 use crate::job::{Job, Run};
 use crate::progress::Progress;
 use crate::status::Status;
-use crate::topology::{Role, Topology};
+use crate::topology::Topology;
 use log::Prefix;
 
 /// The ALPN of the admission handshake, which every endpoint of the locket accepts from any peer.
@@ -44,12 +43,13 @@ pub enum Principal<'a> {
 /// | Action | Admitted | Method |
 /// |---|---|---|
 /// | Connect to an endpoint of the locket | An operator, a host, a unit | [`connects`](Admission::connects) |
-/// | Append to a core topic | `declaration` and `job` an operator, `deploy` and `run` a builder, `status`, `progress` and `diagnostic` a host | [`appends`](Admission::appends) |
+/// | Append to a core topic | `declaration` and `job` an operator, `run` a builder, `status`, `progress` and `diagnostic` a host | [`appends`](Admission::appends) |
 /// | Append to any other topic; tag a blob | The one unit granted a prefix of it | [`appends`](Admission::appends), [`tags`](Admission::tags) |
-/// | Read a topic | An operator, any; a host, the core's; a unit, `declaration` and those it is granted | [`reads`](Admission::reads) |
+/// | Read a topic | An operator, any; a host, the core's; a unit, `declaration` and those it is granted, and a builder `job` and `run` | [`reads`](Admission::reads) |
 /// | Fetch a blob by its hash | Any principal | [`fetches`](Admission::fetches) |
 /// | Connect to a unit on an ALPN | Any principal, on an ALPN its grant serves | [`serves`](Admission::serves) |
 ///
+/// A builder is the unit [`Unit::BUILDER`], granted by the core's rule rather than its grant.
 /// Before a `Declaration`, operators alone are principals. The log's server, the blob store and
 /// each endpoint ask it alike: it is a [`net::Admit`], a [`log::Authorizer`] and an
 /// [`blob::Authorizer`], each asked of a
@@ -136,13 +136,10 @@ impl Admission {
         let Some(principal) = self.principal(endpoint) else {
             return false;
         };
-        let topology = self.topology.as_ref();
         match (principal, Core::of(topic)) {
-            (Principal::Operator, Some(Core::Operator)) => true,
-            (Principal::Host(host), Some(Core::Builder)) => {
-                topology.is_some_and(|topology| topology.holds(host, Role::Builder))
-            }
-            (Principal::Host(_), Some(Core::Host)) => true,
+            (Principal::Operator, Some(Core::Operator))
+            | (Principal::Host(_), Some(Core::Host)) => true,
+            (Principal::Unit(unit), Some(Core::Builder)) => unit.is_builder(),
             (Principal::Unit(unit), None) => unit.grant.appends(topic),
             _ => false,
         }
@@ -159,13 +156,17 @@ impl Admission {
     }
 
     /// Returns whether `endpoint` may read `topic`: an operator any, a host the core's, and a
-    /// unit `declaration` and those it is granted.
+    /// unit `declaration` and those it is granted, a builder also `job` and `run`.
     #[must_use]
     pub fn reads(&self, endpoint: &EndpointId, topic: &Topic) -> bool {
         match self.principal(endpoint) {
             Some(Principal::Operator) => true,
             Some(Principal::Host(_)) => Core::of(topic).is_some(),
-            Some(Principal::Unit(unit)) => *topic == Declaration::TOPIC || unit.grant.reads(topic),
+            Some(Principal::Unit(unit)) => {
+                let core = [Declaration::TOPIC, Job::TOPIC, Run::TOPIC];
+                let builds = unit.is_builder() && core.contains(topic);
+                *topic == Declaration::TOPIC || builds || unit.grant.reads(topic)
+            }
             None => false,
         }
     }
@@ -196,7 +197,7 @@ impl Admission {
         if topology.log() == host {
             Some(Follower::Successor)
         } else {
-            (topology.holds(host, Role::Store)).then_some(Follower::Replica)
+            topology.stores(host).then_some(Follower::Replica)
         }
     }
 }
@@ -206,7 +207,7 @@ impl Admission {
 enum Core {
     /// An operator: `declaration` and `job`.
     Operator,
-    /// A builder: `deploy` and `run`.
+    /// A builder: `run`.
     Builder,
     /// A host: `status`, `progress` and `diagnostic`.
     Host,
@@ -218,7 +219,6 @@ impl Core {
         let writers = [
             (Declaration::TOPIC, Core::Operator),
             (Job::TOPIC, Core::Operator),
-            (Deploy::TOPIC, Core::Builder),
             (Run::TOPIC, Core::Builder),
             (Status::TOPIC, Core::Host),
             (Progress::TOPIC, Core::Host),

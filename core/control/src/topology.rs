@@ -1,4 +1,4 @@
-//! [`Topology`], the locket's hosts, the [`Roles`] they hold, and its units.
+//! [`Topology`], the locket's hosts, the [`Roles`] of `[roles]`, and its units.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -7,39 +7,27 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::grant::Unit;
+use log::Prefix;
 
-/// A responsibility of the core a locket declares in `[roles]`, spelled in lowercase.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, strum::Display,
-)]
-#[serde(rename_all = "lowercase")]
-#[strum(serialize_all = "lowercase")]
-pub enum Role {
-    /// A store host, which holds the blob store and follows the log; the first holds the log.
-    Store,
-    /// A builder, which builds the systems the declaration assigns it.
-    Builder,
-}
-
-/// The hosts of each role, by name: the store hosts, the first of which holds the log, and the
-/// builders, each list naming a host once.
+/// The `[roles]` table: the store hosts, by name, which hold the blob store and follow the log,
+/// the first holding the log, each named once. Every other role is a host's system's: a builder
+/// is the core's unit `builder` ([`Unit::is_builder`]).
 ///
 /// # Examples
 ///
 /// ```
 /// use control::Roles;
 ///
-/// let roles = Roles::new(vec!["b".parse()?, "a".parse()?], vec!["a".parse()?])?;
+/// let roles = Roles::new(vec!["b".parse()?, "a".parse()?])?;
 /// assert_eq!(roles.log().as_str(), "b");
-/// assert_eq!(roles.builder().len(), 1);
-/// assert!(Roles::new(vec![], vec![]).is_err());
+/// assert_eq!(roles.store().len(), 2);
+/// assert!(Roles::new(vec![]).is_err());
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Declared", deny_unknown_fields)]
 pub struct Roles {
     store: Vec<Name>,
-    builder: Vec<Name>,
 }
 
 /// The roles as encoded, before [`Roles::new`] checks them.
@@ -47,38 +35,32 @@ pub struct Roles {
 #[serde(deny_unknown_fields)]
 struct Declared {
     store: Vec<Name>,
-    #[serde(default)]
-    builder: Vec<Name>,
 }
 
 impl TryFrom<Declared> for Roles {
     type Error = Error;
 
     fn try_from(declared: Declared) -> Result<Self> {
-        Roles::new(declared.store, declared.builder)
+        Roles::new(declared.store)
     }
 }
 
 impl Roles {
-    /// Returns the roles of `store`, the store hosts, the first holding the log, and `builder`,
-    /// the builders in order.
+    /// Returns the roles of `store`, the store hosts, the first holding the log.
     ///
     /// # Errors
     ///
-    /// [`Error::NoStore`] if `store` is empty, and [`Error::Twice`] if `store` or `builder` names
-    /// a host twice.
-    pub fn new(store: Vec<Name>, builder: Vec<Name>) -> Result<Self> {
+    /// [`Error::NoStore`] if `store` is empty, and [`Error::Twice`] if it names a host twice.
+    pub fn new(store: Vec<Name>) -> Result<Self> {
         if store.is_empty() {
             return Err(Error::NoStore);
         }
-        for (role, hosts) in [(Role::Store, &store), (Role::Builder, &builder)] {
-            let mut seen = BTreeSet::new();
-            if let Some(twice) = hosts.iter().find(|host| !seen.insert(*host)) {
-                let found = twice.clone();
-                return Err(Error::Twice { role, found });
-            }
+        let mut seen = BTreeSet::new();
+        if let Some(twice) = store.iter().find(|host| !seen.insert(*host)) {
+            let found = twice.clone();
+            return Err(Error::Twice { found });
         }
-        Ok(Roles { store, builder })
+        Ok(Roles { store })
     }
 
     /// Returns the host that holds the log, the first store host.
@@ -91,18 +73,6 @@ impl Roles {
     #[must_use]
     pub fn store(&self) -> &[Name] {
         &self.store
-    }
-
-    /// Returns the builders, in declared order.
-    #[must_use]
-    pub fn builder(&self) -> &[Name] {
-        &self.builder
-    }
-
-    /// Returns each role with each host that holds it.
-    pub fn iter(&self) -> impl Iterator<Item = (Role, &Name)> {
-        let store = self.store.iter().map(|host| (Role::Store, host));
-        store.chain(self.builder.iter().map(|host| (Role::Builder, host)))
     }
 }
 
@@ -121,13 +91,13 @@ impl Roles {
 /// use control::{Roles, Topology};
 ///
 /// let server = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b".parse()?;
-/// let roles = Roles::new(vec!["server".parse()?], vec!["server".parse()?])?;
+/// let roles = Roles::new(vec!["server".parse()?])?;
 /// let hosts = BTreeMap::from([("server".parse()?, server)]);
 /// let topology = Topology::new(hosts, roles, Vec::new())?;
 ///
 /// assert_eq!(topology.name(server).map(|name| name.as_str()), Some("server"));
 /// assert_eq!(topology.host(&server.into()), Some(server));
-/// assert_eq!(topology.providers(), BTreeSet::from([server]));
+/// assert_eq!(topology.providers(), BTreeSet::from([server.into()]));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -172,7 +142,7 @@ impl Topology {
     ///
     /// # Errors
     ///
-    /// - [`Error::Host`] if a role names a host outside `hosts`.
+    /// - [`Error::Host`] if `store` names a host outside `hosts`.
     /// - [`Error::UnitHost`] if a unit runs on a host outside `hosts`.
     /// - [`Error::UnitTwice`] if two units share an id, or a host and a name.
     /// - [`Error::Core`] if a unit is granted appends to a core topic.
@@ -183,9 +153,9 @@ impl Topology {
         roles: Roles,
         mut units: Vec<Unit>,
     ) -> Result<Self> {
-        if let Some((role, found)) = roles.iter().find(|(_, name)| !hosts.contains_key(*name)) {
+        if let Some(found) = roles.store().iter().find(|name| !hosts.contains_key(*name)) {
             let found = found.clone();
-            return Err(Error::Host { role, found });
+            return Err(Error::Host { found });
         }
         let ids: BTreeSet<Id<Host>> = hosts.values().copied().collect();
         units.sort_by(|one, two| (one.host, &one.name).cmp(&(two.host, &two.name)));
@@ -202,7 +172,10 @@ impl Topology {
                 return Err(Error::UnitTwice { unit: name() });
             }
             for prefix in &unit.grant.append {
-                if crate::TOPICS.iter().any(|topic| prefix.contains(topic)) {
+                if crate::TOPICS
+                    .iter()
+                    .any(|topic| prefix.overlaps(&Prefix::from(topic.clone())))
+                {
                     let prefix = prefix.clone();
                     return Err(Error::Core {
                         unit: name(),
@@ -250,29 +223,6 @@ impl Topology {
         &self.units
     }
 
-    /// Refuses `assigned`, each host with the builder a declaration assigns its system, when a
-    /// builder this topology, the newest `Declaration`'s, names holds no `builder` role: the
-    /// system it runs lacks the role, so nothing builds what it is assigned. A builder new to the
-    /// locket boots its own image, which carries the role, or the base image and then a system
-    /// with the role from another builder.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Unbuilt`] for the first such builder.
-    pub fn building(&self, assigned: &BTreeMap<Name, Name>) -> Result<()> {
-        for builder in assigned.values().collect::<BTreeSet<_>>() {
-            if !self.hosts.contains_key(builder) || self.roles.builder().contains(builder) {
-                continue;
-            }
-            let built = assigned.iter().filter(|(_, assigned)| *assigned == builder);
-            return Err(Error::Unbuilt {
-                builder: builder.clone(),
-                built: built.map(|(host, _)| host.clone()).collect(),
-            });
-        }
-        Ok(())
-    }
-
     /// Returns the host whose endpoint is `endpoint`, if it is one of the topology's hosts.
     #[must_use]
     pub fn host(&self, endpoint: &EndpointId) -> Option<Id<Host>> {
@@ -300,17 +250,24 @@ impl Topology {
         self.hosts[self.roles.log()]
     }
 
-    /// Returns the providers of blobs: the store hosts and the builders.
-    #[must_use]
-    pub fn providers(&self) -> BTreeSet<Id<Host>> {
-        let roles = self.roles.iter();
-        roles.map(|(_, name)| self.hosts[name]).collect()
+    /// Returns the builders: each unit named `builder`, on any host.
+    pub fn builders(&self) -> impl Iterator<Item = &Unit> {
+        self.units.iter().filter(|unit| unit.is_builder())
     }
 
-    /// Returns whether `host` is one of the topology's hosts and holds `role`.
+    /// Returns the providers of blobs: the store hosts and the builders.
     #[must_use]
-    pub fn holds(&self, host: Id<Host>, role: Role) -> bool {
-        let mut held = self.roles.iter().filter(|(held, _)| *held == role);
-        held.any(|(_, name)| self.hosts[name] == host)
+    pub fn providers(&self) -> BTreeSet<EndpointId> {
+        let store = self.roles.store().iter();
+        let store = store.map(|name| EndpointId::from(self.hosts[name]));
+        let builders = self.builders().map(|unit| EndpointId::from(unit.id));
+        store.chain(builders).collect()
+    }
+
+    /// Returns whether `host` is one of the store hosts.
+    #[must_use]
+    pub fn stores(&self, host: Id<Host>) -> bool {
+        let mut store = self.roles.store().iter();
+        store.any(|name| self.hosts[name] == host)
     }
 }

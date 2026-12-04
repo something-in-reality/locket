@@ -5,24 +5,26 @@ use std::fmt;
 
 use identity::{Format, Host, Id, RelayUrl};
 use log::{Payload, Record, Topic};
-use nix::{Derivation, System};
+use nix::{Derivation, Platform, StorePath, System};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use crate::closure::Closure;
 use crate::error::{Error, Result};
-use crate::topology::{Role, Topology};
+use crate::grant::Unit;
+use crate::job::Target;
+use crate::topology::Topology;
 
 /// The fold of the `declaration` topic to its newest record: `log.fold(Declaration::newest)`.
 pub type Declarations = watch::Receiver<Option<Record<Declaration>>>;
 
 /// The record of a published declaration: what every principal must know of the others. The
-/// locket's [`Topology`], its hosts, roles and units with their grants; the build of each host's
-/// system; and the relay every endpoint of the locket homes on. An operator appends it; the
-/// newest is the locket's declaration.
+/// locket's [`Topology`], its hosts, store hosts and units with their grants; the [`Build`] of
+/// each host's system; and the relay every endpoint of the locket homes on. An operator appends
+/// it; the newest is the locket's declaration.
 ///
-/// Each build is of a host of the topology, by a builder its roles name or by the host itself.
-/// [`Declaration::new`] holds this, and deserializing goes through it.
+/// Each build is of a host of the topology: [`Declaration::new`] holds this, and deserializing
+/// goes through it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Fields", into = "Fields")]
 pub struct Declaration {
@@ -59,17 +61,16 @@ impl From<Declaration> for Fields {
     }
 }
 
-/// One host's system as `locket deploy` evaluated it.
+/// One host's system as `locket deploy` evaluated it: built by a job on a builder of its
+/// platform, or by the host itself where the locket has none.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Build {
     /// The system's derivation: its `.drv` file and the toplevel it builds.
     pub derivation: Derivation<System>,
     /// The closure of the `.drv` file: every derivation and source the system is built from.
     pub closure: Closure,
-    /// The builder that builds the system, or none: a darwin host builds its own
-    /// ([`Ref::next`](crate::fold::Ref::next)), and a locket without builders builds no NixOS
-    /// host's.
-    pub builder: Option<Id<Host>>,
+    /// The platform the system runs and builds on, the host's.
+    pub platform: Platform,
 }
 
 impl Build {
@@ -77,6 +78,21 @@ impl Build {
     #[must_use]
     pub fn system(&self) -> System {
         System::from(&self.derivation)
+    }
+
+    /// Returns the `.drv` file, by which a job's target is the build's.
+    #[must_use]
+    pub fn drv_path(&self) -> &StorePath {
+        self.derivation.drv_path()
+    }
+
+    /// Returns the build as a job's target.
+    #[must_use]
+    pub fn target(&self) -> Target {
+        Target {
+            derivation: self.derivation.clone().cast(),
+            closure: self.closure,
+        }
     }
 }
 
@@ -94,19 +110,10 @@ impl Declaration {
     ///
     /// # Errors
     ///
-    /// [`Error::Build`] if a build is of a host outside the topology, and [`Error::Builder`] if a
-    /// build names a builder the topology's roles lack.
+    /// [`Error::Build`] if a build is of a host outside the topology.
     pub fn new(topology: Topology, builds: BTreeMap<Id<Host>, Build>) -> Result<Self> {
-        for (&host, build) in &builds {
-            let Some(name) = topology.name(host) else {
-                return Err(Error::Build { found: host });
-            };
-            if let Some(found) = build.builder
-                && !topology.holds(found, Role::Builder)
-            {
-                let host = name.clone();
-                return Err(Error::Builder { host, found });
-            }
+        if let Some(&found) = builds.keys().find(|host| topology.name(**host).is_none()) {
+            return Err(Error::Build { found });
         }
         Ok(Declaration {
             topology,
@@ -127,7 +134,7 @@ impl Declaration {
         self.relay.as_ref()
     }
 
-    /// Returns the hosts, their roles and the units.
+    /// Returns the hosts, the store hosts and the units.
     #[must_use]
     pub fn topology(&self) -> &Topology {
         &self.topology
@@ -159,38 +166,35 @@ impl Declaration {
         self.builds.values().any(|build| build.system() == *system)
     }
 
-    /// Returns the builder this declaration assigns `host`'s build.
-    #[must_use]
-    pub fn builder(&self, host: Id<Host>) -> Option<Id<Host>> {
-        self.build(host)?.builder
+    /// Returns the builders of `platform`: each builder unit on a host whose build is of the
+    /// platform.
+    pub fn builders(&self, platform: Platform) -> impl Iterator<Item = &Unit> {
+        let builders = self.topology.builders();
+        builders.filter(move |unit| {
+            self.build(unit.host)
+                .is_some_and(|b| b.platform == platform)
+        })
     }
 
-    /// Returns each host whose build this declaration assigns to `builder`, with its build, by
-    /// id.
-    pub fn assigned(&self, builder: Id<Host>) -> impl Iterator<Item = (Id<Host>, &Build)> {
-        let assigned = move |(_, build): &(&Id<Host>, &Build)| build.builder == Some(builder);
-        let builds = self.builds.iter().filter(assigned);
-        builds.map(|(host, build)| (*host, build))
+    /// Returns whether `host` builds its own system: the declaration names no builder of its
+    /// build's platform.
+    #[must_use]
+    pub fn builds_itself(&self, host: Id<Host>) -> bool {
+        let build = self.build(host);
+        build.is_some_and(|build| self.builders(build.platform).next().is_none())
     }
 }
 
 impl fmt::Display for Declaration {
-    /// Writes `hosts <name>: <system> by <builder>, ...` in the order of the hosts' names, with
-    /// `by none` for a build without a builder.
+    /// Writes `hosts <name>: <system> on <platform>, ...` in the order of the hosts' names.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "hosts")?;
         let hosts = self.topology.hosts().iter();
         let builds = hosts.filter_map(|(name, host)| Some((name, self.builds.get(host)?)));
         for (index, (name, build)) in builds.enumerate() {
             let separator = if index == 0 { " " } else { ", " };
-            write!(f, "{separator}{name}: {} by ", build.derivation.out_path())?;
-            let builder = build
-                .builder
-                .and_then(|builder| self.topology.name(builder));
-            match builder {
-                Some(builder) => write!(f, "{builder}")?,
-                None => write!(f, "none")?,
-            }
+            let (system, platform) = (build.derivation.out_path(), build.platform);
+            write!(f, "{separator}{name}: {system} on {platform}")?;
         }
         Ok(())
     }

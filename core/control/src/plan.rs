@@ -12,6 +12,7 @@ use nix::System;
 
 use crate::declaration::{Build, Declaration};
 use crate::fold::Ref;
+use crate::job::Building;
 
 /// How a host's system changes from the newest `Declaration` the log holds to the one
 /// `locket deploy` appends.
@@ -74,22 +75,32 @@ impl Declaration {
         hosts.filter_map(|(name, &host)| Some((name, host, self.build(host)?.system())))
     }
 
-    /// Returns the hosts whose records report `host`'s progress: the host and its builder.
+    /// Returns the hosts whose diagnostics tell of `host`'s way to its system: the host, and the
+    /// hosts whose builders build for its platform.
     pub fn heard(&self, host: Id<Host>) -> impl Iterator<Item = Id<Host>> {
-        std::iter::once(host).chain(self.builder(host))
+        let platform = self.build(host).map(|build| build.platform);
+        let builders = platform
+            .into_iter()
+            .flat_map(|platform| self.builders(platform));
+        let builders = builders
+            .map(|unit| unit.host)
+            .filter(move |builder| *builder != host);
+        std::iter::once(host).chain(builders)
     }
 }
 
 /// Where a host stands toward the system the `Declaration` at an offset names for it, as a
-/// Kubernetes pod's phase: from its `Deploy` and its `Status`es alone. A host's [`Progress`]
+/// Kubernetes pod's phase: from the jobs that build its system and its `Status`es alone. A host's [`Progress`]
 /// tells how far within a phase it has come.
 ///
 /// [`Progress`]: crate::Progress
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Phase {
-    /// Neither a build for the declaration nor a switch to the system is reported.
+    /// The system is neither building, built nor switched to, as while its job is queued.
     Pending,
-    /// The host's builder reported the system built for the declaration.
+    /// A builder runs the job that builds the system.
+    Building,
+    /// A run built the system.
     Built,
     /// The host reports it runs the system.
     Running,
@@ -100,7 +111,7 @@ pub enum Phase {
 /// What failed on the way to a host's system, and the error its record holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Failure {
-    /// The build, as the builder's `Deploy` reports it.
+    /// The build, as the builder's run reports it.
     Build(String),
     /// The switch, as the host's `Status` reports it.
     Switch(String),
@@ -122,16 +133,13 @@ impl Ref<'_> {
         }
     }
 
-    /// Returns whether `host` builds its own system, as a Mac does, and has appended no `Status`.
+    /// Returns whether `host` builds its own system ([`Ref::builds_itself`]) and has appended no
+    /// `Status`.
     ///
-    /// Nothing builds or switches such a host until its agent runs.
+    /// Nothing builds or switches such a host until its daemon runs.
     #[must_use]
     pub fn unreported(&self, host: Id<Host>) -> bool {
-        let build = self
-            .declaration()
-            .and_then(|newest| newest.payload.build(host));
-        let builds_itself = build.is_some_and(|build| build.builder.is_none());
-        builds_itself && self.statuses().get(host).is_none()
+        self.builds_itself(host) && self.statuses().get(host).is_none()
     }
 
     /// Returns where `host` stands toward the system the newest `Declaration` names for it, or
@@ -141,7 +149,8 @@ impl Ref<'_> {
     ///
     /// 1. [`Phase::Running`] if its newest successful `Status` names the system.
     /// 2. [`Phase::Failed`] if its switch failed ([`Ref::failure`]).
-    /// 3. [`Phase::Built`] or [`Phase::Failed`] as its `Deploy` reports ([`Ref::deploy`]).
+    /// 3. As its build stands ([`Ref::build`]): [`Phase::Building`], [`Phase::Built`] or
+    ///    [`Phase::Failed`].
     /// 4. [`Phase::Pending`] otherwise, as for a host that builds its own system.
     #[must_use]
     pub fn phase(&self, host: Id<Host>) -> Option<Phase> {
@@ -156,14 +165,12 @@ impl Ref<'_> {
         if let Some(Err(error)) = failed {
             return Some(Phase::Failed(Failure::Switch(error.clone())));
         }
-        let deploy = self.deploy(host);
-        Some(
-            match deploy.map(|deploy| deploy.payload.result.as_ref().err()) {
-                Some(None) => Phase::Built,
-                Some(Some(error)) => Phase::Failed(Failure::Build(error.clone())),
-                None => Phase::Pending,
-            },
-        )
+        Some(match self.build(host) {
+            Some(Building::Running { .. }) => Phase::Building,
+            Some(Building::Built { .. }) => Phase::Built,
+            Some(Building::Failed { error, .. }) => Phase::Failed(Failure::Build(error.to_owned())),
+            Some(Building::Queued) | None => Phase::Pending,
+        })
     }
 }
 
@@ -195,7 +202,7 @@ impl<'a> FromIterator<&'a Phase> for Outcome {
             match phase {
                 Phase::Failed(_) => return Outcome::Failed,
                 Phase::Running => {}
-                Phase::Pending | Phase::Built => outcome = Outcome::Converging,
+                Phase::Pending | Phase::Building | Phase::Built => outcome = Outcome::Converging,
             }
         }
         outcome
@@ -203,10 +210,11 @@ impl<'a> FromIterator<&'a Phase> for Outcome {
 }
 
 impl fmt::Display for Phase {
-    /// Writes the phase as one word: `pending`, `built`, `running` or `failed`.
+    /// Writes the phase as one word: `pending`, `building`, `built`, `running` or `failed`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.pad(match self {
             Phase::Pending => "pending",
+            Phase::Building => "building",
             Phase::Built => "built",
             Phase::Running => "running",
             Phase::Failed(_) => "failed",

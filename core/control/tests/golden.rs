@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 
 use control::job::{Job, Run, State, Target};
 use control::{
-    Build, Closure, Counts, Declaration, Deploy, Diagnostic, Grant, Priority, Progress, Roles,
-    Stage, Status, Topology, Unit, Version,
+    Build, Closure, Counts, Declaration, Diagnostic, Grant, Priority, Progress, Roles, Stage,
+    Status, Topology, Unit, Version,
 };
 use identity::{Format, Id, Name};
 use log::Offset;
@@ -51,11 +51,11 @@ fn known<T: Format + PartialEq + std::fmt::Debug>(record: &T, known: &str) {
     assert_eq!(&T::decode(&bytes).expect("the vector decodes"), record);
 }
 
-/// The declaration of `server`, its store host and builder, running the unit `runner`, and of
-/// `server`'s build.
+/// The declaration of `server`, its store host, running the unit `runner`, and of `server`'s
+/// build.
 fn declaration() -> Declaration {
     let server = name("server");
-    let roles = Roles::new(vec![server.clone()], vec![server.clone()]).expect("the roles");
+    let roles = Roles::new(vec![server.clone()]).expect("the roles");
     let runner = Unit {
         host: id(SERVER),
         name: name("runner"),
@@ -74,24 +74,24 @@ fn declaration() -> Declaration {
             SYSTEM.parse().expect("a store path"),
         ),
         closure: Closure::from([0x0e; 32]),
-        builder: Some(id(SERVER)),
+        platform: nix::Platform::Aarch64Linux,
     };
     Declaration::new(topology, BTreeMap::from([(id(SERVER), build)])).expect("a declaration")
 }
 
-// The topology: one host by name and id; the store hosts and the builders, each by name; the
+// The topology: one host by name and id; the store hosts, each by name; the
 // units: each its host's id, its name, its id, and its grant's appended and read prefixes and
 // served ALPNs, each as its text. Then the builds, by their host's id: the derivation's `.drv`
-// and output paths, the closure's 32 bytes, and the builder's id as a present option. Then the
+// and output paths, the closure's 32 bytes, and the platform's name. Then the
 // relay, an option of its URL's text; n0's relays are the absent option.
 #[test]
 fn declaration_is_the_known_answer() {
     let server = string("server");
     let fields = format!(
         "01{server}{SERVER}\
-         01{server}01{server}\
+         01{server}\
          01{SERVER}{runner}{RUNNER}01{prefix}01{read}01{alpn}\
-         01{SERVER}{drv}{system}{closure}01{SERVER}",
+         01{SERVER}{drv}{system}{closure}{platform}",
         runner = string("runner"),
         prefix = string("runner"),
         read = string("feed/items"),
@@ -99,6 +99,7 @@ fn declaration_is_the_known_answer() {
         drv = string(DRV),
         system = string(SYSTEM),
         closure = "0e".repeat(32),
+        platform = string("aarch64-linux"),
     );
     known(&declaration(), &format!("00{fields}00"));
     let url = "https://relay.example.org/";
@@ -121,34 +122,14 @@ fn declaration_naming_another_host_fails_to_decode() {
         bytes[at..at + ghost.len()].copy_from_slice(&ghost);
         bytes
     };
-    // The ids in order: the host's, the unit's host's, the build's host's, the build's builder's.
-    for occurrence in [1, 2, 3] {
+    // The ids in order: the host's, the unit's host's, the build's host's.
+    for occurrence in [1, 2] {
         let refusal = Declaration::decode(&replaced(occurrence)).expect_err("a broken relation");
         assert!(
             matches!(refusal, identity::Error::Decode { .. }),
             "{refusal}"
         );
     }
-}
-
-// The host's id, the declaration's offset, then the result: `Ok` and the closure's 32 bytes, or
-// `Err` and its reason.
-#[test]
-fn deploy_is_the_known_answer() {
-    let built = Deploy {
-        host: id(GHOST),
-        declaration: Offset::from(300),
-        result: Ok(Closure::from([0x0c; 32])),
-    };
-    known(&built, &format!("00{GHOST}ac0200{}", "0c".repeat(32)));
-    let failed = Deploy {
-        result: Err("build failed".into()),
-        ..built
-    };
-    known(
-        &failed,
-        &format!("00{GHOST}ac0201{}", string("build failed")),
-    );
 }
 
 // The system, the result as `Ok` or as `Err` and its reason, then the locket's version as its

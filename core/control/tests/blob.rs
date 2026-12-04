@@ -54,7 +54,7 @@ async fn the_store_tags_by_the_admission() {
             serves: Vec::new(),
         },
     };
-    let roles = Roles::new(vec![name("server")], Vec::new()).expect("the roles");
+    let roles = Roles::new(vec![name("server")]).expect("the roles");
     let hosts = BTreeMap::from([(name("server"), server.id()), (name("dev"), dev.id())]);
     let topology = Topology::new(hosts, roles, vec![unit]).expect("a topology");
     let declaration = Declaration::new(topology, BTreeMap::new()).expect("a declaration");
@@ -82,7 +82,7 @@ async fn the_store_tags_by_the_admission() {
         .await
         .expect("a host's fetch");
 
-    for refused in ["feed", "deploy", "runners"] {
+    for refused in ["feed", "declaration", "runners"] {
         let prefix: Prefix = refused.parse().expect("a prefix");
         let tagged = runner.tag_at(host.id(), &prefix, [content]).await;
         assert!(

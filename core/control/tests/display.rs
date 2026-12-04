@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use control::{
-    Build, Closure, Counts, Declaration, Deploy, Diagnostic, Priority, Progress, Roles, Stage,
-    Status, Topology,
+    Build, Closure, Counts, Declaration, Diagnostic, Priority, Progress, Roles, Stage, Status,
+    Topology,
 };
 use identity::{Host, Id, Name};
 use log::Offset;
@@ -32,51 +32,33 @@ fn id(text: &str) -> Id<Host> {
 }
 
 #[test]
-fn declaration_names_each_hosts_system_and_builder() {
-    let roles = Roles::new(vec![name("server")], vec![name("server")]).expect("the roles");
+fn declaration_names_each_hosts_system_and_platform() {
+    let roles = Roles::new(vec![name("server")]).expect("the roles");
     let topology = Topology::new(
         BTreeMap::from([(name("server"), id(SERVER)), (name("dev-3"), id(DEV_3))]),
         roles,
         Vec::new(),
     )
     .expect("a topology");
-    let build = |builder: Option<&str>| Build {
+    let build = |platform| Build {
         derivation: nix::test_utils::derivation(
             DRV.parse().expect("a store path"),
             SYSTEM.parse().expect("a store path"),
         ),
         closure: closure(0x0e),
-        builder: builder.map(id),
+        platform,
     };
     let declaration = Declaration::new(
         topology,
-        BTreeMap::from([(id(SERVER), build(None)), (id(DEV_3), build(Some(SERVER)))]),
+        BTreeMap::from([
+            (id(SERVER), build(nix::Platform::X86_64Linux)),
+            (id(DEV_3), build(nix::Platform::Aarch64Linux)),
+        ]),
     )
     .expect("a declaration");
     assert_eq!(
         declaration.to_string(),
-        format!("hosts dev-3: {SYSTEM} by server, server: {SYSTEM} by none")
-    );
-}
-
-#[test]
-fn deploy_names_its_host_declaration_and_closure_or_error() {
-    let built = Deploy {
-        host: DEV_3.parse().expect("an id"),
-        declaration: Offset::from(300),
-        result: Ok(closure(0x0c)),
-    };
-    assert_eq!(
-        built.to_string(),
-        format!("{DEV_3} from declaration 300: {}", "0c".repeat(32))
-    );
-    let failed = Deploy {
-        result: Err("error: builder failed\n  exit 1".into()),
-        ..built
-    };
-    assert_eq!(
-        failed.to_string(),
-        format!("{DEV_3} from declaration 300 failed: error: builder failed\\n  exit 1")
+        format!("hosts dev-3: {SYSTEM} on aarch64-linux, server: {SYSTEM} on x86_64-linux")
     );
 }
 

@@ -15,11 +15,25 @@ pub struct Unit {
     /// Its id, its seed's endpoint id.
     pub id: Id<identity::Unit>,
     /// What it may do in the locket.
+    #[serde(default)]
     pub grant: Grant,
+}
+
+impl Unit {
+    /// The name of the core's own unit that takes jobs and appends their runs, granted by the
+    /// core's rule rather than by its grant.
+    pub const BUILDER: &'static str = "builder";
+
+    /// Returns whether the unit is a builder: the core's unit [`Unit::BUILDER`].
+    #[must_use]
+    pub fn is_builder(&self) -> bool {
+        self.name.as_str() == Unit::BUILDER
+    }
 }
 
 /// What a unit may do in the locket.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Grant {
     /// The prefixes it appends to and tags blobs under. No other unit is granted one of them.
     pub append: Vec<Prefix>,

@@ -186,6 +186,13 @@ impl Prefix {
     }
 }
 
+impl From<Topic> for Prefix {
+    /// Returns the prefix of `topic`'s path, which holds `topic` and every topic below it.
+    fn from(topic: Topic) -> Prefix {
+        Prefix(topic)
+    }
+}
+
 impl FromStr for Prefix {
     type Err = Error;
 

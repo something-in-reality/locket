@@ -1,218 +1,134 @@
 # A recorded log of the fixture locket and the decisions it replays to. A record names a host by
-# its id, and the topology gives each id its name.
+# its id, and the topology gives each id its name. Every host but the laptop is aarch64-linux; the
+# laptop is aarch64-darwin, which no builder builds for, so it builds its own system.
 #
-# The first declaration names server (the log's store host and the builder), dev-1, dev-2 and
-# dev-3, each with the build of its system, all assigned to server. Every host deploys and
-# switches. The second declaration removes dev-2 and makes dev-1 a builder of its own system.
-# dev-3's new system deploys and fails to switch, and is not retried. dev-1's build fails. dev-1
-# reports a build of server's system, which it is not assigned. A late build over the first
-# declaration deploys a stale system for dev-3, which changes nothing. dev-2,
-# removed, still reports; nothing reads it. The offsets these records skip belong to other topics.
-# Before the second declaration the builder reports a build of dev-3 over a declaration the log
-# has yet to hold, which changes nothing.
-#
-# An operator then deploys again: a third declaration, the same topology and builds with a
-# Mac, laptop, that builds its own system. A failure of dev-3's switch from the second
-# declaration's Deploy lands before the builder deploys dev-3's failed system once more. dev-3
-# retries the switch, and it fails a second time.
+# The first declaration names server (the store host, running the builder unit), dev-1, dev-2,
+# dev-3 and the laptop. One job builds the four linux systems and every host switches. The second
+# declaration removes dev-2, adds a builder on dev-1, and changes dev-3's system and the laptop's;
+# both builders race to take dev-3's job and dev-1's wins; dev-3's switch fails, and so does the
+# laptop's. dev-2, removed, still reports; nothing reads it. The third declaration changes dev-1's
+# system, whose build fails, and retries dev-3's and the laptop's switches: dev-3's fails again and
+# the laptop's succeeds. Progress follows. The offsets these records skip belong to no topic here.
 
+# The first declaration.
 [[declaration]]
 offset = 0
 time = "2026-11-01T09:00:00Z"
 author = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7"
 
 [declaration.topology]
-roles = { store = ["server"], builder = ["server"] }
+roles = { store = ["server"] }
+units = [
+  { host = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b", name = "builder", id = "cbdd267a8f54f2b49e5df83dc171809e1f918327031eb449e03516d0ebb4c53f" },
+]
 
 [declaration.topology.hosts]
 server = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
 dev-1 = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
 dev-2 = "0d3ae704a272ab5782b9914b939446127192872801fa551fdd2e60581a2cc410"
 dev-3 = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
-
-# dev-1
-[declaration.builds.9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93]
-derivation = { drv_path = "/nix/store/dddddddddddddddddddddddddddddddz-nixos-system-dev-1-26.11.drv", out_path = "/nix/store/dddddddddddddddddddddddddddddddd-nixos-system-dev-1-26.11" }
-closure = "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0"
-builder = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
-
-# dev-2
-[declaration.builds.0d3ae704a272ab5782b9914b939446127192872801fa551fdd2e60581a2cc410]
-derivation = { drv_path = "/nix/store/cccccccccccccccccccccccccccccccz-nixos-system-dev-2-26.11.drv", out_path = "/nix/store/cccccccccccccccccccccccccccccccc-nixos-system-dev-2-26.11" }
-closure = "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"
-builder = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
-
-# dev-3
-[declaration.builds.493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716]
-derivation = { drv_path = "/nix/store/1111111111111111111111111111111z-nixos-system-dev-3-26.11.drv", out_path = "/nix/store/11111111111111111111111111111111-nixos-system-dev-3-26.11" }
-closure = "1010101010101010101010101010101010101010101010101010101010101010"
-builder = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
+laptop = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"
 
 # server
 [declaration.builds.6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b]
 derivation = { drv_path = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaz-nixos-system-server-26.11.drv", out_path = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-server-26.11" }
 closure = "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0"
-builder = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
+platform = "aarch64-linux"
 
-[[deploy]]
+# dev-1
+[declaration.builds.9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93]
+derivation = { drv_path = "/nix/store/dddddddddddddddddddddddddddddddz-nixos-system-dev-1-26.11.drv", out_path = "/nix/store/dddddddddddddddddddddddddddddddd-nixos-system-dev-1-26.11" }
+closure = "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0"
+platform = "aarch64-linux"
+
+# dev-2
+[declaration.builds.0d3ae704a272ab5782b9914b939446127192872801fa551fdd2e60581a2cc410]
+derivation = { drv_path = "/nix/store/cccccccccccccccccccccccccccccccz-nixos-system-dev-2-26.11.drv", out_path = "/nix/store/cccccccccccccccccccccccccccccccc-nixos-system-dev-2-26.11" }
+closure = "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"
+platform = "aarch64-linux"
+
+# dev-3
+[declaration.builds.493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716]
+derivation = { drv_path = "/nix/store/1111111111111111111111111111111z-nixos-system-dev-3-26.11.drv", out_path = "/nix/store/11111111111111111111111111111111-nixos-system-dev-3-26.11" }
+closure = "1010101010101010101010101010101010101010101010101010101010101010"
+platform = "aarch64-linux"
+
+# laptop
+[declaration.builds.330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa]
+derivation = { drv_path = "/nix/store/lllllllllllllllllllllllllllllllz-darwin-system-26.11.drv", out_path = "/nix/store/llllllllllllllllllllllllllllllll-darwin-system-26.11" }
+closure = "e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0"
+platform = "aarch64-darwin"
+
+# The first deploy's job: each linux build, in the order of the hosts' ids.
+[[job]]
 offset = 1
-time = "2026-11-01T09:10:00Z"
-author = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
-host = "0d3ae704a272ab5782b9914b939446127192872801fa551fdd2e60581a2cc410"
-declaration = 0
-closure = "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+time = "2026-11-01T09:01:00Z"
+author = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7"
+platform = "aarch64-linux"
+targets = [
+  { drv_path = "/nix/store/cccccccccccccccccccccccccccccccz-nixos-system-dev-2-26.11.drv", out_path = "/nix/store/cccccccccccccccccccccccccccccccc-nixos-system-dev-2-26.11", closure = "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0" },
+  { drv_path = "/nix/store/1111111111111111111111111111111z-nixos-system-dev-3-26.11.drv", out_path = "/nix/store/11111111111111111111111111111111-nixos-system-dev-3-26.11", closure = "1010101010101010101010101010101010101010101010101010101010101010" },
+  { drv_path = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaz-nixos-system-server-26.11.drv", out_path = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-server-26.11", closure = "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0" },
+  { drv_path = "/nix/store/dddddddddddddddddddddddddddddddz-nixos-system-dev-1-26.11.drv", out_path = "/nix/store/dddddddddddddddddddddddddddddddd-nixos-system-dev-1-26.11", closure = "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0" },
+]
 
-[[deploy]]
+# The builder takes it, and builds each system.
+[[run]]
 offset = 2
-time = "2026-11-01T09:10:01Z"
-author = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
-host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
-declaration = 0
-closure = "0101010101010101010101010101010101010101010101010101010101010101"
+time = "2026-11-01T09:02:00Z"
+author = "cbdd267a8f54f2b49e5df83dc171809e1f918327031eb449e03516d0ebb4c53f"
+job = 1
 
-[[deploy]]
-offset = 3
-time = "2026-11-01T09:10:02Z"
-author = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
-host = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
-declaration = 0
-closure = "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
-
-[[deploy]]
+[[run]]
 offset = 4
-time = "2026-11-01T09:10:03Z"
-author = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
-host = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
-declaration = 0
-closure = "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d"
+time = "2026-11-01T09:04:00Z"
+author = "cbdd267a8f54f2b49e5df83dc171809e1f918327031eb449e03516d0ebb4c53f"
+job = 1
+closures = ["c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1", "1111111111111111111111111111111111111111111111111111111111111111", "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"]
 
 [[status]]
-offset = 6
-time = "2026-11-01T09:14:00Z"
-author = "0d3ae704a272ab5782b9914b939446127192872801fa551fdd2e60581a2cc410"
-system = "/nix/store/cccccccccccccccccccccccccccccccc-nixos-system-dev-2-26.11"
-
-[[status]]
-offset = 7
-time = "2026-11-01T09:15:00Z"
-author = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
-system = "/nix/store/11111111111111111111111111111111-nixos-system-dev-3-26.11"
-
-[[status]]
-offset = 8
-time = "2026-11-01T09:16:00Z"
+offset = 5
+time = "2026-11-01T09:05:00Z"
 author = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
 system = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-server-26.11"
 
 [[status]]
-offset = 9
-time = "2026-11-01T09:17:00Z"
+offset = 6
+time = "2026-11-01T09:06:00Z"
 author = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
 system = "/nix/store/dddddddddddddddddddddddddddddddd-nixos-system-dev-1-26.11"
 
-[[declaration]]
-offset = 11
-time = "2026-11-02T10:00:00Z"
-author = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7"
-
-[declaration.topology]
-roles = { store = ["server"], builder = ["server", "dev-1"] }
-
-[declaration.topology.hosts]
-server = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
-dev-1 = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
-dev-3 = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
-
-# dev-1
-[declaration.builds.9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93]
-derivation = { drv_path = "/nix/store/gggggggggggggggggggggggggggggggz-nixos-system-dev-1-26.11.drv", out_path = "/nix/store/gggggggggggggggggggggggggggggggg-nixos-system-dev-1-26.11" }
-closure = "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
-builder = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
-
-# dev-3
-[declaration.builds.493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716]
-derivation = { drv_path = "/nix/store/2222222222222222222222222222222z-nixos-system-dev-3-26.11.drv", out_path = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11" }
-closure = "2121212121212121212121212121212121212121212121212121212121212121"
-builder = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
-
-# server
-[declaration.builds.6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b]
-derivation = { drv_path = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbz-nixos-system-server-26.11.drv", out_path = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-nixos-system-server-26.11" }
-closure = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
-builder = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
-
-[[deploy]]
-offset = 5
-time = "2026-11-01T09:10:04Z"
-author = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
-host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
-declaration = 1000
-closure = "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"
-
-[[deploy]]
-offset = 12
-time = "2026-11-02T10:10:00Z"
-author = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
-host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
-declaration = 11
-closure = "0202020202020202020202020202020202020202020202020202020202020202"
-
-# dev-1 builds its own system, and the build fails.
-[[deploy]]
-offset = 13
-time = "2026-11-02T10:12:00Z"
-author = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
-host = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
-declaration = 11
-error = "builder for nixos-system-dev-1-26.11 failed with exit code 1"
-
 [[status]]
-offset = 14
-time = "2026-11-02T10:15:00Z"
-author = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
-system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
-error = "activation failed"
-
-[[deploy]]
-offset = 15
-time = "2026-11-02T10:16:00Z"
-author = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
-host = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
-declaration = 11
-closure = "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"
-
-# A late build over the first declaration.
-[[deploy]]
-offset = 16
-time = "2026-11-02T10:17:00Z"
-author = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
-host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
-declaration = 0
-closure = "0505050505050505050505050505050505050505050505050505050505050505"
-
-# dev-1, a builder the second declaration does not assign server, reports a build of server's
-# system; no decision counts it.
-[[deploy]]
-offset = 17
-time = "2026-11-02T10:17:30Z"
-author = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
-host = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
-declaration = 11
-closure = "0707070707070707070707070707070707070707070707070707070707070707"
-
-[[status]]
-offset = 18
-time = "2026-11-02T10:30:00Z"
+offset = 7
+time = "2026-11-01T09:07:00Z"
 author = "0d3ae704a272ab5782b9914b939446127192872801fa551fdd2e60581a2cc410"
 system = "/nix/store/cccccccccccccccccccccccccccccccc-nixos-system-dev-2-26.11"
 
+[[status]]
+offset = 8
+time = "2026-11-01T09:08:00Z"
+author = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
+system = "/nix/store/11111111111111111111111111111111-nixos-system-dev-3-26.11"
+
+# The laptop builds and switches to its own system.
+[[status]]
+offset = 9
+time = "2026-11-01T09:09:00Z"
+author = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"
+system = "/nix/store/llllllllllllllllllllllllllllllll-darwin-system-26.11"
+
+# The second declaration.
 [[declaration]]
-offset = 19
-time = "2026-11-03T08:00:00Z"
+offset = 10
+time = "2026-11-01T09:10:00Z"
 author = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7"
 
 [declaration.topology]
-roles = { store = ["server"], builder = ["server", "dev-1"] }
+roles = { store = ["server"] }
+units = [
+  { host = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b", name = "builder", id = "cbdd267a8f54f2b49e5df83dc171809e1f918327031eb449e03516d0ebb4c53f" },
+  { host = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93", name = "builder", id = "f461c35ac4d3c7db3d0d1d1bffe55415d8b490b55539da522950f01da5d9966d" },
+]
 
 [declaration.topology.hosts]
 server = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
@@ -220,319 +136,344 @@ dev-1 = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
 dev-3 = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 laptop = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"
 
+# server
+[declaration.builds.6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b]
+derivation = { drv_path = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaz-nixos-system-server-26.11.drv", out_path = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-server-26.11" }
+closure = "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0"
+platform = "aarch64-linux"
+
 # dev-1
 [declaration.builds.9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93]
-derivation = { drv_path = "/nix/store/gggggggggggggggggggggggggggggggz-nixos-system-dev-1-26.11.drv", out_path = "/nix/store/gggggggggggggggggggggggggggggggg-nixos-system-dev-1-26.11" }
-closure = "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
-builder = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
-
-# laptop, which no builder is assigned
-[declaration.builds.330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa]
-derivation = { drv_path = "/nix/store/lllllllllllllllllllllllllllllllz-darwin-system-26.11.drv", out_path = "/nix/store/llllllllllllllllllllllllllllllll-darwin-system-26.11" }
-closure = "4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c"
+derivation = { drv_path = "/nix/store/dddddddddddddddddddddddddddddddz-nixos-system-dev-1-26.11.drv", out_path = "/nix/store/dddddddddddddddddddddddddddddddd-nixos-system-dev-1-26.11" }
+closure = "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0"
+platform = "aarch64-linux"
 
 # dev-3
 [declaration.builds.493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716]
 derivation = { drv_path = "/nix/store/2222222222222222222222222222222z-nixos-system-dev-3-26.11.drv", out_path = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11" }
-closure = "2121212121212121212121212121212121212121212121212121212121212121"
-builder = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
+closure = "2020202020202020202020202020202020202020202020202020202020202020"
+platform = "aarch64-linux"
+
+# laptop
+[declaration.builds.330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa]
+derivation = { drv_path = "/nix/store/mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmz-darwin-system-26.11.drv", out_path = "/nix/store/mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm-darwin-system-26.11" }
+closure = "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0"
+platform = "aarch64-darwin"
+
+# dev-3's new system, the one build no job has built.
+[[job]]
+offset = 11
+time = "2026-11-01T09:11:00Z"
+author = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7"
+platform = "aarch64-linux"
+targets = [
+  { drv_path = "/nix/store/2222222222222222222222222222222z-nixos-system-dev-3-26.11.drv", out_path = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11", closure = "2020202020202020202020202020202020202020202020202020202020202020" },
+]
+
+# dev-1's builder takes it first; server's take loses.
+[[run]]
+offset = 12
+time = "2026-11-01T09:12:00Z"
+author = "f461c35ac4d3c7db3d0d1d1bffe55415d8b490b55539da522950f01da5d9966d"
+job = 11
+
+[[run]]
+offset = 13
+time = "2026-11-01T09:13:00Z"
+author = "cbdd267a8f54f2b49e5df83dc171809e1f918327031eb449e03516d0ebb4c53f"
+job = 11
+
+[[run]]
+offset = 14
+time = "2026-11-01T09:14:00Z"
+author = "f461c35ac4d3c7db3d0d1d1bffe55415d8b490b55539da522950f01da5d9966d"
+job = 11
+closures = ["2121212121212121212121212121212121212121212121212121212121212121"]
+
+# dev-3's switch fails, and so does the laptop's; dev-2, removed, reports.
+[[status]]
+offset = 15
+time = "2026-11-01T09:15:00Z"
+author = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
+system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
+error = "activation failed"
+
+[[status]]
+offset = 16
+time = "2026-11-01T09:16:00Z"
+author = "0d3ae704a272ab5782b9914b939446127192872801fa551fdd2e60581a2cc410"
+system = "/nix/store/cccccccccccccccccccccccccccccccc-nixos-system-dev-2-26.11"
+
+[[status]]
+offset = 17
+time = "2026-11-01T09:17:00Z"
+author = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"
+system = "/nix/store/mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm-darwin-system-26.11"
+error = "darwin-rebuild failed"
+
+# The third declaration, which retries the failed switches.
+[[declaration]]
+offset = 18
+time = "2026-11-01T09:18:00Z"
+author = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7"
+
+[declaration.topology]
+roles = { store = ["server"] }
+units = [
+  { host = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b", name = "builder", id = "cbdd267a8f54f2b49e5df83dc171809e1f918327031eb449e03516d0ebb4c53f" },
+  { host = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93", name = "builder", id = "f461c35ac4d3c7db3d0d1d1bffe55415d8b490b55539da522950f01da5d9966d" },
+]
+
+[declaration.topology.hosts]
+server = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
+dev-1 = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
+dev-3 = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
+laptop = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"
 
 # server
 [declaration.builds.6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b]
-derivation = { drv_path = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbz-nixos-system-server-26.11.drv", out_path = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-nixos-system-server-26.11" }
-closure = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
-builder = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
+derivation = { drv_path = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaz-nixos-system-server-26.11.drv", out_path = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-server-26.11" }
+closure = "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0"
+platform = "aarch64-linux"
 
-# dev-3's switch to its system from the second declaration's Deploy reports its failure late,
-# after the third declaration and before that declaration's Deploy.
-[[status]]
+# dev-1
+[declaration.builds.9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93]
+derivation = { drv_path = "/nix/store/3333333333333333333333333333333z-nixos-system-dev-1-26.11.drv", out_path = "/nix/store/33333333333333333333333333333333-nixos-system-dev-1-26.11" }
+closure = "3030303030303030303030303030303030303030303030303030303030303030"
+platform = "aarch64-linux"
+
+# dev-3
+[declaration.builds.493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716]
+derivation = { drv_path = "/nix/store/2222222222222222222222222222222z-nixos-system-dev-3-26.11.drv", out_path = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11" }
+closure = "2020202020202020202020202020202020202020202020202020202020202020"
+platform = "aarch64-linux"
+
+# laptop
+[declaration.builds.330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa]
+derivation = { drv_path = "/nix/store/mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmz-darwin-system-26.11.drv", out_path = "/nix/store/mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm-darwin-system-26.11" }
+closure = "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0"
+platform = "aarch64-darwin"
+
+# dev-1's new system.
+[[job]]
+offset = 19
+time = "2026-11-01T09:19:00Z"
+author = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7"
+platform = "aarch64-linux"
+targets = [
+  { drv_path = "/nix/store/3333333333333333333333333333333z-nixos-system-dev-1-26.11.drv", out_path = "/nix/store/33333333333333333333333333333333-nixos-system-dev-1-26.11", closure = "3030303030303030303030303030303030303030303030303030303030303030" },
+]
+
+[[run]]
 offset = 20
-time = "2026-11-03T08:05:00Z"
-author = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
-system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
-error = "activation failed"
+time = "2026-11-01T09:20:00Z"
+author = "cbdd267a8f54f2b49e5df83dc171809e1f918327031eb449e03516d0ebb4c53f"
+job = 19
 
-[[deploy]]
+# Its build fails.
+[[run]]
 offset = 21
-time = "2026-11-03T08:10:00Z"
-author = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
-host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
-declaration = 19
-closure = "0202020202020202020202020202020202020202020202020202020202020202"
+time = "2026-11-01T09:21:00Z"
+author = "cbdd267a8f54f2b49e5df83dc171809e1f918327031eb449e03516d0ebb4c53f"
+job = 19
+error = "build failed"
 
+# dev-3's retried switch fails again.
 [[status]]
 offset = 22
-time = "2026-11-03T08:15:00Z"
+time = "2026-11-01T09:22:00Z"
 author = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
 error = "activation failed"
 
-# The third declaration's progress. server builds its own system, fetches it, and reports a build
-# late, after the fetch; dev-1, which is no builder of server's, reports server confirming. dev-1
-# reports a fetch toward the second declaration and a build toward a declaration at an offset
-# after its own. dev-3 switches and fails, as offset 22 records. laptop builds its own system,
-# switches, and runs it.
-
+# The laptop's way: build, switch, then a fetch appended late, which tells nothing.
 [[progress]]
 offset = 23
-time = "2026-11-03T08:20:00Z"
-author = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
-host = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
-declaration = 19
+time = "2026-11-01T09:23:00Z"
+author = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"
+host = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"
+declaration = 18
 stage = "build"
 counts = { done = 3, total = 10 }
 
 [[progress]]
 offset = 24
-time = "2026-11-03T08:21:00Z"
+time = "2026-11-01T09:24:00Z"
+author = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"
+host = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"
+declaration = 18
+stage = "switch"
+
+[[progress]]
+offset = 25
+time = "2026-11-01T09:25:00Z"
+author = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"
+host = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"
+declaration = 18
+stage = "fetch"
+counts = { done = 0, total = 1024 }
+
+# dev-1 fetches; a builder's record of dev-3 and dev-3's toward an older declaration tell nothing.
+[[progress]]
+offset = 26
+time = "2026-11-01T09:26:00Z"
 author = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
 host = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
-declaration = 11
+declaration = 18
 stage = "fetch"
 counts = { done = 0, total = 1024 }
 
 [[progress]]
-offset = 25
-time = "2026-11-03T08:22:00Z"
-author = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
-host = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
-declaration = 19
-stage = "build"
-counts = { done = 10, total = 10 }
-
-[[progress]]
-offset = 26
-time = "2026-11-03T08:23:00Z"
-author = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
-host = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
-declaration = 19
-stage = "fetch"
-counts = { done = 1073741824, total = 2147483648 }
-
-[[progress]]
 offset = 27
-time = "2026-11-03T08:24:00Z"
-author = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
-host = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
-declaration = 19
+time = "2026-11-01T09:27:00Z"
+author = "cbdd267a8f54f2b49e5df83dc171809e1f918327031eb449e03516d0ebb4c53f"
+host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
+declaration = 18
 stage = "build"
-counts = { done = 10, total = 10 }
+counts = { done = 1, total = 2 }
 
 [[progress]]
 offset = 28
-time = "2026-11-03T08:25:00Z"
+time = "2026-11-01T09:28:00Z"
 author = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
-declaration = 19
+declaration = 10
 stage = "switch"
 
-[[progress]]
-offset = 29
-time = "2026-11-03T08:26:00Z"
-author = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
-host = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
-declaration = 19
-stage = "confirm"
-
-[[progress]]
-offset = 30
-time = "2026-11-03T08:27:00Z"
-author = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"
-host = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"
-declaration = 19
-stage = "build"
-counts = { done = 1, total = 4 }
-
-[[progress]]
-offset = 31
-time = "2026-11-03T08:28:00Z"
-author = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"
-host = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"
-declaration = 19
-stage = "switch"
-
-[[progress]]
-offset = 32
-time = "2026-11-03T08:29:00Z"
-author = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
-host = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
-declaration = 40
-stage = "build"
-
+# The laptop's retried switch succeeds.
 [[status]]
-offset = 33
-time = "2026-11-03T08:30:00Z"
+offset = 29
+time = "2026-11-01T09:29:00Z"
 author = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"
-system = "/nix/store/llllllllllllllllllllllllllllllll-darwin-system-26.11"
+system = "/nix/store/mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm-darwin-system-26.11"
 
-# The decisions over the log up to offset 18, the end of the second declaration's records.
-#
+# Converge's decisions over the whole log: where each host moves from the system it runs, and
+# whether the log lacks a status.
 [decisions]
-at = 18
-
-# Converge: each host's target is the system the second declaration names for it. dev-3 stays on
-# its first system, since its switch to its target failed after that target's Deploy; server
-# switches to its target, with the closure of its assigned builder's Deploy; dev-1 stays on
-# whatever it runs, since the build of its target failed.
-[[decisions.switch]]
-host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
-running = "/nix/store/11111111111111111111111111111111-nixos-system-dev-3-26.11"
+at = 29
 
 [[decisions.switch]]
 host = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
 running = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-server-26.11"
-system = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-nixos-system-server-26.11"
-closure = "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"
-
-[[decisions.switch]]
-host = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
-running = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-nixos-system-server-26.11"
 
 [[decisions.switch]]
 host = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
 running = "/nix/store/dddddddddddddddddddddddddddddddd-nixos-system-dev-1-26.11"
 
 [[decisions.switch]]
-host = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
-running = "/nix/store/ffffffffffffffffffffffffffffffff-nixos-system-dev-1-26.11"
+host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
+running = "/nix/store/11111111111111111111111111111111-nixos-system-dev-3-26.11"
 
-# Converge: which statuses the log is missing. A failed switch the log holds after the Deploy it
-# was tried from, the host's Deploy for the newest declaration when that names the system, is held
-# whatever its error. dev-3's Deploy for the second declaration is at offset 12, and its failed
-# switch at 14.
+[[decisions.switch]]
+host = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"
+running = "/nix/store/llllllllllllllllllllllllllllllll-darwin-system-26.11"
+system = "/nix/store/mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm-darwin-system-26.11"
+
 [[decisions.missing]]
 host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
-system = "/nix/store/11111111111111111111111111111111-nixos-system-dev-3-26.11"
+system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
+error = "activation failed"
 missing = false
 
 [[decisions.missing]]
 host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
-error = "the new process did not confirm"
+missing = true
+
+[[decisions.missing]]
+host = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"
+system = "/nix/store/mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm-darwin-system-26.11"
 missing = false
 
 [[decisions.missing]]
-host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
-system = "/nix/store/33333333333333333333333333333333-nixos-system-dev-3-26.11"
+host = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
+system = "/nix/store/33333333333333333333333333333333-nixos-system-dev-1-26.11"
 error = "activation failed"
 missing = true
 
-[[decisions.missing]]
-host = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
-system = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-nixos-system-server-26.11"
-missing = true
-
-[[decisions.missing]]
-host = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
-system = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-server-26.11"
-missing = false
-
-# The systems the second declaration names: dev-3's and server's new systems; dev-3's first
-# system and removed dev-2's are named for no host, so their installations and builds end.
 [[decisions.names]]
 system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
 named = true
-
-[[decisions.names]]
-system = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-nixos-system-server-26.11"
-named = true
-
-[[decisions.names]]
-system = "/nix/store/11111111111111111111111111111111-nixos-system-dev-3-26.11"
-named = false
 
 [[decisions.names]]
 system = "/nix/store/cccccccccccccccccccccccccccccccc-nixos-system-dev-2-26.11"
 named = false
 
-# The tags. server, the store host, tags the closure of each build of the second declaration
-# and, for each host it names, the closure of that host's successful Deploy for it: dev-3's and
-# server's. The first declaration's builds and systems, removed dev-2's closure, the stale closure
-# and dev-1's unassigned report are tagged by none. dev-1, a builder, tags the closure of its own
-# build, which the second declaration assigns it; its Deploy for that build failed, and its report
-# on server counts for no host. dev-3 tags nothing.
+[[decisions.names]]
+system = "/nix/store/11111111111111111111111111111111-nixos-system-dev-3-26.11"
+named = false
+
+[[decisions.names]]
+system = "/nix/store/mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm-darwin-system-26.11"
+named = true
+
+[[decisions.names]]
+system = "/nix/store/llllllllllllllllllllllllllllllll-darwin-system-26.11"
+named = false
+
+# The store host tags each declared build's closure and each closure a run built for it.
 [[decisions.tags]]
 host = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
-closures = [
-  "0202020202020202020202020202020202020202020202020202020202020202",
-  "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
-  "2121212121212121212121212121212121212121212121212121212121212121",
-  "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
-  "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
-]
+closures = ["a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0", "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", "2020202020202020202020202020202020202020202020202020202020202020", "2121212121212121212121212121212121212121212121212121212121212121", "3030303030303030303030303030303030303030303030303030303030303030", "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0"]
 
 [[decisions.tags]]
 host = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
-closures = [
-  "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
-]
-
-[[decisions.tags]]
-host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 closures = []
 
-# Each host the newest declaration names, by the offsets of its Deploy for that declaration, its
-# newest successful Status, and its failed switch to its target since that Deploy, and by its
-# phase toward its target: dev-1's build failed; dev-3 runs its first system, and its switch
-# to the second failed; server's system is built, and it runs its first. dev-2 is gone.
+# Each host of the newest declaration: the run that built its system, the status of the system it
+# runs, its failed switch, and its phase.
 [[decisions.host]]
 host = "dev-1"
-deployed = 13
-running = 9
-phase = "build: builder for nixos-system-dev-1-26.11 failed with exit code 1"
+running = 6
+phase = "build: build failed"
 
 [[decisions.host]]
 host = "dev-3"
-deployed = 12
-running = 7
-failure = 14
+built = 14
+running = 8
+failure = 22
 phase = "switch: activation failed"
 
 [[decisions.host]]
+host = "laptop"
+running = 29
+phase = "running"
+
+[[decisions.host]]
 host = "server"
-deployed = 15
-running = 8
-phase = "built"
+built = 4
+running = 5
+phase = "running"
 
-# What the second declaration's topology decides: dev-2 is no host of it.
 [decisions.topology]
-hosts = [
-  "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93",
-  "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b",
-  "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716",
-]
-providers = [
-  "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93",
-  "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b",
-]
+hosts = ["6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b", "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93", "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716", "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"]
+providers = ["6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b", "cbdd267a8f54f2b49e5df83dc171809e1f918327031eb449e03516d0ebb4c53f", "f461c35ac4d3c7db3d0d1d1bffe55415d8b490b55539da522950f01da5d9966d"]
 
-# The retry. After the third declaration's Deploy of dev-3's failed system, the failed switch is
-# older than that Deploy: dev-3 switches again, and a second failure is missing from the log.
+# Converge's decisions up to the record at `at`: a host waits for the run that builds its system;
+# a failed switch holds until a newer declaration or run.
 [[retry]]
-at = 21
+at = 13
+
+[[retry.switch]]
+host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
+running = "/nix/store/11111111111111111111111111111111-nixos-system-dev-3-26.11"
+
+[[retry.missing]]
+host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
+system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
+missing = true
+
+[[retry]]
+at = 14
 
 [[retry.switch]]
 host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 running = "/nix/store/11111111111111111111111111111111-nixos-system-dev-3-26.11"
 system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
-closure = "0202020202020202020202020202020202020202020202020202020202020202"
+closure = "2121212121212121212121212121212121212121212121212121212121212121"
 
-# laptop, which no builder is assigned, builds the system the declaration names and switches to
-# it, from the declaration alone.
-[[retry.switch]]
-host = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"
-running = "/nix/store/kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk-darwin-system-26.11"
-system = "/nix/store/llllllllllllllllllllllllllllllll-darwin-system-26.11"
-
-[[retry.missing]]
-host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
-system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
-error = "activation failed"
-missing = true
-
-# Once the second failure is appended, converge stops again until the next Deploy of the system.
 [[retry]]
-at = 22
+at = 15
 
 [[retry.switch]]
 host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
@@ -544,65 +485,57 @@ system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
 error = "activation failed"
 missing = false
 
-# What each builder has yet to build, after the record at `at`: the hosts the newest declaration
-# assigns it that have no Deploy for that declaration, in the order of the hosts' ids.
+[[retry]]
+at = 17
 
-# Once the second declaration is appended, server has yet to build dev-3 and server, whose
-# Deploys name the first, and dev-1 its own system. dev-1, assigned to dev-1, is never server's.
+[[retry.switch]]
+host = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"
+running = "/nix/store/llllllllllllllllllllllllllllllll-darwin-system-26.11"
+
+[[retry]]
+at = 18
+
+[[retry.switch]]
+host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
+running = "/nix/store/11111111111111111111111111111111-nixos-system-dev-3-26.11"
+system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
+closure = "2121212121212121212121212121212121212121212121212121212121212121"
+
+[[retry.switch]]
+host = "330e4b32bb0bed5b85fc62cf0ab5ef03b0d9c8b5ca02510d1913a248d0cca3fa"
+running = "/nix/store/llllllllllllllllllllllllllllllll-darwin-system-26.11"
+system = "/nix/store/mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm-darwin-system-26.11"
+
+[[retry.missing]]
+host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
+system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
+error = "activation failed"
+missing = true
+
+# The jobs `locket deploy` submits with the declaration at `declared`, after the record at `at`:
+# each build of a platform with a builder that no job built, queued or runs, or whose job failed.
 [[unbuilt]]
-at = 11
-builder = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
-hosts = ["493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716", "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"]
+at = 0
+declared = 0
+targets = ["/nix/store/cccccccccccccccccccccccccccccccz-nixos-system-dev-2-26.11.drv", "/nix/store/1111111111111111111111111111111z-nixos-system-dev-3-26.11.drv", "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaz-nixos-system-server-26.11.drv", "/nix/store/dddddddddddddddddddddddddddddddz-nixos-system-dev-1-26.11.drv"]
 
 [[unbuilt]]
-at = 11
-builder = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
-hosts = ["9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"]
+at = 10
+declared = 10
+targets = ["/nix/store/2222222222222222222222222222222z-nixos-system-dev-3-26.11.drv"]
 
-# dev-3's successful Deploy for the second declaration leaves server's build of it done.
-[[unbuilt]]
-at = 12
-builder = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
-hosts = ["6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"]
-
-# dev-1's failed Deploy for the second declaration leaves its build done too: the next
-# declaration builds it again.
 [[unbuilt]]
 at = 13
-builder = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
-hosts = []
-
-# The stale Deploy for the first declaration changes nothing, and a host that builds nothing has
-# nothing to build.
-[[unbuilt]]
-at = 18
-builder = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
-hosts = []
-
-[[unbuilt]]
-at = 18
-builder = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
-hosts = []
-
-# The third declaration, with the same builds, is built again.
-[[unbuilt]]
-at = 19
-builder = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
-hosts = ["493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716", "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"]
-
-[[unbuilt]]
-at = 19
-builder = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
-hosts = ["9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"]
+declared = 10
+targets = []
 
 [[unbuilt]]
 at = 21
-builder = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
-hosts = ["6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"]
+declared = 18
+targets = ["/nix/store/3333333333333333333333333333333z-nixos-system-dev-1-26.11.drv"]
 
-# Who appends to a topic, after the record at `at`, with no operator admitted: the hosts' own
-# records by the newest declaration's roles, and every other topic, `declaration` among them, by
-# no host.
+# Who appends to a topic after the record at `at`, with no operator admitted: the hosts' own
+# records, a builder's runs, and no other topic, `declaration` among them.
 [[appends]]
 at = 18
 endpoint = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
@@ -611,14 +544,20 @@ appends = false
 
 [[appends]]
 at = 18
-endpoint = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
-topic = "deploy"
+endpoint = "cbdd267a8f54f2b49e5df83dc171809e1f918327031eb449e03516d0ebb4c53f"
+topic = "run"
 appends = true
 
 [[appends]]
 at = 18
-endpoint = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
-topic = "deploy"
+endpoint = "f461c35ac4d3c7db3d0d1d1bffe55415d8b490b55539da522950f01da5d9966d"
+topic = "run"
+appends = true
+
+[[appends]]
+at = 18
+endpoint = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
+topic = "run"
 appends = false
 
 [[appends]]
@@ -641,15 +580,13 @@ appends = false
 
 [[appends]]
 at = 18
-endpoint = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
+endpoint = "cbdd267a8f54f2b49e5df83dc171809e1f918327031eb449e03516d0ebb4c53f"
 topic = "weights"
 appends = false
 
-# What `locket deploy` plans, with the folds as they stand after the record at `at`: how each
-# host's system changes from the declaration at `newest` to the one at `declared`, whether apply
-# waits for the host, and the hosts it then hears of it: the host and its builder.
-
-# The first apply, against a log that holds no declaration: every host is new.
+# What `locket deploy` plans: each host's change from the declaration at `newest` to the one at
+# `declared`, whether it waits for the host after the record at `at`, and the hosts it hears of
+# it: the host and the hosts of its platform's builders.
 [[plan]]
 at = 0
 declared = 0
@@ -676,17 +613,22 @@ awaited = true
 heard = ["dev-3", "server"]
 
 [[plan.host]]
+host = "laptop"
+change = "new"
+system = "/nix/store/llllllllllllllllllllllllllllllll-darwin-system-26.11"
+awaited = true
+heard = ["laptop"]
+
+[[plan.host]]
 host = "server"
 change = "new"
 system = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-server-26.11"
 awaited = true
 heard = ["server"]
 
-# The first declaration applied again once every host runs its system: nothing changes, and
-# apply waits for no host.
 [[plan]]
 at = 9
-declared = 0
+declared = 10
 newest = 0
 
 [[plan.host]]
@@ -695,41 +637,6 @@ change = "unchanged"
 system = "/nix/store/dddddddddddddddddddddddddddddddd-nixos-system-dev-1-26.11"
 awaited = false
 heard = ["dev-1", "server"]
-
-[[plan.host]]
-host = "dev-2"
-change = "unchanged"
-system = "/nix/store/cccccccccccccccccccccccccccccccc-nixos-system-dev-2-26.11"
-awaited = false
-heard = ["dev-2", "server"]
-
-[[plan.host]]
-host = "dev-3"
-change = "unchanged"
-system = "/nix/store/11111111111111111111111111111111-nixos-system-dev-3-26.11"
-awaited = false
-heard = ["dev-3", "server"]
-
-[[plan.host]]
-host = "server"
-change = "unchanged"
-system = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-server-26.11"
-awaited = false
-heard = ["server"]
-
-# The second declaration against the first: dev-2 is removed, with the system the first names,
-# and every other host changes. dev-1 builds its own system.
-[[plan]]
-at = 9
-declared = 11
-newest = 0
-
-[[plan.host]]
-host = "dev-1"
-change = "changes"
-system = "/nix/store/gggggggggggggggggggggggggggggggg-nixos-system-dev-1-26.11"
-awaited = true
-heard = ["dev-1"]
 
 [[plan.host]]
 host = "dev-2"
@@ -743,157 +650,63 @@ host = "dev-3"
 change = "changes"
 system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
 awaited = true
-heard = ["dev-3", "server"]
-
-[[plan.host]]
-host = "server"
-change = "changes"
-system = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-nixos-system-server-26.11"
-awaited = true
-heard = ["server"]
-
-# The third declaration against the second, the same builds and laptop: every host but laptop,
-# which is new, is unchanged, and apply waits for each, since none runs the system the
-# declaration names for it.
-[[plan]]
-at = 18
-declared = 19
-newest = 11
-
-[[plan.host]]
-host = "dev-1"
-change = "unchanged"
-system = "/nix/store/gggggggggggggggggggggggggggggggg-nixos-system-dev-1-26.11"
-awaited = true
-heard = ["dev-1"]
-
-[[plan.host]]
-host = "dev-3"
-change = "unchanged"
-system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
-awaited = true
-heard = ["dev-3", "server"]
+heard = ["dev-1", "dev-3", "server"]
 
 [[plan.host]]
 host = "laptop"
-change = "new"
-system = "/nix/store/llllllllllllllllllllllllllllllll-darwin-system-26.11"
+change = "changes"
+system = "/nix/store/mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm-darwin-system-26.11"
 awaited = true
 heard = ["laptop"]
 
 [[plan.host]]
 host = "server"
 change = "unchanged"
-system = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-nixos-system-server-26.11"
-awaited = true
-heard = ["server"]
+system = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-server-26.11"
+awaited = false
+heard = ["dev-1", "server"]
 
-# How the hosts apply waits for stand together, after the record at `at`, toward the systems the
-# newest declaration names. Under the first declaration every host comes to run its system.
+# How the hosts `locket deploy` waits for stand together after the record at `at`.
 [[outcome]]
 at = 4
 hosts = ["dev-1", "dev-2", "dev-3", "server"]
 outcome = "Converging"
 
 [[outcome]]
-at = 9
+at = 8
 hosts = ["dev-1", "dev-2", "dev-3", "server"]
 outcome = "Converged"
 
-# Under the second, server's system is built and not yet run; dev-1's build and dev-3's switch
-# failed.
 [[outcome]]
-at = 18
-hosts = ["server"]
-outcome = "Converging"
-
-[[outcome]]
-at = 18
-hosts = ["dev-1", "dev-3", "server"]
-outcome = "Failed"
-
-# Under the third, dev-3's failure from the second declaration's Deploy lands before the third's
-# Deploy: the switch the third tries has not failed, and dev-3 is pending.
-[[outcome]]
-at = 20
+at = 13
 hosts = ["dev-3"]
 outcome = "Converging"
 
-# How far each host's way to the system the third declaration names has come, after the record at
-# `at`: the offset of the `Progress` that tells it, or none. A Progress toward another declaration,
-# from an author other than the host and its builder, or of an earlier stage than one held, tells
-# nothing; a host that runs its system has none.
+[[outcome]]
+at = 15
+hosts = ["dev-3", "laptop"]
+outcome = "Failed"
 
+# The `Progress` that tells how far each host's way has come after the record at `at`.
 [[progressed]]
-at = 23
-
-[[progressed.host]]
-host = "server"
-offset = 23
+at = 28
 
 [[progressed.host]]
 host = "dev-1"
+offset = 26
 
 [[progressed.host]]
 host = "dev-3"
 
 [[progressed.host]]
 host = "laptop"
-
-[[progressed]]
-at = 24
-
-[[progressed.host]]
-host = "dev-1"
-
-[[progressed]]
-at = 26
+offset = 24
 
 [[progressed.host]]
 host = "server"
-offset = 26
-
-[[progressed]]
-at = 27
-
-[[progressed.host]]
-host = "server"
-offset = 26
 
 [[progressed]]
 at = 29
 
 [[progressed.host]]
-host = "server"
-offset = 26
-
-[[progressed.host]]
-host = "dev-3"
-offset = 28
-
-[[progressed]]
-at = 31
-
-[[progressed.host]]
 host = "laptop"
-offset = 31
-
-[[progressed]]
-at = 32
-
-[[progressed.host]]
-host = "dev-1"
-
-[[progressed]]
-at = 33
-
-[[progressed.host]]
-host = "laptop"
-
-[[progressed.host]]
-host = "server"
-offset = 26
-
-[[progressed.host]]
-host = "dev-3"
-offset = 28

@@ -34,12 +34,12 @@ fn topic(text: &str) -> Topic {
     text.parse().expect("a topic")
 }
 
-/// A locket of a builder, `server`, the log's host, and a host, `dev`, which runs `runner`,
-/// granted `runner` to append and `feed` to read and serving [`HTTP`], and `idle`, granted
-/// nothing; with an admitted operator.
+/// A locket of `server`, the log's store host, which runs the unit `builder`, and a host, `dev`,
+/// which runs `runner`, granted `runner` to append and `feed` to read and serving [`HTTP`], and
+/// `idle`, granted nothing; with an admitted operator.
 struct Fixture {
     admission: Admission,
-    principals: [EndpointId; 6],
+    principals: [EndpointId; 7],
     runner: Unit,
 }
 
@@ -48,13 +48,14 @@ impl Fixture {
         let locket: Seed<Locket> = Seed::<Root>::generate().child(&name("home"));
         let host = |text: &str| locket.child(&name(text));
         let (server, dev) = (host("server"), host("dev"));
-        let unit = |text: &str, grant| Unit {
-            host: dev.id(),
+        let unit = |on: &Seed<Host>, text: &str, grant| Unit {
+            host: on.id(),
             name: name(text),
-            id: dev.unit(&name(text)).id(),
+            id: on.unit(&name(text)).id(),
             grant,
         };
         let runner = unit(
+            &dev,
             "runner",
             Grant {
                 append: vec![Prefix::from_static("runner")],
@@ -62,10 +63,11 @@ impl Fixture {
                 serves: vec![HTTP],
             },
         );
-        let idle = unit("idle", Grant::default());
-        let roles = Roles::new(vec![name("server")], vec![name("server")]).expect("the roles");
+        let idle = unit(&dev, "idle", Grant::default());
+        let builder = unit(&server, Unit::BUILDER, Grant::default());
+        let roles = Roles::new(vec![name("server")]).expect("the roles");
         let hosts = BTreeMap::from([(name("server"), server.id()), (name("dev"), dev.id())]);
-        let units = vec![runner.clone(), idle.clone()];
+        let units = vec![runner.clone(), idle.clone(), builder.clone()];
         let topology = Topology::new(hosts, roles, units).expect("a topology");
         let declaration = Declaration::new(topology, BTreeMap::new()).expect("a declaration");
 
@@ -84,6 +86,7 @@ impl Fixture {
                 operator,
                 EndpointId::from(dev.id()),
                 EndpointId::from(server.id()),
+                endpoint(builder.id),
                 endpoint(runner.id),
                 endpoint(idle.id),
                 stranger,
@@ -93,7 +96,7 @@ impl Fixture {
     }
 
     /// Returns whether each principal, in [`PRINCIPALS`]' order, is admitted to `action`.
-    fn row(&self, action: impl Fn(&Admission, &EndpointId) -> bool) -> [bool; 6] {
+    fn row(&self, action: impl Fn(&Admission, &EndpointId) -> bool) -> [bool; 7] {
         self.principals
             .map(|principal| action(&self.admission, &principal))
     }
@@ -108,121 +111,121 @@ fn each_principal_is_admitted_to_its_rows_alone() {
     let locket = Fixture::new();
     let runner = locket.runner.id;
     let (yes, no) = (true, false);
-    let rows: Vec<(&str, [bool; 6], Box<Action>)> = vec![
+    let rows: Vec<(&str, [bool; 7], Box<Action>)> = vec![
         (
             "connect",
-            [yes, yes, yes, yes, yes, no],
+            [yes, yes, yes, yes, yes, yes, no],
             Box::new(|a, p| a.connects(p)),
         ),
         (
             "append declaration",
-            [yes, no, no, no, no, no],
+            [yes, no, no, no, no, no, no],
             Box::new(|a, p| a.appends(p, &topic("declaration"))),
         ),
         (
             "append job",
-            [yes, no, no, no, no, no],
+            [yes, no, no, no, no, no, no],
             Box::new(|a, p| a.appends(p, &topic("job"))),
         ),
         (
-            "append deploy",
-            [no, no, yes, no, no, no],
-            Box::new(|a, p| a.appends(p, &topic("deploy"))),
-        ),
-        (
             "append run",
-            [no, no, yes, no, no, no],
+            [no, no, no, yes, no, no, no],
             Box::new(|a, p| a.appends(p, &topic("run"))),
         ),
         (
             "append status",
-            [no, yes, yes, no, no, no],
+            [no, yes, yes, no, no, no, no],
             Box::new(|a, p| a.appends(p, &topic("status"))),
         ),
         (
             "append progress",
-            [no, yes, yes, no, no, no],
+            [no, yes, yes, no, no, no, no],
             Box::new(|a, p| a.appends(p, &topic("progress"))),
         ),
         (
             "append diagnostic",
-            [no, yes, yes, no, no, no],
+            [no, yes, yes, no, no, no, no],
             Box::new(|a, p| a.appends(p, &topic("diagnostic"))),
         ),
         (
             "append granted",
-            [no, no, no, yes, no, no],
+            [no, no, no, no, yes, no, no],
             Box::new(|a, p| a.appends(p, &topic("runner/site/notes"))),
         ),
         (
             "append read grant",
-            [no, no, no, no, no, no],
+            [no, no, no, no, no, no, no],
             Box::new(|a, p| a.appends(p, &topic("feed/items"))),
         ),
         (
             "append other",
-            [no, no, no, no, no, no],
+            [no, no, no, no, no, no, no],
             Box::new(|a, p| a.appends(p, &topic("runners"))),
         ),
         (
             "tag granted",
-            [no, no, no, yes, no, no],
+            [no, no, no, no, yes, no, no],
             Box::new(|a, p| a.tags(p, &Prefix::from_static("runner/site"))),
         ),
         (
             "tag other",
-            [no, no, no, no, no, no],
+            [no, no, no, no, no, no, no],
             Box::new(|a, p| a.tags(p, &Prefix::from_static("feed"))),
         ),
         (
             "tag core",
-            [no, no, no, no, no, no],
-            Box::new(|a, p| a.tags(p, &Prefix::from_static("deploy"))),
+            [no, no, no, no, no, no, no],
+            Box::new(|a, p| a.tags(p, &control::CLOSURES)),
         ),
         (
             "read declaration",
-            [yes, yes, yes, yes, yes, no],
+            [yes, yes, yes, yes, yes, yes, no],
             Box::new(|a, p| a.reads(p, &topic("declaration"))),
         ),
         (
             "read status",
-            [yes, yes, yes, no, no, no],
+            [yes, yes, yes, no, no, no, no],
             Box::new(|a, p| a.reads(p, &topic("status"))),
         ),
         (
+            "read job",
+            [yes, yes, yes, yes, no, no, no],
+            Box::new(|a, p| a.reads(p, &topic("job"))),
+        ),
+        (
             "read granted",
-            [yes, no, no, yes, no, no],
+            [yes, no, no, no, yes, no, no],
             Box::new(|a, p| a.reads(p, &topic("runner/site/notes"))),
         ),
         (
             "read read grant",
-            [yes, no, no, yes, no, no],
+            [yes, no, no, no, yes, no, no],
             Box::new(|a, p| a.reads(p, &topic("feed/items"))),
         ),
         (
             "read other",
-            [yes, no, no, no, no, no],
+            [yes, no, no, no, no, no, no],
             Box::new(|a, p| a.reads(p, &topic("mail/inbox"))),
         ),
         (
             "fetch",
-            [yes, yes, yes, yes, yes, no],
+            [yes, yes, yes, yes, yes, yes, no],
             Box::new(|a, p| a.fetches(p)),
         ),
         (
             "serve served",
-            [yes, yes, yes, yes, yes, no],
+            [yes, yes, yes, yes, yes, yes, no],
             Box::new(move |a, p| a.serves(runner, p, &HTTP)),
         ),
         (
             "serve other",
-            [no, no, no, no, no, no],
+            [no, no, no, no, no, no, no],
             Box::new(move |a, p| a.serves(runner, p, &Alpn::from_static("locket/ssh/1"))),
         ),
     ];
     for (action, expected, admitted) in rows {
         let found = locket.row(admitted);
-        let named = |row: [bool; 6]| {
+        let named = |row: [bool; 7]| {
             let admitted = PRINCIPALS.iter().zip(row).filter(|(_, admitted)| *admitted);
             admitted
                 .map(|(principal, _)| *principal)
@@ -239,12 +242,12 @@ fn each_principal_is_admitted_to_its_rows_alone() {
 fn followers_and_endpoints_admit_by_the_table() {
     let locket = Fixture::new();
     let follows = locket.row(|a, p| a.follows(p) == Some(Follower::Successor));
-    assert_eq!(follows, [false, false, true, false, false, false]);
+    assert_eq!(follows, [false, false, true, false, false, false, false]);
     let log = Alpn::from_static("locket/log/1");
     let admits = locket.row(|a, p| a.admits(p, &log));
-    assert_eq!(admits, [true, true, true, true, true, false]);
+    assert_eq!(admits, [true, true, true, true, true, true, false]);
     let handshake = locket.row(|a, p| a.admits(p, &admission::ALPN));
-    assert_eq!(handshake, [true; 6]);
+    assert_eq!(handshake, [true; 7]);
 }
 
 // An operator is admitted by the locket's signature over its endpoint id alone, and no longer once
@@ -291,7 +294,7 @@ fn a_topic_has_one_writer() {
         },
     };
     let topology = |units| {
-        let roles = Roles::new(vec![name("dev")], Vec::new()).expect("the roles");
+        let roles = Roles::new(vec![name("dev")]).expect("the roles");
         Topology::new(BTreeMap::from([(name("dev"), dev.id())]), roles, units)
     };
     for (units, refusal) in [
@@ -305,7 +308,11 @@ fn a_topic_has_one_writer() {
         ),
         (
             vec![unit("a", &["status"], &[])],
-            "prefix `status` of unit `a` holds a core topic",
+            "prefix `status` of unit `a` overlaps a core topic",
+        ),
+        (
+            vec![unit("a", &["run/logs"], &[])],
+            "prefix `run/logs` of unit `a` overlaps a core topic",
         ),
     ] {
         let refused = topology(units).expect_err(refusal);

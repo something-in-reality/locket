@@ -4,14 +4,15 @@
 use std::collections::BTreeSet;
 
 use control::admission::Admission;
+use control::job::{Building, Job, Jobs, Run, Runs, State, Target};
 use control::{
-    Change, Closure, Counts, Declaration, Deploy, Deploys, Folds, Outcome, Phase, Progress,
-    Progresses, Source, Stage, Status, Statuses,
+    Change, Closure, Counts, Declaration, Folds, Outcome, Phase, Progress, Progresses, Source,
+    Stage, Status, Statuses,
 };
 use identity::{EndpointId, Host, Id, Locket, Name};
 use jiff::Timestamp;
 use log::{Offset, Record, Topic};
-use nix::StorePath;
+use nix::{Platform, StorePath};
 use serde::Deserialize;
 use tokio::sync::watch;
 
@@ -27,7 +28,8 @@ const CLUSTER: &str = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39
 #[serde(deny_unknown_fields)]
 struct Replay {
     declaration: Vec<Recorded<Declaration>>,
-    deploy: Vec<Recorded<RecordedDeploy>>,
+    job: Vec<Recorded<RecordedJob>>,
+    run: Vec<Recorded<RecordedRun>>,
     status: Vec<Recorded<RecordedStatus>>,
     progress: Vec<Recorded<RecordedProgress>>,
     decisions: Decisions,
@@ -61,13 +63,61 @@ impl<T> Recorded<T> {
     }
 }
 
-/// A `Deploy`'s payload: the system's closure, or the build's error.
+/// A submitted `Job`'s payload: its platform and its targets.
 #[derive(Debug, Deserialize)]
-struct RecordedDeploy {
-    host: Id<Host>,
-    declaration: u64,
-    closure: Option<Closure>,
+struct RecordedJob {
+    platform: Platform,
+    targets: Vec<RecordedTarget>,
+}
+
+/// A target: the derivation's paths and the closure of its `.drv` file.
+#[derive(Debug, Deserialize)]
+struct RecordedTarget {
+    drv_path: StorePath,
+    out_path: StorePath,
+    closure: Closure,
+}
+
+/// A `Run`'s payload: taken, or finished with the outputs' closures or the build's error.
+#[derive(Debug, Deserialize)]
+struct RecordedRun {
+    job: u64,
+    closures: Option<Vec<Closure>>,
     error: Option<String>,
+}
+
+impl RecordedJob {
+    fn job(&self) -> Job {
+        let targets = self.targets.iter().map(|target| Target {
+            derivation: nix::test_utils::derivation(
+                target.drv_path.clone(),
+                target.out_path.clone(),
+            ),
+            closure: target.closure,
+        });
+        Job::Submitted {
+            platform: self.platform,
+            targets: targets.collect(),
+        }
+    }
+}
+
+impl RecordedRun {
+    fn run(&self) -> Run {
+        let finished = |result| State::Finished {
+            log: iroh_blobs::Hash::new(b"log"),
+            result,
+        };
+        let state = match (&self.closures, &self.error) {
+            (Some(closures), _) => finished(Ok(closures.clone())),
+            (None, Some(error)) => finished(Err(error.clone())),
+            (None, None) => State::Taken,
+        };
+        Run {
+            job: Offset::from(self.job),
+            state,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -129,11 +179,12 @@ struct Decisions {
 struct Retry {
     at: u64,
     switch: Vec<Switch>,
+    #[serde(default)]
     missing: Vec<Missing>,
 }
 
-/// A host running `running` moves to `system`: from `closure`, which its builder built, or
-/// without one by building it itself; or stays.
+/// A host running `running` moves to `system`: from `closure`, which a run built, or without one
+/// by building it itself; or stays.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Switch {
@@ -161,13 +212,14 @@ struct Names {
     named: bool,
 }
 
-/// The hosts `builder` has yet to build after the record at `at`, in order.
+/// The `.drv` files of the targets `locket deploy` submits with the declaration at `declared`
+/// after the record at `at`, in order.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Unbuilt {
     at: u64,
-    builder: Id<Host>,
-    hosts: Vec<Id<Host>>,
+    declared: u64,
+    targets: Vec<StorePath>,
 }
 
 /// The closures `host` tags.
@@ -178,14 +230,14 @@ struct Tags {
     closures: BTreeSet<Closure>,
 }
 
-/// One host the newest declaration names, by the offsets of its `Deploy` for that declaration,
-/// its newest successful `Status`, and its failed switch to its target since that `Deploy`, and
-/// its phase toward its target.
+/// One host the newest declaration names, by the offsets of the run that built its system, its
+/// newest successful `Status`, and its failed switch to its target, and its phase toward its
+/// target.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HostAnswers {
     host: Name,
-    deployed: Option<u64>,
+    built: Option<u64>,
     running: Option<u64>,
     failure: Option<u64>,
     phase: String,
@@ -196,7 +248,7 @@ struct HostAnswers {
 #[serde(deny_unknown_fields)]
 struct TopologyAnswers {
     hosts: BTreeSet<Id<Host>>,
-    providers: BTreeSet<Id<Host>>,
+    providers: BTreeSet<EndpointId>,
 }
 
 /// Whether `endpoint` appends to `topic` after the record at `at`.
@@ -266,7 +318,8 @@ fn result<T>(error: Option<&String>, ok: impl FnOnce() -> T) -> Result<T, String
 /// The recorded log, folded.
 struct Folded {
     declaration: Option<Record<Declaration>>,
-    deploys: Deploys,
+    jobs: Jobs,
+    runs: Runs,
     statuses: Statuses,
     progresses: Progresses,
 }
@@ -276,7 +329,8 @@ impl Folded {
     fn folds(&self) -> Folds {
         Folds::new(
             watch::channel(self.declaration.clone()).1,
-            watch::channel(self.deploys.clone()).1,
+            watch::channel(self.jobs.clone()).1,
+            watch::channel(self.runs.clone()).1,
             watch::channel(self.statuses.clone()).1,
         )
     }
@@ -294,15 +348,14 @@ impl Replay {
             .declaration
             .iter()
             .map(|recorded| recorded.record(Declaration::clone));
-        let deploys = self.deploy.iter().map(|recorded| {
-            recorded.record(|payload| Deploy {
-                host: payload.host,
-                declaration: Offset::from(payload.declaration),
-                result: result(payload.error.as_ref(), || {
-                    payload.closure.expect("a closure")
-                }),
-            })
-        });
+        let jobs = self
+            .job
+            .iter()
+            .map(|recorded| recorded.record(RecordedJob::job));
+        let runs = self
+            .run
+            .iter()
+            .map(|recorded| recorded.record(RecordedRun::run));
         let statuses = self.status.iter().map(|recorded| {
             recorded.record(|payload| {
                 Status::new(
@@ -317,7 +370,8 @@ impl Replay {
             .map(|recorded| recorded.record(RecordedProgress::progress));
         Folded {
             declaration: twice(declarations, at, |newest, record| *newest = Some(record)),
-            deploys: twice(deploys, at, Deploys::insert),
+            jobs: twice(jobs, at, Jobs::insert),
+            runs: twice(runs, at, Runs::insert),
             statuses: twice(statuses, at, Statuses::insert),
             progresses: twice(progresses, at, Progresses::insert),
         }
@@ -382,10 +436,11 @@ fn converge_replays_to_the_known_answer() {
     );
 }
 
-// A failed switch stops converge until a newer Deploy of the target, which resets it once; a host
-// that builds its own system moves to it from the declaration alone.
+// A host waits for the run that builds its system; a failed switch stops converge until a newer
+// declaration or run, which retries it once; a host that builds its own system moves to it from
+// the declaration alone.
 #[test]
-fn failed_switch_retries_after_a_new_deploy() {
+fn failed_switch_retries_after_a_new_declaration() {
     let replay = Replay::read();
     assert!(!replay.retry.is_empty());
     for retry in &replay.retry {
@@ -393,22 +448,24 @@ fn failed_switch_retries_after_a_new_deploy() {
     }
 }
 
-// A host with no Deploy for the newest declaration is built by the builder it is assigned to; one
-// with a Deploy for it, successful or failed, is built by none.
+// `locket deploy` submits each build of a platform with a builder that no job built, queued or
+// runs, or whose job failed, one job per platform.
 #[test]
-fn builder_replays_to_the_known_answer() {
+fn unbuilt_replays_to_the_known_answer() {
     let replay = Replay::read();
     assert!(!replay.unbuilt.is_empty());
     for case in &replay.unbuilt {
-        let folds = replay.folds(case.at);
-        let unbuilt: Vec<Id<Host>> = folds
-            .folds()
-            .borrow()
-            .unbuilt(case.builder)
-            .into_iter()
-            .map(|(host, _)| host)
-            .collect();
-        assert_eq!(unbuilt, case.hosts, "{case:?}");
+        let mut declared = replay.declaration.iter();
+        let declared = declared.find(|recorded| recorded.offset == case.declared);
+        let declared = &declared.expect("a declaration").payload;
+        let jobs = replay.folds(case.at).folds().borrow().unbuilt(declared);
+        let targets = jobs.iter().flat_map(|job| match job {
+            Job::Submitted { targets, .. } => targets.as_slice(),
+            Job::Withdrawn { .. } => &[],
+        });
+        let targets: Vec<_> = targets.map(|t| t.derivation.drv_path().clone()).collect();
+        assert!(jobs.len() <= 1, "{case:?}");
+        assert_eq!(targets, case.targets, "{case:?}");
     }
 }
 
@@ -438,9 +495,8 @@ fn tags_replay_to_the_known_answer() {
     }
 }
 
-// Each host the newest declaration names reads as `locket status` shows it: its `Deploy` for that
-// declaration, the system it runs, its failed switch to its target since that `Deploy`, and its
-// phase.
+// Each host the newest declaration names reads as `locket status` shows it: the run that built its
+// system, the system it runs, its failed switch to its target, and its phase.
 #[test]
 fn hosts_replay_to_the_known_answer() {
     let replay = Replay::read();
@@ -461,7 +517,10 @@ fn hosts_replay_to_the_known_answer() {
             });
             (
                 name.clone(),
-                folds.deploy(host).map(|deploy| u64::from(deploy.offset)),
+                match folds.build(host) {
+                    Some(Building::Built { run, .. }) => Some(u64::from(run.offset)),
+                    _ => None,
+                },
                 offset(folds.running(host)),
                 offset(folds.failure(host)),
                 phase.unwrap_or_default(),
@@ -475,7 +534,7 @@ fn hosts_replay_to_the_known_answer() {
         .map(|case| {
             (
                 case.host.clone(),
-                case.deployed,
+                case.built,
                 case.running,
                 case.failure,
                 case.phase.clone(),
@@ -491,7 +550,7 @@ fn topology_replays_to_the_known_answer() {
     let folds = replay.folds(replay.decisions.at);
     let answers = &replay.decisions.topology;
     let declaration = folds.declaration.as_ref().expect("a declaration");
-    assert_eq!(u64::from(declaration.offset), 11);
+    assert_eq!(u64::from(declaration.offset), 18);
     let topology = declaration.payload.topology();
     let hosts: BTreeSet<Id<Host>> = topology.hosts().values().copied().collect();
     assert_eq!(hosts, answers.hosts);
