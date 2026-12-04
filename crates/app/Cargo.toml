@@ -42,12 +42,9 @@ wasmtime = { workspace = true, features = ["wave"] }
 wasmtime-wasi.workspace = true
 wasmtime-wasi-http.workspace = true
 
-# The handler's tests load the template's component from `test_utils`.
-[[test]]
-name = "handler"
-required-features = ["test-utils"]
-
 [dev-dependencies]
+# The handler's tests load the template's component from `test_utils`.
+app = { path = ".", features = ["test-utils"] }
 expect-test.workspace = true
 # The endpoint a test's blob store is served on.
 iroh.workspace = true

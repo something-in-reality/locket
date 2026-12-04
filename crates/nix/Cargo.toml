@@ -34,11 +34,8 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "time"] }
 tracing.workspace = true
 
-# The daemon's tests take their stores from `test_utils`.
-[[test]]
-name = "daemon"
-required-features = ["test-utils"]
-
 [dev-dependencies]
+# The daemon's tests take their stores from `test_utils`.
+nix = { path = ".", features = ["test-utils"] }
 trybuild.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt-multi-thread"] }
