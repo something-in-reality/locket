@@ -262,17 +262,13 @@ fn rekeyed_secret_opens_at_its_host_and_associated_data_alone() {
 }
 
 // Each host resolves its platform, its machine under its kind, its parts in import order, its
-// users' files and its class's state version; the locket its store hosts, its bucket and its
+// users' files and its class's state version; the locket its store hosts and its
 // identity.
 #[test]
 fn hosts_resolve_their_parts_files_and_machines() {
     let locket = open(&fixture()).expect("the fixture");
     assert_eq!(locket.name().as_str(), "dev");
     assert_eq!(locket.store(), ["dev-3", "local-server"].map(name));
-    assert_eq!(
-        locket.bucket().map(|bucket| bucket.kind.as_str()),
-        Some("google-cloud")
-    );
     let seed = known_root().child(&name("dev"));
     assert_eq!(locket.id(), seed.id());
     let log = seed.child(&name("dev-3")).open_log(locket.log());

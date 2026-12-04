@@ -2,7 +2,7 @@
 //! [`Driver`]s that hold the world to it.
 //!
 //! Evaluation states each host's [`Requirements`]; `build` gathers them, the locket's name and
-//! id, and each `machine` and `bucket` [`Table`], whose grammar is its kind's, into [`Required`].
+//! id, and each host's `machine` [`Table`], whose grammar is its kind's, into [`Required`].
 //! A [`Provider`] plans and applies the changes that hold its accounts to it, each [`Plan`]
 //! naming the [`Requirement`]s it satisfies ([`Required::unmet`] is what none does). A [`Driver`]
 //! observes, creates and reaches the machines of its kind; [`Existing`] is a machine's that

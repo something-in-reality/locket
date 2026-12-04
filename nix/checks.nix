@@ -1,6 +1,7 @@
 # The checks `nix flake check` builds, the build gate: clippy and the workspace's tests, through
-# crane, the dependency graph's bans, the formatting, and the evaluations of the core's modules
-# over declaration's fixture.
+# crane, the dependency graph's bans, the formatting, the evaluations of the core's modules over
+# declaration's fixture, and each module's own, `modules/<module>/nix/checks.nix`, a function of
+# `{ self, inputs, lib, pkgs }` to checks by name.
 { inputs, self, ... }:
 {
   perSystem =
@@ -44,6 +45,26 @@
       # The base system of this platform.
       base = compose (rendered "base" // { inherit system; });
 
+      # Each module's own checks.
+      modules =
+        let
+          entries = if builtins.pathExists ../modules then builtins.readDir ../modules else { };
+          checks = module: ../modules/${module}/nix/checks.nix;
+        in
+        lib.concatMapAttrs (
+          module: type:
+          lib.optionalAttrs (type == "directory" && builtins.pathExists (checks module)) (
+            import (checks module) {
+              inherit
+                self
+                inputs
+                lib
+                pkgs
+                ;
+            }
+          )
+        ) entries;
+
       # What `configuration.json` holds of `composed`, a system, less its inputs' revisions and
       # its sources' store paths: build/tests/composed/<host>/configuration.json, which
       # build::System reads.
@@ -69,6 +90,9 @@
           lib.filter (assertion: !assertion.assertion)
             (composed.extendModules { inherit modules; }).config.assertions
         );
+      # Whether `composed` writes its `configuration.json`, which every failed assertion refuses.
+      written =
+        composed: (builtins.tryEval (builtins.readFile composed.config.system.build.configuration)).success;
       # Whether `composed` with `module` evaluates its configuration.
       evaluates =
         composed: module:
@@ -94,6 +118,7 @@
           args
           // {
             cargoClippyExtraArgs = "--all-targets -- --deny warnings";
+            env = args.env // workspace.templateEnv;
           }
         );
         # The dependency graph deny.toml bans from: no ring.
@@ -111,6 +136,7 @@
             cargoNextestExtraArgs = "--no-tests=pass --ignore-default-filter --no-fail-fast";
             postCheck = "cargoWithProfile test --locked --doc";
             nativeBuildInputs = args.nativeBuildInputs ++ tools;
+            env = args.env // workspace.templateEnv;
           }
         );
       }
@@ -158,7 +184,12 @@
             ]
             [
               "opened units"
-              (web.locket.opened.units == [ "web" ])
+              (
+                web.locket.opened.units == [
+                  "builder"
+                  "web"
+                ]
+              )
             ]
             [
               "after the opener"
@@ -259,6 +290,32 @@
                 ]
               )
             ]
+            [
+              "builder"
+              (
+                let
+                  alone = fixture.dev-3.extendModules { specialArgs.systems.dev-3 = alone; };
+                in
+                refused alone [ ] == [
+                  "missing builder of platform `aarch64-linux` for host `dev-3`\nhelp: set `locket.builder.enable` on a host of that platform"
+                ]
+              )
+            ]
+            [
+              "gateway"
+              (
+                refused fixture.dev-5 [
+                  ../modules/gateway/nix/module.nix
+                  { locket.units.web.serves = lib.mkForce [ ]; }
+                ] == [
+                  "unit `web` of ingress `www.example.com` does not serve `locket/http/1`\nhelp: add it to `locket.units.web.serves`"
+                ]
+              )
+            ]
+            [
+              "configuration.json refuses"
+              (!written (fixture.dev-5.extendModules { modules = [ { locket.units.copy.service = "web"; } ]; }))
+            ]
           ];
 
         # Each host installs its locket's membership, and the first store host alone holds the log.
@@ -281,9 +338,10 @@
             ]
           ];
 
-        # The Mac composes through nix-darwin: its configuration holds no unit, its users' homes
-        # are below /Users, and launchd runs the launcher as root, whose child is `locket-daemon`,
-        # logging to /Library/Logs.
+        # The Mac composes through nix-darwin: it is the builder of its platform, the unit
+        # `builder`, which launchd runs on the credential the daemon places; launchd runs the
+        # launcher as root, whose child is `locket-daemon`, logging to /Library/Logs; and its
+        # users' homes are below /Users.
         darwin =
           let
             laptop = fixture.laptop.config;
@@ -312,14 +370,36 @@
               (daemon.StandardErrorPath == "/Library/Logs/locket.log")
             ]
             [
-              "units"
-              (composed.laptop.units == { })
+              "builder"
+              (composed.laptop.units.builder.service == "locket-builder")
+            ]
+            [
+              "builder's credential"
+              (lib.hasInfix "--credential '/Library/Application Support/locket/secrets/units/builder'" (
+                lib.last laptop.launchd.daemons.locket-builder.serviceConfig.ProgramArguments
+              ))
+            ]
+            [
+              "refused without a builder"
+              (
+                let
+                  alone = fixture.laptop.extendModules {
+                    modules = [ { locket.builder.enable = lib.mkForce false; } ];
+                    specialArgs.systems.laptop = alone;
+                  };
+                in
+                refused alone [ ] == [
+                  "missing builder of platform `aarch64-darwin` for host `laptop`\nhelp: set `locket.builder.enable` on a host of that platform"
+                ]
+                && !written alone
+              )
             ]
             [
               "homes"
               (laptop.users.users.dyl.home == "/Users/dyl")
             ]
           ];
-      };
+      }
+      // lib.optionalAttrs (system == "aarch64-linux") modules;
     };
 }

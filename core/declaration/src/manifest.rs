@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 
 use identity::{Name, RelayUrl, file};
 use nix::{FileSystemObject, FlakeRef};
-use provider::Table;
 use serde::de::{SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
@@ -202,8 +201,6 @@ pub(crate) struct Locket {
     /// hosts.
     #[serde(default)]
     pub(crate) modules: Vec<ModuleName>,
-    /// The object storage behind the blob store, placed by the provider of its kind.
-    pub(crate) bucket: Option<Table>,
 }
 
 impl Document {
@@ -497,26 +494,21 @@ mod tests {
     }
 
     // `[locket]` states the inputs, the relay, a state version per class the locket has, its own
-    // modules, and its bucket under a kind.
+    // modules.
     #[test]
-    fn locket_states_inputs_versions_modules_and_bucket() {
+    fn locket_states_inputs_versions_and_modules() {
         let base = with("store = [\"a\"]");
         let text = base.replacen(
             "[roles]",
             "relay = \"https://relay.example.org\"\n\
              state-version = { nixos = \"26.11\", darwin = 6 }\n\
-             modules = [\"zones\"]\n\
-             bucket = { google-cloud = { project = \"acme\" } }\n[roles]",
+             modules = [\"zones\"]\n[roles]",
             1,
         );
         let locket = parse(&text).expect("the locket").locket;
         assert_eq!(
             locket.relay.as_ref().map(|relay| relay.as_str()),
             Some("https://relay.example.org/")
-        );
-        assert_eq!(
-            locket.bucket.map(|bucket| bucket.kind).as_deref(),
-            Some("google-cloud")
         );
         let mut rendered = String::new();
         for (from, to) in [

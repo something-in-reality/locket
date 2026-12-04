@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 
 use identity::{Credential, Id, Name, Names, Root, Sealed, Seed};
 use nix::{FileSystemObject, FlakeRef};
-use provider::Table;
 use zeroize::Zeroizing;
 
 use crate::accounts::Accounts;
@@ -45,7 +44,6 @@ pub struct Locket {
     nix_darwin: Option<FlakeRef>,
     modules: Vec<String>,
     store: Vec<Name>,
-    bucket: Option<Table>,
     hosts: BTreeMap<Name, Host>,
     secrets: Vec<Secret>,
     log: Sealed,
@@ -120,7 +118,6 @@ impl Locket {
                 .modules()
                 .flat_map(|import| imports[import].modules.iter().cloned())
                 .collect(),
-            bucket: declared.bucket.clone(),
             store,
             hosts,
             secrets,
@@ -187,12 +184,6 @@ impl Locket {
     #[must_use]
     pub fn store(&self) -> &[Name] {
         &self.store
-    }
-
-    /// Returns `[locket] bucket`, the object storage behind the blob store, under its kind.
-    #[must_use]
-    pub fn bucket(&self) -> Option<&Table> {
-        self.bucket.as_ref()
     }
 
     /// Returns the log's seed sealed to the first `store` host.

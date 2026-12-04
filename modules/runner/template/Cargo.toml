@@ -1,0 +1,23 @@
+[package]
+name = "app-template"
+version = "0.1.0"
+edition = "2024"
+
+# The component: `component.wasm`, built for `wasm32-wasip3`. Its logic is plain functions, which
+# `cargo test` tests on this machine's own target.
+# A repository of its own, in no workspace.
+[workspace]
+
+[lib]
+name = "component"
+crate-type = ["cdylib"]
+
+[dependencies]
+http = "1"
+# A request's body, read whole.
+http-body-util = "0.1"
+# WASI 0.3's bindings: the `wasi:http/service` world this component exports, and its requests and
+# responses as `http`'s types.
+wasip3 = { version = "0.10", features = ["http-compat"] }
+# The bindings of `wit/world.wit`: `wasi:keyvalue` imported, and its watcher exported.
+wit-bindgen = { version = "0.63", default-features = false, features = ["macros", "realloc", "std"] }

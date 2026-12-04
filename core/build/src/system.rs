@@ -362,7 +362,11 @@ mod tests {
         let builder = composed("local-server");
         assert_eq!(builder.units.len(), 1);
         let laptop = composed("laptop");
-        assert!(laptop.units.is_empty() && laptop.mounts.is_empty());
+        assert_eq!(
+            laptop.units[&"builder".parse::<Name>().expect("a name")].service,
+            "locket-builder"
+        );
+        assert!(laptop.mounts.is_empty());
     }
 
     // Each change between two systems reads as a few words: a unit regranted, a part moved, an
