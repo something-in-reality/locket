@@ -1057,6 +1057,18 @@ mod tests {
                 .expect("the store's end");
         }
 
+        /// Waits until the running store holds `leader`'s log, its id and its records to `end`.
+        /// The store takes the id once it has discarded another log's records.
+        async fn copies(&self, leader: &Node, end: Offset) {
+            let (store, id) = (&self.server().store, leader.server().store.id());
+            let mut ends = store.end();
+            let held = ends.wait_for(|held| *held == end && store.id() == id);
+            tokio::time::timeout(WAIT, held)
+                .await
+                .unwrap_or_else(|_| panic!("host {} copies {end} within {WAIT:?}", self.seed))
+                .expect("the store's end");
+        }
+
         /// Returns every record the running store holds, with its topic.
         async fn records(&self) -> Vec<(Topic, Record<Vec<u8>>)> {
             let store = &self.server().store;
@@ -1374,9 +1386,8 @@ mod tests {
         a.start().await;
         commit(&writer, &Note(2)).await;
         reached(fold, &[0, 2]).await;
-        b.holds(Offset::from(2)).await;
-        let copied = b.records().await;
-        assert_eq!(copied, a.records().await);
+        b.copies(&a, Offset::from(2)).await;
+        assert_eq!(b.records().await, a.records().await);
         a.stop().await;
         b.stop().await;
     }
