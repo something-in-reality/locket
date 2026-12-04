@@ -478,7 +478,6 @@ impl<'a> Deploy<'a> {
             self.evaluate,
             self.locket,
             &driven,
-            &plan.against,
             &mut daemon,
             &live,
             table,

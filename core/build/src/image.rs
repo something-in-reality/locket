@@ -29,9 +29,8 @@ struct Partition {
 /// bounds, read from systemd-repart's description when the image is built.
 ///
 /// [`Evaluate::base_image`](crate::Evaluate::base_image) evaluates the base image of a host's
-/// platform, which every host a driver makes boots, and [`Evaluate::image`](crate::Evaluate::image)
-/// the host's own, which the first store host of a locket with no log boots;
-/// [`Derivation::build`](nix::Derivation::build) builds either.
+/// platform, which every host a driver makes boots, and
+/// [`Derivation::build`](nix::Derivation::build) builds it.
 ///
 /// # Examples
 ///

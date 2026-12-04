@@ -4,10 +4,8 @@
 //!
 //! A machine a driver creates boots the base image of its host's platform, stamped with the
 //! host's credential ([`provider::Boot`]), and converges from the log: its daemon joins, and its
-//! builder builds its system once the newest `Declaration` names it a builder. The first store
-//! host of a locket whose log holds no `Declaration` boots its own system's image instead: no log
-//! answers before it, nor the relay its edge serves, so nothing could reach it to converge. This
-//! machine builds each image through nix's daemon before anything changes.
+//! builder builds its system once the newest `Declaration` names it a builder. This machine
+//! builds each image through nix's daemon before anything changes.
 
 use std::collections::BTreeMap;
 
@@ -20,7 +18,6 @@ use nix::{Building, Daemon, Platform};
 use provider::{Action, Boot, Change, Driver, Image, Machines, Required, Stage};
 use tempfile::TempDir;
 
-use crate::plan::Against;
 use crate::provide;
 use crate::render::{self, Help, Live, Mark, Table};
 
@@ -60,10 +57,9 @@ fn failed(host: &Name, platform: Platform) -> anyhow::Error {
     Help::new(message, help).into()
 }
 
-/// Builds the image each machine `driven` creates or replaces boots, of `locket` as `evaluate`
-/// evaluates it, through nix's `daemon`: the base image of its platform, or, for the first store
-/// host while `against` holds no `Declaration`, its own. Each shows a bar in `live`'s `table`
-/// while it evaluates and builds.
+/// Builds the image each machine `driven` creates or replaces boots, the base image of its
+/// platform as `evaluate` evaluates it for `locket`, through nix's `daemon`. Each shows a bar in
+/// `live`'s `table` while it evaluates and builds.
 ///
 /// # Errors
 ///
@@ -72,13 +68,11 @@ pub(crate) async fn images(
     evaluate: &dyn Evaluate,
     locket: &Locket,
     driven: &Driven<'_>,
-    against: &Against,
     daemon: &mut Daemon,
     live: &Live,
     table: Table,
 ) -> Result<Images> {
     let dir = tempfile::tempdir().context("failed to create a directory for the images")?;
-    let own = boots_own(locket, against);
     let mut images = BTreeMap::new();
     for (_, name, change) in driven.changes().filter(|(_, _, change)| boots(change)) {
         let host = locket.host(name)?;
@@ -87,13 +81,9 @@ pub(crate) async fn images(
             &change.object.as_str().into(),
             "evaluating its image",
         );
-        let (derivation, phase) = match own == Some(name) {
-            true => (evaluate.image(host).await, "building its own image"),
-            false => (evaluate.base_image(host).await, "building the base image"),
-        };
         let failed = || failed(name, host.system());
-        let derivation = derivation.with_context(failed)?;
-        bar.phase(phase);
+        let derivation = evaluate.base_image(host).await.with_context(failed)?;
+        bar.phase("building the base image");
         let link = dir.path().join(name.as_str());
         let mut shown = Shown::default();
         let built = derivation.build(daemon, &link, |building| bar.step(&shown.with(building)));
@@ -106,15 +96,6 @@ pub(crate) async fn images(
         images.insert(name.clone(), image);
     }
     Ok(Images { _dir: dir, images })
-}
-
-/// Returns the host of `locket` that boots its own system's image: its first store host, while
-/// `against` holds no `Declaration`.
-pub(crate) fn boots_own<'l>(locket: &'l Locket, against: &Against) -> Option<&'l Name> {
-    locket
-        .store()
-        .first()
-        .filter(|_| against.newest().is_none())
 }
 
 /// What an image's bar shows of its build: the derivations built of those to build, and the

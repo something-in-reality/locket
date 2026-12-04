@@ -141,11 +141,6 @@ impl Evaluate for Fake {
         })
     }
 
-    async fn image(&self, host: &Host) -> build::Result<Derivation<build::Image>> {
-        let name = format!("image-{}", host.name());
-        Ok(self.store.derivation(&name, Ok(name.clone())))
-    }
-
     async fn base_image(&self, host: &Host) -> build::Result<Derivation<build::Image>> {
         Ok(self
             .store
@@ -591,19 +586,6 @@ async fn machine_changes_print_beside_their_hosts_and_a_provider_in_its_own_sect
     }
     let again = machines::plan(&linked.drivers, &declared.required).await;
     assert_eq!(again.changes().count(), 0);
-}
-
-// The first store host boots its own image while the log holds no `Declaration`, whether or not
-// it answered; once it holds one, every host boots the base image.
-#[tokio::test]
-async fn the_first_store_host_boots_its_own_image_until_the_log_holds_a_declaration() {
-    let planned = Planned::new(&[("a", ""), ("b", "")]);
-    let declared = planned.declared().await;
-    let record = planned.record(&declared);
-    let own = |against| machines::boots_own(&planned.locket, &against).cloned();
-    assert_eq!(own(Against::Nothing), Some(name("a")));
-    assert_eq!(own(Against::Newest(None)), Some(name("a")));
-    assert_eq!(own(Against::Newest(Some(record))), None);
 }
 
 // A run reads the consoles of the machines it created, updated or replaced, and of no other.
