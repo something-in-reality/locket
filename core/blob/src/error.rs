@@ -36,18 +36,6 @@ pub enum Error {
         /// What iroh-blobs' downloader refused.
         source: Box<dyn std::error::Error + Send + Sync>,
     },
-    /// A peer's store refused or failed to keep content under a prefix ([`Store::tag_at`]).
-    ///
-    /// [`Store::tag_at`]: crate::Store::tag_at
-    #[error("failed to tag under `{prefix}` at `{store}`")]
-    Tag {
-        /// The peer's store.
-        store: EndpointId,
-        /// The prefix.
-        prefix: log::Prefix,
-        /// Its answer, or what the exchange failed at.
-        source: Box<dyn std::error::Error + Send + Sync>,
-    },
     /// Content has no provider other than the caller.
     #[error("no provider for `{}` besides this endpoint", content.hash)]
     NoProvider {
@@ -68,9 +56,6 @@ pub enum Error {
         /// The bytes free on the disk.
         available: u64,
     },
-    /// A consumer's record of what it keeps is not one.
-    #[error("failed to read a kept record")]
-    Record(#[source] identity::Error),
     /// The free space of the blob store's disk cannot be read.
     #[error("failed to read the free space of `{}`", path.display())]
     Disk {
@@ -85,8 +70,8 @@ impl Error {
     /// Returns whether the operation may succeed if retried as it is.
     ///
     /// A provider not reached, or not serving the content yet, is transient: the content may be
-    /// served later. A failure of this host's own store or disk, a disk without room, a bad
-    /// record and a refused tag stand until someone changes them.
+    /// served later. A failure of this host's own store or disk, and a disk without room, stand
+    /// until someone changes them.
     #[must_use]
     pub fn is_transient(&self) -> bool {
         match self {
@@ -94,11 +79,7 @@ impl Error {
             | Error::Unserved { .. }
             | Error::Fetch { .. }
             | Error::NoProvider { .. } => true,
-            Error::Store(_)
-            | Error::Full { .. }
-            | Error::Disk { .. }
-            | Error::Record(_)
-            | Error::Tag { .. } => false,
+            Error::Store(_) | Error::Full { .. } | Error::Disk { .. } => false,
         }
     }
 }
