@@ -372,9 +372,18 @@ pub(crate) mod tests {
         FlakeRef::from(format!("path:{}", dir.display()))
     }
 
+    /// Opens a copy of declaration's fixture in `dir`, where its flake keeps its lock.
+    fn copied(dir: &Path) -> Locket {
+        let top = dir.join("fixture");
+        copy(&fixture(), &top);
+        Locket::open(top.join("chain/dev.toml"), &known_root()).expect("the fixture")
+    }
+
     /// The fixture's flake, with the source [`source`] writes in `dir`.
     async fn flake<'a>(daemon: &mut Daemon, locket: &'a Locket, dir: &Path) -> Flake<'a> {
-        let flake = Flake::new(daemon, locket, &source(dir)).await;
+        let source = dir.join("source");
+        fs::create_dir_all(&source).expect("a directory");
+        let flake = Flake::new(daemon, locket, &self::source(&source)).await;
         flake.expect("the fixture's flake")
     }
 
@@ -391,7 +400,7 @@ pub(crate) mod tests {
     async fn the_fixture_evaluates_through_its_flake() {
         let mut daemon = Daemon::connect(Daemon::SOCKET).await.expect("the daemon");
         let dir = tempfile::tempdir().expect("a directory");
-        let locket = fixture_declaration();
+        let locket = copied(dir.path());
         let flake = flake(&mut daemon, &locket, dir.path()).await;
         let configuration = async |host: &str| {
             let host = locket.host(&name(host)).expect("the host");
@@ -462,7 +471,7 @@ pub(crate) mod tests {
     async fn evaluation_refuses_what_the_types_cannot() {
         let mut daemon = Daemon::connect(Daemon::SOCKET).await.expect("the daemon");
         let dir = tempfile::tempdir().expect("a directory");
-        let locket = fixture_declaration();
+        let locket = copied(dir.path());
         let flake = flake(&mut daemon, &locket, dir.path()).await;
         let prefix = r#"{ locket.units.web.append = lib.mkForce [ "Web/" ]; }"#;
         expect!["error: invalid prefix `Web/` of unit `web`: expected names joined by `/`, each lowercase letters, digits and `-`"].assert_eq(&refused(&flake, prefix, false).await);
