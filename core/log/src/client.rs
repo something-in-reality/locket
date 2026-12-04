@@ -108,12 +108,6 @@ impl Log {
         ))
     }
 
-    /// Returns the client of the log of the one store `host`, reached through `client`.
-    #[cfg(test)]
-    pub(crate) fn from_client(client: irpc::Client<Protocol>, host: EndpointId) -> Log {
-        Log::with(Stores::new(None, Some((host, client)), vec![host]))
-    }
-
     /// Returns the client of the log of `stores`, read from its first record, bounded by
     /// [`ANSWER`].
     fn with(stores: Stores) -> Log {
@@ -145,6 +139,14 @@ impl Log {
             timeout,
             ..self.clone()
         }
+    }
+
+    /// Returns whether the log is away, as this client finds it: `true` once it has answered
+    /// none of the client's commits and subscriptions for [`ANSWER`], and `false` once it answers
+    /// again. While it is away, folds hold what they read and commits fail.
+    #[must_use]
+    pub fn away(&self) -> watch::Receiver<bool> {
+        self.outage.away.subscribe()
     }
 
     /// Returns a writer of batches to the log.
@@ -322,29 +324,20 @@ fn refusal(server: EndpointId, error: &irpc::Error) -> Option<Error> {
     })
 }
 
-/// The log's outage as one client sees it.
+/// The log's outage as one client sees it: since when the log has answered nothing, and whether
+/// that has reached [`ANSWER`].
 #[derive(Debug)]
 struct Outage {
-    unanswered: Mutex<Unanswered>,
-    /// Each change of whether the log is away, in order.
-    #[cfg(test)]
-    changes: Mutex<Vec<bool>>,
-}
-
-/// Since when the log has answered nothing, and whether that has reached [`ANSWER`].
-#[derive(Debug, Default)]
-struct Unanswered {
-    since: Option<Instant>,
-    away: bool,
+    since: Mutex<Option<Instant>>,
+    away: watch::Sender<bool>,
 }
 
 impl Outage {
     /// Returns the outage of a log, answering until a writer or fold finds otherwise.
     fn new() -> Self {
         Outage {
-            unanswered: Mutex::default(),
-            #[cfg(test)]
-            changes: Mutex::default(),
+            since: Mutex::default(),
+            away: watch::Sender::new(false),
         }
     }
 
@@ -354,11 +347,11 @@ impl Outage {
     /// Returns the time left until then, which bounds the caller's next wait, so the outage is
     /// noted when it reaches [`ANSWER`].
     fn lost(&self) -> Option<Duration> {
-        let mut unanswered = self.unanswered();
-        let since = *unanswered.since.get_or_insert_with(Instant::now);
+        let mut since = self.since();
+        let since = *since.get_or_insert_with(Instant::now);
         let remaining = ANSWER.saturating_sub(since.elapsed());
         if remaining.is_zero() {
-            self.set(&mut unanswered, true);
+            self.set(true);
             return None;
         }
         Some(remaining)
@@ -366,25 +359,25 @@ impl Outage {
 
     /// Notes that the log answered, which ends its outage.
     fn answered(&self) {
-        let mut unanswered = self.unanswered();
-        unanswered.since = None;
-        self.set(&mut unanswered, false);
+        let mut since = self.since();
+        *since = None;
+        self.set(false);
     }
 
-    /// Returns the outage's state, locked.
-    fn unanswered(&self) -> MutexGuard<'_, Unanswered> {
-        self.unanswered
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+    /// Returns since when the log has answered nothing, locked while the caller sets whether it
+    /// is away.
+    fn since(&self) -> MutexGuard<'_, Option<Instant>> {
+        self.since.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Sets whether the log is `away`, logging each change.
-    fn set(&self, unanswered: &mut Unanswered, away: bool) {
-        if std::mem::replace(&mut unanswered.away, away) == away {
+    fn set(&self, away: bool) {
+        if !self
+            .away
+            .send_if_modified(|held| std::mem::replace(held, away) != away)
+        {
             return;
         }
-        #[cfg(test)]
-        self.changes.lock().expect("the changes").push(away);
         if away {
             warn!(
                 "the log has not answered for {ANSWER:?}; folds hold what they read, and appends \
@@ -876,19 +869,35 @@ mod tests {
         const TOPIC: Topic = Topic::from_static("note");
     }
 
-    /// Returns a log's client and the queue of its requests, which the test answers or leaves.
+    /// Returns the client of a log of one store, reached in process, and the queue of its
+    /// requests, which the test answers or leaves.
     fn log() -> (Log, Receiver<Message>) {
         let (requests, queued) = channel(64);
         let host = identity::SecretKey::from_bytes(&[2; 32]).public();
+        let store = (host, irpc::Client::local(requests));
         (
-            Log::from_client(irpc::Client::local(requests), host),
+            Log::with(Stores::new(None, Some(store), vec![host])),
             queued,
         )
     }
 
-    /// Returns each change of whether `log` is away, in order.
-    fn changes(log: &Log) -> Vec<bool> {
-        log.outage.changes.lock().expect("the changes").clone()
+    /// Returns each change of whether `log` is away from now on, recorded as it happens.
+    fn changes(log: &Log) -> Arc<Mutex<Vec<bool>>> {
+        let changes = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&changes);
+        let mut away = log.away();
+        tokio::spawn(async move {
+            while away.changed().await.is_ok() {
+                let away = *away.borrow_and_update();
+                recorded.lock().expect("the changes").push(away);
+            }
+        });
+        changes
+    }
+
+    /// Returns the changes `changes` recorded so far.
+    fn seen(changes: &Mutex<Vec<bool>>) -> Vec<bool> {
+        changes.lock().expect("the changes").clone()
     }
 
     // A commit to a log that takes the request and answers nothing, as one whose store has
@@ -937,6 +946,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn subscription_the_log_opens_and_ends_backs_off() {
         let (log, mut queued) = log();
+        let changes = changes(&log);
         let subscriptions = Arc::new(AtomicUsize::new(0));
         let counted = Arc::clone(&subscriptions);
         tokio::spawn(async move {
@@ -956,7 +966,7 @@ mod tests {
             subscriptions < 40,
             "{subscriptions} subscriptions in 10 min"
         );
-        assert_eq!(changes(&log), [true]);
+        assert_eq!(seen(&changes), [true]);
         assert!(folded.borrow().is_empty());
     }
 
@@ -992,6 +1002,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn client_says_once_per_outage_that_its_log_is_away_and_answers_again() {
         let (log, queued) = log();
+        let changes = changes(&log);
         let answering = Arc::new(AtomicBool::new(true));
         answer(
             queued,
@@ -1006,18 +1017,18 @@ mod tests {
         answering.store(false, Ordering::SeqCst);
         tokio::time::sleep(ANSWER + Duration::from_secs(3)).await;
         let away = [true];
-        assert_eq!(changes(&log), away);
+        assert_eq!(seen(&changes), away);
         let committed = log.writer().commit(Batch::new().put(&Note(1))).await;
         assert!(
             matches!(committed, Err(Error::TimedOut { .. })),
             "{committed:?}"
         );
         tokio::time::sleep(ANSWER * 10).await;
-        assert_eq!(changes(&log), away);
+        assert_eq!(seen(&changes), away);
 
         answering.store(true, Ordering::SeqCst);
         tokio::time::sleep(ANSWER * 2).await;
-        assert_eq!(changes(&log), [true, false]);
+        assert_eq!(seen(&changes), [true, false]);
         for fold in folds {
             assert!(fold.borrow().is_empty());
         }
@@ -1028,6 +1039,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn fold_without_a_timeout_outlasts_a_log_that_does_not_answer_and_says_so_once() {
         let (log, queued) = log();
+        let changes = changes(&log);
         let answering = Arc::new(AtomicBool::new(false));
         let record = Record {
             offset: Offset::default(),
@@ -1046,7 +1058,7 @@ mod tests {
         let waited = tokio::time::timeout(ANSWER * 10, &mut folding).await;
         assert!(waited.is_err(), "the fold waits for the log past its bound");
         let away = [true];
-        assert_eq!(changes(&log), away);
+        assert_eq!(seen(&changes), away);
 
         answering.store(true, Ordering::SeqCst);
         let folded = tokio::time::timeout(ANSWER * 2, folding)
@@ -1055,6 +1067,6 @@ mod tests {
             .expect("the fold");
         assert_eq!(folded.borrow().len(), 1);
         tokio::time::sleep(Duration::from_secs(1)).await;
-        assert_eq!(changes(&log), [true, false]);
+        assert_eq!(seen(&changes), [true, false]);
     }
 }
