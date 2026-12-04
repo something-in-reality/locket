@@ -342,10 +342,10 @@ takes it and appends its outcome. A builder is a host that sets `locket.builder.
 or a Mac, and builds for its own platform; a `Declaration` with a host whose platform no builder
 has is refused, as is a job for such a platform. No host builds outside a job.
 
-The blob store has one backend, written over `object_store`: each store host's configuration
-gives it a URL, a directory of its disk or a bucket it requires with `locket.requires.buckets`,
-and nothing else in the locket tells which. A blob arriving in parts is kept in a scratch
-directory until it is whole. Until that backend lands the store is iroh-blobs' own on the disk. A host's journal entries of the locket's units reach the locket
+The blob store is iroh-blobs' own store on a store host's disk, sized by the machine's table. A
+bucket is a backup: a service on the store host copies the log's and the blob store's directories
+to a bucket it requires with `locket.requires.buckets`. A store backed by a bucket is iroh-blobs'
+to provide (its issue 163); locket writes no store backend. A host's journal entries of the locket's units reach the locket
 one way, forwarded to `diagnostic`, which `locket logs` reads; no protocol queries a journal.
 The log has two roles, leader and replica: the `Declaration` that names a new first store host is
 the last record the old leader accepts, and the replica it names leads once it holds that record.
