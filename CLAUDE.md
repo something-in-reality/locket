@@ -448,7 +448,7 @@ core/net/           a principal's endpoint from its credential, `Alpn`, `Admit`,
 core/ssh/           SSH over a stream on a net endpoint: keys a seed derives, sshd per connection, the client session
 core/nix/           the nix daemon's protocol, evaluation, flakes, profiles, a Mac's switch
 core/log/           the log's client (writer, fold, `Table`) and its server on fjall, asking an `Authorizer`; `Topic`, `Prefix`, `Entry`
-core/blob/          the blob store over iroh-blobs: fetch, per-consumer tags under a `Prefix`, pull only, the tag protocol
+core/blob/          the blob store over iroh-blobs: fetch, pull only, and keeping what the log names (`Content`, `Kept`)
 core/control/       the control plane's state: the records, the topology with units and grants, admission, jobs, the folds and decisions
 core/closure/       a nix closure as a hash sequence: added from nix's store, installed into it
 core/client/        a unit's place in the locket: its endpoint from its credential, its fold of `declaration`, the log, its blob store
@@ -604,7 +604,7 @@ whose disk was is unchanged, so the key may stay or go once the host runs.
 A snapshot is crash-consistent: the disk as a power cut would leave it (Hyperdisk takes no
 guest flush). Each store on it recovers as from a crash: the log holds every batch it
 acknowledged (each commit syncs); the blob store is consistent and may lack recent blobs, which
-the log's tags fetch again from other holders; Stalwart's RocksDB recovers a
+it fetches again as the log names them; Stalwart's RocksDB recovers a
 consistent prefix that may lack mail accepted in the seconds before.
 
 ## The log
@@ -719,7 +719,6 @@ job.
 | The log | `locket/log/1` (`log::ALPN`) | Every store host, at its own id; the leader takes appends | Endpoints admission admits, each request by `control::Admission` |
 | Admission | `locket/admission/1` (`control::admission::ALPN`) | Every endpoint of the locket | Any peer: an operator presents the locket's signature |
 | Blobs | `blob::ALPN`, iroh-blobs' own | Every host; pull only | Endpoints admission admits |
-| Tags | `locket/tag/1` (`blob::TAG`) | A store host | A unit, under its granted prefixes |
 | HTTP for an ingress name | `locket/http/1` (`gateway::HTTP`) | The unit the name's ingress states; `runner` (`runner::ALPN`) for an app | Any principal, by the unit's grant; the edge forwards to it |
 | TCP for an ingress port | `locket/tcp/1` (`gateway::TCP`) | The unit `gateway` of a host with a TCP ingress, not the edge | The edge's unit `gateway` alone |
 | SSH | `locket/ssh/1` | Every host (`ssh::Server`) | Endpoints admission admits |
@@ -732,6 +731,17 @@ the content's verified sizes and writes nothing unless the disk has room for it 
 (`blob::Error::Full`). A peer waiting for a host to hold a blob (`blob::Store::await_completion`),
 as `deploy` waits for its closures and an app's producer for the blobs its outputs name, sees it
 held once that host's disk holds it whole.
+
+A blob is kept while the log names it. An entry of a topic with the segment `blobs`
+(`<prefix>/blobs/<name>`) names its value, a `blob::Content` (a hash and its format), provided by
+its author; the core's records name the closure of each build of the newest `Declaration`,
+provided by its operator, and each closure a run built of one, provided by its builder
+(`control::fold::Ref::blobs`). A store host's daemon folds every record of its own copy of the
+log (`log::server::Server::records`) into a `blob::Kept` (`Kept::insert_record`), adds the core's,
+keeps exactly that as one iroh-blobs tag per name (`blob::Store::keep`), and fetches each content
+from its provider; iroh-blobs' own collector deletes what no tag or temporary tag holds, a hash
+sequence's tag holding every blob it lists. A blob added and not yet named is held for
+`blob::UNNAMED` (`blob::Store::keep_unnamed`), in which a store host fetches it.
 
 ### SSH
 
@@ -775,9 +785,10 @@ implement or its options do not grant, naming the import.
   backoff unless the runner's fold of `<app>` then holds its position; if the log stored it and
   the fold has not received it, the entry's writes are committed twice, `increment`s adding again.
 - Files: `wasi:blobstore@0.2.0-draft`, its values streamed through `wasi:io` 0.2. Container `c`
-  of app `a` is the table of topic `a/blobs/c`, each object's entry its content's hash, size and
-  time of writing; each store host keeps a container's contents under its topic, tagged before
-  the entry names them. A watcher's writes to a container are not committed with its position.
+  of app `a` is the table of topic `a/blobs/c`, each object's entry its `blob::Content`, which
+  each store host keeps while the entry names it, fetched from the runner. An object's size is its
+  blob's; its time of writing is not kept and reads as 0. A watcher's writes to a container are not
+  committed with its position.
 - A request's body is at most `runner::BODY`, 16 MiB; an object at most its app's memory.
 - stdout and stderr are lines to the journal with the field `app`.
 
