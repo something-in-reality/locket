@@ -1,6 +1,8 @@
 # locket.google-cloud: the Google Cloud project that holds the buckets a host requires
 # (`locket.requires.buckets`), and what each service that writes one needs in its environment to
-# write it through workload identity federation. Inert until `project` is set.
+# write it through workload identity federation. The project is the one the host's machine of kind
+# `google-cloud` runs in, or else the one the locket's machines of that kind run in, read through
+# `systems`, as the accounts module places the bucket; with none, or several, the module is inert.
 #
 # Each bucket `<name>` is `<project>-<locket>-<host>-<name>`, its one member the federated principal
 # of the subject `<host>-<name>` of the locket's workload identity pool `locket-<locket>`, whose
@@ -12,16 +14,36 @@
   config,
   lib,
   pkgs,
+  systems,
   ...
 }:
 let
   inherit (lib) mkOption types;
   cfg = config.locket.google-cloud;
+  machine =
+    system: (if system.locket.machine == null then { } else system.locket.machine).google-cloud or null;
+  own = machine config;
+  projects = lib.unique (
+    lib.concatMap (
+      system:
+      let
+        found = machine system.config;
+      in
+      lib.optional (found != null) found.project
+    ) (lib.attrValues systems)
+  );
+  project =
+    if own != null then
+      own.project
+    else if lib.length projects == 1 then
+      lib.head projects
+    else
+      null;
   host = config.locket.name;
   locket = config.locket.membership.name;
   requires = config.locket.requires.buckets;
   facts = name: rec {
-    bucket = "${cfg.project}-${locket}-${host}-${name}";
+    bucket = "${project}-${locket}-${host}-${name}";
     subject = "${host}-${name}";
     audience = "//iam.googleapis.com/projects/${toString cfg.number}/locations/global/workloadIdentityPools/locket-${locket}/providers/${subject}";
   };
@@ -45,9 +67,10 @@ in
   options.locket.google-cloud = {
     project = mkOption {
       type = types.nullOr types.str;
-      default = null;
-      example = "acme-infra";
-      description = "The project that holds the host's buckets: the project of `[locket] bucket = { google-cloud = { project } }`, or else the one project of `accounts/google-cloud/`.";
+      readOnly = true;
+      default = project;
+      defaultText = "the project of the host's machine of kind `google-cloud`, or else the one project of the locket's machines of that kind";
+      description = "The project that holds the host's buckets.";
     };
     number = mkOption {
       type = types.ints.positive;
@@ -84,7 +107,7 @@ in
     };
   };
 
-  config = lib.mkIf (cfg.project != null) {
+  config = lib.mkIf (cfg.project != null && requires != { }) {
     assertions = [
       {
         assertion = lib.length services == lib.length (lib.unique services);
