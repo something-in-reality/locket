@@ -12,9 +12,10 @@
 //! principal fetches the unit's blobs; and a principal reaches a protocol the unit accepts only
 //! where the unit's grant serves it.
 //!
-//! The unit's blob store is in memory: content the unit adds is pulled by the store host it tags
-//! the content at ([`blob::Store::tag_at`]), a store host of the topology, and content it fetches
-//! comes from the topology's providers ([`control::Topology::providers`]).
+//! The unit's blob store is in memory, or on disk in a directory the unit names
+//! ([`Builder::blobs`]): content the unit adds is pulled by the store host it tags the content at
+//! ([`blob::Store::tag_at`]), a store host of the topology, and content it fetches comes from the
+//! topology's providers ([`control::Topology::providers`]).
 //!
 //! # Removal
 //!
@@ -99,6 +100,7 @@ impl Client {
         Builder {
             credential,
             protocols: Vec::new(),
+            blobs: None,
             #[cfg(feature = "test-utils")]
             loopback: None,
         }
@@ -155,6 +157,7 @@ impl Client {
 pub struct Builder {
     credential: Credential<Unit>,
     protocols: Vec<(Alpn, Box<dyn DynProtocolHandler>)>,
+    blobs: Option<PathBuf>,
     #[cfg(feature = "test-utils")]
     loopback: Option<net::Loopback>,
 }
@@ -165,6 +168,15 @@ impl Builder {
     pub fn accept(mut self, alpn: Alpn, handler: impl ProtocolHandler) -> Builder {
         self.protocols.push((alpn, handler.into()));
         self
+    }
+
+    /// Keeps the unit's blob store on disk in `dir` ([`blob::Store::open`]), whose collector
+    /// takes what no tag of the unit keeps, in place of memory.
+    pub fn blobs(self, dir: impl Into<PathBuf>) -> Builder {
+        Builder {
+            blobs: Some(dir.into()),
+            ..self
+        }
     }
 
     /// Binds on `network` alone, as [`net::Builder::loopback`] does.
@@ -182,6 +194,7 @@ impl Builder {
     /// # Errors
     ///
     /// - [`Error::Bind`] if the endpoint cannot bind.
+    /// - [`Error::Blobs`] if the blob store on disk cannot be opened.
     /// - [`Error::Log`] if the log refuses the fold, as of an endpoint no `Declaration` names, or
     ///   does not answer.
     /// - [`Error::Undeclared`] if the newest `Declaration` does not name the unit.
@@ -212,7 +225,12 @@ impl Builder {
         };
         let (topology, receiver) = watch::channel(topology);
         tokio::spawn(follow(declarations, admission.clone(), topology));
-        let blobs = blob::Store::memory(&endpoint);
+        let blobs = match &self.blobs {
+            Some(dir) => blob::Store::open(dir, &endpoint, None)
+                .await
+                .map_err(Error::Blobs)?,
+            None => blob::Store::memory(&endpoint),
+        };
         let router = endpoint
             .router()
             .accept(admission::ALPN, Handshake::new(admission))
