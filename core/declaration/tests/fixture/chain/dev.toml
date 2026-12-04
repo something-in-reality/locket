@@ -12,7 +12,6 @@
 nixpkgs       = "github:NixOS/nixpkgs/nixos-unstable"
 nix-darwin    = "github:nix-darwin/nix-darwin"
 state-version = { nixos = "26.11", darwin = 6 }
-bucket        = { google-cloud = { project = "acme" } }
 
 [roles]
 store = ["dev-3", "local-server"]

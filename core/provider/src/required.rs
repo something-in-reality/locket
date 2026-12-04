@@ -11,7 +11,7 @@ use crate::error::Error;
 use crate::plan::Plan;
 use crate::requirements::{DomainName, Record, Requirements};
 
-/// A table under a kind, `{ <kind> = { .. } }`: a host's `machine` or the locket's `bucket`.
+/// A table under a kind, `{ <kind> = { .. } }`: a host's `machine`.
 ///
 /// The core reads the kind and hands the table to the provider or driver registered for it, whose
 /// grammar the table is.
@@ -67,8 +67,6 @@ pub struct Locket {
     pub name: Name,
     /// Its id, which marks what a provider makes for it.
     pub id: Id<identity::Locket>,
-    /// The object storage behind its blob store, `[locket] bucket`.
-    pub bucket: Option<Table>,
 }
 
 /// A host, as a provider or driver reads it.
@@ -101,14 +99,11 @@ pub struct Required {
 impl Required {
     /// Returns every requirement, in order.
     pub fn iter(&self) -> impl Iterator<Item = Requirement> + '_ {
-        let bucket = self.locket.bucket.iter().map(|_| Requirement::Store);
         let hosts = self
             .hosts
             .iter()
             .flat_map(|(name, host)| requirements(Some(name), &host.requirements));
-        bucket
-            .chain(requirements(None, &self.requirements))
-            .chain(hosts)
+        requirements(None, &self.requirements).chain(hosts)
     }
 
     /// Returns the requirements no plan of `plans` satisfies, in order.
@@ -159,8 +154,6 @@ fn requirements<'a>(
 /// `host` is the host that requires it, `None` the locket beside its hosts.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Requirement {
-    /// The object storage behind the blob store, `[locket] bucket`.
-    Store,
     /// A name that resolves to the host.
     Name {
         /// The host.
@@ -196,7 +189,6 @@ impl fmt::Display for Requirement {
             None => Ok(()),
         };
         match self {
-            Requirement::Store => f.write_str("the locket's bucket"),
             Requirement::Name { host, name } => {
                 write!(f, "name `{name}`")?;
                 of(f, host)
