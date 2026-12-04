@@ -9,13 +9,14 @@ use wasmtime_wasi_http::p3::bindings::ServicePre;
 use wasmtime_wasi_http::p3::bindings::http::{client as http_client, types as http_types};
 
 use crate::EPOCH;
+use crate::blobstore;
 use crate::config::{App, Config, Outgoing};
 use crate::error::{Error, Result};
 use crate::keyvalue::{self, WatchServicePre};
 use crate::state::State;
 
 /// The interfaces the runner implements for every app, as the start of an import's name.
-const IMPLEMENTED: [&str; 8] = [
+const IMPLEMENTED: [&str; 10] = [
     "wasi:cli/",
     "wasi:clocks/",
     "wasi:random/",
@@ -24,6 +25,8 @@ const IMPLEMENTED: [&str; 8] = [
     "wasi:keyvalue/atomics@",
     "wasi:keyvalue/batch@",
     "wasi:config/store@",
+    "wasi:blobstore/",
+    "wasi:io/",
 ];
 
 /// The interfaces the runner implements for an app its options grant, as the start of an
@@ -87,6 +90,7 @@ impl Engine {
         )
         .map_err(refused)?;
         keyvalue::add_to_linker(&mut linker).map_err(refused)?;
+        blobstore::add_to_linker(&mut linker).map_err(refused)?;
         wasmtime_wasi_config::add_to_linker(&mut linker, State::config).map_err(refused)?;
         let weak = engine.weak();
         std::thread::Builder::new()

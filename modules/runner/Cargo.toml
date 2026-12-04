@@ -21,8 +21,9 @@ futures-util.workspace = true
 http.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
-hyper-rustls.workspace = true
 hyper-util.workspace = true
+# An object's hash, the content of a container's entry.
+iroh-blobs.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "rt-multi-thread", "signal", "sync", "time"] }
@@ -30,10 +31,11 @@ toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 wasmtime.workspace = true
-wasmtime-wasi.workspace = true
+wasmtime-wasi = { workspace = true, features = ["p2"] }
 wasmtime-wasi-config.workspace = true
-wasmtime-wasi-http.workspace = true
-webpki-roots.workspace = true
+wasmtime-wasi-io.workspace = true
+# The default sender of an app's outgoing requests, on rustls's own provider.
+wasmtime-wasi-http = { workspace = true, features = ["default-send-request"] }
 
 [dev-dependencies]
 client = { workspace = true, features = ["test-utils"] }

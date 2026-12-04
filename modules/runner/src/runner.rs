@@ -12,23 +12,23 @@ use wasmtime_wasi_config::WasiConfigVariables;
 use wasmtime_wasi_http::handler::ProxyHandler;
 
 use crate::ALPN;
-use crate::config::{App, Config, Outgoing};
+use crate::config::{App, Config};
 use crate::engine::{Engine, Loaded};
 use crate::error::{Error, Result};
 use crate::http::{Ingress, Instances, Routes};
 use crate::keyvalue::Tables;
-use crate::state::{self, Context, Https};
+use crate::state::Context;
 use crate::watcher;
 
 /// The host's apps in one engine, served over the unit's [`Client`]: each app's HTTP on [`ALPN`]
 /// at the names of its ingress, and its watcher handed the entries of the buckets it watches.
 ///
-/// Dropping the runner stops its watchers between entries and its client.
+/// Dropping the runner stops its client and its watchers, each entry being handled left
+/// uncommitted, to be handed again when the app next runs.
 pub struct Runner {
     client: Client,
     engine: Engine,
     tables: Tables,
-    https: Https,
     routes: watch::Sender<Arc<Routes>>,
     running: Mutex<BTreeMap<Name, Running>>,
 }
@@ -82,8 +82,7 @@ impl Runner {
         let client = builder.accept(ALPN, Ingress::new(receiver)).connect().await;
         let client = client.map_err(Error::Connect)?;
         let runner = Runner {
-            tables: Tables::new(client.log().clone()),
-            https: state::https(),
+            tables: Tables::new(client.clone()),
             client,
             engine,
             routes,
@@ -154,16 +153,11 @@ impl Runner {
             })?;
             config.insert(secret, value);
         }
-        let https = app
-            .outgoing
-            .contains(&Outgoing::Http)
-            .then(|| self.https.clone());
         let context = Context {
             name,
             app,
             config,
             tables: self.tables.clone(),
-            https,
         };
         Ok(Prepared {
             context: Arc::new(context),

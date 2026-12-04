@@ -751,7 +751,15 @@ implement or its options do not grant, naming the import.
 - Watchers: each watched bucket's entries are handed in order, one at a time, each to a new
   instance whose writes are held and committed in one batch with the bucket's position, the entry
   of key `<topic>` on topic `<app>`, which no bucket names. A trap is retried after a backoff; a
-  value an `increment` read that changed before the commit hands the entry again.
+  value an `increment` read that changed before the commit hands the entry again, as does the
+  runner stopping while it handles one. A commit whose answer the log loses is retried after a
+  backoff unless the runner's fold of `<app>` then holds its position; if the log stored it and
+  the fold has not received it, the entry's writes are committed twice, `increment`s adding again.
+- Files: `wasi:blobstore@0.2.0-draft`, its values streamed through `wasi:io` 0.2. Container `c`
+  of app `a` is the table of topic `a/blobs/c`, each object's entry its content's hash, size and
+  time of writing; each store host keeps a container's contents under its topic, tagged before
+  the entry names them. A watcher's writes to a container are not committed with its position.
+- A request's body is at most `runner::BODY`, 16 MiB; an object at most its app's memory.
 - stdout and stderr are lines to the journal with the field `app`.
 
 ### Gateway
@@ -792,7 +800,7 @@ unit or host runs (`log`, `daemon`, `switch`, `sshd`, `token`) is hidden and lis
 | Log | Recovering a log whose named host is gone for good, as promoting a replica without the holder's hand-over; reads served by a replica; moving the log to a host the same `deploy` creates; recovering the log from the bucket; compaction of the `progress` topic, whose superseded records the log keeps |
 | Hosts | Trial activation on macOS; tunables; removing objects no tag reaches from the bucket, which only grows; a single blob larger than the room above `min_free` flowing through a store host's disk, which streaming its ranges into a multipart upload lifts; moving a host with `snapshots` to another region, whose schedule is replaced while its disk still holds it |
 | Mail | Stalwart (`stalwart_1`, RocksDB) acknowledges mail before its write-ahead log is synced (default `WriteOptions`, `wal_bytes_per_sync` 1 MiB, and no setting to sync), so a snapshot or a power cut can lose mail accepted in the seconds before it; synced commits in Stalwart's store, or a store that syncs each commit (PostgreSQL), would close it |
-| Apps | `wasi:blobstore`, objects as tags under `<app>/`. A bound on a request's body. A watcher's commit whose answer the log loses: it is handed again and its writes, values of keys, are written again. An app's outbound HTTP through the gateway |
+| Apps | A watcher's commit whose answer the log loses and whose fold lags: committed twice, which a conditional append on the log's server would close. A watcher's writes to a container committed with its position. An app's outbound HTTP through the gateway |
 | Gateway | `status`'s roles column, read from the topology, which does not hold `gateway`. Once the relay or outbound traffic need the role in the log, it enters the `Topology` over two releases |
 | Key exchange | X25519MLKEM768 on iroh's QUIC: its ClientHello spans two Initial datagrams, and noq-proto sends no CONNECTION_CLOSE for a handshake it fails on a later datagram of a path it has not validated, so a refused ALPN costs the dialer its 30 s idle timeout (`identity::tls::quic_provider`) |
 

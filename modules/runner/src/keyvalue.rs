@@ -4,9 +4,9 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use client::Bytes;
 use client::identity::Report;
 use client::log::{self, Batch, Entry, Log, Offset, Table, Topic};
+use client::{Bytes, Client};
 use tokio::sync::{OnceCell, OwnedMutexGuard};
 use wasmtime::component::Resource;
 
@@ -44,7 +44,7 @@ pub(crate) fn add_to_linker(
 /// The tables of the topics the runner's apps open, each folded once and shared.
 #[derive(Debug, Clone)]
 pub(crate) struct Tables {
-    log: Log,
+    client: Client,
     opened: Arc<Mutex<BTreeMap<Topic, Arc<OnceCell<Shared>>>>>,
 }
 
@@ -52,21 +52,26 @@ pub(crate) struct Tables {
 #[derive(Debug, Clone)]
 pub(crate) struct Shared {
     pub(crate) table: Table,
-    lock: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Tables {
-    /// Returns no table of `log` opened.
-    pub(crate) fn new(log: Log) -> Tables {
+    /// Returns no table of `client`'s log opened.
+    pub(crate) fn new(client: Client) -> Tables {
         Tables {
-            log,
+            client,
             opened: Arc::default(),
         }
     }
 
+    /// Returns the client whose log the tables are folded from.
+    pub(crate) fn client(&self) -> &Client {
+        &self.client
+    }
+
     /// Returns the log the tables are folded from.
     pub(crate) fn log(&self) -> &Log {
-        &self.log
+        self.client.log()
     }
 
     /// Returns the table of `topic`, folding it the first time it is opened.
@@ -77,7 +82,7 @@ impl Tables {
         };
         let folded = cell.get_or_try_init(|| async {
             Ok::<_, log::Error>(Shared {
-                table: self.log.table(topic).await?,
+                table: self.client.log().table(topic).await?,
                 lock: Arc::default(),
             })
         });
@@ -455,8 +460,7 @@ mod tests {
             name,
             app,
             config: Default::default(),
-            tables: Tables::new(client.log().clone()),
-            https: None,
+            tables: Tables::new(client.clone()),
         };
         let engine = Engine::new().expect("the engine");
         let mut store = State::store(&engine.engine, Arc::new(context), None);
