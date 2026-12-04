@@ -14,8 +14,8 @@ use iroh_blobs::hashseq::HashSeq;
 use iroh_blobs::{Hash, HashAndFormat};
 use net::Endpoint;
 use nix::{Daemon, PathInfo, StorePath};
-use object::Store;
-use protocol::Closure;
+use blob::Store;
+use control::Closure;
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncRead;
 use tokio_util::io::{InspectReader, ReaderStream, StreamReader};
@@ -54,12 +54,12 @@ impl Format for Metadata {
 /// use identity::EndpointId;
 /// use net::Endpoint;
 /// use nix::{Daemon, StorePath};
-/// use object::Store;
-/// use protocol::Closure;
+/// use blob::Store;
+/// use control::Closure;
 ///
 /// # async fn publish(endpoint: Endpoint, drv_path: StorePath, host: EndpointId) -> closure::Result<Closure> {
 /// let store = Store::memory(&endpoint);
-/// let router = endpoint.router().accept(object::ALPN, store.clone()).spawn();
+/// let router = endpoint.router().accept(blob::ALPN, store.clone()).spawn();
 /// let (closure, _held) = closure::add(&store, &drv_path, &mut Daemon::connect(Daemon::SOCKET).await?).await?;
 /// // Append the record that names `closure`, then:
 /// store.await_completion(closure::content(closure), host).await?;
@@ -132,8 +132,8 @@ pub fn from_hash(hash: Hash) -> Closure {
 /// use identity::EndpointId;
 /// use net::Endpoint;
 /// use nix::{Daemon, System};
-/// use object::Store;
-/// use protocol::Closure;
+/// use blob::Store;
+/// use control::Closure;
 ///
 /// # async fn converge(system: System, closure: Closure, store: Option<Store>, endpoint: Endpoint, stores: Vec<EndpointId>) -> closure::Result<()> {
 /// let mut daemon = Daemon::connect(Daemon::SOCKET).await?;
@@ -171,7 +171,7 @@ pub async fn install(
     for provider in providers {
         let installed = async {
             let connection = endpoint
-                .connect(provider, &object::ALPN)
+                .connect(provider, &blob::ALPN)
                 .await
                 .map_err(|source| Error::Connect { provider, source })?;
             let blobs = Provider {

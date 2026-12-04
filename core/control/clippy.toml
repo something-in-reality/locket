@@ -1,0 +1,14 @@
+# A decision reads time from records alone, so a recorded log replays to the same decisions. This
+# file replaces the workspace's clippy.toml for this crate, so it carries the workspace's TLS rules
+# as well.
+disallowed-methods = [
+  { path = "jiff::Timestamp::now", reason = "control reads time from records alone" },
+  { path = "std::time::Instant::now", reason = "control reads time from records alone" },
+  { path = "std::time::SystemTime::now", reason = "control reads time from records alone" },
+  { path = "tokio::time::Instant::now", reason = "control reads time from records alone" },
+  { path = "rustls::ClientConfig::builder", reason = "takes the process default provider; use `net::tls::client`", allow-invalid = true },
+  { path = "rustls::ServerConfig::builder", reason = "takes the process default provider; use `builder_with_provider` with a provider of `net::tls`", allow-invalid = true },
+  { path = "rustls::crypto::CryptoProvider::install_default", reason = "the process default is `net::tls::install`'s", allow-invalid = true },
+  { path = "rustls::crypto::aws_lc_rs::default_provider", reason = "the providers are `net::tls`'s", allow-invalid = true },
+  { path = "tokio_rustls_acme::AcmeConfig::new", reason = "takes the crate's own provider; use `new_with_crypto_provider(.., net::tls::provider())`", allow-invalid = true },
+]

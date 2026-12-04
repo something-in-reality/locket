@@ -13,11 +13,11 @@ use identity::SecretKey;
 use net::{Endpoint, Loopback};
 use nix::test_utils::{self, TempStore};
 use nix::{Daemon, FileSystemObject, PathInfo, StorePath, Tree};
-use object::Store;
+use blob::Store;
 use tempfile::TempDir;
 
 /// The prefix the tests' stores tag closures under.
-const TAG: log::Prefix = protocol::CLOSURES;
+const TAG: log::Prefix = control::CLOSURES;
 
 /// Returns a new directory and its canonical path, the root a blob store takes.
 fn directory() -> (TempDir, PathBuf) {
@@ -83,24 +83,24 @@ async fn closure_installs_from_a_store_host() {
     drop(held);
     let builder_router = builder
         .router()
-        .accept(object::ALPN, builder_store.clone())
+        .accept(blob::ALPN, builder_store.clone())
         .spawn();
 
-    let (_object_dir, object_root) = directory();
-    let object = endpoint(2, &lookup).await;
-    let object_store = Store::open(&object_root, &object, None)
+    let (_object_dir, store_root) = directory();
+    let store = endpoint(2, &lookup).await;
+    let store_blobs = Store::open(&store_root, &store, None)
         .await
         .expect("a store");
-    let object_router = object
+    let store_router = store
         .router()
-        .accept(object::ALPN, object_store.clone())
+        .accept(blob::ALPN, store_blobs.clone())
         .spawn();
-    object_store
+    store_blobs
         .tag(&TAG, [content])
         .await
         .expect("the closure tagged");
-    object_store
-        .fetch(content, [object.id(), builder.id()])
+    store_blobs
+        .fetch(content, [store.id(), builder.id()])
         .await
         .expect("the closure fetched");
 
@@ -112,7 +112,7 @@ async fn closure_installs_from_a_store_host() {
         closure,
         None,
         &host,
-        [object.id()],
+        [store.id()],
         &mut host_nix.daemon,
         progress,
     )
@@ -135,7 +135,7 @@ async fn closure_installs_from_a_store_host() {
         closure,
         None,
         &host,
-        [object.id()],
+        [store.id()],
         &mut host_nix.daemon,
         |_, _| {},
     )
@@ -143,7 +143,7 @@ async fn closure_installs_from_a_store_host() {
     .expect("an installed closure installs again");
 
     builder_router.shutdown().await.expect("the router stops");
-    object_router.shutdown().await.expect("the router stops");
+    store_router.shutdown().await.expect("the router stops");
 }
 
 // A source installed from a closure keeps the content address its store records, and a path
@@ -173,7 +173,7 @@ async fn installed_paths_keep_their_content_address() {
         .expect("the closure");
     let builder_router = builder
         .router()
-        .accept(object::ALPN, builder_store.clone())
+        .accept(blob::ALPN, builder_store.clone())
         .spawn();
 
     let mut host_nix = TempStore::new().await;
@@ -215,26 +215,26 @@ async fn closure_installs_from_a_provider_when_the_store_fails_to_read_it() {
     let content = closure::content(closure);
     let builder_router = builder
         .router()
-        .accept(object::ALPN, builder_store.clone())
+        .accept(blob::ALPN, builder_store.clone())
         .spawn();
 
-    let (_object_dir, object_root) = directory();
-    let object = endpoint(2, &lookup).await;
-    let object_store = Store::open(&object_root, &object, None)
+    let (_object_dir, store_root) = directory();
+    let store = endpoint(2, &lookup).await;
+    let store_blobs = Store::open(&store_root, &store, None)
         .await
         .expect("a store");
-    object_store
+    store_blobs
         .tag(&TAG, [content])
         .await
         .expect("the closure tagged");
-    object_store
+    store_blobs
         .fetch(content, [builder.id()])
         .await
         .expect("the closure fetched");
-    iroh::protocol::ProtocolHandler::shutdown(&object_store).await;
-    drop(object_store);
+    iroh::protocol::ProtocolHandler::shutdown(&store_blobs).await;
+    drop(store_blobs);
     let mut removed = 0;
-    let mut directories = vec![object_root.clone()];
+    let mut directories = vec![store_root.clone()];
     while let Some(directory) = directories.pop() {
         for entry in std::fs::read_dir(directory).expect("a directory") {
             let path = entry.expect("an entry").path();
@@ -251,14 +251,14 @@ async fn closure_installs_from_a_provider_when_the_store_fails_to_read_it() {
     }
     assert_eq!(removed, 1, "the NAR's data file");
 
-    let object_store = Store::open(&object_root, &object, None)
+    let store_blobs = Store::open(&store_root, &store, None)
         .await
         .expect("the store again");
     let mut object_nix = TempStore::new().await;
     let install = closure::install(
         closure,
-        Some(&object_store),
-        &object,
+        Some(&store_blobs),
+        &store,
         [builder.id()],
         &mut object_nix.daemon,
         |_, _| {},
@@ -302,12 +302,12 @@ async fn closure_installs_from_the_next_provider_after_one_fails_part_way() {
     let content = closure::content(closure);
     let whole_router = whole
         .router()
-        .accept(object::ALPN, whole_store.clone())
+        .accept(blob::ALPN, whole_store.clone())
         .spawn();
 
     let host = endpoint(3, &lookup).await;
     let connection = host
-        .connect(whole.id(), &object::ALPN)
+        .connect(whole.id(), &blob::ALPN)
         .await
         .expect("a connection");
     let blob = async |hash: Hash| get_blob(connection.clone(), hash).await.expect("a blob");
@@ -323,7 +323,7 @@ async fn closure_installs_from_the_next_provider_after_one_fails_part_way() {
     let part = endpoint(2, &lookup).await;
     let part_router = part
         .router()
-        .accept(object::ALPN, BlobsProtocol::new(&part_store, None))
+        .accept(blob::ALPN, BlobsProtocol::new(&part_store, None))
         .spawn();
 
     let mut host_nix = TempStore::new().await;
@@ -389,35 +389,35 @@ async fn closure_moves_by_pull_from_memory() {
     let content = closure::content(closure);
     let process_router = process
         .router()
-        .accept(object::ALPN, process_store.clone())
+        .accept(blob::ALPN, process_store.clone())
         .spawn();
 
-    let (_object_dir, object_root) = directory();
-    let object = endpoint(2, &lookup).await;
-    let object_store = Store::open(&object_root, &object, None)
+    let (_object_dir, store_root) = directory();
+    let store = endpoint(2, &lookup).await;
+    let store_blobs = Store::open(&store_root, &store, None)
         .await
         .expect("a store");
-    let object_router = object
+    let store_router = store
         .router()
-        .accept(object::ALPN, object_store.clone())
+        .accept(blob::ALPN, store_blobs.clone())
         .spawn();
 
     let observed = tokio::spawn({
         let process_store = process_store.clone();
-        let object = object.id();
-        async move { process_store.await_completion(content, object).await }
+        let host = store.id();
+        async move { process_store.await_completion(content, host).await }
     });
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(
         !observed.is_finished(),
         "observed before the store host fetched"
     );
-    object_store
+    store_blobs
         .tag(&TAG, [content])
         .await
         .expect("the closure tagged");
-    object_store
-        .fetch(content, [object.id(), process.id()])
+    store_blobs
+        .fetch(content, [store.id(), process.id()])
         .await
         .expect("the closure fetched");
     tokio::time::timeout(Duration::from_secs(30), observed)
@@ -430,8 +430,8 @@ async fn closure_moves_by_pull_from_memory() {
     let mut object_nix = TempStore::new().await;
     closure::install(
         closure,
-        Some(&object_store),
-        &object,
+        Some(&store_blobs),
+        &store,
         [process.id()],
         &mut object_nix.daemon,
         |_, _| {},
@@ -451,7 +451,7 @@ async fn closure_moves_by_pull_from_memory() {
         closure,
         None,
         &host,
-        [host.id(), object.id()],
+        [host.id(), store.id()],
         &mut host_nix.daemon,
         |_, _| {},
     )
@@ -479,5 +479,5 @@ async fn closure_moves_by_pull_from_memory() {
     );
 
     process_router.shutdown().await.expect("the router stops");
-    object_router.shutdown().await.expect("the router stops");
+    store_router.shutdown().await.expect("the router stops");
 }

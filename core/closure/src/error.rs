@@ -3,7 +3,7 @@
 use identity::EndpointId;
 use iroh_blobs::get::GetError;
 use iroh_blobs::get::fsm::DecodeError;
-use protocol::Closure;
+use control::Closure;
 
 /// The result of a `closure` operation.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -13,7 +13,7 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 pub enum Error {
     /// The blob store refused.
     #[error(transparent)]
-    Object(#[from] object::Error),
+    Object(#[from] blob::Error),
     /// A provider of a closure was unreachable.
     #[error("failed to connect to `{provider}`")]
     Connect {
@@ -73,7 +73,7 @@ impl Error {
     /// A failure to reach or transfer a closure is transient: a `Declaration` lands before an
     /// store host holds its closures. A wrong closure, whose blob fails verification or which
     /// departs from its layout, is not. The blob store's and nix's failures are as
-    /// [`object::Error::is_transient`] and [`nix::Error::is_transient`] say.
+    /// [`blob::Error::is_transient`] and [`nix::Error::is_transient`] say.
     #[must_use]
     pub fn is_transient(&self) -> bool {
         match self {
@@ -116,7 +116,7 @@ mod tests {
     // room and a refusal stand, a broken connection to the daemon is retried.
     #[test]
     fn classification_delegates_to_the_source() {
-        let full = object::Error::Full {
+        let full = blob::Error::Full {
             content: HashAndFormat::raw(Hash::new(b"closure")),
             needed: 2,
             available: 1,

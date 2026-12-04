@@ -1,0 +1,69 @@
+[package]
+name = "blob"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# A blob read in parts and written to the bucket.
+bytes.workspace = true
+futures-util.workspace = true
+# The log of a bucket's failures.
+identity.workspace = true
+iroh.workspace = true
+# `Prefix`, under which a consumer's tags lie, a path of names as a unit's topics are.
+log.workspace = true
+# The endpoint the store is served on and dials from, and the TLS of its bucket's client.
+net.workspace = true
+# The store, on disk and in memory, and the protocol that serves it.
+iroh-blobs = { workspace = true, features = ["fs-store"] }
+# The error iroh-blobs' tag requests answer with.
+irpc.workspace = true
+# The bucket that backs a store, holding every blob it keeps, and Cloud Storage's client of it.
+# It signs nothing, and takes aws-lc-rs where it would.
+object_store = { version = "0.14.2", default-features = false, features = [
+  "gcp-base",
+  "reqwest",
+  "aws-lc-rs",
+] }
+# Cloud Storage's HTTP client: rustls on `net::tls`'s provider with the Mozilla roots, as
+# `provision`'s.
+reqwest = { version = "0.13", default-features = false, features = [
+  "rustls-no-provider",
+  "http2",
+  "stream",
+] }
+rustls.workspace = true
+webpki-roots = "1"
+# A bucket's URL, `gs://<bucket>`.
+url.workspace = true
+# The free space of the disk a fetch writes onto.
+rustix.workspace = true
+# A consumer's record of what it keeps, a blob of the store.
+serde.workspace = true
+thiserror.workspace = true
+# The wait between dials of a peer whose connection was lost, and the task admitting requests.
+tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "time"] }
+# The requests the store serves, ended before it closes.
+tokio-util = { workspace = true, features = ["rt"] }
+
+# The providers a fetch fails over, at `debug`.
+tracing.workspace = true
+
+[dev-dependencies]
+# A bucket that refuses its first writes, as object_store's trait is written.
+async-trait = "0.1"
+# The file the integration test publishes, generated and compared by its hash.
+blake3.workspace = true
+tempfile.workspace = true
+# Endpoints on loopback.
+net = { workspace = true, features = ["test-utils"] }
+# `test-util`: paused time, under which a stalled restore passes its bound at once.
+tokio = { workspace = true, features = ["fs", "macros", "rt-multi-thread", "sync", "test-util", "time"] }
+# The events a store emits as it opens, collected.
+tracing-subscriber.workspace = true

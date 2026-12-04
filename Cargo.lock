@@ -385,6 +385,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "blob"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "blake3",
+ "bytes",
+ "futures-util",
+ "identity",
+ "iroh",
+ "iroh-blobs",
+ "irpc",
+ "log 0.0.0",
+ "net",
+ "object_store",
+ "reqwest",
+ "rustix",
+ "rustls",
+ "serde",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "webpki-roots",
+]
+
+[[package]]
 name = "block-buffer"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -581,7 +610,9 @@ name = "closure"
 version = "0.0.0"
 dependencies = [
  "bao-tree",
+ "blob",
  "bytes",
+ "control",
  "futures-util",
  "hex",
  "identity",
@@ -590,8 +621,6 @@ dependencies = [
  "log 0.0.0",
  "net",
  "nix 0.0.0",
- "object",
- "protocol",
  "serde",
  "tempfile",
  "thiserror 2.0.21",
@@ -676,6 +705,32 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9eb6feb175df65d0a3ccd3e73484e940d0ac664e8034f0519fd49a93db3071d9"
 dependencies = [
  "rustversion",
+]
+
+[[package]]
+name = "control"
+version = "0.0.0"
+dependencies = [
+ "blob",
+ "bytes",
+ "hex",
+ "identity",
+ "iroh",
+ "iroh-blobs",
+ "jiff 1.0.1",
+ "log 0.0.0",
+ "net",
+ "nix 0.0.0",
+ "semver",
+ "serde",
+ "serde_json",
+ "strum",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml",
+ "tracing",
+ "trybuild",
 ]
 
 [[package]]
@@ -3297,35 +3352,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "object"
-version = "0.0.0"
-dependencies = [
- "async-trait",
- "blake3",
- "bytes",
- "futures-util",
- "identity",
- "iroh",
- "iroh-blobs",
- "irpc",
- "log 0.0.0",
- "net",
- "object_store",
- "reqwest",
- "rustix",
- "rustls",
- "serde",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-util",
- "tracing",
- "tracing-subscriber",
- "url",
- "webpki-roots",
-]
-
-[[package]]
 name = "object_store"
 version = "0.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3841,33 +3867,6 @@ dependencies = [
  "rusty-fork",
  "tempfile",
  "unarray",
-]
-
-[[package]]
-name = "protocol"
-version = "0.0.0"
-dependencies = [
- "bytes",
- "hex",
- "identity",
- "iroh",
- "iroh-blobs",
- "irpc",
- "jiff 1.0.1",
- "log 0.0.0",
- "net",
- "nix 0.0.0",
- "object",
- "semver",
- "serde",
- "serde_json",
- "strum",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "toml",
- "tracing",
- "trybuild",
 ]
 
 [[package]]
