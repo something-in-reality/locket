@@ -27,12 +27,12 @@ use jiff::Timestamp;
 use protocol::app::Loads;
 use protocol::fold::Ref;
 use protocol::{Counts, Failure, Folds, Phase, Progresses, Stage};
-use tokio::time::sleep;
+use tokio::time::Instant;
 
-use crate::mac;
 use crate::reach::{Reach, warn_skipped};
 use crate::render::{self, Block, Layout, Live, Mark, Row, bar, changing};
 use crate::report::version;
+use crate::{Waited, mac};
 
 /// How often `--watch` redraws the ages when no record arrives.
 const REFRESH: Duration = Duration::from_secs(30);
@@ -199,13 +199,19 @@ pub async fn run(
                     (progresses.borrow_and_update(), loads.borrow_and_update());
                 block.show(lines(&folds, &progressed, &loaded));
                 drop((progressed, loaded));
-                let closed = |_| anyhow!("log connection closed");
-                tokio::select! {
-                    changed = folds.changed() => changed.map_err(closed)?,
-                    changed = progresses.changed() => changed.map_err(closed)?,
-                    changed = loads.changed() => changed.map_err(closed)?,
-                    () = sleep(REFRESH) => {}
-                    interrupted = &mut interrupt => {
+                let changed = async {
+                    tokio::select! {
+                        changed = folds.changed() => changed,
+                        changed = progresses.changed() => changed,
+                        changed = loads.changed() => changed,
+                    }
+                };
+                match crate::wait(changed, Some(Instant::now() + REFRESH), &mut interrupt).await {
+                    Waited::Came(changed) => {
+                        changed.map_err(|_| anyhow!("log connection closed"))?;
+                    }
+                    Waited::Passed => {}
+                    Waited::Interrupted(interrupted) => {
                         interrupted.context("failed to listen for an interrupt")?;
                         block.finish();
                         return Ok(());

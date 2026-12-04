@@ -35,7 +35,9 @@ use object::Store;
 use protocol::job::{self, Job, Jobs, Run, Runs, State, Target};
 use protocol::{Declaration, Topology};
 use tokio::signal::unix::{SignalKind, signal};
+use tokio::time::Instant;
 
+use crate::Waited;
 use crate::create::Disks;
 use crate::reach::{self, Reach};
 use crate::render::Help;
@@ -312,16 +314,6 @@ async fn locally(derivations: &[Derivation<StorePath>], daemon: &mut Daemon) -> 
     Ok(Realised::Built)
 }
 
-/// What the submitter waits for in a job's run.
-enum Waited<T> {
-    /// What it waited for.
-    Came(T),
-    /// [`TAKE`] passed with no builder taking the job and none of its platform running another.
-    Untaken,
-    /// A signal ([`interrupted`]).
-    Interrupted,
-}
-
 /// Submits `derivations` as a job of `platform` through `reach`, whose topology is `topology`,
 /// serving their `.drv` files' closures until the job ends; prints the build log; and installs
 /// the outputs' closures from the builder into `daemon`'s store.
@@ -365,18 +357,19 @@ async fn remotely(
     let job = committed.context("failed to submit the build")?.start;
 
     let builder = loop {
-        let taken = tokio::time::timeout(TAKE, runs.wait_for(|runs| runs.get(job).is_some()));
-        let waited = tokio::select! {
-            taken = taken => match taken {
-                Ok(taken) => Waited::Came(taken.context("the log stream ended")?.get(job).map(|taken| taken.builder)),
-                Err(_) => Waited::Untaken,
-            },
-            _ = &mut interrupted => Waited::Interrupted,
+        let taken = async {
+            let taken = runs.wait_for(|runs| runs.get(job).is_some()).await;
+            taken.map(|runs| runs.get(job).map(|taken| taken.builder))
         };
+        let deadline = Some(Instant::now() + TAKE);
+        let waited = crate::wait(taken, deadline, &mut interrupted).await;
         match waited {
-            Waited::Came(builder) => break builder.expect("the run of a taken job"),
-            Waited::Untaken if job::running(&jobs.borrow(), &runs.borrow(), platform) => {}
-            Waited::Untaken => {
+            Waited::Came(taken) => {
+                let taken = taken.context("the log stream ended")?;
+                break taken.expect("the run of a taken job");
+            }
+            Waited::Passed if job::running(&jobs.borrow(), &runs.borrow(), platform) => {}
+            Waited::Passed => {
                 withdraw(&log, job).await?;
                 return Err(Help::new(
                     format!("no builder for {platform} has taken the build"),
@@ -385,7 +378,7 @@ async fn remotely(
                 )
                 .into());
             }
-            Waited::Interrupted => {
+            Waited::Interrupted(()) => {
                 withdraw(&log, job).await?;
                 return Ok(Realised::Interrupted);
             }
@@ -396,15 +389,16 @@ async fn remotely(
         .map_or_else(|| builder.to_string(), |(name, _)| name.to_string());
     eprintln!("building on `{name}`");
 
-    let finished =
-        runs.wait_for(|runs| (runs.get(job)).is_some_and(|taken| taken.finished.is_some()));
-    let finished = tokio::select! {
-        finished = finished => {
+    let finished = runs.wait_for(|runs| (runs.get(job)).is_some_and(|run| run.finished.is_some()));
+    let finished = match crate::wait(finished, None, &mut interrupted).await {
+        Waited::Came(finished) => {
             let runs = finished.context("the log stream ended")?;
             let run = runs.get(job).and_then(|taken| taken.finished.clone());
-            run.expect("the finished run of a finished job").payload.state
+            run.expect("the finished run of a finished job")
+                .payload
+                .state
         }
-        _ = &mut interrupted => {
+        Waited::Passed | Waited::Interrupted(()) => {
             withdraw(&log, job).await?;
             return Ok(Realised::Interrupted);
         }
@@ -447,9 +441,9 @@ async fn remotely(
         drop(held);
         anyhow::Ok(Realised::Built)
     };
-    tokio::select! {
-        realised = fetched => realised,
-        () = &mut interrupted => Ok(Realised::Interrupted),
+    match crate::wait(fetched, None, interrupted).await {
+        Waited::Came(realised) => realised,
+        Waited::Passed | Waited::Interrupted(()) => Ok(Realised::Interrupted),
     }
 }
 

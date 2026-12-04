@@ -1149,6 +1149,36 @@ impl Machines<'_> {
     }
 }
 
+/// What a [`wait`] ended with.
+pub(crate) enum Waited<T, I> {
+    /// What it waited for.
+    Came(T),
+    /// The deadline passed first.
+    Passed,
+    /// The interrupt came first, with its output.
+    Interrupted(I),
+}
+
+/// Waits for `until` until `deadline` passes, when one is given, or `interrupt` completes,
+/// whichever is first.
+pub(crate) async fn wait<T, I>(
+    until: impl Future<Output = T>,
+    deadline: Option<tokio::time::Instant>,
+    interrupt: impl Future<Output = I>,
+) -> Waited<T, I> {
+    let passed = async {
+        match deadline {
+            Some(deadline) => tokio::time::sleep_until(deadline).await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        came = until => Waited::Came(came),
+        () = passed => Waited::Passed,
+        interrupted = interrupt => Waited::Interrupted(interrupted),
+    }
+}
+
 /// Returns the exit code of a follow that ended with `outcome`, or `None` after an interrupt.
 fn exit_code(outcome: Option<Outcome>) -> ExitCode {
     match outcome {
