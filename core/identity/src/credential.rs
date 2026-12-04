@@ -390,7 +390,10 @@ mod tests {
             assert_eq!(hex::encode(&*unit.to_bytes()), *bytes);
             let bytes = Zeroizing::new(hex::decode(bytes).expect("the vector is hex"));
             let read = Credential::<Unit>::try_from(bytes.as_slice()).expect("the vector decodes");
-            let expected = root.child(&name("dev")).child(&name("dev-3")).unit(&name("runner"));
+            let expected = root
+                .child(&name("dev"))
+                .child(&name("dev-3"))
+                .unit(&name("runner"));
             assert_eq!(read.seed().id(), expected.id());
             assert_eq!((read.locket(), read.log()), (host.locket(), host.log()));
             let refused = Credential::<Host>::try_from(bytes.as_slice());
