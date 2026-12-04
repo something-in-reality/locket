@@ -1,6 +1,7 @@
 # The checks `nix flake check` builds, the build gate: clippy and the workspace's tests, through
-# crane, the dependency graph's bans, the formatting, and the evaluations of the core's modules
-# over declaration's fixture.
+# crane, the dependency graph's bans, the formatting, the evaluations of the core's modules over
+# declaration's fixture, and each module's own, `modules/<module>/nix/checks.nix`, a function of
+# `{ self, inputs, lib, pkgs }` to checks by name.
 { inputs, self, ... }:
 {
   perSystem =
@@ -43,6 +44,26 @@
 
       # The base system of this platform.
       base = compose (rendered "base" // { inherit system; });
+
+      # Each module's own checks.
+      modules =
+        let
+          entries = if builtins.pathExists ../modules then builtins.readDir ../modules else { };
+          checks = module: ../modules/${module}/nix/checks.nix;
+        in
+        lib.concatMapAttrs (
+          module: type:
+          lib.optionalAttrs (type == "directory" && builtins.pathExists (checks module)) (
+            import (checks module) {
+              inherit
+                self
+                inputs
+                lib
+                pkgs
+                ;
+            }
+          )
+        ) entries;
 
       # What `configuration.json` holds of `composed`, a system, less its inputs' revisions and
       # its sources' store paths: build/tests/composed/<host>/configuration.json, which
@@ -297,6 +318,7 @@
               (laptop.users.users.dyl.home == "/Users/dyl")
             ]
           ];
-      };
+      }
+      // lib.optionalAttrs (system == "aarch64-linux") modules;
     };
 }
