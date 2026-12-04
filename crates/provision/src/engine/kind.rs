@@ -94,12 +94,18 @@ pub trait Kind: Sized + Clone + fmt::Debug + 'static {
     }
 
     /// Lists the objects of the kind the account holds and the locket may act on, with notes of
-    /// the rest and the objects that fail to read. `declared` is what [`Kind::desired`] returns
-    /// before the kind is read.
+    /// the rest and the objects that fail to read, each keyed by what the account alone shows.
+    /// `declared` is what [`Kind::desired`] returns before the kind is read, with no other account
+    /// read: it decides what to read, never a key ([`Kind::matched`]).
     async fn list(
         c: &Client<'_, Self>,
         declared: &[(Self::Key, Known<Self::State>)],
     ) -> Call<Listing<Self>>;
+
+    /// Keys `held` against `declared`, the kind's whole declaration as the plan reads it: an
+    /// object the declaration states by another key than its listed one takes that key, so it is
+    /// changed rather than replaced. Keys stay unique. None is rekeyed.
+    fn matched(_held: &mut [Held<Self>], _declared: &[(Self::Key, Known<Self::State>)]) {}
 
     /// Creates the object `key` as `desired`, and returns it as the provider then holds it.
     /// Refused.

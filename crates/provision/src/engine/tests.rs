@@ -10,7 +10,7 @@ use expect_test::expect;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use super::observed::{AccountHeld, Stored};
+use super::observed::{AccountHeld, Listed as _, Stored};
 use super::*;
 use crate::http::Call;
 use std::fmt::Write as _;
@@ -453,6 +453,27 @@ ttl = 300
         ]
     );
     assert!(planned(&accounts).await.entries.is_empty());
+}
+
+// An object a change puts takes the place of the object of its id, whatever key its list gave it.
+#[test]
+fn a_changed_object_replaces_the_one_of_its_id() {
+    let held = |key: &str| Held::<Record> {
+        key: key.to_owned(),
+        id: String::from("7"),
+        state: RecordState {
+            zone_id: String::from("1"),
+            value: String::from("v"),
+            ttl: 300,
+        },
+    };
+    let mut stored = Stored::<Record> {
+        held: BTreeMap::from([(String::from("listed"), held("listed"))]),
+        notes: Vec::new(),
+        failed: BTreeMap::new(),
+    };
+    stored.put(Box::new(held("matched")));
+    assert_eq!(Vec::from_iter(stored.held.keys()), ["matched"]);
 }
 
 // A change that fails stops the later changes of its kind and of the kinds after it in its
