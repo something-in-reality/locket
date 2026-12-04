@@ -1,8 +1,8 @@
 //! The network: the one way a principal of the locket joins it.
 //!
 //! The daemon and a unit each take an [`Endpoint`] from their credential
-//! ([`Endpoint::builder`]): an iroh endpoint under the principal's key, homed on the locket's
-//! relay, with iroh's default crypto provider. A `locket` process takes one under a key of its own
+//! ([`Endpoint::builder`]): an iroh endpoint under the principal's key, on iroh's n0 relays and
+//! the locket's relay, with iroh's default crypto provider. A `locket` process takes one under a key of its own
 //! ([`Builder::new`]), and presents the locket's signature to each peer before it connects
 //! ([`Builder::present`]).
 //!

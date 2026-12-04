@@ -146,14 +146,14 @@ impl<L: Level> Credential<L> {
         &self.contents.stores
     }
 
-    /// Returns the relay the locket declares, or `None` for a locket on n0's relays.
+    /// Returns the relay the locket declares, or `None` for a locket on n0's relays alone.
     #[must_use]
     pub fn relay(&self) -> Option<&RelayUrl> {
         self.contents.relay.as_ref()
     }
 
     /// Returns the credential of the same principal and locket on `relay`, the relay the locket
-    /// now declares, or `None` for n0's relays.
+    /// now declares, or `None` for n0's relays alone.
     ///
     /// # Examples
     ///

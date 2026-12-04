@@ -4046,6 +4046,7 @@ dependencies = [
  "identity",
  "iroh",
  "iroh-blobs",
+ "iroh-relay",
  "jiff 1.0.1",
  "locket-builder",
  "locket-daemon",

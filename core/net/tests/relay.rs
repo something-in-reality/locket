@@ -1,6 +1,6 @@
-//! Endpoints of a locket that declares a relay, in process: one relay server, no lookup service,
-//! each endpoint reaching the others through the relay alone, the relay routing a key to its
-//! newest endpoint; and a host's endpoint on its port.
+//! Endpoints that reach each other through relays in process: by id alone through one relay or
+//! whichever of the dialer's relays the peer homes on, the relay routing a key to its newest
+//! endpoint; and a host's endpoint on its port.
 
 mod common;
 
@@ -12,7 +12,7 @@ use iroh::endpoint::{ConnectError, ConnectWithOptsError, ConnectingError, Connec
 use iroh::endpoint::{ConnectionError, TransportErrorCode, presets};
 use iroh::protocol::{AcceptError, ProtocolHandler};
 use iroh::tls::CaTlsConfig;
-use net::{Admit, Alpn, Builder, Endpoint, Open};
+use net::{Admit, Alpn, Builder, Endpoint, Loopback, Open};
 
 use common::refused;
 
@@ -55,16 +55,27 @@ impl Admit for Closed {
     }
 }
 
-/// Binds the endpoint of key `seed` on `relay`, reaching peers through it alone, admitting as
-/// `admit` does.
-async fn endpoint(relay: &RelayUrl, seed: u8, admit: impl Admit) -> Endpoint {
-    let builder = Builder::new(SecretKey::from_bytes(&[seed; 32]), Some(relay.clone()));
-    let endpoint = builder.test_relay().admit(admit).bind().await;
+/// Binds the endpoint of key `seed` on `relay`, its fallback relays `fallback` in place of n0's,
+/// admitting as `admit` does, and returns it once it holds a home relay.
+async fn relayed(
+    relay: Option<&RelayUrl>,
+    fallback: &[&RelayUrl],
+    seed: u8,
+    admit: impl Admit,
+) -> Endpoint {
+    let builder = Builder::new(SecretKey::from_bytes(&[seed; 32]), relay.cloned());
+    let network = Loopback::relayed(fallback.iter().copied().cloned());
+    let endpoint = builder.loopback(&network).admit(admit).bind().await;
     let endpoint = endpoint.expect("an endpoint");
     tokio::time::timeout(WAIT, endpoint.get_ref().online())
         .await
-        .expect("the endpoint connects to its relay");
+        .expect("the endpoint connects to a relay");
     endpoint
+}
+
+/// Binds the endpoint of key `seed` on `relay` alone, admitting as `admit` does.
+async fn endpoint(relay: &RelayUrl, seed: u8, admit: impl Admit) -> Endpoint {
+    relayed(Some(relay), &[], seed, admit).await
 }
 
 // An endpoint of a locket that declares a relay reaches another by its id alone: the relay
@@ -106,6 +117,28 @@ async fn endpoints_of_one_relay_connect_by_id_alone() {
         "{unresolved:?}"
     );
     router.shutdown().await.expect("the router stops");
+}
+
+// An endpoint reaches a peer by id alone whichever of its relays the peer homes on: the
+// locket's, or one of the relays standing for n0's.
+#[tokio::test]
+async fn an_endpoint_reaches_a_peer_on_any_of_its_relays() {
+    let (_, locket, _locket) = iroh::test_utils::run_relay_server()
+        .await
+        .expect("a relay server");
+    let (_, n0, _n0) = iroh::test_utils::run_relay_server()
+        .await
+        .expect("a relay server");
+    let on_locket = relayed(Some(&locket), &[], 1, Open).await;
+    let on_n0 = relayed(None, &[&n0], 2, Open).await;
+    let routers = [&on_locket, &on_n0].map(|host| host.router().accept(&ECHO, Byte).spawn());
+    let dialer = relayed(Some(&locket), &[&n0], 3, Open).await;
+    for host in [&on_locket, &on_n0] {
+        assert_eq!(byte(&dialer, host, WAIT).await.as_deref(), Some(&b"x"[..]));
+    }
+    for router in routers {
+        router.shutdown().await.expect("the router stops");
+    }
 }
 
 // Through the relay, a host's refusal reaches the dialer at once: of an ALPN it does not serve,

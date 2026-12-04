@@ -164,7 +164,7 @@ pub(crate) struct Locket {
     pub(crate) nixpkgs: FlakeRef,
     /// The flake reference of the nix-darwin the darwin hosts compose with.
     pub(crate) nix_darwin: Option<FlakeRef>,
-    /// The URL of the relay the locket's endpoints use, or n0's relays if absent.
+    /// The URL of the relay the locket's endpoints use beside n0's relays.
     pub(crate) relay: Option<RelayUrl>,
     /// The state version of the hosts of each class.
     #[serde(default)]

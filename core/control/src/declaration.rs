@@ -20,8 +20,8 @@ pub type Declarations = watch::Receiver<Option<Record<Declaration>>>;
 
 /// The record of a published declaration: what every principal must know of the others. The
 /// locket's [`Topology`], its hosts, store hosts and units with their grants; the [`Build`] of
-/// each host's system; and the relay every endpoint of the locket homes on. An operator appends
-/// it; the newest is the locket's declaration.
+/// each host's system; and the locket's relay, which every endpoint uses beside n0's. An operator
+/// appends it; the newest is the locket's declaration.
 ///
 /// Each build is of a host of the topology, on a platform one of its builders has:
 /// [`Declaration::new`] holds this, and deserializing goes through it.
@@ -134,13 +134,13 @@ impl Declaration {
         Ok(declaration)
     }
 
-    /// Returns the declaration homing every endpoint on `relay`, or on n0's relays for `None`.
+    /// Returns the declaration stating `relay`, the locket's relay if any.
     #[must_use]
     pub fn with_relay(self, relay: Option<RelayUrl>) -> Self {
         Declaration { relay, ..self }
     }
 
-    /// Returns the relay every endpoint homes on, or `None` for n0's relays.
+    /// Returns the locket's relay, or `None` for a locket on n0's relays alone.
     #[must_use]
     pub fn relay(&self) -> Option<&RelayUrl> {
         self.relay.as_ref()

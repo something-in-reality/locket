@@ -10,12 +10,12 @@ publish.workspace = true
 workspace = true
 
 [features]
-# `Builder::loopback`: endpoints on loopback alone that find each other in process; and
-# `Builder::test_relay`, which trusts a relay in process by iroh's own `test-utils`.
+# `Builder::loopback`: endpoints on loopback alone that find each other in process, or that reach
+# each other through relays in process by iroh's own `test-utils` (`Loopback::relayed`).
 test-utils = ["iroh/test-utils"]
 
 [dependencies]
-# The address lookup of a locket with one relay.
+# The address lookup of an endpoint's relays.
 futures-util.workspace = true
 # A principal's key, the locket's relay and the signature an operator presents.
 identity.workspace = true

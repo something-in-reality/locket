@@ -105,6 +105,9 @@ daemon = { path = ".", package = "locket-daemon", features = ["test-utils"] }
 control = { workspace = true, features = ["test-utils"] }
 # The hashes the tests' closures name.
 iroh-blobs.workspace = true
+# `test-utils`: relays in process, the locket's at a port it is served on later.
+iroh = { workspace = true, features = ["test-utils"] }
+iroh-relay = { workspace = true, features = ["server", "test-utils"] }
 expect-test.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 

@@ -1,10 +1,15 @@
 //! A locket of hosts in one process ([`daemon::test_utils::Locket`]): converging, units joining,
-//! builders taking jobs, and the log moving.
+//! builders taking jobs, the log moving, and a new locket coming up on its relays.
 
 use std::collections::BTreeMap;
+use std::net::{Ipv4Addr, TcpListener};
 
 use control::job::{Run, State};
 use daemon::test_utils::Locket;
+use futures_util::StreamExt as _;
+use identity::RelayUrl;
+use iroh::Watcher as _;
+use iroh_relay::server::{CertConfig, RelayConfig, Server, ServerConfig, TlsConfig};
 use nix::{Platform, StorePath};
 
 /// The platform of a Mac in a test.
@@ -225,4 +230,74 @@ async fn a_base_image_host_named_a_store_host_later_follows_the_log() {
     };
     let held = tokio::time::timeout(daemon::test_utils::WAIT, held).await;
     held.expect("`b` holds the second declaration");
+}
+
+/// Serves a relay on `port` of 127.0.0.1, admitting every endpoint, as the edge serves the
+/// locket's.
+async fn serve_relay(port: u16) -> Server {
+    let (_, server_config) = iroh_relay::server::testing::self_signed_tls_certs_and_config();
+    let tls = TlsConfig::new(
+        (Ipv4Addr::LOCALHOST, port),
+        CertConfig::Manual { server_config },
+    );
+    let mut relay = RelayConfig::new((Ipv4Addr::LOCALHOST, 0));
+    relay.tls = Some(tls);
+    let mut config = ServerConfig::default();
+    config.relay = Some(relay);
+    Server::spawn(config).await.expect("the relay serves")
+}
+
+// A new locket comes up with every host on the base image while the locket's relay is not yet
+// served: the first store host leads a new log, reached through the relays standing for n0's;
+// the operator publishes, each host's builder builds its system, and the hosts converge. Once the
+// edge serves the locket's relay and n0's relays are gone, the endpoints home on it and the hosts
+// converge again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_locket_comes_up_on_the_base_image_before_its_relay_is_served() {
+    let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a free port");
+    let port = free.local_addr().expect("an address").port();
+    drop(free);
+    let relay: RelayUrl = format!("https://127.0.0.1:{port}")
+        .parse()
+        .expect("a relay URL");
+    let (_, n0, n0_server) = iroh::test_utils::run_relay_server()
+        .await
+        .expect("a relay server");
+    let hosts = [("a", Platform::CURRENT), ("b", Platform::CURRENT)];
+    let locket = Locket::relayed(&hosts, &["a"], relay.clone(), n0).await;
+    for host in ["a", "b"] {
+        locket.boot(host, locket.config(&[], &["builder"]));
+    }
+    locket.start().await;
+    let _builders = [locket.hosts["a"].builder(), locket.hosts["b"].builder()];
+    let units = [("a", "builder"), ("b", "builder")];
+    let first = BTreeMap::from([
+        ("a", locket.config(&["a"], &["builder"])),
+        ("b", locket.config(&["a"], &["builder"])),
+    ]);
+    locket.deploy(&["a"], &units, &first).await;
+    locket.converged().await;
+
+    let _relay = serve_relay(port).await;
+    drop(n0_server);
+    let homed = async {
+        let mut homes = locket.operator().get_ref().home_relay_status().stream();
+        while let Some(homes) = homes.next().await {
+            if homes
+                .iter()
+                .any(|home| *home.url() == relay && home.is_connected())
+            {
+                return;
+            }
+        }
+    };
+    let homed = tokio::time::timeout(daemon::test_utils::WAIT, homed).await;
+    homed.expect("the operator homes on the locket's relay");
+    let second = BTreeMap::from([
+        ("a", locket.config(&["a"], &["builder"])),
+        ("b", locket.config(&["a"], &["builder", "runner"])),
+    ]);
+    let units = [("a", "builder"), ("b", "builder"), ("b", "runner")];
+    locket.deploy(&["a"], &units, &second).await;
+    locket.converged().await;
 }

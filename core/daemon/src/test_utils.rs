@@ -6,7 +6,8 @@
 //! Each node is a machine: a directory, a [`Store`] served on a socket in it, and a daemon on a
 //! thread and a runtime of its own, which end with it as a process's tasks end with its exit; the
 //! machine starts the daemon again when it ends, as a service manager does. Every endpoint binds
-//! on one [`Loopback::stable`] network, so an endpoint bound again keeps its address. A system is
+//! on one [`Loopback::stable`] network, so an endpoint bound again keeps its address, or, in a
+//! locket made [`Locket::relayed`], on a [`Loopback::relayed`] one. A system is
 //! the file [`Composed`] writes: the host and its daemon's configuration. A machine's switch
 //! points its link `current` at the system, and starts the daemon again when the system's
 //! configuration differs; a system whose host is named `broken` fails to switch, its failure
@@ -24,7 +25,7 @@ use control::admission;
 use control::fold::Ref;
 use control::job::{Job, Target};
 use control::{Build, Declaration, Folds, Grant, Roles, Status, Topology, Unit};
-use identity::{Credential, Host, Id, Name, Names, Root, Seed};
+use identity::{Credential, Host, Id, Name, Names, RelayUrl, Root, Seed};
 use iroh::protocol::Router;
 use log::{Batch, Log, Offset, Payload, Record};
 use net::{Endpoint, Loopback};
@@ -170,17 +171,11 @@ pub struct Node {
 }
 
 impl Node {
-    /// Starts the machine of the host `names` names under `root`, in `dir`, its daemon stopped,
-    /// on a thread named for it.
-    fn spawn(
-        root: &Seed<Root>,
-        names: Names,
-        platform: Nix,
-        dir: &Path,
-        network: &Loopback,
-    ) -> Node {
+    /// Starts the machine of the host `credential` is of, in `dir`, its daemon stopped, on a
+    /// thread named for it.
+    fn spawn(credential: Credential<Host>, platform: Nix, dir: &Path, network: &Loopback) -> Node {
         fs_err::create_dir_all(dir.join("state")).expect("the state directory");
-        let credential = Credential::new(root, names.clone(), &[], None);
+        let (id, names) = (credential.seed().id(), credential.names().clone());
         let (control, _) = watch::channel(Run::Stopped);
         let control = Arc::new(control);
         let (serving, up) = watch::channel(false);
@@ -199,7 +194,7 @@ impl Node {
             })
             .expect("the machine's thread");
         Node {
-            id: Credential::new(root, names.clone(), &[], None).seed().id(),
+            id,
             name: names.host,
             platform,
             dir: dir.to_owned(),
@@ -405,13 +400,14 @@ impl Booted {
 }
 
 /// A locket in one process: its directory, the root and locket seeds, the network every endpoint
-/// binds on, its nodes by name, and an operator: its log, and its blob store and nix store, from
-/// which it serves each closure it names.
+/// binds on and the relay the locket states, its nodes by name, and an operator: its log, and its
+/// blob store and nix store, from which it serves each closure it names.
 #[derive(Debug)]
 pub struct Locket {
     /// The nodes, by name.
     pub hosts: BTreeMap<String, Node>,
     network: Loopback,
+    relay: Option<RelayUrl>,
     root: Seed<Root>,
     log: Log,
     operator: Endpoint,
@@ -432,23 +428,52 @@ impl Locket {
     ///
     /// Panics if a name is not one or an endpoint cannot bind.
     pub async fn new(hosts: &[(&str, Nix)]) -> Locket {
+        Locket::on(hosts, &[], None, Loopback::stable()).await
+    }
+
+    /// Returns a locket of a node for each of `hosts`, as [`Locket::new`], whose endpoints reach
+    /// each other through relays alone: the locket's `relay`, and `fallback` in place of n0's.
+    /// Each host's credential states the relay and names `stores` its store hosts, as the
+    /// credential `deploy` stamps onto a base image does.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a name is not one or an endpoint cannot bind.
+    pub async fn relayed(
+        hosts: &[(&str, Nix)],
+        stores: &[&str],
+        relay: RelayUrl,
+        fallback: RelayUrl,
+    ) -> Locket {
+        Locket::on(hosts, stores, Some(relay), Loopback::relayed([fallback])).await
+    }
+
+    /// Returns a locket of `hosts` on `network`, each credential naming `stores` and stating
+    /// `relay`.
+    async fn on(
+        hosts: &[(&str, Nix)],
+        stores: &[&str],
+        relay: Option<RelayUrl>,
+        network: Loopback,
+    ) -> Locket {
         let dir = tempfile::tempdir().expect("a directory");
-        let network = Loopback::stable();
         let root = Seed::<Root>::generate();
         let seed = root.child(&name(Locket::NAME));
+        let stores: Vec<Name> = stores.iter().map(|host| name(host)).collect();
         let nodes = hosts.iter().map(|(host, platform)| {
             let names = Names {
                 locket: name(Locket::NAME),
                 host: name(host),
             };
+            let credential = Credential::new(&root, names, &stores, relay.clone());
             let at = dir.path().join("hosts").join(host);
-            let node = Node::spawn(&root, names, *platform, &at, &network);
+            let node = Node::spawn(credential, *platform, &at, &network);
             ((*host).to_owned(), node)
         });
         let hosts: BTreeMap<String, Node> = nodes.collect();
         let stores: Vec<Id<Host>> = hosts.values().map(|node| node.id).collect();
         // The operator serves its closures to every peer, as builders and store hosts fetch them.
-        let operator = admission::operator(&seed, None)
+        let operator = admission::operator(&seed, relay.clone())
             .loopback(&network)
             .admit(net::Open)
             .bind()
@@ -461,6 +486,7 @@ impl Locket {
             log: Log::new(operator.clone(), stores),
             store: Store::serve(&dir.path().join("operator.sock")),
             network,
+            relay,
             root,
             operator,
             blobs,
@@ -602,7 +628,9 @@ impl Locket {
             .map(|(host, unit)| self.unit(host, unit, Grant::default()));
         let topology = Topology::new(hosts, roles, units.collect()).expect("a topology");
         let declaration = Declaration::new(topology, builds).expect("a declaration");
-        let offset = self.append(&declaration).await;
+        let offset = self
+            .append(&declaration.with_relay(self.relay.clone()))
+            .await;
         for (platform, targets) in jobs {
             self.append(&Job::Submitted { platform, targets }).await;
         }

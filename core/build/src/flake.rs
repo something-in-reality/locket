@@ -174,14 +174,6 @@ pub trait Evaluate: Send + Sync {
     /// ingress no host implements.
     async fn configuration(&self, host: &Host) -> Result<system::System>;
 
-    /// Evaluates `host`'s own image: its system's disk, which boots straight into it, as the
-    /// first store host of a locket whose log holds no `Declaration` boots.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Nix`] when the evaluation fails.
-    async fn image(&self, host: &Host) -> Result<Derivation<Image>>;
-
     /// Evaluates the base image on `host`'s platform and of its state version: the system that
     /// composes no host and runs the daemon and the builder, which a new host boots with its
     /// credential and converges from.
@@ -201,10 +193,6 @@ impl Evaluate for Flake<'_> {
     async fn configuration(&self, host: &Host) -> Result<system::System> {
         let path = format!("{HOSTS}.\"{}\".{CONFIGURATION}", host.name());
         Ok(FlakeRef::from(&self.systems).apply(&path, READ).await?)
-    }
-
-    async fn image(&self, host: &Host) -> Result<Derivation<Image>> {
-        self.compose(HOSTS, host.name().as_str(), IMAGE).await
     }
 
     async fn base_image(&self, host: &Host) -> Result<Derivation<Image>> {
