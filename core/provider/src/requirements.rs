@@ -54,7 +54,10 @@ impl Requirements {
 /// let name: DomainName = "Mail.Example.com.".parse()?;
 /// assert_eq!(name.to_string(), "mail.example.com");
 /// assert!(name.is_within(&"example.com".parse()?));
-/// assert!("a..b".parse::<DomainName>().is_err());
+/// assert!("_dmarc.example.com".parse::<DomainName>().is_ok());
+/// for malformed in ["a..b", "a b.example", "a@b.example", "a/b.example"] {
+///     assert!(malformed.parse::<DomainName>().is_err(), "{malformed}");
+/// }
 /// # Ok::<(), provider::Error>(())
 /// ```
 #[derive(
@@ -90,9 +93,13 @@ impl FromStr for DomainName {
         };
         let trimmed = text.strip_suffix('.').unwrap_or(text);
         let ascii = idna::domain_to_ascii(trimmed).map_err(|error| invalid(Some(error)))?;
-        let labels = ascii
-            .split('.')
-            .all(|label| (1..=63).contains(&label.len()));
+        let labels = ascii.split('.').all(|label| {
+            let characters = label.bytes();
+            (1..=63).contains(&label.len())
+                && characters
+                    .into_iter()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        });
         if ascii.len() <= 253 && labels {
             Ok(DomainName(ascii))
         } else {
@@ -108,7 +115,8 @@ impl fmt::Display for DomainName {
 }
 
 /// A DNS record, its value in the type's presentation format (RFC 1035 section 5.1): an `MX`
-/// record's value is `10 mail.example.com`, a `TXT` record's its text.
+/// record's value is `10 mail.example.com`, a `TXT` record's its text; or the public key of a
+/// host's signing key, as a DKIM record publishes it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Record {
@@ -118,7 +126,33 @@ pub struct Record {
     #[serde(rename = "type")]
     pub kind: RecordType,
     /// Its data.
-    pub value: String,
+    pub value: Value,
+}
+
+/// A [`Record`]'s data: its text, or the public key of the signing key the host derives by a
+/// name, a service's `ed25519` secret, whose key [`Host::public_keys`](crate::Host) holds.
+///
+/// In JSON, the text, or `{ "public-key": "<name>" }`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Value {
+    /// The data in the type's presentation format.
+    Text(String),
+    /// The public key of the host's `ed25519` secret of this name.
+    PublicKey {
+        /// The secret's name.
+        #[serde(rename = "public-key")]
+        public_key: String,
+    },
+}
+
+impl fmt::Display for Value {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Value::Text(text) => f.write_str(text),
+            Value::PublicKey { public_key } => write!(f, "public key of `{public_key}`"),
+        }
+    }
 }
 
 impl fmt::Display for Record {

@@ -133,15 +133,6 @@ impl Ref<'_> {
         }
     }
 
-    /// Returns whether `host` builds its own system ([`Ref::builds_itself`]) and has appended no
-    /// `Status`.
-    ///
-    /// Nothing builds or switches such a host until its daemon runs.
-    #[must_use]
-    pub fn unreported(&self, host: Id<Host>) -> bool {
-        self.builds_itself(host) && self.statuses().get(host).is_none()
-    }
-
     /// Returns where `host` stands toward the system the newest `Declaration` names for it, or
     /// `None` if it names none.
     ///
@@ -151,7 +142,7 @@ impl Ref<'_> {
     /// 2. [`Phase::Failed`] if its switch failed ([`Ref::failure`]).
     /// 3. As its build stands ([`Ref::build`]): [`Phase::Building`], [`Phase::Built`] or
     ///    [`Phase::Failed`].
-    /// 4. [`Phase::Pending`] otherwise, as for a host that builds its own system.
+    /// 4. [`Phase::Pending`] otherwise.
     #[must_use]
     pub fn phase(&self, host: Id<Host>) -> Option<Phase> {
         let system = self.declaration()?.payload.build(host)?.system();

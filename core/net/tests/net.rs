@@ -1,13 +1,14 @@
-//! Endpoints on loopback in process: admission of each connection by its peer and protocol, and
-//! an operator's presentation before it connects.
+//! Endpoints on loopback in process: admission of each connection by its peer and protocol, a
+//! refusal reaching the dialer at once, and an operator's presentation before it connects.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use identity::{EndpointId, SecretKey, Signature};
-use iroh::endpoint::Connection;
+use iroh::endpoint::{Connection, ConnectionError};
 use iroh::protocol::{AcceptError, ProtocolHandler};
-use net::{Admit, Alpn, Builder, Endpoint, Loopback};
+use net::{Admit, Alpn, Builder, Endpoint, Loopback, Open};
 
 const ECHO: Alpn = Alpn::from_static("test/echo/1");
 const OTHER: Alpn = Alpn::from_static("test/other/1");
@@ -79,6 +80,44 @@ async fn echo(endpoint: &Endpoint, peer: EndpointId, alpn: &Alpn) -> Option<Vec<
     send.write_all(b"ping").await.ok()?;
     send.finish().ok()?;
     recv.read_to_end(64).await.ok()
+}
+
+/// Returns whether `endpoint`'s connection to `peer` on `alpn` is refused: by [`Endpoint::connect`],
+/// or by the close of the connection it returns.
+async fn refused(endpoint: &Endpoint, peer: EndpointId, alpn: &Alpn) -> bool {
+    match endpoint.connect(peer, alpn).await {
+        Err(net::Error::Refused { peer: by, alpn: on }) => by == peer && on == *alpn,
+        Err(_) => false,
+        Ok(connection) => matches!(
+            connection.closed().await,
+            ConnectionError::ApplicationClosed(close) if close.error_code == net::NOT_ADMITTED
+        ),
+    }
+}
+
+// An endpoint bound without an admit refuses every peer, and one bound to admit any peer admits
+// it; the refusal reaches the dialer at once, as the peer's close with `NOT_ADMITTED`.
+#[tokio::test]
+async fn an_endpoint_without_an_admit_refuses_at_once() {
+    let network = Loopback::default();
+    let closed = endpoint(&network, 7, |builder| builder).await;
+    let open = endpoint(&network, 8, |builder| builder.admit(Open)).await;
+    let routers = [&closed, &open].map(|host| host.router().accept(&ECHO, Echo).spawn());
+    let peer = endpoint(&network, 9, |builder| builder).await;
+    assert_eq!(
+        echo(&peer, open.id(), &ECHO).await.as_deref(),
+        Some(&b"ping"[..])
+    );
+    let started = Instant::now();
+    assert!(refused(&peer, closed.id(), &ECHO).await);
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        started.elapsed()
+    );
+    for router in routers {
+        router.shutdown().await.expect("the router stops");
+    }
 }
 
 // A peer its admit refuses is closed before the protocol reads it; once admitted, it reaches the

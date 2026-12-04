@@ -54,10 +54,6 @@ impl Certificates {
     /// Returns the certificates of `names`, each from Let's Encrypt, kept below `cache` with the
     /// ACME account's key and read from there at start.
     #[must_use]
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "ACME on its crate's own provider and defaults"
-    )]
     pub fn acme<'a>(names: impl IntoIterator<Item = &'a DnsName>, cache: &Path) -> Certificates {
         Certificates::new(names, |name| {
             AcmeConfig::new([name])
@@ -74,10 +70,6 @@ impl Certificates {
     /// Panics if a test CA's certificate is no root.
     #[cfg(feature = "test-utils")]
     #[must_use]
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "ACME on its crate's own provider and defaults"
-    )]
     pub fn test<'a>(
         names: impl IntoIterator<Item = &'a DnsName>,
     ) -> (Certificates, rustls::RootCertStore) {
@@ -98,16 +90,10 @@ impl Certificates {
 
     /// Returns the certificates of `names`, each by the ACME configuration `acme` gives it, on
     /// rustls's default provider.
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "TLS on rustls's default provider and key exchange groups"
-    )]
     fn new<'a>(
         names: impl IntoIterator<Item = &'a DnsName>,
         mut acme: impl FnMut(&str) -> AcmeConfig<io::Error>,
     ) -> Certificates {
-        // The process's provider, where the dependency graph enables more than one.
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let mut configs = BTreeMap::new();
         let mut states = Vec::new();
         for name in names {

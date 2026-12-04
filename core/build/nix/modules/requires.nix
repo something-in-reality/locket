@@ -1,7 +1,8 @@
 # locket.requires: what a host, or the locket beside its hosts, needs from outside the locket; and
 # locket.requirements, what provider::Requirements reads of it: its names, records and buckets,
-# and on a NixOS host the ports `networking.firewall` admits from anywhere. Definitions from
-# several modules merge. A module of lib.locket, which has no firewall, and of each host's class.
+# and on a NixOS host the ports `networking.firewall` admits from anywhere. A record's value is its
+# text or the public key of a host's `ed25519` secret, which lib.locket, of no host, refuses.
+# Definitions from several modules merge. A module of lib.locket, which has no firewall, and of each host's class.
 {
   config,
   lib,
@@ -55,8 +56,15 @@ in
               description = "The record's type.";
             };
             value = mkOption {
-              type = types.str;
-              description = "The record's data in its type's presentation format: an MX record's `10 mail.example.com`.";
+              type = types.either types.str (
+                types.submodule {
+                  options.public-key = mkOption {
+                    type = types.str;
+                    description = "The name of the `ed25519` secret of a service of the host whose public key the record publishes, as a DKIM record does.";
+                  };
+                }
+              );
+              description = "The record's data in its type's presentation format, an MX record's `10 mail.example.com`; or `{ public-key = \"<secret>\"; }`.";
             };
           };
         }
@@ -89,7 +97,13 @@ in
     default =
       lib.filterAttrs (_: value: value != [ ] && value != { }) {
         names = lib.unique cfg.names;
-        records = lib.unique cfg.records;
+        records = map (
+          record:
+          if record.value ? public-key && !(options.locket ? opened) then
+            throw "unsupported record `${record.type} ${record.name}` of the locket publishing the key of `${record.value.public-key}`: a signing key is a host's\nhelp: state the record in the module of the host whose service reads the key"
+          else
+            record
+        ) (lib.unique cfg.records);
         inherit (cfg) buckets;
       }
       // lib.optionalAttrs admits (

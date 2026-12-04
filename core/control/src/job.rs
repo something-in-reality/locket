@@ -1,5 +1,5 @@
 //! A build job, the one way anything is built: `locket deploy` submits each host's system and
-//! `locket build` what it is given as a [`Job`], one builder of its platform takes it and reports
+//! `locket build` what it is given as a [`Job`] ([`Job::submit`]), one builder of its platform takes it and reports
 //! how it ran as [`Run`]s, and the folds of both topics ([`Jobs`], [`Runs`]) decide what a builder
 //! takes next ([`next`]), what it took and has yet to finish ([`held`]), whether a job waits on
 //! another of its platform ([`running`]), and where the build of a derivation stands
@@ -13,8 +13,9 @@
 //! appends the `Finished` run, the outputs' closures or why the build failed. A withdrawn job is
 //! not taken, and a builder running it leaves it.
 //!
-//! A builder is the core's unit `builder` on a host; it takes jobs of its host's platform alone,
-//! with no emulation, and runs one at a time.
+//! A builder is the core's unit `builder` on a host, Linux or a Mac; it takes jobs of its host's
+//! platform alone, with no emulation, and runs one at a time. A job of a platform no builder has
+//! is refused.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -25,6 +26,8 @@ use nix::{Derivation, Platform, StorePath};
 use serde::{Deserialize, Serialize};
 
 use crate::closure::Closure;
+use crate::declaration::Declaration;
+use crate::error::{Error, Result};
 
 /// A record of the `job` topic, which an operator appends.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,6 +61,26 @@ impl Format for Job {
 
 impl Payload for Job {
     const TOPIC: Topic = Topic::from_static("job");
+}
+
+impl Job {
+    /// Returns the job that builds `targets` on `platform`, submitted under `declaration`, the
+    /// newest `Declaration`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NoBuilder`] if `declaration` has no builder of `platform`
+    /// ([`Declaration::builders`]).
+    pub fn submit(
+        declaration: &Declaration,
+        platform: Platform,
+        targets: Vec<Target>,
+    ) -> Result<Job> {
+        if declaration.builders(platform).next().is_none() {
+            return Err(Error::NoBuilder { platform });
+        }
+        Ok(Job::Submitted { platform, targets })
+    }
 }
 
 /// A record of the `run` topic, which a builder appends: how the job at `job` runs.
@@ -228,7 +251,7 @@ pub fn running(jobs: &Jobs, runs: &Runs, platform: Platform) -> bool {
 }
 
 /// Returns each open job `builder` took and has yet to finish, oldest first: what it runs again
-/// after its agent starts.
+/// after its daemon starts.
 #[must_use]
 pub fn held<'a>(
     jobs: &'a Jobs,

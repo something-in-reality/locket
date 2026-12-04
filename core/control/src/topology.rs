@@ -63,7 +63,7 @@ impl Roles {
         Ok(Roles { store })
     }
 
-    /// Returns the host that holds the log, the first store host.
+    /// Returns the host that leads the log, the first store host.
     #[must_use]
     pub fn log(&self) -> &Name {
         &self.store[0]
@@ -145,6 +145,8 @@ impl Topology {
     /// - [`Error::Host`] if `store` names a host outside `hosts`.
     /// - [`Error::UnitHost`] if a unit runs on a host outside `hosts`.
     /// - [`Error::UnitTwice`] if two units share an id, or a host and a name.
+    /// - [`Error::BuilderGrant`] if the unit `builder` is granted appends: the core's rule
+    ///   grants its own.
     /// - [`Error::Core`] if a unit is granted appends to a core topic.
     /// - [`Error::Granted`] if two units are granted appends to one topic: a prefix of one
     ///   holds, or lies under, a prefix of the other.
@@ -170,6 +172,12 @@ impl Topology {
             }
             if !seen.insert(unit.id) || !named.insert((unit.host, &unit.name)) {
                 return Err(Error::UnitTwice { unit: name() });
+            }
+            if let Some(prefix) = unit.grant.append.first().filter(|_| unit.is_builder()) {
+                return Err(Error::BuilderGrant {
+                    host: unit.host,
+                    prefix: prefix.clone(),
+                });
             }
             for prefix in &unit.grant.append {
                 if crate::TOPICS
@@ -244,7 +252,7 @@ impl Topology {
         named.map(|(name, _)| name)
     }
 
-    /// Returns the host that holds the log.
+    /// Returns the host that leads the log.
     #[must_use]
     pub fn log(&self) -> Id<Host> {
         self.hosts[self.roles.log()]

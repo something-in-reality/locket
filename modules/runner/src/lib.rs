@@ -12,7 +12,7 @@
 //!
 //! | An app that | Uses | Is backed by |
 //! |---|---|---|
-//! | Serves HTTP | exports `wasi:http/service` | Each name of its ingress, on [`ALPN`]: HTTP/1.1 on each bidirectional stream, routed by `Host`, in a new instance per request |
+//! | Serves HTTP | exports `wasi:http/service` | Each name of its ingress, on [`ALPN`]: HTTP/1.1 on each bidirectional stream, routed by `Host`, in a new instance per request, `Forwarded` kept from the topology's unit `gateway` alone and else naming the caller |
 //! | Keeps state | imports `wasi:keyvalue/{store, atomics, batch}` | The log: bucket `notes` of app `site` is the table of topic `site/notes` |
 //! | Reacts to state | exports `wasi:keyvalue/watcher` | Each entry of the buckets it watches, in order, one at a time |
 //! | Keeps files | imports `wasi:blobstore` | The log and the blob store: container `photos` of app `site` is the table of topic `site/blobs/photos`, naming each object's content, which the store hosts keep |

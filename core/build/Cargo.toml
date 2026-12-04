@@ -13,12 +13,11 @@ workspace = true
 # A unit's grant, as the `Declaration` records it.
 control.workspace = true
 declaration.workspace = true
-# A built image's ESP, written as FAT, and the volume that carries a credential.
-fatfs.workspace = true
-fscommon.workspace = true
 # The path an `io::Error` drops, folded back in where the read happens.
 fs-err.workspace = true
 identity.workspace = true
+# The UDP port every host's endpoint binds, which its firewall admits.
+net.workspace = true
 nix.workspace = true
 provider.workspace = true
 serde.workspace = true

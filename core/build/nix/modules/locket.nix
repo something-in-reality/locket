@@ -48,6 +48,10 @@ in
         type = types.str;
         description = "The host's platform.";
       };
+      port = mkOption {
+        type = types.port;
+        description = "The UDP port the host's endpoint binds, `net::PORT`.";
+      };
       state-version = mkOption {
         type = types.either types.str types.ints.positive;
         description = "The state version of the host's class, as `[locket] state-version` states it.";
@@ -71,10 +75,6 @@ in
       membership = mkOption {
         type = types.nullOr (types.attrsOf types.anything);
         description = "The locket the host belongs to, as declaration::Membership reads it; null on the base system.";
-      };
-      log = mkOption {
-        type = types.nullOr types.str;
-        description = "On the first store host alone, the log's seed sealed to it.";
       };
       machine = mkOption {
         type = types.nullOr (types.attrsOf (types.attrsOf types.anything));

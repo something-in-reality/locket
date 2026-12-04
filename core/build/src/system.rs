@@ -329,16 +329,17 @@ fn change<V: PartialEq>(values: (Option<&V>, Option<&V>)) -> Option<&'static str
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::fs;
     use std::path::Path;
 
     use expect_test::expect;
+    use provider::Value;
 
     use super::*;
 
     /// The `configuration.json` of the fixture's host `host`, as the `composed` check writes it.
-    fn composed(host: &str) -> System {
+    pub(crate) fn composed(host: &str) -> System {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/composed")
             .join(host)
@@ -367,6 +368,40 @@ mod tests {
             "locket-builder"
         );
         assert!(laptop.mounts.is_empty());
+    }
+
+    // Every host's configuration and the locket's own requirements read back: each NixOS host
+    // requires its endpoint's UDP port, `net::PORT`, and the Mac none; `dev-5` requires a record
+    // of its signing key `dkim`; the locket a record of its text.
+    #[test]
+    fn composed_files_parse() {
+        for host in ["dev-3", "dev-5", "laptop", "local-server"] {
+            let udp = composed(host).requirements.ports.udp;
+            let admits = udp.iter().any(|range| range.contains(&net::PORT));
+            assert_eq!(admits, host != "laptop", "{host}");
+        }
+        let records = composed("dev-5").requirements.records;
+        let dkim = Value::PublicKey {
+            public_key: String::from("dkim"),
+        };
+        assert!(records.iter().any(|record| record.value == dkim));
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/composed/requirements.json");
+        let text = fs::read_to_string(&path).expect("the committed requirements");
+        let locket: Requirements = serde_json::from_str(&text).expect("the locket's requirements");
+        expect![[r#"
+            [
+                Record {
+                    name: DomainName(
+                        "_dmarc.example.com",
+                    ),
+                    kind: Txt,
+                    value: Text(
+                        "v=DMARC1; p=reject",
+                    ),
+                },
+            ]
+        "#]]
+        .assert_debug_eq(&locket.records);
     }
 
     // Each change between two systems reads as a few words: a unit regranted, a part moved, an
@@ -402,5 +437,78 @@ mod tests {
         .assert_debug_eq(&from.changes(&to));
         assert!(from.reboots(&to));
         assert!(from.changes(&from).is_empty());
+    }
+
+    // A dropped or changed mount reboots and a system with no mounts changes none; each kept
+    // path added or removed is named.
+    #[test]
+    fn a_dropped_mount_reboots_and_kept_paths_are_named() {
+        let bind = |what: &str| Mount {
+            what: what.to_owned(),
+            kind: String::from("none"),
+            options: String::from("bind"),
+        };
+        let system = |mounts: &[(&str, &str)], kept: &[&str]| System {
+            mounts: (mounts.iter())
+                .map(|(at, what)| ((*at).to_owned(), bind(what)))
+                .collect(),
+            persistence: (!kept.is_empty()).then(|| Persistence {
+                root: String::from("/pool"),
+                kept: kept.iter().map(|path| (*path).to_owned()).collect(),
+            }),
+            ..System::default()
+        };
+        let binds = system(&[("/nix", "/pool/nix"), ("/var", "/pool/var")], &[]);
+        let mounts = [
+            ("/nix", "/pool/nix"),
+            ("/var/lib/nixos", "/pool/var/lib/nixos"),
+        ];
+        let kept = system(&mounts, &["/var/lib/nixos", "/var/lib/stalwart"]);
+        let fewer = system(&mounts, &["/var/lib/nixos", "/var/log"]);
+        assert!(binds.reboots(&kept));
+        expect![[r#"
+            [
+                "reboots: mounts change",
+                "kept /var/lib/nixos added",
+                "kept /var/lib/stalwart added",
+            ]
+        "#]]
+        .assert_debug_eq(&binds.changes(&kept));
+        assert!(!kept.reboots(&fewer));
+        expect![[r#"
+            [
+                "kept /var/lib/stalwart removed",
+                "kept /var/log added",
+            ]
+        "#]]
+        .assert_debug_eq(&kept.changes(&fewer));
+        let none = System::default();
+        assert!(!none.reboots(&kept));
+        assert!(!kept.reboots(&none));
+    }
+
+    // Forty parts moved from one directory to another, each with its source, are one counted
+    // line.
+    #[test]
+    fn modules_moved_together_are_counted() {
+        let system = |directory: &str| {
+            let modules: Vec<String> = (0..40)
+                .map(|index| format!("{directory}/{index}"))
+                .collect();
+            let sources = (modules.iter().enumerate())
+                .map(|(index, module)| (module.clone(), format!("/nix/store/{index}")))
+                .collect();
+            System {
+                modules,
+                sources,
+                ..System::default()
+            }
+        };
+        expect![[r#"
+            [
+                "40 modules moved",
+            ]
+        "#]]
+        .assert_debug_eq(&system("modules/shell").changes(&system("modules/tools")));
     }
 }

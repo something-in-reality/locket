@@ -1,15 +1,17 @@
-error[E0308]: mismatched types
+error[E0277]: `Id<Locket>` is not an iterator
  --> tests/ui/log_by_locket_id.rs:5:29
   |
 5 |     log::Log::new(endpoint, locket)
-  |     -------------           ^^^^^^ expected `Id<Log>`, found `Id<Locket>`
+  |     -------------           ^^^^^^ `Id<Locket>` is not an iterator
   |     |
-  |     arguments to this function are incorrect
+  |     required by a bound introduced by this call
   |
-  = note: expected struct `Id<identity::Log>`
-             found struct `Id<Locket>`
-note: associated function defined here
+  = help: the trait `Iterator` is not implemented for `Id<Locket>`
+  = note: required for `Id<Locket>` to implement `IntoIterator`
+note: required by a bound in `Log::new`
  --> src/client.rs
   |
-  |     pub fn new(endpoint: Endpoint, log: Id<identity::Log>) -> Log {
-  |            ^^^
+  | impl Log {
+...
+  |     pub fn new(endpoint: Endpoint, stores: impl IntoIterator<Item = Id<Host>>) -> Log {
+  |                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Log::new`

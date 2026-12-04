@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use control::{
-    Build, Closure, Counts, Declaration, Diagnostic, Priority, Progress, Roles, Stage, Status,
-    Topology,
+    Build, Closure, Counts, Declaration, Diagnostic, Grant, Priority, Progress, Roles, Stage,
+    Status, Topology, Unit,
 };
 use identity::{Host, Id, Name};
 use log::Offset;
@@ -34,10 +34,25 @@ fn id(text: &str) -> Id<Host> {
 #[test]
 fn declaration_names_each_hosts_system_and_platform() {
     let roles = Roles::new(vec![name("server")]).expect("the roles");
+    let builder = |host: &str, unit: &str| Unit {
+        host: id(host),
+        name: name(Unit::BUILDER),
+        id: unit.parse().expect("an id"),
+        grant: Grant::default(),
+    };
     let topology = Topology::new(
         BTreeMap::from([(name("server"), id(SERVER)), (name("dev-3"), id(DEV_3))]),
         roles,
-        Vec::new(),
+        vec![
+            builder(
+                SERVER,
+                "cbdd267a8f54f2b49e5df83dc171809e1f918327031eb449e03516d0ebb4c53f",
+            ),
+            builder(
+                DEV_3,
+                "f461c35ac4d3c7db3d0d1d1bffe55415d8b490b55539da522950f01da5d9966d",
+            ),
+        ],
     )
     .expect("a topology");
     let build = |platform| Build {

@@ -57,8 +57,6 @@ toml = "1.2.1"
 ignore = "0.4"
 # Inline snapshots of the text a person reads.
 expect-test = "1"
-# A disk image's partitions, read from its GUID partition table.
-gpt = "4"
 # A built image's ESP and the credential's volume, as FAT.
 fatfs = { version = "0.3.6", default-features = false, features = ["std", "alloc"] }
 fscommon = "0.1"
@@ -109,15 +107,10 @@ postcard = { version = "1", default-features = false }
 proptest = "1"
 tempfile = "3"
 iroh-base = { version = "1.4.1", features = ["key"] }
-# QUIC endpoints. TLS is rustls on aws-lc-rs, the one provider of the tree.
-iroh = { version = "1.4.1", default-features = false, features = [
-  "metrics",
-  "fast-apple-datapath",
-  "portmapper",
-  "tls-aws-lc-rs",
-] }
+# QUIC endpoints, with iroh's default crypto provider.
+iroh = "1.4.1"
 # The blob store: blobs and hash sequences, verified as they stream. `fs-store` is blob's, the
-# store on disk. `rpc`, its store over noq, is off: it pulls noq's default provider, ring.
+# store on disk. `rpc`, its store over noq, is off.
 iroh-blobs = { version = "0.105.0", default-features = false }
 # The verified chunks of a blob iroh-blobs streams, as its own get requests yield them.
 bao-tree = "0.17"
@@ -142,8 +135,6 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 zeroize = { version = "1", features = ["serde"] }
 futures-util = "0.3"
-# TLS on aws-lc-rs, the one provider of the tree, which offers ML-KEM: `identity::tls` builds it.
-rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 tokio-util = { version = "0.7", features = ["io", "io-util"] }
 # A binary's failure, with its chain of causes.
 anyhow = "1"
@@ -166,7 +157,6 @@ uzers = { version = "0.12", default-features = false }
 bytes = "1"
 # The locket a host reports running.
 semver = { version = "1", features = ["serde"] }
-url = { version = "2", features = ["serde"] }
 # An HTTP request and response, and their bodies, as hyper passes them.
 http = "1"
 http-body-util = "0.1"
@@ -175,12 +165,12 @@ http-body-util = "0.1"
 hyper = { version = "1.12", features = ["client", "server", "http1", "http2"] }
 # hyper's server for both versions by what a connection speaks, on tokio.
 hyper-util = { version = "0.1.21", features = ["tokio", "server-auto", "http1", "http2"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
+# TLS on ring, the provider iroh and tokio-rustls-acme default to, rustls's process default as the
+# tree's one provider.
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 # The gateway's certificates: ACME with TLS-ALPN-01 on port 443, kept in a directory as a cache.
-tokio-rustls-acme = { version = "0.11", default-features = false, features = [
-  "tls-aws-lc-rs",
-  "tls-webpki-roots",
-] }
+tokio-rustls-acme = "0.11"
 # The PROXY protocol, version 2, in front of a connection the gateway forwards.
 proxy-header = { version = "0.1", features = ["tokio"] }
 # One cached iroh connection per unit the gateway forwards to.

@@ -11,7 +11,8 @@ use serde_with::{DeserializeFromStr, SerializeDisplay};
 use crate::Error;
 
 /// A guest: a NixOS host in a virtual machine of the hypervisor on a Mac of the locket, as its
-/// `machine = { hypervisor = { host, memory, disk } }` states it.
+/// `machine = { hypervisor = { host, memory, disk } }` states it, with `nested-virtualization`
+/// false unless stated.
 ///
 /// The guest is given every core of its Mac but two. Its devices and the folders it shares with
 /// its Mac are its own system's (`locket.displays`, `locket.sound`, `locket.shares`).
@@ -30,7 +31,7 @@ use crate::Error;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Guest {
     /// The Mac it runs on, a darwin host of the locket.
     pub host: Name,
@@ -38,6 +39,9 @@ pub struct Guest {
     pub memory: Size,
     /// The size its disk grows to.
     pub disk: Size,
+    /// Whether it runs virtual machines of its own: the hypervisor gives it `/dev/kvm`.
+    #[serde(default)]
+    pub nested_virtualization: bool,
 }
 
 impl Guest {

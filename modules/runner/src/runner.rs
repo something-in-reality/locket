@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use client::Client;
 use client::identity::Name;
@@ -79,8 +79,13 @@ impl Runner {
             .map(|(name, app)| Ok((name.clone(), (app.clone(), engine.load(name, app)?))))
             .collect::<Result<Vec<_>>>()?;
         let (routes, receiver) = watch::channel(Arc::default());
-        let client = builder.accept(ALPN, Ingress::new(receiver)).connect().await;
+        let topology = Arc::new(OnceLock::new());
+        let ingress = Ingress::new(receiver, Arc::clone(&topology));
+        let client = builder.accept(ALPN, ingress).connect().await;
         let client = client.map_err(Error::Connect)?;
+        topology
+            .set(client.topology())
+            .expect("the topology is set once, after the client connects");
         let runner = Runner {
             tables: Tables::new(client.clone()),
             client,
