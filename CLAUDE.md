@@ -452,7 +452,7 @@ core/blob/          the blob store over iroh-blobs: fetch, per-consumer tags und
 core/control/       the control plane's state: the records, the topology with units and grants, admission, jobs, the folds and decisions
 core/closure/       a nix closure as a hash sequence: added from nix's store, installed into it
 core/client/        a unit's place in the locket: its endpoint from its credential, its fold of `declaration`, the log, its blob store
-core/provider/      Requirements, Required, Provider and Driver, Existing
+core/provider/      Requirements, Required, Provider and Driver, Existing; `Image`, stamped with a host's credential, and the volume that carries one
 core/declaration/   the locket's file, the tree walk, secrets, accounts/ handed over
 core/build/         the generated flake, evaluation, each host's configuration.json, images
 core/build/nix/     lib.compose, lib.locket, lib.outputs, lib.modules, the core's options, the NixOS and darwin modules

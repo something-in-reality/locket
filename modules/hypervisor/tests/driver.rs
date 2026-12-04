@@ -57,31 +57,16 @@ impl Mac {
         Hypervisor::on("Laptop.local", self.guests(), self.program())
     }
 
-    /// A raw GPT disk whose ESP is an empty FAT volume, as a built image is, and the ESP's bytes.
-    fn image(&self) -> (Image, Range<u64>) {
+    /// A disk image whose ESP is an empty FAT volume, as a built image is.
+    fn image(&self) -> Image {
         let path = self.dir.path().join("image.raw");
         let mut file = File::create_new(&path).expect("the image");
         file.set_len(8 << 20).expect("its size");
-        let sectors = u32::try_from((8 << 20) / 512 - 1).expect("a sector count");
-        gpt::mbr::ProtectiveMBR::with_lb_size(sectors)
-            .overwrite_lba0(&mut file)
-            .expect("the protective MBR");
-        let mut disk = gpt::GptConfig::new()
-            .writable(true)
-            .create_from_device(file, None)
-            .expect("a partition table");
-        let id = disk
-            .add_partition("esp", 4 << 20, gpt::partition_types::EFI, 0, None)
-            .expect("the ESP");
-        let esp = disk.partitions()[&id].clone();
-        let size = *disk.logical_block_size();
-        let mut file = disk.write().expect("the table");
-        let start = esp.bytes_start(size).expect("its start");
-        let end = start + esp.bytes_len(size).expect("its length");
-        let volume = fscommon::StreamSlice::new(&mut file, start, end).expect("the ESP's bytes");
+        let esp = (1 << 20)..(5 << 20);
+        let volume = fscommon::StreamSlice::new(&mut file, esp.start, esp.end).expect("the ESP");
         fatfs::format_volume(volume, fatfs::FormatVolumeOptions::new()).expect("FAT");
         let system = Platform::Aarch64Linux;
-        (Image { path, system }, start..end)
+        Image { path, system, esp }
     }
 }
 
@@ -127,13 +112,13 @@ async fn an_absent_guest_is_created_and_an_existing_one_left() {
     let driver = mac.driver();
     assert_eq!(driver.observe(&dev).await.expect("an observation"), None);
 
-    let (image, esp) = mac.image();
+    let image = mac.image();
     let created = driver.create(&dev, &image, &credential).await;
     assert_eq!(created.expect("the guest").id, "dev");
     let disk = mac.guests().join("dev/disk.raw");
-    let held = || credential_on(&disk, &esp);
+    let held = || credential_on(&disk, &image.esp);
     assert_eq!(held().as_deref(), Some(&**credential.to_bytes()));
-    assert_eq!(credential_on(&image.path, &esp), None);
+    assert_eq!(credential_on(&image.path, &image.esp), None);
     let mode = |path: &Path| fs::metadata(path).expect("metadata").permissions().mode() & 0o777;
     assert_eq!(
         (mode(&disk), mode(&mac.guests().join("dev"))),
@@ -205,7 +190,7 @@ async fn a_guest_out_of_its_grammar_or_off_its_mac_is_refused() {
 
     let elsewhere = Hypervisor::on("dev", mac.guests(), mac.program());
     let created = elsewhere
-        .create(&guest(), &mac.image().0, &credential())
+        .create(&guest(), &mac.image(), &credential())
         .await;
     assert!(matches!(refusal(created), Error::Elsewhere { mac } if mac.as_str() == "laptop"));
     assert!(!mac.guests().join("dev").exists());
