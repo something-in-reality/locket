@@ -450,10 +450,6 @@ fn summarise(
 
 /// Asks on standard error whether to make the changes printed above, rebooting each host of
 /// `reboots`, and reads the answer from standard input: `y` or `yes`, in any case, makes them.
-///
-/// # Errors
-///
-/// Standard input not a terminal, which cannot answer, and the answer failing to read.
 async fn ask(reboots: &[&Name]) -> Result<bool> {
     let (question, help) = if reboots.is_empty() {
         (
@@ -702,28 +698,26 @@ async fn observe<'a>(opened: Opened<'a>, evaluate: &impl Evaluate, live: &Live) 
     Run { machines, accounts }
 }
 
+/// A host evaluated: its name, its id, its builder, its system's derivation and what it requires.
+type EvaluatedHost = (
+    Name,
+    Id<Host>,
+    Option<Id<Host>>,
+    Derivation<System>,
+    Requirements,
+);
+
 /// The locket evaluated and the log folded: each host with its id, its builder, its system's
 /// derivation and what it requires; the records the locket's modules state; and the log's
 /// folds, `None` when the log did not answer.
 struct Evaluated {
-    hosts: Vec<(
-        Name,
-        Id<Host>,
-        Option<Id<Host>>,
-        Derivation<System>,
-        Requirements,
-    )>,
+    hosts: Vec<EvaluatedHost>,
     records: declaration::dns::Records,
     folds: Option<Folds>,
 }
 
 /// Evaluates every host of `declaration`, at once, and the locket's own modules through
 /// `evaluate`, each host a bar of `live`, while `log` folds.
-///
-/// # Errors
-///
-/// A host or the locket's modules failing to evaluate, the log failing to fold for another
-/// reason than not answering, and the log refusing the fold of skipped declarations.
 async fn evaluated(
     declaration: &declaration::Locket,
     evaluate: &impl Evaluate,
@@ -777,18 +771,8 @@ async fn evaluated(
 /// Returns each of `hosts` with its build, kept from `newest`, the newest `Declaration`, where
 /// that builds the same system ([`reuse`]), which the store hosts hold, and otherwise added to
 /// `provided` in order through `daemon`.
-///
-/// # Errors
-///
-/// A closure failing to add.
 async fn add(
-    hosts: Vec<(
-        Name,
-        Id<Host>,
-        Option<Id<Host>>,
-        Derivation<System>,
-        Requirements,
-    )>,
+    hosts: Vec<EvaluatedHost>,
     newest: Option<&Declaration>,
     provided: &mut Provided,
     daemon: &mut Daemon,
@@ -872,12 +856,6 @@ impl Plan {
     /// Decides the plan of `locket` from `observed`, against `folds`, the log's folds when it
     /// answered: the `Declaration` of the observed builds, what changes on each host whose
     /// system changes and whether its switch reboots it, and each secret no host reads.
-    ///
-    /// # Errors
-    ///
-    /// [`Refusal::Declaration`]: a move of the log before both of its hosts reported
-    /// ([`Ref::kept`]), builds assigned to a builder that runs no system with the role
-    /// ([`protocol::Topology::building`]), and builds the topology refuses.
     fn new(
         locket: &declaration::Locket,
         folds: Option<&Ref<'_>>,
@@ -966,10 +944,6 @@ impl Machines<'_> {
     /// Builds what this machine builds of `plan` before anything changes ([`create::realise`]):
     /// this Mac's system, and the images of the guests it creates and of `created`, the cloud
     /// hosts whose instance the accounts section creates. Without disks nothing is built.
-    ///
-    /// # Errors
-    ///
-    /// What [`create::realise`] returns.
     async fn realise(&mut self, plan: &Plan, created: &BTreeSet<Name>, live: &Live) -> Result<()> {
         let Some(disks) = self.disks else {
             return Ok(());
@@ -991,11 +965,6 @@ impl Machines<'_> {
     /// hosts' records alone ([`exit_code`]), with how each host ended. A darwin host other than
     /// this Mac whose process has yet to report is left, its line naming `locket deploy` on it,
     /// and counted as pending.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Machines::create`]; no store host reachable or a closure failing to add, with
-    /// nothing appended; the append refused; and the log failing to answer the follow.
     async fn publish(
         mut self,
         plan: Plan,
@@ -1091,11 +1060,6 @@ impl Machines<'_> {
     /// ([`Credentials::write`]), naming each that fails, which the next `deploy` checks again.
     /// Returns the log's folds: the plan's, or, when the log did not answer the plan, folded once
     /// it answers ([`create::folds`]).
-    ///
-    /// # Errors
-    ///
-    /// The Mac's switch or a guest's creation failing, the log failing to fold, and a log that
-    /// did not answer the plan holding a `Declaration` once it answers ([`Refusal::Unread`]).
     async fn create(&mut self, plan: &Plan, live: &Live) -> Result<Folds> {
         let mut checked = plan.credentials.clone();
         if let Some(mac) = &self.mac {

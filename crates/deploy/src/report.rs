@@ -170,8 +170,11 @@ pub(crate) fn line(name: &Name, host: Id<Host>, folds: &Ref<'_>, layout: &Layout
 #[derive(Debug)]
 pub(crate) struct Report {
     declaration: Offset,
-    hosts: BTreeMap<Name, (Id<Host>, Option<Id<Host>>, Phase)>,
+    hosts: BTreeMap<Name, Awaited>,
 }
+
+/// A host `deploy` waits for: its id, its builder and the phase last shown.
+type Awaited = (Id<Host>, Option<Id<Host>>, Phase);
 
 impl Report {
     /// Returns the report of the declaration at `declaration` over `hosts`, each with its id and
@@ -241,10 +244,6 @@ pub(crate) struct Followed {
 /// its step, until every host is running or failed, a newer declaration supersedes the report's,
 /// [`QUIET`] passes with nothing heard, or `interrupt` ends; each bar settles into its host's
 /// [`line`]. Returns how the report's hosts then stand, or `None` after an interrupt.
-///
-/// # Errors
-///
-/// The log's connection closing, and the interrupt failing to be listened for.
 pub(crate) async fn follow(
     report: &mut Report,
     live: &Live,

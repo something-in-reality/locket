@@ -90,10 +90,6 @@ pub async fn outputs(
 }
 
 /// Evaluates each of `outputs` and returns their platform and derivations, in order.
-///
-/// # Errors
-///
-/// An output failing to evaluate, and outputs of more than one platform.
 async fn evaluate(outputs: &[String]) -> Result<(Platform, Vec<Derivation<StorePath>>)> {
     let mut derivations = Vec::new();
     let mut platform = None;
@@ -222,10 +218,6 @@ impl Place<'_> {
 
 /// Builds `derivations` on a builder of `place`'s platform, or here when the locket runs none,
 /// and leaves their outputs in `daemon`'s store.
-///
-/// # Errors
-///
-/// The errors of [`outputs`] but evaluation's.
 async fn realise(
     place: &Place<'_>,
     derivations: &[Derivation<StorePath>],
@@ -265,10 +257,6 @@ async fn realise(
 }
 
 /// Returns the payload of the newest `Declaration` `log` holds.
-///
-/// # Errors
-///
-/// The log refusing the fold or not answering within its timeout.
 async fn newest(log: &Log) -> log::Result<Option<Declaration>> {
     let newest = |newest: &mut Option<Declaration>, record: Record<Declaration>| {
         *newest = Some(record.payload);
@@ -280,10 +268,6 @@ async fn newest(log: &Log) -> log::Result<Option<Declaration>> {
 
 /// Builds `derivations` through `daemon`, printing each build log line to standard error as it
 /// arrives, each output rooted until the build ends.
-///
-/// # Errors
-///
-/// A build failing.
 async fn locally(derivations: &[Derivation<StorePath>], daemon: &mut Daemon) -> Result<Realised> {
     let links = tempfile::tempdir()?;
     for (index, derivation) in derivations.iter().enumerate() {
@@ -304,10 +288,6 @@ async fn locally(derivations: &[Derivation<StorePath>], daemon: &mut Daemon) -> 
 /// Submits `derivations` as a job of `platform` through `reach`, whose topology is `topology`,
 /// serving their `.drv` files' closures until the job ends; prints the build log; and installs
 /// the outputs' closures from the builder into `daemon`'s store.
-///
-/// # Errors
-///
-/// The errors of [`outputs`] but evaluation's.
 async fn remotely(
     reach: &Reach,
     topology: &Topology,
@@ -430,10 +410,6 @@ async fn remotely(
 
 /// Returns what completes at the first SIGINT, SIGTERM or SIGHUP the process takes from this call
 /// on: an interrupt, `kill` or `timeout`, and a closed terminal.
-///
-/// # Errors
-///
-/// A signal failing to be listened for.
 fn interrupted() -> Result<impl Future<Output = ()>> {
     let mut interrupt = signal(SignalKind::interrupt()).context("failed to handle SIGINT")?;
     let mut terminate = signal(SignalKind::terminate()).context("failed to handle SIGTERM")?;
@@ -448,10 +424,6 @@ fn interrupted() -> Result<impl Future<Output = ()>> {
 }
 
 /// Withdraws the job at `job`.
-///
-/// # Errors
-///
-/// The log failing to take the withdrawal.
 async fn withdraw(log: &Log, job: Offset) -> Result<()> {
     let withdrawn = Job::Withdrawn { job };
     log.writer()

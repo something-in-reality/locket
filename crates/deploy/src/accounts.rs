@@ -35,11 +35,6 @@ impl<'a> Accounts<'a> {
     /// the evaluated hosts no project or zone is read. Refuses the plan when it fails the
     /// instance of a cloud host, as the project does when it keeps no image the host boots and
     /// this machine cannot build one ([`Disks::unbuildable`]), so nothing is made in its project.
-    ///
-    /// # Errors
-    ///
-    /// `accounts/` failing to read, an account's file breaking its provider's grammar, and a
-    /// cloud host's instance the plan fails.
     pub(super) async fn plan(
         infrastructure: &Path,
         root: &Seed<Root>,
@@ -91,10 +86,6 @@ impl<'a> Accounts<'a> {
 
     /// Refuses the plan when it fails the instance of a cloud host: the project's provider says
     /// why, as when this machine cannot give the image the host boots.
-    ///
-    /// # Errors
-    ///
-    /// The first such instance, with why it fails.
     fn imaged(&self) -> Result<()> {
         let failed = self.instances().find_map(|entry| match &entry.change {
             Change::Failed(failure) => Some(failure),
@@ -174,11 +165,6 @@ impl<'a> Accounts<'a> {
     /// Plans again and makes the plan's changes still as shown, with a bar in `live` while it
     /// runs, printing a line of each change made and of each object changed since the plan,
     /// laid out for `layout`. Returns the count of each change's outcome.
-    ///
-    /// # Errors
-    ///
-    /// A change failing, which stops its account; an object left, as one changed since the plan
-    /// or of an account stopped.
     pub(super) async fn publish(self, live: &Live) -> Result<Count> {
         let layout = live.layout();
         let table = self.section().table(layout);

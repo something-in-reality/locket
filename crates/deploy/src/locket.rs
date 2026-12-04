@@ -193,7 +193,7 @@ impl Fixture {
     /// Seals `plaintext` as the secret `path` of the declaration.
     fn seal(&self, path: &str, plaintext: &str) {
         let secret: Secret = path.parse().expect("a secret");
-        let sealed = secret.write(&self.locket.root(), &self.declared(), plaintext.as_bytes());
+        let sealed = secret.write(&self.locket.root(), self.declared(), plaintext.as_bytes());
         sealed.expect("the secret sealed");
     }
 

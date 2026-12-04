@@ -240,10 +240,6 @@ fn failure(error: &anyhow::Error) -> Failure {
 /// Makes this Mac, `mac`, its host: has sudo ask for the password when it needs one, then builds
 /// `derivation`, the host's system, through `daemon` and switches to it, as a bar of `live` in
 /// `table`.
-///
-/// # Errors
-///
-/// The password refused, and the build or the switch failing.
 pub(crate) async fn switch(
     mac: &Mac<'_>,
     derivation: &Derivation<System>,
@@ -268,11 +264,6 @@ pub(crate) async fn switch(
 /// boots ([`Disks::imports`]): the plan has refused one whose image this machine cannot give.
 /// Every output stays a temporary root of `daemon`'s connection, so the store keeps it while
 /// `deploy` runs.
-///
-/// # Errors
-///
-/// A system or image failing to evaluate or to build, the store or nix's settings failing to
-/// answer, and a guest's image the store lacks where nix on this Mac builds no Linux.
 pub(crate) async fn realise(
     disks: &Disks<'_>,
     mac: Option<(&Host, &Derivation<System>)>,
@@ -316,11 +307,6 @@ pub(crate) async fn realise(
 /// directory when it is absent, and writes the guest's disk ([`build::disk`]) with the Mac's
 /// disks through `daemon`, its image built once [`realise`] has. The Mac's system runs the guest
 /// once its disk exists.
-///
-/// # Errors
-///
-/// The image failing to evaluate or to build, the directory failing to create, and the disk
-/// failing to write.
 pub(crate) async fn guest(mac: &Mac<'_>, guest: &Host, daemon: &mut Daemon) -> Result<()> {
     let disks = mac.disks();
     let name = guest.name();
@@ -344,11 +330,6 @@ pub(crate) async fn guest(mac: &Mac<'_>, guest: &Host, daemon: &mut Daemon) -> R
 /// Folds the log's [`Folds`] from `log`, whose host is `host`, waiting for the log to answer for
 /// as long as [`QUIET`]: a log whose host this run created answers once its machine boots. Says
 /// on standard error when the newest `Declaration` is one this locket skips ([`warn_skipped`]).
-///
-/// # Errors
-///
-/// The log refusing the fold, and no answer within [`QUIET`], which names the console log of
-/// `host` when it is a guest of `mac`, this Mac.
 pub(crate) async fn folds(log: &Log, host: &Name, mac: Option<&Mac<'_>>) -> Result<Folds> {
     let unbounded = log.timeout(None);
     let Ok(folds) = tokio::time::timeout(QUIET, Folds::fold(&unbounded)).await else {

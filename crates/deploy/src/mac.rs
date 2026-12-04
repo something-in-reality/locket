@@ -74,10 +74,6 @@ impl<'a> Mac<'a> {
 
     /// Asks for the user's password at the terminal when activating `derivation`, which the Mac
     /// is not yet ([`Mac::is`]), needs one ([`daemon::darwin::authorize`]).
-    ///
-    /// # Errors
-    ///
-    /// `sudo` failing to run, or the password refused.
     pub(crate) fn authorize(&self, derivation: &Derivation<System>) -> Result<()> {
         if self.is(derivation) {
             return Ok(());
@@ -88,11 +84,6 @@ impl<'a> Mac<'a> {
     /// Makes this Mac the host: unless the Mac is it already ([`Mac::is`]), builds `derivation`,
     /// the host's system, through `daemon` and switches to it, which sets the host name, `bar` in
     /// each phase. Returns the system the Mac then runs.
-    ///
-    /// # Errors
-    ///
-    /// The build failing, and the switch failing, whose error holds the last lines of its
-    /// output.
     pub(crate) async fn switch(
         &self,
         derivation: &Derivation<System>,
