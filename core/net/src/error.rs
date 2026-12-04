@@ -20,7 +20,7 @@ pub enum Error {
     },
     /// The endpoint cannot bind.
     #[error("failed to bind endpoint")]
-    Bind(#[source] iroh::endpoint::BindError),
+    Bind(#[source] Box<iroh::endpoint::BindError>),
     /// A connection to a peer failed.
     #[error("failed to connect to `{peer}` on `{alpn}`")]
     Connect {
@@ -29,7 +29,7 @@ pub enum Error {
         /// The protocol.
         alpn: Alpn,
         /// What the connection failed at.
-        source: iroh::endpoint::ConnectError,
+        source: Box<iroh::endpoint::ConnectError>,
     },
     /// A connection to a peer was not made within its bound.
     #[error("no connection to `{peer}` on `{alpn}` within {bound:?}")]

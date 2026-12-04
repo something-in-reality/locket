@@ -98,7 +98,6 @@ impl fmt::Debug for Endpoint {
 impl Endpoint {
     /// Returns the builder of the endpoint of the principal `credential` is of: its seed's key
     /// and the locket's relay.
-    #[must_use]
     pub fn builder<L: Level>(credential: &Credential<L>) -> Builder {
         Builder::new(
             credential.seed().endpoint_key(),
@@ -125,7 +124,7 @@ impl Endpoint {
             Ok(Err(source)) => Err(Error::Connect {
                 peer,
                 alpn: alpn.clone(),
-                source,
+                source: Box::new(source),
             }),
             Err(_) => Err(Error::TimedOut {
                 peer,
@@ -287,7 +286,10 @@ impl Builder {
                 .expect("the unspecified address is a bind address"),
             None => builder,
         };
-        let endpoint = builder.bind().await.map_err(Error::Bind)?;
+        let endpoint = builder
+            .bind()
+            .await
+            .map_err(|error| Error::Bind(Box::new(error)))?;
         #[cfg(feature = "test-utils")]
         if let Some(network) = &self.loopback {
             network.lookup.add_endpoint_info(endpoint.addr());
