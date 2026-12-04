@@ -179,8 +179,7 @@ impl Plan {
             {
                 reboots.push(name.clone());
                 notes.push(format!(
-                    "host `{name}` reboots into its new system, whose filesystems change; \
-                     `deploy` asks first, with `--yes` too, unless given `--reboot`"
+                    "host `{name}` reboots into its new system, whose filesystems change"
                 ));
             }
             hosts.push(HostPlan {

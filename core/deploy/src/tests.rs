@@ -26,7 +26,7 @@ use crate::observe::Observed;
 use crate::plan::Against;
 use crate::provide::{self, Provided};
 use crate::render::{self, Layout};
-use crate::{Consent, Exit, Feature, Linked, Plan, Refusal, Unmet, follow, plan};
+use crate::{Exit, Feature, Linked, Plan, Refusal, Unmet, follow, plan};
 
 /// The platform every host of a test states: a label, as a test's store builds any.
 pub(crate) const PLATFORM: Platform = Platform::X86_64Linux;
@@ -47,7 +47,7 @@ pub(crate) fn locket(
     let store: Vec<String> = store.iter().map(|host| format!("\"{host}\"")).collect();
     let mut file = format!(
         "[locket]\nname = \"test\"\nnixpkgs = \"github:NixOS/nixpkgs/nixos-unstable\"\n\
-         state-version = {{ nixos = \"26.11\" }}\n\n[roles]\nstore = [{}]\n",
+         state-version = {{ nixos = \"26.11\" }}\nstore = [{}]\n",
         store.join(", ")
     );
     for (host, table) in hosts {
@@ -150,10 +150,6 @@ impl Evaluate for Fake {
         Ok(self
             .store
             .derivation("base-image", Ok(host.system().to_string())))
-    }
-
-    async fn requirements(&self) -> build::Result<Requirements> {
-        Ok(Requirements::default())
     }
 }
 
@@ -755,45 +751,26 @@ async fn a_log_moved_to_an_unreplicated_host_and_a_moved_relay_are_refused() {
     assert!(matches!(refused, Err(Refusal::Relay { .. })), "{refused:?}");
 }
 
-// `deploy` asks before a plan that changes something, `make these changes?`, unless given
-// `--yes`; before one that reboots a host, or deletes a machine, it asks naming the hosts, under
-// `--yes` too, unless also given `--reboot` or `--delete`. Nothing changing asks nothing.
+// `deploy` asks once before a plan that changes something, naming the hosts it reboots and the
+// machines it deletes; `--yes` consents to the plan as printed, and nothing changing asks nothing.
 #[test]
-fn a_reboot_and_a_deletion_are_asked_for_unless_told() {
+fn deploy_asks_once_unless_given_yes() {
     let hosts = |hosts: &[&str]| -> Vec<Name> { hosts.iter().map(|host| name(host)).collect() };
-    let ask = |changes, reboots: &[&str], deletes: &[&str], consent: Consent| {
-        consent.question(changes, &hosts(reboots), &hosts(deletes))
+    let ask = |yes, changes, reboots: &[&str], deletes: &[&str]| {
+        crate::question(yes, changes, &hosts(reboots), &hosts(deletes))
     };
-    let none = Consent::default();
-    let yes = Consent {
-        changes: true,
-        ..none
-    };
-    let all = Consent {
-        changes: true,
-        reboots: true,
-        deletes: true,
-    };
-    assert_eq!(ask(false, &[], &[], none), None);
-    assert_eq!(ask(true, &[], &[], yes), None);
-    assert_eq!(ask(true, &["a", "b"], &["c"], all), None);
+    assert_eq!(ask(false, false, &[], &[]), None);
+    assert_eq!(ask(true, true, &["a", "b"], &["c"]), None);
     let asked = [
-        ask(true, &[], &[], none),
-        ask(true, &["a", "b"], &[], yes),
-        ask(true, &["a"], &["c"], yes),
+        ask(false, true, &[], &[]),
+        ask(false, true, &["a", "b"], &[]),
+        ask(false, true, &["a"], &["c"]),
     ];
-    let asked: Vec<String> = asked
-        .into_iter()
-        .flatten()
-        .map(|(question, help)| format!("{question}\nhelp: {help}"))
-        .collect();
+    let asked: Vec<String> = asked.into_iter().flatten().collect();
     expect![[r#"
         make these changes?
-        help: pass `--yes` to deploy without the question
         make these changes, rebooting `a`, `b`?
-        help: pass `--yes --reboot` to deploy without the question
-        make these changes, rebooting `a`, deleting the machines of `c`?
-        help: pass `--yes --reboot --delete` to deploy without the question"#]]
+        make these changes, rebooting `a`, deleting the machines of `c`?"#]]
     .assert_eq(&asked.join("\n"));
 }
 
@@ -801,15 +778,11 @@ fn a_reboot_and_a_deletion_are_asked_for_unless_told() {
 // standard input is no terminal.
 #[tokio::test]
 async fn a_deploy_without_a_terminal_to_ask_is_refused() {
-    let asked = crate::ask(
-        String::from("make these changes?"),
-        String::from("pass `--yes`"),
-    );
-    let asked = asked.await;
+    let asked = crate::ask(String::from("make these changes?")).await;
     let error = asked.expect_err("no terminal to ask at");
     assert!(matches!(
         error.downcast_ref::<Refusal>(),
-        Some(Refusal::Unasked { .. })
+        Some(Refusal::Unasked)
     ));
 }
 
@@ -835,7 +808,7 @@ fn exit_code_is_the_records_outcome() {
 #[test]
 fn refusals_render() {
     let mail = provider::Requirement::Name {
-        host: Some(name("mail")),
+        host: name("mail"),
         name: "mail.example.com".parse().expect("a name"),
     };
     let refusals = [
@@ -864,9 +837,7 @@ fn refusals_render() {
         },
         Refusal::Superseded,
         Refusal::Unread,
-        Refusal::Unasked {
-            help: String::from("pass `--yes` to deploy without the question"),
-        },
+        Refusal::Unasked,
     ];
     let rendered: Vec<String> = refusals
         .into_iter()

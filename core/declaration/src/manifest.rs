@@ -6,12 +6,12 @@ use std::path::{Path, PathBuf};
 
 use identity::{Name, RelayUrl, file};
 use nix::{FileSystemObject, FlakeRef};
-use serde::de::{Error as _, SeqAccess, Visitor};
+use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
 
 use crate::error::{Error, Result};
 use crate::host::{Class, Declared, StateVersion};
-use crate::tree::{self, Import, Imports, ModuleName};
+use crate::tree::{self, Imports};
 
 /// The file of a single locket, at the top of its directory.
 pub const LOCKET: &str = "locket.toml";
@@ -113,12 +113,11 @@ pub(crate) struct Manifest {
     pub(crate) directory: FileSystemObject,
 }
 
-/// A locket's file as written: `[locket]`, `[roles]`, and `[hosts.<host>]` for each host.
+/// A locket's file as written: `[locket]`, and `[hosts.<host>]` for each host.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Document {
     pub(crate) locket: Locket,
-    pub(crate) roles: Roles,
     #[serde(default)]
     pub(crate) hosts: BTreeMap<Name, Declared>,
     /// `[defaults]`, refused with what states each of its keys.
@@ -132,45 +131,6 @@ fn refuse_defaults<'de, D: Deserializer<'de>>(_: D) -> std::result::Result<(), D
         "unsupported `[defaults]`: each host states its own `modules` and `users`, and the \
          locket `[locket] state-version`",
     ))
-}
-
-/// `[roles]`: `store`, the hosts that hold the log and the blob store, the first leading the log.
-/// Every other role is a NixOS option of the host that holds it.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Roles {
-    #[serde(deserialize_with = "role")]
-    pub(crate) store: Vec<Name>,
-}
-
-/// Reads a role's hosts, a list; a bare host is refused, naming the list form.
-fn role<'de, D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Vec<Name>, D::Error> {
-    struct Hosts;
-    impl<'de> Visitor<'de> for Hosts {
-        type Value = Vec<Name>;
-
-        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("a list of hosts")
-        }
-
-        fn visit_str<E: serde::de::Error>(self, host: &str) -> std::result::Result<Self::Value, E> {
-            Err(E::custom(format!(
-                "unsupported host `{host}`: expected a list, `[\"{host}\"]`"
-            )))
-        }
-
-        fn visit_seq<A: SeqAccess<'de>>(
-            self,
-            mut seq: A,
-        ) -> std::result::Result<Self::Value, A::Error> {
-            let mut hosts = Vec::new();
-            while let Some(host) = seq.next_element()? {
-                hosts.push(host);
-            }
-            Ok(hosts)
-        }
-    }
-    deserializer.deserialize_any(Hosts)
 }
 
 /// `[locket] state-version`: the [`StateVersion`] of the locket's hosts of each class, the
@@ -194,7 +154,7 @@ impl StateVersions {
     }
 }
 
-/// `[locket]`: what holds for the whole locket.
+/// `[locket]`: what a command needs to reach the locket without evaluating it, and its inputs.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub(crate) struct Locket {
@@ -209,16 +169,14 @@ pub(crate) struct Locket {
     /// The state version of the hosts of each class.
     #[serde(default)]
     pub(crate) state_version: StateVersions,
-    /// The modules whose parts' `locket` module states what the locket requires beside its
-    /// hosts.
-    #[serde(default)]
-    pub(crate) modules: Vec<ModuleName>,
+    /// The store hosts, which hold the log and the blob store; the first leads the log.
+    pub(crate) store: Vec<Name>,
 }
 
 impl Document {
     /// Checks the relations the types cannot state.
     fn validate(&self) -> Result<()> {
-        let store = &self.roles.store;
+        let store = &self.locket.store;
         if store.is_empty() {
             return Err(Error::NoStore);
         }
@@ -241,12 +199,6 @@ impl Document {
             self.locket.state_version.of(*class).is_some() && !classes.contains(class)
         }) {
             return Err(Error::UnusedVersion { class });
-        }
-        let mut seen = BTreeSet::new();
-        if let Some(twice) = self.locket.modules.iter().find(|name| !seen.insert(*name)) {
-            return Err(Error::ModuleTwice {
-                module: twice.as_str().to_owned(),
-            });
         }
         for (host, declared) in &self.hosts {
             let modules = declared
@@ -349,10 +301,9 @@ impl Manifest {
         })
     }
 
-    /// Walks every directory the manifest's hosts and `[locket] modules` import, once.
+    /// Walks every directory the manifest's hosts import, once.
     pub(crate) fn walk(&self) -> Result<Imports> {
         let mut imports = Imports::default();
-        imports.walk(&self.directory, self.modules())?;
         for (host, declared) in &self.document.hosts {
             imports
                 .walk(&self.directory, declared.imports())
@@ -362,11 +313,6 @@ impl Manifest {
                 })?;
         }
         Ok(imports)
-    }
-
-    /// Returns the imports of `[locket] modules`.
-    pub(crate) fn modules(&self) -> impl Iterator<Item = Import<'_>> {
-        self.document.locket.modules.iter().map(Import::Module)
     }
 }
 
@@ -382,15 +328,15 @@ mod tests {
         Document::parse(text, Path::new("chain/dev.toml"))
     }
 
-    // A locket with `roles`, three NixOS hosts and a Mac: `a` on aarch64, `b` and `c` on x86_64.
-    fn with(roles: &str) -> String {
+    // A locket whose `[locket]` holds `keys` beside its inputs, with three NixOS hosts and a Mac:
+    // `a` on aarch64, `b` and `c` on x86_64.
+    fn with(keys: &str) -> String {
         format!(
             r#"
             [locket]
             nixpkgs = "github:NixOS/nixpkgs/nixos-unstable"
             nix-darwin = "github:nix-darwin/nix-darwin"
-            [roles]
-            {roles}
+            {keys}
             [hosts.a]
             system = "aarch64-linux"
             [hosts.b]
@@ -403,35 +349,34 @@ mod tests {
         )
     }
 
-    // The locket of `with`, with `keys` added to `[locket]`.
+    // The locket of `with` whose store host is `a`, with `keys` added to `[locket]`.
     fn locket_with(keys: &str) -> String {
-        with("store = [\"a\"]").replacen("[roles]", &format!("{keys}\n[roles]"), 1)
+        with(&format!("store = [\"a\"]\n{keys}"))
     }
 
-    // The locket of `with`, with a host `dev` of `keys`.
+    // The locket of `locket_with`, with a host `dev` of `keys`.
     fn host_with(keys: &str) -> String {
-        with("store = [\"a\"]") + &format!("[hosts.dev]\n{keys}\n")
+        locket_with("") + &format!("[hosts.dev]\n{keys}\n")
     }
 
     fn name(text: &str) -> Name {
         text.parse().expect("a name")
     }
 
-    // `[roles]` names `store` alone, a list of declared hosts, each once.
+    // `[locket] store` is a list of declared hosts, each once; the file has no `[roles]`.
     #[test]
     fn store_names_declared_hosts_once_each() {
         let document = parse(&with(r#"store = ["a", "laptop"]"#)).expect("the locket");
-        assert_eq!(document.roles.store, [name("a"), name("laptop")]);
-        for roles in [
-            "store = \"a\"",
-            "store = [\"a\"]\nbuilder = [\"b\"]",
-            "store = [\"a\"]\ngateway = [\"b\"]",
-            "builder = [\"a\"]",
+        assert_eq!(document.locket.store, [name("a"), name("laptop")]);
+        for text in [
+            with("store = \"a\""),
+            with(""),
+            locket_with("") + "[roles]\nstore = [\"a\"]\n",
         ] {
-            let refusal = parse(&with(roles)).expect_err(roles);
-            assert!(matches!(refusal, Error::Toml { .. }), "{roles}: {refusal}");
+            let refusal = parse(&text).expect_err(&text);
+            assert!(matches!(refusal, Error::Toml { .. }), "{text}: {refusal}");
         }
-        let refused = |roles: &str| parse(&with(roles)).expect_err(roles);
+        let refused = |store: &str| parse(&with(store)).expect_err(store);
         assert!(matches!(refused("store = []"), Error::NoStore));
         assert!(matches!(
             refused("store = [\"a\", \"b\", \"a\"]"),
@@ -467,7 +412,7 @@ mod tests {
             "system = \"aarch64-linux\"\napps = [\"hello\"]",
             "system = \"aarch64-linux\"\nmodules = [\"apps/alt\"]",
             "system = \"aarch64-linux\"\nusers = [\"root\"]",
-            "system = \"aarch64-linux\"\ndescription = \" \"",
+            "system = \"aarch64-linux\"\ndescription = \"the edge\"",
             "system = \"aarch64-linux\"\nstate-version = \"26.11\"",
         ] {
             let refusal = parse(&host_with(keys)).expect_err(keys);
@@ -475,23 +420,18 @@ mod tests {
         }
     }
 
-    // `[locket]` states the inputs, the relay, a state version per class the locket has, and its
-    // own modules; no other key.
+    // `[locket]` states the inputs, the relay and a state version per class the locket has; no
+    // other key.
     #[test]
-    fn locket_states_inputs_versions_and_modules() {
+    fn locket_states_inputs_the_relay_and_versions() {
         let text = locket_with(
             "relay = \"https://relay.example.org\"\n\
-             state-version = { nixos = \"26.11\", darwin = 6 }\n\
-             modules = [\"zones\"]",
+             state-version = { nixos = \"26.11\", darwin = 6 }",
         );
         let locket = parse(&text).expect("the locket").locket;
         assert_eq!(
             locket.relay.as_ref().map(|relay| relay.as_str()),
             Some("https://relay.example.org/")
-        );
-        assert_eq!(
-            locket.modules,
-            [ModuleName::try_from(String::from("zones")).expect("a module")]
         );
         assert_eq!(
             locket.state_version,
@@ -502,7 +442,7 @@ mod tests {
         );
         for keys in [
             "[defaults]",
-            "repositories = 1",
+            "modules = [\"zones\"]",
             "state-version = { freebsd = 1 }",
             "relay = \"relay.example.org\"",
         ] {
@@ -521,8 +461,7 @@ mod tests {
             with("store = []"),
             with("store = [\"a\", \"b\", \"a\"]"),
             with("store = [\"ghost\"]"),
-            locket_with("modules = [\"zones\", \"zones\"]"),
-            with("store = [\"a\"]").replacen(darwin, "", 1),
+            locket_with("").replacen(darwin, "", 1),
             locket_with("state-version = { darwin = 6 }").replacen(mac, "", 1),
             host_with("system = \"aarch64-linux\"\nusers = [\"dyl\", \"dyl\"]"),
         ]
@@ -536,7 +475,6 @@ mod tests {
                     Error::NoStore,
                     Error::StoreTwice { .. },
                     Error::UnknownStore { .. },
-                    Error::ModuleTwice { .. },
                     Error::NoDarwin { .. },
                     Error::UnusedVersion {
                         class: Class::Darwin
@@ -548,10 +486,9 @@ mod tests {
         );
         let rendered: Vec<String> = refusals.iter().map(render).collect();
         expect![[r#"
-            missing host of role `store`
-            duplicate host `a` in role `store`
-            unknown host `ghost` in role `store`
-            duplicate `zones` in `[locket] modules`
+            missing host in `[locket] store`
+            duplicate host `a` in `[locket] store`
+            unknown host `ghost` in `[locket] store`
             missing `nix-darwin` in `[locket]` for Mac `laptop`
             unused `darwin` in `[locket] state-version`
               help: the locket has no darwin host

@@ -1,5 +1,4 @@
-//! [`Configuration`]: what `lib.compose` reads of one host, rendered as TOML; and
-//! [`LocketConfiguration`], what `lib.locket` reads of the locket.
+//! [`Configuration`]: what `lib.compose` reads of one host, rendered as TOML.
 
 use declaration::{File, Host, Locket, Membership, Readable, RekeyedSecret, StateVersion};
 use identity::{Name, UserName};
@@ -10,10 +9,10 @@ use serde::Serialize;
 /// What `lib.compose` reads of one host, the read-only options under `locket`: its name, its
 /// platform, the UDP port its endpoint binds, its state version, the parts it takes, its users,
 /// the files it links to their store copies, every secret it may read, its locket's membership,
-/// the locket's roles, and where a driver makes it its `machine` table.
+/// the locket's store hosts, and where a driver makes it its `machine` table.
 ///
-/// The base system's configuration names no host or membership, which TOML omits, holds no host
-/// in a role, and takes no part.
+/// The base system's configuration names no host or membership, which TOML omits, and no store
+/// host, and takes no part.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) struct Configuration {
@@ -28,16 +27,9 @@ pub(crate) struct Configuration {
     readable: Readable<RekeyedSecret>,
     #[serde(skip_serializing_if = "Option::is_none")]
     membership: Option<Membership>,
-    roles: Roles,
+    store: Vec<Name>,
     #[serde(skip_serializing_if = "Option::is_none")]
     machine: Option<Table>,
-}
-
-/// The locket's roles as `[roles]` states them, the same on every host: `store`, the store hosts'
-/// names, the first holding the log.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-struct Roles {
-    store: Vec<Name>,
 }
 
 impl Configuration {
@@ -53,9 +45,7 @@ impl Configuration {
             files: host.files().to_vec(),
             readable: host.secrets().clone(),
             membership: Some(locket.membership()),
-            roles: Roles {
-                store: locket.store().to_vec(),
-            },
+            store: locket.store().to_vec(),
             machine: host.machine().cloned(),
         }
     }
@@ -72,23 +62,8 @@ impl Configuration {
             files: Vec::new(),
             readable: Readable::default(),
             membership: None,
-            roles: Roles::default(),
+            store: Vec::new(),
             machine: None,
-        }
-    }
-}
-
-/// What `lib.locket` reads of the locket: the parts of `[locket] modules`, declaration-relative.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct LocketConfiguration<'a> {
-    modules: &'a [String],
-}
-
-impl<'a> LocketConfiguration<'a> {
-    /// Returns the configuration of `locket`.
-    pub(crate) fn new(locket: &'a Locket) -> Self {
-        LocketConfiguration {
-            modules: locket.modules(),
         }
     }
 }
@@ -131,8 +106,7 @@ mod tests {
     }
 
     // Each host of declaration's fixture, of both classes, renders its committed configuration,
-    // which reads back with the locket's membership; and so do the base system and the locket's
-    // own.
+    // which reads back with the locket's membership; and so does the base system.
     #[test]
     fn configuration_is_the_known_answer() {
         let locket = fixture_declaration();
@@ -147,6 +121,5 @@ mod tests {
         let release = StateVersion::Release("26.11".to_owned());
         let base = Configuration::base(Platform::Aarch64Linux, release);
         known(&renderings(), "base", &base);
-        known(&renderings(), "locket", &LocketConfiguration::new(&locket));
     }
 }

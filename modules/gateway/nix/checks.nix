@@ -1,10 +1,10 @@
 # The check `gateway`, over declaration's fixture with its relay at `https://relay.example.org/`:
-# `dev-3`, whose `locket.edge.enable` sets `locket.gateway.enable` and which runs the relay, is the
-# edge; `dev-5`, with the TCP ingress `imap.example.com`, the forwarder. The edge runs the relay
-# at its name, requires that name and admits the relay's UDP port, and routes every other host's
-# TCP ingress to its forwarder; the forwarder names the edge and delivers its own ingress. No host
-# runs a relay service of its own. A relay off the edge, and one
-# while `[locket] relay` is missing or not `https://<name>/`, is refused.
+# `dev-3`, whose `locket.edge.enable` sets `locket.gateway.enable`, is the edge; `dev-5`, with the
+# TCP ingress `imap.example.com`, the forwarder. The edge serves the relay at its name, requires
+# that name and admits the relay's UDP port, and routes every other host's TCP ingress to its
+# forwarder; the forwarder names the edge and delivers its own ingress. No host runs a relay
+# service of its own, and the edge of a locket that states no relay serves none. A relay URL
+# other than `https://<name>/` is refused on the edge.
 {
   self,
   inputs,
@@ -29,11 +29,10 @@ let
         package = pkgs.writeShellScriptBin "locket-gateway" "";
       };
     };
-  relay.locket.gateway.relay.enable = true;
 
-  # The system of `configuration`, with this module and `stated` on its host.
+  # The system of `configuration`, with this module.
   compose =
-    stated: configuration:
+    configuration:
     self.lib.compose {
       inherit configuration;
       infrastructure = ../../../core/declaration/tests/fixture;
@@ -46,13 +45,12 @@ let
         nixos = [
           ./module.nix
           edge
-        ]
-        ++ stated.${configuration.name} or [ ];
+        ];
         darwin = [ ];
       };
     };
   fixture = lib.genAttrs [ "dev-3" "dev-5" "laptop" "local-server" ] (
-    name: compose { dev-3 = [ relay ]; } (rendered name "https://relay.example.org/")
+    name: compose (rendered name "https://relay.example.org/")
   );
 
   # The messages of the failed assertions of `composed`.
@@ -64,11 +62,14 @@ let
   # The last word of `service`'s ExecStart: its configuration file.
   file = service: lib.last (lib.splitString " " service.serviceConfig.ExecStart);
 
+  # The configuration of the gateway of `composed`.
+  read =
+    composed:
+    builtins.fromJSON (builtins.readFile (file composed.config.systemd.services.locket-gateway));
   host = fixture.dev-3.config;
-  configuration = builtins.fromJSON (builtins.readFile (file host.systemd.services.locket-gateway));
-  forwarder = builtins.fromJSON (
-    builtins.readFile (file fixture.dev-5.config.systemd.services.locket-gateway)
-  );
+  configuration = read fixture.dev-3;
+  unrelayed = compose (rendered "dev-3" null);
+  forwarder = read fixture.dev-5;
   forwarded = {
     name = "imap.example.com";
     port = 993;
@@ -111,16 +112,11 @@ in
     assert lib.elem 7842 host.networking.firewall.allowedUDPPorts;
     assert !(host.systemd.services ? iroh-relay);
     assert
-      refused (compose { dev-3 = [ relay ]; } (rendered "dev-3" null)) == [
-        "relay URL missing in locket's `[locket] relay`\nhelp: state `relay = \"https://relay.<domain>\"` under `[locket]`"
-      ];
+      !(read unrelayed ? relay) && !lib.elem 7842 unrelayed.config.networking.firewall.allowedUDPPorts;
+    assert refused unrelayed == [ ];
     assert
-      refused (compose { dev-3 = [ relay ]; } (rendered "dev-3" "https://relay.example.org:8443/")) == [
-        "relay URL `https://relay.example.org:8443/` not of the form `https://<name>/` in locket's `[locket] relay`\nhelp: state `relay = \"https://relay.<domain>\"` under `[locket]`"
-      ];
-    assert
-      refused (compose { dev-5 = [ relay ]; } (rendered "dev-5" "https://relay.example.org/")) == [
-        "relay on host `dev-5`, which is not the gateway\nhelp: set `locket.gateway.relay.enable` on the host that sets `locket.gateway.enable`"
+      refused (compose (rendered "dev-3" "https://relay.example.org:8443/")) == [
+        "relay URL `https://relay.example.org:8443/` not of the form `https://<name>/` in `[locket] relay`\nhelp: state `relay = \"https://relay.<domain>/\"` under `[locket]`"
       ];
     pkgs.emptyFile;
 }

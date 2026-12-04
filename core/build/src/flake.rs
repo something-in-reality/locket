@@ -9,9 +9,9 @@ use identity::{Name, Root, Seed};
 use nix::{
     Daemon, Derivation, Expression, FileSystemObject, FlakeRef, Output, Platform, System, Tree,
 };
-use provider::{Required, Requirements, Value, async_trait};
+use provider::{Required, Value, async_trait};
 
-use crate::configuration::{self, Configuration, LocketConfiguration};
+use crate::configuration::{self, Configuration};
 use crate::error::{Error, Result};
 use crate::image::Image;
 use crate::inputs::{self, Directory};
@@ -40,9 +40,6 @@ const BASES: &str = "bases";
 /// The file of the tree that holds the reference to the declaration tree.
 const INFRASTRUCTURE: &str = "infrastructure";
 
-/// The output that holds what `lib.locket` evaluates, and the file of its configuration.
-const LOCKET: &str = "locket";
-
 /// The attribute of a composed system its toplevel is.
 const TOPLEVEL: &str = "config.system.build.toplevel";
 
@@ -57,12 +54,9 @@ const CONFIGURATION: &str = "config.system.build.configuration";
 const READ: &str =
     "file: builtins.fromJSON (builtins.unsafeDiscardStringContext (builtins.readFile file))";
 
-/// The function the locket's own requirements are read by, of `lib.locket`'s evaluation.
-const REQUIREMENTS: &str = "locket: locket.config.locket.requirements";
-
 /// A locket's flake ready to evaluate: the [`Locket`] it borrows, its `flake.nix` and
-/// `flake.lock` as a tree in the store, and that tree with the reference to the declaration tree,
-/// the locket's configuration and each host's, and each host's state version.
+/// `flake.lock` as a tree in the store, and that tree with the reference to the declaration tree
+/// and each host's configuration, and each host's state version.
 ///
 /// Every output is the input `locket`'s `lib.compose` over a host's configuration, the
 /// declaration tree, the locket's locked inputs and every module of locket's `modules/`.
@@ -89,15 +83,17 @@ const REQUIREMENTS: &str = "locket: locket.config.locket.requirements";
 #[derive(Debug, Clone, PartialEq)]
 pub struct Flake<'a> {
     locket: &'a Locket,
+    lock: Vec<u8>,
     flake: Tree,
     systems: Tree,
     state_versions: BTreeMap<Name, StateVersion>,
 }
 
 impl<'a> Flake<'a> {
-    /// Derives and locks the flake of `locket` for the locket source `source`, adds the locket's
-    /// directory and the flake to the store through `daemon`, and writes each host's
-    /// configuration with its state version.
+    /// Derives and locks the flake of `locket` for the locket source `source` in a scratch
+    /// directory, adds the locket's directory and the flake to the store through `daemon`, and
+    /// writes each host's configuration with its state version. The lock beside the locket's file
+    /// is read, never written: [`Flake::write_lock`] writes it.
     ///
     /// # Errors
     ///
@@ -109,16 +105,27 @@ impl<'a> Flake<'a> {
     /// of.
     pub async fn new(daemon: &mut Daemon, locket: &'a Locket, source: &FlakeRef) -> Result<Self> {
         let locked = inputs::locked(locket, source).await?;
-        let flake = Tree::add(daemon, &FileSystemObject::Directory(locked.clone())).await?;
+        let flake = Tree::add(daemon, &FileSystemObject::Directory(locked.directory())).await?;
         let state_versions = state_versions(locket, &FlakeRef::from(&flake)).await?;
         let infrastructure = Tree::add(daemon, locket.directory()).await?;
-        let systems = systems(locked, &infrastructure, locket, &state_versions);
+        let systems = systems(locked.directory(), &infrastructure, locket, &state_versions);
         Ok(Flake {
             locket,
+            lock: locked.lock,
             flake,
             systems: Tree::add(daemon, &systems).await?,
             state_versions,
         })
+    }
+
+    /// Writes the flake's lock beside the locket's file, as `locket.lock` or `chain/<name>.lock`,
+    /// where it differs.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] when the lock fails to read or write.
+    pub fn write_lock(&self) -> Result<()> {
+        inputs::write_lock(self.locket, &self.lock)
     }
 
     /// Returns the locket.
@@ -147,8 +154,7 @@ impl<'a> Flake<'a> {
 }
 
 /// Evaluates what a locket declares: each host's system, its `configuration.json` and its
-/// images, and what the locket requires beside its hosts. [`Flake`] implements it, and a test's
-/// evaluation in its place.
+/// images. [`Flake`] implements it, and a test's evaluation in its place.
 #[async_trait]
 pub trait Evaluate: Send + Sync {
     /// Evaluates `host`'s system, of the host's class, whose toplevel's store path identifies it
@@ -182,14 +188,6 @@ pub trait Evaluate: Send + Sync {
     ///
     /// [`Error::Nix`] when the evaluation fails.
     async fn base_image(&self, host: &Host) -> Result<Derivation<Image>>;
-
-    /// Evaluates what the locket requires beside its hosts: the `locket` module of
-    /// `[locket] modules`' parts.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Nix`] when the evaluation fails.
-    async fn requirements(&self) -> Result<Requirements>;
 }
 
 #[async_trait]
@@ -211,17 +209,11 @@ impl Evaluate for Flake<'_> {
         let base = base(host.system(), &self.state_versions[host.name()]);
         self.compose(BASES, &base, IMAGE).await
     }
-
-    async fn requirements(&self) -> Result<Requirements> {
-        Ok(FlakeRef::from(&self.systems)
-            .apply(LOCKET, REQUIREMENTS)
-            .await?)
-    }
 }
 
-/// Returns what `locket` requires of the world: `requirements`, its own, and each host's of its
-/// evaluated `systems`, with its machine and the public key of each signing key its records
-/// name, derived under `root`.
+/// Returns what `locket` requires of the world: each host's requirements of its evaluated
+/// `systems`, with its machine and the public key of each signing key its records name, derived
+/// under `root`.
 ///
 /// # Errors
 ///
@@ -230,7 +222,6 @@ impl Evaluate for Flake<'_> {
 pub fn required(
     locket: &Locket,
     root: &Seed<Root>,
-    requirements: Requirements,
     systems: &BTreeMap<Name, system::System>,
 ) -> Result<Required> {
     let mut hosts = BTreeMap::new();
@@ -264,15 +255,14 @@ pub fn required(
             name: locket.name().clone(),
             id: locket.id(),
         },
-        requirements,
         hosts,
     })
 }
 
 /// Returns the locket's flake `locked` with what its outputs read, as a tree to add to the
-/// store: the reference to the declaration tree `infrastructure`, the locket's configuration,
-/// each host's configuration as `hosts/<name>`, and the base system's of each platform and state
-/// version of a host as `bases/<platform>-<state version>`.
+/// store: the reference to the declaration tree `infrastructure`, each host's configuration as
+/// `hosts/<name>`, and the base system's of each platform and state version of a host as
+/// `bases/<platform>-<state version>`.
 fn systems(
     locked: Directory,
     infrastructure: &Tree,
@@ -300,10 +290,6 @@ fn systems(
     entries.insert(
         OsString::from(INFRASTRUCTURE),
         file(FlakeRef::from(infrastructure).to_string()),
-    );
-    entries.insert(
-        OsString::from(LOCKET),
-        file(configuration::render(&LocketConfiguration::new(locket))),
     );
     entries.insert(OsString::from(HOSTS), FileSystemObject::Directory(hosts));
     entries.insert(OsString::from(BASES), FileSystemObject::Directory(bases));
@@ -433,8 +419,8 @@ pub(crate) mod tests {
     // The fixture evaluates through its generated flake: `dev-5`'s `configuration.json` holds its
     // unit `web` with its grant and what it requires; `dev-3`, the edge, requires every name the
     // ingress offers and admits HTTPS; `local-server`'s builder is the core's unit `builder`; the
-    // Mac holds no unit; and the locket requires its own record, and the hosts' requirements with
-    // each machine and the public key of `dev-5`'s signing key `dkim`.
+    // Mac holds no unit; and the locket requires the hosts' requirements with each machine and the
+    // public key of `dev-5`'s signing key `dkim`.
     #[tokio::test(flavor = "current_thread")]
     #[ignore = "evaluates nix's fixture through the nix daemon, fetching the inputs it locks"]
     async fn fixture_evaluates_through_its_flake() {
@@ -478,14 +464,7 @@ pub(crate) mod tests {
                 configuration(host.name().as_str()).await,
             );
         }
-        let requirements = flake
-            .requirements()
-            .await
-            .expect("the locket's requirements");
-        let required =
-            required(&locket, &known_root(), requirements, &systems).expect("the requirements");
-        let dmarc = Value::Text(String::from("v=DMARC1; p=reject"));
-        assert_eq!(required.requirements.records[0].value, dmarc);
+        let required = required(&locket, &known_root(), &systems).expect("the requirements");
         assert_eq!(required.hosts.len(), 4);
         let dev_5 = known_root().child(&name("dev")).child(&name("dev-5"));
         let dkim = dev_5.ed25519_key("dkim").verifying_key().to_bytes();

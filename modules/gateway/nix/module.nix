@@ -5,9 +5,10 @@
 # serving `locket/tcp/1` to the edge's unit. A port is one ingress's, or shared by ingress that
 # each open with TLS under a name of their own; 80 is the edge's, and 443 the HTTP names'.
 #
-# `locket.gateway.relay.enable` runs the locket's relay in the edge's gateway at the name of
-# `[locket] relay`: on 443 under the edge's certificate of the name, with QUIC address discovery
-# on UDP 7842, the port iroh's clients expect (`gateway::Relay`).
+# The edge serves the locket's relay, `[locket] relay` as the core's read-only membership states
+# it, wherever the locket states one: on 443 at its name under the edge's certificate of the
+# name, with QUIC address discovery on UDP 7842, the port iroh's clients expect (`gateway::Relay`).
+# A relay URL other than `https://<name>/` is refused on the edge.
 {
   config,
   lib,
@@ -22,7 +23,6 @@ let
   cfg = config.locket.gateway;
   inherit (config.locket) ingress;
   service = "locket-gateway";
-  relay = cfg.relay;
 
   # The name of the locket's relay URL, `https://<name>/`; null for none or another form.
   stated = config.locket.membership.locket.relay or null;
@@ -31,7 +31,7 @@ let
   # The relay's QUIC address discovery port.
   quic = 7842;
   # Whether this host runs the relay of a stated name.
-  relays = cfg.enable && relay.enable && name != null;
+  relays = cfg.enable && name != null;
 
   # The hosts that set locket.gateway.enable; a darwin system has no such option.
   edges = lib.attrNames (
@@ -139,14 +139,13 @@ in
   _file = ./module.nix;
 
   options.locket.gateway = {
-    enable = lib.mkEnableOption "the locket's edge on this host, which implements every host's `locket.ingress`";
+    enable = lib.mkEnableOption "the locket's edge on this host, which implements every host's `locket.ingress` and serves the locket's relay";
     package = mkOption {
       type = types.package;
       default = inputs.locket.packages.${pkgs.stdenv.hostPlatform.system}.locket-gateway;
       defaultText = lib.literalExpression "inputs.locket.packages.\${pkgs.stdenv.hostPlatform.system}.locket-gateway";
       description = "The package whose `locket-gateway` the unit `gateway` runs.";
     };
-    relay.enable = lib.mkEnableOption "the locket's relay in the gateway on the edge, at the name of `[locket] relay`, admitting the locket's principals alone";
   };
 
   config = lib.mkMerge [
@@ -160,6 +159,7 @@ in
     (lib.mkIf cfg.enable {
       locket.ingress.controller = "gateway";
       networking.firewall.allowedTCPPorts = ports;
+      networking.firewall.allowedUDPPorts = lib.optional relays quic;
       locket.requires.names = lib.unique (
         lib.concatMap (offer: lib.attrNames offer.http ++ map (tcp: tcp.name) offer.tcp) (
           lib.attrValues offered
@@ -173,6 +173,10 @@ in
             lib.concatMapStringsSep " and " (host: "`${host}`") edges
           }\nhelp: set `locket.gateway.enable` on one host";
         }
+        {
+          assertion = stated == null || name != null;
+          message = "relay URL `${toString stated}` not of the form `https://<name>/` in `[locket] relay`\nhelp: state `relay = \"https://relay.<domain>/\"` under `[locket]`";
+        }
       ]
       ++ map (port: {
         assertion = others port == [ ];
@@ -184,22 +188,6 @@ in
           lib.concatMapStringsSep " and " (claim: claim.by) (claimed port)
         }\nhelp: set `implicit-tls` and a name of its own on each ingress sharing a port";
       }) ports;
-    })
-
-    (lib.mkIf relay.enable {
-      networking.firewall.allowedUDPPorts = [ quic ];
-      assertions = [
-        {
-          assertion = cfg.enable;
-          message = "relay on host `${config.locket.name}`, which is not the gateway\nhelp: set `locket.gateway.relay.enable` on the host that sets `locket.gateway.enable`";
-        }
-        {
-          assertion = name != null;
-          message = "relay URL ${
-            if stated == null then "missing" else "`${stated}` not of the form `https://<name>/`"
-          } in locket's `[locket] relay`\nhelp: state `relay = \"https://relay.<domain>\"` under `[locket]`";
-        }
-      ];
     })
 
     (lib.mkIf runs {

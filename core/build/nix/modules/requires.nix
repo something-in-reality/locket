@@ -1,9 +1,7 @@
-# locket.requires: what a host, or the locket beside its hosts, needs from outside the locket; and
-# locket.requirements, what provider::Requirements reads of it: its names, records and buckets,
-# and on a NixOS host the ports `networking.firewall` admits from anywhere. A record's value is its
-# text or the public key of a host's `ed25519` secret, which lib.locket, of no host, refuses.
-# Definitions from several modules merge. Imported by lib.locket, which has no firewall, and by
-# each class's modules.
+# locket.requires: what a host needs from outside the locket; and locket.requirements, what
+# provider::Requirements reads of it: its names, records and buckets, and on a NixOS host the ports
+# `networking.firewall` admits from anywhere. A record's value is its text or the public key of an
+# `ed25519` secret of the host. Definitions from several modules merge.
 {
   config,
   lib,
@@ -109,13 +107,7 @@ in
     default =
       lib.filterAttrs (_: value: value != [ ] && value != { }) {
         names = lib.unique cfg.names;
-        records = map (
-          record:
-          if record.value ? public-key && !(options.locket ? opened) then
-            throw "unsupported record `${record.type} ${record.name}` of the locket publishing the key of `${record.value.public-key}`: a signing key is a host's\nhelp: state the record in the module of the host whose service reads the key"
-          else
-            record
-        ) (lib.unique cfg.records);
+        records = lib.unique cfg.records;
         buckets = lib.mapAttrs (_: lib.filterAttrs (_: value: value != null)) cfg.buckets;
       }
       // lib.optionalAttrs admits (

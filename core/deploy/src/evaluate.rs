@@ -85,16 +85,11 @@ pub async fn evaluate(
         };
         Ok::<_, anyhow::Error>((host.name().clone(), evaluated))
     });
-    let own = async {
-        let requirements = evaluate.requirements().await;
-        requirements.context("failed to evaluate the locket's requirements")
-    };
-    let (hosts, requirements) = tokio::try_join!(try_join_all(evaluations), own)?;
-    let hosts: BTreeMap<Name, Evaluated> = hosts.into_iter().collect();
+    let hosts: BTreeMap<Name, Evaluated> = try_join_all(evaluations).await?.into_iter().collect();
     let configurations = (hosts.iter())
         .map(|(name, host)| (name.clone(), host.configuration.clone()))
         .collect();
-    let required = build::required(locket, root, requirements, &configurations)?;
+    let required = build::required(locket, root, &configurations)?;
     let seed = root.child(locket.name());
     let units = hosts.iter().flat_map(|(name, host)| {
         let seed = seed.child(name);

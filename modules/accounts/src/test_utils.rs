@@ -57,7 +57,6 @@ pub(crate) fn required(root: &Seed<Root>, name: &str) -> Required {
             id: root.child(&name).id(),
             name,
         },
-        requirements: Requirements::default(),
         hosts: BTreeMap::new(),
     }
 }
