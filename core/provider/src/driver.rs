@@ -1,6 +1,5 @@
 //! [`Driver`]: what makes a host's machine exist, and [`Existing`], the driver of one that does.
 
-use std::fmt;
 use std::path::PathBuf;
 
 use async_trait::async_trait;
@@ -34,8 +33,7 @@ pub trait Driver: Send + Sync {
     /// # Errors
     ///
     /// As [`Driver::observe`].
-    async fn create(&self, host: &Host, image: &Image, credential: &Credential)
-    -> Result<Machine>;
+    async fn create(&self, host: &Host, image: &Image, credential: &Credential) -> Result<Machine>;
 
     /// Opens a stream to the machine's SSH server, the way in before it answers on the locket's
     /// network.
@@ -72,27 +70,7 @@ pub trait ReadWrite: AsyncRead + AsyncWrite + Send + Unpin {}
 impl<T: AsyncRead + AsyncWrite + Send + Unpin> ReadWrite for T {}
 
 /// A stream to a machine's SSH server.
-pub struct Reach(Box<dyn ReadWrite>);
-
-impl Reach {
-    /// Returns a reach over `stream`.
-    #[must_use]
-    pub fn new(stream: impl ReadWrite + 'static) -> Self {
-        Reach(Box::new(stream))
-    }
-
-    /// Returns the stream.
-    #[must_use]
-    pub fn into_stream(self) -> Box<dyn ReadWrite> {
-        self.0
-    }
-}
-
-impl fmt::Debug for Reach {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("Reach").finish_non_exhaustive()
-    }
-}
+pub type Reach = Box<dyn ReadWrite>;
 
 /// The driver of a machine that exists already: a host that states no `machine`.
 ///

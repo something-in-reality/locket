@@ -127,21 +127,30 @@ fn requirements<'a>(
     requirements: &'a Requirements,
 ) -> impl Iterator<Item = Requirement> + 'a {
     let owner = move || host.cloned();
-    let names = requirements.names.iter().map(move |name| Requirement::Name {
-        host: owner(),
-        name: name.clone(),
-    });
-    let records = requirements.records.iter().map(move |record| Requirement::Record {
-        host: owner(),
-        record: record.clone(),
-    });
+    let names = requirements
+        .names
+        .iter()
+        .map(move |name| Requirement::Name {
+            host: owner(),
+            name: name.clone(),
+        });
+    let records = requirements
+        .records
+        .iter()
+        .map(move |record| Requirement::Record {
+            host: owner(),
+            record: record.clone(),
+        });
     let ports = host
         .filter(|_| !requirements.ports.is_empty())
         .map(|host| Requirement::Ports { host: host.clone() });
-    let buckets = requirements.buckets.keys().map(move |name| Requirement::Bucket {
-        host: owner(),
-        name: name.clone(),
-    });
+    let buckets = requirements
+        .buckets
+        .keys()
+        .map(move |name| Requirement::Bucket {
+            host: owner(),
+            name: name.clone(),
+        });
     names.chain(records).chain(ports).chain(buckets)
 }
 

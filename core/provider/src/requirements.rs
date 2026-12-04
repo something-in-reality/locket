@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::ops::RangeInclusive;
 use std::str::FromStr;
 
 use identity::Name;
@@ -161,16 +162,17 @@ pub enum RecordType {
     Caa,
 }
 
-/// The ports a host's firewall admits from anywhere, as `networking.firewall` states them.
+/// The ports a host's firewall admits from anywhere, as `networking.firewall` states them: each
+/// an inclusive range, `{ "start": 6000, "end": 6010 }`, a single port the range of itself.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ports {
     /// TCP ports.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tcp: Vec<PortRange>,
+    pub tcp: Vec<RangeInclusive<u16>>,
     /// UDP ports.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub udp: Vec<PortRange>,
+    pub udp: Vec<RangeInclusive<u16>>,
 }
 
 impl Ports {
@@ -178,111 +180,6 @@ impl Ports {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.tcp.is_empty() && self.udp.is_empty()
-    }
-}
-
-/// An inclusive range of ports, `from` to `to`, as `allowedTCPPortRanges` holds one; a single
-/// port is the range of itself.
-///
-/// # Examples
-///
-/// ```
-/// use provider::PortRange;
-///
-/// let range: PortRange = "6000-6010".parse()?;
-/// assert_eq!((range.from(), range.to()), (6000, 6010));
-/// assert_eq!("25".parse::<PortRange>()?.to_string(), "25");
-/// assert!("10-1".parse::<PortRange>().is_err());
-/// # Ok::<(), provider::Error>(())
-/// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(try_from = "Bounds", into = "Bounds")]
-pub struct PortRange {
-    from: u16,
-    to: u16,
-}
-
-/// A [`PortRange`]'s fields as JSON holds them.
-#[derive(Clone, Copy, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Bounds {
-    from: u16,
-    to: u16,
-}
-
-impl PortRange {
-    /// Returns the range from `from` to `to`.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::PortRange`] if `from` is greater than `to`.
-    pub fn new(from: u16, to: u16) -> Result<Self> {
-        if from <= to {
-            Ok(PortRange { from, to })
-        } else {
-            Err(Error::PortRange {
-                range: format!("{from}-{to}"),
-            })
-        }
-    }
-
-    /// Returns the first port.
-    #[must_use]
-    pub fn from(&self) -> u16 {
-        self.from
-    }
-
-    /// Returns the last port.
-    #[must_use]
-    pub fn to(&self) -> u16 {
-        self.to
-    }
-}
-
-impl From<u16> for PortRange {
-    fn from(port: u16) -> Self {
-        PortRange { from: port, to: port }
-    }
-}
-
-impl TryFrom<Bounds> for PortRange {
-    type Error = Error;
-
-    fn try_from(bounds: Bounds) -> Result<Self> {
-        PortRange::new(bounds.from, bounds.to)
-    }
-}
-
-impl From<PortRange> for Bounds {
-    fn from(range: PortRange) -> Self {
-        Bounds {
-            from: range.from,
-            to: range.to,
-        }
-    }
-}
-
-impl FromStr for PortRange {
-    type Err = Error;
-
-    fn from_str(text: &str) -> Result<Self> {
-        let invalid = || Error::PortRange {
-            range: text.to_owned(),
-        };
-        let (from, to) = text.split_once('-').unwrap_or((text, text));
-        let from = from.parse().map_err(|_| invalid())?;
-        let to = to.parse().map_err(|_| invalid())?;
-        PortRange::new(from, to).map_err(|_| invalid())
-    }
-}
-
-impl fmt::Display for PortRange {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.from == self.to {
-            write!(f, "{}", self.from)
-        } else {
-            write!(f, "{}-{}", self.from, self.to)
-        }
     }
 }
 

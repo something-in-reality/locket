@@ -51,12 +51,6 @@ pub enum Error {
         #[source]
         source: Option<idna::Errors>,
     },
-    /// A port range does not parse.
-    #[error("`{range}` is not a port or a range of ports `<from>-<to>`")]
-    PortRange {
-        /// The text.
-        range: String,
-    },
 }
 
 impl Error {
@@ -68,8 +62,7 @@ impl Error {
             Error::Refused { .. }
             | Error::Unreachable { .. }
             | Error::Table { .. }
-            | Error::DomainName { .. }
-            | Error::PortRange { .. } => false,
+            | Error::DomainName { .. } => false,
         }
     }
 }
