@@ -585,9 +585,9 @@ mod tests {
     }
 
     // What a host may read of the locket's secrets: a service each own secret of the modules
-    // the host lists, held by any of their parts; each user it lists its own, and each of those modules', its own first. A
-    // module or a user the host does not list gives it nothing; two listed modules with own
-    // secrets of one name are refused, naming both.
+    // the host lists, held by any of their parts; each user it lists its own, and each of those
+    // modules', its own first. A module or a user the host does not list gives it nothing; two
+    // listed modules with own secrets of one name are refused, naming both.
     #[test]
     fn a_host_reads_its_modules_and_its_users_own_secrets() {
         let secrets: Vec<Secret> = [

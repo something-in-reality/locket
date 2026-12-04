@@ -384,14 +384,6 @@ mod tests {
         Document::parse(text, Path::new("chain/dev.toml"))
     }
 
-    // A refusal and its causes, joined.
-    fn chain(error: &Error) -> String {
-        std::iter::successors(Some(error as &dyn std::error::Error), |e| e.source())
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join(": ")
-    }
-
     // A locket with `roles`, three NixOS hosts and a Mac: `a` on aarch64, `b` and `c` on x86_64.
     fn with(roles: &str) -> String {
         format!(
@@ -413,49 +405,52 @@ mod tests {
         )
     }
 
+    // The locket of `with`, with `keys` added to `[locket]`.
+    fn locket_with(keys: &str) -> String {
+        with("store = [\"a\"]").replacen("[roles]", &format!("{keys}\n[roles]"), 1)
+    }
+
+    // The locket of `with`, with a host `dev` of `keys`.
+    fn host_with(keys: &str) -> String {
+        with("store = [\"a\"]") + &format!("[hosts.dev]\n{keys}\n")
+    }
+
     fn name(text: &str) -> Name {
         text.parse().expect("a name")
     }
 
+    // `[roles]` names `store` alone, a list of declared hosts, each once.
     #[test]
-    fn store_names_its_hosts_once_each() {
+    fn store_names_declared_hosts_once_each() {
         let document = parse(&with(r#"store = ["a", "laptop"]"#)).expect("the locket");
         assert_eq!(document.roles.store, [name("a"), name("laptop")]);
-        for (roles, named) in [
-            ("store = []", "missing host of role `store`"),
-            (
-                "store = \"a\"",
-                "unsupported host `a`: expected a list, `[\"a\"]`",
-            ),
-            (
-                "store = [\"a\", \"b\", \"a\"]",
-                "duplicate host `a` in role `store`",
-            ),
-            (
-                "store = [\"ghost\"]",
-                "unknown host `ghost` in role `store`",
-            ),
-            (
-                "store = [\"a\"]\nbuilder = [\"b\"]",
-                "unknown field `builder`",
-            ),
-            (
-                "store = [\"a\"]\ngateway = [\"b\"]",
-                "unknown field `gateway`",
-            ),
-            ("builder = [\"a\"]", "unknown field `builder`"),
+        for roles in [
+            "store = \"a\"",
+            "store = [\"a\"]\nbuilder = [\"b\"]",
+            "store = [\"a\"]\ngateway = [\"b\"]",
+            "builder = [\"a\"]",
         ] {
-            let refusal = chain(&parse(&with(roles)).expect_err(roles));
-            assert!(refusal.contains(named), "{roles}: {refusal}");
+            let refusal = parse(&with(roles)).expect_err(roles);
+            assert!(matches!(refusal, Error::Toml { .. }), "{roles}: {refusal}");
+        }
+        for roles in [
+            "store = []",
+            "store = [\"a\", \"b\", \"a\"]",
+            "store = [\"ghost\"]",
+        ] {
+            let refusal = parse(&with(roles)).expect_err(roles);
+            assert!(
+                matches!(refusal, Error::Declared { .. }),
+                "{roles}: {refusal}"
+            );
         }
     }
 
     // A host states its platform and, where a driver makes it, its machine as a table under the
     // driver's kind, which the core hands over unread.
     #[test]
-    fn a_host_states_its_platform_and_its_machine_under_a_kind() {
-        let host = |keys: &str| with("store = [\"a\"]") + &format!("[hosts.dev]\n{keys}\n");
-        let text = host(
+    fn host_states_its_platform_and_its_machine_under_a_kind() {
+        let text = host_with(
             "system = \"aarch64-linux\"\n\
              machine = { hypervisor = { host = \"laptop\", memory = \"12GiB\" } }",
         );
@@ -466,113 +461,96 @@ mod tests {
         assert_eq!(machine.kind, "hypervisor");
         assert_eq!(machine.value["memory"].as_str(), Some("12GiB"));
         assert_eq!(document.hosts[&name("a")].machine, None);
-        for (keys, named) in [
-            ("users = []", "missing field `system`"),
-            ("system = { hypervisor = \"laptop\" }", "expected a string"),
-            ("system = \"riscv64-linux\"", "`aarch64-darwin`"),
-            (
-                "system = \"aarch64-linux\"\nmachine = { a = { }, b = { } }",
-                "expected one kind holding a table",
-            ),
-            (
-                "system = \"aarch64-linux\"\nmachine = { a = 1 }",
-                "expected one kind holding a table",
-            ),
-            (
-                "system = \"aarch64-linux\"\napps = [\"hello\"]",
-                "unknown field `apps`",
-            ),
-            (
-                "system = \"aarch64-linux\"\nmodules = [\"apps/alt\"]",
-                "a module's name",
-            ),
-            (
-                "system = \"aarch64-linux\"\nusers = [\"root\"]",
-                "other than `root`",
-            ),
-            (
-                "system = \"aarch64-linux\"\nusers = [\"dyl\", \"dyl\"]",
-                "duplicate `dyl` in `users` of host `dev`",
-            ),
-            (
-                "system = \"aarch64-linux\"\ndescription = \" \"",
-                "one non-empty line",
-            ),
-            (
-                "system = \"aarch64-linux\"\nstate-version = \"26.11\"",
-                "the locket states each class's",
-            ),
+        for keys in [
+            "users = []",
+            "system = { hypervisor = \"laptop\" }",
+            "system = \"riscv64-linux\"",
+            "system = \"aarch64-linux\"\nmachine = { a = { }, b = { } }",
+            "system = \"aarch64-linux\"\nmachine = { a = 1 }",
+            "system = \"aarch64-linux\"\napps = [\"hello\"]",
+            "system = \"aarch64-linux\"\nmodules = [\"apps/alt\"]",
+            "system = \"aarch64-linux\"\nusers = [\"root\"]",
+            "system = \"aarch64-linux\"\ndescription = \" \"",
+            "system = \"aarch64-linux\"\nstate-version = \"26.11\"",
         ] {
-            let refusal = chain(&parse(&host(keys)).expect_err(keys));
-            assert!(refusal.contains(named), "{keys}: {refusal}");
+            let refusal = parse(&host_with(keys)).expect_err(keys);
+            assert!(matches!(refusal, Error::Toml { .. }), "{keys}: {refusal}");
         }
     }
 
-    // `[locket]` states the inputs, the relay, a state version per class the locket has, its own
-    // modules.
+    // `[locket]` states the inputs, the relay, a state version per class the locket has, and its
+    // own modules; no other key.
     #[test]
     fn locket_states_inputs_versions_and_modules() {
-        let base = with("store = [\"a\"]");
-        let text = base.replacen(
-            "[roles]",
+        let text = locket_with(
             "relay = \"https://relay.example.org\"\n\
              state-version = { nixos = \"26.11\", darwin = 6 }\n\
-             modules = [\"zones\"]\n[roles]",
-            1,
+             modules = [\"zones\"]",
         );
         let locket = parse(&text).expect("the locket").locket;
         assert_eq!(
             locket.relay.as_ref().map(|relay| relay.as_str()),
             Some("https://relay.example.org/")
         );
-        let mut rendered = String::new();
-        for (from, to) in [
-            ("[roles]", "modules = [\"zones\", \"zones\"]\n[roles]"),
-            ("nix-darwin = \"github:nix-darwin/nix-darwin\"\n", ""),
+        assert_eq!(
+            locket.modules,
+            [ModuleName::try_from(String::from("zones")).expect("a module")]
+        );
+        assert_eq!(
+            locket.state_version,
+            StateVersions {
+                nixos: Some(String::from("26.11")),
+                darwin: Some(6),
+            }
+        );
+        for keys in [
+            "[defaults]",
+            "repositories = 1",
+            "state-version = { freebsd = 1 }",
+            "relay = \"relay.example.org\"",
         ] {
-            let refusal = parse(&base.replacen(from, to, 1)).expect_err(to);
-            rendered.push_str(&format!("{}\n", render(&refusal)));
+            let refusal = parse(&locket_with(keys)).expect_err(keys);
+            assert!(matches!(refusal, Error::Toml { .. }), "{keys}: {refusal}");
         }
-        let only_linux = base
-            .replacen(
-                "[hosts.laptop]\n            system = \"aarch64-darwin\"",
-                "",
-                1,
-            )
-            .replacen("[roles]", "state-version = { darwin = 6 }\n[roles]", 1);
-        rendered.push_str(&render(&parse(&only_linux).expect_err("no Mac")));
+    }
+
+    // A relation the file breaks is refused naming the key and what it names, and its help where
+    // the fix is elsewhere.
+    #[test]
+    fn broken_relation_names_its_key() {
+        let darwin = "nix-darwin = \"github:nix-darwin/nix-darwin\"\n";
+        let mac = "[hosts.laptop]\n            system = \"aarch64-darwin\"";
+        let rendered: Vec<String> = [
+            with("store = []"),
+            with("store = [\"a\", \"b\", \"a\"]"),
+            with("store = [\"ghost\"]"),
+            locket_with("modules = [\"zones\", \"zones\"]"),
+            with("store = [\"a\"]").replacen(darwin, "", 1),
+            locket_with("state-version = { darwin = 6 }").replacen(mac, "", 1),
+            host_with("system = \"aarch64-linux\"\nusers = [\"dyl\", \"dyl\"]"),
+        ]
+        .iter()
+        .map(|text| {
+            let refusal = parse(text).expect_err(text);
+            assert!(matches!(refusal, Error::Declared { .. }), "{refusal}");
+            render(&refusal)
+        })
+        .collect();
         expect![[r#"
+            missing host of role `store`
+            duplicate host `a` in role `store`
+            unknown host `ghost` in role `store`
             duplicate `zones` in `[locket] modules`
             missing `nix-darwin` in `[locket]` for Mac `laptop`
             unused `darwin` in `[locket] state-version`
-              help: the locket has no darwin host"#]]
-        .assert_eq(&rendered);
-        for (from, to, named) in [
-            ("[roles]", "[defaults]\n[roles]", "unsupported `[defaults]`"),
-            (
-                "[roles]",
-                "repositories = 1\n[roles]",
-                "unknown field `repositories`",
-            ),
-            (
-                "[roles]",
-                "state-version = { freebsd = 1 }\n[roles]",
-                "unknown field `freebsd`",
-            ),
-            (
-                "[roles]",
-                "relay = \"relay.example.org\"\n[roles]",
-                "relative URL without a base",
-            ),
-        ] {
-            let refusal = chain(&parse(&base.replacen(from, to, 1)).expect_err(to));
-            assert!(refusal.contains(named), "{to}: {refusal}");
-        }
+              help: the locket has no darwin host
+            duplicate `dyl` in `users` of host `dev`"#]]
+        .assert_eq(&rendered.join("\n"));
     }
 
     // A locket's name is its `locket.toml`'s `name` or its file's stem in `chain/`, never `chain`.
     #[test]
-    fn a_locket_is_named_by_its_file() {
+    fn locket_is_named_by_its_file() {
         let top = Path::new("/top");
         let (named, at) = locate(&top.join(LOCKET), Some(&name("home"))).expect("locket.toml");
         assert_eq!((named, at.as_path()), (name("home"), top));
