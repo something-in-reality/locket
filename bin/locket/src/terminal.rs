@@ -1,4 +1,4 @@
-//! What a verb reads at the terminal: whether standard input is one, and a line read from it after
+//! What a command reads at the terminal: whether standard input is one, and a line read from it after
 //! a prompt on standard error.
 
 use std::io::{self, IsTerminal as _};

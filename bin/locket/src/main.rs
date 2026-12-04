@@ -6,15 +6,7 @@
 //! locket through [`deploy::Reach`]: an endpoint of its own key, signed by the locket's and
 //! presented in the admission handshake, and through it the locket's log and blob store. The
 //! providers and drivers it runs `deploy` with are those of the modules its cargo features link
-//! ([`modules`]).
-//!
-//! # Builds
-//!
-//! `locket build OUTPUT...` builds flake outputs as a job on the log, which a builder of their
-//! platform takes; it prints the build log, then each output's store path, fetched into this
-//! machine's store, and exits with the build's status. SIGINT, SIGTERM or SIGHUP withdraws the
-//! job and exits 130 ([`deploy::job`]). `locket build image HOST` builds the disk a host's new
-//! machine boots, on this machine.
+//! ([`modules`]). A command's behaviour is its help.
 
 mod key;
 mod logs;
@@ -137,8 +129,8 @@ reads it. A secret's path is part of its seal: --from OLD opens the file at OLD
 and seals it as PATH.
 
 A user's secret is users/<user>/secrets/<name>.secret, a module's
-modules/<module>/<part>/secrets/<name>.secret, held by one of its parts, and a
-file of accounts/ accounts/<path>/<name>.secret.
+modules/<module>/<part>/secrets/<name>.secret, held by one of its parts, and an
+account's accounts/<path>/<name>.secret.
 
 Examples:
   locket seal users/dyl/secrets/netrc.secret                             at the prompt
@@ -171,10 +163,10 @@ A builder of the outputs' platform builds them as a job on the log. Prints the
 build log, then each output's store path; the outputs are fetched into this
 machine's store, not rooted. SIGINT, SIGTERM or SIGHUP withdraws the job.
 
-`locket build image HOST` writes the disk a NixOS host on a machine of its own
-boots from to locket/LOCKET/HOST.raw below the cache directory ($XDG_CACHE_HOME,
-else ~/.cache), replacing the one written before, and prints its path. deploy
-makes the others through their drivers.
+`locket build image HOST` builds the disk a NixOS host on a machine of its own
+boots, writes it to locket/LOCKET/HOST.raw in the cache directory
+($XDG_CACHE_HOME, else ~/.cache), replacing the one before, and prints its path.
+deploy makes the disks of other machines through their drivers.
 
 Examples:
   locket build .#checks.aarch64-linux.tests
@@ -188,9 +180,9 @@ one per line: time, unit, priority, message. A time is an RFC 3339 timestamp or
 a span before now, such as `1h`.
 
 Examples:
-  locket logs exeter                                every unit
+  locket logs exeter                                    every unit
   locket logs exeter locket-runner.service --since 1h   one unit, the last hour
-  locket logs exeter --follow                       and each new entry";
+  locket logs exeter --follow                           and each new entry";
 
 /// Run your machines and accounts
 #[derive(Debug, Parser)]
@@ -238,10 +230,10 @@ enum Command {
         /// Make the changes without asking
         #[arg(short, long)]
         yes: bool,
-        /// Reboot the hosts whose new system changes their mounts without asking
+        /// Reboot hosts whose new system changes their mounts, without asking
         #[arg(long)]
         reboot: bool,
-        /// Delete the machines of hosts removed from the locket's file without asking
+        /// Delete the machines of hosts removed from the locket, without asking
         #[arg(long)]
         delete: bool,
     },
@@ -344,8 +336,7 @@ enum Command {
     },
 }
 
-/// Returns locket's command line: a command's help lists the command's own options, the options
-/// of every command being on locket's.
+/// Returns locket's command line, whose global options each command takes and its help hides.
 fn command() -> clap::Command {
     let command = Arguments::command();
     let globals: Vec<clap::Arg> = command
