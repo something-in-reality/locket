@@ -8,16 +8,16 @@
 //! module (`nix/module.nix`) imports the hypervisor's guest module and mounts the home of its
 //! Mac's primary user.
 //!
-//! The driver acts on the guest's Mac through commands, each run as this process's user in its
-//! home: on the Mac itself as this machine's processes, and from any other machine over the
-//! locket's SSH ([`provider::Sessions`]). The same commands make every change:
+//! The driver acts on the guest's Mac as this process's user, its paths relative to the user's
+//! home: on the Mac itself through std's filesystem calls and the hypervisor's program, and from
+//! any other machine by commands over the locket's SSH ([`provider::Sessions`]):
 //!
-//! | | Runs on the guest's Mac |
-//! |---|---|
-//! | [`plan`](provider::Driver::plan) | `test -e <name>/disk.raw`: a guest whose disk is absent is created; what its file holds against its table is a note, as the Mac's system writes the file |
-//! | [`apply`](provider::Driver::apply) | The image stamped with the guest's credential on this machine, its bytes written to `<name>/disk.raw` by a shell there, readable by its owner alone, under another name until whole |
-//! | [`reach`](provider::Driver::reach) | `hypervisor connect <name>`, the guest's sshd on vsock |
-//! | [`console`](provider::Driver::console) | `tail` of `<name>/console.log`, which the hypervisor writes of the guest's serial console |
+//! | | Does on the guest's Mac | Over the locket's SSH |
+//! |---|---|---|
+//! | [`plan`](provider::Driver::plan) | Finds whether `<name>/disk.raw` exists: a guest whose disk is absent is created; what its file holds against its table is a note, as the Mac's system writes the file | `test -e` |
+//! | [`apply`](provider::Driver::apply) | Writes the image stamped with the guest's credential to `<name>/disk.raw`, readable by its owner alone, under another name until whole | The image stamped on this machine, its bytes written by `sh` |
+//! | [`reach`](provider::Driver::reach) | Runs `hypervisor connect <name>`, joined to the guest's sshd on vsock | The same |
+//! | [`console`](provider::Driver::console) | Reads the end of `<name>/console.log`, which the hypervisor writes of the guest's serial console | `tail -c` |
 //!
 //! The driver never replaces or deletes a guest: the Mac's system stops running a guest the
 //! locket no longer has. This machine is the Mac named by the first label of its host name, which
@@ -47,7 +47,8 @@
 mod error;
 mod guest;
 
-use std::io::{self, Cursor};
+use std::io::{self, Cursor, SeekFrom};
+use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
@@ -60,7 +61,9 @@ use provider::{
     Sessions, Stage, async_trait,
 };
 use serde::Deserialize;
-use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, ReadBuf};
+use tokio::io::{
+    AsyncRead, AsyncReadExt as _, AsyncSeekExt as _, AsyncWrite, AsyncWriteExt as _, ReadBuf,
+};
 use tokio::process::ChildStdin;
 
 pub use error::Error;
@@ -73,9 +76,9 @@ const DISK: &str = "disk.raw";
 const CONSOLE: &str = "console.log";
 
 /// The bytes of a console's end [`Driver::console`] reads.
-const CONSOLE_TAIL: &str = "65536";
+const CONSOLE_TAIL: u64 = 1 << 16;
 
-/// The shell script that writes its standard input to `$1/disk.raw`: the directory created
+/// The shell script, run over a session, that writes its standard input to `$1/disk.raw`: the directory created
 /// readable by its owner alone where absent, the bytes written to a file of their own, which is
 /// linked as the disk once whole, refusing a disk already there.
 const PLACE: &str = r#"umask 077
@@ -86,8 +89,8 @@ status=$?
 rm -f "$part"
 exit $status"#;
 
-/// The shell script that writes the file `$1` to its standard output, and nothing where it is
-/// absent.
+/// The shell script, run over a session, that writes the file `$1` to its standard output, and
+/// nothing where it is absent.
 const READ: &str = r#"test ! -e "$1" || cat "$1""#;
 
 /// The driver of guests: where a Mac keeps its guests, the hypervisor that runs them, the Mac
@@ -167,7 +170,10 @@ impl Hypervisor {
         let mac = Mac {
             name: guest.host.clone(),
             guest: &host.name,
-            sessions: if here { &self.local } else { &*self.sessions },
+            transport: match here {
+                true => Transport::Here(&self.local),
+                false => Transport::Sessions(&*self.sessions),
+            },
             directory: self.guests.join(host.name.as_str()),
             file: self.guests.join(format!("{}.toml", host.name)),
         };
@@ -185,17 +191,41 @@ fn mac(nodename: &str) -> String {
         .to_ascii_lowercase()
 }
 
-/// A guest's Mac, where the guest's commands run through `sessions`: its directory and the
-/// hypervisor's file of it.
+/// How the driver reaches a guest's Mac: this machine, or another over the locket's sessions.
+#[derive(Clone, Copy)]
+enum Transport<'a> {
+    Here(&'a Local),
+    Sessions(&'a dyn Sessions),
+}
+
+/// A guest's Mac, reached by `transport`: the guest's directory and the hypervisor's file of it.
 struct Mac<'a> {
     name: Name,
     guest: &'a Name,
-    sessions: &'a dyn Sessions,
+    transport: Transport<'a>,
     directory: PathBuf,
     file: PathBuf,
 }
 
 impl Mac<'_> {
+    /// Returns the error of `source` at `path` on the Mac.
+    fn io(&self, path: &Path, source: io::Error) -> provider::Error {
+        let path = path.to_owned();
+        Error::Io { path, source }.of(self.guest)
+    }
+
+    /// Starts `argv` on the Mac.
+    ///
+    /// # Errors
+    ///
+    /// The session's, or [`provider::Error::Unavailable`] where the program fails to start.
+    async fn spawn(&self, argv: &[String]) -> provider::Result<Child> {
+        match self.transport {
+            Transport::Here(local) => local.spawn(&self.name, argv),
+            Transport::Sessions(sessions) => sessions.spawn(&self.name, argv).await,
+        }
+    }
+
     /// Runs `argv` on the Mac to its end, `input` its standard input, to `action` the guest,
     /// and returns its exit code and standard output.
     ///
@@ -208,7 +238,7 @@ impl Mac<'_> {
         argv: &[String],
         mut input: impl AsyncRead + Unpin + Send,
     ) -> provider::Result<(u8, Vec<u8>)> {
-        let child = self.sessions.spawn(&self.name, argv).await?;
+        let child = self.spawn(argv).await?;
         let (mut output, mut writer) = tokio::io::split(child.stdio);
         let write = async {
             tokio::io::copy(&mut input, &mut writer).await?;
@@ -255,8 +285,14 @@ impl Mac<'_> {
 
     /// Returns whether the guest's disk exists.
     async fn exists(&self) -> provider::Result<bool> {
+        let disk = self.directory.join(DISK);
+        if let Transport::Here(local) = self.transport {
+            let path = local.path(&disk);
+            let exists = tokio::fs::try_exists(&path).await;
+            return exists.map_err(|source| self.io(&path, source));
+        }
         let action = "find the disk of";
-        let argv = words(["test", "-e"], [&self.directory.join(DISK)]);
+        let argv = words(["test", "-e"], [&disk]);
         match self.run(action, &argv, tokio::io::empty()).await? {
             (0, _) => Ok(true),
             (1, _) => Ok(false),
@@ -269,9 +305,20 @@ impl Mac<'_> {
 
     /// Returns the hypervisor's file of the guest; an absent file holds nothing.
     async fn file(&self) -> provider::Result<File> {
-        let action = "read the hypervisor's file of";
-        let argv = words(["sh", "-c", READ, "sh"], [&self.file]);
-        let text = self.succeed(action, &argv, tokio::io::empty()).await?;
+        let text = match self.transport {
+            Transport::Here(local) => {
+                let path = local.path(&self.file);
+                match tokio::fs::read(&path).await {
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+                    read => read.map_err(|source| self.io(&path, source))?,
+                }
+            }
+            Transport::Sessions(_) => {
+                let action = "read the hypervisor's file of";
+                let argv = words(["sh", "-c", READ, "sh"], [&self.file]);
+                self.succeed(action, &argv, tokio::io::empty()).await?
+            }
+        };
         let file = String::from_utf8(text)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
             .and_then(|text| {
@@ -279,37 +326,58 @@ impl Mac<'_> {
                     .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
             });
         let path = self.file.clone();
-        file.map_err(|source| Error::Io { path, source }.of(self.guest))
+        file.map_err(|source| self.io(&path, source))
     }
 
-    /// Writes the guest's disk on the Mac: `boot`'s image, stamped with its credential on this
-    /// machine, sent to [`PLACE`], reporting the bytes sent.
+    /// Returns the end of the guest's console, [`CONSOLE_TAIL`] bytes at most.
+    async fn console(&self) -> provider::Result<Vec<u8>> {
+        let console = self.directory.join(CONSOLE);
+        let Transport::Here(local) = self.transport else {
+            let argv = words(["tail", "-c", &CONSOLE_TAIL.to_string()], [&console]);
+            return (self.succeed("read the console of", &argv, tokio::io::empty())).await;
+        };
+        let path = local.path(&console);
+        let read = async {
+            let mut file = tokio::fs::File::open(&path).await?;
+            let length = file.metadata().await?.len();
+            file.seek(SeekFrom::Start(length.saturating_sub(CONSOLE_TAIL)))
+                .await?;
+            let mut tail = Vec::new();
+            file.read_to_end(&mut tail).await?;
+            Ok(tail)
+        };
+        read.await.map_err(|source| self.io(&path, source))
+    }
+
+    /// Writes the guest's disk on the Mac: `boot`'s image stamped with its credential. On the Mac
+    /// itself it is stamped in place; elsewhere it is stamped on this machine and its bytes sent
+    /// to [`PLACE`], reporting the bytes sent.
     async fn place(
         &self,
         boot: Boot<'_>,
         report: &mut (dyn FnMut(Stage) + Send),
     ) -> provider::Result<()> {
+        if let Transport::Here(local) = self.transport {
+            report(Stage::Enters(String::from("writing the disk")));
+            let directory = local.path(&self.directory);
+            let made = std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&directory);
+            made.map_err(|source| self.io(&directory, source))?;
+            return stamp(boot, directory.join(DISK), self.guest).await;
+        }
         report(Stage::Enters(String::from("stamping the disk")));
-        let io = |path: &Path| {
-            let path = path.to_owned();
-            let guest = self.guest;
-            move |source| Error::Io { path, source }.of(guest)
-        };
         let large = identity::file::large_temporary_dir();
-        let dir = tempfile::tempdir_in(&large).map_err(io(&large))?;
+        let dir = tempfile::tempdir_in(&large).map_err(|source| self.io(&large, source))?;
         let disk = dir.path().join(DISK);
-        let (image, credential) = (boot.image.clone(), boot.credential.to_bytes());
-        let stamped = disk.clone();
-        tokio::task::spawn_blocking(move || {
-            let credential = Credential::<identity::Host>::try_from(credential.as_slice())
-                .expect("a credential reads its own encoding");
-            image.stamp(&credential, &stamped)
-        })
-        .await
-        .expect("stamping the disk does not panic")
-        .map_err(io(&disk))?;
-        let file = tokio::fs::File::open(&disk).await.map_err(io(&disk))?;
-        let total = file.metadata().await.map_err(io(&disk))?.len();
+        stamp(boot, disk.clone(), self.guest).await?;
+        let file = tokio::fs::File::open(&disk).await;
+        let file = file.map_err(|source| self.io(&disk, source))?;
+        let total = file
+            .metadata()
+            .await
+            .map_err(|source| self.io(&disk, source))?;
         report(Stage::Enters(format!(
             "writing the disk on `{}`",
             self.name
@@ -317,13 +385,30 @@ impl Mac<'_> {
         let sent = Sent {
             inner: tokio::io::BufReader::with_capacity(1 << 20, file),
             sent: 0,
-            total,
+            total: total.len(),
             report,
         };
         let argv = words(["sh", "-c", PLACE, "sh"], [&self.directory]);
         self.succeed("write the disk of", &argv, sent).await?;
         Ok(())
     }
+}
+
+/// Writes `boot`'s image stamped with its credential as the new file `path`, of `guest`.
+///
+/// # Errors
+///
+/// [`Error::Io`] where the image fails to read or the file to write, a file at `path` included.
+async fn stamp(boot: Boot<'_>, path: PathBuf, guest: &Name) -> provider::Result<()> {
+    let (image, credential) = (boot.image.clone(), boot.credential.to_bytes());
+    let stamped = path.clone();
+    let written = tokio::task::spawn_blocking(move || {
+        let credential = Credential::<identity::Host>::try_from(credential.as_slice())
+            .expect("a credential reads its own encoding");
+        image.stamp(&credential, &stamped)
+    });
+    let written = written.await.expect("stamping the disk does not panic");
+    written.map_err(|source| Error::Io { path, source }.of(guest))
 }
 
 /// Returns `words` then `paths`, each path's text, as a command's arguments.
@@ -365,24 +450,28 @@ impl<R: AsyncRead + Unpin> AsyncRead for Sent<'_, R> {
     }
 }
 
-/// This machine's processes, each started in `home`, a program named by a relative path found
-/// below it: how the driver runs commands on the Mac it runs on.
+/// This machine, the Mac it runs on: its user's `home`, which a relative path is below.
 #[derive(Debug, Clone)]
 struct Local {
     home: PathBuf,
 }
 
-#[async_trait]
-impl Sessions for Local {
-    async fn spawn(&self, host: &Name, argv: &[String]) -> provider::Result<Child> {
+impl Local {
+    /// Returns `path` on this machine: below the home where relative.
+    fn path(&self, path: &Path) -> PathBuf {
+        self.home.join(path)
+    }
+
+    /// Starts `argv` as a process of this machine, its program found by [`Local::path`], with its
+    /// standard input and output joined as one stream.
+    ///
+    /// # Errors
+    ///
+    /// [`provider::Error::Unavailable`] where the program fails to start.
+    fn spawn(&self, host: &Name, argv: &[String]) -> provider::Result<Child> {
         let (program, args) = argv.split_first().expect("a command names its program");
-        let program = match program.contains('/') {
-            true => self.home.join(program),
-            false => PathBuf::from(program),
-        };
-        let spawned = tokio::process::Command::new(program)
+        let spawned = tokio::process::Command::new(self.path(Path::new(program)))
             .args(args)
-            .current_dir(&self.home)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn();
@@ -551,7 +640,7 @@ impl Driver for Hypervisor {
             String::from("connect"),
             host.name.to_string(),
         ];
-        let child = mac.sessions.spawn(&mac.name, &argv).await?;
+        let child = mac.spawn(&argv).await?;
         let connect = |source| {
             let program = PathBuf::from(&program);
             Error::Connect { program, source }.of(&host.name)
@@ -571,8 +660,6 @@ impl Driver for Hypervisor {
     /// Returns the end of the guest's console as the hypervisor wrote it on its Mac.
     async fn console(&self, host: &Host) -> provider::Result<String> {
         let (_, mac) = self.guest(host)?;
-        let argv = words(["tail", "-c", CONSOLE_TAIL], [&mac.directory.join(CONSOLE)]);
-        let console = mac.succeed("read the console of", &argv, tokio::io::empty());
-        Ok(String::from_utf8_lossy(&console.await?).into_owned())
+        Ok(String::from_utf8_lossy(&mac.console().await?).into_owned())
     }
 }

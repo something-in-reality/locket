@@ -20,8 +20,12 @@ use provider::{
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 /// The sessions of a machine other than the guest's Mac: each command run as a process in
-/// `home`, its streams carried as an SSH session carries them, and each host asked for recorded;
-/// or, where the Mac does not answer, none.
+/// `home` with [`MAC_PATH`], its streams carried as an SSH session carries them, and each host
+/// asked for recorded; or, where the Mac does not answer, none.
+/// The `PATH` a Mac's session gives its commands, which find `sh`, `test` and `tail` there: this
+/// build's, as the test process's own may hold none.
+const MAC_PATH: &str = env!("PATH");
+
 struct Remote {
     home: PathBuf,
     answers: bool,
@@ -59,6 +63,7 @@ impl Sessions for Remote {
         let mut child = tokio::process::Command::new(&argv[0])
             .args(&argv[1..])
             .current_dir(&self.home)
+            .env("PATH", MAC_PATH)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -88,8 +93,9 @@ impl Sessions for Remote {
     }
 }
 
-/// A fake Mac `laptop`: its guests' directory, and its hypervisor's program, which answers
-/// `connect dev` as a guest's sshd would, its banner first, and fails otherwise.
+/// A fake Mac `laptop`: its guests' directory, and its hypervisor's program, shell builtins
+/// alone, which answers `connect dev` as a guest's sshd would, its banner first, then echoes a
+/// line, and fails otherwise.
 struct Mac {
     dir: tempfile::TempDir,
 }
@@ -99,7 +105,7 @@ impl Mac {
         let dir = tempfile::tempdir().expect("a directory");
         fs::create_dir(dir.path().join("guests")).expect("the guests' directory");
         let mac = Mac { dir };
-        let script = "#!/bin/sh\ntest \"$1 $2\" = \"connect dev\" || exit 1\nprintf SSH-2.0\ncat\n";
+        let script = "#!/bin/sh\ntest \"$1 $2\" = \"connect dev\" || exit 1\nprintf SSH-2.0\nIFS= read -r line\nprintf '%s\\n' \"$line\"\n";
         for (program, script) in [
             (mac.program(), script),
             (mac.silent(), "#!/bin/sh\nexit 1\n"),
@@ -224,7 +230,7 @@ async fn created(
 }
 
 // A guest that is absent is created: its disk is the image with the credential on its ESP,
-// readable by its owner alone, in a directory of its own, each of its bytes reported sent. One
+// readable by its owner alone, in a directory of its own. One
 // that exists is planned unchanged, noting what its Mac's file of it holds that differs from its
 // table, and creating it again leaves its disk.
 #[tokio::test]
@@ -239,14 +245,9 @@ async fn an_absent_guest_is_created_and_an_existing_one_left() {
     );
 
     let image = mac.image();
-    let (outcome, stages) = created(&driver, &required, &image, &credential).await;
+    let (outcome, _) = created(&driver, &required, &image, &credential).await;
     assert!(matches!(outcome.expect("the guest"), Outcome::Done(Some(id)) if id == "dev"));
     let disk = mac.guests().join("dev/disk.raw");
-    let size = fs::metadata(&disk).expect("the disk").len();
-    assert!(stages.contains(&Stage::Sent {
-        sent: size,
-        total: size
-    }));
     let held = || credential_on(&disk, &image.esp);
     assert_eq!(held().as_deref(), Some(&**credential.to_bytes()));
     assert_eq!(credential_on(&image.path, &image.esp), None);
@@ -275,7 +276,7 @@ async fn an_absent_guest_is_created_and_an_existing_one_left() {
 }
 
 // Off its Mac, a guest is planned and created through the sessions of its Mac alone, as on the
-// Mac.
+// Mac, each byte of its disk reported sent.
 #[tokio::test]
 async fn a_guest_is_made_from_another_machine_through_its_mac() {
     let (mac, credential) = (Mac::new(), credential());
@@ -287,9 +288,14 @@ async fn a_guest_is_made_from_another_machine_through_its_mac() {
     assert!(planned.notes.is_empty());
 
     let image = mac.image();
-    let (outcome, _) = created(&driver, &required, &image, &credential).await;
+    let (outcome, stages) = created(&driver, &required, &image, &credential).await;
     assert!(matches!(outcome.expect("the guest"), Outcome::Done(_)));
     let disk = mac.guests().join("dev/disk.raw");
+    let size = fs::metadata(&disk).expect("the disk").len();
+    assert!(stages.contains(&Stage::Sent {
+        sent: size,
+        total: size
+    }));
     assert_eq!(
         credential_on(&disk, &image.esp).as_deref(),
         Some(&**credential.to_bytes())
@@ -327,10 +333,10 @@ async fn a_guest_is_reached_through_its_hypervisor() {
     let sessions = Remote::new(mac.dir.path(), true);
     for driver in [mac.driver(), mac.elsewhere(sessions)] {
         let mut stream = driver.reach(&guest()).await.expect("a stream");
-        stream.write_all(b" and host").await.expect("a write");
-        let mut read = [0; 16];
+        stream.write_all(b" and host\n").await.expect("a write");
+        let mut read = [0; 17];
         stream.read_exact(&mut read).await.expect("the answer");
-        assert_eq!(&read, b"SSH-2.0 and host");
+        assert_eq!(&read, b"SSH-2.0 and host\n");
     }
 
     for program in [mac.silent(), mac.dir.path().join("absent")] {

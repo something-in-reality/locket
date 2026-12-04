@@ -542,9 +542,9 @@ uploading a disk with its bytes sent, and each wait on a provider, is a line of 
 machine that never answers prints its console's newest lines (`provider::Driver::console`).
 
 - A guest is a host whose `machine = { hypervisor = { host, memory, disk } }` names its Mac
-  (`hypervisor::Guest`). The driver (`hypervisor::Hypervisor`) runs one set of commands on the
-  Mac: as this machine's processes on the Mac itself, and over the locket's SSH from any other
-  machine. The disk is the image with the guest's credential on its ESP, its sshd is reached by
+  (`hypervisor::Guest`). The driver (`hypervisor::Hypervisor`) acts on the Mac itself through
+  std's filesystem calls and the hypervisor's program alone, and from any other machine by
+  commands over the locket's SSH. The disk is the image with the guest's credential on its ESP, its sshd is reached by
   `hypervisor connect`, and its console is the end of the hypervisor's `console.log`. A Mac that
   is not yet a host of the locket is refused, with help to run `locket deploy` on it. The Mac's
   system reads each guest's system through `systems` and writes the hypervisor's file of it and
