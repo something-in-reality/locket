@@ -141,9 +141,10 @@ async fn the_template_serves_its_table_and_derives_each_entry_once() {
     })
     .await;
     assert_eq!(derived, "seen: 5\nONE\nTWO\nTHREE\nFOUR\nFIVE\n");
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let (_, again) = send(&locket, id, Method::GET, "/derived", "").await;
-    assert_eq!(again, derived);
+    // The watcher handles entries in the log's order: an item derived again precedes the next.
+    send(&locket, id, Method::POST, "/", "six").await;
+    let derived = until(&locket, id, "/derived", |body| body.ends_with("SIX\n")).await;
+    assert_eq!(derived, "seen: 6\nONE\nTWO\nTHREE\nFOUR\nFIVE\nSIX\n");
 }
 
 /// A watcher of `signal/items` that adds one to `handled` in its bucket `default` for each entry,

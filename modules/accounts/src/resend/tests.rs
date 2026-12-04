@@ -55,17 +55,10 @@ fn held(region: &str, status: &str) -> Held<Domain> {
     }
 }
 
-/// The domains of `accounts`' team as declared, one to a line: domain, then state.
-fn shown(declared: &[(DomainName, Known<DomainState>)]) -> Vec<String> {
-    declared
-        .iter()
-        .map(|(key, known)| match known {
-            Known::Now(state) => {
-                format!("{key} {}", serde_json::to_string(state).expect("a state"))
-            }
-            Known::After(address) => format!("{key} after {address}"),
-        })
-        .collect()
+/// Returns the domain `012.dev` declared as Resend holds it in `region` with `status`.
+fn declaring(region: &str, status: &str) -> Vec<(DomainName, Known<DomainState>)> {
+    let Held { key, state, .. } = held(region, status);
+    vec![(key, Known::Now(state))]
 }
 
 /// A domain as Resend answers a create: every field the SDK requires.
@@ -151,20 +144,15 @@ fn unread() -> Failure {
 #[test]
 fn a_domain_is_held_to_its_region_and_verified() {
     let accounts = team(IRELAND, Err(unread()));
-    assert_eq!(
-        shown(&desired(&accounts, &Observed::default())),
-        [r#"012.dev {"region":"eu-west-1","status":"verified","records":[]}"#]
-    );
+    let verified = declaring("eu-west-1", "verified");
+    assert_eq!(desired(&accounts, &Observed::default()), verified);
     let partial = Observed::default().with("acme", vec![held("eu-west-1", "partially_failed")]);
     assert_eq!(
-        shown(&desired(&accounts, &partial)),
-        [r#"012.dev {"region":"eu-west-1","status":"partially_failed","records":[]}"#]
+        desired(&accounts, &partial),
+        declaring("eu-west-1", "partially_failed")
     );
     let failed = Observed::default().with("acme", vec![held("eu-west-1", "failed")]);
-    assert_eq!(
-        shown(&desired(&accounts, &failed)),
-        [r#"012.dev {"region":"eu-west-1","status":"verified","records":[]}"#]
-    );
+    assert_eq!(desired(&accounts, &failed), verified);
 }
 
 // The region alone replaces a domain, with a new DKIM key; another change asks Resend to verify.

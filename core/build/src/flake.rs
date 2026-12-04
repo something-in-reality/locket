@@ -437,7 +437,7 @@ pub(crate) mod tests {
     // each machine and the public key of `dev-5`'s signing key `dkim`.
     #[tokio::test(flavor = "current_thread")]
     #[ignore = "evaluates nix's fixture through the nix daemon, fetching the inputs it locks"]
-    async fn the_fixture_evaluates_through_its_flake() {
+    async fn fixture_evaluates_through_its_flake() {
         let mut daemon = Daemon::connect(Daemon::SOCKET).await.expect("the daemon");
         let dir = tempfile::tempdir().expect("a directory");
         let locket = copied(dir.path());
@@ -538,13 +538,17 @@ pub(crate) mod tests {
         let locket = copied(dir.path());
         let flake = flake(&mut daemon, &locket, dir.path()).await;
         let prefix = r#"{ locket.units.web.append = lib.mkForce [ "Web/" ]; }"#;
-        expect!["- invalid prefix `Web/` of unit `web`: expected names joined by `/`, each lowercase letters, digits and `-`"].assert_eq(&refused(&flake, prefix, false).await);
         let duplicate = r#"{ locket.units.copy.service = "web"; }"#;
-        expect!["- duplicate unit of service `web`: `copy` and `web`"]
-            .assert_eq(&refused(&flake, duplicate, false).await);
+        let refusals = [
+            refused(&flake, prefix, false).await,
+            refused(&flake, duplicate, false).await,
+            refused(&flake, "{ }", true).await,
+        ];
         expect![[r#"
+            - invalid prefix `Web/` of unit `web`: expected names joined by `/`, each lowercase letters, digits and `-`
+            - duplicate unit of service `web`: `copy` and `web`
             - unimplemented ingress of host `dev-5`
             help: enable on one host a module that sets `locket.ingress.controller`"#]]
-        .assert_eq(&refused(&flake, "{ }", true).await);
+        .assert_eq(&refusals.join("\n"));
     }
 }

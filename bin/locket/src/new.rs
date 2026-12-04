@@ -180,18 +180,14 @@ mod tests {
         fs_err::create_dir(&top).expect("a directory");
         create(&top, None, &key).expect("a new locket");
         let written = fs_err::read_to_string(top.join(LOCKET)).expect("locket.toml");
-        assert!(written.contains("name    = \"home\""), "{written}");
-        let labelled = written
-            .lines()
-            .any(|line| line.starts_with("# store ") && line.contains("]  # "));
-        assert!(labelled, "{written}");
+        assert_eq!(written, template(Some(&name("home"))));
         let created = fs_err::read(&key).expect("the key");
 
         let other = home.path().join("other");
         fs_err::create_dir(&other).expect("a directory");
         create(&other, Some(name("work")), &key).expect("another locket");
         let written = fs_err::read_to_string(other.join(LOCKET)).expect("locket.toml");
-        assert!(written.contains("name    = \"work\""), "{written}");
+        assert_eq!(written, template(Some(&name("work"))));
         assert_eq!(fs_err::read(&key).expect("the key"), created);
 
         create(&top, Some(name("work")), &key).expect_err("in a locket");
@@ -218,7 +214,7 @@ mod tests {
 
         create(&top.join(CHAIN), Some(name("work")), &key).expect("a second locket");
         let written = fs_err::read_to_string(top.join("chain/work.toml")).expect("its file");
-        assert!(!written.contains("name"), "{written}");
+        assert_eq!(written, template(None));
         assert!(key.is_file());
         let lockets = declaration::lockets(top).expect("the lockets");
         assert_eq!(
@@ -251,6 +247,28 @@ mod tests {
             matches!(refused, declaration::Error::Declared { .. }),
             "{refused:?}"
         );
+    }
+
+    // A new locket's file names the locket where `locket.toml` must, and shows commented the
+    // state version, the store role and a host.
+    #[test]
+    fn template_renders() {
+        expect![[r#"
+            [locket]
+            name    = "home"
+            nixpkgs = "github:NixOS/nixpkgs/nixos-unstable"
+            # The release each class's first host is installed with; `deploy` tells it.
+            # state-version = { nixos = "26.11" }
+
+            # [roles]
+            # store = ["server"]  # holds the log and the blob store; the first leads the log
+            #
+            # [hosts.server]
+            # system  = "x86_64-linux"
+            # modules = ["base"]
+            # users   = ["alice"]
+        "#]]
+        .assert_eq(&template(Some(&name("home"))));
     }
 
     // What `locket new` refuses, as the terminal shows it.

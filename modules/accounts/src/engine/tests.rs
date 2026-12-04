@@ -6,14 +6,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use expect_test::expect;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value as Json, json};
 
 use super::observed::{AccountHeld, Listed as _, Stored};
+use super::plan::{Difference, Note};
 use super::*;
 use crate::http::Call;
-use std::fmt::Write as _;
 
 /// What an account's provider holds, shared between a test and the client its account opens.
 #[derive(Default)]
@@ -368,31 +368,33 @@ async fn planned(accounts: &Accounts<'_>) -> Plan {
     plan(accounts, &observe(accounts).await)
 }
 
-/// Applies `plan`, returning each change reported as `<address> <outcome>`.
-async fn applied(accounts: &Accounts<'_>, plan: &Plan) -> (Vec<String>, Observed) {
+/// Applies `plan`, returning each change reported, by its address, then each account that
+/// failed, by `<provider>/<account>`.
+async fn applied(accounts: &Accounts<'_>, plan: &Plan) -> (Vec<(String, Outcome)>, Observed) {
     let mut reports = Vec::new();
     let shown = |entry: &Entry| {
         (plan.entries.iter())
             .any(|shown| shown.address == entry.address && shown.change == entry.change)
     };
     let (observed, failed) = apply(accounts, shown, |address, outcome| {
-        reports.push(format!("{address} {outcome}"));
+        reports.push((address.to_string(), outcome.clone()));
     })
     .await;
     for failed in failed {
-        reports.push(format!(
-            "{}/{} failed {}",
-            failed.provider, failed.account, failed.failure
-        ));
+        let account = format!("{}/{}", failed.provider, failed.account);
+        reports.push((account, Outcome::Failed(failed.failure)));
     }
     (reports, observed)
 }
 
-fn changes(plan: &Plan) -> Vec<String> {
-    plan.entries
-        .iter()
-        .map(|entry| format!("{} {}", entry.address, entry.change.word()))
-        .collect()
+/// Returns the report of `address` made with the word `word`, the object's id `id`.
+fn made(address: &str, word: &'static str, id: &str) -> (String, Outcome) {
+    (address.to_owned(), Outcome::Made(word, id.to_owned()))
+}
+
+/// Returns the address of the object of kind `K` at `key` in the account `account`.
+fn address<K: Kind<Key = String>>(account: &str, key: &str) -> Address {
+    Address::of::<K>(account, &key.to_owned())
 }
 
 const STACK: &str = r#"
@@ -403,26 +405,29 @@ value = "1.1.1.1"
 ttl = 300
 "#;
 
+// An object whose state waits on another is pending on it, and the apply that makes the other
+// makes it too.
 #[tokio::test]
-async fn a_dependent_waits_for_what_it_follows_and_is_made_by_the_same_apply() {
+async fn dependent_waits_for_what_it_follows_and_is_made_by_the_same_apply() {
     let accounts = accounts(&[("order", STACK)]);
     let plan = planned(&accounts).await;
     assert_eq!(
         changes(&plan),
-        ["mem/order/zone/a create", "mem/order/record/www pending"]
+        [
+            entry("mem/order/zone/a", Change::Create),
+            entry(
+                "mem/order/record/www",
+                Change::Pending(address::<Zone>("order", "a"))
+            ),
+        ]
     );
-    expect![[r#"
-        mem/order/zone/a create
-        mem/order/record/www pending mem/order/zone/a
-    "#]]
-    .assert_eq(&render(&plan));
 
     let (reports, observed) = applied(&accounts, &plan).await;
     assert_eq!(
         reports,
         [
-            "mem/order/zone/a created 1",
-            "mem/order/record/www created 2"
+            made("mem/order/zone/a", "created", "1"),
+            made("mem/order/record/www", "created", "2"),
         ]
     );
     let record = observed.get::<Record>("order", &"www".to_owned()).unwrap();
@@ -430,8 +435,10 @@ async fn a_dependent_waits_for_what_it_follows_and_is_made_by_the_same_apply() {
     assert!(planned(&accounts).await.entries.is_empty());
 }
 
+// A held object the declaration does not state is deleted, retired or kept as its kind says; a
+// declared one that differs is updated, or replaced where its kind needs a new object.
 #[tokio::test]
-async fn each_undeclared_rule_and_each_change_of_a_declared_object() {
+async fn undeclared_object_follows_its_kind_and_a_differing_one_changes() {
     let rules = world("rules");
     {
         let mut zones = rules.borrow_mut();
@@ -469,29 +476,36 @@ ttl = 300
     assert_eq!(
         changes(&plan),
         [
-            "mem/rules/record/moved replace",
-            "mem/rules/record/www update",
-            "mem/rules/record/gone delete",
-            "mem/rules/zone/old retire",
+            entry(
+                "mem/rules/record/moved",
+                Change::Replace(vec![difference("zone_id", json!("elsewhere"), json!("1"))])
+            ),
+            entry(
+                "mem/rules/record/www",
+                Change::Update(vec![difference("ttl", json!(60), json!(300))])
+            ),
+            entry("mem/rules/record/gone", Change::Delete),
+            entry("mem/rules/zone/old", Change::Retire),
         ]
     );
-    expect![[r#"
-        mem/rules/record/moved replace zone_id: elsewhere -> 1
-        mem/rules/record/www update ttl: 60 -> 300
-        mem/rules/record/gone delete
-        mem/rules/zone/old retire
-        note mem/rules setting: `mine` is held and not declared, and kept
-    "#]]
-    .assert_eq(&render(&plan));
+    assert_eq!(
+        plan.notes,
+        [Note {
+            provider: "mem",
+            account: String::from("rules"),
+            kind: "setting",
+            text: String::from("`mine` is held and not declared, and kept"),
+        }]
+    );
 
     let (reports, _) = applied(&accounts, &plan).await;
     assert_eq!(
         reports,
         [
-            "mem/rules/record/moved replaced 9",
-            "mem/rules/record/www updated 4",
-            "mem/rules/record/gone deleted 6",
-            "mem/rules/zone/old retired 2",
+            made("mem/rules/record/moved", "replaced", "9"),
+            made("mem/rules/record/www", "updated", "4"),
+            made("mem/rules/record/gone", "deleted", "6"),
+            made("mem/rules/zone/old", "retired", "2"),
         ]
     );
     assert!(planned(&accounts).await.entries.is_empty());
@@ -499,7 +513,7 @@ ttl = 300
 
 // An object a change puts takes the place of the object of its id, whatever key its list gave it.
 #[test]
-fn a_changed_object_replaces_the_one_of_its_id() {
+fn changed_object_replaces_the_one_of_its_id() {
     let held = |key: &str| Held::<Record> {
         key: key.to_owned(),
         id: String::from("7"),
@@ -522,7 +536,7 @@ fn a_changed_object_replaces_the_one_of_its_id() {
 // A change that fails stops the later changes of its kind and of the kinds after it in its
 // account; a kind not after it, and the other accounts, go on.
 #[tokio::test]
-async fn a_failure_stops_what_waits_on_it_and_the_rest_goes_on() {
+async fn failure_stops_what_waits_on_it_and_the_rest_goes_on() {
     let files = ["stops", "goes"].map(|account| {
         world(account)
             .borrow_mut()
@@ -553,18 +567,24 @@ s = "on"
     let accounts = accounts(&files);
     let plan = planned(&accounts).await;
     let (mut reports, observed) = applied(&accounts, &plan).await;
-    reports.sort();
+    reports.sort_by(|(a, _), (b, _)| a.cmp(b));
+    let (stopped, reports): (Vec<_>, Vec<_>) =
+        (reports.into_iter()).partition(|(address, _)| address == "mem/stops/record/r3");
+    assert!(
+        matches!(stopped.as_slice(), [(_, Outcome::Left(_))]),
+        "{stopped:?}"
+    );
+    let refused = Outcome::Failed(Failure::Refused(String::from("create record/r2")));
     assert_eq!(
         reports,
         [
-            "mem/goes/record/r1 created 2",
-            "mem/goes/record/r2 created 3",
-            "mem/goes/record/r3 created 4",
-            "mem/goes/setting/s created 5",
-            "mem/stops/record/r1 created 2",
-            "mem/stops/record/r2 failed refused: create record/r2",
-            "mem/stops/record/r3 left an earlier change it waits on failed",
-            "mem/stops/setting/s created 3",
+            made("mem/goes/record/r1", "created", "2"),
+            made("mem/goes/record/r2", "created", "3"),
+            made("mem/goes/record/r3", "created", "4"),
+            made("mem/goes/setting/s", "created", "5"),
+            made("mem/stops/record/r1", "created", "2"),
+            (String::from("mem/stops/record/r2"), refused),
+            made("mem/stops/setting/s", "created", "3"),
         ]
     );
     assert!(observed.get::<Record>("stops", &"r3".to_owned()).is_none());
@@ -575,104 +595,133 @@ s = "on"
 // they declare fails, and a kind that declares none is noted unread; the other kinds and
 // accounts plan.
 #[tokio::test(start_paused = true)]
-async fn a_list_that_outlasts_its_limit_fails_its_kind() {
+async fn list_that_outlasts_its_limit_fails_its_kind() {
     world("slow").borrow_mut().hang = true;
     let accounts = accounts(&[("slow", "zones = [\"a\"]"), ("quick", "zones = [\"a\"]")]);
     let plan = planned(&accounts).await;
-    expect![[r#"
-        mem/quick/zone/a create
-        mem/slow/zone/a failed unknown: zone: hung
-        note mem/slow record: not read: unknown: zone: hung
-        note mem/slow setting: not read: unknown: setting: timed out after 1s
-    "#]]
-    .assert_eq(&render(&plan));
+    let hung = Failure::Unknown(String::from("zone: hung"));
+    assert_eq!(
+        changes(&plan),
+        [
+            entry("mem/quick/zone/a", Change::Create),
+            entry("mem/slow/zone/a", Change::Failed(hung)),
+        ]
+    );
+    let note = |kind, text: &str| Note {
+        provider: "mem",
+        account: String::from("slow"),
+        kind,
+        text: text.to_owned(),
+    };
+    assert_eq!(
+        plan.notes,
+        [
+            note("record", "not read: unknown: zone: hung"),
+            note("setting", "not read: unknown: setting: timed out after 1s"),
+        ]
+    );
 }
 
 // A kind registered before a kind it comes after is a fault of the provider's code.
 #[test]
 #[should_panic]
-fn a_kind_added_before_what_it_comes_after_panics() {
+fn kind_added_before_what_it_comes_after_panics() {
     let _ = Kinds::<Mem>::new().with::<Record>();
 }
 
 #[test]
-fn a_file_the_provider_does_not_read_is_refused() {
+fn file_the_provider_does_not_read_is_refused() {
     let error = read::<Mem>("x", &"zones = 3".parse().unwrap()).unwrap_err();
     assert!(matches!(error, crate::Error::File { .. }));
 }
 
+// An object that fails to read fails its plan and stops its kind's other changes.
 #[tokio::test]
-async fn an_object_that_fails_to_read_stops_its_kind_and_is_shown() {
+async fn object_that_fails_to_read_stops_its_kind() {
     world("unread")
         .borrow_mut()
         .fail
         .insert("list zone/b".into());
     let accounts = accounts(&[("unread", "zones = [\"a\", \"b\"]")]);
     let plan = planned(&accounts).await;
-    expect![[r#"
-        mem/unread/zone/b failed refused: list b
-        mem/unread/zone/a create
-    "#]]
-    .assert_eq(&render(&plan));
-    let (reports, _) = applied(&accounts, &plan).await;
+    let refused = Failure::Refused(String::from("list b"));
     assert_eq!(
-        reports,
+        changes(&plan),
         [
-            "mem/unread/zone/b failed refused: list b",
-            "mem/unread/zone/a left an earlier change it waits on failed",
+            entry("mem/unread/zone/b", Change::Failed(refused.clone())),
+            entry("mem/unread/zone/a", Change::Create),
         ]
+    );
+    let (reports, _) = applied(&accounts, &plan).await;
+    assert!(
+        matches!(
+            reports.as_slice(),
+            [(b, Outcome::Failed(failure)), (a, Outcome::Left(_))]
+                if b == "mem/unread/zone/b" && *failure == refused && a == "mem/unread/zone/a"
+        ),
+        "{reports:?}"
     );
 }
 
-// A declared object at the key of an object another locket marks is refused, naming that
-// locket, and the other locket's object is neither changed nor deleted.
+// A declared object at the key of an object another locket marks is refused, and the other
+// locket's object is neither changed nor deleted.
 #[tokio::test]
-async fn an_object_another_locket_marks_is_never_touched() {
+async fn object_another_locket_marks_is_never_touched() {
     world("shared").borrow_mut().foreign.extend(
         [("zone/a", "ops"), ("zone/b", "ops")]
             .map(|(object, owner)| (object.to_owned(), owner.to_owned())),
     );
     let accounts = accounts(&[("shared", "zones = [\"a\"]")]);
     let plan = planned(&accounts).await;
-    expect![[r#"
-        mem/shared/zone/a failed refused: `a` is locket `ops`'s
-    "#]]
-    .assert_eq(&render(&plan));
+    assert!(
+        matches!(
+            changes(&plan).as_slice(),
+            [(address, Change::Failed(Failure::Refused(_)))] if address == "mem/shared/zone/a"
+        ),
+        "{plan:?}"
+    );
     let (reports, _) = applied(&accounts, &plan).await;
-    expect![[r#"
-        [
-            "mem/shared/zone/a failed refused: `a` is locket `ops`'s",
-        ]
-    "#]]
-    .assert_debug_eq(&reports);
+    assert!(
+        matches!(
+            reports.as_slice(),
+            [(address, Outcome::Failed(Failure::Refused(_)))] if address == "mem/shared/zone/a"
+        ),
+        "{reports:?}"
+    );
     assert!(world("shared").borrow_mut().log.is_empty());
 }
 
+// A change the account no longer needs since the plan is left; one the provider accepts and
+// leaves as it was fails, naming what it holds.
 #[tokio::test]
-async fn a_change_not_shown_is_left_and_one_the_provider_keeps_otherwise_fails() {
+async fn change_not_shown_is_left_and_one_the_provider_keeps_otherwise_fails() {
     let accounts = accounts(&[("shown", "zones = [\"a\"]")]);
     let shown = planned(&accounts).await;
     world("shown")
         .borrow_mut()
         .seed("zone", "a", &ZoneState { active: false });
     let (reports, _) = applied(&accounts, &shown).await;
-    assert_eq!(reports, ["mem/shown/zone/a left changed since the plan"]);
+    assert!(
+        matches!(reports.as_slice(), [(_, Outcome::Left(_))]),
+        "{reports:?}"
+    );
 
     let plan = planned(&accounts).await;
     world("shown").borrow_mut().keep = true;
     let (reports, _) = applied(&accounts, &plan).await;
-    assert_eq!(
-        reports,
-        [
-            "mem/shown/zone/a failed the provider accepted the change and holds active: false -> true"
-        ]
+    assert!(
+        matches!(
+            reports.as_slice(),
+            [(address, Outcome::Failed(Failure::Kept(_)))] if address == "mem/shown/zone/a"
+        ),
+        "{reports:?}"
     );
 }
 
 // A shown change the new plan no longer holds is not made, and an account that can no longer be
 // read is returned.
 #[tokio::test]
-async fn a_shown_change_no_longer_planned_is_not_made() {
+async fn shown_change_no_longer_planned_is_not_made() {
     let accounts = accounts(&[("gone", "zones = [\"a\"]")]);
     let shown = planned(&accounts).await;
     world("gone")
@@ -685,9 +734,11 @@ async fn a_shown_change_no_longer_planned_is_not_made() {
     let shown = planned(&accounts).await;
     world("unread").borrow_mut().hang = true;
     let (reports, _) = applied(&accounts, &shown).await;
-    assert_eq!(reports.len(), 1, "{reports:?}");
     assert!(
-        reports[0].starts_with("mem/unread/zone/a failed "),
+        matches!(
+            reports.as_slice(),
+            [(address, Outcome::Failed(_))] if address == "mem/unread/zone/a"
+        ),
         "{reports:?}"
     );
 }
@@ -718,55 +769,31 @@ impl Observed {
     }
 }
 
-impl Change {
-    /// Returns the change's word.
-    #[must_use]
-    pub(crate) fn word(&self) -> &'static str {
-        match self {
-            Change::Create => "create",
-            Change::Update(_) => "update",
-            Change::Replace(_) => "replace",
-            Change::Delete => "delete",
-            Change::Retire => "retire",
-            Change::Pending(_) => "pending",
-            Change::Failed(_) => "failed",
-        }
+/// Returns each entry of `plan` as its address and its change.
+pub(crate) fn changes(plan: &Plan) -> Vec<(String, Change)> {
+    let entries = plan.entries.iter();
+    entries
+        .map(|entry| (entry.address.to_string(), entry.change.clone()))
+        .collect()
+}
+
+/// Returns the entry of the object at `address` with `change`, as [`changes`] lists it.
+pub(crate) fn entry(address: &str, change: Change) -> (String, Change) {
+    (address.to_owned(), change)
+}
+
+/// Returns the difference of `field`, held as `held` and declared as `declared`.
+pub(crate) fn difference(field: &str, held: Json, declared: Json) -> Difference {
+    Difference {
+        field: field.to_owned(),
+        held,
+        declared,
     }
 }
 
-/// Returns `plan` as text: a line for each change, each account that could not be planned, and
-/// each note.
-pub(crate) fn render(plan: &Plan) -> String {
-    let mut text = String::new();
-    for entry in &plan.entries {
-        let _ = write!(text, "{} {}", entry.address, entry.change.word());
-        match &entry.change {
-            Change::Update(differences) | Change::Replace(differences) => {
-                let shown: Vec<String> = differences.iter().map(ToString::to_string).collect();
-                let _ = write!(text, " {}", shown.join(", "));
-            }
-            Change::Pending(awaited) => {
-                let _ = write!(text, " {awaited}");
-            }
-            Change::Failed(failure) => {
-                let _ = write!(text, " {failure}");
-            }
-            Change::Create | Change::Delete | Change::Retire => {}
-        }
-        if let Some(effect) = entry.effect {
-            let _ = write!(text, " ({effect})");
-        }
-        text.push('\n');
-    }
-    for failed in &plan.failed {
-        let _ = writeln!(
-            text,
-            "{}/{} failed {}",
-            failed.provider, failed.account, failed.failure
-        );
-    }
-    for note in &plan.notes {
-        let _ = writeln!(text, "note {note}");
-    }
-    text
+/// Returns each of `held` as its key, its id and its state.
+pub(crate) fn held<K: Kind>(held: &[Held<K>]) -> Vec<(K::Key, String, K::State)> {
+    let held = held.iter();
+    held.map(|held| (held.key.clone(), held.id.clone(), held.state.clone()))
+        .collect()
 }

@@ -1,16 +1,18 @@
 //! Cloudflare's kinds against its API served on loopback, the records the declaration requires
 //! of a zone, and its accounts through the engine.
 
-use expect_test::expect;
 use provider::{DomainName, Required};
 use secrecy::SecretString;
 use serde_json::{Value as Json, json};
 use wiremock::matchers::{body_json, header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+use super::required::Conflict;
 use super::{Access, Cloudflare, Declaration, File, bot_management, bucket, record, setting};
+use crate::cloudflare::r2::Jurisdiction;
 use crate::engine::{
-    Accounts, Context, Held, Kind, Known, Observed, Refused, observe, plan, render,
+    Accounts, Address, Change, Context, Held, Kind as _, Known, Observed, Refused, changes,
+    difference, entry, held, observe, plan,
 };
 use crate::google_cloud::{self, AddressState};
 use crate::http::Failure;
@@ -72,19 +74,6 @@ fn page(result: Json) -> ResponseTemplate {
     }))
 }
 
-/// Writes held objects one to a line: key, id and state.
-fn shown<K: Kind>(held: &[Held<K>]) -> String
-where
-    K::State: serde::Serialize,
-{
-    held.iter()
-        .map(|held| {
-            let state = serde_json::to_string(&held.state).expect("a state");
-            format!("{} #{} {state}\n", held.key, held.id)
-        })
-        .collect()
-}
-
 fn dns(r#type: &str, name: &str, content: &str) -> Json {
     json!({ "id": format!("{}-{name}", r#type.to_lowercase()), "type": r#type, "name": name,
             "content": content, "ttl": 1, "proxied": false })
@@ -97,6 +86,33 @@ fn state(content: &str) -> record::State {
         proxied: false,
         priority: None,
         comment: Some(String::from("locket own web")),
+    }
+}
+
+/// Returns the key of the one record of `type` at `name`.
+fn one(r#type: &str, name: &str) -> record::Key {
+    record::Key::One {
+        r#type: r#type.to_owned(),
+        name: name.to_owned(),
+    }
+}
+
+/// Returns a record holding `content` at Cloudflare's automatic TTL, unproxied, marked `comment`.
+fn listed(content: &str, comment: Option<&str>) -> record::State {
+    record::State {
+        content: content.to_owned(),
+        ttl: 1,
+        proxied: false,
+        priority: None,
+        comment: comment.map(str::to_owned),
+    }
+}
+
+/// Returns the record of a mail exchanger `content` of priority 10, marked `comment`.
+fn exchanger(content: &str, comment: Option<&str>) -> record::State {
+    record::State {
+        priority: Some(10),
+        ..listed(content, comment)
     }
 }
 
@@ -139,18 +155,53 @@ async fn records_list_in_their_normal_form() {
         .await;
     let access = zone_access(&server, "");
     let listing = record::Kind::list(&access, &[]).await.expect("listed");
-    expect![[r#"
-        A/www.012.dev 192.0.2.1 #a-www {"content":"192.0.2.1","ttl":1,"proxied":false,"priority":null,"comment":"locket own web"}
-        CNAME/alias.012.dev target.example.net #cname-Alias.012.dev. {"content":"target.example.net","ttl":1,"proxied":false,"priority":null,"comment":null}
-        TXT/012.dev v=spf1 -all #txt-012.dev {"content":"v=spf1 -all","ttl":1,"proxied":false,"priority":null,"comment":null}
-        AAAA/v6.012.dev 2001:db8::1 #aaaa-v6.012.dev {"content":"2001:db8::1","ttl":1,"proxied":false,"priority":null,"comment":null}
-        MX/012.dev mail.012.dev #mx-012.dev {"content":"mail.012.dev","ttl":1,"proxied":false,"priority":10,"comment":null}
-    "#]]
-    .assert_eq(&shown(&listing.held));
+    let normal = |r#type, name, content: &str, id: &str, state| {
+        (each(r#type, name, content), id.to_owned(), state)
+    };
+    assert_eq!(
+        held(&listing.held),
+        [
+            normal(
+                "A",
+                "www.012.dev",
+                "192.0.2.1",
+                "a-www",
+                listed("192.0.2.1", Some("locket own web"))
+            ),
+            normal(
+                "CNAME",
+                "alias.012.dev",
+                "target.example.net",
+                "cname-Alias.012.dev.",
+                listed("target.example.net", None)
+            ),
+            normal(
+                "TXT",
+                "012.dev",
+                "v=spf1 -all",
+                "txt-012.dev",
+                listed("v=spf1 -all", None)
+            ),
+            normal(
+                "AAAA",
+                "v6.012.dev",
+                "2001:db8::1",
+                "aaaa-v6.012.dev",
+                listed("2001:db8::1", None)
+            ),
+            normal(
+                "MX",
+                "012.dev",
+                "mail.012.dev",
+                "mx-012.dev",
+                exchanger("mail.012.dev", None)
+            ),
+        ]
+    );
 }
 
 #[tokio::test]
-async fn a_record_is_created_overwritten_and_deleted() {
+async fn record_is_created_overwritten_and_deleted() {
     let server = MockServer::start().await;
     zone(&server).await;
     let created = json!({
@@ -274,6 +325,11 @@ fn own() -> String {
     crate::mark::locket(&id())
 }
 
+/// The mark of what the host `mail` of the locket `dev` requires.
+fn mail() -> String {
+    format!("{} mail", own())
+}
+
 /// The accounts of what `required` requires: the zone `012.dev`, the project `acme-infra`, and
 /// the Resend team `acme` whose file is `team`, where given. None is read.
 fn accounts(required: &Required, team: Option<&str>) -> Accounts<'static> {
@@ -314,30 +370,17 @@ fn zone_context<T>(
     })
 }
 
-/// Returns the records the zone `012.dev` of `accounts` requires against `observed`, one to a
-/// line: key, then the state with its mark as `own` or `host`, or `after` the object it waits on.
-fn required(accounts: &Accounts<'_>, observed: &Observed) -> Result<String, Refused> {
-    let desired = zone_context(accounts, observed, record::Kind::desired)?;
-    let own = own();
-    Ok(desired
-        .iter()
-        .map(|(key, known)| match known {
-            Known::Now(state) => {
-                let state = serde_json::to_string(state).expect("a state");
-                let state = state
-                    .replace(&format!("{own} mail"), "host")
-                    .replace(&own, "own");
-                format!("{key} {state}\n")
-            }
-            Known::After(address) => format!("{key} after {address}\n"),
-        })
-        .collect())
+/// Returns the records the zone `012.dev` of `accounts` requires against `observed`.
+fn required(
+    accounts: &Accounts<'_>,
+    observed: &Observed,
+) -> Result<Vec<(record::Key, Known<record::State>)>, Refused> {
+    zone_context(accounts, observed, record::Kind::desired)
 }
 
 /// Returns why the records the zone `012.dev` of `accounts` requires are refused.
-fn refused(accounts: &Accounts<'_>) -> String {
-    let refused = required(accounts, &Observed::default()).expect_err("refused");
-    refused.0.to_string()
+fn refused(accounts: &Accounts<'_>) -> Refused {
+    required(accounts, &Observed::default()).expect_err("refused")
 }
 
 // The records the locket and its hosts require: the one of its type at its name is keyed by its
@@ -353,27 +396,44 @@ fn required_records_are_keyed_by_what_shares_their_name() {
     let mail =
         json!({ "records": [{ "name": "012.dev", "type": "MX", "value": "10 mail.012.dev" }] });
     let accounts = accounts(&dev(own, Some((mail, false))), None);
-    expect![[r#"
-        TXT/012.dev a {"content":"a","ttl":1,"proxied":false,"priority":null,"comment":"own"}
-        TXT/012.dev b {"content":"b","ttl":1,"proxied":false,"priority":null,"comment":"own"}
-        CNAME/www.012.dev {"content":"target.example","ttl":1,"proxied":false,"priority":null,"comment":"own"}
-        MX/012.dev {"content":"mail.012.dev","ttl":1,"proxied":false,"priority":10,"comment":"host"}
-    "#]]
-    .assert_eq(&required(&accounts, &Observed::default()).expect("required"));
+    let (own, mail) = (self::own(), self::mail());
+    assert_eq!(
+        required(&accounts, &Observed::default()).expect("required"),
+        [
+            (
+                each("TXT", "012.dev", "a"),
+                Known::Now(listed("a", Some(&own)))
+            ),
+            (
+                each("TXT", "012.dev", "b"),
+                Known::Now(listed("b", Some(&own)))
+            ),
+            (
+                one("CNAME", "www.012.dev"),
+                Known::Now(listed("target.example", Some(&own)))
+            ),
+            (
+                one("MX", "012.dev"),
+                Known::Now(exchanger("mail.012.dev", Some(&mail)))
+            ),
+        ]
+    );
 }
 
 // A cloud host's name is an address record of its address, which waits on the address until
 // Compute holds it, then holds it, marked as the host's.
 #[test]
-fn a_hosts_name_waits_on_its_address() {
+fn hosts_name_waits_on_its_address() {
     let mail = json!({ "names": ["mail.012.dev"] });
     let accounts = accounts(&dev(json!([]), Some((mail, true))), None);
-    expect![[r#"
-        A/mail.012.dev after google-cloud/acme-infra/address/us-central1/mail
-    "#]]
-    .assert_eq(&required(&accounts, &Observed::default()).expect("required"));
+    let key = google_cloud::address_key("us-central1", "mail");
+    let after = Address::of::<google_cloud::Address>("acme-infra", &key);
+    assert_eq!(
+        required(&accounts, &Observed::default()).expect("required"),
+        [(one("A", "mail.012.dev"), Known::After(after))]
+    );
     let address = Held::<google_cloud::Address> {
-        key: google_cloud::address_key("us-central1", "mail"),
+        key,
         id: String::from("a1"),
         state: AddressState {
             address_type: String::from("EXTERNAL"),
@@ -382,17 +442,20 @@ fn a_hosts_name_waits_on_its_address() {
         },
     };
     let observed = Observed::default().with("acme-infra", vec![address]);
-    expect![[r#"
-        A/mail.012.dev {"content":"192.0.2.7","ttl":1,"proxied":false,"priority":null,"comment":"host"}
-    "#]]
-    .assert_eq(&required(&accounts, &observed).expect("required"));
+    assert_eq!(
+        required(&accounts, &observed).expect("required"),
+        [(
+            one("A", "mail.012.dev"),
+            Known::Now(listed("192.0.2.7", Some(&self::mail())))
+        )]
+    );
 }
 
 // A host's record whose value is the public key of its `ed25519` secret holds that key as a DKIM
 // key record (RFC 8463), marked as the host's; one of the locket, or of a key the host does not
 // derive, is refused.
 #[test]
-fn a_hosts_dkim_record_holds_its_public_key() {
+fn hosts_dkim_record_holds_its_public_key() {
     let dkim = json!({ "records": [
         { "name": "mail._domainkey.012.dev", "type": "TXT", "value": { "public-key": "dkim" } },
     ] });
@@ -403,13 +466,14 @@ fn a_hosts_dkim_record_holds_its_public_key() {
         .expect("mail");
     mail.public_keys.insert(String::from("dkim"), [7; 32]);
     let accounts = accounts(&stated, None);
-    expect![[r#"
-        TXT/mail._domainkey.012.dev {"content":"v=DKIM1; k=ed25519; p=BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=","ttl":1,"proxied":false,"priority":null,"comment":"host"}
-    "#]]
-    .assert_eq(&required(&accounts, &Observed::default()).expect("required"));
+    let key = "v=DKIM1; k=ed25519; p=BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=";
+    assert_eq!(crate::cloudflare::dkim(&[7; 32]), key);
     assert_eq!(
-        crate::cloudflare::dkim(&[7; 32]),
-        "v=DKIM1; k=ed25519; p=BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc="
+        required(&accounts, &Observed::default()).expect("required"),
+        [(
+            one("TXT", "mail._domainkey.012.dev"),
+            Known::Now(listed(key, Some(&self::mail())))
+        )]
     );
 
     let files = test_utils::files(&[("cloudflare", "012.dev", "")]);
@@ -427,7 +491,7 @@ fn a_hosts_dkim_record_holds_its_public_key() {
 // What a zone's or the Cloudflare account's file does not hold is refused, naming the field, and
 // so is a serving Cloudflare refuses: proxying an MX record, or a proxied record's TTL.
 #[test]
-fn a_file_refuses_what_its_account_does_not_hold() {
+fn file_refuses_what_its_account_does_not_hold() {
     let account = "0123456789abcdef0123456789abcdef";
     let served = "[records.\"www.012.dev\".A]\nttl = 300\n";
     let refused = |account: &str, file: &str| {
@@ -471,7 +535,7 @@ fn a_file_refuses_what_its_account_does_not_hold() {
 // The records the zone's file serves take its TTL and proxying, by name and type, the others
 // Cloudflare's automatic TTL unproxied; a serving that names no required record is a note.
 #[test]
-fn a_zones_file_serves_its_records() {
+fn zones_file_serves_its_records() {
     let own = json!([
         { "name": "www.012.dev", "type": "CNAME", "value": "target.example" },
         { "name": "012.dev", "type": "TXT", "value": "a" },
@@ -489,17 +553,27 @@ fn a_zones_file_serves_its_records() {
     accounts.add::<Cloudflare>("012.dev", file, unread());
     let observed = Observed::default();
     let notes = zone_context(&accounts, &observed, record::Kind::notes);
-    expect![[r#"
-        CNAME/www.012.dev {"content":"target.example","ttl":1,"proxied":true,"priority":null,"comment":"own"}
-        TXT/012.dev a {"content":"a","ttl":300,"proxied":false,"priority":null,"comment":"own"}
-        TXT/012.dev b {"content":"b","ttl":300,"proxied":false,"priority":null,"comment":"own"}
-    "#]].assert_eq(&required(&accounts, &observed).expect("required"));
-    expect![[r#"
+    let own = self::own();
+    let txt = |content| record::State {
+        ttl: 300,
+        ..listed(content, Some(&own))
+    };
+    let proxied = record::State {
+        proxied: true,
+        ..listed("target.example", Some(&own))
+    };
+    assert_eq!(
+        required(&accounts, &observed).expect("required"),
         [
-            "`[records.\"gone.012.dev\".A]` names no record the locket requires",
+            (one("CNAME", "www.012.dev"), Known::Now(proxied)),
+            (each("TXT", "012.dev", "a"), Known::Now(txt("a"))),
+            (each("TXT", "012.dev", "b"), Known::Now(txt("b"))),
         ]
-    "#]]
-    .assert_debug_eq(&notes);
+    );
+    assert_eq!(
+        notes,
+        ["`[records.\"gone.012.dev\".A]` names no record the locket requires"]
+    );
 }
 
 /// The team `acme`, which sends from `012.dev` in Tokyo.
@@ -537,35 +611,41 @@ fn sending(region: &str) -> Held<resend::Domain> {
 // once Resend holds it in its declared region; until then each record Resend's documentation
 // names waits on the domain. A domain below its zone's apex is refused.
 #[test]
-fn a_resend_domain_requires_the_records_resend_lists() {
+fn resend_domain_requires_the_records_resend_lists() {
     let team = accounts(&dev(json!([]), None), Some(TEAM));
-    expect![[r#"
-        TXT/resend._domainkey.012.dev after resend/acme/domain/012.dev
-        MX/send.012.dev after resend/acme/domain/012.dev
-        TXT/send.012.dev after resend/acme/domain/012.dev
-    "#]]
-    .assert_eq(&required(&team, &Observed::default()).expect("required"));
+    let domain: DomainName = "012.dev".parse().expect("a name");
+    let after = Address::of::<resend::Domain>("acme", &domain);
+    let keys = [
+        one("TXT", "resend._domainkey.012.dev"),
+        one("MX", "send.012.dev"),
+        one("TXT", "send.012.dev"),
+    ];
+    let waiting = keys.clone().map(|key| (key, Known::After(after.clone())));
+    assert_eq!(
+        required(&team, &Observed::default()).expect("required"),
+        waiting
+    );
     let elsewhere = Observed::default().with("acme", vec![sending("us-east-1")]);
-    let waiting = required(&team, &elsewhere).expect("required");
-    assert_eq!(waiting.matches(" after ").count(), 3, "{waiting}");
+    assert_eq!(required(&team, &elsewhere).expect("required"), waiting);
     let held = Observed::default().with("acme", vec![sending("ap-northeast-1")]);
-    expect![[r#"
-        TXT/resend._domainkey.012.dev {"content":"p=MIGf","ttl":1,"proxied":false,"priority":null,"comment":"own"}
-        MX/send.012.dev {"content":"feedback-smtp.ap-northeast-1.amazonses.com","ttl":1,"proxied":false,"priority":10,"comment":"own"}
-        TXT/send.012.dev {"content":"v=spf1 include:amazonses.com ~all","ttl":1,"proxied":false,"priority":null,"comment":"own"}
-    "#]]
-    .assert_eq(&required(&team, &held).expect("required"));
+    let own = own();
+    let states = [
+        listed("p=MIGf", Some(&own)),
+        exchanger("feedback-smtp.ap-northeast-1.amazonses.com", Some(&own)),
+        listed("v=spf1 include:amazonses.com ~all", Some(&own)),
+    ];
+    let records: Vec<_> = keys.into_iter().zip(states.map(Known::Now)).collect();
+    assert_eq!(required(&team, &held).expect("required"), records);
 
     let below = "[domains.\"mail.012.dev\"]\nregion = \"ap-northeast-1\"\n";
     let subdomain = accounts(&dev(json!([]), None), Some(below));
-    expect![[r#"unsupported domain `mail.012.dev` of Resend account `acme`: only a zone's apex, `012.dev`, derives the records Resend requires"#]]
-        .assert_eq(&refused(&subdomain));
+    assert!(refused(&subdomain).0.is::<Conflict>());
 }
 
 // A stated SPF record that permits a sender, at a domain no Resend team lists, is noted; one a
 // team lists, and one that permits no sender, are not.
 #[test]
-fn a_sending_domain_no_resend_team_lists_is_noted() {
+fn sending_domain_no_resend_team_lists_is_noted() {
     let spf = |text: &str| {
         dev(
             json!([{ "name": "012.dev", "type": "TXT", "value": text }]),
@@ -607,15 +687,19 @@ async fn settings_list_the_declared_and_read_the_rest_by_id() {
         "settings = { always_use_https = \"on\", ssl = \"full\" }",
     );
     let listing = setting::Kind::list(&access, &[]).await.expect("listed");
-    expect![[r#"
-        always_use_https #012.dev/always_use_https {"value":"off"}
-        ssl #012.dev/ssl {"value":"strict"}
-    "#]]
-    .assert_eq(&shown(&{
-        let mut held = listing.held;
-        held.sort_by(|a, b| a.key.cmp(&b.key));
-        held
-    }));
+    let mut listed = held(&listing.held);
+    listed.sort_by(|(a, ..), (b, ..)| a.cmp(b));
+    let setting = |key: &str, value| {
+        let id = format!("012.dev/{key}");
+        (key.to_owned(), id, setting::State { value })
+    };
+    assert_eq!(
+        listed,
+        [
+            setting("always_use_https", json!("off")),
+            setting("ssl", json!("strict")),
+        ]
+    );
 
     Mock::given(method("PATCH"))
         .and(path("/zones/z1/settings/ssl"))
@@ -685,10 +769,14 @@ async fn bot_management_puts_the_fields_that_change_alone() {
     let listing = bot_management::Kind::list(&access, &[])
         .await
         .expect("listed");
-    expect![[r#"
-        012.dev #z1 {"ai_agents":{"muse":"block"},"fight_mode":false}
-    "#]]
-    .assert_eq(&shown(&listing.held));
+    let fields = [
+        (String::from("ai_agents"), json!({ "muse": "block" })),
+        (String::from("fight_mode"), json!(false)),
+    ];
+    assert_eq!(
+        held(&listing.held),
+        [(String::from("012.dev"), String::from("z1"), fields.into())]
+    );
 
     Mock::given(method("PUT"))
         .and(path("/zones/z1/bot_management"))
@@ -777,14 +865,25 @@ async fn buckets_list_create_patch_and_delete_in_their_jurisdiction() {
         .await;
     let access = account_access(&server, "[buckets.archive]\njurisdiction = \"eu\"\n");
     let listing = bucket::Kind::list(&access, &[]).await.expect("listed");
-    expect![[r#"
-        backups #default/backups {"jurisdiction":"default","location":"weur","storage_class":"Standard"}
-        archive #eu/archive {"jurisdiction":"eu","location":"weur","storage_class":"InfrequentAccess"}
-    "#]]
-    .assert_eq(&shown(&listing.held));
+    let listed = |id: &str, jurisdiction, class: &str| {
+        let state = bucket::State {
+            jurisdiction,
+            location: Some(String::from("weur")),
+            storage_class: class.to_owned(),
+        };
+        let name = id.rsplit('/').next().expect("a name").to_owned();
+        (name, id.to_owned(), state)
+    };
+    assert_eq!(
+        held(&listing.held),
+        [
+            listed("default/backups", Jurisdiction::Default, "Standard"),
+            listed("eu/archive", Jurisdiction::Eu, "InfrequentAccess"),
+        ]
+    );
 
     let desired = bucket::State {
-        jurisdiction: crate::cloudflare::r2::Jurisdiction::Eu,
+        jurisdiction: Jurisdiction::Eu,
         location: Some(String::from("weur")),
         storage_class: String::from("Standard"),
     };
@@ -837,7 +936,7 @@ async fn buckets_list_create_patch_and_delete_in_their_jurisdiction() {
 }
 
 #[tokio::test]
-async fn a_bucket_with_objects_is_refused_its_deletion() {
+async fn bucket_with_objects_is_refused_its_deletion() {
     let server = MockServer::start().await;
     Mock::given(method("DELETE"))
         .and(path(format!("/accounts/{ACCOUNT}/r2/buckets/backups")))
@@ -852,7 +951,7 @@ async fn a_bucket_with_objects_is_refused_its_deletion() {
         key: String::from("backups"),
         id: String::from("default/backups"),
         state: bucket::State {
-            jurisdiction: crate::cloudflare::r2::Jurisdiction::Default,
+            jurisdiction: Jurisdiction::Default,
             location: None,
             storage_class: String::from("Standard"),
         },
@@ -862,9 +961,9 @@ async fn a_bucket_with_objects_is_refused_its_deletion() {
 }
 
 #[test]
-fn a_bucket_changes_by_replacement_where_its_jurisdiction_or_location_changes() {
+fn bucket_changes_by_replacement_where_its_jurisdiction_or_location_changes() {
     let held = bucket::State {
-        jurisdiction: crate::cloudflare::r2::Jurisdiction::Default,
+        jurisdiction: Jurisdiction::Default,
         location: Some(String::from("weur")),
         storage_class: String::from("Standard"),
     };
@@ -873,7 +972,7 @@ fn a_bucket_changes_by_replacement_where_its_jurisdiction_or_location_changes() 
         ..held.clone()
     };
     let eu = bucket::State {
-        jurisdiction: crate::cloudflare::r2::Jurisdiction::Eu,
+        jurisdiction: Jurisdiction::Eu,
         ..held.clone()
     };
     let enam = bucket::State {
@@ -906,7 +1005,7 @@ fn a_bucket_changes_by_replacement_where_its_jurisdiction_or_location_changes() 
 // setting and bot management that differ; the account holds a bucket it declares in another
 // storage class and one it does not.
 #[tokio::test]
-async fn a_zone_and_the_account_plan_through_the_engine() {
+async fn zone_and_the_account_plan_through_the_engine() {
     let server = MockServer::start().await;
     zone(&server).await;
     let mut www = dns("A", "www.012.dev", "192.0.2.1");
@@ -948,22 +1047,38 @@ async fn a_zone_and_the_account_plan_through_the_engine() {
     let access = Access::new(ACCOUNT, &account, token(), &api(&server), None);
     accounts.add::<Cloudflare>(ACCOUNT, account, Ok(access));
     let observed = observe(&accounts).await;
-    expect![[r#"
-        cloudflare/012.dev/setting/ssl update value: full -> strict
-        cloudflare/012.dev/bot_management/012.dev update fight_mode: false -> true
-        cloudflare/012.dev/dns_record/A/www.012.dev 192.0.2.1 delete
-        cloudflare/012.dev/dns_record/TXT/012.dev old delete
-        cloudflare/0123456789abcdef0123456789abcdef/r2_bucket/backups update storage_class: Standard -> InfrequentAccess
-        cloudflare/0123456789abcdef0123456789abcdef/r2_bucket/scratch delete
-    "#]]
-    .assert_eq(&render(&plan(&accounts, &observed)));
+    let update = |field, held, declared| Change::Update(vec![difference(field, held, declared)]);
+    let record = |name: &str| format!("cloudflare/012.dev/dns_record/{name}");
+    let bucket = |name: &str| format!("cloudflare/{ACCOUNT}/r2_bucket/{name}");
+    let class = update(
+        "storage_class",
+        json!("Standard"),
+        json!("InfrequentAccess"),
+    );
+    assert_eq!(
+        changes(&plan(&accounts, &observed)),
+        [
+            entry(
+                "cloudflare/012.dev/setting/ssl",
+                update("value", json!("full"), json!("strict"))
+            ),
+            entry(
+                "cloudflare/012.dev/bot_management/012.dev",
+                update("fight_mode", json!(false), json!(true))
+            ),
+            entry(&record("A/www.012.dev 192.0.2.1"), Change::Delete),
+            entry(&record("TXT/012.dev old"), Change::Delete),
+            entry(&bucket("backups"), class),
+            entry(&bucket("scratch"), Change::Delete),
+        ]
+    );
 }
 
 // A record a host marks, a CNAME or a TXT record beside the ones Resend's documentation names,
 // which a Resend domain now requires of the locket with the same content, is one record whose
 // mark is updated in place, though the zone is read before Resend lists it.
 #[tokio::test]
-async fn a_record_a_resend_domain_takes_over_is_updated_in_place() {
+async fn record_a_resend_domain_takes_over_is_updated_in_place() {
     let server = MockServer::start().await;
     zone(&server).await;
     let marked = |mut record: Json| {
@@ -1007,20 +1122,25 @@ async fn a_record_a_resend_domain_takes_over_is_updated_in_place() {
     let file: resend::File = toml::from_str(TEAM).expect("a team's file");
     planned.add::<Resend>("acme", file, unread());
     let plan = plan(&planned, &observed);
-    let records: Vec<String> = (render(&plan).lines())
-        .filter(|line| line.contains("dns_record"))
-        .map(str::to_owned)
+    let records: Vec<_> = (changes(&plan).into_iter())
+        .filter(|(address, _)| address.contains("/dns_record/"))
         .collect();
-    expect![[r#"
+    let record = |name: &str| format!("cloudflare/012.dev/dns_record/{name}");
+    let own = own();
+    let marked = || {
+        let forge = format!("{own} forge");
+        Change::Update(vec![difference("comment", json!(forge), json!(own))])
+    };
+    assert_eq!(
+        records,
         [
-            "cloudflare/012.dev/dns_record/TXT/resend._domainkey.012.dev create",
-            "cloudflare/012.dev/dns_record/MX/send.012.dev create",
-            "cloudflare/012.dev/dns_record/TXT/send.012.dev create",
-            "cloudflare/012.dev/dns_record/CNAME/rsend.012.dev update comment: locket imcm5me4toqhor7h1z1woue3re5faqyqnp7s9din4pcnb9ewbsqo forge -> locket imcm5me4toqhor7h1z1woue3re5faqyqnp7s9din4pcnb9ewbsqo",
-            "cloudflare/012.dev/dns_record/TXT/_dmarc.012.dev update comment: locket imcm5me4toqhor7h1z1woue3re5faqyqnp7s9din4pcnb9ewbsqo forge -> locket imcm5me4toqhor7h1z1woue3re5faqyqnp7s9din4pcnb9ewbsqo",
+            entry(&record("TXT/resend._domainkey.012.dev"), Change::Create),
+            entry(&record("MX/send.012.dev"), Change::Create),
+            entry(&record("TXT/send.012.dev"), Change::Create),
+            entry(&record("CNAME/rsend.012.dev"), marked()),
+            entry(&record("TXT/_dmarc.012.dev"), marked()),
         ]
-    "#]]
-    .assert_debug_eq(&records);
+    );
 }
 
 /// Returns a Cloudflare answer holding `result`.

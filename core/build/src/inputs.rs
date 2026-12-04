@@ -467,6 +467,8 @@ pub(crate) async fn locked(declaration: &Locket, source: &FlakeRef) -> Result<Di
 
 #[cfg(test)]
 mod tests {
+    use expect_test::expect;
+
     use super::*;
 
     fn input(name: &str, reference: &str) -> (InputName, FlakeRef) {
@@ -480,7 +482,7 @@ mod tests {
     // declares a locket input, a locket input's follows one before it and a part's input's
     // follows any; an input the lock lacks follows none.
     #[test]
-    fn flake_follows_the_clusters_inputs_each_input_declares() {
+    fn flake_follows_the_locket_inputs_each_input_declares() {
         let locket_inputs = [
             input("nixpkgs", "github:NixOS/nixpkgs/nixos-unstable"),
             input("nix-darwin", "github:nix-darwin/nix-darwin"),
@@ -506,33 +508,31 @@ mod tests {
         let unlocked = Inputs::new(locket_inputs.clone(), modules.clone(), None);
         assert!(unlocked.inputs.iter().all(|input| input.follows.is_empty()));
         let flake = Inputs::new(locket_inputs, modules, Some(&lock));
-        assert_eq!(
-            flake.to_string(),
-            r#"# Written by `locket` from the locket's file and the inputs its modules state.
-{
-  inputs = {
-    "nixpkgs" = {
-      url = "github:NixOS/nixpkgs/nixos-unstable";
-    };
-    "nix-darwin" = {
-      url = "github:nix-darwin/nix-darwin";
-      inputs."nixpkgs".follows = "nixpkgs";
-    };
-    "locket" = {
-      url = "path:/nix/store/x-source?narHash=sha256-A=";
-      inputs."nixpkgs".follows = "nixpkgs";
-      inputs."nix-darwin".follows = "nix-darwin";
-    };
-    "alt" = {
-      url = "github:something-in-reality/alt";
-      inputs."locket".follows = "locket";
-    };
-  };
-"#
-            .to_owned()
-                + OUTPUTS
-                + "}\n"
-        );
+        expect![[r#"
+            # Written by `locket` from the locket's file and the inputs its modules state.
+            {
+              inputs = {
+                "nixpkgs" = {
+                  url = "github:NixOS/nixpkgs/nixos-unstable";
+                };
+                "nix-darwin" = {
+                  url = "github:nix-darwin/nix-darwin";
+                  inputs."nixpkgs".follows = "nixpkgs";
+                };
+                "locket" = {
+                  url = "path:/nix/store/x-source?narHash=sha256-A=";
+                  inputs."nixpkgs".follows = "nixpkgs";
+                  inputs."nix-darwin".follows = "nix-darwin";
+                };
+                "alt" = {
+                  url = "github:something-in-reality/alt";
+                  inputs."locket".follows = "locket";
+                };
+              };
+              outputs = inputs: inputs.locket.lib.outputs inputs;
+            }
+        "#]]
+        .assert_eq(&flake.to_string());
     }
 
     // A locket built by nix is of the source the build states; one cargo builds is of its own

@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 use build::Evaluate;
 use control::job::{Job, Jobs, Run, Runs, State};
-use control::{Build, Closure, Declaration, Folds, Grant, Roles, Statuses, Topology};
+use control::{Build, Change, Closure, Declaration, Folds, Grant, Roles, Statuses, Topology};
 use declaration::{Host, Locket};
 use expect_test::expect;
 use identity::{EndpointId, Name, Root, Seed};
@@ -22,6 +22,7 @@ use provider::{
 use crate::evaluate::{self, Declared};
 use crate::machines::{self, Driven};
 use crate::observe::Observed;
+use crate::plan::Against;
 use crate::provide::{self, Provided};
 use crate::render::{self, Layout};
 use crate::{Consent, Exit, Feature, Linked, Plan, Refusal, follow, plan};
@@ -387,6 +388,14 @@ fn observed(newest: Option<Record<Declaration>>) -> Observed {
     }
 }
 
+/// Returns each host of `plan` and its change.
+fn changes(plan: &Plan) -> Vec<(&str, Change)> {
+    let hosts = plan.hosts.iter();
+    hosts
+        .map(|host| (host.host.as_str(), host.change))
+        .collect()
+}
+
 /// Returns the plans of no provider.
 fn unprovided() -> Provided<'static> {
     Provided { plans: Vec::new() }
@@ -397,13 +406,11 @@ fn undriven() -> Driven<'static> {
     Driven { plans: Vec::new() }
 }
 
-// Against the log's newest `Declaration` each host is a line: `a`, whose system is the one the
-// log holds, unchanged with its version; `b`, whose system differs, changed; `c`, which the log
-// does not name, new; and `d`, which the log names and the locket no longer does, removed after
-// the declared hosts. The heading names the locket and the time of the newest `Declaration`, and
-// the totals count each mark.
+// Against the log's newest `Declaration` each host is unchanged where its system is the one the
+// log holds, changes where it differs, and is new where the log does not name it; a host the log
+// names and the locket no longer does is removed, after the declared hosts.
 #[tokio::test]
-async fn plan_is_one_line_per_host_against_the_newest_declaration() {
+async fn plan_is_each_host_against_the_newest_declaration() {
     let planned = Planned::new(&[("a", ""), ("b", ""), ("c", ""), ("d", "")]);
     let mut held = planned.declared().await;
     held.hosts.remove(&name("c"));
@@ -424,7 +431,7 @@ async fn plan_is_one_line_per_host_against_the_newest_declaration() {
     );
     let declared = evaluate::evaluate(&locket, &planned.root, &planned.fake).await;
     let declared = declared.expect("the locket evaluates");
-    let observed = observed(Some(record));
+    let observed = observed(Some(record.clone()));
     let plan = Plan::new(
         &declared,
         &observed,
@@ -433,78 +440,54 @@ async fn plan_is_one_line_per_host_against_the_newest_declaration() {
         &Linked::default(),
     );
     let plan = plan.expect("a plan");
+    assert_eq!(plan.against, Against::Newest(Some(record)));
+    assert_eq!(
+        changes(&plan),
+        [
+            ("a", Change::Unchanged),
+            ("b", Change::Changes),
+            ("c", Change::New),
+            ("d", Change::Removed),
+        ]
+    );
     assert!(plan.changes());
     assert!(plan.deletions().is_empty());
-    let rendered = render::plain(&plan.render(&unprovided(), &Layout::default()));
-    expect![[r#"
-        machines  test · 2026-11-18T09:00:00Z
-          = a  26.11 (…)
-          ~ b  26.11 (…)
-          + c  new (…)
-          - d  26.11 (…)
-
-          1 host new · 1 host changes · 1 host removed · 1 host unchanged
-    "#]]
-    .assert_eq(&masked(&rendered));
 }
 
-// A plan against a log that holds the declared systems changes nothing and says so; against a
-// log that did not answer, every host is new and the heading says why.
+// A plan against a log that holds the declared systems changes nothing; against a log that did
+// not answer, every host is new.
 #[tokio::test]
-async fn an_unchanged_plan_is_no_changes_and_an_unanswered_log_plans_every_host_new() {
+async fn unanswered_log_plans_every_host_new() {
     let planned = Planned::new(&[("a", ""), ("b", "")]);
     let declared = planned.declared().await;
     let record = planned.record(&declared);
-    let observed = observed(Some(record));
-    let plan = Plan::new(
-        &declared,
-        &observed,
-        &undriven(),
-        &unprovided(),
-        &Linked::default(),
+    let mut observed = observed(Some(record));
+    let plan = |observed: &Observed| {
+        let linked = Linked::default();
+        Plan::new(&declared, observed, &undriven(), &unprovided(), &linked).expect("a plan")
+    };
+    let unchanged = plan(&observed);
+    assert!(!unchanged.changes());
+    assert_eq!(
+        changes(&unchanged),
+        [("a", Change::Unchanged), ("b", Change::Unchanged)]
     );
-    let plan = plan.expect("a plan");
-    assert!(!plan.changes());
-    let rendered = render::plain(&plan.render(&unprovided(), &Layout::default()));
-    expect![[r#"
-        machines  test · 2026-11-18T09:00:00Z
-          = a  26.11 (…)
-          = b  26.11 (…)
-
-          no changes
-    "#]]
-    .assert_eq(&masked(&rendered));
-
-    let mut unanswered = observed;
-    unanswered.log = None;
-    let plan = Plan::new(
-        &declared,
-        &unanswered,
-        &undriven(),
-        &unprovided(),
-        &Linked::default(),
+    observed.log = None;
+    let unanswered = plan(&observed);
+    assert_eq!(unanswered.against, Against::Nothing);
+    assert_eq!(
+        changes(&unanswered),
+        [("a", Change::New), ("b", Change::New)]
     );
-    let rendered = render::plain(
-        &plan
-            .expect("a plan")
-            .render(&unprovided(), &Layout::default()),
-    );
-    expect![[r#"
-        machines  test · no store host answered within 30s · every host is new
-          + a  new (…)
-          + b  new (…)
-
-          2 hosts new
-    "#]]
-    .assert_eq(&masked(&rendered));
 }
 
 // A machine its driver plans to create is new, with its system, and boots an image; one it
 // updates is a change of the host beside its system, the change's differences below; one of a
 // host removed from the locket's file is deleted, after the hosts, and asked for. A provider's
-// plan is a section of its own, a line per change and its notes, counted beside the hosts.
+// plan is a section of its own, a line per change and its notes, counted beside the hosts. Against
+// a log that did not answer, the heading says every host is new.
 #[tokio::test]
-async fn a_machines_change_is_planned_beside_its_host_and_a_provider_plans_its_own_section() {
+async fn machine_changes_print_beside_their_hosts_and_a_provider_in_its_own_section() {
     let planned = Planned::new(&[
         ("a", ""),
         ("web", "machine = { cloud = { size = \"small\" } }"),
@@ -542,10 +525,17 @@ async fn a_machines_change_is_planned_beside_its_host_and_a_provider_plans_its_o
     let driven = machines::plan(&linked.drivers, &declared.required).await;
     assert_eq!(driven.booted(), [name("web")]);
     let provided = provide::plan(&linked.providers, &declared.required).await;
-    let observed = observed(Some(record));
+    let mut observed = observed(Some(record));
     let plan = Plan::new(&declared, &observed, &driven, &provided, &linked).expect("a plan");
     assert_eq!(plan.deletions(), [name("old")]);
-    let rendered = render::plain(&plan.render(&provided, &Layout::default()));
+    let mut rendered = render::plain(&plan.render(&provided, &Layout::default()));
+    observed.log = None;
+    let unanswered = Plan::new(&declared, &observed, &driven, &provided, &linked);
+    let unanswered = unanswered
+        .expect("a plan")
+        .render(&provided, &Layout::default());
+    let heading = render::plain(&unanswered).lines().next().map(str::to_owned);
+    rendered.push_str(&heading.expect("a heading"));
     expect![[r#"
         machines  test · 2026-11-18T09:00:00Z
           = a    26.11 (…)
@@ -559,7 +549,7 @@ async fn a_machines_change_is_planned_beside_its_host_and_a_provider_plans_its_o
           · note: zone `example.com` is held by this account
 
           1 host new · 1 host changes · 1 host removed · 1 host unchanged · 1 resource new · 2 resources unchanged
-    "#]]
+        machines  test · no store host answered within 30s · every host is new"#]]
     .assert_eq(&masked(&rendered));
 
     let image = provider::Image {

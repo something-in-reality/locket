@@ -28,7 +28,7 @@ pub(crate) use plan::Plan;
 pub(crate) use plan::{Change, Entry, plan};
 pub(crate) use registry::{Kinds, differences};
 #[cfg(test)]
-pub(crate) use tests::render;
+pub(crate) use tests::{changes, difference, entry, held};
 
 pub(crate) use crate::Failure;
 

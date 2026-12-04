@@ -1,8 +1,7 @@
 //! The launcher as launchd runs it: a command as its child, SIGTERM forwarded, its exit passed on.
 
+use std::io::{BufRead as _, BufReader};
 use std::process::{Command, Stdio};
-use std::thread;
-use std::time::Duration;
 
 /// Returns the launcher running `arguments`.
 fn launcher(arguments: &[&str]) -> Command {
@@ -14,7 +13,7 @@ fn launcher(arguments: &[&str]) -> Command {
 // The launcher exits as its child exits; without a command, or with one that does not start, it
 // exits with sysexits' usage and OS errors.
 #[test]
-fn the_launcher_exits_as_its_child() {
+fn launcher_exits_as_its_child() {
     let code = |arguments: &[&str]| {
         launcher(arguments)
             .status()
@@ -27,13 +26,19 @@ fn the_launcher_exits_as_its_child() {
 }
 
 // A SIGTERM to the launcher reaches its running child, whose end it reports as a shell does,
-// 128 + 15.
+// 128 + 15. The child's first line shows the launcher's handler is installed.
 #[test]
-fn a_sigterm_reaches_the_child() {
-    let mut running = launcher(&["sleep", "30"])
+fn sigterm_reaches_the_child() {
+    let mut running = launcher(&["sh", "-c", "echo started; exec sleep 30"])
+        .stdout(Stdio::piped())
         .spawn()
         .expect("the launcher runs");
-    thread::sleep(Duration::from_millis(200));
+    let stdout = running.stdout.take().expect("the child's output");
+    let mut started = String::new();
+    BufReader::new(stdout)
+        .read_line(&mut started)
+        .expect("the child's first line");
+    assert_eq!(started, "started\n");
     let terminated = Command::new("kill")
         .args(["-TERM", &running.id().to_string()])
         .status()

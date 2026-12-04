@@ -486,34 +486,51 @@ mod tests {
         assert_eq!(user.files[0].path, ".config/token");
     }
 
-    // A module's folder holds parts alone: a `default.nix`, `home/` or `secrets/` of its own, or
-    // any other file, is refused, naming its path and the shape; so is a part's directory or a
-    // user's folder without its `default.nix`.
+    // The walk refuses what is no part, naming its path and the shape to write: a module's
+    // folder holding other than parts (a `default.nix`, `home/` or `secrets/` of its own, or any
+    // other file), a part's directory or a user's folder without its `default.nix`, an absent
+    // module or user, a sealed file in a `home/` tree, and a symbolic link at any depth.
     #[test]
-    fn module_or_part_of_another_shape_is_refused() {
-        let mut rendered = String::new();
-        for path in [
-            "modules/mail/default.nix",
-            "modules/mail/home/.config/x",
-            "modules/mail/secrets/key.secret",
-            "modules/mail/notes.md",
-        ] {
+    fn walk_refuses_what_is_no_part() {
+        let (mail, ghost) = (module("mail"), module("ghost"));
+        let sam: UserName = "sam".parse().expect("a user name");
+        let cases: [(&[&str], Import<'_>); 9] = [
+            (&["modules/mail/default.nix"], Import::Module(&mail)),
+            (&["modules/mail/home/.config/x"], Import::Module(&mail)),
+            (&["modules/mail/secrets/key.secret"], Import::Module(&mail)),
+            (&["modules/mail/notes.md"], Import::Module(&mail)),
+            (&["modules/mail/stalwart/home/.x"], Import::Module(&mail)),
+            (&["users/sam/home/.x"], Import::User(&sam)),
+            (
+                &[
+                    "modules/mail/stalwart/default.nix",
+                    "modules/mail/stalwart/home/.config/token.secret",
+                ],
+                Import::Module(&mail),
+            ),
+            (&[], Import::Module(&ghost)),
+            (&[], Import::User(&sam)),
+        ];
+        let mut refusals = Vec::new();
+        for (paths, import) in cases {
             let declaration = tempfile::tempdir().expect("a directory");
-            write(declaration.path(), "modules/mail/stalwart.nix", "{ }\n");
-            write(declaration.path(), path, "x\n");
-            let mail = module("mail");
-            let refusal = walked(declaration.path(), &[Import::Module(&mail)]).expect_err(path);
-            rendered.push_str(&format!("{}\n", render(&refusal)));
+            write(declaration.path(), "modules/mail/smtp.nix", "{ }\n");
+            for path in paths {
+                write(declaration.path(), path, "x\n");
+            }
+            refusals.push(walked(declaration.path(), &[import]).expect_err("a refusal"));
         }
         let declaration = tempfile::tempdir().expect("a directory");
-        write(declaration.path(), "modules/mail/stalwart/home/.x", "x\n");
-        write(declaration.path(), "users/sam/home/.x", "x\n");
-        let mail = module("mail");
-        let refusal = walked(declaration.path(), &[Import::Module(&mail)]).expect_err("a part");
-        rendered.push_str(&format!("{}\n", render(&refusal)));
-        let sam: UserName = "sam".parse().expect("a user name");
-        let refusal = walked(declaration.path(), &[Import::User(&sam)]).expect_err("a user");
-        rendered.push_str(&format!("{}\n", render(&refusal)));
+        write(declaration.path(), "modules/dev/tools/default.nix", "{ }\n");
+        let at = declaration.path().join("modules/dev/tools/linked");
+        std::os::unix::fs::symlink("/dev/null", &at).expect("a link");
+        let dev = module("dev");
+        refusals.push(walked(declaration.path(), &[Import::Module(&dev)]).expect_err("a link"));
+        let rendered: Vec<String> = refusals
+            .iter()
+            .inspect(|refusal| assert!(matches!(refusal, Error::Declared { .. }), "{refusal}"))
+            .map(render)
+            .collect();
         expect![[r#"
             unsupported `modules/mail/default.nix`: a module holds parts alone, each `<part>.nix`, or `<part>/default.nix` beside the part's `home/`, `secrets/` and other files
             unsupported `modules/mail/home`: a module holds parts alone, each `<part>.nix`, or `<part>/default.nix` beside the part's `home/`, `secrets/` and other files
@@ -521,26 +538,12 @@ mod tests {
             unsupported `modules/mail/notes.md`: a module holds parts alone, each `<part>.nix`, or `<part>/default.nix` beside the part's `home/`, `secrets/` and other files
             missing `modules/mail/stalwart/default.nix`: a part's directory, as a user's folder, holds `default.nix` beside its `home/`, `secrets/` and other files
             missing `users/sam/default.nix`: a part's directory, as a user's folder, holds `default.nix` beside its `home/`, `secrets/` and other files
-        "#]].assert_eq(&rendered);
-    }
-
-    // A module and a user must exist, and each names its directory when absent.
-    #[test]
-    fn absent_module_or_user_is_refused() {
-        let infrastructure = tempfile::tempdir().expect("a directory");
-        let ghost = module("ghost");
-        let refusal = walked(infrastructure.path(), &[Import::Module(&ghost)]).expect_err("absent");
-        let mut rendered = format!("{}\n", render(&refusal));
-        let user: UserName = "sam".parse().expect("a user's name");
-        let refusal = walked(infrastructure.path(), &[Import::User(&user)]).expect_err("absent");
-        rendered.push_str(&format!("{}\n", render(&refusal)));
-        expect![[r#"
+            unsupported `modules/mail/stalwart/home/.config/token.secret`: a `home/` tree holds plain files alone; seal the secret as `modules/mail/stalwart/secrets/<name>.secret` and set `locket.secrets.<name>.path = ".config/token"`
             unknown module `ghost`
               help: create `modules/ghost/`, a folder of parts
             unknown user `sam`
               help: create `users/sam/`, one part
-        "#]]
-        .assert_eq(&rendered);
+            unsupported symbolic link `modules/dev/tools/linked`"#]].assert_eq(&rendered.join("\n"));
     }
 
     // A module's name is one directory of modules/.
@@ -553,7 +556,7 @@ mod tests {
     }
 
     // A file lands at its position in its part's `home/` tree; a file named `.secret` alone is
-    // plain, and a sealed file is refused, naming where the part's secret goes.
+    // plain.
     #[test]
     fn path_is_the_home_trees_position() {
         let infrastructure = tempfile::tempdir().expect("a directory");
@@ -586,28 +589,5 @@ mod tests {
                 ("modules/base/git/home/.secret", ".secret"),
             ]
         );
-        write(
-            infrastructure.path(),
-            "modules/base/git/home/.config/token.secret",
-            "sealed\n",
-        );
-        let refusal = walked(infrastructure.path(), &[Import::Module(&base)]).expect_err("sealed");
-        expect![[r#"unsupported `modules/base/git/home/.config/token.secret`: a `home/` tree holds plain files alone; seal the secret as `modules/base/git/secrets/<name>.secret` and set `locket.secrets.<name>.path = ".config/token"`"#]].assert_eq(&render(&refusal));
-    }
-
-    #[test]
-    fn link_anywhere_in_an_import_is_refused() {
-        let infrastructure = tempfile::tempdir().expect("a directory");
-        write(
-            infrastructure.path(),
-            "modules/dev/tools/default.nix",
-            "{ }\n",
-        );
-        let at = infrastructure.path().join("modules/dev/tools/linked");
-        std::os::unix::fs::symlink("/dev/null", &at).expect("a link");
-        let dev = module("dev");
-        let refusal = walked(infrastructure.path(), &[Import::Module(&dev)]).expect_err("a link");
-        expect!["unsupported symbolic link `modules/dev/tools/linked`"]
-            .assert_eq(&render(&refusal));
     }
 }

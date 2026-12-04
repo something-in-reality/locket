@@ -341,7 +341,7 @@ pub(crate) mod tests {
     use std::path::Path;
 
     use expect_test::expect;
-    use provider::Value;
+    use provider::{Record, RecordType, Value};
 
     use super::*;
 
@@ -358,7 +358,7 @@ pub(crate) mod tests {
     // What Nix writes of the fixture reads as a `System`: `dev-5`'s unit `web` with its grant
     // and what it requires, `local-server`'s unit `builder`, and the Mac's configuration.
     #[test]
-    fn the_composed_configurations_read_back() {
+    fn composed_configurations_read_back() {
         let web = composed("dev-5");
         let unit = &web.units[&"web".parse::<Name>().expect("a name")];
         assert_eq!(unit.service, "web");
@@ -377,11 +377,11 @@ pub(crate) mod tests {
         assert!(laptop.mounts.is_empty());
     }
 
-    // Every host's configuration and the locket's own requirements read back: each NixOS host
-    // requires its endpoint's UDP port, `net::PORT`, and the Mac none; `dev-5` requires a record
-    // of its signing key `dkim`; the locket a record of its text.
+    // Every host's requirements and the locket's own read back: each NixOS host requires its
+    // endpoint's UDP port, `net::PORT`, and the Mac none; `dev-5` requires a record of its
+    // signing key `dkim`; the locket a record of its text.
     #[test]
-    fn composed_files_parse() {
+    fn requirements_read_back() {
         for host in ["dev-3", "dev-5", "laptop", "local-server"] {
             let udp = composed(host).requirements.ports.udp;
             let admits = udp.iter().any(|range| range.contains(&net::PORT));
@@ -395,20 +395,12 @@ pub(crate) mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/composed/requirements.json");
         let text = fs::read_to_string(&path).expect("the committed requirements");
         let locket: Requirements = serde_json::from_str(&text).expect("the locket's requirements");
-        expect![[r#"
-            [
-                Record {
-                    name: DomainName(
-                        "_dmarc.example.com",
-                    ),
-                    kind: Txt,
-                    value: Text(
-                        "v=DMARC1; p=reject",
-                    ),
-                },
-            ]
-        "#]]
-        .assert_debug_eq(&locket.records);
+        let dmarc = Record {
+            name: "_dmarc.example.com".parse().expect("a domain name"),
+            kind: RecordType::Txt,
+            value: Value::Text(String::from("v=DMARC1; p=reject")),
+        };
+        assert_eq!(locket.records, [dmarc]);
     }
 
     // Each change between two systems reads as a few words: a unit regranted, a part moved, an
@@ -432,16 +424,13 @@ pub(crate) mod tests {
         let root = to.mounts.get_mut("/").expect("the root");
         root.options.push_str(",noatime");
         expect![[r#"
-            [
-                "reboots: mounts change",
-                "nixpkgs e713fda → 1b2c3d4",
-                "module modules/default/ssh → modules/moved/part.nix",
-                "user sam added",
-                "secret token added",
-                "unit web changed",
-            ]
-        "#]]
-        .assert_debug_eq(&from.changes(&to));
+            reboots: mounts change
+            nixpkgs e713fda → 1b2c3d4
+            module modules/default/ssh → modules/moved/part.nix
+            user sam added
+            secret token added
+            unit web changed"#]]
+        .assert_eq(&from.changes(&to).join("\n"));
         assert!(from.reboots(&to));
         assert!(from.changes(&from).is_empty());
     }
@@ -449,7 +438,7 @@ pub(crate) mod tests {
     // A dropped or changed mount reboots and a system with no mounts changes none; each kept
     // path added or removed is named.
     #[test]
-    fn a_dropped_mount_reboots_and_kept_paths_are_named() {
+    fn dropped_mount_reboots_and_kept_paths_are_named() {
         let bind = |what: &str| Mount {
             what: what.to_owned(),
             kind: String::from("none"),
@@ -473,22 +462,19 @@ pub(crate) mod tests {
         let kept = system(&mounts, &["/var/lib/nixos", "/var/lib/stalwart"]);
         let fewer = system(&mounts, &["/var/lib/nixos", "/var/log"]);
         assert!(binds.reboots(&kept));
-        expect![[r#"
+        assert_eq!(
+            binds.changes(&kept),
             [
                 "reboots: mounts change",
                 "kept /var/lib/nixos added",
                 "kept /var/lib/stalwart added",
             ]
-        "#]]
-        .assert_debug_eq(&binds.changes(&kept));
+        );
         assert!(!kept.reboots(&fewer));
-        expect![[r#"
-            [
-                "kept /var/lib/stalwart removed",
-                "kept /var/log added",
-            ]
-        "#]]
-        .assert_debug_eq(&kept.changes(&fewer));
+        assert_eq!(
+            kept.changes(&fewer),
+            ["kept /var/lib/stalwart removed", "kept /var/log added"]
+        );
         let none = System::default();
         assert!(!none.reboots(&kept));
         assert!(!kept.reboots(&none));
@@ -511,11 +497,7 @@ pub(crate) mod tests {
                 ..System::default()
             }
         };
-        expect![[r#"
-            [
-                "40 modules moved",
-            ]
-        "#]]
-        .assert_debug_eq(&system("modules/shell").changes(&system("modules/tools")));
+        let changes = system("modules/shell").changes(&system("modules/tools"));
+        assert_eq!(changes, ["40 modules moved"]);
     }
 }

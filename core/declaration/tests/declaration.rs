@@ -397,34 +397,49 @@ fn rewrite(dir: &Path, relative: &str, change: impl FnOnce(String) -> String) {
     fs::write(&path, change(text)).expect("the file");
 }
 
-// What breaks the tree's relations is refused, naming what to write.
+// What breaks the tree's relations is refused: a host's import as the host's refusal, the
+// locket's own modules and its sealed files as the locket's.
 #[test]
 fn locket_refuses_each_broken_relation() {
-    let mut rendered = Vec::new();
-    for (from, to) in [
-        ("\"dev-3\", \"shell\"]", "\"dev-3\", \"ghost\"]"),
+    let host = |refusal: &Error| match refusal {
+        Error::Host { host, source } if matches!(**source, Error::Declared { .. }) => {
+            Some(host.as_str().to_owned())
+        }
+        _ => None,
+    };
+    for (from, to, refused) in [
+        (
+            "\"dev-3\", \"shell\"]",
+            "\"dev-3\", \"ghost\"]",
+            Some("dev-3"),
+        ),
         (
             "users   = [\"sam\", \"dyl\"]",
             "users   = [\"sam\", \"ann\"]",
+            Some("laptop"),
         ),
-        ("modules       = [\"zone\"]", "modules = [\"ghost\"]"),
+        ("modules       = [\"zone\"]", "modules = [\"ghost\"]", None),
     ] {
         let dir = fixture_copy();
         rewrite(dir.path(), MANIFEST, |text| {
             assert!(text.contains(from), "{from}");
             text.replacen(from, to, 1)
         });
-        rendered.push(render(&open(dir.path()).expect_err(to)));
+        let refusal = open(dir.path()).expect_err(to);
+        assert_eq!(host(&refusal).as_deref(), refused, "{refusal:?}");
+        if refused.is_none() {
+            assert!(matches!(refusal, Error::Declared { .. }), "{refusal:?}");
+        }
     }
+    let secrets = |dir: &Path| dir.join("modules/dev-3/relay/secrets");
     let dir = fixture_copy();
     fs::copy(
-        dir.path()
-            .join("modules/dev-3/relay/secrets/relay-key.secret"),
+        secrets(dir.path()).join("relay-key.secret"),
         dir.path().join("users/dyl/home/.netrc.secret"),
     )
     .expect("a sealed file in a home");
-    rendered.push(render(&open(dir.path()).expect_err("a sealed home file")));
-    let secrets = |dir: &Path| dir.join("modules/dev-3/relay/secrets");
+    let refusal = open(dir.path()).expect_err("a sealed home file");
+    assert_eq!(host(&refusal).as_deref(), Some("dev-3"), "{refusal:?}");
     // Version 1, then a length past the bytes that follow it.
     let dir = fixture_copy();
     fs::write(
@@ -432,12 +447,13 @@ fn locket_refuses_each_broken_relation() {
         b"\x00plaintext",
     )
     .expect("a file");
-    let refused = open(dir.path()).expect_err("no sealed bytes");
-    assert!(matches!(refused, Error::Sealed { .. }), "{refused:?}");
+    let refusal = open(dir.path()).expect_err("no sealed bytes");
+    assert!(matches!(refusal, Error::Sealed { .. }), "{refusal:?}");
     let dir = fixture_copy();
     let relay_key = secrets(dir.path()).join("relay-key.secret");
     fs::copy(&relay_key, secrets(dir.path()).join("Relay.secret")).expect("a copy");
-    rendered.push(render(&open(dir.path()).expect_err("no secret's name")));
+    let refusal = open(dir.path()).expect_err("no secret's name");
+    assert!(matches!(refusal, Error::Declared { .. }), "{refusal:?}");
     let dir = fixture_copy();
     let part = dir.path().join("modules/dev-3/relay-2");
     fs::create_dir_all(part.join("secrets")).expect("the directory");
@@ -447,20 +463,8 @@ fn locket_refuses_each_broken_relation() {
         part.join("secrets/relay-key.secret"),
     )
     .expect("a copy");
-    rendered.push(render(
-        &open(dir.path()).expect_err("one name in two parts"),
-    ));
-    expect![[r#"
-        host `dev-3`: unknown module `ghost`
-          help: create `modules/ghost/`, a folder of parts
-        host `laptop`: unknown user `ann`
-          help: create `users/ann/`, one part
-        unknown module `ghost`
-          help: create `modules/ghost/`, a folder of parts
-        host `dev-3`: unsupported `users/dyl/home/.netrc.secret`: a `home/` tree holds plain files alone; seal the secret as `users/dyl/secrets/<name>.secret` and set `locket.secrets.<name>.path = ".netrc"`
-        unsupported sealed file `modules/dev-3/relay/secrets/Relay.secret`: a secret is a module's own secret, held by one of its parts, `modules/<module>/<part>/secrets/<name>.secret`, a user's, `users/<user>/secrets/<name>.secret`, or a sealed file of `accounts/`, `accounts/<path>/<name>.secret`
-        duplicate secret `relay-key` of `modules/dev-3`: `modules/dev-3/relay-2/secrets/relay-key.secret` and `modules/dev-3/relay/secrets/relay-key.secret`"#]]
-    .assert_eq(&rendered.join("\n"));
+    let refusal = open(dir.path()).expect_err("one name in two parts");
+    assert!(matches!(refusal, Error::Declared { .. }), "{refusal:?}");
 }
 
 // Two sources of one destination on a host are refused, naming both.

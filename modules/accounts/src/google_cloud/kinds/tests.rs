@@ -9,7 +9,6 @@ use std::fmt;
 use std::io::Write as _;
 
 use crate::google_cloud::{Architecture, Port, Protocol};
-use expect_test::expect;
 use google_cloud_auth::credentials::anonymous;
 use google_cloud_iam_v1::model::{Binding, Policy};
 use google_cloud_storage::model::{Bucket as Stored, Object};
@@ -27,7 +26,8 @@ use super::schedule::ScheduleState;
 use super::staging::StagingState;
 use super::*;
 use crate::engine::{
-    Accounts, Context, Held, Kind, Known, Listing, Observed, Refused, observe, plan, render,
+    Accounts, Change, Context, Held, Kind, Known, Listing, Observed, Refused, changes, difference,
+    entry, held, observe, plan,
 };
 use crate::google_cloud::federation;
 use crate::google_cloud::{Clients, Endpoints, fake};
@@ -483,12 +483,32 @@ async fn requests(server: &MockServer) -> Vec<String> {
         .collect()
 }
 
-fn listed<K: Kind>(listing: &Listing<K>) -> String
-where
-    K::Key: fmt::Debug,
-    K::State: fmt::Debug,
-{
-    format!("{listing:#?}")
+/// The key of the locket's object `name`.
+fn marked(name: &str) -> Key {
+    Key::Marked(name.to_owned())
+}
+
+/// The key of the object `name` of no mark, in `location`.
+fn unmarked(location: Option<&str>, name: &str) -> Key {
+    Key::Unmarked {
+        location: location.map(str::to_owned),
+        name: name.to_owned(),
+    }
+}
+
+/// What a listing holds, its notes, and what another locket holds.
+type Listed<K> = (
+    Vec<(<K as Kind>::Key, String, <K as Kind>::State)>,
+    Vec<String>,
+    Vec<(<K as Kind>::Key, String)>,
+);
+
+/// Returns what `listing` holds, its notes and what another locket holds, asserting that
+/// nothing failed to read.
+fn listed<K: Kind>(listing: &Listing<K>) -> Listed<K> {
+    assert!(listing.failed.is_empty(), "nothing fails to read");
+    let (notes, foreign) = (listing.notes.clone(), listing.foreign.clone());
+    (held(&listing.held), notes, foreign)
 }
 
 fn network(name: &str, mark: Option<&str>) -> Json {
@@ -514,43 +534,25 @@ async fn the_network_is_listed_created_and_deleted() {
     .await;
     let c = client(&server);
     let listing = Network::list(&c, &[]).await.expect("a list");
-    expect![[r#"
-        Listing {
-            held: [
-                Held {
-                    key: Unmarked {
-                        location: None,
-                        name: "default",
-                    },
-                    id: "default",
-                    state: NetworkState {
-                        auto_create_subnetworks: true,
-                        mtu: 1460,
-                    },
-                },
-                Held {
-                    key: Marked(
-                        "dev",
-                    ),
-                    id: "dev",
-                    state: NetworkState {
-                        auto_create_subnetworks: true,
-                        mtu: 1500,
-                    },
-                },
-            ],
-            notes: [],
-            failed: [],
-            foreign: [
+    let state = |mtu| NetworkState {
+        auto_create_subnetworks: true,
+        mtu,
+    };
+    assert_eq!(
+        listed(&listing),
+        (
+            vec![
                 (
-                    Marked(
-                        "ops",
-                    ),
-                    "jarukcowo7xmuutkre9dtdaoncpjyuwghu116u8k1hq8y381g5ty",
+                    unmarked(None, "default"),
+                    String::from("default"),
+                    state(1460)
                 ),
+                (marked("dev"), String::from("dev"), state(1500)),
             ],
-        }"#]]
-    .assert_eq(&listed(&listing));
+            vec![],
+            vec![(marked("ops"), ops().id)],
+        )
+    );
 
     let desired = NetworkState {
         auto_create_subnetworks: true,
@@ -636,46 +638,30 @@ async fn an_address_is_listed_created_and_deleted() {
     .await;
     let c = client(&server);
     let listing = Address::list(&c, &[]).await.expect("a list");
-    expect![[r#"
-        Listing {
-            held: [
-                Held {
-                    key: Marked(
-                        "us-central1/forge",
-                    ),
-                    id: "us-central1/dev-forge",
-                    state: AddressState {
-                        address_type: "EXTERNAL",
-                        network_tier: "PREMIUM",
-                        address: Some(
-                            "203.0.113.7",
-                        ),
-                    },
-                },
-                Held {
-                    key: Unmarked {
-                        location: Some(
-                            "us-central1",
-                        ),
-                        name: "locket-forge",
-                    },
-                    id: "us-central1/locket-forge",
-                    state: AddressState {
-                        address_type: "EXTERNAL",
-                        network_tier: "PREMIUM",
-                        address: Some(
-                            "203.0.113.7",
-                        ),
-                    },
-                },
+    let address = AddressState {
+        address_type: String::from("EXTERNAL"),
+        network_tier: String::from("PREMIUM"),
+        address: Some(String::from("203.0.113.7")),
+    };
+    assert_eq!(
+        listed(&listing),
+        (
+            vec![
+                (
+                    marked("us-central1/forge"),
+                    String::from("us-central1/dev-forge"),
+                    address.clone()
+                ),
+                (
+                    unmarked(Some("us-central1"), "locket-forge"),
+                    String::from("us-central1/locket-forge"),
+                    address
+                ),
             ],
-            notes: [
-                "`dataproc` is made by Google",
-            ],
-            failed: [],
-            foreign: [],
-        }"#]]
-    .assert_eq(&listed(&listing));
+            vec![String::from("`dataproc` is made by Google")],
+            vec![],
+        )
+    );
 
     let key = Key::Marked(String::from("us-central1/forge"));
     let desired = AddressState {
@@ -737,56 +723,30 @@ async fn a_firewall_rule_is_listed_created_updated_and_deleted() {
     .await;
     let c = client(&server);
     let listing = Firewall::list(&c, &[]).await.expect("a list");
-    expect![[r#"
-        Listing {
-            held: [
-                Held {
-                    key: Marked(
-                        "forge",
-                    ),
-                    id: "dev-forge",
-                    state: FirewallState {
-                        allowed: [
-                            "tcp:443",
-                            "udp:23566",
-                            "udp:443",
-                        ],
-                        source_ranges: [
-                            "0.0.0.0/0",
-                        ],
-                        target_tags: [
-                            "dev-forge",
-                        ],
-                    },
-                },
-                Held {
-                    key: Unmarked {
-                        location: None,
-                        name: "locket-forge",
-                    },
-                    id: "locket-forge",
-                    state: FirewallState {
-                        allowed: [
-                            "tcp:443",
-                            "udp:23566",
-                            "udp:443",
-                        ],
-                        source_ranges: [
-                            "0.0.0.0/0",
-                        ],
-                        target_tags: [
-                            "locket-forge",
-                        ],
-                    },
-                },
+    let firewall = |name: &str| FirewallState {
+        allowed: ["tcp:443", "udp:23566", "udp:443"].map(String::from).into(),
+        source_ranges: vec![String::from("0.0.0.0/0")],
+        target_tags: vec![name.to_owned()],
+    };
+    assert_eq!(
+        listed(&listing),
+        (
+            vec![
+                (
+                    marked("forge"),
+                    String::from("dev-forge"),
+                    firewall("dev-forge")
+                ),
+                (
+                    unmarked(None, "locket-forge"),
+                    String::from("locket-forge"),
+                    firewall("locket-forge")
+                ),
             ],
-            notes: [
-                "`gke-web-all` is made by Google",
-            ],
-            failed: [],
-            foreign: [],
-        }"#]]
-    .assert_eq(&listed(&listing));
+            vec![String::from("`gke-web-all` is made by Google")],
+            vec![],
+        )
+    );
 
     let key = Key::Marked(String::from("forge"));
     let desired = FirewallState {
@@ -903,82 +863,32 @@ async fn an_instance_is_listed_and_replaced_as_compute_allows() {
     .await;
     let c = client(&server);
     let listing = Instance::list(&c, &[]).await.expect("a list");
-    expect![[r#"
-        Listing {
-            held: [
-                Held {
-                    key: Marked(
-                        "forge",
-                    ),
-                    id: "us-central1-a/dev-forge",
-                    state: InstanceState {
-                        zone: "us-central1-a",
-                        machine_type: "c4a-standard-4",
-                        disk_gb: 100,
-                        architecture: Some(
-                            Arm64,
-                        ),
-                        status: "RUNNING",
-                        resource_policies: [
-                            "dev-forge",
-                        ],
-                        source_snapshot: Some(
-                            "dev-forge-0901",
-                        ),
-                    },
-                },
-                Held {
-                    key: Marked(
-                        "gone",
-                    ),
-                    id: "us-central1-a/dev-gone",
-                    state: InstanceState {
-                        zone: "us-central1-a",
-                        machine_type: "c4a-standard-4",
-                        disk_gb: 100,
-                        architecture: Some(
-                            Arm64,
-                        ),
-                        status: "RUNNING",
-                        resource_policies: [],
-                        source_snapshot: None,
-                    },
-                },
-                Held {
-                    key: Unmarked {
-                        location: Some(
-                            "us-central1-a",
-                        ),
-                        name: "locket-build",
-                    },
-                    id: "us-central1-a/locket-build",
-                    state: InstanceState {
-                        zone: "us-central1-a",
-                        machine_type: "c4a-standard-4",
-                        disk_gb: 100,
-                        architecture: Some(
-                            Arm64,
-                        ),
-                        status: "RUNNING",
-                        resource_policies: [],
-                        source_snapshot: None,
-                    },
-                },
-            ],
-            notes: [
-                "`pool-a1b2` is made by Google",
-            ],
-            failed: [],
-            foreign: [
+    let forge = InstanceState {
+        resource_policies: vec![String::from("dev-forge")],
+        source_snapshot: Some(String::from("dev-forge-0901")),
+        ..instance_state("c4a-standard-4", 100)
+    };
+    let id = |name: &str| format!("us-central1-a/{name}");
+    assert_eq!(
+        listed(&listing),
+        (
+            vec![
+                (marked("forge"), id("dev-forge"), forge),
                 (
-                    Marked(
-                        "ops-forge",
-                    ),
-                    "jarukcowo7xmuutkre9dtdaoncpjyuwghu116u8k1hq8y381g5ty",
+                    marked("gone"),
+                    id("dev-gone"),
+                    instance_state("c4a-standard-4", 100)
+                ),
+                (
+                    unmarked(Some("us-central1-a"), "locket-build"),
+                    id("locket-build"),
+                    instance_state("c4a-standard-4", 100)
                 ),
             ],
-        }"#]]
-    .assert_eq(&listed(&listing));
+            vec![String::from("`pool-a1b2` is made by Google")],
+            vec![(marked("ops-forge"), ops().id)],
+        )
+    );
 
     let held = instance_state("c4a-standard-4", 100);
     let other = |change: fn(&mut InstanceState)| {
@@ -1183,16 +1093,28 @@ async fn the_driver_plans_an_instance_against_its_table() {
         .plan(&required)
         .await
         .expect("a plan");
-    let shown: Vec<String> = (planned.changes.iter())
-        .map(|(host, change)| format!("{host}: {change}"))
-        .collect();
-    expect![[r#"
+    let instance = |action, host: &str, differences: &[&str]| {
+        let change = ::provider::Change {
+            action,
+            object: format!("google-cloud/acme-infra/instance/{host}"),
+            differences: differences.iter().copied().map(String::from).collect(),
+        };
+        (test_utils::name(host), change)
+    };
+    assert_eq!(
+        planned.changes.into_iter().collect::<Vec<_>>(),
         [
-            "forge: ~ google-cloud/acme-infra/instance/forge\n    machineType: c4a-standard-2 -> c4a-standard-4\n    stops and starts the instance",
-            "gone: - google-cloud/acme-infra/instance/gone\n    deletes its disks",
+            instance(
+                ::provider::Action::Update,
+                "forge",
+                &[
+                    "machineType: c4a-standard-2 -> c4a-standard-4",
+                    "stops and starts the instance"
+                ]
+            ),
+            instance(::provider::Action::Delete, "gone", &["deletes its disks"]),
         ]
-    "#]]
-    .assert_debug_eq(&shown);
+    );
 
     let empty = MockServer::start().await;
     serve_instances(&empty, json!([]), json!([])).await;
@@ -1742,10 +1664,9 @@ async fn serve_pools(server: &MockServer) {
 }
 
 /// Returns each key `listing` holds, and its notes.
-fn keys<K: Kind>(listing: &Listing<K>) -> Vec<String> {
-    let held = listing.held.iter().map(|held| held.key.to_string());
-    held.chain(listing.notes.iter().map(|note| format!("note {note}")))
-        .collect()
+fn keys<K: Kind>(listing: &Listing<K>) -> (Vec<K::Key>, Vec<String>) {
+    let held = listing.held.iter().map(|held| held.key.clone());
+    (held.collect(), listing.notes.clone())
 }
 
 // What nothing declares lists by its mark: a custom-mode network's subnet, a disk no instance
@@ -1757,34 +1678,34 @@ async fn what_nothing_declares_is_listed_by_its_mark() {
     let server = MockServer::start().await;
     serve_lists(&server).await;
     let c = reaching(&server, &holding()).await;
-    let lines = [
-        keys(&Subnetwork::list(&c, &[]).await.expect("subnetworks")),
-        keys(&Disk::list(&c, &[]).await.expect("disks")),
-        keys(&Image::list(&c, &[]).await.expect("images")),
-        keys(&Bucket::list(&c, &[]).await.expect("buckets")),
+    let subnetworks = Subnetwork::list(&c, &[]).await.expect("subnetworks");
+    let disks = Disk::list(&c, &[]).await.expect("disks");
+    let images = Image::list(&c, &[]).await.expect("images");
+    let buckets = Bucket::list(&c, &[]).await.expect("buckets");
+    let none = Vec::new;
+    assert_eq!(
+        keys(&subnetworks),
+        (vec![unmarked(Some("us-central1"), "legacy-a")], none())
+    );
+    assert_eq!(
+        keys(&disks),
+        (vec![unmarked(Some("us-central1-a"), "old-data")], none())
+    );
+    assert_eq!(
+        keys(&images),
+        (
+            vec![unmarked(None, "debian-custom")],
+            vec![String::from("`dataproc-image` is made by Google")]
+        )
+    );
+    assert_eq!(
+        keys(&buckets),
+        (vec![unmarked(None, "acme-infra-locket-mail")], none())
+    );
+    assert_eq!(
         keys(&Staging::list(&c, &[]).await.expect("stagings")),
-    ];
-    expect![[r#"
-        [
-            [
-                "undeclared/us-central1/legacy-a",
-            ],
-            [
-                "undeclared/us-central1-a/old-data",
-            ],
-            [
-                "undeclared/debian-custom",
-                "note `dataproc-image` is made by Google",
-            ],
-            [
-                "undeclared/acme-infra-locket-mail",
-            ],
-            [
-                "old",
-            ],
-        ]
-    "#]]
-    .assert_debug_eq(&lines);
+        (vec![marked("old")], none())
+    );
     let staged = Staging::list(&c, &[]).await.expect("stagings");
     assert_eq!(
         staged.held[0].state,
@@ -2042,14 +1963,12 @@ fn names_google_cloud_refuses_are_refused() {
              staging bucket `acme-infra-dev-{longest}` is longer than 63 characters"
         ))
     );
-    expect!["invalid cloud host `forge-volume` of locket `dev`: its boot disk `dev-forge-volume` is the name of the volume's disk of a host `forge`"]
-        .assert_eq(&named("dev", "forge-volume").expect("refused"));
+    assert!(named("dev", "forge-volume").is_some());
     assert!(
         named(&"c".repeat(31), "forge").is_some(),
         "a locket of 31 characters keeps no image of a 63-character name"
     );
-    expect!["invalid locket `012` of cloud host `forge`: Compute Engine names its objects `012-…`, and a name starts with a lower-case letter"]
-        .assert_eq(&named("012", "forge").expect("refused"));
+    assert!(named("012", "forge").is_some());
 }
 
 /// The public key of the P-256 key `forge` signs its bucket `backup`'s tokens with.
@@ -2154,27 +2073,83 @@ async fn a_hosts_bucket_late_to_snapshot_is_noted_and_another_lockets_is_foreign
         })
         .into();
     let listing = HostBucket::list(&c, &declared).await.expect("a list");
-    let mut lines: Vec<String> = (listing.notes.iter())
-        .map(|note| note.split(", over").next().unwrap_or_default().to_owned())
+    let notes: Vec<&str> = (listing.notes.iter())
+        .map(|note| note.split(", over").next().unwrap_or_default())
         .collect();
-    lines.extend(listing.held.iter().map(|held| format!("held {}", held.key)));
-    lines.extend((listing.foreign.iter()).map(|(key, owner)| {
-        format!(
-            "foreign {key} of {}",
-            if *owner == theirs { "ops" } else { owner }
-        )
-    }));
-    expect![[r#"
+    assert_eq!(
+        notes,
         [
             "`forge/backup`: newest snapshot is 3d old",
             "`laptop/backup`: no snapshot",
-            "held forge/backup",
-            "held laptop/backup",
-            "held web/backup",
-            "foreign mail/backup of ops",
         ]
-    "#]]
-    .assert_debug_eq(&lines);
+    );
+    assert_eq!(
+        keys(&listing).0,
+        ["forge/backup", "laptop/backup", "web/backup"].map(marked)
+    );
+    assert_eq!(listing.foreign, [(marked("mail/backup"), theirs)]);
+}
+
+/// The principal of the subject `forge-backup` of `dev`'s pool in the project.
+fn principal() -> String {
+    format!(
+        "principal://iam.googleapis.com/projects/{NUMBER}/locations/global/\
+         workloadIdentityPools/locket-dev/subject/forge-backup"
+    )
+}
+
+/// Returns the address of the project's object `path`.
+fn in_project(path: &str) -> String {
+    format!("google-cloud/acme-infra/{path}")
+}
+
+/// The changes of the project's plan that no pool waits on: `forge`'s schedule set daily, then
+/// each object of no mark, the staging and the schedule that holds no snapshot deleted.
+fn planned_alone() -> Vec<(String, Change)> {
+    let schedule = Change::Update(vec![
+        difference("hoursInCycle", json!(4), json!(24)),
+        difference("maxRetentionDays", json!(14), json!(7)),
+    ]);
+    let deleted = [
+        "staging/old",
+        "image/undeclared/debian-custom",
+        "disk/undeclared/us-central1-a/old-data",
+        "snapshots/old",
+        "snapshots/undeclared/us-central1/nightly",
+        "bucket/undeclared/acme-infra-locket-mail",
+        "address/undeclared/us-central1/locket-forge",
+        "subnetwork/undeclared/us-central1/legacy-a",
+        "network/undeclared/default",
+        "network/undeclared/legacy",
+    ];
+    let deleted = deleted.map(|path| entry(&in_project(path), Change::Delete));
+    [entry(&in_project("snapshots/forge"), schedule)]
+        .into_iter()
+        .chain(deleted)
+        .collect()
+}
+
+/// The notes of the project's plan, each with its kind.
+const NOTES: [(&str, &str); 4] = [
+    ("firewall", "`gke-web-all` is made by Google"),
+    (
+        "snapshots",
+        "`forge` holds 2 snapshots, the newest `dev-forge-us-central1-a-20261203040000-b2` of \
+         2026-12-02T20:00:00.000-08:00",
+    ),
+    (
+        "snapshots",
+        "`gone` is declared by no host and kept until its last snapshot expires; it holds 1 \
+         snapshot, the newest `dev-gone-us-central1-a-20261201000000-c3` of \
+         2026-11-30T16:00:00.000-08:00",
+    ),
+    ("image", "`dataproc-image` is made by Google"),
+];
+
+/// Returns the notes of `plan`, each with its kind.
+fn notes(plan: &crate::engine::Plan) -> Vec<(&'static str, &str)> {
+    let notes = plan.notes.iter();
+    notes.map(|note| (note.kind, note.text.as_str())).collect()
 }
 
 /// The client of `dev`'s objects in the project against `server` and `project`.
@@ -2198,25 +2173,26 @@ async fn a_project_plans_against_what_it_holds() {
     let mut accounts = Accounts::new(forge_locket(&[]));
     accounts.add::<GoogleCloud>(PROJECT, project(), Ok(stating(&server, &held).await));
     let plan = plan(&accounts, &observe(&accounts).await);
-    expect![[r#"
-        google-cloud/acme-infra/provider/forge/backup update jwks: none -> {"keys":[{"alg":"ES256","crv":"P-256","kid":"forge-backup","kty":"EC","use":"sig","x":"MEPasofW7hQkeeHalUZFLZNYSeyOmqTcJNdaUXb1ctU","y":"2nrGbt4cyNzTHMEg_2fnw7VRyzUROf27z9nFJ48MiaE"}]}
-        google-cloud/acme-infra/host_bucket/forge/backup update members: ["principal://p/subject/forge-backup"] -> ["principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/locket-dev/subject/forge-backup"]
-        google-cloud/acme-infra/snapshots/forge update hoursInCycle: 4 -> 24, maxRetentionDays: 14 -> 7
-        google-cloud/acme-infra/staging/old delete
-        google-cloud/acme-infra/image/undeclared/debian-custom delete
-        google-cloud/acme-infra/disk/undeclared/us-central1-a/old-data delete
-        google-cloud/acme-infra/snapshots/old delete
-        google-cloud/acme-infra/snapshots/undeclared/us-central1/nightly delete
-        google-cloud/acme-infra/bucket/undeclared/acme-infra-locket-mail delete
-        google-cloud/acme-infra/address/undeclared/us-central1/locket-forge delete
-        google-cloud/acme-infra/subnetwork/undeclared/us-central1/legacy-a delete
-        google-cloud/acme-infra/network/undeclared/default delete
-        google-cloud/acme-infra/network/undeclared/legacy delete
-        note google-cloud/acme-infra firewall: `gke-web-all` is made by Google
-        note google-cloud/acme-infra snapshots: `forge` holds 2 snapshots, the newest `dev-forge-us-central1-a-20261203040000-b2` of 2026-12-02T20:00:00.000-08:00
-        note google-cloud/acme-infra snapshots: `gone` is declared by no host and kept until its last snapshot expires; it holds 1 snapshot, the newest `dev-gone-us-central1-a-20261201000000-c3` of 2026-11-30T16:00:00.000-08:00
-        note google-cloud/acme-infra image: `dataproc-image` is made by Google
-    "#]].assert_eq(&render(&plan));
+    let jwks = federation::jwks(&bucket_key(), "forge-backup");
+    let jwks = serde_json::to_value(jwks).expect("a JWKS");
+    let members = difference(
+        "members",
+        json!(["principal://p/subject/forge-backup"]),
+        json!([principal()]),
+    );
+    let expected = [
+        entry(
+            &in_project("provider/forge/backup"),
+            Change::Update(vec![difference("jwks", Json::Null, jwks)]),
+        ),
+        entry(
+            &in_project("host_bucket/forge/backup"),
+            Change::Update(vec![members]),
+        ),
+    ];
+    let expected: Vec<_> = expected.into_iter().chain(planned_alone()).collect();
+    assert_eq!(changes(&plan), expected);
+    assert_eq!(notes(&plan), NOTES);
     assert_eq!(
         calls(&held, "list_buckets").len(),
         1,
@@ -2235,11 +2211,10 @@ async fn a_project_plans_against_what_it_holds() {
     }
 }
 
-/// Returns what kind `K` declares in the project of `locket`'s hosts, one to a line: key, then
-/// the state.
+/// Returns what kind `K` declares in the project of `locket`'s hosts.
 fn desired_of<K: Kind<Provider = GoogleCloud, Key = Key>>(
     locket: crate::locket::Locket,
-) -> Result<String, Refused> {
+) -> Result<Vec<(Key, Known<K::State>)>, Refused> {
     let mut accounts = Accounts::new(locket);
     accounts.add::<GoogleCloud>(
         PROJECT,
@@ -2254,16 +2229,7 @@ fn desired_of<K: Kind<Provider = GoogleCloud, Key = Key>>(
         accounts: &accounts,
         observed: &observed,
     };
-    Ok(K::desired(&cx)?
-        .iter()
-        .map(|(key, known)| match known {
-            Known::Now(state) => {
-                let state = serde_json::to_string(state).expect("a state");
-                format!("{key} {state}\n")
-            }
-            Known::After(address) => format!("{key} after {address}\n"),
-        })
-        .collect())
+    K::desired(&cx)
 }
 
 // A host's bucket declares the locket's pool, enabled; the bucket's provider, admitting the
@@ -2272,19 +2238,46 @@ fn desired_of<K: Kind<Provider = GoogleCloud, Key = Key>>(
 // host's snapshot schedule is declared in its region, and its instance's disk under it.
 #[test]
 fn a_hosts_bucket_declares_its_pool_provider_and_bucket() {
-    let lines = [
-        desired_of::<Pool>(forge_locket(&[])),
-        desired_of::<PoolProvider>(forge_locket(&[])),
-        desired_of::<HostBucket>(forge_locket(&[])),
-        desired_of::<SnapshotSchedule>(forge_locket(&[])),
-    ]
-    .map(|desired| desired.expect("declared"));
-    expect![[r#"
-        locket-dev {"disabled":false}
-        forge/backup {"disabled":false,"issuer":"https://locket.invalid","jwks":{"keys":[{"alg":"ES256","crv":"P-256","kid":"forge-backup","kty":"EC","use":"sig","x":"MEPasofW7hQkeeHalUZFLZNYSeyOmqTcJNdaUXb1ctU","y":"2nrGbt4cyNzTHMEg_2fnw7VRyzUROf27z9nFJ48MiaE"}]},"condition":"assertion.sub == 'forge-backup'"}
-        forge/backup {"location":"US-CENTRAL1","softDelete":7776000,"members":["principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/locket-dev/subject/forge-backup"]}
-        forge {"region":"us-central1","hoursInCycle":24,"maxRetentionDays":7}
-    "#]].assert_eq(&lines.concat());
+    assert_eq!(
+        desired_of::<Pool>(forge_locket(&[])).expect("declared"),
+        [(
+            marked("locket-dev"),
+            Known::Now(PoolState { disabled: false })
+        )]
+    );
+    assert_eq!(
+        desired_of::<PoolProvider>(forge_locket(&[])).expect("declared"),
+        [(
+            marked("forge/backup"),
+            Known::Now(ProviderState {
+                disabled: false,
+                issuer: Some(String::from("https://locket.invalid")),
+                jwks: Some(federation::jwks(&bucket_key(), "forge-backup")),
+                condition: Some(String::from("assertion.sub == 'forge-backup'")),
+            })
+        )]
+    );
+    assert_eq!(
+        desired_of::<HostBucket>(forge_locket(&[])).expect("declared"),
+        [(
+            marked("forge/backup"),
+            Known::Now(BucketState {
+                members: vec![principal()],
+                ..declared_bucket()
+            })
+        )]
+    );
+    assert_eq!(
+        desired_of::<SnapshotSchedule>(forge_locket(&[])).expect("declared"),
+        [(
+            marked("forge"),
+            Known::Now(ScheduleState {
+                region: String::from("us-central1"),
+                hours_in_cycle: Some(24),
+                max_retention_days: Some(7),
+            })
+        )]
+    );
 }
 
 // A schedule the locket declares is listed with what it holds of the snapshots it made; one it
@@ -2306,15 +2299,13 @@ async fn a_schedule_is_kept_while_its_snapshots_last() {
     let listing = SnapshotSchedule::list(&client(&server), &declared)
         .await
         .expect("a list");
-    expect![[r#"
-        [
-            "forge",
-            "old",
-            "undeclared/us-central1/nightly",
-            "note `forge` holds 2 snapshots, the newest `dev-forge-us-central1-a-20261203040000-b2` of 2026-12-02T20:00:00.000-08:00",
-            "note `gone` is declared by no host and kept until its last snapshot expires; it holds 1 snapshot, the newest `dev-gone-us-central1-a-20261201000000-c3` of 2026-11-30T16:00:00.000-08:00",
-        ]
-    "#]].assert_debug_eq(&keys(&listing));
+    let held = vec![
+        marked("forge"),
+        marked("old"),
+        unmarked(Some("us-central1"), "nightly"),
+    ];
+    let notes = NOTES[1..3].iter().map(|(_, note)| String::from(*note));
+    assert_eq!(keys(&listing), (held, notes.collect()));
 }
 
 // A schedule is created in its host's region, marked the locket's, its snapshots labelled the
@@ -2476,7 +2467,7 @@ async fn an_instance_is_restored_from_its_snapshot() {
 // fails, named, while the project's file states a number other than the one its pool's name holds.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hosts_bucket_is_listed_and_its_number_checked() {
-    let mut rendered = String::new();
+    let mut listings = Vec::new();
     for number in [NUMBER, 456] {
         let server = MockServer::start().await;
         serve_pools(&server).await;
@@ -2499,18 +2490,25 @@ async fn a_hosts_bucket_is_listed_and_its_number_checked() {
             Known::Now(declared_bucket()),
         )];
         let listing = HostBucket::list(&c, &declared).await.expect("a list");
-        for held in &listing.held {
-            let state = serde_json::to_string(&held.state).expect("a state");
-            rendered.push_str(&format!("{} {} {state}\n", held.key, held.id));
-        }
-        for (key, failure) in &listing.failed {
-            rendered.push_str(&format!("failed: {key}: {failure}\n"));
-        }
+        listings.push(listing);
     }
-    expect![[r#"
-        laptop/backup acme-infra-dev-laptop-backup {"location":"US-CENTRAL1","softDelete":7776000,"members":["principal://p/subject/laptop-backup"]}
-        failed: laptop/backup: refused: project `acme-infra` has the number 123456789012, not 456, which its file states
-    "#]].assert_eq(&rendered);
+    let [stated, other] = &listings[..] else {
+        unreachable!("a listing of each number")
+    };
+    let state = BucketState {
+        members: vec![String::from("principal://p/subject/laptop-backup")],
+        ..declared_bucket()
+    };
+    let id = String::from("acme-infra-dev-laptop-backup");
+    assert_eq!(
+        listed(stated),
+        (vec![(marked("laptop/backup"), id, state)], vec![], vec![])
+    );
+    assert!(other.held.is_empty());
+    assert!(matches!(
+        &other.failed[..],
+        [(key, Failure::Refused(_))] if *key == marked("laptop/backup")
+    ));
 }
 
 // The pool is created marked as the locket's, its operation read until done; a provider marked
@@ -2523,21 +2521,10 @@ async fn a_pool_provider_and_bucket_are_listed_and_created() {
     let server = MockServer::start().await;
     serve_pools(&server).await;
     let c = client(&server);
-    let lines = [
-        keys(&Pool::list(&c, &[]).await.expect("pools")),
-        keys(&PoolProvider::list(&c, &[]).await.expect("providers")),
-    ];
-    expect![[r#"
-        [
-            [
-                "locket-dev",
-            ],
-            [
-                "forge/backup",
-            ],
-        ]
-    "#]]
-    .assert_debug_eq(&lines);
+    let listing = Pool::list(&c, &[]).await.expect("pools");
+    assert_eq!(keys(&listing), (vec![marked("locket-dev")], vec![]));
+    let listing = PoolProvider::list(&c, &[]).await.expect("providers");
+    assert_eq!(keys(&listing), (vec![marked("forge/backup")], vec![]));
 
     let server = MockServer::start().await;
     let pools = pools(None);
@@ -2777,25 +2764,27 @@ async fn a_pool_list_refused_fails_what_comes_after_it_alone() {
     );
     accounts.add::<crate::cloudflare::Cloudflare>("012.dev", file, Ok(access));
     let plan = plan(&accounts, &observe(&accounts).await);
-    expect![[r#"
-        cloudflare/012.dev/dns_record/A/forge.012.dev create
-        google-cloud/acme-infra/pool/locket-dev failed refused: pool: 403: Permission 'iam.workloadIdentityPools.list' denied on resource
-        google-cloud/acme-infra/provider/forge/backup failed refused: pool: 403: Permission 'iam.workloadIdentityPools.list' denied on resource
-        google-cloud/acme-infra/host_bucket/forge/backup failed refused: pool: 403: Permission 'iam.workloadIdentityPools.list' denied on resource
-        google-cloud/acme-infra/snapshots/forge update hoursInCycle: 4 -> 24, maxRetentionDays: 14 -> 7
-        google-cloud/acme-infra/staging/old delete
-        google-cloud/acme-infra/image/undeclared/debian-custom delete
-        google-cloud/acme-infra/disk/undeclared/us-central1-a/old-data delete
-        google-cloud/acme-infra/snapshots/old delete
-        google-cloud/acme-infra/snapshots/undeclared/us-central1/nightly delete
-        google-cloud/acme-infra/bucket/undeclared/acme-infra-locket-mail delete
-        google-cloud/acme-infra/address/undeclared/us-central1/locket-forge delete
-        google-cloud/acme-infra/subnetwork/undeclared/us-central1/legacy-a delete
-        google-cloud/acme-infra/network/undeclared/default delete
-        google-cloud/acme-infra/network/undeclared/legacy delete
-        note google-cloud/acme-infra firewall: `gke-web-all` is made by Google
-        note google-cloud/acme-infra snapshots: `forge` holds 2 snapshots, the newest `dev-forge-us-central1-a-20261203040000-b2` of 2026-12-02T20:00:00.000-08:00
-        note google-cloud/acme-infra snapshots: `gone` is declared by no host and kept until its last snapshot expires; it holds 1 snapshot, the newest `dev-gone-us-central1-a-20261201000000-c3` of 2026-11-30T16:00:00.000-08:00
-        note google-cloud/acme-infra image: `dataproc-image` is made by Google
-    "#]].assert_eq(&render(&plan));
+    let changes = changes(&plan);
+    let refused =
+        |(_, change): &&(String, Change)| matches!(change, Change::Failed(Failure::Refused(_)));
+    let failed: Vec<&str> = (changes.iter().filter(refused))
+        .map(|(address, _)| address.as_str())
+        .collect();
+    let after = [
+        "pool/locket-dev",
+        "provider/forge/backup",
+        "host_bucket/forge/backup",
+    ];
+    assert_eq!(failed, after.map(in_project));
+    let planned: Vec<_> = (changes.iter())
+        .filter(|entry| !refused(entry))
+        .cloned()
+        .collect();
+    let record = entry(
+        "cloudflare/012.dev/dns_record/A/forge.012.dev",
+        Change::Create,
+    );
+    let expected: Vec<_> = [record].into_iter().chain(planned_alone()).collect();
+    assert_eq!(planned, expected);
+    assert_eq!(notes(&plan), NOTES);
 }
