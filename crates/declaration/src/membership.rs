@@ -1,10 +1,9 @@
 //! [`Membership`], the locket a machine belongs to, and its [`Pinned`] identity.
 
-use std::io;
 use std::path::Path;
 use std::str::FromStr;
 
-use identity::{Id, Locket, Log, Name, RelayUrl, Root, Seed};
+use identity::{Id, Locket, Log, Name, RelayUrl, Root, Seed, file};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
@@ -106,16 +105,15 @@ impl Membership {
     /// [`Error::Io`] if the file cannot be read, and [`Error::Toml`] if it is not a membership.
     pub fn read(path: impl AsRef<Path>) -> Result<Option<Self>> {
         let path = path.as_ref();
-        match fs_err::read_to_string(path) {
-            Ok(text) => toml::from_str(&text)
-                .map(Some)
-                .map_err(|source| Error::Toml {
-                    path: path.to_owned(),
-                    source,
-                }),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error.into()),
-        }
+        let Some(text) = file::optional(fs_err::read_to_string(path))? else {
+            return Ok(None);
+        };
+        toml::from_str(&text)
+            .map(Some)
+            .map_err(|source| Error::Toml {
+                path: path.to_owned(),
+                source,
+            })
     }
 
     /// Returns the locket's name.

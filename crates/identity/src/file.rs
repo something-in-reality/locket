@@ -1,7 +1,8 @@
-//! Atomic file writes, and the directory of large temporary files ([`large_temporary_dir`]).
+//! Atomic file writes, an operation on a path that may be absent ([`optional`]), and the directory
+//! of large temporary files ([`large_temporary_dir`]).
 //!
-//! Each write fills a temporary file beside the path, syncs it, renames it over the path and syncs
-//! the directory. A reader, or the filesystem after a crash, sees the whole new file or the old
+//! Each write creates the path's missing directories, fills a temporary file beside the path,
+//! syncs it, renames it over the path and syncs the directory. A reader, or the filesystem after a crash, sees the whole new file or the old
 //! one.
 
 use std::ffi::OsString;
@@ -45,6 +46,27 @@ pub fn create_new<E: From<io::Error>>(
     written(path.as_ref(), mode, empty, fill, |file, path| {
         file.persist_noclobber(path)
     })
+}
+
+/// Returns the result of an operation on a path, `None` where the path does not exist.
+///
+/// # Errors
+///
+/// The operation's error, unless of kind [`NotFound`](io::ErrorKind::NotFound).
+///
+/// # Examples
+///
+/// ```
+/// use identity::file;
+///
+/// assert_eq!(file::optional(fs_err::read("/nonexistent"))?, None);
+/// # Ok::<(), std::io::Error>(())
+/// ```
+pub fn optional<T>(result: io::Result<T>) -> io::Result<Option<T>> {
+    match result {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        result => result.map(Some),
+    }
 }
 
 /// Writes a new file at `path` with `mode` as a copy of `from`, which `fill` then changes.
@@ -114,8 +136,8 @@ fn large_temporary_in(tmpdir: Option<OsString>) -> PathBuf {
         .map_or_else(|| PathBuf::from("/var/tmp"), PathBuf::from)
 }
 
-/// Writes `path` atomically: creates a temporary file beside it with `create`, sets `mode`,
-/// fills and syncs it, `persist`s it at `path` and syncs the directory.
+/// Writes `path` atomically: creates its directory and a temporary file beside it with `create`,
+/// sets `mode`, fills and syncs it, `persist`s it at `path` and syncs the directory.
 fn written<E: From<io::Error>>(
     path: &Path,
     mode: u32,
@@ -127,6 +149,7 @@ fn written<E: From<io::Error>>(
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
+    fs::create_dir_all(directory)?;
     let mut file = tempfile::Builder::new().make_in(directory, create)?;
     file.as_file()
         .set_permissions(Permissions::from_mode(mode))?;

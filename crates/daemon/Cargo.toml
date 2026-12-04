@@ -17,8 +17,6 @@ test-utils = []
 anyhow.workspace = true
 # The apps a host runs, handed the log's records.
 app.workspace = true
-# The waits after a task's failed run, and before an app is handed a record again.
-backon.workspace = true
 # `locket daemon` and `locket switch`, which the binary's command line flattens.
 clap.workspace = true
 # Each signing key the host derives, written as PKCS#8 PEM.

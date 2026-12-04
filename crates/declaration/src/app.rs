@@ -54,15 +54,7 @@ impl TryFrom<String> for AppName {
     type Error = Error;
 
     fn try_from(text: String) -> Result<Self> {
-        match Name::try_from(text) {
-            Ok(name) => Ok(AppName(name)),
-            Err(identity::Error::Value { found, .. }) => Err(Error::value(
-                "an app's name, a file `apps/<app>.nix`: lowercase letters, digits and `-`, \
-                 beginning and ending with a letter or digit, at most 63 characters",
-                found,
-            )),
-            Err(error) => Err(error.into()),
-        }
+        Ok(AppName(Name::try_from(text)?))
     }
 }
 

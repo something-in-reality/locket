@@ -15,7 +15,7 @@ use nix::{
 use protocol::process::{SecretName, Secrets};
 use serde::Deserialize;
 
-use crate::configuration::{Configuration, LocketConfiguration};
+use crate::configuration::{self, Configuration, LocketConfiguration};
 use crate::error::{Error, Result};
 use crate::image::Image;
 use crate::inputs::{self, Directory};
@@ -286,10 +286,13 @@ fn systems(
     for host in declaration.hosts() {
         let state_version = &state_versions[host.name()];
         let configuration = Configuration::host(declaration, host, state_version.clone());
-        hosts.insert(host.name().as_str().into(), file(configuration.to_string()));
+        hosts.insert(
+            host.name().as_str().into(),
+            file(configuration::render(&configuration)),
+        );
         let configuration = Configuration::base(host.platform(), state_version.clone());
         let name = base(host.platform(), state_version);
-        bases.insert(name.into(), file(configuration.to_string()));
+        bases.insert(name.into(), file(configuration::render(&configuration)));
     }
     let mut entries = locked;
     entries.insert(
@@ -298,7 +301,9 @@ fn systems(
     );
     entries.insert(
         OsString::from(LOCKET_OUTPUT),
-        file(LocketConfiguration::new(declaration).to_string()),
+        file(configuration::render(&LocketConfiguration::new(
+            declaration,
+        ))),
     );
     entries.insert(OsString::from(HOSTS), FileSystemObject::Directory(hosts));
     entries.insert(OsString::from(BASES), FileSystemObject::Directory(bases));

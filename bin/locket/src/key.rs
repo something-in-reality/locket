@@ -90,12 +90,6 @@ fn restore(path: &Path, terminal: Option<rpassword::Config>) -> Result<()> {
         terminal,
     )?);
     let key = Seed::<Root>::from_words(&typed).context("failed to read the words")?;
-    if let Some(parent) = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
-        fs_err::create_dir_all(parent)?;
-    }
     key.write_new(path)
         .with_context(|| format!("failed to write the key at `{}`", path.display()))?;
     eprintln!("restored the key at {}", path.display());

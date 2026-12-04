@@ -1,12 +1,12 @@
 //! [`Task`]: a long-running task of the process, its name, its run and its [`Restart`], as a
 //! supervisor's child specification states them; [`Supervisor`], which runs the process's tasks
-//! in one set and restarts each as its policy says; [`Backoff`], the waits after a failed run; and
-//! [`Ended`], the end of a fold a task reads, which no restart recovers.
+//! in one set and restarts each as its policy says, a failed run after a [`Backoff`] up to
+//! [`LONGEST`]; and [`Ended`], the end of a fold a task reads, which no restart recovers.
 
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use backon::{BackoffBuilder as _, ExponentialBackoff, ExponentialBuilder};
+use identity::Backoff;
 use protocol::Folds;
 use tokio::task::{JoinError, JoinSet};
 use tracing::{debug, info, warn};
@@ -14,7 +14,7 @@ use tracing::{debug, info, warn};
 use super::transient;
 
 /// The longest wait after a failed run.
-const LONGEST: Duration = Duration::from_hours(1);
+pub(crate) const LONGEST: Duration = Duration::from_hours(1);
 
 /// What the supervisor does once a task's run ends, as systemd's `Restart=` states it for a unit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,7 +152,7 @@ async fn supervise<T: Task>(mut task: T, mut folds: Folds, first: Duration) -> R
     if T::RESTART == Restart::No {
         return task.run(&mut folds).await;
     }
-    let mut backoff = Backoff::new(first);
+    let mut backoff = Backoff::new(first, LONGEST);
     loop {
         let Err(error) = task.run(&mut folds).await else {
             backoff.reset();
@@ -171,36 +171,6 @@ async fn supervise<T: Task>(mut task: T, mut folds: Folds, first: Duration) -> R
             () = tokio::time::sleep(wait) => {}
             () = task.reload() => info!(task = T::NAME, "reloaded"),
         }
-    }
-}
-
-/// The waits after the next failed runs: from the first, doubling up to [`LONGEST`], without
-/// end.
-#[derive(Debug)]
-pub(crate) struct Backoff {
-    first: Duration,
-    waits: ExponentialBackoff,
-}
-
-impl Backoff {
-    /// Returns the waits from `first` ([`crate::platform::Platform::backoff`]).
-    pub(crate) fn new(first: Duration) -> Self {
-        let waits = ExponentialBuilder::new()
-            .with_min_delay(first)
-            .with_max_delay(LONGEST)
-            .without_max_times()
-            .build();
-        Backoff { first, waits }
-    }
-
-    /// Returns the next wait.
-    pub(crate) fn next(&mut self) -> Duration {
-        self.waits.next().expect("the backoff has no limit")
-    }
-
-    /// Starts the waits again from the first.
-    pub(crate) fn reset(&mut self) {
-        *self = Backoff::new(self.first);
     }
 }
 

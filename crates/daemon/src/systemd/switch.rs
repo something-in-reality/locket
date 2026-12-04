@@ -45,6 +45,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use identity::file;
 use nix::{Profile, StorePath, System};
 use protocol::persistence::{Layout, Persistence, VOLATILE};
 use tokio::process::Command;
@@ -304,11 +305,8 @@ fn checked(host: &impl Activation, running: &Path, system: &Path) -> Result<bool
 /// The file failing to read or to parse.
 pub(crate) fn layout(system: &Path) -> Result<Layout> {
     let path = system.join(CONFIGURATION);
-    let text = match fs_err::read_to_string(&path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(Layout::default());
-        }
-        read => read?,
+    let Some(text) = file::optional(fs_err::read_to_string(&path))? else {
+        return Ok(Layout::default());
     };
     serde_json::from_str(&text)
         .with_context(|| format!("failed to read the layout of `{}`", path.display()))
@@ -323,13 +321,11 @@ pub(crate) fn layout(system: &Path) -> Result<Layout> {
 /// A directory failing to read.
 pub(crate) fn entries(root: &Path) -> Result<Vec<PathBuf>> {
     let listed = |directory: &Path| -> Result<Vec<PathBuf>> {
-        match fs_err::read_dir(directory) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-            read => read?
-                .map(|entry| Ok(entry?.path()))
-                .collect::<std::io::Result<_>>()
-                .map_err(Into::into),
-        }
+        file::optional(fs_err::read_dir(directory))?
+            .into_iter()
+            .flatten()
+            .map(|entry| Ok(entry?.path()))
+            .collect()
     };
     let mut entries = Vec::new();
     for home in listed(&root.join("home"))? {
@@ -1090,7 +1086,7 @@ mod tests {
               error: failed to switch back to `/nix/store/00000000000000000000000000000000-stuck`: `stuck test` exited with 1: `new test` exited with 1
               recorded: `new test` exited with 1
             the failure is unrecorded
-              error: failed to record the failure: Not a directory (os error 20): `new test` exited with 1
+              error: failed to record the failure: File exists (os error 17): `new test` exited with 1
         "#]].assert_eq(&rendered);
     }
 }

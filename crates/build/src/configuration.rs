@@ -13,7 +13,7 @@ use nix::Platform;
 use protocol::process::{File, Gateway, Process, RekeyedSecret, Route, Secrets};
 use serde::Serialize;
 
-use crate::builder;
+use crate::{builder, image};
 
 /// The directory of a hypervisor's guests, which the hypervisor's system creates at activation:
 /// each guest's own directory, `<name>/`, and its configuration, `<name>.toml`.
@@ -24,7 +24,7 @@ pub const GUESTS: &str = "/var/lib/locket/guests";
 /// guest's service.
 #[must_use]
 pub fn disk(name: &Name) -> PathBuf {
-    Path::new(GUESTS).join(name.as_str()).join("disk.raw")
+    Path::new(GUESTS).join(name.as_str()).join(image::DISK)
 }
 
 /// What `lib.compose` reads of one host, the option tree `locket`: its name, its platform, its
@@ -297,14 +297,6 @@ impl Configuration {
     }
 }
 
-impl std::fmt::Display for Configuration {
-    /// Writes the configuration as TOML.
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let text = toml::to_string(self).map_err(|_| std::fmt::Error)?;
-        f.write_str(&text)
-    }
-}
-
 /// What `lib.locket` reads of the locket, rendered as TOML: the parts of the modules
 /// `[locket] modules` lists, whose `locket` module states what the locket holds beside its hosts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -322,12 +314,9 @@ impl<'a> LocketConfiguration<'a> {
     }
 }
 
-impl std::fmt::Display for LocketConfiguration<'_> {
-    /// Writes the configuration as TOML.
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let text = toml::to_string(self).map_err(|_| std::fmt::Error)?;
-        f.write_str(&text)
-    }
+/// Returns `configuration`, a [`Configuration`] or a [`LocketConfiguration`], as TOML.
+pub(crate) fn render(configuration: &impl Serialize) -> String {
+    toml::to_string(configuration).expect("a configuration serializes as TOML")
 }
 
 #[cfg(test)]
@@ -348,7 +337,7 @@ mod tests {
     /// Holds `configuration` to the committed rendering `name` in `dir`; `BLESS=1` rewrites it.
     fn known(dir: &Path, name: &str, configuration: &Configuration) {
         let path = dir.join(format!("{name}.toml"));
-        let rendered = configuration.to_string();
+        let rendered = render(configuration);
         if std::env::var_os("BLESS").is_some() {
             fs::create_dir_all(dir).expect("the directory");
             fs::write(&path, &rendered).expect("blessing");
@@ -386,7 +375,7 @@ mod tests {
         for host in declaration.hosts() {
             let configuration = Configuration::host(&declaration, host, stated(host));
             known(&renderings(), host.name().as_str(), &configuration);
-            let rendered: toml::Table = configuration.to_string().parse().expect("a document");
+            let rendered: toml::Table = render(&configuration).parse().expect("a document");
             let membership = rendered["membership"].clone().try_into::<Membership>();
             assert_eq!(membership.expect("a membership"), declaration.membership());
         }
@@ -457,11 +446,11 @@ mod tests {
         assert_eq!(&gateway.hosts, declaration.topology().hosts());
         assert_eq!(process(&declaration, host("dev-5")).gateway, None);
         let rendered = Configuration::host(&declaration, host("edge"), stated(host("edge")));
-        let rendered: toml::Table = rendered.to_string().parse().expect("a document");
+        let rendered: toml::Table = render(&rendered).parse().expect("a document");
         let hosts = &rendered["process"]["gateway"]["routes"]["example.org"]["hosts"];
         assert_eq!(hosts.as_array().map(Vec::len), Some(2), "{rendered}");
         let rendered = Configuration::host(&declaration, host("dev-5"), stated(host("dev-5")));
-        let rendered: toml::Table = rendered.to_string().parse().expect("a document");
+        let rendered: toml::Table = render(&rendered).parse().expect("a document");
         let apps: toml::Table = "[site]\ndomain = \"example.org\"\n\n[idle]\n"
             .parse()
             .expect("a table");
@@ -534,7 +523,7 @@ mod tests {
             .host(&"laptop".parse().expect("a name"))
             .expect("the host");
         let rendered = Configuration::host(&declaration, laptop, stated(laptop));
-        let rendered: toml::Table = rendered.to_string().parse().expect("a document");
+        let rendered: toml::Table = render(&rendered).parse().expect("a document");
         assert_eq!(
             rendered["guests"][0]["nested-virtualization"],
             toml::Value::Boolean(true)

@@ -14,7 +14,6 @@ workspace = true
 server = ["dep:fjall", "dep:getrandom"]
 
 [dependencies]
-backon.workspace = true
 fjall = { workspace = true, optional = true }
 futures-util.workspace = true
 # The log's id, minted when its store is created.

@@ -26,11 +26,8 @@ use protocol::admission::{self, Admission};
 use tokio::sync::watch;
 use tracing::{debug, info};
 
-use crate::platform::{Bound, Platform};
+use crate::platform::{Bound, LOG, Platform};
 use crate::tasks::supervisor::{Restart, Task};
-
-/// The log's store in the state directory.
-pub(crate) const LOG: &str = "log";
 
 /// Where a process that holds the log's seed starts with the log ([`start`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

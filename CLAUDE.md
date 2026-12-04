@@ -38,7 +38,7 @@ the log's folds.
 In dependency order:
 
 ```
-crates/identity/      seeds, ids, names, sealing, the credential, the persisted Format, Report
+crates/identity/      seeds, ids, names, sealing, the credential, the persisted Format, Report, Backoff
 crates/ssh/           SSH over a stream: keys a seed derives, sshd per connection, the client session
 crates/nix/           the nix daemon's protocol, evaluation, flakes, profiles, a Mac's switch
 crates/log/           the log's client (writer and fold) and its server on fjall

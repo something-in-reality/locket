@@ -22,7 +22,7 @@ use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
 use crate::install::Installer;
-use crate::platform::{Bound, Platform};
+use crate::platform::{BLOBS, Bound, GATEWAY, Platform, SSH};
 use crate::relay::Follow;
 use crate::seat::{Seat, Seated};
 use crate::secrets;
@@ -49,12 +49,6 @@ impl Task for Gateway {
         match gateway.serve(bound).await {}
     }
 }
-
-/// The directory of ssh's server in the state directory.
-pub(crate) const SSH: &str = "ssh";
-
-/// The directory of the gateway's certificates and ACME account in the state directory.
-const GATEWAY: &str = "gateway";
 
 /// The events the process logs, and on NixOS forwards to the `diagnostic` topic, unless
 /// `RUST_LOG` names others: those at `info` and above, of QUIC's state machine and iroh's router
@@ -175,7 +169,7 @@ pub async fn serve(
             .map(object::Bucket::open)
             .transpose();
         let bucket = bucket.context("failed to open the bucket")?;
-        let store = Store::open(state.join("blobs"), &endpoint, bucket).await?;
+        let store = Store::open(state.join(BLOBS), &endpoint, bucket).await?;
         router = router.accept(object::ALPN, store.clone());
         Some(store)
     } else {
@@ -213,7 +207,7 @@ pub async fn serve(
     let blobs = match &store {
         Some(store) => Some(store.clone()),
         None if !handlers.is_empty() => {
-            let blobs = Store::open(state.join("blobs"), &endpoint, None).await?;
+            let blobs = Store::open(state.join(BLOBS), &endpoint, None).await?;
             router = router.accept(object::ALPN, blobs.clone());
             Some(blobs)
         }

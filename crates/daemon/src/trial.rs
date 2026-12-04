@@ -9,16 +9,12 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Result;
-use identity::Format;
+use identity::{Format, file};
 use nix::System;
 use protocol::Status;
 use serde::{Deserialize, Serialize};
 
-/// The file in the state directory that holds the trial.
-const FILE: &str = "trial";
-
-/// The file in the state directory that holds why the host's process has not confirmed the trial.
-const REASON: &str = "unconfirmed";
+use crate::platform::{TRIAL, UNCONFIRMED};
 
 /// How often a switch reads the trial for its next phase, and converge asks whether the switch
 /// still runs.
@@ -92,11 +88,7 @@ impl Trial {
 ///
 /// The file failing to read.
 pub(crate) fn read(state: &Path) -> Result<Option<Vec<u8>>> {
-    match fs_err::read(state.join(FILE)) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.into()),
-    }
+    Ok(file::optional(fs_err::read(state.join(TRIAL)))?)
 }
 
 /// Returns the trial `state` records, if any.
@@ -115,7 +107,7 @@ pub(crate) fn recorded(state: &Path) -> Result<Option<Trial>> {
 ///
 /// The file failing to write.
 pub(crate) fn record(state: &Path, trial: &Trial) -> Result<()> {
-    identity::file::write(state.join(FILE), 0o600, |file| {
+    file::write(state.join(TRIAL), 0o600, |file| {
         file.write_all(&trial.encode())
     })?;
     Ok(())
@@ -127,10 +119,8 @@ pub(crate) fn record(state: &Path, trial: &Trial) -> Result<()> {
 ///
 /// A file failing to be removed.
 pub(crate) fn remove(state: &Path) -> Result<()> {
-    match fs_err::remove_file(state.join(FILE)) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
-        _ => remove_reason(state),
-    }
+    file::optional(fs_err::remove_file(state.join(TRIAL)))?;
+    remove_reason(state)
 }
 
 /// Records `reason` as why the host's process has not confirmed the trial `state` records,
@@ -140,7 +130,7 @@ pub(crate) fn remove(state: &Path) -> Result<()> {
 ///
 /// The file failing to write.
 pub(crate) fn record_reason(state: &Path, reason: &str) -> Result<()> {
-    identity::file::write(state.join(REASON), 0o600, |file| {
+    file::write(state.join(UNCONFIRMED), 0o600, |file| {
         file.write_all(reason.as_bytes())
     })?;
     Ok(())
@@ -153,11 +143,8 @@ pub(crate) fn record_reason(state: &Path, reason: &str) -> Result<()> {
 ///
 /// The file failing to read.
 pub(crate) fn reason(state: &Path) -> Result<Option<String>> {
-    match fs_err::read(state.join(REASON)) {
-        Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.into()),
-    }
+    let reason = file::optional(fs_err::read(state.join(UNCONFIRMED)))?;
+    Ok(reason.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
 }
 
 /// Removes why the host's process has not confirmed a trial.
@@ -166,10 +153,8 @@ pub(crate) fn reason(state: &Path) -> Result<Option<String>> {
 ///
 /// The file failing to be removed.
 pub(crate) fn remove_reason(state: &Path) -> Result<()> {
-    match fs_err::remove_file(state.join(REASON)) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
-        _ => Ok(()),
-    }
+    file::optional(fs_err::remove_file(state.join(UNCONFIRMED)))?;
+    Ok(())
 }
 
 #[cfg(test)]

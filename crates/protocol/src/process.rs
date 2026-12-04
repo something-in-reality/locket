@@ -149,9 +149,17 @@ impl Secrets {
 /// A secret a host's services read, by where the host has it from.
 ///
 /// serde writes a sealed secret as the table `{ sealed = <secret> }` and a derived one as its
-/// kind, `"derived"`, `"ed25519"` or `"p256"`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// kind, `"derived"`, `"ed25519"` or `"p256"`. Its kind alone is a [`SecretKind`], as
+/// `systemd.services.<unit>.secrets` states it, which serde writes as `sealed`, `derived`,
+/// `ed25519` or `p256`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, strum::EnumDiscriminants)]
 #[serde(rename_all = "kebab-case")]
+#[strum_discriminants(
+    name(SecretKind),
+    derive(PartialOrd, Ord, Hash, Serialize, Deserialize),
+    serde(rename_all = "kebab-case"),
+    doc = "The kind of a [`Secret`]."
+)]
 pub enum Secret {
     /// A sealed secret, rekeyed for the host.
     Sealed(RekeyedSecret),
@@ -160,22 +168,6 @@ pub enum Secret {
     /// An Ed25519 signing key the host derives from its seed ([`identity::Seed::ed25519_key`]).
     Ed25519,
     /// A P-256 ECDSA signing key the host derives from its seed ([`identity::Seed::p256_key`]).
-    P256,
-}
-
-/// The kind of a secret a host's services read, as `systemd.services.<unit>.secrets` states it.
-///
-/// serde writes it as `sealed`, `derived`, `ed25519` or `p256`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum SecretKind {
-    /// A sealed file.
-    Sealed,
-    /// A secret derived from the host's seed.
-    Derived,
-    /// An Ed25519 signing key derived from the host's seed.
-    Ed25519,
-    /// A P-256 ECDSA signing key derived from the host's seed.
     P256,
 }
 

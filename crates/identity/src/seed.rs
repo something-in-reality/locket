@@ -6,11 +6,11 @@ use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
 use ed25519_dalek::SigningKey;
-use fs_err::os::unix::fs::OpenOptionsExt as _;
 use iroh_base::{EndpointId, SecretKey, Signature};
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result, Words};
+use crate::file;
 use crate::id::{self, Id};
 use crate::level::{Host, Level, Locket, Log, Parent, Root};
 use crate::name::Name;
@@ -472,22 +472,10 @@ impl Seed<Root> {
     /// [`Error::Io`] if the file cannot be written, of kind
     /// [`AlreadyExists`](std::io::ErrorKind::AlreadyExists) if a file exists at `path`.
     pub fn write_new(&self, path: impl AsRef<Path>) -> Result<()> {
-        let path = path.as_ref();
         let mut text = Zeroizing::new([b'\n'; 65]);
         hex::encode_to_slice(self.as_bytes(), &mut text[..64])
             .expect("32 bytes encode to 64 hex characters");
-        let mut file = fs_err::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(path)?;
-        file.write_all(text.as_slice())?;
-        file.sync_all()?;
-        let directory = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        fs_err::File::open(directory)?.sync_all()?;
+        file::create_new(path, 0o600, |file| file.write_all(text.as_slice()))?;
         Ok(())
     }
 

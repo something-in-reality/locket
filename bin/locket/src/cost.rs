@@ -11,7 +11,7 @@ use std::process::ExitCode;
 use anstream::print;
 use anyhow::{Context as _, Result, anyhow};
 use declaration::google_cloud::Project;
-use declaration::{ACCOUNTS, Machine};
+use declaration::{GOOGLE_CLOUD, Machine};
 use identity::{Name, Root, Seed};
 use provision::engine::Provider as _;
 use provision::google_cloud::{Cost, GoogleCloud};
@@ -91,9 +91,8 @@ async fn costs(
             "no Google Cloud project to read",
             format!(
                 "run a host in one, or name a project's billing export as \
-                 `billing-export = \"<project>.<dataset>\"` in \
-                 `{ACCOUNTS}/{}/<project>.toml`",
-                GoogleCloud::NAME
+                 `billing-export = \"<project>.<dataset>\"` in `{}`",
+                declaration::account(GOOGLE_CLOUD, "<project>").display()
             ),
         )
         .into());
@@ -126,12 +125,13 @@ fn report(costs: &BTreeMap<String, Option<Result<Cost, Failure>>>) -> (String, V
                     .context(format!("failed to read the cost of project `{project}`")),
             ),
             None => {
-                let file = format!("{ACCOUNTS}/{}/{project}.toml", GoogleCloud::NAME);
+                let file = declaration::account(GOOGLE_CLOUD, project);
                 let help = anstyle::Style::new().bold();
                 text += &heading;
                 text += &format!(
                     "  no billing export\n  {help}help:{help:#} name it as \
-                     `billing-export = \"<project>.<dataset>\"` in `{file}`\n"
+                     `billing-export = \"<project>.<dataset>\"` in `{}`\n",
+                    file.display()
                 );
             }
         }

@@ -4,12 +4,14 @@
 //! and never replaces one. `locket new app <NAME>` writes an app's repository at `./<NAME>`, from
 //! `crates/app/template/`.
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context as _, Result, bail, ensure};
 use declaration::{CHAIN, LOCKET};
 use identity::{Name, Root, Seed};
+use protocol::app::PACKAGE;
 
 use crate::settings::{self, Settings};
 
@@ -89,7 +91,7 @@ fn create(start: &Path, name: Option<Name>, key: &Path) -> Result<()> {
             self::key(key)?;
         }
         New::Chained(top, name) => {
-            let file = Path::new(CHAIN).join(format!("{name}.toml"));
+            let file = declaration::chained(&name);
             write(&top.join(&file), &template(None))?;
             eprintln!("wrote {} for locket `{name}`", file.display());
             self::key(key)?;
@@ -175,7 +177,7 @@ pub(crate) fn app(settings: &Settings, name: &Name) -> Result<()> {
 fn write_app(start: &Path, name: &Name) -> Result<PathBuf> {
     ensure!(
         protocol::app::is_namespace(name),
-        "app `{name}` is no WIT namespace, which its package `{name}:topics` needs: each word \
+        "app `{name}` is no WIT namespace, which its package `{name}:{PACKAGE}` needs: each word \
          between `-` starts with a letter"
     );
     if let Some(top) = settings::nearest(start) {
@@ -221,7 +223,7 @@ fn chain(top: &Path) -> Result<(PathBuf, PathBuf)> {
         .expect("a directory holding locket.toml holds one locket");
     let dir = top.join(CHAIN);
     fs_err::create_dir(&dir)?;
-    let moved = Path::new(CHAIN).join(format!("{name}.toml"));
+    let moved = declaration::chained(&name);
     fs_err::rename(&file, top.join(&moved))?;
     let lock = declaration::lock(&file);
     if lock.exists() {
@@ -232,14 +234,7 @@ fn chain(top: &Path) -> Result<(PathBuf, PathBuf)> {
 
 /// Writes `contents` to a new file at `path`, refusing one already there.
 fn write(path: &Path, contents: &str) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        fs_err::create_dir_all(parent)?;
-    }
-    let mut file = fs_err::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)?;
-    std::io::Write::write_all(&mut file, contents.as_bytes())
+    identity::file::create_new(path, 0o644, |file| file.write_all(contents.as_bytes()))
         .with_context(|| format!("failed to write `{}`", path.display()))
 }
 
@@ -251,12 +246,6 @@ fn key(path: &Path) -> Result<Option<Seed<Root>>> {
         .with_context(|| format!("failed to read `{}`", path.display()))?
     {
         return Ok(None);
-    }
-    if let Some(parent) = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
-        fs_err::create_dir_all(parent)?;
     }
     let key = Seed::<Root>::create_new(path)
         .with_context(|| format!("failed to create the key at `{}`", path.display()))?;

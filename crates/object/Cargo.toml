@@ -10,8 +10,6 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-# The waits before a failed upload is tried again.
-backon.workspace = true
 # A blob read in parts and written to the bucket.
 bytes.workspace = true
 futures-util.workspace = true

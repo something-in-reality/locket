@@ -210,12 +210,14 @@ mod secret;
 mod tree;
 mod unnamed;
 
-pub use accounts::{ACCOUNTS, Accounts, accounts, public, unknown_project};
+pub use accounts::{
+    ACCOUNTS, Accounts, CLOUDFLARE, GOOGLE_CLOUD, account, accounts, public, unknown_project,
+};
 pub use app::{APPS, App, AppName};
 pub use error::{Error, Result};
 pub use host::{Class, Cloud, Declared, Guest, Host, Machine, StateVersion};
 pub use locket::Locket;
-pub use manifest::{CHAIN, LOCKET, hosts, lock, lockets};
+pub use manifest::{CHAIN, LOCKET, chained, hosts, lock, lockets};
 pub use membership::{MEMBERSHIP, Membership, Pinned};
 pub use requirements::Requirements;
 pub use role::{Definition, Role};

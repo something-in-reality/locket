@@ -7,13 +7,13 @@ use std::path::{Path, PathBuf};
 
 use nix::FileSystemObject;
 
-use crate::accounts::{ACCOUNTS, GOOGLE_CLOUD};
+use crate::accounts::{GOOGLE_CLOUD, account};
 use crate::app::AppName;
 use crate::error::{Error, Result};
 use crate::host::Machine;
 use crate::locket::Locket;
-use crate::manifest::{CHAIN, Document, LOCKET, MANIFEST};
-use crate::secret::TOKEN;
+use crate::manifest::{self, Document};
+use crate::secret::Secret;
 use crate::tree::{self, Import, Root};
 
 impl Locket {
@@ -28,6 +28,7 @@ impl Locket {
     /// What [`Document::parse`] returns for a locket file of the chain.
     pub fn unnamed(&self) -> Result<Vec<PathBuf>> {
         let documents = documents(self.directory())?;
+        let token = PathBuf::from(Secret::token(GOOGLE_CLOUD).to_string());
         let hosts: Vec<_> = documents
             .iter()
             .flat_map(|document| document.hosts.values())
@@ -48,11 +49,7 @@ impl Locket {
                     let apps = host.apps.iter().map(AppName::path);
                     let accounts = match &host.machine {
                         Machine::Cloud(cloud) => {
-                            let provider = Path::new(ACCOUNTS).join(GOOGLE_CLOUD);
-                            vec![
-                                provider.join(format!("{}.toml", cloud.project())),
-                                provider.join(TOKEN),
-                            ]
+                            vec![account(GOOGLE_CLOUD, cloud.project()), token.clone()]
                         }
                         Machine::Own(_) | Machine::Guest(_) => Vec::new(),
                     };
@@ -69,11 +66,12 @@ impl Locket {
             entries(self.directory(), root).map(move |name| root.join(name))
         });
         let apps = self.apps().keys().map(AppName::path);
-        let projects = Path::new(ACCOUNTS).join(GOOGLE_CLOUD);
-        let projects = entries(self.directory(), &projects).map(|name| projects.join(name));
+        let projects = (self.projects().keys()).map(|project| account(GOOGLE_CLOUD, project));
+        let held = tree::within(self.directory(), &token).map(|_| token.clone());
         Ok(folders
             .chain(apps)
             .chain(projects)
+            .chain(held)
             .filter_map(named)
             .collect())
     }
@@ -92,27 +90,20 @@ fn entries<'a>(directory: &'a FileSystemObject, path: &Path) -> impl Iterator<It
 /// Returns the file of each locket of `directory`: `locket.toml`, or each `chain/<name>.toml`,
 /// parsed.
 fn documents(directory: &FileSystemObject) -> Result<Vec<Document>> {
-    let single = Path::new(LOCKET);
-    let files: Vec<(PathBuf, &[u8])> = match tree::within(directory, single) {
-        Some(FileSystemObject::Regular { contents, .. }) => vec![(single.to_owned(), contents)],
-        _ => match tree::within(directory, Path::new(CHAIN)) {
-            Some(FileSystemObject::Directory(entries)) => entries
-                .iter()
-                .filter_map(|(name, object)| match object {
-                    FileSystemObject::Regular { contents, .. }
-                        if Path::new(name).extension().is_some_and(|e| e == MANIFEST) =>
-                    {
-                        Some((Path::new(CHAIN).join(name), contents.as_slice()))
-                    }
-                    _ => None,
-                })
-                .collect(),
-            _ => Vec::new(),
-        },
+    let regular = |path: &Path| match tree::within(directory, path) {
+        Some(FileSystemObject::Regular { contents, .. }) => Some(contents),
+        _ => None,
     };
-    files
+    let listed = |path: &Path| {
+        Ok(match tree::within(directory, path) {
+            Some(FileSystemObject::Directory(entries)) => entries.keys().cloned().collect(),
+            _ => Vec::new(),
+        })
+    };
+    manifest::files(|path| regular(path).is_some(), listed)?
         .into_iter()
-        .map(|(path, contents)| {
+        .map(|path| {
+            let contents = regular(&path).expect("a locket's file is a regular file");
             let text = std::str::from_utf8(contents).map_err(|_| {
                 Error::declared(format!("invalid locket file `{}`", path.display()))
             })?;

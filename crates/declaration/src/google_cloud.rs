@@ -8,6 +8,7 @@ use std::ops::RangeInclusive;
 use std::str::FromStr;
 
 use jiff::{SignedDuration, Span, SpanRelativeTo};
+use nix::Platform;
 use serde::{Deserialize, Deserializer};
 
 use crate::error::Error;
@@ -402,6 +403,16 @@ pub enum Architecture {
     #[strum(serialize = "X86_64")]
     #[serde(rename = "X86_64")]
     X86_64,
+}
+
+impl From<Platform> for Architecture {
+    /// Returns the architecture of `platform`'s processor.
+    fn from(platform: Platform) -> Self {
+        match platform {
+            Platform::Aarch64Linux | Platform::Aarch64Darwin => Architecture::Arm64,
+            Platform::X86_64Linux | Platform::X86_64Darwin => Architecture::X86_64,
+        }
+    }
 }
 
 #[cfg(test)]

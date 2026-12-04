@@ -7,8 +7,7 @@ use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use backon::{BackoffBuilder as _, ExponentialBackoff, ExponentialBuilder};
-use identity::{EndpointId, Format, Id, Report};
+use identity::{Backoff, EndpointId, Format, Id, Report};
 use iroh::Endpoint;
 use irpc::channel::mpsc;
 use tokio::sync::watch;
@@ -34,10 +33,8 @@ const BUFFER: usize = 64;
 pub const ANSWER: Duration = Duration::from_secs(30);
 
 /// The waits before each reconnect: from 100 ms, doubling up to 30 s, without end.
-pub(crate) const BACKOFF: ExponentialBuilder = ExponentialBuilder::new()
-    .with_min_delay(Duration::from_millis(100))
-    .with_max_delay(Duration::from_secs(30))
-    .without_max_times();
+pub(crate) const BACKOFF: Backoff =
+    Backoff::new(Duration::from_millis(100), Duration::from_secs(30));
 
 /// A log server's client, dialled with this endpoint on the log's ALPNs.
 ///
@@ -415,7 +412,7 @@ impl Writer {
             .puts
             .first()
             .map_or(Cow::Borrowed(""), |put| put.topic.clone());
-        let mut backoff = BACKOFF.build();
+        let mut backoff = BACKOFF;
         let committed = async {
             loop {
                 if let Some(committed) = self.send(batch).await {
@@ -521,7 +518,7 @@ struct Subscription {
     from: Offset,
     log: Option<u128>,
     items: Option<mpsc::Receiver<Item>>,
-    backoff: ExponentialBackoff,
+    backoff: Backoff,
     live: bool,
 }
 
@@ -538,7 +535,7 @@ impl Subscription {
             from: log.from,
             log: None,
             items: None,
-            backoff: BACKOFF.build(),
+            backoff: BACKOFF,
             live: false,
         }
     }
@@ -569,7 +566,7 @@ impl Subscription {
     /// its waits keep doubling.
     fn answered(&mut self) {
         self.outage.answered();
-        self.backoff = BACKOFF.build();
+        self.backoff = BACKOFF;
     }
 
     /// Receives the next event, subscribing again after the last record when the stream ends.
@@ -704,8 +701,8 @@ async fn within<F: Future>(
 }
 
 /// Waits the next delay of `backoff`, or `due` when it is sooner.
-async fn wait(backoff: &mut ExponentialBackoff, due: Option<Duration>) {
-    let delay = backoff.next().expect("the backoff has no limit");
+async fn wait(backoff: &mut Backoff, due: Option<Duration>) {
+    let delay = backoff.next();
     tokio::time::sleep(due.map_or(delay, |due| delay.min(due))).await;
 }
 

@@ -1,9 +1,10 @@
 //! [`Manifest`], a locket's file parsed and validated, and where a locket's files are.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-use identity::{Name, RelayUrl};
+use identity::{Name, RelayUrl, file};
 use nix::{FileSystemObject, FlakeRef, Platform};
 use serde::de::{Error as _, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -20,7 +21,7 @@ pub const LOCKET: &str = "locket.toml";
 pub const CHAIN: &str = "chain";
 
 /// The extension of a locket's file, which its owner writes.
-pub(crate) const MANIFEST: &str = "toml";
+const MANIFEST: &str = "toml";
 
 /// The extension of the file that locks a locket's flake inputs, which locket writes beside the
 /// locket's file.
@@ -34,24 +35,59 @@ const LOCK: &str = "lock";
 /// [`Error::Io`] when `chain/` or `locket.toml` fails to read, [`Error::Toml`] when `locket.toml`
 /// breaks the grammar, and [`Error::Declared`] when a locket's name is invalid.
 pub fn lockets(top: &Path) -> Result<BTreeMap<Name, PathBuf>> {
-    let single = top.join(LOCKET);
-    if single.is_file() {
-        let (name, _) = Manifest::read(&single)?;
-        return Ok(BTreeMap::from([(name, single)]));
-    }
-    let entries = match fs_err::read_dir(top.join(CHAIN)) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
-        entries => entries?,
+    let listed = |path: &Path| -> Result<Vec<OsString>> {
+        let entries = file::optional(fs_err::read_dir(top.join(path)))?;
+        let names = entries
+            .into_iter()
+            .flatten()
+            .map(|entry| Ok(entry?.file_name()));
+        Ok(names.collect::<std::io::Result<_>>()?)
     };
-    let mut lockets = BTreeMap::new();
-    for entry in entries {
-        let path = entry?.path();
-        if path.is_file() && path.extension().is_some_and(|e| e == MANIFEST) {
-            let (name, _) = locate(&path, None)?;
-            lockets.insert(name, path);
-        }
+    files(|path| top.join(path).is_file(), listed)?
+        .into_iter()
+        .map(|file| {
+            let path = top.join(&file);
+            let name = match stem(&file) {
+                Some(_) => locate(&path, None)?.0,
+                None => Manifest::read(&path)?.0,
+            };
+            Ok((name, path))
+        })
+        .collect()
+}
+
+/// Returns the locket files of a directory, relative to its top: `locket.toml` when `is_file`
+/// says it is a file, and otherwise each `chain/<name>.toml` that is, of the entries `listed`
+/// returns of `chain/`.
+///
+/// # Errors
+///
+/// The error of `listed`.
+pub(crate) fn files(
+    is_file: impl Fn(&Path) -> bool,
+    listed: impl FnOnce(&Path) -> Result<Vec<OsString>>,
+) -> Result<Vec<PathBuf>> {
+    if is_file(Path::new(LOCKET)) {
+        return Ok(vec![PathBuf::from(LOCKET)]);
     }
-    Ok(lockets)
+    let chain = Path::new(CHAIN);
+    let files = listed(chain)?.into_iter().map(|name| chain.join(name));
+    Ok(files
+        .filter(|path| stem(path).is_some() && is_file(path))
+        .collect())
+}
+
+/// Returns the file of locket `name` of a chain, `chain/<name>.toml`, relative to the top of its
+/// directory.
+#[must_use]
+pub fn chained(name: &Name) -> PathBuf {
+    Path::new(CHAIN).join(format!("{name}.{MANIFEST}"))
+}
+
+/// Returns the stem of `path` when it is a chain's locket file, `chain/<stem>.toml`.
+fn stem(path: &Path) -> Option<&OsStr> {
+    let chained = path.parent()?.file_name()? == CHAIN && path.extension()? == MANIFEST;
+    chained.then(|| path.file_stem()).flatten()
 }
 
 /// Returns the path of the lock of the locket whose file is `file`: beside it, as `<stem>.lock`.
@@ -427,19 +463,9 @@ fn locate(path: &Path, stated: Option<&Name>) -> Result<(Name, PathBuf)> {
     let (name, top) = if path.file_name().is_some_and(|name| name == LOCKET) {
         let name = stated.ok_or_else(|| invalid(String::from("missing `name` in `[locket]`")))?;
         (name.clone(), path.parent())
-    } else if path
-        .parent()
-        .and_then(Path::file_name)
-        .is_some_and(|name| name == CHAIN)
-        && path
-            .extension()
-            .is_some_and(|extension| extension == MANIFEST)
-    {
-        let stem = path
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .unwrap_or_default();
-        let name: Name = stem.parse().map_err(|error| invalid(format!("{error}")))?;
+    } else if let Some(stem) = stem(path) {
+        let name: Name = (stem.to_str().unwrap_or_default().parse())
+            .map_err(|error| invalid(format!("{error}")))?;
         if let Some(stated) = stated.filter(|stated| **stated != name) {
             return Err(invalid(format!(
                 "mismatched name `{stated}`: a locket of `{CHAIN}/` is named by its file"
@@ -704,11 +730,11 @@ mod tests {
             ),
             (
                 "hypervisor = \"laptop\", memory = \"1GiB\", disk = \"1GiB\", shares = [\"../etc\"]",
-                "a relative path of plain components",
+                "expected a relative path, without `.` or `..` components",
             ),
             (
                 "hypervisor = \"laptop\", memory = \"1GiB\", disk = \"1GiB\", shares = [\"/etc\"]",
-                "a relative path of plain components",
+                "expected a relative path, without `.` or `..` components",
             ),
             (
                 "hypervisor = \"dev\", memory = \"1GiB\", disk = \"1GiB\"",

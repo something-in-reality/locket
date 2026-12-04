@@ -28,8 +28,7 @@ use super::progress::Appender;
 use super::report;
 use super::supervisor::{Restart, Task, changed};
 use crate::install::{self, Installer};
-use crate::platform::{Platform, Reporter};
-use crate::seat::LOG;
+use crate::platform::{LOG, Platform, Reporter};
 
 /// The converge task: this host, its writer of `Status`, its appender of `Progress`, the log, how
 /// it installs a closure and builds a system, its platform, whether the process leads the log,

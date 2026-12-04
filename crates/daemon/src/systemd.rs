@@ -21,7 +21,8 @@ use protocol::Folds;
 use tracing_subscriber::prelude::*;
 
 pub(crate) use self::platform::Systemd;
-use crate::serve::{self, SSH};
+use crate::platform::{JOURNAL_CURSOR, SSH};
+use crate::serve;
 use crate::tasks::supervisor::{Restart, Supervisor, Task};
 
 /// The host process's unit, `services.locket`'s.
@@ -107,7 +108,7 @@ fn tasks(tasks: &mut Supervisor, log: &Log, state: &Path) {
     let units = [UNIT, SWITCH_UNIT].into_iter().flat_map(journal::unit);
     tasks.spawn(journal::Journal::new(
         units,
-        state.join("journal-cursor"),
+        state.join(JOURNAL_CURSOR),
         log,
     ));
     tasks.spawn(Unkept);

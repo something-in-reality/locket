@@ -8,7 +8,6 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use backon::BackoffBuilder as _;
 use futures_util::future::{self, Either};
 use identity::{EndpointId, Id, Report};
 use iroh::Endpoint;
@@ -200,7 +199,7 @@ impl Server {
             self.store.follow().await?;
         }
         let client = dial(endpoint, log).client();
-        let mut backoff = BACKOFF.build();
+        let mut backoff = BACKOFF;
         let mut keyspaces = HashMap::new();
         'follow: loop {
             let from = *self.store.end().borrow();
@@ -209,7 +208,7 @@ impl Server {
                 Ok(opened) => opened,
                 Err(error) => {
                     debug!(error = %Report::new(&error), "failed to follow log");
-                    tokio::time::sleep(backoff.next().expect("the backoff has no limit")).await;
+                    tokio::time::sleep(backoff.next()).await;
                     continue;
                 }
             };
@@ -227,7 +226,7 @@ impl Server {
                     }
                     Followed::Refused(reason) => return Err(Error::Refused { reason }),
                     Followed::Record(topic, record) => {
-                        backoff = BACKOFF.build();
+                        backoff = BACKOFF;
                         if !keyspaces.contains_key(&topic) {
                             let keyspace = self.store.keyspace(&topic)?;
                             keyspaces.insert(topic.clone(), keyspace);
@@ -247,7 +246,7 @@ impl Server {
             }
             let Some(end) = ended else {
                 debug!("followed stream ended");
-                tokio::time::sleep(backoff.next().expect("the backoff has no limit")).await;
+                tokio::time::sleep(backoff.next()).await;
                 continue;
             };
             self.store.lead(end).await?;

@@ -30,8 +30,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
-use backon::{BackoffBuilder as _, ExponentialBuilder};
 use futures_util::{Stream, StreamExt as _};
+use identity::{Backoff, file};
 use iroh::endpoint::Connection;
 use iroh::protocol::{AcceptError, ProtocolHandler};
 use irpc::WithChannels;
@@ -61,10 +61,7 @@ const WAIT: Duration = Duration::from_secs(1);
 
 /// The waits before each further write of a cursor that failed to save: from 1 s, doubling up to
 /// a minute, without end.
-const SAVE: ExponentialBuilder = ExponentialBuilder::new()
-    .with_min_delay(Duration::from_secs(1))
-    .with_max_delay(Duration::from_mins(1))
-    .without_max_times();
+const SAVE: Backoff = Backoff::new(Duration::from_secs(1), Duration::from_mins(1));
 
 /// What the forwarder says when a cursor fails to save.
 const STOPPED: &str = "journal forwarding stopped";
@@ -131,11 +128,8 @@ impl Task for Journal {
     /// Always once it ends: the cursor's file failing to read, the journal failing to open, read
     /// or end, an append failing other than by a refusal or the log's bound, and [`Ended`].
     async fn run(&mut self, folds: &mut Folds) -> Result<()> {
-        let after = match fs_err::read_to_string(&self.cursor) {
-            Ok(cursor) => Some(cursor.trim().to_owned()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error.into()),
-        };
+        let after = file::optional(fs_err::read_to_string(&self.cursor))?
+            .map(|cursor| cursor.trim().to_owned());
         let read = Read {
             matches: self.matches.clone(),
             start: after.map_or(Start::Head, Start::After),
@@ -202,7 +196,7 @@ impl Journal {
     /// [`SAVE`]'s waits, and says once that forwarding has stopped, in the journal and in a
     /// `Diagnostic` appended as it is, and once in the journal that it resumes.
     async fn save(&mut self, cursor: Option<&str>) {
-        let mut waits = SAVE.build();
+        let mut waits = SAVE;
         let mut stopped = false;
         while let Err(error) = self.write(cursor) {
             if !stopped {
@@ -217,7 +211,7 @@ impl Journal {
                 self.writer.commit(Batch::new().put(&said)).await.ok();
                 stopped = true;
             }
-            tokio::time::sleep(waits.next().expect("the backoff has no limit")).await;
+            tokio::time::sleep(waits.next()).await;
         }
         if stopped {
             info!("journal forwarding resumed");
@@ -229,7 +223,7 @@ impl Journal {
     fn write(&self, cursor: Option<&str>) -> Result<()> {
         match cursor {
             Some(cursor) => {
-                identity::file::write(&self.cursor, 0o600, |file| {
+                file::write(&self.cursor, 0o600, |file| {
                     file.write_all(cursor.as_bytes())
                 })?;
             }
