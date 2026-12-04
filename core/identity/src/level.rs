@@ -1,8 +1,8 @@
 //! The levels of the seed hierarchy as marker types, [`Level`] and [`Parent`].
 
-/// A level of the seed hierarchy: [`Root`], [`Locket`], [`Host`], [`Unit`] or [`Log`].
+/// A level of the seed hierarchy: [`Root`], [`Locket`], [`Host`] or [`Unit`].
 ///
-/// The trait is sealed: these five types are its only implementors. A [`Seed`](crate::Seed) and an
+/// The trait is sealed: these four types are its only implementors. A [`Seed`](crate::Seed) and an
 /// [`Id`](crate::Id) carry their level as a type parameter.
 pub trait Level: private::Sealed {
     /// The level's name, as `Debug` writes it: `Host`.
@@ -11,7 +11,7 @@ pub trait Level: private::Sealed {
 
 /// A level whose seeds derive the seeds of the next level, [`Parent::Child`].
 ///
-/// [`Host`], [`Unit`] and [`Log`] are not parents: a host derives its units' seeds by
+/// [`Host`] and [`Unit`] are not parents: a host derives its units' seeds by
 /// [`Seed::unit`](crate::Seed::unit).
 ///
 /// # Examples
@@ -45,7 +45,7 @@ pub trait Parent: Level {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Root {}
 
-/// The locket level: the locket's seed, which derives its hosts and the log's seed.
+/// The locket level: the locket's seed, which derives its hosts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Locket {}
 
@@ -57,13 +57,6 @@ pub enum Host {}
 /// key ([`Seed::unit`](crate::Seed::unit)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Unit {}
-
-/// The log's seed, one per locket ([`Seed::log`](crate::Seed::log)).
-///
-/// Its endpoint key binds the endpoint the log is served on, so its id names the log whichever
-/// host serves it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Log {}
 
 impl Level for Root {
     const NAME: &'static str = "Root";
@@ -79,10 +72,6 @@ impl Level for Host {
 
 impl Level for Unit {
     const NAME: &'static str = "Unit";
-}
-
-impl Level for Log {
-    const NAME: &'static str = "Log";
 }
 
 // Every key, id and sealed value derives from these bytes.
@@ -125,10 +114,5 @@ pub(crate) mod private {
     impl Sealed for super::Unit {
         const ENDPOINT_KEY: &'static str = "locket 2026-12-04 unit endpoint key";
         const SEALING_KEY: &'static str = "locket 2026-12-04 unit sealing key";
-    }
-
-    impl Sealed for super::Log {
-        const ENDPOINT_KEY: &'static str = "locket 2026-12-04 log endpoint key";
-        const SEALING_KEY: &'static str = "locket 2026-12-04 log sealing key";
     }
 }

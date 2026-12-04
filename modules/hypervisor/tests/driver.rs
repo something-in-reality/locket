@@ -104,7 +104,7 @@ fn credential() -> Credential<identity::Host> {
         locket: "home".parse().expect("a name"),
         host: "dev".parse().expect("a name"),
     };
-    Credential::new(&Seed::<Root>::generate(), names, None)
+    Credential::new(&Seed::<Root>::generate(), names, &[], None)
 }
 
 /// The file named `locket` at the root of the FAT volume at `esp` of the disk at `path`, if any.
