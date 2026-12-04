@@ -125,16 +125,22 @@ impl Driver for Existing {
 mod tests {
     use std::collections::BTreeMap;
 
-    use super::*;
-    use crate::requirements::Requirements;
-    use identity::{Root, Seed};
+    use identity::{Name, Root, Seed};
     use nix::Platform;
 
+    use super::*;
+    use crate::requirements::Requirements;
+
+    fn name(text: &str) -> Name {
+        text.parse().expect("a name")
+    }
+
+    /// The host `laptop` of the locket `dev`, a Mac with no machine of a provider.
     fn host() -> Host {
-        let locket = Seed::<Root>::generate().child(&"dev".parse().unwrap());
+        let locket = Seed::<Root>::generate().child(&name("dev"));
         Host {
-            name: "laptop".parse().unwrap(),
-            id: locket.child(&"laptop".parse().unwrap()).id(),
+            name: name("laptop"),
+            id: locket.child(&name("laptop")).id(),
             system: Platform::Aarch64Darwin,
             machine: None,
             requirements: Requirements::default(),
@@ -142,22 +148,26 @@ mod tests {
         }
     }
 
+    // An existing machine plans no machine, and is reached on the locket's network alone.
     #[tokio::test]
     async fn an_existing_machine_is_never_changed() {
         let driver: Box<dyn Driver> = Box::new(Existing);
         let host = host();
         let required = Required {
             locket: crate::Locket {
-                name: "dev".parse().unwrap(),
-                id: Seed::<Root>::generate().child(&"dev".parse().unwrap()).id(),
+                name: name("dev"),
+                id: Seed::<Root>::generate().child(&name("dev")).id(),
             },
             requirements: Requirements::default(),
             hosts: BTreeMap::from([(host.name.clone(), host.clone())]),
         };
-        assert_eq!(driver.plan(&required).await.unwrap(), Machines::default());
-        assert!(matches!(
-            driver.reach(&host).await,
-            Err(Error::Unreachable { .. })
-        ));
+        let planned = driver.plan(&required).await.expect("the plan");
+        assert_eq!(planned, Machines::default());
+        let reached = driver.reach(&host).await;
+        assert!(
+            matches!(&reached, Err(Error::Unreachable { host: unreachable }) if *unreachable == host.name),
+            "{:?}",
+            reached.err()
+        );
     }
 }

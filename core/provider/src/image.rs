@@ -126,7 +126,7 @@ mod tests {
     }
 
     // A volume is FAT labelled `locket`, readable by its owner alone, holding the host's
-    // credential as its one file `locket`.
+    // credential as its one file `locket`; a file already at its path is left.
     #[test]
     fn a_volume_carries_the_credential_under_its_label() {
         let credential = credential();
@@ -140,10 +140,12 @@ mod tests {
         assert_eq!(label, "locket");
         assert_eq!(names, [Credential::<Host>::NAME]);
         assert_eq!(held.as_deref(), Some(&**credential.to_bytes()));
-        assert!(volume(&credential, &path).is_err(), "a file is at the path");
+        let refused = volume(&credential, &path).expect_err("a file is at the path");
+        assert_eq!(refused.kind(), io::ErrorKind::AlreadyExists);
     }
 
-    // A stamped copy holds the credential on the ESP at the image's bounds; the image holds none.
+    // A stamped copy holds the credential on the ESP at the image's bounds; the image holds none,
+    // and a file already at the copy's path is left.
     #[test]
     fn a_stamp_writes_the_credential_on_a_copy_of_the_esp() {
         let credential = credential();
@@ -164,9 +166,9 @@ mod tests {
         let held = read(&disk, esp.clone()).2;
         assert_eq!(held.as_deref(), Some(&**credential.to_bytes()));
         assert_eq!(read(&image.path, esp).2, None);
-        assert!(
-            image.stamp(&credential, &disk).is_err(),
-            "a file is at the path"
-        );
+        let refused = image
+            .stamp(&credential, &disk)
+            .expect_err("a file is at the path");
+        assert_eq!(refused.kind(), io::ErrorKind::AlreadyExists);
     }
 }
