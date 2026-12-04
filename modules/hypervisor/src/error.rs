@@ -1,4 +1,4 @@
-//! [`Error`], what the driver of guests fails with, carried as a [`provider::Error`]'s source.
+//! [`Error`], the driver's error, carried as a [`provider::Error`]'s source.
 
 use std::io;
 use std::path::PathBuf;
@@ -8,7 +8,7 @@ use nix::Platform;
 
 use crate::guest::{Guest, Size};
 
-/// What the driver of guests fails with.
+/// An error of the driver of guests.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
@@ -34,7 +34,7 @@ pub enum Error {
         memory: Size,
     },
     /// The guest's platform is not the one a guest runs.
-    #[error("a guest runs `{}`, not `{system}`", Guest::SYSTEM)]
+    #[error("unsupported platform `{system}`: a guest runs `{}`", Guest::SYSTEM)]
     System {
         /// The platform stated.
         system: Platform,
@@ -45,13 +45,13 @@ pub enum Error {
         /// The guest's Mac.
         mac: Name,
     },
-    /// A file of the guest, its disk, its directory or the hypervisor's file of it, failed to
-    /// read or write; or a disk is at its path already.
+    /// The guest's disk, directory or hypervisor file failed to read or write, or its disk
+    /// exists already.
     #[error("failed to read or write `{}`", path.display())]
     Io {
         /// The file.
         path: PathBuf,
-        /// Why.
+        /// The I/O error.
         #[source]
         source: io::Error,
     },
@@ -60,7 +60,7 @@ pub enum Error {
     Connect {
         /// The hypervisor's program.
         program: PathBuf,
-        /// Why.
+        /// The I/O error.
         #[source]
         source: io::Error,
     },

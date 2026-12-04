@@ -1,9 +1,9 @@
 # A guest of the hypervisor: a NixOS host whose `locket.machine` is
-# `{ hypervisor = { host; memory; disk; }; }`, run by the darwin host `host`, its Mac. It imports
+# `{ hypervisor = { host; memory; disk; }; }`, run by its Mac, the darwin host `host`. It imports
 # the hypervisor's guest module, whose sshd on vsock runs locket's; states the devices its Mac
 # gives it, `locket.displays` and `locket.sound`; and mounts `locket.shares`, folders of the home
-# of the user who runs the hypervisor, its Mac's `system.primaryUser`, read through `systems`.
-# Its Mac reads each of these of its system (darwin.nix). Any other host is refused each option.
+# of its Mac's `system.primaryUser`, who runs the hypervisor. Its Mac reads these options of its
+# system (darwin.nix). Any other host is refused them.
 {
   config,
   lib,
