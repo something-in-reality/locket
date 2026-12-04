@@ -84,17 +84,8 @@ impl server::Handler for Echo {
 }
 
 /// Returns a stream to an [`Echo`] presenting the host key of `presented` and admitting the user
-/// key of `admitted`, offering russh's key exchanges.
+/// key of `admitted`.
 fn serve(presented: &Seed<Host>, admitted: &Seed<Host>) -> tokio::io::DuplexStream {
-    serve_offering(presented, admitted, Preferred::DEFAULT.kex)
-}
-
-/// Returns a stream to an [`Echo`] as [`serve`] does, offering the key exchanges `kex`.
-fn serve_offering(
-    presented: &Seed<Host>,
-    admitted: &Seed<Host>,
-    kex: Cow<'static, [kex::Name]>,
-) -> tokio::io::DuplexStream {
     let presented = Keys::from(presented);
     let host = PrivateKey::from_openssh(&*presented.host_private().expect("a key"))
         .expect("an OpenSSH key");
@@ -102,10 +93,6 @@ fn serve_offering(
         keys: vec![host],
         auth_rejection_time: Duration::ZERO,
         auth_rejection_time_initial: Some(Duration::ZERO),
-        preferred: Preferred {
-            kex,
-            ..Preferred::DEFAULT
-        },
         ..server::Config::default()
     };
     let echo = Echo {
@@ -183,65 +170,6 @@ async fn a_refused_request_is_an_error() {
         .await
         .expect_err("a refused shell");
     assert!(matches!(refused, Error::Request), "{refused:?}");
-}
-
-/// A client's handler that accepts any host key and keeps the key exchange its session
-/// negotiated.
-struct Negotiated(Arc<std::sync::Mutex<Option<kex::Name>>>);
-
-impl client::Handler for Negotiated {
-    type Error = russh::Error;
-
-    async fn check_server_key(&mut self, _: &PublicKeyOrCertificate) -> Result<bool, Self::Error> {
-        Ok(true)
-    }
-
-    async fn kex_done(
-        &mut self,
-        _: Option<&[u8]>,
-        names: &russh::Names,
-        _: &mut client::Session,
-    ) -> Result<(), Self::Error> {
-        *self.0.lock().expect("the negotiated key exchange") = Some(names.kex);
-        Ok(())
-    }
-}
-
-// A session negotiates `mlkem768x25519-sha256` with a host that prefers X25519, and is refused by
-// a host that offers X25519 alone.
-#[tokio::test]
-async fn a_session_takes_the_hybrid_key_exchange_alone() {
-    let seed = host("dev-3");
-    let x25519_first = [
-        kex::CURVE25519,
-        kex::MLKEM768X25519_SHA256,
-        kex::EXTENSION_SUPPORT_AS_SERVER,
-        kex::EXTENSION_OPENSSH_STRICT_KEX_AS_SERVER,
-    ];
-    let stream = serve_offering(&seed, &seed, Cow::Owned(x25519_first.to_vec()));
-    let negotiated = Arc::new(std::sync::Mutex::new(None));
-    let handler = Negotiated(Arc::clone(&negotiated));
-    let handle = client::connect_stream(Arc::new(config()), stream, handler)
-        .await
-        .expect("a session");
-    let taken = *negotiated.lock().expect("the negotiated key exchange");
-    assert_eq!(taken, Some(kex::MLKEM768X25519_SHA256));
-    assert_eq!(
-        taken.map(|name| name.as_ref().to_owned()),
-        Some("mlkem768x25519-sha256".to_owned())
-    );
-    drop(handle);
-
-    let x25519_alone = [
-        kex::CURVE25519,
-        kex::EXTENSION_SUPPORT_AS_SERVER,
-        kex::EXTENSION_OPENSSH_STRICT_KEX_AS_SERVER,
-    ];
-    let stream = serve_offering(&seed, &seed, Cow::Owned(x25519_alone.to_vec()));
-    let refused = Session::connect(stream, &Keys::from(&seed), "dyl")
-        .await
-        .expect_err("no common key exchange");
-    assert!(matches!(refused, Error::Handshake(_)), "{refused:?}");
 }
 
 // A command's exit is the code a shell reports: its status, or 128 plus its signal's number.

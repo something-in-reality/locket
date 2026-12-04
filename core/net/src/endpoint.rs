@@ -12,7 +12,8 @@ use identity::{Credential, EndpointId, Level, RelayUrl, Report, SecretKey, Signa
 use iroh::address_lookup::{self, AddressLookup, EndpointInfo, Item};
 use iroh::endpoint::presets::Preset as _;
 use iroh::endpoint::{
-    AfterHandshakeOutcome, BeforeConnectOutcome, Connection, EndpointHooks, Side, VarInt, presets,
+    AfterHandshakeOutcome, BeforeConnectOutcome, Connection, ConnectionError, EndpointHooks, Side,
+    VarInt, presets,
 };
 use iroh::protocol::RouterBuilder;
 use iroh::{EndpointAddr, RelayMode};
@@ -23,8 +24,9 @@ use crate::dial::Dialled;
 use crate::error::{Error, Result};
 use crate::{ANSWER, Alpn};
 
-/// The application error code of a connection closed because its peer is not admitted.
-const NOT_ADMITTED: VarInt = VarInt::from_u32(1);
+/// The application error code of a connection an endpoint closes because it does not admit the
+/// peer, above the codes irpc reserves (0 to 15).
+pub const NOT_ADMITTED: VarInt = VarInt::from_u32(403);
 
 /// The byte a peer answers a verified presentation with.
 pub const PRESENTED: u8 = 1;
@@ -52,7 +54,7 @@ impl<A: Admit + ?Sized> Admit for Arc<A> {
 }
 
 /// A principal's endpoint in the locket: an iroh endpoint under the principal's key, homed on the
-/// locket's relay, with TLS as [`tls`](crate::tls) sets it, admitting its peers as its
+/// locket's relay, admitting its peers as its
 /// [`Admit`] decides. Clones share the endpoint.
 ///
 /// Without a declared relay the endpoint runs on iroh's n0 relays and address lookup. With one,
@@ -113,14 +115,27 @@ impl Endpoint {
 
     /// Connects to `peer` on `alpn`, waiting no longer than [`ANSWER`].
     ///
+    /// The peer admits this endpoint once the handshake has named it, after this side's
+    /// handshake completes, so a refusal may instead close the connection returned, with
+    /// [`NOT_ADMITTED`].
+    ///
     /// # Errors
     ///
-    /// [`Error::Connect`] if the connection fails, and [`Error::TimedOut`] if it is not made in
-    /// time.
+    /// - [`Error::Refused`] if the peer has closed the connection as not admitting this endpoint.
+    /// - [`Error::Connect`] if the connection fails otherwise.
+    /// - [`Error::TimedOut`] if it is not made in time.
     pub async fn connect(&self, peer: EndpointId, alpn: &Alpn) -> Result<Connection> {
         let connecting = self.endpoint.connect(peer, alpn.as_bytes());
+        let refused = || Error::Refused {
+            peer,
+            alpn: alpn.clone(),
+        };
         match tokio::time::timeout(ANSWER, connecting).await {
+            Ok(Ok(connection)) if connection.close_reason().is_some_and(|e| closed_so(&e)) => {
+                Err(refused())
+            }
             Ok(Ok(connection)) => Ok(connection),
+            Ok(Err(source)) if refused_in(&source) => Err(refused()),
             Ok(Err(source)) => Err(Error::Connect {
                 peer,
                 alpn: alpn.clone(),
@@ -200,7 +215,7 @@ impl Builder {
     }
 
     /// Admits each peer `admit` admits, on the protocol it connects on, and refuses every other;
-    /// without one, every peer is admitted.
+    /// without one, no peer is admitted.
     pub fn admit(self, admit: impl Admit) -> Builder {
         Builder {
             admit: Some(Arc::new(admit)),
@@ -256,8 +271,7 @@ impl Builder {
         let id = self.key.public();
         let builder = iroh::Endpoint::builder(presets::Minimal)
             .secret_key(self.key)
-            .hooks(hooks.clone())
-            .crypto_provider(crate::tls::quic_provider());
+            .hooks(hooks.clone());
         #[cfg(feature = "test-utils")]
         let (builder, relay) = match &self.loopback {
             Some(network) => (
@@ -298,6 +312,18 @@ impl Builder {
             *lock(&present.endpoint) = Some(endpoint.clone());
         }
         Ok(Endpoint { endpoint, hooks })
+    }
+}
+
+/// Admits every peer on every protocol: an open endpoint, for tests.
+#[cfg(feature = "test-utils")]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Open;
+
+#[cfg(feature = "test-utils")]
+impl Admit for Open {
+    fn admits(&self, _: &EndpointId, _: &Alpn) -> bool {
+        true
     }
 }
 
@@ -458,7 +484,7 @@ impl EndpointHooks for Hooks {
     async fn after_handshake(&self, connection: &Connection) -> AfterHandshakeOutcome {
         let peer = connection.remote_id();
         let admitted = connection.side() == Side::Client
-            || self.0.admit.as_ref().is_none_or(|admit| {
+            || self.0.admit.as_ref().is_some_and(|admit| {
                 Alpn::try_from(connection.alpn()).is_ok_and(|alpn| admit.admits(&peer, &alpn))
             });
         if admitted {
@@ -470,6 +496,24 @@ impl EndpointHooks for Hooks {
             reason: b"not admitted".to_vec(),
         }
     }
+}
+
+/// Returns whether `error` fails a request of an [`Endpoint::client`] because its peer does not
+/// admit this endpoint: the peer closed the connection with [`NOT_ADMITTED`].
+#[must_use]
+pub fn is_refused(error: &irpc::Error) -> bool {
+    error.remote_code() == irpc::rpc::ErrorCode::from_code(NOT_ADMITTED)
+}
+
+/// Returns whether the peer closed the connection `error` ends with [`NOT_ADMITTED`].
+pub(crate) fn closed_so(error: &ConnectionError) -> bool {
+    matches!(error, ConnectionError::ApplicationClosed(close) if close.error_code == NOT_ADMITTED)
+}
+
+/// Returns whether `error` or an error of its chain is a close with [`NOT_ADMITTED`].
+fn refused_in(error: &(dyn std::error::Error + 'static)) -> bool {
+    let mut chain = std::iter::successors(Some(error), |error| error.source());
+    chain.any(|error| error.downcast_ref().is_some_and(closed_so))
 }
 
 /// Locks `mutex`, recovering its value from a poisoned lock: each value here is replaced whole.

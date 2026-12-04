@@ -21,8 +21,6 @@ identity.workspace = true
 iroh.workspace = true
 # The lazily dialled connection an irpc client sends its requests on.
 irpc.workspace = true
-# The TLS providers of every connection locket makes.
-rustls.workspace = true
 serde.workspace = true
 # `Alpn` through its `Display` and `FromStr`.
 serde_with.workspace = true

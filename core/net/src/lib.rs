@@ -1,16 +1,17 @@
 //! The network: the one way a principal of the locket joins it.
 //!
-//! An agent, a unit and a `locket` process each take an [`Endpoint`] from their credential
+//! The daemon, a unit and a `locket` process each take an [`Endpoint`] from their credential
 //! ([`Endpoint::builder`]): an iroh endpoint under the principal's key, homed on the locket's
-//! relay, with TLS as [`tls`] sets it. The endpoint asks its [`Admit`] of each connection it
-//! accepts, naming the peer and the protocol ([`Alpn`]), and closes one refused before any
-//! protocol reads it. It serves its protocols on iroh's router ([`Endpoint::router`]), and
-//! connects to a peer waiting no longer than [`ANSWER`]. An operator's endpoint, under a key of
+//! relay, with iroh's default crypto provider. The endpoint asks its [`Admit`] of each connection
+//! it accepts, naming the peer and the protocol ([`Alpn`]), admits none without one, and closes
+//! one refused with [`NOT_ADMITTED`] before any protocol reads it, which the peer's request fails
+//! with as [`Error::Refused`] ([`is_refused`]). It serves its protocols on iroh's router
+//! ([`Endpoint::router`]), and connects to a peer waiting no longer than [`ANSWER`]. An operator's endpoint, under a key of
 //! its own, presents the locket's signature to each peer before it connects
 //! ([`Builder::present`]).
 //!
-//! `net` knows no record: `protocol::Admission` implements [`Admit`], and the log, the object
-//! store and SSH are each one protocol served on an endpoint.
+//! `net` knows no record: `control::admission` implements [`Admit`], and the log, the blob store
+//! and SSH are each one protocol served on an endpoint.
 //!
 //! # Examples
 //!
@@ -32,13 +33,12 @@ mod backoff;
 mod dial;
 mod endpoint;
 mod error;
-pub mod tls;
 
 pub use alpn::Alpn;
 pub use backoff::Backoff;
+pub use endpoint::{Admit, Builder, Endpoint, NOT_ADMITTED, PRESENTED, is_refused};
 #[cfg(feature = "test-utils")]
-pub use endpoint::Loopback;
-pub use endpoint::{Admit, Builder, Endpoint, PRESENTED};
+pub use endpoint::{Loopback, Open};
 pub use error::{Error, Result};
 
 /// The longest a principal waits for a peer's answer: a connection, or a request's first answer.

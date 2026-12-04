@@ -6,16 +6,17 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use identity::EndpointId;
-use iroh::endpoint::{Connection, RecvStream, SendStream};
+use iroh::endpoint::{ApplicationClose, Connection, ConnectionError, RecvStream, SendStream};
 use irpc::RequestError;
 use irpc::rpc::RemoteConnection;
 use tokio::sync::Mutex;
 
-use crate::{Alpn, Endpoint};
+use crate::endpoint::closed_so;
+use crate::{Alpn, Endpoint, Error, NOT_ADMITTED};
 
 /// The connection to a peer on one protocol, made on first use and again once it fails, as
-/// irpc's `IrohLazyRemoteConnection` makes one. The client bounds each request's wait, the
-/// connection's among it.
+/// irpc's `IrohLazyRemoteConnection` makes one, each within [`ANSWER`](crate::ANSWER). The
+/// client bounds each request's wait.
 #[derive(Clone)]
 pub(crate) struct Dialled(Arc<Inner>);
 
@@ -54,23 +55,33 @@ impl RemoteConnection for Dialled {
     }
 
     /// Opens a stream on the open connection, or else on a new one, connecting again once when
-    /// the open connection fails to open it.
+    /// the open connection fails to open it, unless the peer refused this endpoint on it.
+    ///
+    /// A refusal fails as the peer's close with [`NOT_ADMITTED`], and the next request connects
+    /// again.
     fn open_bi(
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<(SendStream, RecvStream), RequestError>> + Send>> {
         let this = self.clone();
         Box::pin(async move {
             let mut connection = this.0.connection.lock().await;
-            if let Some(open) = connection.as_ref()
-                && let Ok(pair) = open.open_bi().await
-            {
-                return Ok(pair);
+            if let Some(open) = connection.take() {
+                match open.open_bi().await {
+                    Ok(pair) => {
+                        *connection = Some(open);
+                        return Ok(pair);
+                    }
+                    Err(error) if closed_so(&error) => return Err(error.into()),
+                    Err(_) => {}
+                }
             }
-            *connection = None;
-            let endpoint = this.0.endpoint.get_ref();
-            let connected = endpoint
-                .connect(this.0.peer, this.0.alpn.as_bytes())
-                .await?;
+            let connected = this.0.endpoint.connect(this.0.peer, &this.0.alpn).await;
+            let connected = connected.map_err(|error| match error {
+                Error::Connect { source, .. } => RequestError::from(*source),
+                Error::Refused { .. } => RequestError::from(refusal()),
+                Error::TimedOut { .. } => RequestError::from(ConnectionError::TimedOut),
+                Error::Alpn { .. } | Error::Bind(_) => unreachable!("connect fails so: {error}"),
+            })?;
             let opened = connection.insert(connected);
             Ok(opened.open_bi().await?)
         })
@@ -79,4 +90,12 @@ impl RemoteConnection for Dialled {
     fn zero_rtt_rejected(&self) -> Pin<Box<dyn Future<Output = bool> + Send>> {
         Box::pin(async { false })
     }
+}
+
+/// The close of a connection the peer refused, as the peer sends it.
+fn refusal() -> ConnectionError {
+    ConnectionError::ApplicationClosed(ApplicationClose {
+        error_code: NOT_ADMITTED,
+        reason: b"not admitted".as_slice().into(),
+    })
 }
