@@ -50,7 +50,7 @@ A principal is an ed25519 endpoint id.
 
 | Principal | Key | Named in |
 |---|---|---|
-| Operator: a `locket` process | Its own, signed by the locket's key | The admission handshake |
+| Operator: a `locket` process | The locket's key, pending the test of two processes at one id; else its own, signed by the locket's key | Its id is the locket's; else the admission handshake |
 | Host: its daemon | `Seed<Host>` | The `Declaration`'s topology |
 | Unit: a systemd service of a host | `Seed<Unit>`, from `Seed<Host>::unit(name)` | The `Declaration`'s units |
 
@@ -111,7 +111,7 @@ topic granted for appending: a topic has one writer.
 daemon, a unit and a `locket` process each take an endpoint from a credential.
 
 ```rust
-/// A principal's endpoint in the locket: its key, the locket's relay, and TLS as `net::tls` sets it.
+/// A principal's endpoint in the locket: its key and the locket's relay, on iroh's own handshake.
 pub struct Endpoint { /* iroh's, and what admits its peers */ }
 
 impl Endpoint {
@@ -134,7 +134,9 @@ pub trait Admit: Send + Sync + 'static {
 }
 ```
 
-`net` holds `Alpn`, the TLS providers, `Backoff` and, for tests, the loopback endpoint. It knows no
+`net` holds `Alpn`, `Backoff` and, for tests, the loopback endpoint. Cryptography is each library's
+own default: iroh's handshake, rustls's provider, russh's key exchange. Locket configures none, bans
+no provider and tests no negotiated group. It knows no
 record: `control::Admission` implements `Admit`. `log`, `blob` and `ssh` are each one protocol
 served on a `net` endpoint and build none of their own.
 
@@ -312,7 +314,6 @@ feature. The core holds the driver of a machine that exists already.
 | Table | Key | States |
 |---|---|---|
 | `[locket]` | `name`, `nixpkgs`, `nix-darwin`, `relay`, `state-version`, `modules` | As on `main` |
-| | `bucket = { <kind> = { .. } }` | The object storage behind the blob store, placed by the provider of that kind. The store opens it by its URL through `object_store`, credentials from its environment, and names no provider |
 | `[roles]` | `store` | The hosts that hold the log and the blob store: known before anything is evaluated, so stated here. Every other role is a NixOS option |
 | `[hosts.<host>]` | `system` | Its platform |
 | | `machine = { <kind> = { .. } }` | Where its driver makes it; absent for a machine that exists |
@@ -337,17 +338,24 @@ binaries: the operator's holds no switch and a host's no evaluation.
 
 A build is a job (`control::Job`, `control::Run`), and there is one path: `deploy` submits each
 host's system as a job and `locket build` submits what it is given; a builder of the job's platform
-takes it and appends its outcome; with no such builder the host builds its own system, and
-`locket build` builds where it runs.
+takes it and appends its outcome. A builder is a host that sets `locket.builder.enable`, on Linux
+or a Mac, and builds for its own platform; a `Declaration` with a host whose platform no builder
+has is refused, as is a job for such a platform. No host builds outside a job.
+
+The blob store is the store hosts' disk and nothing behind it: sized by the machine's table,
+kept by the machine's snapshots. A host's journal entries of the locket's units reach the locket
+one way, forwarded to `diagnostic`, which `locket logs` reads; no protocol queries a journal.
+The log has two roles, leader and replica: the `Declaration` that names a new first store host is
+the last record the old leader accepts, and the replica it names leads once it holds that record.
 
 ### Layout
 
 ```
 core/identity      seeds (with Seed<Unit>), ids, names, sealing, Credential<L>, Format
-core/net           a principal's endpoint, Alpn, Admit, tls, Backoff
+core/net           a principal's endpoint, Alpn, Admit, Backoff
 core/nix           kept
 core/log           kept, served on net, with Topic, Entry and Table
-core/blob          `main`'s object, served on net: the blob store, its bucket by URL
+core/blob          `main`'s object, served on net: the blob store
 core/ssh           kept, served on net
 core/control       the control plane's state: the core's records, topology, units, grants,
                    admission, jobs, and the pure decisions folded from them
@@ -435,7 +443,8 @@ core/provider/      Requirements, Required, Provider and Driver, Existing
 core/declaration/   the locket's file, the tree walk, secrets, accounts/ handed over
 core/build/         the generated flake, evaluation, each host's configuration.json, images
 core/build/nix/     lib.compose, lib.locket, lib.outputs, lib.modules, the core's options, the NixOS and darwin modules
-modules/runner/     the unit `runner`: the host's apps, WASI components, in one wasmtime engine over its client; `template/`, the app a person starts from
+modules/gateway/    `locket-gateway`, the unit `gateway`: the edge, HTTPS by ACME and TCP by name or port, and the forwarder to a host's loopback ports
+modules/runner/     `locket-runner`, the unit `runner`: the host's apps, WASI components, in one wasmtime engine over its client; `template/`, the app a person starts from
 bin/launcher/       `Locket`, launchd's daemon on a Mac: runs the process, forwards SIGTERM; TCC names it
 nix/                locket's packages, checks and development shell
 ```
@@ -514,6 +523,7 @@ The options of "What a module states to the core", with these the core adds:
 | `locket.ingress.controller` | Set by the module that implements every host's ingress, on its host; an ingress while no host sets it is refused |
 | `locket.builder.enable`, `locket.builder.package` | The core's unit `builder`, the service `locket-builder` |
 | `locket.secrets.<name>` | A user's secret, `true` or `{ path; }` |
+| `locket.gateway.enable` | The host is the edge: the module `gateway` sets `locket.ingress.controller` and runs the unit `gateway`; see "Gateway" |
 
 `lib.compose` imports every `modules/*/nix/module.nix` of locket's source into every NixOS host
 and hands each module `systems`, every host's system by name. Each host's toplevel links
@@ -675,8 +685,8 @@ with no such builder the host builds its own system, and `locket build` builds w
 | Admission | `locket/admission/1` (`control::admission::ALPN`) | Every endpoint of the locket | Any peer: an operator presents the locket's signature |
 | Blobs | `blob::ALPN`, iroh-blobs' own | Every host; pull only | Endpoints admission admits |
 | Tags | `locket/tag/1` (`blob::TAG`) | A store host | A unit, under its granted prefixes |
-| An app's HTTP | `locket/http/1` (`runner::ALPN`) | The unit `runner` (`modules/runner`) | Principals, as its grant serves it |
-| A TCP listener | `locket/tcp/0` | Every host (`gateway::Listeners`) | Hosts of the locket |
+| HTTP for an ingress name | `locket/http/1` (`gateway::HTTP`) | The unit the name's ingress states; `runner` (`runner::ALPN`) for an app | Any principal, by the unit's grant; the edge forwards to it |
+| TCP for an ingress port | `locket/tcp/1` (`gateway::TCP`) | The unit `gateway` of a host with a TCP ingress, not the edge | The edge's unit `gateway` alone |
 | SSH | `locket/ssh/1` | Every host (`ssh::Server`) | Endpoints admission admits |
 | The journal | `locket/journal/1` | A NixOS host (`daemon`) | Endpoints admission admits |
 
@@ -746,9 +756,25 @@ implement or its options do not grant, naming the import.
 
 ### Gateway
 
-`[roles] gateway` names the locket's one public edge, a cloud host that takes HTTPS for apps'
-domains and TCP for listeners and carries both over iroh to their hosts (`gateway`). The role
-lives in the locket's file and the gateway's closure alone (`declaration::Role`).
+The edge is the host that sets `locket.gateway.enable`; its module implements every host's
+`locket.ingress`, read through `systems`, and sets `locket.ingress.controller`. One program,
+`locket-gateway`, the unit `gateway`, runs on the edge and, as the forwarder, on every other host
+with a TCP ingress; its configuration is `gateway::Config`, a JSON file of its host's system, and
+whether it is the edge is whether `Config::edge` resolves to its own unit (`gateway`).
+
+- The edge binds 80, 443 and each TCP ingress's port with `CAP_NET_BIND_SERVICE` as its only
+  ambient capability; it requires every ingress name and admits those ports, which no other module
+  of its host opens.
+- On 443 it terminates TLS on rustls's defaults for each HTTP name, with a certificate by ACME
+  (TLS-ALPN-01, Let's Encrypt) cached in its state directory, and forwards each request as
+  HTTP/1.1 on one stream of `locket/http/1` to the name's unit, with `Forwarded`; 80 redirects.
+- A TCP ingress with `implicit-tls` is routed by its ClientHello's name, untouched, a plain one by
+  its port, to its host's forwarder on `locket/tcp/1` behind a PROXY protocol version 2 header
+  (client, edge port, `PP2_TYPE_AUTHORITY` the name); the forwarder delivers it, header first, to
+  its loopback port. The edge's own host's ingress it delivers itself.
+- A port is one ingress's, or several's each with `implicit-tls` under a name of its own; 80 is the
+  edge's and 443 is shared by the HTTP names. Evaluation refuses otherwise, and an HTTP ingress
+  whose unit does not serve `locket/http/1`.
 
 ## Commands
 

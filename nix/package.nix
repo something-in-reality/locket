@@ -116,6 +116,7 @@
         # A host's daemon, and the core's unit `builder`, which the core's NixOS modules run.
         locket-daemon = binary "locket-daemon" { };
         locket-builder = binary "locket-builder" { };
+        locket-gateway = binary "locket-gateway" { };
         # The module `runner`'s unit, which its NixOS module runs.
         locket-runner = craneLib.buildPackage (
           args

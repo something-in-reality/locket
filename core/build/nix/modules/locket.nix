@@ -145,7 +145,7 @@ in
                 implicit-tls = mkOption {
                   type = types.bool;
                   default = false;
-                  description = "Whether the edge terminates TLS on the port before it forwards.";
+                  description = "Whether the service speaks TLS from the first byte, so the edge routes by the name in its ClientHello.";
                 };
               };
             }
