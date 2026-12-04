@@ -19,9 +19,8 @@
 //!
 //! No key is generated on a host and none is copied between hosts. A principal on a host holds
 //! one [`Credential`]: its seed, the locket's name and id, the store hosts' ids when it was
-//! placed, and the relay. A NixOS
-//! host holds a `Credential<Host>`, and derives each of its units' `Credential<Unit>` from it
-//! ([`Credential::unit`]); a Mac holds the root and derives its own.
+//! placed, and the relay. A NixOS host holds a `Credential<Host>`, and derives each of its units'
+//! `Credential<Unit>` from it ([`Credential::unit`]); a Mac holds the root and derives its own.
 //!
 //! # Derivation
 //!

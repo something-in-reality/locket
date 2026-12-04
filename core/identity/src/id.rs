@@ -12,7 +12,6 @@ use crate::level::{Host, Level, Locket, Unit};
 
 /// The prefix of every admission message, so the locket key's signature over an endpoint id
 /// signs nothing else.
-// Every admission is signed over these bytes.
 const ADMISSION: &[u8] = b"locket 2026-12-04 endpoint admission";
 
 /// Returns the message the locket key signs to admit `endpoint`: [`ADMISSION`], then its 32

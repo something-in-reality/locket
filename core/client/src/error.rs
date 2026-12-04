@@ -32,7 +32,8 @@ pub enum Error {
 }
 
 impl Error {
-    /// Returns whether connecting may succeed if tried again as it is: the log did not answer.
+    /// Returns whether connecting may succeed if tried again as it is: the log did not answer, or
+    /// the blob store's failure is transient.
     #[must_use]
     pub fn is_transient(&self) -> bool {
         match self {

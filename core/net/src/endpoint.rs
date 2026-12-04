@@ -54,8 +54,7 @@ impl<A: Admit + ?Sized> Admit for Arc<A> {
 }
 
 /// A principal's endpoint in the locket: an iroh endpoint under the principal's key, homed on the
-/// locket's relay, admitting its peers as its
-/// [`Admit`] decides. Clones share the endpoint.
+/// locket's relay, admitting its peers as its [`Admit`] decides. Clones share the endpoint.
 ///
 /// Without a declared relay the endpoint runs on iroh's n0 relays and address lookup. With one,
 /// it homes on that relay alone, so every endpoint's address is its id and the relay's URL, and
@@ -204,7 +203,7 @@ impl fmt::Debug for Builder {
 
 impl Builder {
     /// Returns the builder of an endpoint under `key`, homed on `relay`, or on n0's relays for
-    /// `None`: an operator's, whose key is its own.
+    /// `None`: an operator's endpoint, whose key is no seed's.
     pub fn new(key: SecretKey, relay: Option<RelayUrl>) -> Builder {
         Builder {
             key,

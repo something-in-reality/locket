@@ -1,17 +1,17 @@
 //! A build job, the one way anything is built: `locket deploy` submits each host's system and
-//! `locket build` what it is given as a [`Job`] ([`Job::submit`]), one builder of its platform takes it and reports
-//! how it ran as [`Run`]s, and the folds of both topics ([`Jobs`], [`Runs`]) decide what a builder
-//! takes next ([`next`]), what it took and has yet to finish ([`held`]), whether a job waits on
-//! another of its platform ([`running`]), and where the build of a derivation stands
-//! ([`building`]).
+//! `locket build` what it is given as a [`Job`] ([`Job::submit`]), one builder of its platform
+//! takes it and reports how it ran as [`Run`]s, and the folds of both topics ([`Jobs`], [`Runs`])
+//! decide what a builder takes next ([`next`]), what it took and has yet to finish ([`held`]),
+//! whether a job waits on another of its platform ([`running`]), and where the build of a
+//! derivation stands ([`building`]).
 //!
 //! A job names derivations the submitter evaluated, each with the closure of its `.drv` file,
-//! which the submitter provides as blobs until the job ends. A
-//! builder takes a job by appending its `Taken` run conditional on the `run` topic's newest
-//! record, so of builders racing for one job one takes it and every other's append conflicts. It
-//! builds each derivation, adds the outputs' closures and the build log to its blob store, and
-//! appends the `Finished` run, the outputs' closures or why the build failed. A withdrawn job is
-//! not taken, and a builder running it leaves it.
+//! which the submitter provides as blobs until the job ends. A builder takes a job by appending
+//! its `Taken` run conditional on the `run` topic's newest record, so of builders racing for one
+//! job one takes it and every other's append conflicts. It builds each derivation, adds the
+//! outputs' closures and the build log to its blob store, and appends the `Finished` run, the
+//! outputs' closures or why the build failed. A withdrawn job is not taken, and a builder running
+//! it leaves it.
 //!
 //! A builder is the core's unit `builder` on a host, Linux or a Mac; it takes jobs of its host's
 //! platform alone, with no emulation, and runs one at a time. A job of a platform no builder has
@@ -251,7 +251,7 @@ pub fn running(jobs: &Jobs, runs: &Runs, platform: Platform) -> bool {
 }
 
 /// Returns each open job `builder` took and has yet to finish, oldest first: what it runs again
-/// after its daemon starts.
+/// once it starts.
 #[must_use]
 pub fn held<'a>(
     jobs: &'a Jobs,

@@ -2,8 +2,8 @@
 //! of large temporary files ([`large_temporary_dir`]).
 //!
 //! Each write creates the path's missing directories, fills a temporary file beside the path,
-//! syncs it, renames it over the path and syncs the directory. A reader, or the filesystem after a crash, sees the whole new file or the old
-//! one.
+//! syncs it, renames it over the path and syncs the directory. A reader, or the filesystem after a
+//! crash, sees the whole new file or the old one.
 
 use std::ffi::OsString;
 use std::fs::{self, File, Permissions};

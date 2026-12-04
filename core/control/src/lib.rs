@@ -6,13 +6,14 @@
 //! - Records, each a `log::Payload` on a core topic ([`TOPICS`]): an operator appends a
 //!   [`Declaration`] of the [`Topology`], with its units and their [`Grant`]s, and each host's
 //!   [`Build`]; an operator submits each build as a [`job::Job`], and the builder of its platform
-//!   that takes it appends its [`job::Run`]s; each host appends a [`Status`] of the system it runs, a [`Diagnostic`] per journal
-//!   entry of locket's units, and [`Progress`] as its way to its system goes on.
+//!   that takes it appends its [`job::Run`]s; each host appends a [`Status`] of the system it
+//!   runs, a [`Diagnostic`] per journal entry of locket's units, and [`Progress`] as its way to
+//!   its system goes on.
 //! - [`admission`]: who may do what in the locket, a pure function of the newest `Declaration` and
 //!   the operators' signatures ([`admission::Admission`]), and the handshake that admits an
 //!   operator.
-//! - [`Folds`]: the folds of the `declaration`, `job`, `run` and `status` topics; [`Progresses`], the
-//!   `progress` topic's, apart, since it decides nothing.
+//! - [`Folds`]: the folds of the `declaration`, `job`, `run` and `status` topics; [`Progresses`],
+//!   the `progress` topic's, apart, since it decides nothing.
 //! - The decisions: methods of [`fold::Ref`] and of a `Declaration`, among them what
 //!   `locket deploy` plans and reports, a host's [`Change`] and [`Phase`], their [`Outcome`],
 //!   and how far its way has come. They read time only from records, so a log replays to the

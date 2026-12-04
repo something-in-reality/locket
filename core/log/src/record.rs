@@ -39,7 +39,8 @@ pub trait Payload: Format + Send + 'static {
 /// A payload of `T`'s format, undecoded.
 ///
 /// A fold of `T` skips each record `T` cannot read; a fold of `Undecoded<T>` holds every record,
-/// so its reader can show one it cannot read with the reason, as `locket log` does.
+/// so its reader can show one it cannot read with the reason, as `locket diff` warns of a newest
+/// `Declaration` it cannot read.
 ///
 /// # Examples
 ///
