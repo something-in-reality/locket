@@ -2,22 +2,27 @@
 //!
 //! Each record sits on one topic at an [`Offset`] of one sequence across every topic. The log
 //! stamps each [`Record`] with its author, the endpoint that appended it, and the log's time,
-//! which never decreases from one offset to the next. A topic's records are of one format: a
-//! [`Payload`] names its own topic, and a topic named at run time takes any `identity::Format`
-//! ([`Batch::put_on`], [`Log::fold_on`]).
+//! which never decreases from one offset to the next. A [`Topic`] is a path of names. A topic's
+//! records are of one format: a [`Payload`] names its own topic, a topic named at run time takes
+//! any `identity::Format` ([`Batch::put_on`], [`Log::fold_on`]), and every topic but the core's
+//! holds [`Entry`]s, which [`Log::table`] folds into a [`Table`].
 //!
 //! The log is written one way and a topic read one way:
 //!
 //! - [`Writer::commit`] stores a [`Batch`] of records of any topics at least once, every record or
 //!   none, at consecutive offsets it returns; each record may be conditional on its topic's newest
 //!   record ([`Batch::put_after`]), held to the log as it stood before the batch, as etcd's `Txn`
-//!   compares. The log authorizes each record's topic.
+//!   compares.
 //! - [`Log::fold`] folds a topic's records into a value from its first record and keeps the value
 //!   current. A fold skips and logs a record this build cannot read, so one record ends no reader;
 //!   a fold of [`Undecoded`] payloads holds every record.
 //!
 //! Every wait for the log's answer is bounded, by [`ANSWER`] unless [`Log::timeout`] sets
 //! otherwise.
+//!
+//! The server asks an [`Authorizer`], as Kafka's broker asks its own, for each request as it
+//! arrives: whether its principal appends to each record's topic, reads the topic it subscribes
+//! to, and follows the log. A refused request is answered [`Error::Refused`].
 //!
 //! The `server` feature serves the log: `server::Server` is an iroh protocol handler over a
 //! fjall store, one keyspace per topic. A store leads the log or follows it
@@ -75,14 +80,79 @@ mod protocol;
 mod record;
 #[cfg(feature = "server")]
 pub mod server;
+mod table;
+mod topic;
+
+use identity::EndpointId;
+use tokio::sync::watch;
 
 pub use client::{ANSWER, Batch, Log, Writer};
 pub(crate) use dial::dial;
 pub use error::{Error, Result};
 pub use offset::Offset;
 pub use record::{Payload, Record, Undecoded};
+pub use table::{Entry, Table};
+pub use topic::{MAX_TOPIC, Topic};
 
-/// How an endpoint follows the log, as the log's host answers it (`server::Server::follows`).
+/// The ALPN the log's protocol runs on.
+pub const ALPN: &[u8] = b"locket/log/1";
+
+/// Who may do what on the log, as the log's server asks it of each request's principal, the
+/// endpoint the request arrived from.
+///
+/// `protocol::Admission` is the locket's; a [`watch::Receiver`] of an authorizer answers as its
+/// newest value does.
+///
+/// # Examples
+///
+/// An authorizer that lets one endpoint do everything:
+///
+/// ```
+/// use identity::EndpointId;
+/// use log::{Authorizer, Follower, Topic};
+///
+/// struct Owner(EndpointId);
+///
+/// impl Authorizer for Owner {
+///     fn appends(&self, principal: &EndpointId, _: &Topic) -> bool {
+///         *principal == self.0
+///     }
+///
+///     fn reads(&self, principal: &EndpointId, _: &Topic) -> bool {
+///         *principal == self.0
+///     }
+///
+///     fn follows(&self, _: &EndpointId) -> Option<Follower> {
+///         None
+///     }
+/// }
+/// ```
+pub trait Authorizer: Send + Sync + 'static {
+    /// Returns whether `principal` appends to `topic`.
+    fn appends(&self, principal: &EndpointId, topic: &Topic) -> bool;
+
+    /// Returns whether `principal` reads `topic`.
+    fn reads(&self, principal: &EndpointId, topic: &Topic) -> bool;
+
+    /// Returns how `principal` follows the log, or `None` if it does not.
+    fn follows(&self, principal: &EndpointId) -> Option<Follower>;
+}
+
+impl<A: Authorizer> Authorizer for watch::Receiver<A> {
+    fn appends(&self, principal: &EndpointId, topic: &Topic) -> bool {
+        self.borrow().appends(principal, topic)
+    }
+
+    fn reads(&self, principal: &EndpointId, topic: &Topic) -> bool {
+        self.borrow().reads(principal, topic)
+    }
+
+    fn follows(&self, principal: &EndpointId) -> Option<Follower> {
+        self.borrow().follows(principal)
+    }
+}
+
+/// How an endpoint follows the log, as the log's [`Authorizer`] answers it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Follower {
     /// It takes the log over: it reads the end marker once the log ends on its leader, and the
@@ -92,11 +162,3 @@ pub enum Follower {
     /// leader once its leader stops serving it.
     Replica,
 }
-
-/// The ALPNs the log's protocol runs on, newest first: a server accepts each, and a client offers
-/// each and commits batches of more than one record where the newest is served. The second is the
-/// previous release's, whose clients append one record at a time.
-pub const ALPNS: [&[u8]; 2] = [b"locket/log/4", b"locket/log/3"];
-
-/// The longest topic the log takes, in bytes. A topic is 1 to this many bytes.
-pub const MAX_TOPIC: usize = 249;

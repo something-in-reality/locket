@@ -2583,6 +2583,7 @@ dependencies = [
 name = "log"
 version = "0.0.0"
 dependencies = [
+ "bytes",
  "fjall",
  "futures-util",
  "getrandom 0.4.3",
@@ -2591,7 +2592,9 @@ dependencies = [
  "irpc",
  "jiff 1.0.1",
  "log 0.0.0",
+ "postcard",
  "serde",
+ "serde_with",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",

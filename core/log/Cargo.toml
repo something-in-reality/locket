@@ -14,6 +14,8 @@ workspace = true
 server = ["dep:fjall", "dep:getrandom"]
 
 [dependencies]
+# An entry's value.
+bytes = { workspace = true, features = ["serde"] }
 fjall = { workspace = true, optional = true }
 futures-util.workspace = true
 # The log's id, minted when its store is created.
@@ -23,11 +25,15 @@ iroh.workspace = true
 irpc.workspace = true
 jiff.workspace = true
 serde.workspace = true
+# `Topic` through its `Display` and `FromStr`.
+serde_with.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tracing.workspace = true
 
 [dev-dependencies]
+# The bare encoding of a topic a test decodes.
+postcard = { workspace = true, features = ["alloc"] }
 # The integration test serves the log in process, and the compile-fail programs name its server.
 log = { path = ".", features = ["server"] }
 tempfile.workspace = true

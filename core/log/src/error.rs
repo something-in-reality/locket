@@ -1,9 +1,9 @@
 //! The crate's [`Error`].
 
-use std::borrow::Cow;
 use std::time::Duration;
 
 use crate::offset::Offset;
+use crate::topic::Topic;
 
 /// The result of a `log` operation.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -35,9 +35,24 @@ pub enum Error {
     )]
     TimedOut {
         /// The topic committed to or folded.
-        topic: Cow<'static, str>,
+        topic: Topic,
         /// How long the log went without answering.
         bound: Duration,
+    },
+    /// A table's fold ended, as on a refusal, before it held an entry written to it.
+    #[error("fold of topic `{topic}` ended")]
+    Ended {
+        /// The table's topic.
+        topic: Topic,
+    },
+    /// The text is not a topic.
+    #[error(
+        "invalid topic `{found}`: expected a path of DNS labels joined by `/`, at most {} bytes",
+        crate::MAX_TOPIC
+    )]
+    Topic {
+        /// The text offered.
+        found: String,
     },
     /// The store failed. Every append of the failed batch shares the failure, and later appends
     /// fail as fjall's `Poisoned`.
@@ -78,7 +93,10 @@ impl Error {
     pub fn is_transient(&self) -> bool {
         match self {
             Error::TimedOut { .. } => true,
-            Error::Refused { .. } | Error::Conflict { .. } => false,
+            Error::Refused { .. }
+            | Error::Conflict { .. }
+            | Error::Ended { .. }
+            | Error::Topic { .. } => false,
             #[cfg(feature = "server")]
             Error::Store(_)
             | Error::Layout { .. }
