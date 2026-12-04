@@ -71,6 +71,12 @@ in
             type = types.str;
             description = "The systemd service that writes the bucket, whose identity the provider grants it to.";
           };
+          options.every = mkOption {
+            type = types.nullOr types.str;
+            default = null;
+            example = "1d";
+            description = "How often the service writes a snapshot to the bucket, in jiff's friendly format with days of 24 hours, which the provider notes the bucket late against; null for none.";
+          };
         }
       );
       default = { };
@@ -90,7 +96,7 @@ in
       lib.filterAttrs (_: value: value != [ ] && value != { }) {
         names = lib.unique cfg.names;
         records = lib.unique cfg.records;
-        inherit (cfg) buckets;
+        buckets = lib.mapAttrs (_: lib.filterAttrs (_: value: value != null)) cfg.buckets;
       }
       // lib.optionalAttrs admits (
         lib.filterAttrs (_: value: value != { }) {
