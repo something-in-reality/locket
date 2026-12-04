@@ -58,6 +58,7 @@ use tracing_subscriber::{EnvFilter, Layer};
 
 use super::*;
 use crate::reach::Reach;
+use tokio::sync::oneshot;
 
 /// The locket's name.
 const CLUSTER: &str = "test";
@@ -882,11 +883,11 @@ impl Fixture {
         self.hosts.get_mut(name).expect("a host")
     }
 
-    /// Plans the declaration as `diff` does, with the accounts section creating no host, and runs
-    /// `act` on the plan, or the refusal, with what acting on it takes and where it prints.
+    /// Plans the declaration as `diff` does, over no account, and runs `act` on the machines'
+    /// plan, or the refusal, with what acting on it takes and where it prints.
     async fn planned<T>(
         &self,
-        act: impl AsyncFnOnce(Result<(Plan, Context<'_>)>, &Live) -> T,
+        act: impl AsyncFnOnce(Result<(Plan, Machines<'_>)>, &Live) -> T,
     ) -> T {
         let declaration = self.declaration();
         let root = self.root();
@@ -904,22 +905,19 @@ impl Fixture {
                 declaration: &declaration,
                 store: &self.store,
             };
-            let layout = Layout::default();
-            let live = Live::new(&layout);
-            let observed = Context::observe(
-                &declaration,
-                &reach,
-                &evaluation,
-                None,
-                &credentials,
-                oneshot::channel().0,
-                std::future::ready(BTreeSet::new()),
-                &mut daemon,
-                &live,
-            );
-            let planned = observed
-                .await
-                .and_then(|(observed, context)| Ok((context.plan(observed)?, context)));
+            let live = Live::new(&Layout::default());
+            let opened = Opened {
+                declaration: &declaration,
+                infrastructure: &self.declared(),
+                root: &root,
+                reach: &reach,
+                credentials: &credentials,
+                daemon: &mut daemon,
+                mac: None,
+                disks: None,
+            };
+            let run = observe(opened, &evaluation, &live).await;
+            let planned = run.machines.map(|machines| machines.expect("a locket"));
             act(planned, &live).await
         });
         let acted = acted.await;
@@ -933,12 +931,10 @@ impl Fixture {
     /// returns each host's change and the exit code.
     async fn deploy_until(&self, interrupt: impl Future<Output = std::io::Result<()>>) -> Deployed {
         self.planned(async |planned, live| {
-            let (plan, context) = planned.expect("the plan");
+            let (plan, machines) = planned.expect("the plan");
             let changes = changes(&plan);
-            let created = plan.create(context, live).await;
-            let created = created.expect("the machines");
             let restarted = BTreeSet::new();
-            let published = created.publish(live, interrupt, &restarted);
+            let published = machines.publish(plan, &restarted, live, interrupt);
             let (code, _) = published.await.expect("the publish");
             Deployed { changes, code }
         })

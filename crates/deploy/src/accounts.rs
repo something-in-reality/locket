@@ -21,14 +21,6 @@ mod open;
 
 pub(super) use open::Evaluated;
 
-/// What the locket's evaluation gives the accounts section: the records the locket's modules
-/// state, and what each host requires of the accounts, by name.
-#[derive(Debug, Default)]
-pub(super) struct Required {
-    pub(super) records: declaration::dns::Records,
-    pub(super) requirements: BTreeMap<identity::Name, declaration::Requirements>,
-}
-
 /// The accounts section's plan: the accounts, and what each holds against its declaration.
 #[derive(Debug)]
 pub(super) struct Accounts<'a> {
