@@ -13,7 +13,7 @@ use bytes::Bytes;
 use client::control::Grant;
 use client::control::admission::{self, Admission, Handshake};
 use client::identity::{EndpointId, RelayUrl, SecretKey};
-use client::net::{Alpn, Localhost, Open};
+use client::net::{Alpn, Localhost, Loopback, Open};
 use client::test_utils::Locket;
 use client::{AcceptError, Client, Connection, ProtocolHandler};
 use gateway::{Backend, Certificates, Config, Gateway, HTTP, Relay, TCP, Tcp};
@@ -351,7 +351,8 @@ async fn admits(url: &RelayUrl, key: SecretKey, token: Option<String>) -> bool {
 
 /// Binds the endpoint of `builder` on its relay alone and returns it once the relay holds it.
 async fn online(builder: client::net::Builder) -> client::net::Endpoint {
-    let endpoint = builder.test_relay().admit(Open).bind().await;
+    let network = Loopback::relayed([]);
+    let endpoint = builder.loopback(&network).admit(Open).bind().await;
     let endpoint = endpoint.expect("an endpoint");
     tokio::time::timeout(WAIT, endpoint.get_ref().online())
         .await

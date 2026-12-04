@@ -10,13 +10,12 @@ use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
 use identity::{Credential, EndpointId, Level, RelayUrl, Report, SecretKey, Signature};
 use iroh::address_lookup::{self, AddressLookup, EndpointInfo, Item};
-use iroh::endpoint::presets::Preset as _;
 use iroh::endpoint::{
     AfterHandshakeOutcome, BeforeConnectOutcome, Connection, ConnectionError, EndpointHooks, Side,
     VarInt, presets,
 };
 use iroh::protocol::RouterBuilder;
-use iroh::{EndpointAddr, RelayMap, RelayMode};
+use iroh::{EndpointAddr, RelayConfig, RelayMap, RelayMode, TransportAddr};
 use tokio::sync::watch;
 use tracing::debug;
 
@@ -53,12 +52,13 @@ impl<A: Admit + ?Sized> Admit for Arc<A> {
     }
 }
 
-/// A principal's endpoint in the locket: an iroh endpoint under the principal's key, homed on the
-/// locket's relay, admitting its peers as its [`Admit`] decides. Clones share the endpoint.
+/// A principal's endpoint in the locket: an iroh endpoint under the principal's key, on iroh's n0
+/// relays and the locket's relay, admitting its peers as its [`Admit`] decides. Clones share the
+/// endpoint.
 ///
-/// Without a declared relay the endpoint runs on iroh's n0 relays and address lookup. With one,
-/// it homes on that relay alone, so every endpoint's address is its id and the relay's URL, and
-/// no lookup service is asked.
+/// The endpoint homes on the fastest of its relays that answers, as iroh chooses. Its address
+/// lookup resolves a peer's id to every relay of its own, so a peer is reached whichever of them
+/// it homes on; no address is published.
 ///
 /// # Examples
 ///
@@ -98,7 +98,7 @@ impl fmt::Debug for Endpoint {
 
 impl Endpoint {
     /// Returns the builder of the endpoint of the principal `credential` is of: its seed's key
-    /// and the locket's relay.
+    /// and the locket's relay, if the credential states one.
     pub fn builder<L: Level>(credential: &Credential<L>) -> Builder {
         Builder::new(
             credential.seed().endpoint_key(),
@@ -188,8 +188,6 @@ pub struct Builder {
     port: Option<u16>,
     #[cfg(feature = "test-utils")]
     loopback: Option<Loopback>,
-    #[cfg(feature = "test-utils")]
-    test_relay: bool,
 }
 
 impl fmt::Debug for Builder {
@@ -202,8 +200,8 @@ impl fmt::Debug for Builder {
 }
 
 impl Builder {
-    /// Returns the builder of an endpoint under `key`, homed on `relay`, or on n0's relays for
-    /// `None`: an operator's endpoint, whose key is no seed's.
+    /// Returns the builder of an endpoint under `key`, on n0's relays and `relay`, if any: an
+    /// operator's endpoint, whose key is no seed's.
     pub fn new(key: SecretKey, relay: Option<RelayUrl>) -> Builder {
         Builder {
             key,
@@ -214,8 +212,6 @@ impl Builder {
             port: None,
             #[cfg(feature = "test-utils")]
             loopback: None,
-            #[cfg(feature = "test-utils")]
-            test_relay: false,
         }
     }
 
@@ -239,8 +235,9 @@ impl Builder {
         }
     }
 
-    /// Connects to its relay carrying `token` as iroh's relay auth token, which the relay's
-    /// access control reads: an operator's endpoint carries the locket key's signature over its id.
+    /// Connects to the locket's relay carrying `token` as iroh's relay auth token, which the
+    /// relay's access control reads: an operator's endpoint carries the locket key's signature
+    /// over its id. n0's relays are sent no token.
     pub fn relay_token(self, token: impl Into<String>) -> Builder {
         Builder {
             relay_token: Some(token.into()),
@@ -256,23 +253,12 @@ impl Builder {
         }
     }
 
-    /// Binds on loopback alone, with relays disabled, finding and found by the other endpoints
-    /// of `network`.
+    /// Binds on `network`: on loopback alone, finding and found by its other endpoints, or on a
+    /// [`Loopback::relayed`] network through its relays alone.
     #[cfg(feature = "test-utils")]
     pub fn loopback(self, network: &Loopback) -> Builder {
         Builder {
             loopback: Some(network.clone()),
-            ..self
-        }
-    }
-
-    /// Reaches peers through its relay alone, trusting any certificate the relay presents and
-    /// resolving every name to 127.0.0.1: a relay a test runs on loopback, as iroh's
-    /// `test_utils::run_relay_server`.
-    #[cfg(feature = "test-utils")]
-    pub fn test_relay(self) -> Builder {
-        Builder {
-            test_relay: true,
             ..self
         }
     }
@@ -298,41 +284,43 @@ impl Builder {
             .secret_key(self.key)
             .hooks(hooks.clone());
         #[cfg(feature = "test-utils")]
-        let (builder, relay) = match &self.loopback {
-            Some(network) => (
-                builder
-                    .relay_mode(RelayMode::Disabled)
-                    .clear_ip_transports()
-                    .bind_addr(network.address(id).await)
-                    .expect("loopback is a bind address")
-                    .address_lookup(network.lookup.clone()),
-                None,
-            ),
-            None => (builder, Some(self.relay)),
-        };
-        #[cfg(feature = "test-utils")]
-        let builder = if self.test_relay {
-            builder
-                .clear_ip_transports()
-                .ca_tls_config(iroh::tls::CaTlsConfig::insecure_skip_verify())
-                .dns_resolver(iroh::dns::DnsResolver::custom(Localhost))
-        } else {
-            builder
+        let (builder, relays) = match &self.loopback {
+            Some(network) => match &network.relays {
+                None => (
+                    builder
+                        .relay_mode(RelayMode::Disabled)
+                        .clear_ip_transports()
+                        .bind_addr(network.address(id).await)
+                        .expect("loopback is a bind address")
+                        .address_lookup(network.lookup.clone()),
+                    None,
+                ),
+                Some(relays) => (
+                    builder
+                        .clear_ip_transports()
+                        .ca_tls_config(iroh::tls::CaTlsConfig::insecure_skip_verify())
+                        .dns_resolver(iroh::dns::DnsResolver::custom(Localhost)),
+                    Some(RelayMap::from_iter(relays.iter().cloned())),
+                ),
+            },
+            None => (builder, Some(n0())),
         };
         #[cfg(not(feature = "test-utils"))]
-        let relay = Some(self.relay);
-        let builder = match relay {
+        let relays = Some(n0());
+        let builder = match relays {
             None => builder,
-            Some(None) => presets::N0.apply(builder),
-            Some(Some(relay)) => {
-                let map = RelayMap::from_iter([relay.clone()]);
-                let map = match self.relay_token {
-                    Some(token) => map.with_auth_token(token),
-                    None => map,
-                };
+            Some(relays) => {
+                if let Some(relay) = self.relay {
+                    let config = RelayConfig::from(relay.clone());
+                    let config = match self.relay_token {
+                        Some(token) => config.with_auth_token(token),
+                        None => config,
+                    };
+                    relays.insert(relay, Arc::new(config));
+                }
                 builder
-                    .relay_mode(RelayMode::Custom(map))
-                    .address_lookup(RelayLookup(relay))
+                    .address_lookup(RelayLookup(relays.urls()))
+                    .relay_mode(RelayMode::Custom(relays))
             }
         };
         let builder = match self.port {
@@ -346,7 +334,7 @@ impl Builder {
             source: Box::new(source),
         })?;
         #[cfg(feature = "test-utils")]
-        if let Some(network) = &self.loopback {
+        if let Some(network) = self.loopback.filter(|network| network.relays.is_none()) {
             network.lookup.add_endpoint_info(endpoint.addr());
         }
         if let Some(present) = &hooks.0.present {
@@ -374,12 +362,14 @@ impl Admit for Open {
 /// On a network made [`Loopback::stable`], an endpoint bound again under a key the network has
 /// seen binds the address it had once the endpoint before released it, within a second, as a
 /// host's endpoint keeps its address, its relay's URL, across a restart; on any other, it binds
-/// any port and is found there.
+/// any port and is found there. On a network made [`Loopback::relayed`], endpoints reach each
+/// other through relays alone.
 #[cfg(feature = "test-utils")]
 #[derive(Debug, Clone, Default)]
 pub struct Loopback {
     lookup: address_lookup::memory::MemoryLookup,
     stable: bool,
+    relays: Option<Vec<RelayUrl>>,
 }
 
 #[cfg(feature = "test-utils")]
@@ -389,6 +379,18 @@ impl Loopback {
     pub fn stable() -> Loopback {
         Loopback {
             stable: true,
+            ..Loopback::default()
+        }
+    }
+
+    /// Returns a network whose endpoints reach each other through relays a test runs on loopback
+    /// alone, as iroh's `test_utils::run_relay_server`: the locket's relay an endpoint states, and
+    /// `fallback` in place of n0's. An endpoint trusts any certificate a relay presents and
+    /// resolves every name to 127.0.0.1.
+    #[must_use]
+    pub fn relayed(fallback: impl IntoIterator<Item = RelayUrl>) -> Loopback {
+        Loopback {
+            relays: Some(fallback.into_iter().collect()),
             ..Loopback::default()
         }
     }
@@ -462,17 +464,24 @@ impl iroh::dns::Resolver for Localhost {
     }
 }
 
-/// The address lookup of a locket with one relay: every endpoint's home relay is that relay.
+/// Returns iroh's n0 relays, as its preset `N0` sets them.
+fn n0() -> RelayMap {
+    iroh::endpoint::default_relay_mode().relay_map()
+}
+
+/// The address lookup of an endpoint's relays: a peer homes on one of them, and iroh sends a
+/// connection's first packets through each of a peer's relays until one answers.
 #[derive(Debug)]
-struct RelayLookup(RelayUrl);
+struct RelayLookup(Vec<RelayUrl>);
 
 impl AddressLookup for RelayLookup {
-    /// Resolves `endpoint` to its id at the locket's relay.
+    /// Resolves `endpoint` to its id at each of the relays.
     fn resolve(
         &self,
         endpoint: EndpointId,
     ) -> Option<BoxStream<'static, Result<Item, address_lookup::Error>>> {
-        let address = EndpointAddr::new(endpoint).with_relay_url(self.0.clone());
+        let relays = self.0.iter().cloned().map(TransportAddr::Relay);
+        let address = EndpointAddr::from_parts(endpoint, relays);
         let item = Item::new(EndpointInfo::from(address), "relay_lookup", None);
         Some(stream::iter([Ok(item)]).boxed())
     }

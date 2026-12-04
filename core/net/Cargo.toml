@@ -10,8 +10,8 @@ publish.workspace = true
 workspace = true
 
 [features]
-# `Builder::loopback`: endpoints on loopback alone that find each other in process; and
-# `Builder::test_relay`, which trusts a relay in process by iroh's own `test-utils`.
+# `Builder::loopback`: endpoints on loopback alone that find each other in process, or that reach
+# each other through relays in process by iroh's own `test-utils` (`Loopback::relayed`).
 test-utils = ["iroh/test-utils"]
 
 [dependencies]
