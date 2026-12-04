@@ -569,8 +569,16 @@ each of its units') are `identity`'s; a principal's endpoint is built from its c
 
 ## Hosts
 
-Every host runs `locket daemon`, one process over its service manager (systemd on NixOS, launchd
-on a Mac), which follows the log, switches the host and reports what it runs.
+Every host runs `locket-daemon` as root, one process over its service manager behind
+`daemon::Platform` (systemd on NixOS, launchd on a Mac). It joins with the host's
+`Credential<Host>`; holds its seat in the log, leading or following it on a store host
+(`daemon::seat`); serves the blob store, and ssh to operators and hosts alone; folds the log and
+converges the host to the newest `Declaration`; and appends `Status` and `Progress`. Before a
+unit's service starts it opens the host's secrets and places the unit's `Credential<Unit>` at
+`units/<unit>`: on NixOS `locket-daemon secrets`, under `locket-secrets.service`; on a Mac the
+daemon itself at its start, below `/Library/Application Support/locket/secrets`. The daemon's
+state directory (`daemon::Layout`) is the daemon's alone: the log, the blob store, the sshd files,
+the trial and the journal's cursor.
 
 ### How a machine comes to exist
 
@@ -664,7 +672,7 @@ runs; the next `deploy` brings them forward.
    host holds it.
 5. It submits each host's system no job has built as a `Job` per platform; a builder of the
    platform, the core's unit `builder`, takes it, installs the derivation closure, builds, and
-   appends its `Run`. A host with no builder of its platform builds its own.
+   appends its `Run`.
 6. A host installs its system's closure, switches, and appends a `Status`.
 
 - A closure is one iroh-blobs hash sequence, verified by BLAKE3. One path installs it: the blob
@@ -690,7 +698,9 @@ A NixOS host switches through a transient unit with a trial. The target's proces
 its reconcile's own switch, reached as the next deploy reaches it: the log folded, the nix daemon
 answering, systemd's manager starting a transient unit over the connection it keeps. A process
 that cannot confirms nothing; it records why, and the switch fails with that cause and goes back.
-A Mac runs `darwin-rebuild`'s commands with no trial (`daemon`). A system that drops or changes a
+A Mac runs `darwin-rebuild`'s commands as root, in a process group of their own under a lock, with
+no trial (`daemon`). A store host creates the log's replica before it switches to a system that
+names it one. A system that drops or changes a
 filesystem of the running one is committed and booted into, and one is refused while `/pool`
 holds an entry no path it keeps holds whose tree holds data, a file of nonzero length or a link
 but one into `/nix/store`, naming each (`daemon`); empty directories and files,
@@ -699,56 +709,41 @@ which systemd and NixOS create at boot, lose nothing.
 ### Build jobs
 
 A build is a job, one path: `deploy` submits each host's system and `locket build` what it is
-given as a `Job` that one builder of their platform takes and runs (`control::job`, `builder`);
-with no such builder the host builds its own system, and `locket build` builds where it runs.
+given as a `Job` that one builder of their platform takes and runs (`control::job`, `builder`).
+The builder is the core's unit `builder`, `locket-builder`, on `client`, `nix` and `closure`: a
+systemd service of its own user on NixOS, a launchd daemon running as root on a Mac, reading the
+credential the daemon places. Its platform is its host's, as the newest `Declaration` names it. It
+finishes a job it took before it takes another, takes the oldest open job of its platform with a
+`Taken` run conditional on the `run` topic's newest record, installs each target's `.drv`
+closure unless nix's store holds the output or the `.drv`, builds through the nix daemon, adds the
+log and each output's closure to its blob store, and appends the `Finished` run once. The blobs of
+its newest `builder::KEPT` finished runs stay tagged under `control::RUNS`. A host whose platform
+has a builder and whose build no run has finished waits for one.
 
 ## Services on a host
 
 | Protocol | ALPN | Served by | To |
 |---|---|---|---|
-| The log | `locket/log/1` (`log::ALPN`) | The log's host, under `Seed<Log>`'s key | Endpoints admission admits, each request by `control::Admission` |
+| The log | `locket/log/1` (`log::ALPN`) | A store host, the first leading | Endpoints admission admits, each request by `control::Admission` |
 | Admission | `locket/admission/1` (`control::admission::ALPN`) | Every endpoint of the locket | Any peer: an operator presents the locket's signature |
 | Blobs | `blob::ALPN`, iroh-blobs' own | Every host; pull only | Endpoints admission admits |
 | Tags | `locket/tag/1` (`blob::TAG`) | A store host | A unit, under its granted prefixes |
 | HTTP for an ingress name | `locket/http/1` (`gateway::HTTP`) | The unit the name's ingress states; `runner` (`runner::ALPN`) for an app | Any principal, by the unit's grant; the edge forwards to it |
 | TCP for an ingress port | `locket/tcp/1` (`gateway::TCP`) | The unit `gateway` of a host with a TCP ingress, not the edge | The edge's unit `gateway` alone |
-| SSH | `locket/ssh/1` | Every host (`ssh::Server`) | Endpoints admission admits |
-| The journal | `locket/journal/1` | A NixOS host (`daemon`) | Endpoints admission admits |
-
-### Bucket
-
-The blob store is one content-addressed store with one interface (`blob::Store`). `[locket]
-bucket` places object storage for it; a store host opens it by its URL through `object_store`, with
-the credentials of its environment and no provider named (`blob::Bucket::open`). The bucket is
-then the system of record for the locket's blobs, and the disk of each store host that reaches it
-is a cache of it, evicting blobs the bucket holds and no reader holds, least recently read first,
-while free space is under `blob::Bucket`'s `min_free` (`blob`). `deploy`
-declares the bucket with the store hosts' service account (`provision`'s `google_cloud`) and never
-removes it: without the key the plan removes the service account, and the project's read notes the
-bucket. Any other host, and every host of a locket that declares no bucket, has none: its disk is
-the backing store.
-
-- Writes are write-behind: a store host holds a blob on its disk before it uploads it, retried
-  after a wait doubling from a second to an hour.
-- A peer waiting for a store host to hold a blob (`blob::Store::await_completion`), as
-  `deploy` waits for its closures and an app's producer for the blobs its outputs name, sees it
-  held once the store host's bucket holds it, and on a store host without one once its disk
-  does; a store host waiting on itself answers by the same rule. A producer therefore releases a
-  blob only once it is in the system of record.
-- A read of a blob the disk has evicted is a read-through: the store host waits for room on its
-  disk, restores the blob from the bucket and only then answers. One that takes longer than 5
-  minutes and a second for every MiB of the blob fails (`blob::Error::Timeout`) and leaves
-  the disk no entry of the blob; a peer's request is then served what the disk holds.
+| SSH | `locket/ssh/1` | Every host (`ssh::Server`) | Operators and hosts; a unit reaches the log, blobs and tags alone |
 
 ### SSH
 
 `locket ssh` is the one way into a host: russh's client in the binary speaking to one OpenSSH
-`sshd -i` per stream, with keys the host's seed derives and no client file (`ssh`).
+`sshd -i` per stream, with keys the host's seed derives and no client file (`ssh`). A guest's sshd on vsock is
+`locket-daemon sshd`, one such `sshd -i` on its standard streams, of the files the daemon wrote.
 
 ### Journal
 
-`locket logs` queries a NixOS host's journal, and the host forwards its locket units' entries as
-`Diagnostic`s; journald alone holds the journal (`daemon`).
+A NixOS host forwards its locket units' journal entries to the log as `Diagnostic`s, each once:
+the cursor of the last entry the log took is saved, and the forwarder resumes after it
+(`daemon::systemd::journal`). `locket logs` reads the `diagnostic` topic; no protocol queries a
+journal, and journald alone holds the rest.
 
 ### Apps
 
@@ -843,9 +838,9 @@ the machine it runs on.
 | Illegal states do not compile | `core/*/tests/ui`, held by `trybuild` |
 | A persisted value has one encoding | `protocol/tests/golden.rs` and each format's known-answer test |
 | Nix reads what Rust writes, and Rust what Nix writes | `build/tests/configuration/`, `BLESS=1`; `build/tests/composed/<host>/configuration.json`, the `configuration` check's `passthru.composed` |
-| Failures are records | `deploy::locket::{failed_build, failed_switch}`; the log client's and the daemon's tests |
+| Failures are records | `deploy::locket::{failed_build, failed_switch}`; the daemon's `failed_switch_*` and `failures_render`, the builder's failed run |
 | A trial confirms only a process that can take the next deploy | `daemon`'s `systemd::platform` tests `trial_is_confirmed_by_the_reconcile_that_reaches_its_switch` and `trial_stays_unconfirmed_while_systemd_refuses_a_call`, over a fake systemd that refuses what systemd refuses |
-| Derived, not stored | `deploy::locket::wiped_state`; the builder's out-link test |
+| Derived, not stored | `deploy::locket::wiped_state`; the builder's runs tagged under `control::RUNS` (`builder`'s test) |
 | TLS runs on `identity::tls`'s providers alone | `deny.toml` bans ring (the `deny` check); `clippy.toml` refuses another provider and the process default; `protocol/tests/relay.rs`'s `a_refused_alpn_reaches_the_dialer_at_once` |
 
 ## Where the next thing goes
