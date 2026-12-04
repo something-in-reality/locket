@@ -1,6 +1,6 @@
 //! The table of principal and action: each row of `Admission`'s table, asked of an operator, a
 //! host, a store host, a builder, a unit with a grant, a unit without one, and a stranger; and the
-//! topologies `Topology::new` refuses so that each topic has one writer.
+//! topologies `Topology::new` refuses: each topic with one writer, and each relation held.
 
 use std::collections::BTreeMap;
 
@@ -384,4 +384,85 @@ fn a_topic_has_one_writer() {
     topology(beside).expect("prefixes beside each other");
     let read = vec![unit("a", &[], &["status"])];
     topology(read).expect("a read grant of a core topic");
+}
+
+// A topology's relations hold: a store host outside the hosts, a unit of a host outside them, two
+// units of one name on a host or of one id, and a `store` that is empty or names a host twice are
+// refused, naming what breaks.
+#[test]
+fn a_topology_of_broken_relations_is_refused() {
+    let locket: Seed<Locket> = Seed::<Root>::generate().child(&name("home"));
+    let (dev, ghost) = (locket.child(&name("dev")), locket.child(&name("ghost")));
+    let unit = |host: &Seed<Host>, text: &str, seed: &str| Unit {
+        host: host.id(),
+        name: name(text),
+        id: host.unit(&name(seed)).id(),
+        grant: Grant::default(),
+    };
+    let hosts = BTreeMap::from([(name("dev"), dev.id())]);
+    let roles = |store: &[&str]| Roles::new(store.iter().map(|host| name(host)).collect());
+    let dev_store = || roles(&["dev"]).expect("the roles");
+
+    let refused = Topology::new(hosts.clone(), roles(&["ghost"]).expect("the roles"), vec![]);
+    let refused = refused.expect_err("an unknown store host");
+    assert!(
+        matches!(&refused, Error::Host { found } if found.as_str() == "ghost"),
+        "{refused}"
+    );
+    assert_eq!(refused.to_string(), "unknown host `ghost` in `store`");
+
+    let units = vec![unit(&ghost, "runner", "runner")];
+    let refused = Topology::new(hosts.clone(), dev_store(), units).expect_err("an unknown host");
+    assert!(
+        matches!(&refused, Error::UnitHost { unit, found } if unit.as_str() == "runner" && *found == ghost.id()),
+        "{refused}"
+    );
+    assert_eq!(
+        refused.to_string(),
+        format!("unit `runner` of unknown host `{}`", ghost.id())
+    );
+
+    for units in [
+        vec![unit(&dev, "runner", "a"), unit(&dev, "runner", "b")],
+        vec![unit(&dev, "runner", "a"), unit(&dev, "other", "a")],
+    ] {
+        let refused = Topology::new(hosts.clone(), dev_store(), units).expect_err("a unit twice");
+        assert!(matches!(&refused, Error::UnitTwice { .. }), "{refused}");
+    }
+    let refused = Topology::new(
+        hosts.clone(),
+        dev_store(),
+        vec![unit(&dev, "runner", "a"), unit(&dev, "runner", "b")],
+    );
+    assert_eq!(
+        refused.expect_err("a unit twice").to_string(),
+        "duplicate unit `runner`"
+    );
+
+    let refused = roles(&[]).expect_err("no store host");
+    assert!(matches!(refused, Error::NoStore), "{refused}");
+    assert_eq!(refused.to_string(), "missing host in `store`");
+    let refused = roles(&["dev", "a", "dev"]).expect_err("a store host twice");
+    assert!(
+        matches!(&refused, Error::Twice { found } if found.as_str() == "dev"),
+        "{refused}"
+    );
+    let decoded = toml::from_str::<Roles>("store = []").expect_err("no store host");
+    assert!(
+        decoded.to_string().contains("missing host in `store`"),
+        "{decoded}"
+    );
+}
+
+// The store hosts keep their order, the first holding the log, whether built or decoded.
+#[test]
+fn store_hosts_put_the_log_first() {
+    let roles = Roles::new(vec![name("c"), name("b"), name("a")]).expect("the roles");
+    assert_eq!(roles.log().as_str(), "c");
+    let store: Vec<_> = roles.store().iter().map(Name::as_str).collect();
+    assert_eq!(store, ["c", "b", "a"]);
+    let decoded: Roles = toml::from_str("store = [\"l\", \"a\"]").expect("the roles");
+    assert_eq!(decoded.log().as_str(), "l");
+    let store: Vec<_> = decoded.store().iter().map(Name::as_str).collect();
+    assert_eq!(store, ["l", "a"]);
 }

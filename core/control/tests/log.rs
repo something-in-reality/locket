@@ -162,3 +162,51 @@ async fn the_log_admits_by_the_admission() {
         .await
         .expect("both refused within a second");
 }
+
+// The first declaration: an operator appends it through a log whose admission has read none, and
+// a host's own record is refused until a declaration names the host.
+#[tokio::test]
+async fn an_operator_appends_through_a_log_that_has_read_no_declaration() {
+    let locket: Seed<Locket> = Seed::<Root>::generate().child(&name("home"));
+    let (server, dev): (Seed<Host>, Seed<Host>) =
+        (locket.child(&name("server")), locket.child(&name("dev")));
+    let (admission, admitted) = watch::channel(Admission::new(locket.id()));
+
+    let network = Loopback::default();
+    let dir = tempfile::tempdir().expect("a directory");
+    let host = endpoint(&network, server.endpoint_key(), &admitted).await;
+    let store = Server::open(dir.path(), admitted.clone()).expect("the store");
+    let router = host.router().accept(log::ALPN, store);
+    let _router = router
+        .accept(admission::ALPN, Handshake::new(admission))
+        .spawn();
+    let id = host.id().to_string().parse().expect("an id");
+
+    let dev = endpoint(&network, dev.endpoint_key(), &admitted).await;
+    let dev = Log::new(dev, id).timeout(Some(BOUND));
+    let system = nix::test_utils::system(
+        "/nix/store/11111111111111111111111111111111-nixos-system-dev-26.11"
+            .parse::<StorePath>()
+            .expect("a store path"),
+    );
+    let status = dev
+        .writer()
+        .commit(Batch::new().put(&Status::new(system, Ok(()))))
+        .await;
+    assert!(
+        status.as_ref().is_err_and(log::Error::is_refused),
+        "{status:?}"
+    );
+
+    let roles = Roles::new(vec![name("server")]).expect("the roles");
+    let hosts = BTreeMap::from([(name("server"), server.id())]);
+    let topology = Topology::new(hosts, roles, Vec::new()).expect("a topology");
+    let declaration = Declaration::new(topology, BTreeMap::new()).expect("a declaration");
+    let operator = admission::operator(&locket, None).loopback(&network);
+    let operator = Log::new(operator.bind().await.expect("an endpoint"), id).timeout(Some(BOUND));
+    operator
+        .writer()
+        .commit(Batch::new().put(&declaration))
+        .await
+        .expect("the first declaration");
+}
