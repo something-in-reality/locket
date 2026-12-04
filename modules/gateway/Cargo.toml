@@ -30,6 +30,8 @@ hyper-util.workspace = true
 # The connection a forwarder closes on a peer that is not the edge.
 iroh.workspace = true
 iroh-util.workspace = true
+# The locket's relay: iroh's relay server in process, admitting by `AccessControl`.
+iroh-relay = { workspace = true, features = ["server"] }
 proxy-header.workspace = true
 rustls.workspace = true
 serde.workspace = true
@@ -46,3 +48,4 @@ tracing-subscriber.workspace = true
 [dev-dependencies]
 client = { workspace = true, features = ["test-utils"] }
 gateway = { path = ".", features = ["test-utils"] }
+hex.workspace = true

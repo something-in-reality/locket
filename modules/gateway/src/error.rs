@@ -25,18 +25,21 @@ pub enum Error {
         /// What parsing it refused.
         source: serde_json::Error,
     },
-    /// The unit's client failed to connect.
-    #[error("failed to connect unit `gateway`")]
-    Connect(#[source] client::Error),
+    /// The locket's relay cannot start, as while its QUIC port is bound.
+    #[error("failed to start relay")]
+    Relay(#[source] iroh_relay::server::SpawnError),
+    /// The locket's relay stopped: a task of its server ended.
+    #[error("relay stopped")]
+    Stopped(#[source] Option<iroh_relay::server::SupervisorError>),
 }
 
 impl Error {
-    /// Returns whether starting may succeed if tried again as it is: the log did not answer.
+    /// Returns whether serving may succeed if started again as it is: never, as each is the
+    /// configuration's or the relay's.
     #[must_use]
     pub fn is_transient(&self) -> bool {
         match self {
-            Error::Connect(source) => source.is_transient(),
-            Error::Read { .. } | Error::Parse { .. } => false,
+            Error::Read { .. } | Error::Parse { .. } | Error::Relay(_) | Error::Stopped(_) => false,
         }
     }
 }

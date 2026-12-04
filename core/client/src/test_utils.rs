@@ -37,6 +37,7 @@ use tokio::sync::watch;
 #[derive(Debug)]
 pub struct Locket {
     network: Loopback,
+    key: Seed<identity::Locket>,
     credential: Credential<Host>,
     host: Endpoint,
     admission: watch::Sender<Admission>,
@@ -98,6 +99,7 @@ impl Locket {
             log: Log::new(operator.clone(), credential.stores().iter().copied()),
             operator,
             network,
+            key: locket,
             credential,
             host,
             admission,
@@ -110,6 +112,12 @@ impl Locket {
     #[must_use]
     pub fn network(&self) -> &Loopback {
         &self.network
+    }
+
+    /// Returns the locket's key, which derives its host and signs its operators.
+    #[must_use]
+    pub fn key(&self) -> &Seed<identity::Locket> {
+        &self.key
     }
 
     /// Returns the host's endpoint, a principal of the locket, serving the log and the blob store.

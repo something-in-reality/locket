@@ -128,6 +128,34 @@ impl Admission {
         self.principal(endpoint).is_some()
     }
 
+    /// Returns whether `endpoint` may connect to the locket's relay carrying `token`, its relay
+    /// auth token: it is a principal, or `token` is the locket key's signature over `endpoint` in
+    /// hex, as [`operator`]'s endpoint carries it. The relay's handshake proves `endpoint`'s key,
+    /// so a token is of no use to another endpoint.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::{Root, SecretKey, Seed};
+    /// use control::admission::Admission;
+    ///
+    /// let locket = Seed::<Root>::generate().child(&"home".parse()?);
+    /// let [operator, other] = [[7; 32], [8; 32]].map(|key| SecretKey::from_bytes(&key).public());
+    /// let token = hex::encode(locket.sign(&operator).to_bytes());
+    /// let admission = Admission::new(locket.id());
+    /// assert!(admission.relays(&operator, Some(&token)));
+    /// assert!(!admission.relays(&other, Some(&token)));
+    /// assert!(!admission.relays(&operator, None));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn relays(&self, endpoint: &EndpointId, token: Option<&str>) -> bool {
+        let signature = token.and_then(|token| hex::decode(token).ok());
+        let signature = signature.and_then(|bytes| Signature::try_from(bytes.as_slice()).ok());
+        self.connects(endpoint)
+            || signature.is_some_and(|signature| self.locket.verify(endpoint, &signature).is_ok())
+    }
+
     /// Returns whether `endpoint` may append to `topic`: by the core's rule for a core topic, and
     /// as the unit granted a prefix of it for any other.
     #[must_use]
@@ -295,11 +323,14 @@ impl log::Authorizer for Admission {
 }
 
 /// Returns the builder of an operator's endpoint: a fresh key, which `locket` signs, presenting
-/// the signature on [`ALPN`] to each peer before it connects, on `relay`.
+/// the signature on [`ALPN`] to each peer before it connects, and to `relay` as its relay auth
+/// token, in lowercase hex ([`Admission::relays`]).
 pub fn operator(locket: &Seed<Locket>, relay: Option<RelayUrl>) -> net::Builder {
     let key = SecretKey::generate();
     let signature = locket.sign(&key.public());
-    net::Builder::new(key, relay).present(signature, ALPN)
+    net::Builder::new(key, relay)
+        .present(signature, ALPN)
+        .relay_token(hex::encode(signature.to_bytes()))
 }
 
 /// The application error code of a handshake whose signature fails to verify.

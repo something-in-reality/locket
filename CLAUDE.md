@@ -176,6 +176,8 @@ impl Client {
     pub fn id(&self) -> Id<Unit>;
     /// The hosts and units of the newest `Declaration`, kept current.
     pub fn topology(&self) -> watch::Receiver<Topology>;
+    /// The admission of the newest `Declaration`, with the operators it has verified.
+    pub fn admission(&self) -> watch::Receiver<Admission>;
     /// The log: a topic's table, and a batch across topics.
     pub fn log(&self) -> &Log;
     /// The blob store: fetch by hash and add; an entry of a `blobs` topic keeps a blob.
@@ -258,7 +260,7 @@ locket.requires = {                     # what the host needs from outside the l
 
 locket.ingress = {                      # what the host offers through the locket's edge
   http.<name>.unit = "<unit>";          # HTTPS for the name, to the unit on `locket/http/1`
-  tcp = [ { name; port; local; implicit-tls; proxy-protocol; } ];   # a public port, to a port of its loopback
+  tcp = [ { name; port; local; implicit-tls; } ];   # a public port, to a port of its loopback
 };
 ```
 
@@ -549,7 +551,7 @@ The options of "What a module states to the core", with these the core adds:
 | `locket.persistence.mounted` | Absolute paths another filesystem holds, such as a guest's shares: no directory or file at or below one is kept, the users' included, in `environment.persistence` and `kept` alike |
 | `locket.secrets.<name>` | A user's secret, `true` or `{ path; }` |
 | `locket.gateway.enable` | The host is the edge: the module `gateway` sets `locket.ingress.controller` and runs the unit `gateway`; see "Gateway" |
-| `locket.gateway.relay = { enable; contact; }` | On the edge: iroh's relay server at the name of `[locket] relay`, with `contact` its Let's Encrypt address; see "Gateway" |
+| `locket.gateway.relay.enable` | On the edge: the locket's relay, iroh's relay server in `locket-gateway`, at the name of `[locket] relay`; see "Gateway" |
 
 `lib.compose` imports every `modules/*/nix/module.nix` of locket's source into every NixOS host
 and hands each module `systems`, every host's system by name. Each host's toplevel links
@@ -897,17 +899,21 @@ whose `edge` names the edge's unit on a forwarder and is absent on the edge.
   HTTP/1.1 on one stream of `locket/http/1` to the name's unit, with `Forwarded`; 80 redirects.
 - A TCP ingress with `implicit-tls` is routed by its ClientHello's name, untouched, a plain one by
   its port, to its host's forwarder on `locket/tcp/1` behind a PROXY protocol version 2 header
-  (client, edge port, `PP2_TYPE_AUTHORITY` the name); the forwarder delivers it to its loopback
-  port, header first where the ingress sets `proxy-protocol` (the default). The edge's own host's
-  ingress it delivers itself, before its unit's client has connected: the edge binds and serves
-  first, and connects its client, retrying while the failure is transient.
-- `locket.gateway.relay` runs `iroh-relay`, iroh's relay server from nixpkgs, as its own service
-  on the edge, at the name of `[locket] relay` (`https://<name>/`, the one place it is stated). Its
-  name is an ingress of the edge's host on 443, `implicit-tls` without `proxy-protocol`, to the
-  relay's HTTPS port on the loopback; the relay holds its own certificate by ACME (TLS-ALPN-01,
-  through the edge by name), and its QUIC address discovery is on UDP 7842, which the edge admits.
-  It serves every endpoint: its access list is static ids or an HTTP service, and the locket's
-  operators are not in the topology.
+  (client, edge port, `PP2_TYPE_AUTHORITY` the name); the forwarder delivers it, header first, to
+  its loopback port. The edge's own host's ingress it delivers itself.
+- `locket.gateway.relay.enable` runs the locket's relay, iroh's relay server (`iroh_relay::server`),
+  in `locket-gateway` on the edge, at the name of `[locket] relay` (`https://<name>/`, the one
+  place it is stated; `gateway::Relay`). The edge routes the name on 443 by its ClientHello to the
+  relay's HTTPS port on 127.0.0.1, holds its certificate by ACME as an HTTP name's, answers iroh's
+  captive portal probe (`GET /generate_204`) for it on 80, and the relay's QUIC address discovery
+  is on UDP 7842 under the same certificate.
+- The relay admits by one rule (`control::Admission::relays`): a principal of the newest
+  `Declaration`, or an endpoint whose relay auth token is the locket key's signature over its id,
+  which an operator's endpoint carries (`control::admission::operator`); and the edge's own unit
+  and the store hosts its credential names, through which the unit connects before it holds a
+  `Declaration`.
+- The edge binds, starts the relay and serves first, and connects its unit's client, retrying
+  after a wait on any failure; it exits when the relay stops.
 - A port is one ingress's, or several's each with `implicit-tls` under a name of its own; 80 is the
   edge's and 443 is shared by the HTTP names. Evaluation refuses otherwise, and an HTTP ingress
   whose unit does not serve `locket/http/1`.
@@ -929,7 +935,7 @@ reads with `accounts` and is refused, naming the feature, without it. A host's p
 | Hosts | Trial activation on macOS; tunables; moving a host with `snapshots` to another region, whose schedule is replaced while its disk still holds it |
 | Mail | Stalwart (`stalwart_1`, RocksDB) acknowledges mail before its write-ahead log is synced (default `WriteOptions`, `wal_bytes_per_sync` 1 MiB, and no setting to sync), so a snapshot or a power cut can lose mail accepted in the seconds before it; synced commits in Stalwart's store, or a store that syncs each commit (PostgreSQL), would close it |
 | Apps | A watcher's commit whose answer the log loses and whose fold lags: committed twice, which a conditional append on the log's server would close. A watcher's writes to a container committed with its position. An app's outbound HTTP through the gateway |
-| Gateway | `status`'s roles column, read from the topology, which does not hold `gateway`. Once the relay or outbound traffic need the role in the log, it enters the `Topology` over two releases. The relay restricted to the locket's endpoints |
+| Gateway | `status`'s roles column, read from the topology, which does not hold `gateway`. Once outbound traffic needs the role in the log, it enters the `Topology` over two releases. An operator's relay token, which never expires and admits its id until the locket's key changes |
 
 A third-party service's own outbound connections are not routed by locket: they are its module's
 concern.

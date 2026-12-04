@@ -1,9 +1,9 @@
 # The check `gateway`, over declaration's fixture with its relay at `https://relay.example.org/`:
 # `dev-3`, whose `locket.edge.enable` sets `locket.gateway.enable` and which runs the relay, is the
-# edge; `dev-5`, with the TCP ingress `imap.example.com`, the forwarder. The edge routes the
-# relay's name on 443 to the relay's loopback port without a PROXY header and every other host's
-# TCP ingress to its forwarder behind one, requires the relay's name, and admits the relay's UDP
-# port; the forwarder names the edge and delivers its own ingress. A relay off the edge, and one
+# edge; `dev-5`, with the TCP ingress `imap.example.com`, the forwarder. The edge runs the relay
+# at its name, requires that name and admits the relay's UDP port, and routes every other host's
+# TCP ingress to its forwarder; the forwarder names the edge and delivers its own ingress. No host
+# runs a relay service of its own. A relay off the edge, and one
 # while `[locket] relay` is missing or not `https://<name>/`, is refused.
 {
   self,
@@ -29,12 +29,7 @@ let
         package = pkgs.writeShellScriptBin "locket-gateway" "";
       };
     };
-  relay = {
-    locket.gateway.relay = {
-      enable = true;
-      contact = "admin@example.org";
-    };
-  };
+  relay.locket.gateway.relay.enable = true;
 
   # The system of `configuration`, with this module and `stated` on its host.
   compose =
@@ -74,13 +69,11 @@ let
   forwarder = builtins.fromJSON (
     builtins.readFile (file fixture.dev-5.config.systemd.services.locket-gateway)
   );
-  server = lib.importTOML (file host.systemd.services.iroh-relay);
   forwarded = {
     name = "imap.example.com";
     port = 993;
     local = 1993;
     implicit-tls = true;
-    proxy-protocol = true;
   };
 in
 {
@@ -89,13 +82,6 @@ in
     assert !(configuration ? edge);
     assert
       configuration.tcp == [
-        {
-          name = "relay.example.org";
-          port = 443;
-          local = 3443;
-          implicit-tls = true;
-          proxy-protocol = false;
-        }
         (
           forwarded
           // {
@@ -115,13 +101,15 @@ in
         http = { };
         tcp = [ forwarded ];
       };
+    assert
+      configuration.relay == {
+        name = "relay.example.org";
+        quic = 7842;
+      };
+    assert !(forwarder ? relay);
     assert lib.elem "relay.example.org" host.locket.requires.names;
     assert lib.elem 7842 host.networking.firewall.allowedUDPPorts;
-    assert
-      server.tls.hostname == "relay.example.org"
-      && server.tls.https_bind_addr == "127.0.0.1:3443"
-      && server.enable_quic_addr_discovery;
-    assert !(fixture.dev-5.config.systemd.services ? iroh-relay);
+    assert !(host.systemd.services ? iroh-relay);
     assert
       refused (compose { dev-3 = [ relay ]; } (rendered "dev-3" null)) == [
         "relay URL missing in locket's `[locket] relay`\nhelp: state `relay = \"https://relay.<domain>\"` under `[locket]`"

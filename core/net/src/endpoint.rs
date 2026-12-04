@@ -16,7 +16,7 @@ use iroh::endpoint::{
     VarInt, presets,
 };
 use iroh::protocol::RouterBuilder;
-use iroh::{EndpointAddr, RelayMode};
+use iroh::{EndpointAddr, RelayMap, RelayMode};
 use tokio::sync::watch;
 use tracing::debug;
 
@@ -185,6 +185,7 @@ pub struct Builder {
     relay: Option<RelayUrl>,
     admit: Option<Arc<dyn Admit>>,
     present: Option<(Signature, Alpn)>,
+    relay_token: Option<String>,
     port: Option<u16>,
     #[cfg(feature = "test-utils")]
     loopback: Option<Loopback>,
@@ -210,6 +211,7 @@ impl Builder {
             relay,
             admit: None,
             present: None,
+            relay_token: None,
             port: None,
             #[cfg(feature = "test-utils")]
             loopback: None,
@@ -238,6 +240,15 @@ impl Builder {
         }
     }
 
+    /// Connects to its relay carrying `token` as iroh's relay auth token, which the relay's
+    /// access control reads: an operator's endpoint carries the locket key's signature over its id.
+    pub fn relay_token(self, token: impl Into<String>) -> Builder {
+        Builder {
+            relay_token: Some(token.into()),
+            ..self
+        }
+    }
+
     /// Binds UDP port `port` on IPv4, as a host's endpoint binds [`PORT`](crate::PORT).
     pub fn port(self, port: u16) -> Builder {
         Builder {
@@ -256,8 +267,9 @@ impl Builder {
         }
     }
 
-    /// Reaches peers through its relay alone, trusting any certificate the relay presents: a
-    /// relay a test runs, as iroh's `test_utils::run_relay_server`.
+    /// Reaches peers through its relay alone, trusting any certificate the relay presents and
+    /// resolving every name to 127.0.0.1: a relay a test runs on loopback, as iroh's
+    /// `test_utils::run_relay_server`.
     #[cfg(feature = "test-utils")]
     pub fn test_relay(self) -> Builder {
         Builder {
@@ -304,6 +316,7 @@ impl Builder {
             builder
                 .clear_ip_transports()
                 .ca_tls_config(iroh::tls::CaTlsConfig::insecure_skip_verify())
+                .dns_resolver(iroh::dns::DnsResolver::custom(Localhost))
         } else {
             builder
         };
@@ -312,9 +325,16 @@ impl Builder {
         let builder = match relay {
             None => builder,
             Some(None) => presets::N0.apply(builder),
-            Some(Some(relay)) => builder
-                .relay_mode(RelayMode::custom([relay.clone()]))
-                .address_lookup(RelayLookup(relay)),
+            Some(Some(relay)) => {
+                let map = RelayMap::from_iter([relay.clone()]);
+                let map = match self.relay_token {
+                    Some(token) => map.with_auth_token(token),
+                    None => map,
+                };
+                builder
+                    .relay_mode(RelayMode::Custom(map))
+                    .address_lookup(RelayLookup(relay))
+            }
         };
         let builder = match self.port {
             Some(port) => builder
@@ -395,6 +415,51 @@ impl Loopback {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         any
+    }
+}
+
+/// A resolver of every name to 127.0.0.1, where a test's relay listens
+/// (`iroh::dns::DnsResolver::custom(Localhost)`).
+#[cfg(feature = "test-utils")]
+#[derive(Debug, Clone, Copy)]
+pub struct Localhost;
+
+#[cfg(feature = "test-utils")]
+impl iroh::dns::Resolver for Localhost {
+    fn lookup_ipv4(
+        &self,
+        _: String,
+    ) -> futures_util::future::BoxFuture<
+        'static,
+        Result<iroh::dns::BoxIter<Ipv4Addr>, iroh::dns::DnsError>,
+    > {
+        Box::pin(async { Ok(Box::new([Ipv4Addr::LOCALHOST].into_iter()) as iroh::dns::BoxIter<_>) })
+    }
+
+    fn lookup_ipv6(
+        &self,
+        _: String,
+    ) -> futures_util::future::BoxFuture<
+        'static,
+        Result<iroh::dns::BoxIter<std::net::Ipv6Addr>, iroh::dns::DnsError>,
+    > {
+        Box::pin(async { Ok(Box::new(std::iter::empty()) as iroh::dns::BoxIter<_>) })
+    }
+
+    fn lookup_txt(
+        &self,
+        _: String,
+    ) -> futures_util::future::BoxFuture<
+        'static,
+        Result<iroh::dns::BoxIter<iroh::dns::TxtRecordData>, iroh::dns::DnsError>,
+    > {
+        Box::pin(async { Ok(Box::new(std::iter::empty()) as iroh::dns::BoxIter<_>) })
+    }
+
+    fn clear_cache(&self) {}
+
+    fn reset(&self) -> Box<dyn iroh::dns::Resolver> {
+        Box::new(Localhost)
     }
 }
 
