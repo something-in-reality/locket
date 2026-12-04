@@ -49,6 +49,7 @@ build = { path = "core/build" }
 deploy = { path = "core/deploy" }
 daemon = { path = "core/daemon", package = "locket-daemon" }
 # A module's crate: each line marked `# module` is removed with `modules/` by the check `core`.
+accounts = { path = "modules/accounts" } # module
 hypervisor = { path = "modules/hypervisor" } # module
 ssh = { path = "core/ssh" }
 closure = { path = "core/closure" }

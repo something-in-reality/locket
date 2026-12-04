@@ -22,6 +22,7 @@ use declaration::{Class, Locket};
 use deploy::Linked;
 use identity::{EndpointId, Host, Name, Seed};
 
+use crate::modules::Modules;
 use crate::settings::{self, HostRef, Settings, Source};
 
 /// The host and the user `locket ssh` names: `[USER@][LOCKET/]HOST`.
@@ -53,12 +54,7 @@ impl FromStr for Target {
 /// Opens an SSH session to the target as its user, or this process's user, and runs `command`
 /// there with this process's standard streams, or the user's login shell when it is empty, as
 /// [`ssh::Session::attach`] runs it. Returns the command's exit code.
-pub(crate) async fn run(
-    settings: &Settings,
-    linked: &Linked<'_>,
-    target: Target,
-    command: &[String],
-) -> Result<u8> {
+pub(crate) async fn run(settings: &Settings, target: Target, command: &[String]) -> Result<u8> {
     let root = settings::root()?;
     let source = match settings::nearest(&settings.start(Path::new("."))?) {
         Some(top) => Source::Files(settings.locket_of(&top, &target.host, &root)?.1),
@@ -78,7 +74,7 @@ pub(crate) async fn run(
     };
     let seed = root.child(membership.name()).child(name);
     if let Some(locket) = &locket
-        && let Some(stream) = driven(linked, locket, name).await?
+        && let Some(stream) = driven(&Modules::open(locket, &root)?.linked(), locket, name).await?
     {
         return attach(stream, &seed, &user, command).await;
     }

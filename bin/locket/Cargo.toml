@@ -13,11 +13,14 @@ publish.workspace = true
 workspace = true
 
 [features]
-default = ["hypervisor"] # module
+default = ["accounts", "hypervisor"] # module
+# The provider of the accounts of `accounts/`, and the driver of Compute Engine instances.
+accounts = ["dep:accounts"] # module
 # The driver of a Mac's guests.
 hypervisor = ["dep:hypervisor"] # module
 
 [dependencies]
+accounts = { workspace = true, optional = true } # module
 # What `update` prints, styled where standard output is a terminal.
 anstream = { workspace = true, features = ["auto"] }
 anyhow.workspace = true

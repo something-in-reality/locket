@@ -65,6 +65,7 @@ Examples:
   locket deploy
   locket deploy --yes                  without the question
   locket deploy --yes --reboot         without the question, rebooting hosts
+  locket deploy --yes --delete         deleting the machines of removed hosts
   locket deploy work                   one locket of a chain
   locket -C ~/infrastructure deploy    from another directory
 
@@ -85,6 +86,16 @@ Examples:
 
 Marks:
   + new   ~ change   ± replaced   - removal   = unchanged";
+
+/// What `cost` reads.
+const COST: &str = "\
+Reads each Google Cloud project's billing export, or else prices its machine
+types: the last 30 days by service, and the total across the projects. Reads
+the locket's file, accounts/ and the provider's token only.
+
+Examples:
+  locket cost
+  locket cost work   one locket of a chain";
 
 /// The examples of `status`.
 const STATUS: &str = "\
@@ -230,6 +241,9 @@ enum Command {
         /// Reboot the hosts whose new system changes their mounts without asking
         #[arg(long)]
         reboot: bool,
+        /// Delete the machines of hosts removed from the locket's file without asking
+        #[arg(long)]
+        delete: bool,
     },
     /// Show what would change
     #[command(after_help = DIFF)]
@@ -248,6 +262,12 @@ enum Command {
         /// Add each host's system and description beneath it
         #[arg(long)]
         long: bool,
+    },
+    /// Show what each Google Cloud project costs
+    #[command(after_help = COST)]
+    Cost {
+        /// Locket whose projects to read [default: the only one]
+        locket: Option<Name>,
     },
     /// Connect to a host
     #[command(after_help = SSH)]
@@ -394,25 +414,25 @@ fn exit(error: &anyhow::Error) -> Exit {
 /// Runs the command `arguments` names, and returns the process's exit code.
 async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
     let settings = &arguments.settings;
-    let modules = Modules::new();
     match arguments.command {
         Command::Deploy {
             locket,
             yes,
             reboot,
+            delete,
         } => {
             let consent = Consent {
                 changes: yes,
                 reboots: reboot,
+                deletes: delete,
             };
             let verb = Verb::Deploy(consent);
-            return Ok(pipeline(settings, &modules, locket, verb).await?.into());
+            return Ok(pipeline(settings, locket, verb).await?.into());
         }
         Command::Diff { locket } => {
-            return Ok(pipeline(settings, &modules, locket, Verb::Diff)
-                .await?
-                .into());
+            return Ok(pipeline(settings, locket, Verb::Diff).await?.into());
         }
+        Command::Cost { locket } => return Ok(cost(settings, locket).await?.into()),
         Command::Status {
             locket,
             watch,
@@ -427,8 +447,7 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
             reach.close_after(status).await?;
         }
         Command::Ssh { host, command } => {
-            let linked = modules.linked();
-            return Ok(ssh::run(settings, &linked, host, &command).await?.into());
+            return Ok(ssh::run(settings, host, &command).await?.into());
         }
         Command::New { name } => new::run(settings, name)?,
         Command::Seal { path, from } => seal::run(settings, &path, from.as_deref())?,
@@ -442,7 +461,7 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
         Command::Build {
             image: Some(BuildImage::Image { host }),
             ..
-        } => return Ok(image(settings, &modules, &host).await?.into()),
+        } => return Ok(image(settings, &host).await?.into()),
         Command::Build {
             outputs,
             image: None,
@@ -479,18 +498,13 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
 }
 
 /// Runs `verb` over locket `locket`, or the only one, in the directory `settings` finds, under
-/// the key, with the providers and drivers of `modules`.
+/// the key, with the providers and drivers of the modules the binary links.
 ///
 /// # Errors
 ///
-/// The directory, the locket or the key failing to read, the flake failing to lock, and the
-/// run's.
-async fn pipeline(
-    settings: &Settings,
-    modules: &Modules,
-    locket: Option<Name>,
-    verb: Verb,
-) -> anyhow::Result<Exit> {
+/// The directory, the locket, the key or `accounts/` failing to read, the flake failing to lock,
+/// and the run's.
+async fn pipeline(settings: &Settings, locket: Option<Name>, verb: Verb) -> anyhow::Result<Exit> {
     let root = settings::root()?;
     let top = settings.top()?;
     let (_, file) = settings.locket(&top, locket.as_ref())?;
@@ -498,6 +512,7 @@ async fn pipeline(
     let mut daemon = daemon().await?;
     let flake = ::build::Flake::new(&mut daemon, &locket, &::build::source()).await;
     let flake = flake.context("failed to lock the locket's flake")?;
+    let modules = Modules::open(&locket, &root)?;
     let linked = modules.linked();
     let reach = settings::reach(&locket.membership(), &root).await?;
     let deploy = Deploy {
@@ -516,7 +531,7 @@ async fn pipeline(
 /// # Errors
 ///
 /// The key or the locket failing to read, the flake failing to lock, and the build's.
-async fn image(settings: &Settings, modules: &Modules, host: &HostRef) -> anyhow::Result<Exit> {
+async fn image(settings: &Settings, host: &HostRef) -> anyhow::Result<Exit> {
     let root = settings::root()?;
     let top = settings.top()?;
     let (name, file) = settings.locket_of(&top, host, &root)?;
@@ -524,6 +539,7 @@ async fn image(settings: &Settings, modules: &Modules, host: &HostRef) -> anyhow
     let mut daemon = daemon().await?;
     let flake = ::build::Flake::new(&mut daemon, &locket, &::build::source()).await;
     let flake = flake.context("failed to lock the locket's flake")?;
+    let modules = Modules::open(&locket, &root)?;
     let linked = modules.linked();
     let deploy = Deploy {
         locket: &locket,
@@ -534,6 +550,50 @@ async fn image(settings: &Settings, modules: &Modules, host: &HostRef) -> anyhow
     };
     let directory = settings::cache()?.join(name.as_str());
     deploy::job::image(&deploy, &host.host, &directory).await
+}
+
+/// Prints what each Google Cloud project of locket `locket`, or the only one, costs; a project
+/// whose read fails is reported after the rest and fails the command.
+///
+/// # Errors
+///
+/// The directory, the locket, the key or `accounts/` failing to read, and the cost's
+/// ([`accounts::Accounts::cost`]).
+#[cfg(feature = "accounts")]
+async fn cost(settings: &Settings, locket: Option<Name>) -> anyhow::Result<Exit> {
+    let root = settings::root()?;
+    let (_, file) = settings.locket(&settings.top()?, locket.as_ref())?;
+    let locket = settings::open(&file, &root)?;
+    let modules = Modules::open(&locket, &root)?;
+    let machines = locket.hosts().filter_map(|host| {
+        let machine = host
+            .machine()
+            .filter(|machine| machine.kind == "google-cloud");
+        Some((host.name(), machine?))
+    });
+    let costs = modules.accounts().cost(machines).await?;
+    anstream::print!("{costs}");
+    let mut exit = Exit::Converged;
+    for (project, failure) in costs.failures() {
+        let error = anyhow::Error::new(failure.clone());
+        failed(
+            "",
+            &error.context(format!("failed to read the cost of project `{project}`")),
+        );
+        exit = Exit::Failed;
+    }
+    Ok(exit)
+}
+
+/// Refuses `cost` in a build without the module that reads accounts.
+///
+/// # Errors
+///
+/// Always.
+#[cfg(not(feature = "accounts"))]
+async fn cost(_: &Settings, _: Option<Name>) -> anyhow::Result<Exit> {
+    let help = "build `locket` with its cargo feature `accounts`";
+    Err(deploy::render::Help::new("`cost` reads no accounts in this build", help).into())
 }
 
 /// Connects to the local nix daemon.
@@ -573,6 +633,7 @@ mod tests {
               deploy  Deploy the locket
               diff    Show what would change
               status  Show hosts
+              cost    Show what each Google Cloud project costs
               ssh     Connect to a host
               new     Start a locket or a chain
               seal    Seal a secret
@@ -652,20 +713,22 @@ mod tests {
                 locket: None,
                 yes: false,
                 reboot: false,
+                delete: false,
             }
         ));
         for yes in ["-y", "--yes"] {
             assert!(matches!(
                 command(&["deploy", yes, "work"]),
-                Command::Deploy { locket: Some(locket), yes: true, reboot: false }
+                Command::Deploy { locket: Some(locket), yes: true, reboot: false, delete: false }
                     if locket.as_str() == "work"
             ));
         }
         assert!(matches!(
-            command(&["deploy", "--yes", "--reboot"]),
+            command(&["deploy", "--yes", "--reboot", "--delete"]),
             Command::Deploy {
                 yes: true,
                 reboot: true,
+                delete: true,
                 ..
             }
         ));
