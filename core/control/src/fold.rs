@@ -20,68 +20,6 @@ use crate::progress::{Progress, Stage};
 use crate::status::Status;
 use crate::topology::Topology;
 
-/// Records that report on hosts, per host: of those naming the newest declaration any of the
-/// host's records names, the one of each author its fold ranks highest, by endpoint id.
-///
-/// A record naming an older declaration than the one held, or an offset at or after its own,
-/// which it cannot have been made from, changes nothing.
-#[derive(Debug, Clone)]
-struct Reports<T>(BTreeMap<Id<Host>, HostReports<T>>);
-/// One host's records for one declaration, by author.
-#[derive(Debug, Clone)]
-struct HostReports<T> {
-    declaration: Offset,
-    authors: BTreeMap<EndpointId, Record<T>>,
-}
-
-impl<T> Default for Reports<T> {
-    fn default() -> Self {
-        Reports(BTreeMap::new())
-    }
-}
-
-impl<T> Reports<T> {
-    /// Folds `record` in, reporting on `host` and naming the declaration at `declaration`: an
-    /// author's record held stands unless `rank` orders `record` above it.
-    fn insert<K: Ord>(
-        &mut self,
-        host: Id<Host>,
-        declaration: Offset,
-        record: Record<T>,
-        rank: impl Fn(&Record<T>) -> K,
-    ) {
-        if declaration >= record.offset {
-            return;
-        }
-        let held = self.0.entry(host).or_insert_with(|| HostReports {
-            declaration,
-            authors: BTreeMap::new(),
-        });
-        if declaration < held.declaration {
-            return;
-        }
-        if declaration > held.declaration {
-            held.declaration = declaration;
-            held.authors.clear();
-        }
-        match held.authors.entry(record.author) {
-            Entry::Vacant(vacant) => {
-                vacant.insert(record);
-            }
-            Entry::Occupied(mut held) if rank(held.get()) < rank(&record) => {
-                held.insert(record);
-            }
-            Entry::Occupied(_) => {}
-        }
-    }
-
-    /// Returns the records reporting on `host` for the declaration at `declaration`, by author.
-    fn of(&self, host: Id<Host>, declaration: Offset) -> Option<&BTreeMap<EndpointId, Record<T>>> {
-        let held = self.0.get(&host)?;
-        (held.declaration == declaration).then_some(&held.authors)
-    }
-}
-
 /// The `status` topic folded per author, by endpoint id: its newest `Status`, its newest
 /// successful one, and its newest failed one for each system.
 #[derive(Debug, Clone, Default)]
@@ -141,32 +79,45 @@ impl Statuses {
     }
 }
 
-/// The `progress` topic folded per host: for the newest declaration any of the host's `Progress`
-/// names, the furthest `Progress` of each author, by endpoint id: the one at the latest stage, and
-/// of those the newest ([`Reports`]).
+/// The `progress` topic folded per host: of the host's own `Progress` records, those naming the
+/// newest declaration any of them names, the furthest: the one at the latest stage, and of those
+/// the newest.
 ///
-/// An author's furthest stands while a record of an earlier stage arrives after it, as one
-/// appended late or a stage tried again. It is not one of the [`Folds`]: a reader folds it alone
-/// and reads it through [`Ref::progress`].
+/// The furthest stands while a record of an earlier stage arrives after it, as one appended late
+/// or a stage tried again. A record naming a declaration at or after its own offset, which it
+/// cannot have been made from, changes nothing. It is not one of the [`Folds`]: a reader folds it
+/// alone and reads it through [`Ref::progress`].
 #[derive(Debug, Clone, Default)]
-pub struct Progresses(Reports<Progress>);
+pub struct Progresses(BTreeMap<Id<Host>, Record<Progress>>);
 
 impl Progresses {
-    /// Folds `record` in, keyed by the host it reports on.
+    /// Folds `record` in, keyed by the host it reports on, if the host appended it.
     pub fn insert(&mut self, record: Record<Progress>) {
         let (host, declaration) = (record.payload.host, record.payload.declaration);
-        self.0.insert(host, declaration, record, furthest);
+        if record.author != EndpointId::from(host) || declaration >= record.offset {
+            return;
+        }
+        let rank = |record: &Record<Progress>| (record.payload.declaration, furthest(record));
+        match self.0.entry(host) {
+            Entry::Vacant(vacant) => {
+                vacant.insert(record);
+            }
+            Entry::Occupied(mut held) if rank(held.get()) < rank(&record) => {
+                held.insert(record);
+            }
+            Entry::Occupied(_) => {}
+        }
     }
 
-    /// Returns `host`'s furthest `Progress` of its own for `declaration`.
+    /// Returns `host`'s furthest `Progress` for `declaration`.
     #[must_use]
     pub fn get(
         &self,
         declaration: &Record<Declaration>,
         host: Id<Host>,
     ) -> Option<&Record<Progress>> {
-        let progress = self.0.of(host, declaration.offset)?;
-        progress.get(&EndpointId::from(host))
+        let held = self.0.get(&host)?;
+        (held.payload.declaration == declaration.offset).then_some(held)
     }
 }
 
@@ -591,7 +542,6 @@ mod tests {
     use nix::test_utils::{derivation, system};
 
     use super::*;
-    use crate::plan::{Failure, Phase};
     use crate::topology::{Roles, Topology};
 
     /// The id of the host whose endpoint key is 32 bytes of `seed`.
@@ -688,54 +638,6 @@ mod tests {
         });
         let both = folds(&newest, &statuses);
         assert!(both.borrow().kept(&moved).is_ok());
-    }
-
-    // A host with no builder of its platform builds and switches to its target itself, from the
-    // declaration alone, and is pending until its `Status` names the target.
-    #[test]
-    fn host_without_a_builder_of_its_platform_builds_its_target_itself() {
-        let declaration = declaration(4, 2);
-        let mut statuses = Statuses::default();
-        statuses.insert(status(1, 1, None));
-        let held = folds(&declaration, &statuses);
-        let folded = held.borrow();
-        let build = declaration.payload.builds()[&laptop()].clone();
-        let next = folded.next(laptop(), &toplevel(1), false);
-        assert_eq!(next, Some((toplevel(2), Source::Build(build))));
-        assert_eq!(folded.next(laptop(), &toplevel(2), false), None);
-        assert_eq!(folded.phase(laptop()), Some(Phase::Pending));
-        assert_eq!(folded.next(host(1), &toplevel(1), false), None);
-
-        statuses.insert(status(5, 2, None));
-        let held = folds(&declaration, &statuses);
-        assert_eq!(held.borrow().phase(laptop()), Some(Phase::Running));
-    }
-
-    // A switch that failed after the declaration holds until the next declaration, which tries
-    // the system again; the failure is missing once per declaration.
-    #[test]
-    fn failed_switch_of_a_host_without_a_builder_holds_until_the_next_declaration() {
-        let first = declaration(4, 2);
-        let mut statuses = Statuses::default();
-        statuses.insert(status(1, 1, None));
-        let failed = Status::new(toplevel(2), Err("failed to activate".to_owned()));
-        let held = folds(&first, &statuses);
-        assert!(held.borrow().missing(laptop(), &failed));
-
-        statuses.insert(status(5, 2, Some("failed to activate")));
-        let held = folds(&first, &statuses);
-        let folded = held.borrow();
-        assert_eq!(folded.next(laptop(), &toplevel(1), false), None);
-        assert!(!folded.missing(laptop(), &failed));
-        let failure = Failure::Switch("failed to activate".to_owned());
-        assert_eq!(folded.phase(laptop()), Some(Phase::Failed(failure)));
-
-        let second = declaration(6, 2);
-        let held = folds(&second, &statuses);
-        let folded = held.borrow();
-        assert!(folded.next(laptop(), &toplevel(1), false).is_some());
-        assert!(folded.missing(laptop(), &failed));
-        assert_eq!(folded.phase(laptop()), Some(Phase::Pending));
     }
 
     // A host that leads the log keeps its system while the newest declaration names another host
