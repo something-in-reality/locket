@@ -428,6 +428,7 @@ core/log/           the log's client (writer, fold, `Table`) and its server on f
 core/blob/          the blob store over iroh-blobs: fetch, per-consumer tags under a `Prefix`, pull only, the tag protocol, the bucket by URL
 core/control/       the control plane's state: the records, the topology with units and grants, admission, jobs, the folds and decisions
 core/closure/       a nix closure as a hash sequence: added from nix's store, installed into it
+core/client/        a unit's place in the locket: its endpoint from its credential, its fold of `declaration`, the log, its blob store
 core/declaration/   the locket's file, the tree walk, secrets, accounts/ as TOML tables, and what a host requires of them: names, DNS records, ports
 core/provision/     each provider's grammar read from those tables, the plan, each provider, cloud hosts
 core/build/         the locket's flake, evaluation, each host's configuration, images and disks
@@ -870,6 +871,8 @@ locket ssh laptop -- sh -c 'cd <clone> && nix develop -c cargo check -p daemon -
   `Platform` of the test's, over a `nix::test_utils::Store` (nix's worker protocol, in memory) and
   iroh on loopback. `core/deploy/src/locket.rs` runs `deploy`'s steps against it, and
   `core/daemon/src/seat/locket.rs` moves the log across it.
+- A unit is tested against `client::test_utils::Locket`: one host's log and blob store on
+  loopback, admitting by the `Declaration` its operator appends.
 - The real machines alone show NixOS's switch, trial and boot counting, a Mac's launchd and
   switch, `locket ssh` sessions, relays and direct paths across networks, a booted image, and the
   journal's forwarding.
