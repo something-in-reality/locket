@@ -77,7 +77,7 @@ impl Kind for Repository {
         Ok(Listing {
             held,
             notes,
-            failed: Vec::new(),
+            ..Listing::default()
         })
     }
 

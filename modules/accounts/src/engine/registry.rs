@@ -126,6 +126,7 @@ impl<K: Kind> Ops<K::Provider> for Op<K> {
                 held,
                 notes: listing.notes,
                 failed: listing.failed.into_iter().collect(),
+                foreign: listing.foreign.into_iter().collect(),
             }) as Box<dyn Listed>)
         })
     }
@@ -204,6 +205,11 @@ impl<K: Kind> Ops<K::Provider> for Op<K> {
                 )));
             }
             if stored.failed.contains_key(&key) {
+                continue;
+            }
+            if let Some(owner) = stored.foreign.get(&key) {
+                let refused = Failure::Refused(format!("`{key}` is locket `{owner}`'s"));
+                (planned.entries).push(entry(&key, Change::Failed(refused), None, None));
                 continue;
             }
             let held = held.get(&key);

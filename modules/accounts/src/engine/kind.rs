@@ -182,6 +182,9 @@ pub(crate) struct Listing<K: Kind> {
     pub(crate) notes: Vec<String>,
     /// The objects that failed to read, or cannot be made, each failed by the plan.
     pub(crate) failed: Vec<(K::Key, Failure)>,
+    /// The objects another locket marks, by the key they would have as this locket's, each with
+    /// that locket's id: one the declaration states is refused, and none is changed or deleted.
+    pub(crate) foreign: Vec<(K::Key, String)>,
 }
 
 impl<K: Kind> Default for Listing<K> {
@@ -190,6 +193,7 @@ impl<K: Kind> Default for Listing<K> {
             held: Vec::new(),
             notes: Vec::new(),
             failed: Vec::new(),
+            foreign: Vec::new(),
         }
     }
 }

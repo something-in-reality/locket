@@ -98,8 +98,8 @@ impl crate::engine::Kind for Kind {
                 .filter(|setting| scope.settings.contains(&setting.id))
                 .map(|setting| held_setting(&client.zone, setting))
                 .collect(),
-            notes: Vec::new(),
             failed: read.failed,
+            ..Listing::default()
         })
     }
 

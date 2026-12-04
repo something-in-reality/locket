@@ -54,7 +54,7 @@ impl Kind for Organization {
         Ok(Listing {
             held,
             notes,
-            failed: Vec::new(),
+            ..Listing::default()
         })
     }
 

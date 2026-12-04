@@ -26,6 +26,8 @@ struct World {
     hang: bool,
     /// Whether an update is accepted and leaves the object as it was.
     keep: bool,
+    /// Objects another locket marks, as `<kind>/<key>`, each with that locket's id.
+    foreign: BTreeMap<String, String>,
 }
 
 thread_local! {
@@ -134,10 +136,17 @@ where
         .filter_map(|call| call.strip_prefix(&format!("list {}/", K::NAME)))
         .map(|key| (key.to_owned(), Failure::Refused(format!("list {key}"))))
         .collect();
+    let foreign = (world.foreign.iter())
+        .filter_map(|(object, owner)| {
+            let key = object.strip_prefix(&format!("{}/", K::NAME))?;
+            Some((key.to_owned(), owner.clone()))
+        })
+        .collect();
     Ok(Listing {
         held,
-        notes: Vec::new(),
         failed,
+        foreign,
+        ..Listing::default()
     })
 }
 
@@ -504,6 +513,7 @@ fn a_changed_object_replaces_the_one_of_its_id() {
         held: BTreeMap::from([(String::from("listed"), held("listed"))]),
         notes: Vec::new(),
         failed: BTreeMap::new(),
+        foreign: BTreeMap::new(),
     };
     stored.put(Box::new(held("matched")));
     assert_eq!(Vec::from_iter(stored.held.keys()), ["matched"]);
@@ -614,6 +624,22 @@ async fn an_object_that_fails_to_read_stops_its_kind_and_is_shown() {
     );
 }
 
+// A declared object at the key of an object another locket marks is refused, naming that
+// locket, and the other locket's object is neither changed nor deleted.
+#[tokio::test]
+async fn an_object_another_locket_marks_is_never_touched() {
+    world("shared").borrow_mut().foreign.extend(
+        [("zone/a", "ops"), ("zone/b", "ops")]
+            .map(|(object, owner)| (object.to_owned(), owner.to_owned())),
+    );
+    let accounts = accounts(&[("shared", "zones = [\"a\"]")]);
+    let plan = planned(&accounts).await;
+    expect![[r#""#]].assert_eq(&render(&plan));
+    let (reports, _) = applied(&accounts, &plan).await;
+    expect![[r#""#]].assert_debug_eq(&reports);
+    assert!(world("shared").borrow_mut().log.is_empty());
+}
+
 #[tokio::test]
 async fn a_change_not_shown_is_left_and_one_the_provider_keeps_otherwise_fails() {
     let accounts = accounts(&[("shown", "zones = [\"a\"]")]);
@@ -669,6 +695,7 @@ impl Observed {
                 .collect(),
             notes: Vec::new(),
             failed: BTreeMap::new(),
+            foreign: BTreeMap::new(),
         };
         let entry = self
             .accounts

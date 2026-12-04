@@ -123,7 +123,7 @@ impl crate::engine::Kind for Kind {
         Ok(Listing {
             held: vec![held_fields(&client.zone, id, fields)],
             notes,
-            failed: Vec::new(),
+            ..Listing::default()
         })
     }
 

@@ -60,13 +60,14 @@ impl Clone for Box<dyn Listed> {
     }
 }
 
-/// One kind's objects of an account, by key, with the provider's notes and the objects that
-/// failed to read.
+/// One kind's objects of an account, by key, with the provider's notes, the objects that failed
+/// to read, and the keys another locket's objects take.
 #[derive(Debug, Clone)]
 pub(super) struct Stored<K: Kind> {
     pub(super) held: BTreeMap<K::Key, Held<K>>,
     pub(super) notes: Vec<String>,
     pub(super) failed: BTreeMap<K::Key, Failure>,
+    pub(super) foreign: BTreeMap<K::Key, String>,
 }
 
 impl<K: Kind> Listed for Stored<K> {
