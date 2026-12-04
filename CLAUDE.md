@@ -290,21 +290,26 @@ pub trait Provider {
     /// Reads what the accounts hold and returns the changes that make them what `required` states.
     async fn plan(&self, required: &Required) -> Result<Plan>;
     /// Makes the changes of `plan`, one the owner saw, reporting each as it ends.
-    async fn apply(&self, plan: &Plan, report: &mut dyn FnMut(&Change, &Outcome)) -> Result<()>;
+    async fn apply(&self, required: &Required, plan: &Plan, report: &mut dyn FnMut(&Change, &Outcome)) -> Result<()>;
 }
 
-/// Makes the machines of one kind exist.
+/// Owns the whole lifecycle of the machines of one kind.
 #[async_trait]
 pub trait Driver {
     /// The kind, as a host's `machine = { <kind> = { .. } }` names it.
     fn kind(&self) -> &'static str;
-    async fn observe(&self, host: &Host) -> Result<Option<Machine>>;
-    async fn create(&self, host: &Host, image: &Image, credential: &Credential) -> Result<Machine>;
+    /// Reads the machines of its kind and returns the change of each host's: create, update,
+    /// replace, or delete one of a host the locket no longer has that carries the locket's mark.
+    async fn plan(&self, required: &Required) -> Result<Machines>;
+    /// Makes one planned change; a machine it creates or replaces boots `boot`.
+    async fn apply(&self, required: &Required, host: &Name, change: &Change, boot: Option<Boot<'_>>) -> Result<Outcome>;
     async fn reach(&self, host: &Host) -> Result<Reach>;
 }
 ```
 
-`deploy` prints a provider's plan and counts its changes and never reads into them. `bin/locket`
+A provider and a driver plan in the same words (`provider::Change`, `Action`, `Outcome`).
+`deploy` prints a provider's plan and counts its changes and never reads into them; a machine's
+change is shown on its host's line. `bin/locket`
 registers the providers and drivers its cargo features link, on by default. A requirement no
 provider satisfies and a machine kind no driver makes are refusals of `diff`, each naming the
 feature. The core holds the driver of a machine that exists already.
@@ -547,7 +552,7 @@ The options of "What a module states to the core", with these the core adds:
 `lib.compose` imports every `modules/*/nix/module.nix` of locket's source into every NixOS host
 and hands each module `systems`, every host's system by name. Each host's toplevel links
 `configuration.json` (`build::System`): `units`, `requirements`, `modules`, `users`, `files`,
-`secrets`, `inputs`, `sources`, and on NixOS `mounts` and `persistence`. A refusal is an
+`secrets`, `user-secrets`, `inputs`, `sources`, and on NixOS `mounts` and `persistence`. A refusal is an
 assertion, evaluated by the toplevel and by `configuration.json` alike (`lib.asserts.checkAssertWarn`),
 on either class: a unit name or prefix out of its grammar, two units of one service, an ingress to
 a unit the host lacks, an unimplemented ingress, a host whose platform no builder has, a record of
@@ -628,8 +633,9 @@ refused naming that locket.
 
 The driver makes an instance from the host's image, kept in the project as `<locket>-<digest>`, or
 from the snapshot its table restores, with the host's credential on a volume its first boot takes;
-the provider holds a made instance to its table in place, deletes one to replace it, and deletes
-the instance of a host the locket no longer has.
+the driver holds a made instance to its table in place, deletes one to replace it, and deletes
+the instance, marked by the locket, of a host the locket no longer has. An instance no host of
+the locket names and that it does not mark is never planned.
 
 Each of a bucket's services writes it through `modules/accounts/nix/module.nix`: the host's
 `"p256"` secret of the bucket's name, and an `external_account` credential whose executable,
@@ -714,27 +720,32 @@ the providers and drivers `bin/locket` links (`deploy::Linked`) and the locket's
 
 | Stage | Does |
 |---|---|
-| `evaluate` | Each host's system and the requirements (`deploy::Declared`) |
+| `evaluate` | Each host's system, the requirements, and the notes of the files: a user missing a secret `locket.secrets` names, a secret no host reads, an entry nothing names (`deploy::Declared`) |
+| `observe` | The log's folds and the systems the newest `Declaration` names (`deploy::Observed`) |
+| `machines` | Each driver's plan of its machines (`deploy::Driven`), the images the created and replaced ones boot, and each change made |
 | `provide` | Each provider's plan against the requirements (`deploy::Provided`) |
-| `observe` | The log's folds, the systems the newest `Declaration` names, and each host's machine through its kind's driver; a driver's `Unreachable` is a machine that exists elsewhere (`deploy::Observed`) |
-| `plan` | Pure: one line per host against the newest `Declaration`, and the refusals (`deploy::Plan::new`) |
-| `create` | The images of absent machines, then each made by its driver |
+| `plan` | Pure: one line per host against the newest `Declaration`, its machine's change beside it, and the refusals (`deploy::Plan::new`) |
 | `publish` | The `Declaration`, its closures held by a store host, the unbuilt systems as jobs |
 | `follow` | Each host's phase until it runs its system, fails, or `deploy::QUIET` passes |
 | `render` | The plan, the live table and the summary |
 
 1. `deploy` plans and prints what `diff` prints. It asks once on the terminal when something
    changes; `-y` skips the question, and with no terminal and no `-y` it is refused. A plan that
-   reboots a host asks under `-y` too, unless `--reboot` is given.
+   reboots a host, or deletes a machine, asks under `-y` too, naming the hosts, unless `--reboot`,
+   or `--delete`, is given.
 2. Refusals are `deploy::Refusal`, before anything changes: a requirement no linked provider
    satisfies and a machine kind no linked driver makes, each naming its cargo feature; a log
-   moved to a host that held none of it; a relay other than the newest `Declaration`'s.
-3. It applies each provider's plan, observes the machines again, builds the images of the
-   absent ones and creates them.
+   moved to a host that held none of it; a relay other than the newest `Declaration`'s. A driver
+   that fails to plan fails `diff` and refuses `deploy`.
+3. It builds the images of the machines it creates or replaces, deletes machines (an address in
+   use is not deleted), applies each provider's plan, then creates, updates and replaces
+   machines, each with the change its driver planned.
 4. It publishes: appends the `Declaration` conditional on the newest one it planned against
    (`Refusal::Superseded` otherwise), serves each closure until a store host holds it, and submits
-   each system no job has built as a `Job` per platform. A store host of a machine it changed is
-   asked again every 2 seconds, for up to `deploy::QUIET`, while it does not answer.
+   each system no job has built, queued or runs as a `Job` per platform
+   (`control::fold::Ref::unbuilt`, by derivation), so a deploy that changes nothing builds
+   nothing. A store host whose machine it changed is asked again every 2 seconds, for up to
+   `deploy::QUIET`, while it does not answer; any other unanswered log fails the publish at once.
 5. A builder of the platform takes the job and appends its `Run`; each host installs its
    system's closure, switches, and appends a `Status`, which `follow` reads.
 
@@ -892,11 +903,11 @@ whether it is the edge is whether `Config::edge` resolves to its own unit (`gate
 
 ## Commands
 
-`deploy`, `diff`, `status`, `ssh`, `build`, `logs`, `new`, `seal`, `key` and `update`: flat, with
+`deploy`, `diff`, `status`, `cost`, `ssh`, `build`, `logs`, `new`, `seal`, `key` and `update`: flat, with
 `-C <DIR>` the one option. A command takes a locket as an argument where one is needed (`ssh` as
 `<locket>/<host>` when a host's name is not unique on the chain). `bin/locket/src/modules.rs` links
 each module's providers and drivers by its cargo feature, each line marked `# module`; `cost`
-comes with `accounts`. A host's programs are their own binaries.
+reads with `accounts` and is refused, naming the feature, without it. A host's programs are their own binaries.
 
 ## Not built
 
@@ -950,7 +961,7 @@ newest record naming a leader, and the machine it runs on.
 ### Build and test
 
 ```sh
-nix/cg check -p <crate>     # while writing; the workspace's log crate is `-p log@0.0.0`
+nix/cg check -p <crate>     # while writing; the workspace's log crate is `-p log@1.0.0`
 nix/cg test -p <crate>
 
 # The rapid gate, before every merge, on a builder of the locket.
@@ -1018,7 +1029,7 @@ locket ssh laptop -- sh -c 'cd <clone> && nix develop -c cargo check -p daemon -
 | Writing | Rust RFC and std rustdoc idioms. Comments state what the code does: concise, technical, affirmative; never history or alternatives |
 | Types | Parse, don't validate. Standard traits (`FromStr`, `Display`, `From`, `TryFrom`) over bespoke methods |
 | Formats | TOML for configuration, postcard on the wire and at rest, JSON where nix speaks it; an app's value as its WAVE text, wasmtime's `wave` |
-| Versions | The release version is one line in `nix/package.nix`; the crates are `0.0.0`. A persisted form that changes bumps its `identity::Format` version |
+| Versions | The release version is the workspace's `version`, which the package passes as `LOCKET_VERSION` (`identity::VERSION`). A persisted form that changes bumps its `identity::Format` version |
 | Commits | Conventional commits; a breaking change carries `!`. No attribution trailers |
 
 ### Errors
@@ -1088,7 +1099,7 @@ In flight, the credential's relay:
 
 1. The rapid gate, then the build gate: the package, clippy, every test with the compile-fail
    tests and doctests, and the module evaluations, in the sandbox.
-2. Bump `version` in `nix/package.nix`, commit `chore: release <version>`, tag `v<version>`, push
+2. Bump the workspace's `version` in `Cargo.toml`, commit `chore: release <version>`, tag `v<version>`, push
    both.
 3. In `~/code/infrastructure`: install the release's `locket`, then `locket diff` and
    `locket deploy`, and commit the lock it wrote.
