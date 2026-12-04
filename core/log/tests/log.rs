@@ -5,15 +5,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use futures_util::FutureExt as _;
+use bytes::Bytes;
+use futures_util::{FutureExt as _, StreamExt as _};
 use identity::{EndpointId, Format, Host, Id, SecretKey};
 use iroh::protocol::Router;
 use log::server::Role;
 use log::server::Server;
-use log::{Authorizer, Batch, Error, Log, Offset, Payload, Record, Topic, Writer};
+use log::{Authorizer, Batch, Entry, Error, Log, Offset, Payload, Record, Topic, Writer};
 use net::{Endpoint, Loopback};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
+use tracing_subscriber::layer::SubscriberExt as _;
 
 /// A test topic's payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -513,8 +515,6 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Count {
 #[tokio::test]
 async fn fold_skips_a_record_that_fails_to_decode() {
     let network = Loopback::default();
-    use tracing_subscriber::layer::SubscriberExt as _;
-
     let host = endpoint(&network, key(1)).await;
     let errors = Arc::new(AtomicUsize::new(0));
     let count = Count(tracing::Level::ERROR, Arc::clone(&errors));
@@ -551,8 +551,6 @@ async fn fold_skips_a_record_that_fails_to_decode() {
 #[tokio::test]
 async fn appends_emit_no_event_the_journal_receives() {
     let network = Loopback::default();
-    use tracing_subscriber::layer::SubscriberExt as _;
-
     let events = Arc::new(AtomicUsize::new(0));
     let _subscriber = tracing::subscriber::set_default(
         tracing_subscriber::registry().with(Count(tracing::Level::INFO, Arc::clone(&events))),
@@ -709,27 +707,21 @@ async fn log_moves_to_the_replica_a_record_names_with_every_record_at_its_offset
     let after = put(&notes, &Note("after".into())).await.expect("an append");
     assert_eq!(after, moved.next());
     assert_eq!(follower.role(), Role::Leader);
-    let replica = async {
-        while leader.role() != Role::Replica {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    };
-    tokio::time::timeout(WAIT, replica)
-        .await
-        .expect("the former leader follows");
     let held = every(&log).await;
     assert!(held.iter().all(|record| record.author == key(2).public()));
-    let copy = leader.client(&endpoint(&network, key(4)).await);
-    let copied = tokio::time::timeout(WAIT, async {
-        loop {
-            let copied = every(&copy).await;
-            if copied.len() == held.len() {
-                return copied;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    });
-    assert_eq!(copied.await.expect("the former leader's copy"), held);
+    // The former leader's store holds the record naming the replica, and every other record.
+    let copied = leader.records(Offset::default()).take(held.len() + 1);
+    let copied = tokio::time::timeout(WAIT, copied.collect::<Vec<_>>())
+        .await
+        .expect("the former leader's copy");
+    let copied: Vec<_> = copied
+        .into_iter()
+        .map(|record| record.expect("a stored record"))
+        .filter(|(topic, _)| *topic != Leader::TOPIC)
+        .map(|(_, record)| record)
+        .collect();
+    assert_eq!(copied, held);
+    assert_eq!(leader.role(), Role::Replica);
 
     let notes_after = reached(&mut folded, "the fold carries on", |notes| {
         notes.last().is_some_and(|last| last.offset == after)
@@ -747,10 +739,6 @@ async fn log_moves_to_the_replica_a_record_names_with_every_record_at_its_offset
 #[tokio::test(flavor = "multi_thread")]
 async fn a_table_holds_each_keys_newest_value() {
     let network = Loopback::default();
-    use bytes::Bytes;
-    use futures_util::StreamExt as _;
-    use log::Entry;
-
     let store = tempfile::tempdir().expect("a directory");
     let (router, _server, _host) = serve(&network, key(1), store.path(), everyone).await;
     let log = Log::new(endpoint(&network, key(2)).await, [store_host(1)]);
@@ -855,15 +843,14 @@ async fn a_request_the_logs_endpoint_refuses_fails_at_once() {
             && !error.is_transient()
     };
 
-    let started = std::time::Instant::now();
-    let committed = put(&log.writer(), &Note("one".into())).await;
+    let at_once = Duration::from_secs(1);
+    let committed = tokio::time::timeout(at_once, put(&log.writer(), &Note("one".into())))
+        .await
+        .expect("the commit fails at once");
     assert!(committed.as_ref().is_err_and(refused), "{committed:?}");
-    let folded = log.fold(Vec::<Record<Note>>::push).await;
+    let folded = tokio::time::timeout(at_once, log.fold(Vec::<Record<Note>>::push))
+        .await
+        .expect("the fold fails at once");
     assert!(folded.as_ref().is_err_and(refused), "{:?}", folded.err());
-    assert!(
-        started.elapsed() < Duration::from_secs(1),
-        "{:?}",
-        started.elapsed()
-    );
     router.shutdown().await.expect("the router stops");
 }
