@@ -26,7 +26,7 @@ written against the one beneath and nothing else.
 
 | Layer | Is | Written against | Lives in |
 |---|---|---|---|
-| Core | The key, the declaration, each host's system, the network, the log and the object store | nix, NixOS, systemd, iroh | `core/`, `bin/` |
+| Core | The key, the declaration, each host's system, the network, the log and the blob store | nix, NixOS, systemd, iroh | `core/`, `bin/` |
 | Module | A unit, a program on a host under its own key and grant; or a provider or driver the operator's `locket` links | The core: `client`, `provider`, the NixOS options below | `modules/` |
 | App | A WebAssembly component | WASI alone | a repository of its own |
 
@@ -51,7 +51,7 @@ A principal is an ed25519 endpoint id.
 | Principal | Key | Named in |
 |---|---|---|
 | Operator: a `locket` process | Its own, signed by the locket's key | The admission handshake |
-| Host: its agent | `Seed<Host>` | The `Declaration`'s topology |
+| Host: its daemon | `Seed<Host>` | The `Declaration`'s topology |
 | Unit: a systemd service of a host | `Seed<Unit>`, from `Seed<Host>::unit(name)` | The `Declaration`'s units |
 
 ```
@@ -90,13 +90,13 @@ pub struct Grant {
 }
 ```
 
-Every decision is a pure function of the newest `Declaration` (`protocol::Admission`), taken by the
-log, the object store and each endpoint alike:
+Every decision is a pure function of the newest `Declaration` (`control::Admission`), taken by the
+log, the blob store and each endpoint alike:
 
 | Action | Admitted |
 |---|---|
 | Connect to an endpoint of the locket | An operator, a host, a unit |
-| Append to a core topic | By the core's rule for the topic: `declaration` and `job` an operator, `deploy` and `run` a builder, `status`, `progress` and `diagnostic` a host |
+| Append to a core topic | By the core's rule for the topic: `declaration` and `job` an operator, `run` a builder, `status`, `progress` and `diagnostic` a host |
 | Append to any other topic; tag a blob | The one unit granted a prefix of it |
 | Read a topic | An operator, any; a host, the core's; a unit, `declaration` and those it is granted |
 | Fetch a blob by its hash | Any principal |
@@ -108,7 +108,7 @@ topic granted for appending: a topic has one writer.
 ### The network: `net`
 
 `net` is the one place iroh is configured and the one way a principal joins the network: the
-agent, a unit and a `locket` process each take an endpoint from a credential.
+daemon, a unit and a `locket` process each take an endpoint from a credential.
 
 ```rust
 /// A principal's endpoint in the locket: its key, the locket's relay, and TLS as `net::tls` sets it.
@@ -134,13 +134,13 @@ pub trait Admit: Send + Sync + 'static {
 ```
 
 `net` holds `Alpn`, the TLS providers, `Backoff` and, for tests, the loopback endpoint. It knows no
-record: `protocol::Admission` implements `Admit`. `log`, `object` and `ssh` are each one protocol
+record: `control::Admission` implements `Admit`. `log`, `blob` and `ssh` are each one protocol
 served on a `net` endpoint and build none of their own.
 
 ### Topics
 
-A topic is a path of names (`log::Topic`). The core's are single names (`declaration`, `deploy`,
-`status`, `progress`, `diagnostic`, `job`, `run`) and their records are `protocol`'s. Every other
+A topic is a path of names (`log::Topic`). The core's are single names (`declaration`, `status`,
+`progress`, `diagnostic`, `job`, `run`) and their records are `control`'s. Every other
 topic lies under a granted prefix and holds entries (`log::Entry`):
 
 ```rust
@@ -176,8 +176,8 @@ impl Client {
     pub fn topology(&self) -> watch::Receiver<Topology>;
     /// The log: a topic's table, and a batch across topics.
     pub fn log(&self) -> &Log;
-    /// The object store: fetch by hash, add and tag under the unit's prefixes.
-    pub fn objects(&self) -> &Store;
+    /// The blob store: fetch by hash, add and tag under the unit's prefixes.
+    pub fn blobs(&self) -> &blob::Store;
     /// The unit's endpoint, to dial a principal.
     pub fn endpoint(&self) -> &net::Endpoint;
 }
@@ -219,7 +219,7 @@ with its own store limits and epoch deadline) implements each interface over its
 | Serves HTTP | exports `wasi:http/service` | The names its ingress states, reached on `locket/http/1` |
 | Keeps state | imports `wasi:keyvalue/{store, atomics, batch}` | The log: bucket `notes` is the table of topic `<app>/notes` |
 | Reacts to state | exports `wasi:keyvalue/watcher` | Each entry of the buckets it watches, in order, one at a time |
-| Keeps files | imports `wasi:blobstore` | The object store, each object a tag under `<app>/` |
+| Keeps files | imports `wasi:blobstore` | The blob store, each object a tag under `<app>/` |
 | Reads settings and secrets | imports `wasi:config/store` | Its `config`, and its secrets as the runner's credentials |
 | Logs | `wasi:cli`'s stdout and stderr | The journal |
 | Calls out | imports `wasi:http/client`, `wasi:sockets` | Linked only where its options grant them |
@@ -311,8 +311,8 @@ feature. The core holds the driver of a machine that exists already.
 | Table | Key | States |
 |---|---|---|
 | `[locket]` | `name`, `nixpkgs`, `nix-darwin`, `relay`, `state-version`, `modules` | As on `main` |
-| | `bucket = { <kind> = { .. } }` | The object storage behind the store, placed by the provider of that kind |
-| `[roles]` | `store`, `builder` | The core's roles, and no module's |
+| | `bucket = { <kind> = { .. } }` | The object storage behind the blob store, placed by the provider of that kind. The store opens it by its URL through `object_store`, credentials from its environment, and names no provider |
+| `[roles]` | `store` | The hosts that hold the log and the blob store: known before anything is evaluated, so stated here. Every other role is a NixOS option |
 | `[hosts.<host>]` | `system` | Its platform |
 | | `machine = { <kind> = { .. } }` | Where its driver makes it; absent for a machine that exists |
 | | `description`, `modules`, `users` | As on `main` |
@@ -322,23 +322,44 @@ table over. `accounts/` is the `accounts` module's directory, read by it alone; 
 sealed token there for it. `apps/`, `[roles] gateway` and a host's `apps` are gone: the edge is the
 host that enables `gateway`, and an app is a part.
 
+### Programs
+
+| Program | Runs | As |
+|---|---|---|
+| `locket` | The operator's commands: `deploy`, `diff`, `status`, `ssh`, `build`, `logs`, `new`, `seal`, `key`, `update` | Whoever holds the key |
+| `locket-daemon` | On every host: join, seat, converge, switch, journal, secrets | Root, over systemd or launchd (`daemon::Platform`) |
+| `locket-builder` | On a host that sets `locket.builder.enable`: takes jobs, builds through the nix daemon, appends each run | The core's own unit `builder` |
+| `locket-runner`, `locket-gateway` | A module's unit | Its own user |
+
+The programs are built from one source, the one the generated flake names, and are separate
+binaries: the operator's holds no switch and a host's no evaluation.
+
+A build is a job (`control::Job`, `control::Run`), and there is one path: `deploy` submits each
+host's system as a job and `locket build` submits what it is given; a builder of the job's platform
+takes it and appends its outcome; with no such builder the host builds its own system, and
+`locket build` builds where it runs.
+
 ### Layout
 
 ```
 core/identity      seeds (with Seed<Unit>), ids, names, sealing, Credential<L>, Format
 core/net           a principal's endpoint, Alpn, Admit, tls, Backoff
-core/nix, closure  kept
-core/ssh, object   kept, served on net
+core/nix           kept
 core/log           kept, served on net, with Topic, Entry and Table
-core/protocol      the core's records, topology, units, grants, admission, folds, decisions
+core/blob          `main`'s object, served on net: the blob store, its bucket by URL
+core/ssh           kept, served on net
+core/control       the control plane's state: the core's records, topology, units, grants,
+                   admission, jobs, and the pure decisions folded from them
+core/closure       kept
 core/client        a unit's place in the locket
 core/provider      Requirements, Provider, Driver
-core/declaration   the locket's file, the tree walk, secrets, membership
+core/declaration   the locket's file, the tree walk, secrets
 core/build         the generated flake, evaluation, each host's configuration and requirements, images
 core/build/nix     lib.compose, the core's options, the NixOS and darwin modules
-core/agent         `locket agent`: join, seat, converge, switch, build, journal, secrets
-core/deploy        diff, deploy, status, build: observe, plan, provide, create, publish, follow
-bin/locket         the composition: commands, and the modules its features link
+core/daemon        `locket-daemon`
+core/builder       `locket-builder`
+core/deploy        one module a stage: observe, plan, provide, create, publish, follow; render
+bin/locket         the operator's composition: commands, and the modules its features link
 bin/launcher       kept
 modules/runner     `locket-runner`; the flake template `app`
 modules/gateway    `locket-gateway`: the edge, and the forwarder to a host's loopback ports
@@ -348,25 +369,28 @@ modules/hypervisor Driver `hypervisor`; a guest's and its Mac's modules
 
 ### The path
 
-Built bottom-up along the dependency order. Each step is written fresh against this section, with
-`main`'s tree open beside it to copy from where its code fits the new interface. A step lands on
-`rebuild` only at its checkpoint: the gate passes on a builder (`treefmt`, `clippy`, `tests`,
-`deny`, and the package once `bin/locket` exists) and its public interface has been read against
-this section. The next step starts from the landed commit, so every step is written against code
-that compiles.
+Built bottom-up along the dependency order, in waves: the steps of a wave run together, each on
+crates whose dependencies have landed, so every step is written against code that compiles. A step
+is written fresh against this section, with `main`'s tree open beside it to copy from where its
+code fits the new interface. It lands on `rebuild` when its tests and clippy pass and its public
+interface has been read against this section; the gate (`treefmt`, `clippy`, `tests`, `deny`, and
+the packages once they exist) runs on a builder behind it and is fixed on the step's branch if it
+fails.
 
-| Step | Builds | Checkpoint, beside the gate |
-|---|---|---|
-| 0 | The ground: `rebuild` holds the kept crates alone | Their tests pass in the new workspace |
-| 1 | `Seed<Unit>` and `Credential<L>`; `net`, and `log`, `object` and `ssh` served on it; `log`'s `Topic`, `Entry` and `Table`; `protocol`; `closure`; the log's and the object store's servers decide by `Admission` | The table of principal and action, as a test; golden formats; replay; a log server that admits a host and a unit and refuses a stranger |
-| 2 | `client` | In process: a unit sets and gets in its table, is refused outside its grant, a second unit reads it by a grant, a handler is reached by principals alone |
-| 3 | `provider`, `declaration`, `build` and its Nix | A fixture locket evaluates: its `configuration.json` holds its units and requirements; an ingress with no implementer is refused; Rust reads what Nix writes |
-| 4 | `agent` | In process, three nodes on a fake platform: converge, trial and confirm, the log handed over, a unit's `Client` joined with the key the node placed |
-| 5 | `deploy`, `bin/locket` | In process: a deploy from files to switched hosts; the check `core`; the package builds |
-| 6 | `runner`, `gateway`, `accounts`, `hypervisor`, together | Each its own: the template app serving HTTP over its table under the runner and under `wasmtime serve`; edge to forwarder to a loopback port; the accounts' fakes; a guest's driver over a fake hypervisor |
-| 7 | The whole | In process: a deploy onto an agent, a runner and a gateway on separate endpoints, the app answering through the edge. The declaration repository rewritten: `locket diff` evaluates every host and plans no change to an account it cannot explain |
-| 8 | A scratch locket on real machines | A new guest deployed, switched and reached, with the owner |
-| 9 | The cutover | The lockets initialised again and deployed, with the owner |
+| Wave | Step | Builds | Checkpoint |
+|---|---|---|---|
+| 0 | ground | `rebuild` holds the kept crates alone | Their tests pass (landed) |
+| A | network | `Seed<Unit>`, `Credential<L>`; `net`; `log`, `blob` and `ssh` served on it; `log`'s `Topic`, `Entry`, `Table`; `control`; `closure` | The table of principal and action as a test; golden formats; replay; a log server that admits a host and a unit and refuses a stranger |
+| A | declare | `provider`, `declaration`, `build` and its Nix | A fixture locket evaluates: its `configuration.json` holds its units and requirements; an ingress with no implementer is refused; Rust reads what Nix writes |
+| B | client | `client` | A unit sets and gets in its table, is refused outside its grant, a second unit reads it by a grant, a handler is reached by principals alone |
+| B | daemon | `daemon`, `builder` | Three nodes on a fake platform: converge, trial and confirm, the log handed over, a job taken and run, a unit's `Client` joined with the credential the node placed |
+| B | accounts | `modules/accounts` | Its fakes: plan and apply as `Provider`, an instance as `Driver` |
+| B | hypervisor | `modules/hypervisor` | A guest's driver over a fake hypervisor |
+| C | operator | `deploy`, `bin/locket` | A deploy from files to switched hosts in process; the check `core`; the packages build |
+| C | runner | `modules/runner` | The template app serving HTTP over its table under the runner and under `wasmtime serve` |
+| C | gateway | `modules/gateway` | Edge to forwarder to a loopback port; edge to a unit on `locket/http/1` |
+| D | whole | The pieces together; the declaration repository rewritten | A deploy onto a daemon, a runner and a gateway on separate endpoints, the app answering through the edge; `locket diff` evaluates every host and plans no change to an account it cannot explain |
+| E | scratch, then cutover | A scratch locket on real machines; then the lockets initialised again and deployed | With the owner |
 
 ## Intent
 
