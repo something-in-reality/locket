@@ -3719,10 +3719,12 @@ dependencies = [
  "jiff-core 1.1.0",
  "jiff-static 1.1.0",
  "jiff-tzdb-platform 1.0.0",
+ "js-sys",
  "log 0.4.35",
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
+ "wasm-bindgen",
  "windows-link 0.2.1",
 ]
 
@@ -4817,16 +4819,15 @@ dependencies = [
 
 [[package]]
 name = "octocrab"
-version = "0.54.9"
+version = "0.55.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "319b72643e8fa16dc3278f66439534513b2b65d47ec9cf2b26e7316c0c8ef24a"
+checksum = "5c7e33bdfd475615763b6bc5d90b84612986c15586012bcbcc7465495e6721e0"
 dependencies = [
  "arc-swap",
  "base64 0.22.1",
  "bytes",
  "cargo_metadata",
  "cfg-if",
- "chrono",
  "futures",
  "futures-util",
  "getrandom 0.2.17",
@@ -4840,6 +4841,7 @@ dependencies = [
  "hyper-rustls",
  "hyper-timeout",
  "hyper-util",
+ "jiff 1.1.0",
  "percent-encoding",
  "pin-project",
  "reqwest",
@@ -5896,10 +5898,11 @@ dependencies = [
 
 [[package]]
 name = "resend-rs"
-version = "0.38.0"
+version = "0.39.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "52953aaf158b756cb1e033ccc27205170f888cf8913e7bb955e69c0a5920a0ca"
+checksum = "3f004e2ef255fad3de5500088e20a04ddc3f8f94da50bf8d6cfebf298645df69"
 dependencies = [
+ "base64 0.23.1",
  "ecow",
  "futures-timer",
  "getrandom 0.4.3",
