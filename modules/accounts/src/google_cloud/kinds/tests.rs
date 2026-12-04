@@ -542,6 +542,14 @@ async fn the_network_is_listed_created_and_deleted() {
             ],
             notes: [],
             failed: [],
+            foreign: [
+                (
+                    Marked(
+                        "ops",
+                    ),
+                    "jarukcowo7xmuutkre9dtdaoncpjyuwghu116u8k1hq8y381g5ty",
+                ),
+            ],
         }"#]]
     .assert_eq(&listed(&listing));
 
@@ -666,6 +674,7 @@ async fn an_address_is_listed_created_and_deleted() {
                 "`dataproc` is made by Google",
             ],
             failed: [],
+            foreign: [],
         }"#]]
     .assert_eq(&listed(&listing));
 
@@ -776,6 +785,7 @@ async fn a_firewall_rule_is_listed_created_updated_and_deleted() {
                 "`gke-web-all` is made by Google",
             ],
             failed: [],
+            foreign: [],
         }"#]]
     .assert_eq(&listed(&listing));
 
@@ -910,7 +920,7 @@ async fn an_instance_is_listed_and_replaced_as_compute_allows() {
                             Arm64,
                         ),
                         status: "RUNNING",
-                                        resource_policies: [
+                        resource_policies: [
                             "dev-forge",
                         ],
                         source_snapshot: Some(
@@ -931,7 +941,7 @@ async fn an_instance_is_listed_and_replaced_as_compute_allows() {
                             Arm64,
                         ),
                         status: "RUNNING",
-                                        resource_policies: [],
+                        resource_policies: [],
                         source_snapshot: None,
                     },
                 },
@@ -951,7 +961,7 @@ async fn an_instance_is_listed_and_replaced_as_compute_allows() {
                             Arm64,
                         ),
                         status: "RUNNING",
-                                        resource_policies: [],
+                        resource_policies: [],
                         source_snapshot: None,
                     },
                 },
@@ -960,6 +970,14 @@ async fn an_instance_is_listed_and_replaced_as_compute_allows() {
                 "`pool-a1b2` is made by Google",
             ],
             failed: [],
+            foreign: [
+                (
+                    Marked(
+                        "ops-forge",
+                    ),
+                    "jarukcowo7xmuutkre9dtdaoncpjyuwghu116u8k1hq8y381g5ty",
+                ),
+            ],
         }"#]]
     .assert_eq(&listed(&listing));
 
@@ -2022,7 +2040,7 @@ pub(crate) fn forge_required(names: &[&str], machine: &str) -> ::provider::Requi
         "names": names,
         "ports": { "tcp": [{ "start": 443, "end": 443 }],
                    "udp": [{ "start": 23566, "end": 23566 }, { "start": 443, "end": 443 }] },
-        "buckets": { "backup": { "service": "restic", "every": "1d" } },
+        "buckets": { "backup": { "services": ["restic"], "every": "1d" } },
     }));
     let machine = test_utils::table("google-cloud", machine);
     test_utils::host(
@@ -2106,7 +2124,16 @@ async fn a_hosts_bucket_late_to_snapshot_is_noted_and_another_lockets_is_foreign
             if *owner == theirs { "ops" } else { owner }
         )
     }));
-    expect![[r#""#]].assert_debug_eq(&lines);
+    expect![[r#"
+        [
+            "`forge/backup`: newest snapshot is 3d old",
+            "`laptop/backup`: no snapshot",
+            "held forge/backup",
+            "held laptop/backup",
+            "held web/backup",
+            "foreign mail/backup of ops",
+        ]
+    "#]].assert_debug_eq(&lines);
 }
 
 /// The client of `dev`'s objects in the project against `server` and `project`.
@@ -2131,12 +2158,10 @@ async fn a_project_plans_against_what_it_holds() {
     accounts.add::<GoogleCloud>(PROJECT, project(), Ok(stating(&server, &held).await));
     let plan = plan(&accounts, &observe(&accounts).await);
     expect![[r#"
-        google-cloud/acme-infra/service_account/dev-store create
         google-cloud/acme-infra/provider/forge/backup update jwks: none -> {"keys":[{"alg":"ES256","crv":"P-256","kid":"forge-backup","kty":"EC","use":"sig","x":"MEPasofW7hQkeeHalUZFLZNYSeyOmqTcJNdaUXb1ctU","y":"2nrGbt4cyNzTHMEg_2fnw7VRyzUROf27z9nFJ48MiaE"}]}
-        google-cloud/acme-infra/store_bucket/acme-infra-dev update softDelete: 604800 -> 7776000
         google-cloud/acme-infra/host_bucket/forge/backup update members: ["principal://p/subject/forge-backup"] -> ["principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/locket-dev/subject/forge-backup"]
         google-cloud/acme-infra/snapshots/forge update hoursInCycle: 4 -> 24, maxRetentionDays: 14 -> 7
-        google-cloud/acme-infra/instance/forge update machineType: c4a-standard-2 -> c4a-standard-4, resourcePolicies: [] -> ["dev-forge"], serviceAccount: none -> dev-store@acme-infra.iam.gserviceaccount.com (stops and starts the instance)
+        google-cloud/acme-infra/instance/forge update machineType: c4a-standard-2 -> c4a-standard-4, resourcePolicies: [] -> ["dev-forge"] (stops and starts the instance)
         google-cloud/acme-infra/staging/old delete
         google-cloud/acme-infra/image/undeclared/debian-custom delete
         google-cloud/acme-infra/disk/undeclared/us-central1-a/old-data delete
@@ -2716,13 +2741,11 @@ async fn a_pool_list_refused_fails_what_comes_after_it_alone() {
     let plan = plan(&accounts, &observe(&accounts).await);
     expect![[r#"
         cloudflare/012.dev/dns_record/A/forge.012.dev create
-        google-cloud/acme-infra/service_account/dev-store create
         google-cloud/acme-infra/pool/locket-dev failed refused: pool: 403: Permission 'iam.workloadIdentityPools.list' denied on resource
         google-cloud/acme-infra/provider/forge/backup failed refused: pool: 403: Permission 'iam.workloadIdentityPools.list' denied on resource
-        google-cloud/acme-infra/store_bucket/acme-infra-dev update softDelete: 604800 -> 7776000
         google-cloud/acme-infra/host_bucket/forge/backup failed refused: pool: 403: Permission 'iam.workloadIdentityPools.list' denied on resource
         google-cloud/acme-infra/snapshots/forge update hoursInCycle: 4 -> 24, maxRetentionDays: 14 -> 7
-        google-cloud/acme-infra/instance/forge update machineType: c4a-standard-2 -> c4a-standard-4, resourcePolicies: [] -> ["dev-forge"], serviceAccount: none -> dev-store@acme-infra.iam.gserviceaccount.com (stops and starts the instance)
+        google-cloud/acme-infra/instance/forge update machineType: c4a-standard-2 -> c4a-standard-4, resourcePolicies: [] -> ["dev-forge"] (stops and starts the instance)
         google-cloud/acme-infra/staging/old delete
         google-cloud/acme-infra/image/undeclared/debian-custom delete
         google-cloud/acme-infra/disk/undeclared/us-central1-a/old-data delete

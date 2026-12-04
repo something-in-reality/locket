@@ -218,13 +218,13 @@ impl Ports {
     }
 }
 
-/// Object storage a host's service writes.
+/// Object storage a host's services write.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Bucket {
-    /// The systemd service that writes it, whose identity the provider grants it to.
-    pub service: String,
-    /// How often the service writes a snapshot to it, which a provider notes a bucket late
+    /// The systemd services that write it, each given the identity the provider grants it to.
+    pub services: Vec<String>,
+    /// How often its services write a snapshot to it, which a provider notes a bucket late
     /// against; none for a bucket of no schedule.
     #[serde(default, skip_serializing_if = "Option::is_none", with = "interval")]
     pub every: Option<SignedDuration>,
@@ -277,7 +277,7 @@ mod tests {
     fn a_buckets_interval_reads_and_writes_back() {
         let read = |every: &str| {
             serde_json::from_value::<Bucket>(
-                serde_json::json!({ "service": "restic", "every": every }),
+                serde_json::json!({ "services": ["restic"], "every": every }),
             )
         };
         let daily = read("1d").expect("an interval");
@@ -292,7 +292,7 @@ mod tests {
         );
         assert!(read("0s").is_err());
         assert!(read("daily").is_err());
-        let none = serde_json::from_value::<Bucket>(serde_json::json!({ "service": "restic" }));
+        let none = serde_json::from_value::<Bucket>(serde_json::json!({ "services": ["restic"] }));
         assert_eq!(none.expect("no interval").every, None);
     }
 }

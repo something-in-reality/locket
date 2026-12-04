@@ -534,7 +534,7 @@ mod tests {
         let a = json!([{ "name": "mail.012.dev", "type": "A", "value": "192.0.2.1" }]);
         let claimed = dev(a, &[("mail", true, named)]);
         let bucket = |host: &str, bucket: &str| {
-            let requires = json!({ "buckets": { bucket: { "service": "restic" } } });
+            let requires = json!({ "buckets": { bucket: { "services": ["restic"] } } });
             dev(json!([]), &[(host, true, requires)])
         };
         let refusals = [
@@ -565,7 +565,7 @@ mod tests {
         let laptop = json!({
             "names": ["laptop.012.dev"],
             "ports": { "tcp": [{ "start": 22, "end": 22 }] },
-            "buckets": { "backup": { "service": "restic" } },
+            "buckets": { "backup": { "services": ["restic"] } },
         });
         let mapped = mapped(&dev(Json::Array(own), &[("laptop", false, laptop)])).expect("mapped");
         expect![[r#"
@@ -581,7 +581,7 @@ mod tests {
     // hosts run in, in the region of the first, with the interval its requirement states.
     #[test]
     fn a_bucket_of_a_host_of_no_account_takes_the_lockets_project() {
-        let laptop = json!({ "buckets": { "backup": { "service": "restic", "every": "1d" } } });
+        let laptop = json!({ "buckets": { "backup": { "services": ["restic"], "every": "1d" } } });
         let required = dev(
             json!([]),
             &[("laptop", false, laptop), ("mail", true, json!({}))],

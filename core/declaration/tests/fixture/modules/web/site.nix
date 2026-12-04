@@ -28,7 +28,7 @@
           value.public-key = "dkim";
         }
       ];
-      buckets.media.service = "web";
+      buckets.media.services = [ "web" ];
     };
     networking.firewall.allowedTCPPorts = [ 8443 ];
     networking.firewall.allowedUDPPortRanges = [

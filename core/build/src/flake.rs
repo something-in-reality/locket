@@ -432,7 +432,7 @@ pub(crate) mod tests {
         let www: DomainName = "www.example.com".parse().expect("a name");
         assert!(web.requirements.names.contains(&www));
         assert_eq!(web.requirements.ports.tcp, [22..=22, 8443..=8443]);
-        assert_eq!(web.requirements.buckets[&name("media")].service, "web");
+        assert_eq!(web.requirements.buckets[&name("media")].services, ["web"]);
 
         let edge = configuration("dev-3").await;
         assert!(edge.units.is_empty());

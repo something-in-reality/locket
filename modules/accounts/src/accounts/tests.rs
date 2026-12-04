@@ -50,7 +50,7 @@ fn development() -> Required {
     );
     let dev = requirements(json!({
         "ports": { "udp": [port()] },
-        "buckets": { "backup": { "service": "rustic-backup", "every": "1d" } },
+        "buckets": { "backup": { "services": ["rustic-backup"], "every": "1d" } },
     }));
     host(
         &root,
@@ -299,7 +299,6 @@ async fn the_development_locket_plans_its_objects() {
             allowed: ["tcp:25","tcp:443","tcp:465","tcp:993","udp:23566","udp:443"]
             sourceRanges: ["0.0.0.0/0"]
             targetTags: ["development-exeter"]
-        + google-cloud/esther-516506/service_account/development-store
         + google-cloud/esther-516506/pool/locket-development
             disabled: false
         + google-cloud/esther-516506/provider/dev/backup
@@ -307,10 +306,6 @@ async fn the_development_locket_plans_its_objects() {
             disabled: false
             issuer: https://locket.invalid
             jwks: {"keys":[{"alg":"ES256","crv":"P-256","kid":"dev-backup","kty":"EC","use":"sig","x":"WbiQ1MWgXT3Z73-sFF2sDvCfc81vk_ZLVswaHIFzBHo","y":"aFMBWsQoX-PTftGWvG50nDV0PfL4e4EkeyLTHuUjZKY"}]}
-        + google-cloud/esther-516506/store_bucket/esther-516506-development
-            location: AUSTRALIA-SOUTHEAST1
-            members: ["serviceAccount:development-store@esther-516506.iam.gserviceaccount.com"]
-            softDelete: 7776000
         + google-cloud/esther-516506/host_bucket/dev/backup
             location: AUSTRALIA-SOUTHEAST1
             members: ["principal://iam.googleapis.com/projects/655223258506/locations/global/workloadIdentityPools/locket-development/subject/dev-backup"]

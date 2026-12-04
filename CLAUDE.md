@@ -252,8 +252,8 @@ locket.persistence.{directories,files,exclude}          # what the host keeps ac
 locket.requires = {                     # what the host needs from outside the locket
   names = [ "mail.example.com" ];       # a name that resolves to the host
   records = [ { name; type; value; } ]; # a DNS record
-  buckets.<name>.service = "<service>"; # object storage a service writes
-  buckets.<name>.every = "1d";          # how often it writes a snapshot, if it does
+  buckets.<name>.services = [ "<service>" ]; # object storage services write
+  buckets.<name>.every = "1d";          # how often they write a snapshot, if they do
 };                                      # and the ports of networking.firewall
 
 locket.ingress = {                      # what the host offers through the locket's edge
@@ -620,12 +620,14 @@ from the snapshot its table restores, with the host's credential on a volume its
 the provider holds a made instance to its table in place, deletes one to replace it, and deletes
 the instance of a host the locket no longer has.
 
-A host's service writes a bucket through `modules/accounts/nix/module.nix`: the host's `"p256"`
-secret of the bucket's name, and an `external_account` credential whose executable, `locket-token`,
-signs a token Google's STS exchanges. The project is derived as the provider derives it, from
-the host's machine table or the locket's cloud hosts; its number is `locket.google-cloud.number`,
-set by a part. A bucket's `every` states how often its service writes a snapshot; the project's
-read notes a bucket whose newest object under `snapshots/` is older than twice that.
+Each of a bucket's services writes it through `modules/accounts/nix/module.nix`: the host's
+`"p256"` secret of the bucket's name, and an `external_account` credential whose executable,
+`locket-token` (the package `locket-token`), signs a token Google's STS exchanges. The project is
+derived as the provider derives it, from the host's machine table or the locket's cloud hosts, and
+its number is read from `accounts/google-cloud/<project>.toml`, which every module takes as
+`accounts`; no part states either. A bucket's `every` states how often its services write a
+snapshot; the project's read notes a bucket whose newest object under `snapshots/` is older than
+twice that.
 
 ### Google Cloud objects
 

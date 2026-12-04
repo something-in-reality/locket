@@ -6,14 +6,18 @@
 #
 # Each bucket `<name>` is `<project>-<locket>-<host>-<name>`, its one member the federated principal
 # of the subject `<host>-<name>` of the locket's workload identity pool `locket-<locket>`, whose
-# provider of that id admits a token signed by the host's P-256 key of the bucket's name. The
-# service takes that key as its secret `"p256"` `<name>`, and its environment names a credential of
-# type `external_account` whose executable, `locket-token`, signs a token for the provider's full
-# name, which Google's Security Token Service exchanges for an access token.
+# provider of that id admits a token signed by the host's P-256 key of the bucket's name. Each of
+# the bucket's services takes that key as its secret `"p256"` `<name>`, and its environment names a
+# credential of type `external_account` whose executable, `locket-token`, signs a token for the
+# provider's full name, which Google's Security Token Service exchanges for an access token. The
+# project's number, which that name holds, is read from the project's file,
+# `accounts/google-cloud/<project>.toml`.
 {
   config,
   lib,
   pkgs,
+  inputs,
+  accounts,
   systems,
   ...
 }:
@@ -39,6 +43,12 @@ let
       lib.head projects
     else
       null;
+  file = "${accounts}/google-cloud/${project}.toml";
+  number =
+    if builtins.pathExists file then
+      (builtins.fromTOML (builtins.readFile file)).number
+    else
+      throw "unknown project `${project}` of the host's buckets\nhelp: declare it as `accounts/google-cloud/${project}.toml`";
   host = config.locket.name;
   locket = config.locket.membership.name;
   requires = config.locket.requires.buckets;
@@ -61,7 +71,7 @@ let
         };
       }
     );
-  services = lib.mapAttrsToList (_: bucket: bucket.service) requires;
+  services = lib.concatMap (bucket: bucket.services) (lib.attrValues requires);
 in
 {
   options.locket.google-cloud = {
@@ -74,11 +84,15 @@ in
     };
     number = mkOption {
       type = types.ints.positive;
-      example = 655223258506;
-      description = "The project's number, as `accounts/google-cloud/<project>.toml` states it, which a token's audience names.";
+      readOnly = true;
+      default = number;
+      defaultText = "`number` of `accounts/google-cloud/<project>.toml`";
+      description = "The project's number, which a token's audience names.";
     };
     token = mkOption {
       type = types.package;
+      default = inputs.locket.packages.${pkgs.stdenv.hostPlatform.system}.locket-token;
+      defaultText = lib.literalExpression "inputs.locket.packages.\${pkgs.stdenv.hostPlatform.system}.locket-token";
       description = "The package of `locket-token`, the accounts module's signer of a bucket's tokens.";
     };
     buckets = mkOption {
@@ -114,16 +128,23 @@ in
         message = "a service writes one bucket of `locket.requires.buckets`";
       }
     ];
-    systemd.services = lib.mapAttrs' (
-      name: required:
-      lib.nameValuePair required.service {
-        secrets.${name} = "p256";
-        environment = {
-          GOOGLE_APPLICATION_CREDENTIALS = toString (credential name cfg.buckets.${name});
-          GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES = "1";
-          GOOGLE_CLOUD_PROJECT = cfg.project;
-        };
-      }
-    ) requires;
+    systemd.services = lib.listToAttrs (
+      lib.concatLists (
+        lib.mapAttrsToList (
+          name: required:
+          map (
+            service:
+            lib.nameValuePair service {
+              secrets.${name} = "p256";
+              environment = {
+                GOOGLE_APPLICATION_CREDENTIALS = toString (credential name cfg.buckets.${name});
+                GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES = "1";
+                GOOGLE_CLOUD_PROJECT = cfg.project;
+              };
+            }
+          ) required.services
+        ) requires
+      )
+    );
   };
 }

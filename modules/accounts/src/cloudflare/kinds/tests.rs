@@ -489,8 +489,16 @@ fn a_zones_file_serves_its_records() {
     accounts.add::<Cloudflare>("012.dev", file, unread());
     let observed = Observed::default();
     let notes = zone_context(&accounts, &observed, record::Kind::notes);
-    expect![[r#""#]].assert_eq(&required(&accounts, &observed).expect("required"));
-    expect![[r#""#]].assert_debug_eq(&notes);
+    expect![[r#"
+        CNAME/www.012.dev {"content":"target.example","ttl":1,"proxied":true,"priority":null,"comment":"own"}
+        TXT/012.dev a {"content":"a","ttl":300,"proxied":false,"priority":null,"comment":"own"}
+        TXT/012.dev b {"content":"b","ttl":300,"proxied":false,"priority":null,"comment":"own"}
+    "#]].assert_eq(&required(&accounts, &observed).expect("required"));
+    expect![[r#"
+        [
+            "`[records.\"gone.012.dev\".A]` names no record the locket requires",
+        ]
+    "#]].assert_debug_eq(&notes);
 }
 
 /// The team `acme`, which sends from `012.dev` in Tokyo.

@@ -352,28 +352,31 @@ impl Client {
         }
     }
 
-    /// Returns the locket's pool, when the project holds it marked the locket's, as the current
-    /// observe read it.
-    pub(super) async fn read_pool(&self) -> Call<Option<Held>> {
+    /// Returns the pool of the locket's pool's id, whoever marks it, as the current observe read
+    /// it.
+    async fn pool_at_id(&self) -> Call<Option<Held>> {
         let read = self.read();
         let pool = read.pool.get_or_try_init(|| async {
             let pools: Vec<Held> = self.list(&self.pools(None)).await?;
-            let mark = self.locket.mark();
-            Ok::<_, Failure>(pools.into_iter().find(|pool| {
-                pool.id() == self.locket.pool() && pool.description.as_deref() == Some(&mark)
-            }))
+            Ok::<_, Failure>(pools.into_iter().find(|pool| pool.id() == self.locket.pool()))
         });
         Ok(pool.await?.clone())
+    }
+
+    /// Returns the locket's pool, when the project holds it marked the locket's.
+    pub(super) async fn read_pool(&self) -> Call<Option<Held>> {
+        let mark = self.locket.mark();
+        let pool = self.pool_at_id().await?;
+        Ok(pool.filter(|pool| pool.description.as_deref() == Some(&mark)))
     }
 
     /// Returns the id of the locket another pool of the locket's pool's id is marked as, where
     /// the project holds one.
     pub(super) async fn foreign_pool(&self) -> Call<Option<String>> {
-        let pools: Vec<Held> = self.list(&self.pools(None)).await?;
-        let pool = self.locket.pool();
-        Ok(pools.into_iter().find_map(|held| {
+        let pool = self.pool_at_id().await?;
+        Ok(pool.and_then(|held| {
             let marked = held.description.as_deref().and_then(mark::id)?;
-            (held.id() == pool && marked != self.locket.id).then(|| marked.to_owned())
+            (marked != self.locket.id).then(|| marked.to_owned())
         }))
     }
 

@@ -55,7 +55,9 @@
   "requirements": {
     "buckets": {
       "media": {
-        "service": "web"
+        "services": [
+          "web"
+        ]
       }
     },
     "names": [

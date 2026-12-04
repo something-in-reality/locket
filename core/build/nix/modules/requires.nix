@@ -75,21 +75,26 @@ in
     buckets = mkOption {
       type = types.attrsOf (
         types.submodule {
-          options.service = mkOption {
-            type = types.str;
-            description = "The systemd service that writes the bucket, whose identity the provider grants it to.";
+          options.services = mkOption {
+            type = types.listOf types.str;
+            example = [
+              "rustic-backup"
+              "rustic-check"
+              "rustic-restore@"
+            ];
+            description = "The systemd services that write the bucket, each given the identity the provider grants it to; a template's name ends in `@`.";
           };
           options.every = mkOption {
             type = types.nullOr types.str;
             default = null;
             example = "1d";
-            description = "How often the service writes a snapshot to the bucket, in jiff's friendly format with days of 24 hours, which the provider notes the bucket late against; null for none.";
+            description = "How often the services write a snapshot to the bucket, in jiff's friendly format with days of 24 hours, which the provider notes the bucket late against; null for none.";
           };
         }
       );
       default = { };
       example = {
-        media.service = "web";
+        media.services = [ "web" ];
       };
       description = "The object storage the host's services write, by name.";
     };
