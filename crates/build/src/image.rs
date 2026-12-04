@@ -18,7 +18,8 @@ use serde::Deserialize;
 use crate::error::{Error, Result};
 
 /// The file a built `system.build.image` holds its disk in: image.nix's `image.repart.name`, raw.
-const DISK: &str = "disk.raw";
+/// A guest's disk on its hypervisor has the same name.
+pub(crate) const DISK: &str = "disk.raw";
 
 /// The label of a volume that carries a credential, which a host's system finds it by.
 const VOLUME_LABEL: &[u8; 11] = b"locket     ";
