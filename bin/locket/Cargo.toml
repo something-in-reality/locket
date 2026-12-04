@@ -1,0 +1,60 @@
+# The operator's program, `locket`: its commands, and the modules its features link. Each line
+# marked `# module` names a module's crate, which the check `core` removes with `modules/`.
+[package]
+name = "locket"
+version.workspace = true
+license.workspace = true
+description.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["accounts", "hypervisor"] # module
+# The provider of the accounts of `accounts/`, and the driver of Compute Engine instances.
+accounts = ["dep:accounts"] # module
+# The driver of a Mac's guests.
+hypervisor = ["dep:hypervisor"] # module
+
+[dependencies]
+accounts = { workspace = true, optional = true } # module
+# What `update` prints, styled where standard output is a terminal.
+anstream = { workspace = true, features = ["auto"] }
+anyhow.workspace = true
+# The locket's flake, which evaluates each host, and the inputs `update` locks.
+build.workspace = true
+clap.workspace = true
+# Shell completions, through `COMPLETE=<shell> locket`.
+clap_complete.workspace = true
+# The operator's endpoint, which presents the locket's signature in the admission handshake,
+# and the `diagnostic` topic `logs` reads.
+control.workspace = true
+declaration.workspace = true
+# `diff`, `deploy`, `status` and `build`.
+deploy.workspace = true
+fs-err.workspace = true
+hypervisor = { workspace = true, optional = true } # module
+identity.workspace = true
+# The one form a time prints in.
+jiff.workspace = true
+log.workspace = true
+nix.workspace = true
+provider.workspace = true
+# The secret `seal` and the words `key import` ask for at a terminal, read without echo.
+rpassword.workspace = true
+# The process's TLS provider, ring, which the dependencies that take the default use.
+rustls.workspace = true
+# ssh to a host over the locket's network or its machine's channel.
+ssh.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal"] }
+tracing-subscriber.workspace = true
+# The name of this process's user, whom `locket ssh` logs in by default, as `ssh` does.
+uzers.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+expect-test.workspace = true
+tempfile.workspace = true

@@ -1060,20 +1060,25 @@ fn new_forge(machine: &str) -> ::provider::Required {
     required
 }
 
+/// The creation of `forge`'s instance.
+fn create_forge() -> ::provider::Change {
+    ::provider::Change {
+        action: ::provider::Action::Create,
+        object: String::from("google-cloud/acme-infra/instance/forge"),
+        differences: Vec::new(),
+    }
+}
+
 /// Makes the machine of `forge` of `required` through the driver against `server`, reaching
-/// Cloud Storage in `storage`, from an image of [`DISK`] and with its
-/// credential.
+/// Cloud Storage in `storage`, from an image of [`DISK`] and with its credential; returns the
+/// instance's id, or the driver's error the creation failed with.
 async fn create(
     server: &MockServer,
     storage: &fake::Project,
     required: &::provider::Required,
-) -> ::provider::Result<::provider::Machine> {
+) -> ::provider::Result<String> {
     use ::provider::Driver as _;
-    let clients = storage.clients(&server.uri()).await;
-    let projects = BTreeMap::from([(PROJECT.to_owned(), project())]);
-    let unused = Err(Failure::Refused(String::from("no key")));
-    let endpoints = endpoints(server, Some(clients));
-    let compute = crate::Compute::new(&required.locket, projects, unused, endpoints);
+    let compute = driver(server, storage, required).await;
     let mut disk = tempfile::NamedTempFile::new().expect("a disk");
     disk.write_all(DISK).expect("its bytes");
     let image = ::provider::Image {
@@ -1086,8 +1091,21 @@ async fn create(
         host: test_utils::name("forge"),
     };
     let credential = identity::Credential::new(&root(), names, &[], None);
-    let host = &required.hosts[&test_utils::name("forge")];
-    compute.create(host, &image, &credential).await
+    let boot = ::provider::Boot {
+        image: &image,
+        credential: &credential,
+    };
+    let forge = test_utils::name("forge");
+    let applied = compute
+        .apply(required, &forge, &create_forge(), Some(boot))
+        .await?;
+    match applied {
+        ::provider::Outcome::Done(Some(id)) => Ok(id),
+        ::provider::Outcome::Failed(error) => Err(*error
+            .downcast::<::provider::Error>()
+            .expect("the driver's error")),
+        outcome => panic!("expected a creation, found {outcome}"),
+    }
 }
 
 /// Returns the failure the driver's error carries.
@@ -1117,56 +1135,80 @@ async fn driver(
     )
 }
 
-// The driver observes a host's instance with what differs from its table, and none where the
-// project holds none.
+/// Mounts the lists of the project's instances, `instances`, and its disks, `disks`.
+async fn serve_instances(server: &MockServer, instances: Json, disks: Json) {
+    let zone =
+        |key: &str, items: Json| json!({ "items": { "zones/us-central1-a": { key: items } } });
+    Mock::given(method("GET"))
+        .and(path(compute("aggregated/instances")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(zone("instances", instances)))
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(compute("aggregated/disks")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(zone("disks", disks)))
+        .mount(server)
+        .await;
+}
+
+// The driver plans a host's instance against its table: set in place where it differs as
+// Compute sets in place, created where the project holds none; and the instance of a host the
+// locket no longer has deleted, another locket's and an unmarked one left.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_driver_observes_an_instance_against_its_table() {
+async fn the_driver_plans_an_instance_against_its_table() {
     use ::provider::Driver as _;
     let server = MockServer::start().await;
-    let instance = compute("zones/us-central1-a/instances/dev-forge");
-    serve(
+    let ours = mark(&dev());
+    let mut forge = held_named("dev-forge", Some(&ours));
+    forge["machineType"] = json!(format!(
+        "https://www.googleapis.com/compute/v1/projects/{PROJECT}/zones/us-central1-a/machineTypes/c4a-standard-2"
+    ));
+    serve_instances(
         &server,
-        &instance,
-        held_instance("RUNNING", "c4a-standard-2"),
+        json!([
+            forge,
+            held_named("dev-gone", Some(&ours)),
+            held_named("ops-gone", Some(&mark(&ops()))),
+            held_named("locket-build", None),
+        ]),
+        json!([
+            held_disk("dev-forge", Some(&ours), &[], None),
+            held_disk("dev-gone", Some(&ours), &[], None),
+        ]),
     )
     .await;
-    serve_disk(&server, &[]).await;
     let required = new_forge(NEW);
-    let made = driver(&server, &fake::Project::default(), &required).await;
-    let forge = &required.hosts[&test_utils::name("forge")];
-    let observed = made
-        .observe(forge)
+    let planned = driver(&server, &fake::Project::default(), &required)
         .await
-        .expect("observed")
-        .expect("an instance");
+        .plan(&required)
+        .await
+        .expect("a plan");
+    let shown: Vec<String> = (planned.changes.iter())
+        .map(|(host, change)| format!("{host}: {change}"))
+        .collect();
     expect![[r#"
-        Machine {
-            id: "us-central1-a/dev-forge",
-            differences: [
-                "machineType: c4a-standard-2 -> c4a-standard-4",
-            ],
-        }
+        [
+            "forge: ~ google-cloud/acme-infra/instance/forge\n    machineType: c4a-standard-2 -> c4a-standard-4\n    stops and starts the instance",
+            "gone: - google-cloud/acme-infra/instance/gone\n    deletes its disks",
+        ]
     "#]]
-    .assert_debug_eq(&observed);
+    .assert_debug_eq(&shown);
 
-    let absent = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path(instance.as_str()))
-        .respond_with(error(404, "The resource 'dev-forge' was not found"))
-        .mount(&absent)
-        .await;
-    Mock::given(method("GET"))
-        .and(path(compute("zones/us-central1-a/disks/dev-forge")))
-        .respond_with(error(404, "The resource 'dev-forge' was not found"))
-        .mount(&absent)
-        .await;
-    let made = driver(&absent, &fake::Project::default(), &required).await;
-    assert!(made.observe(forge).await.expect("observed").is_none());
+    let empty = MockServer::start().await;
+    serve_instances(&empty, json!([]), json!([])).await;
+    let planned = driver(&empty, &fake::Project::default(), &required)
+        .await
+        .plan(&required)
+        .await
+        .expect("a plan");
+    assert_eq!(
+        planned.changes.into_iter().collect::<Vec<_>>(),
+        [(test_utils::name("forge"), create_forge())]
+    );
 }
 
 // The driver makes an instance of an image the project keeps by staging the host's volume alone
-// and creating the instance on the locket's network and the host's address; it observes the
-// instance as its table states it.
+// and creating the instance on the locket's network and the host's address.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_instance_is_created_from_the_kept_image() {
     let server = MockServer::start().await;
@@ -1184,8 +1226,7 @@ async fn an_instance_is_created_from_the_kept_image() {
     let created = create(&server, &project, &new_forge(NEW))
         .await
         .expect("created");
-    assert_eq!(created.id, "us-central1-a/dev-forge");
-    assert!(created.differences.is_empty(), "{:?}", created.differences);
+    assert_eq!(created, "us-central1-a/dev-forge");
     assert_staged(&project, 1);
 }
 
@@ -1356,7 +1397,7 @@ async fn the_first_instance_of_an_image_imports_it() {
     let created = create(&server, &project, &new_forge(NEW))
         .await
         .expect("created");
-    assert_eq!(created.id, "us-central1-a/dev-forge");
+    assert_eq!(created, "us-central1-a/dev-forge");
     assert_staged(&project, 2);
     let volume = imports(&server)
         .await
@@ -2161,11 +2202,9 @@ async fn a_project_plans_against_what_it_holds() {
         google-cloud/acme-infra/provider/forge/backup update jwks: none -> {"keys":[{"alg":"ES256","crv":"P-256","kid":"forge-backup","kty":"EC","use":"sig","x":"MEPasofW7hQkeeHalUZFLZNYSeyOmqTcJNdaUXb1ctU","y":"2nrGbt4cyNzTHMEg_2fnw7VRyzUROf27z9nFJ48MiaE"}]}
         google-cloud/acme-infra/host_bucket/forge/backup update members: ["principal://p/subject/forge-backup"] -> ["principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/locket-dev/subject/forge-backup"]
         google-cloud/acme-infra/snapshots/forge update hoursInCycle: 4 -> 24, maxRetentionDays: 14 -> 7
-        google-cloud/acme-infra/instance/forge update machineType: c4a-standard-2 -> c4a-standard-4, resourcePolicies: [] -> ["dev-forge"] (stops and starts the instance)
         google-cloud/acme-infra/staging/old delete
         google-cloud/acme-infra/image/undeclared/debian-custom delete
         google-cloud/acme-infra/disk/undeclared/us-central1-a/old-data delete
-        google-cloud/acme-infra/instance/undeclared/us-central1-a/locket-build delete (deletes its disks)
         google-cloud/acme-infra/snapshots/old delete
         google-cloud/acme-infra/snapshots/undeclared/us-central1/nightly delete
         google-cloud/acme-infra/bucket/undeclared/acme-infra-locket-mail delete
@@ -2176,7 +2215,6 @@ async fn a_project_plans_against_what_it_holds() {
         note google-cloud/acme-infra firewall: `gke-web-all` is made by Google
         note google-cloud/acme-infra snapshots: `forge` holds 2 snapshots, the newest `dev-forge-us-central1-a-20261203040000-b2` of 2026-12-02T20:00:00.000-08:00
         note google-cloud/acme-infra snapshots: `gone` is declared by no host and kept until its last snapshot expires; it holds 1 snapshot, the newest `dev-gone-us-central1-a-20261201000000-c3` of 2026-11-30T16:00:00.000-08:00
-        note google-cloud/acme-infra instance: `pool-a1b2` is made by Google
         note google-cloud/acme-infra image: `dataproc-image` is made by Google
     "#]].assert_eq(&render(&plan));
     assert_eq!(
@@ -2392,7 +2430,7 @@ async fn an_instance_is_restored_from_its_snapshot() {
     let created = create(&server, &storage, &new_forge(&restore))
         .await
         .expect("created");
-    assert!(created.differences.is_empty(), "{:?}", created.differences);
+    assert_eq!(created, "us-central1-a/dev-forge");
     assert_staged(&storage, 1);
     let imported: Vec<Json> = imports(&server).await;
     assert_eq!(imported.len(), 1, "{imported:?}");
@@ -2745,11 +2783,9 @@ async fn a_pool_list_refused_fails_what_comes_after_it_alone() {
         google-cloud/acme-infra/provider/forge/backup failed refused: pool: 403: Permission 'iam.workloadIdentityPools.list' denied on resource
         google-cloud/acme-infra/host_bucket/forge/backup failed refused: pool: 403: Permission 'iam.workloadIdentityPools.list' denied on resource
         google-cloud/acme-infra/snapshots/forge update hoursInCycle: 4 -> 24, maxRetentionDays: 14 -> 7
-        google-cloud/acme-infra/instance/forge update machineType: c4a-standard-2 -> c4a-standard-4, resourcePolicies: [] -> ["dev-forge"] (stops and starts the instance)
         google-cloud/acme-infra/staging/old delete
         google-cloud/acme-infra/image/undeclared/debian-custom delete
         google-cloud/acme-infra/disk/undeclared/us-central1-a/old-data delete
-        google-cloud/acme-infra/instance/undeclared/us-central1-a/locket-build delete (deletes its disks)
         google-cloud/acme-infra/snapshots/old delete
         google-cloud/acme-infra/snapshots/undeclared/us-central1/nightly delete
         google-cloud/acme-infra/bucket/undeclared/acme-infra-locket-mail delete
@@ -2760,7 +2796,6 @@ async fn a_pool_list_refused_fails_what_comes_after_it_alone() {
         note google-cloud/acme-infra firewall: `gke-web-all` is made by Google
         note google-cloud/acme-infra snapshots: `forge` holds 2 snapshots, the newest `dev-forge-us-central1-a-20261203040000-b2` of 2026-12-02T20:00:00.000-08:00
         note google-cloud/acme-infra snapshots: `gone` is declared by no host and kept until its last snapshot expires; it holds 1 snapshot, the newest `dev-gone-us-central1-a-20261201000000-c3` of 2026-11-30T16:00:00.000-08:00
-        note google-cloud/acme-infra instance: `pool-a1b2` is made by Google
         note google-cloud/acme-infra image: `dataproc-image` is made by Google
     "#]].assert_eq(&render(&plan));
 }

@@ -3,8 +3,10 @@
 //!
 //! What each kind declares derives from the locket's mapping ([`crate::locket`]): its hosts
 //! whose machine runs in the project and the buckets it holds there. The network, address,
-//! firewall, pool, provider, host bucket, snapshot schedule and instance kinds declare the locket's objects; the subnetwork, bucket, disk, image and staging
-//! kinds declare nothing, so the plan deletes each object they hold.
+//! firewall, pool, provider, host bucket and snapshot schedule kinds declare the locket's
+//! objects; the subnetwork, bucket, disk, image and staging kinds declare nothing, so the plan
+//! deletes each object they hold. The instance kind is the driver's ([`Compute`](crate::Compute)),
+//! which reads and changes instances through it, and is no kind of the provider's plan.
 //!
 //! An object belongs to the locket its mark names. Each kind's `list` returns only the objects
 //! the locket may act on: [`Key::Marked`] by the part of its name the locket derives, and
@@ -53,8 +55,9 @@ use schedule::SnapshotSchedule;
 use staging::Staging;
 use subnetwork::Subnetwork;
 
-/// Google Cloud: a project's network, each of the locket's hosts' address, firewall rule,
-/// snapshot schedule and instance, the buckets its hosts write to with the locket's pool and their providers, and what nothing declares.
+/// Google Cloud: a project's network, each of the locket's hosts' address, firewall rule and
+/// snapshot schedule, the buckets its hosts write to with the locket's pool and their providers,
+/// and what nothing declares.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct GoogleCloud;
 
@@ -84,7 +87,6 @@ impl Provider for GoogleCloud {
             .with::<HostBucket>()
             .with::<Bucket>()
             .with::<SnapshotSchedule>()
-            .with::<Instance>()
             .with::<Disk>()
             .with::<Image>()
             .with::<Staging>()

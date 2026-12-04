@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "accounts"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "async-trait",
  "backon",
@@ -28,7 +28,7 @@ dependencies = [
  "identity",
  "idna",
  "jiff 1.0.1",
- "nix 0.0.0",
+ "nix 1.0.0",
  "octocrab",
  "p256",
  "provider",
@@ -603,7 +603,7 @@ dependencies = [
 
 [[package]]
 name = "blob"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "blake3",
  "futures-util",
@@ -611,7 +611,7 @@ dependencies = [
  "iroh",
  "iroh-blobs",
  "irpc",
- "log 0.0.0",
+ "log 1.0.0",
  "net",
  "rustix",
  "serde",
@@ -715,16 +715,16 @@ dependencies = [
 
 [[package]]
 name = "build"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "control",
  "declaration",
  "expect-test",
  "fs-err",
  "identity",
- "log 0.0.0",
+ "log 1.0.0",
  "net",
- "nix 0.0.0",
+ "nix 1.0.0",
  "provider",
  "serde",
  "serde_json",
@@ -970,7 +970,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "client"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "blob",
  "bytes",
@@ -979,7 +979,7 @@ dependencies = [
  "futures-util",
  "identity",
  "iroh",
- "log 0.0.0",
+ "log 1.0.0",
  "net",
  "tempfile",
  "thiserror 2.0.21",
@@ -988,7 +988,7 @@ dependencies = [
 
 [[package]]
 name = "closure"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "bao-tree",
  "blob",
@@ -999,9 +999,9 @@ dependencies = [
  "identity",
  "iroh",
  "iroh-blobs",
- "log 0.0.0",
+ "log 1.0.0",
  "net",
- "nix 0.0.0",
+ "nix 1.0.0",
  "serde",
  "tempfile",
  "thiserror 2.0.21",
@@ -1068,6 +1068,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ea0095f6103c2a8b44acd6fd15960c801dafebf02e21940360833e0673f48ba7"
 
 [[package]]
+name = "console"
+version = "0.16.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e96a4956774c13c126a8b5af4daa79384f4d826534c95a02d76afb39e2ab64e3"
+dependencies = [
+ "encode_unicode",
+ "libc",
+ "unicode-width",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "const-oid"
 version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1090,7 +1102,7 @@ dependencies = [
 
 [[package]]
 name = "control"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "blob",
  "bytes",
@@ -1099,9 +1111,9 @@ dependencies = [
  "iroh",
  "iroh-blobs",
  "jiff 1.0.1",
- "log 0.0.0",
+ "log 1.0.0",
  "net",
- "nix 0.0.0",
+ "nix 1.0.0",
  "semver",
  "serde",
  "serde_json",
@@ -1592,13 +1604,13 @@ checksum = "092966b41edc516079bdf31ec78a2e0588d1d0c08f78b91d8307215928642b2b"
 
 [[package]]
 name = "declaration"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "expect-test",
  "fs-err",
  "identity",
  "ignore",
- "nix 0.0.0",
+ "nix 1.0.0",
  "provider",
  "serde",
  "strum",
@@ -1618,6 +1630,42 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "deploy"
+version = "1.0.0"
+dependencies = [
+ "anstream",
+ "anstyle",
+ "anyhow",
+ "async-trait",
+ "blob",
+ "build",
+ "closure",
+ "control",
+ "declaration",
+ "expect-test",
+ "fs-err",
+ "futures-util",
+ "identity",
+ "indicatif",
+ "iroh",
+ "iroh-blobs",
+ "jiff 1.0.1",
+ "locket-daemon",
+ "log 1.0.0",
+ "net",
+ "nix 1.0.0",
+ "provider",
+ "rustix",
+ "serde_json",
+ "tempfile",
+ "terminal_size",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml",
+ "tracing",
 ]
 
 [[package]]
@@ -1858,6 +1906,12 @@ name = "embedded-io"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
+
+[[package]]
+name = "encode_unicode"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "34aa73646ffb006b8f5147f3dc182bd4bcb190227ce861fc4a4844bf8e3cb2c0"
 
 [[package]]
 name = "encoding_rs"
@@ -2215,7 +2269,7 @@ dependencies = [
 
 [[package]]
 name = "gateway"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "bytes",
  "client",
@@ -2990,12 +3044,12 @@ dependencies = [
 
 [[package]]
 name = "hypervisor"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "fatfs",
  "fscommon",
  "identity",
- "nix 0.0.0",
+ "nix 1.0.0",
  "provider",
  "rustix",
  "serde",
@@ -3127,7 +3181,7 @@ checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 
 [[package]]
 name = "identity"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "aes 0.9.4",
  "aes-siv",
@@ -3236,6 +3290,19 @@ dependencies = [
  "hashbrown 0.17.1",
  "serde",
  "serde_core",
+]
+
+[[package]]
+name = "indicatif"
+version = "0.18.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9433806cd6b4ec1aba79c021c7e4c58fb4c3b9977c085062e611ac929998fb0c"
+dependencies = [
+ "console",
+ "portable-atomic",
+ "unicode-width",
+ "unit-prefix",
+ "web-time",
 ]
 
 [[package]]
@@ -3848,7 +3915,7 @@ dependencies = [
 
 [[package]]
 name = "launcher"
-version = "0.0.0"
+version = "1.0.0"
 
 [[package]]
 name = "lazy_static"
@@ -3908,8 +3975,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "locket"
+version = "1.0.0"
+dependencies = [
+ "accounts",
+ "anstream",
+ "anyhow",
+ "build",
+ "clap",
+ "clap_complete",
+ "control",
+ "declaration",
+ "deploy",
+ "expect-test",
+ "fs-err",
+ "hypervisor",
+ "identity",
+ "jiff 1.0.1",
+ "log 1.0.0",
+ "nix 1.0.0",
+ "provider",
+ "rpassword",
+ "rustls",
+ "ssh",
+ "tempfile",
+ "tokio",
+ "tracing-subscriber",
+ "uzers",
+ "zeroize",
+]
+
+[[package]]
 name = "locket-builder"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "clap",
  "clap_complete",
@@ -3917,7 +4015,7 @@ dependencies = [
  "closure",
  "fs-err",
  "iroh-blobs",
- "nix 0.0.0",
+ "nix 1.0.0",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -3927,7 +4025,7 @@ dependencies = [
 
 [[package]]
 name = "locket-daemon"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "blob",
@@ -3946,9 +4044,9 @@ dependencies = [
  "jiff 1.0.1",
  "locket-builder",
  "locket-daemon",
- "log 0.0.0",
+ "log 1.0.0",
  "net",
- "nix 0.0.0",
+ "nix 1.0.0",
  "p256",
  "reqwest",
  "sd-notify",
@@ -3971,7 +4069,13 @@ dependencies = [
 
 [[package]]
 name = "log"
-version = "0.0.0"
+version = "0.4.35"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
+name = "log"
+version = "1.0.0"
 dependencies = [
  "bytes",
  "fjall",
@@ -3981,7 +4085,7 @@ dependencies = [
  "iroh",
  "irpc",
  "jiff 1.0.1",
- "log 0.0.0",
+ "log 1.0.0",
  "net",
  "postcard",
  "serde",
@@ -3993,12 +4097,6 @@ dependencies = [
  "tracing-subscriber",
  "trybuild",
 ]
-
-[[package]]
-name = "log"
-version = "0.4.35"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "loom"
@@ -4312,7 +4410,7 @@ dependencies = [
 
 [[package]]
 name = "net"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "futures-util",
  "identity",
@@ -4496,12 +4594,24 @@ dependencies = [
 
 [[package]]
 name = "nix"
-version = "0.0.0"
+version = "0.31.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2bc81ce8148d3b4f3274da811f11cdd824ae661ee4ef732cdb229825cf5be7f7"
+dependencies = [
+ "bitflags 2.13.2",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
+]
+
+[[package]]
+name = "nix"
+version = "1.0.0"
 dependencies = [
  "anstream",
  "base64 0.23.1",
  "hex",
- "nix 0.0.0",
+ "nix 1.0.0",
  "nix-base32",
  "serde",
  "serde_json",
@@ -4513,18 +4623,6 @@ dependencies = [
  "tokio",
  "tracing",
  "trybuild",
-]
-
-[[package]]
-name = "nix"
-version = "0.31.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2bc81ce8148d3b4f3274da811f11cdd824ae661ee4ef732cdb229825cf5be7f7"
-dependencies = [
- "bitflags 2.13.2",
- "cfg-if",
- "cfg_aliases",
- "libc",
 ]
 
 [[package]]
@@ -5449,7 +5547,7 @@ dependencies = [
 
 [[package]]
 name = "provider"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "async-trait",
  "fatfs",
@@ -5457,7 +5555,7 @@ dependencies = [
  "identity",
  "idna",
  "jiff 1.0.1",
- "nix 0.0.0",
+ "nix 1.0.0",
  "serde",
  "serde_json",
  "serde_with",
@@ -5944,8 +6042,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "rpassword"
+version = "7.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1fa2c5d9304b618df61ff17f3d3485c6e1854a3d94902a49abbb8d43dfbe0464"
+dependencies = [
+ "libc",
+ "rtoolbox",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rtoolbox"
+version = "0.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9a1efe12a1469752d0e6ff5ebec0b6ef4924cc5c4c71046b0ec730040535819d"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "runner"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "clap",
  "client",
@@ -6799,7 +6918,7 @@ checksum = "3a0219bd7d979d58245a4f41f695e1ac9f8befdffadd7f61f1bae9e39abc6620"
 
 [[package]]
 name = "ssh"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "fs-err",
  "identity",
@@ -7064,6 +7183,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "06794f8f6c5c898b3275aebefa6b8a1cb24cd2c6c79397ab15774837a0bc5755"
 dependencies = [
  "winapi-util",
+]
+
+[[package]]
+name = "terminal_size"
+version = "0.4.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "230a1b821ccbd75b185820a1f1ff7b14d21da1e442e22c0863ea5f08771a8874"
+dependencies = [
+ "rustix",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7623,6 +7752,12 @@ name = "unicode-xid"
 version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ebc1c04c71510c7f702b52b7c350734c9ff1295c464a03335b00bb84fc54f853"
+
+[[package]]
+name = "unit-prefix"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "81e544489bf3d8ef66c953931f56617f423cd4b5494be343d9b9d3dda037b9a3"
 
 [[package]]
 name = "universal-hash"

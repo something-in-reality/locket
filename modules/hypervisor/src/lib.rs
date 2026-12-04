@@ -12,9 +12,12 @@
 //!
 //! | | On the guest's Mac | Elsewhere |
 //! |---|---|---|
-//! | [`observe`](provider::Driver::observe) | The guest's disk, `<name>/disk.raw`, and what its file holds against the table | [`provider::Error::Unreachable`] |
-//! | [`create`](provider::Driver::create) | The disk written from the image with the guest's credential on its ESP | Refused, [`Error::Elsewhere`] |
+//! | [`plan`](provider::Driver::plan) | A guest whose disk, `<name>/disk.raw`, is absent is created; what its file holds against its table is a note, as the Mac's system writes the file | A note |
+//! | [`apply`](provider::Driver::apply) | The disk written from the image with the guest's credential on its ESP | Refused, [`Error::Elsewhere`] |
 //! | [`reach`](provider::Driver::reach) | `hypervisor connect <file>`, the guest's sshd on vsock | [`provider::Error::Unreachable`] |
+//!
+//! A guest is never replaced or deleted by the driver: its directory carries no locket's mark, and
+//! the Mac's system stops running a guest the locket no longer has.
 //!
 //! A machine is the Mac whose name is the first label of its host name, as macOS appends
 //! `.local`; the Mac's system sets its host name.
@@ -37,7 +40,9 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use identity::{Credential, Name};
-use provider::{Driver, Host, Image, Machine, Reach, async_trait};
+use provider::{
+    Action, Boot, Change, Driver, Host, Machines, Outcome, Reach, Required, async_trait,
+};
 use serde::Deserialize;
 use tokio::io::AsyncReadExt as _;
 
@@ -132,8 +137,9 @@ impl Hypervisor {
         self.guests.join(format!("{name}.toml"))
     }
 
-    /// Returns the machine of `guest`, named `name`: what its file holds that differs from it.
-    async fn machine(&self, name: &Name, guest: &Guest) -> Result<Machine, Error> {
+    /// Returns what the file of `guest`, named `name`, holds that differs from it, each
+    /// `<field>: <held> -> <declared>`.
+    async fn differences(&self, name: &Name, guest: &Guest) -> Result<Vec<String>, Error> {
         let path = self.file(name);
         let held = File::read(&path).await.map_err(|source| Error::Io {
             path: path.clone(),
@@ -163,10 +169,42 @@ impl Hypervisor {
             format!("{field}: {held} -> {declared}")
         })
         .collect();
-        Ok(Machine {
-            id: name.to_string(),
-            differences,
+        Ok(differences)
+    }
+
+    /// Returns whether guest `name`'s disk exists.
+    async fn exists(&self, name: &Name) -> Result<bool, Error> {
+        let disk = self.directory(name).join(DISK);
+        tokio::fs::try_exists(&disk)
+            .await
+            .map_err(|source| Error::Io { path: disk, source })
+    }
+
+    /// Writes guest `name`'s disk, `boot`'s image copied with its credential on its ESP, in the
+    /// guest's directory, created readable by its owner alone where absent. A disk already there
+    /// is left as it is, and refused.
+    async fn create(&self, name: &Name, boot: Boot<'_>) -> Result<(), Error> {
+        let directory = self.directory(name);
+        let created = tokio::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&directory)
+            .await;
+        created.map_err(|source| Error::Io {
+            path: directory.clone(),
+            source,
+        })?;
+        let (image, credential) = (boot.image.clone(), boot.credential.to_bytes());
+        let path = directory.join(DISK);
+        tokio::task::spawn_blocking(move || {
+            let credential = Credential::<identity::Host>::try_from(credential.as_slice())
+                .expect("a credential reads its own encoding");
+            image
+                .stamp(&credential, &path)
+                .map_err(|source| Error::Io { path, source })
         })
+        .await
+        .expect("writing the disk does not panic")
     }
 }
 
@@ -211,57 +249,68 @@ impl Driver for Hypervisor {
         Guest::KIND
     }
 
-    /// Returns the guest where its disk exists, with what its file holds that differs from its
-    /// table.
-    async fn observe(&self, host: &Host) -> provider::Result<Option<Machine>> {
-        let guest = self.here(host)?;
-        let disk = self.directory(&host.name).join(DISK);
-        let exists = tokio::fs::try_exists(&disk)
-            .await
-            .map_err(|source| Error::Io { path: disk, source }.of(&host.name))?;
-        if !exists {
-            return Ok(None);
+    /// Plans each guest of `required` on this Mac: one whose disk is absent is created, and what
+    /// its file holds that differs from its table is a note, as its Mac's system writes the file.
+    /// A guest of another Mac is a note.
+    async fn plan(&self, required: &Required) -> provider::Result<Machines> {
+        let mut machines = Machines::default();
+        let guests = required.hosts.values().filter(|host| {
+            (host.machine.as_ref()).is_some_and(|machine| machine.kind == Guest::KIND)
+        });
+        for host in guests {
+            let refused = |error: Error| error.of(&host.name);
+            let guest = match self.guest(host) {
+                Ok(guest) => guest,
+                Err(Error::Elsewhere { mac }) => {
+                    let note = format!("guest `{}` is planned on its Mac `{mac}`", host.name);
+                    machines.notes.push(note);
+                    continue;
+                }
+                Err(error) => return Err(refused(error)),
+            };
+            if !self.exists(&host.name).await.map_err(refused)? {
+                let change = Change {
+                    action: Action::Create,
+                    object: format!("hypervisor/{}/guest/{}", guest.host, host.name),
+                    differences: Vec::new(),
+                };
+                machines.changes.insert(host.name.clone(), change);
+                continue;
+            }
+            let differences = self.differences(&host.name, &guest).await;
+            let differences = differences.map_err(refused)?;
+            if !differences.is_empty() {
+                machines.notes.push(format!(
+                    "guest `{}` differs from its table until its Mac's system writes its file: {}",
+                    host.name,
+                    differences.join(", ")
+                ));
+            }
         }
-        let machine = self.machine(&host.name, &guest).await;
-        machine.map(Some).map_err(|error| error.of(&host.name))
+        Ok(machines)
     }
 
-    /// Writes the guest's disk, `image` copied with `credential` on its ESP, in the guest's
-    /// directory, created readable by its owner alone where absent. The Mac's system runs the
-    /// guest once its disk exists. A disk already there is left as it is, and refused.
-    async fn create(
+    /// Creates the guest's disk; a disk already there is left. Makes no other change.
+    async fn apply(
         &self,
-        host: &Host,
-        image: &Image,
-        credential: &Credential<identity::Host>,
-    ) -> provider::Result<Machine> {
-        let refused = |error: Error| error.of(&host.name);
-        let guest = self.guest(host).map_err(refused)?;
-        let directory = self.directory(&host.name);
-        let created = tokio::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&directory)
-            .await;
-        created.map_err(|source| {
-            refused(Error::Io {
-                path: directory.clone(),
-                source,
-            })
-        })?;
-        let (image, credential) = (image.clone(), credential.to_bytes());
-        let path = directory.join(DISK);
-        tokio::task::spawn_blocking(move || {
-            let credential = Credential::<identity::Host>::try_from(credential.as_slice())
-                .expect("a credential reads its own encoding");
-            image
-                .stamp(&credential, &path)
-                .map_err(|source| Error::Io { path, source })
-        })
-        .await
-        .expect("writing the disk does not panic")
-        .map_err(refused)?;
-        self.machine(&host.name, &guest).await.map_err(refused)
+        required: &Required,
+        host: &Name,
+        change: &Change,
+        boot: Option<Boot<'_>>,
+    ) -> provider::Result<Outcome> {
+        let refused = |error: Error| error.of(host);
+        let declared = required.hosts.get(host);
+        let (Action::Create, Some(declared), Some(boot)) = (change.action, declared, boot) else {
+            return Ok(Outcome::Left(String::from(
+                "the hypervisor's driver creates a guest's disk alone",
+            )));
+        };
+        self.guest(declared).map_err(refused)?;
+        if self.exists(host).await.map_err(refused)? {
+            return Ok(Outcome::Left(String::from("its disk exists")));
+        }
+        self.create(host, boot).await.map_err(refused)?;
+        Ok(Outcome::Done(Some(host.to_string())))
     }
 
     /// Returns `hypervisor connect <file>`'s standard streams, joined to the guest's sshd on

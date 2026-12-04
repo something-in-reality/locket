@@ -53,6 +53,13 @@ pub struct System {
     /// Each secret its services read, with its kind.
     #[serde(default)]
     pub secrets: BTreeMap<String, SecretKind>,
+    /// The names of the secrets its users read, `locket.secrets`.
+    #[serde(
+        default,
+        rename = "user-secrets",
+        skip_serializing_if = "BTreeSet::is_empty"
+    )]
+    pub user_secrets: BTreeSet<String>,
     /// Each input of the locket's flake by its short revision.
     #[serde(default)]
     pub inputs: BTreeMap<String, String>,

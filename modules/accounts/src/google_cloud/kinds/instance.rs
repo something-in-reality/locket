@@ -1,10 +1,9 @@
 //! A host's instance: its machine, boot disk and credential volume, on the locket's network and
 //! the host's address.
 //!
-//! The driver of kind `google-cloud` makes an instance ([`Compute`](crate::Compute)); this kind
-//! holds a made one to its host's table, sets in place what Compute sets in place, deletes one
-//! to replace it, which the driver makes again, and deletes the instance of a host the locket no
-//! longer has.
+//! The driver of kind `google-cloud` ([`Compute`](crate::Compute)) lists the instances, sets in
+//! place what Compute sets in place, and deletes an instance to replace it or of a host the
+//! locket no longer has, through this kind; it is no kind of the provider's plan.
 
 use google_cloud_compute_v1::model;
 use serde::Serialize;

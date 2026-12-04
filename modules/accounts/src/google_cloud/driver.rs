@@ -5,16 +5,15 @@ use std::fs::File;
 use std::io::{self, Seek as _, SeekFrom};
 
 use async_trait::async_trait;
-use google_cloud_compute_v1::model;
-use identity::Credential;
-use provider::{Driver, Host, Image, Machine, Reach};
+use identity::{Credential, Name};
+use provider::{Action, Boot, Change, Driver, Host, Image, Machines, Outcome, Reach, Required};
 use secrecy::SecretString;
 
-use super::instance::{Boot, CREATION, Spec};
-use super::kinds::InstanceState;
+use super::instance::{Boot as Disk, CREATION, Spec};
+use super::kinds::{Instance, InstanceState, Key};
 use super::table::Machine as Table;
 use super::{Client, Endpoints, Locket, Project};
-use crate::engine::{bounded, differences};
+use crate::engine::{Held, Kind as _, bounded, differences};
 use crate::http::{Call, Failure};
 use crate::locket::GOOGLE_CLOUD;
 
@@ -24,13 +23,15 @@ const SSH: u16 = 22;
 /// The machines of kind `google-cloud`: each host's Compute Engine instance, `<locket>-<host>`, in
 /// the project, zone and machine type its [`Machine`](super::Machine) table states.
 ///
-/// [`Driver::create`] makes the instance from the host's image, kept in the project as
+/// [`Driver::plan`] reads the instances the locket's mark carries in every project of
+/// `accounts/google-cloud/` ([`Instance`]'s list): a host's absent instance is created, one that
+/// differs from its table is set in place or, where Compute cannot set the difference, replaced,
+/// and the instance of a host the locket no longer has is deleted, its disks with it.
+/// [`Driver::apply`] makes the instance from the host's image, kept in the project as
 /// `<locket>-<digest>` once imported, or from the snapshot its table's `restore` names, with the
 /// host's credential on a volume its first boot takes it from; the network, address, firewall
 /// rule and snapshot schedule it is made with are the provider's, applied before
-/// ([`Accounts`](crate::Accounts)), which also sets in place, replaces and deletes a made
-/// instance. [`Driver::observe`] says what differs between the instance and its table, and
-/// [`Driver::reach`] opens TCP to its SSH server at its address.
+/// ([`Accounts`](crate::Accounts)). [`Driver::reach`] opens TCP to its SSH server at its address.
 ///
 /// It is opened by [`Accounts::compute`](crate::Accounts::compute) for one locket.
 #[derive(Debug)]
@@ -40,6 +41,9 @@ pub struct Compute {
     key: Result<SecretString, Failure>,
     endpoints: Endpoints,
 }
+
+/// The instances the locket's mark carries, by host, each with its project.
+type Instances = BTreeMap<String, (String, Held<Instance>)>;
 
 impl Compute {
     /// Returns the driver of `locket`'s machines in `projects`, reached with the token `key`
@@ -61,6 +65,28 @@ impl Compute {
         }
     }
 
+    /// Returns the client of `project`, which `owner` names.
+    fn client(&self, project: &str, owner: &str) -> provider::Result<Client> {
+        let held = self
+            .projects
+            .get(project)
+            .ok_or_else(|| provider::Error::Refused {
+                what: owner.to_owned(),
+                source: Box::new(crate::Error::Project {
+                    owner: owner.to_owned(),
+                    project: project.to_owned(),
+                }),
+            })?;
+        Client::new(
+            project,
+            self.locket.clone(),
+            held.number,
+            self.key.as_ref(),
+            &self.endpoints,
+        )
+        .map_err(|failure| failure.into_error(format!("project `{project}`")))
+    }
+
     /// Returns `host`'s machine table, the project's client, and the instance's name.
     fn open(&self, host: &Host) -> provider::Result<(super::Host, Client, String)> {
         let refused = |source: Box<dyn std::error::Error + Send + Sync>| provider::Error::Refused {
@@ -75,83 +101,107 @@ impl Compute {
             .clone()
             .try_into()
             .map_err(|error: toml::de::Error| refused(Box::new(error)))?;
-        let project = self.projects.get(&machine.project).ok_or_else(|| {
-            refused(Box::new(crate::Error::Project {
-                owner: format!("host `{}`", host.name),
-                project: machine.project.clone(),
-            }))
-        })?;
         let declared = super::Host::new(host, machine);
-        let client = Client::new(
-            &declared.project,
-            self.locket.clone(),
-            project.number,
-            self.key.as_ref(),
-            &self.endpoints,
-        )
-        .map_err(|failure| failure.into_error(format!("project `{}`", declared.project)))?;
+        let client = self.client(&declared.project, &format!("host `{}`", host.name))?;
         let name = self.locket.named(host.name.as_str());
         Ok((declared, client, name))
     }
 
-    /// Returns the instance of `host` and its boot disk, `None` where the project holds none.
-    async fn instance(
+    /// Reads the instances of every project: those the locket's mark carries, by host, and what
+    /// the projects say of the rest.
+    ///
+    /// # Errors
+    ///
+    /// A project failing to read, and an instance of a host of `hosts` another locket marks.
+    async fn instances(
+        &self,
+        hosts: &BTreeMap<Name, Host>,
+    ) -> provider::Result<(Instances, Vec<String>)> {
+        let mut instances = Instances::new();
+        let mut notes = Vec::new();
+        for project in self.projects.keys() {
+            let client = self.client(project, &format!("project `{project}`"))?;
+            let listed = Instance::list(&client, &[]).await;
+            let listing =
+                listed.map_err(|failure| failure.into_error(format!("project `{project}`")))?;
+            if let Some((key, failure)) = listing.failed.into_iter().next() {
+                return Err(failure.into_error(format!("instance `{key}` of project `{project}`")));
+            }
+            for (key, locket) in listing.foreign {
+                let Key::Marked(host) = &key else { continue };
+                if hosts.keys().any(|name| name.as_str() == host) {
+                    return Err(provider::Error::Refused {
+                        what: format!("host `{host}`"),
+                        source: format!("its instance in `{project}` is locket `{locket}`'s")
+                            .into(),
+                    });
+                }
+            }
+            notes.extend(listing.notes);
+            for held in listing.held {
+                if let Key::Marked(host) = &held.key {
+                    instances.insert(host.clone(), (project.clone(), held));
+                }
+            }
+        }
+        Ok((instances, notes))
+    }
+
+    /// Returns the change `host`'s instance needs, `held` where a project holds it: created where
+    /// absent, replaced where it is in another project or differs as Compute cannot set, and set in
+    /// place where it differs otherwise.
+    fn change(
         &self,
         host: &Host,
-    ) -> provider::Result<(super::Host, Option<(model::Instance, model::Disk)>)> {
-        let (declared, client, name) = self.open(host)?;
-        match client.get_instance(&declared.zone.to_string(), &name).await {
-            Ok(held) => Ok((declared, Some(held))),
-            Err(Failure::Absent(_)) => Ok((declared, None)),
-            Err(failure) => Err(failure.into_error(format!("instance `{name}`"))),
+        held: Option<&(String, Held<Instance>)>,
+    ) -> provider::Result<Option<Change>> {
+        let (declared, _, _) = self.open(host)?;
+        let object = |project: &str| format!("{GOOGLE_CLOUD}/{project}/instance/{}", host.name);
+        let Some((project, held)) = held else {
+            return Ok(Some(Change {
+                action: Action::Create,
+                object: object(&declared.project),
+                differences: Vec::new(),
+            }));
+        };
+        if *project != declared.project {
+            return Ok(Some(Change {
+                action: Action::Replace,
+                object: object(&declared.project),
+                differences: vec![
+                    format!("project: {project} -> {}", declared.project),
+                    String::from("deletes its disks; the driver makes it again"),
+                ],
+            }));
         }
-    }
-
-    /// Returns the machine of `instance`, with what differs between it and `declared`.
-    fn machine(
-        &self,
-        declared: &super::Host,
-        (instance, disk): &(model::Instance, model::Disk),
-    ) -> Machine {
-        let held = InstanceState::of(instance, [disk]);
-        let wanted = InstanceState::declared(&self.locket, declared, Some(&held));
-        Machine {
-            id: format!(
-                "{}/{}",
-                held.zone,
-                instance.name.as_deref().unwrap_or_default()
-            ),
-            differences: differences(&held, &wanted)
-                .iter()
-                .map(ToString::to_string)
-                .collect(),
+        let wanted = InstanceState::declared(&self.locket, &declared, Some(&held.state));
+        let differences = differences(&held.state, &wanted);
+        if differences.is_empty() {
+            return Ok(None);
         }
+        let action = match Instance::replaces(&held.state, &wanted) {
+            true => Action::Replace,
+            false => Action::Update,
+        };
+        let effect = Instance::effect(&held.key, &held.state, Some(&wanted));
+        let differences = (differences.iter().map(ToString::to_string))
+            .chain(effect.map(str::to_owned))
+            .collect();
+        Ok(Some(Change {
+            action,
+            object: object(project),
+            differences,
+        }))
     }
-}
 
-#[async_trait]
-impl Driver for Compute {
-    fn kind(&self) -> &'static str {
-        GOOGLE_CLOUD
-    }
-
-    async fn observe(&self, host: &Host) -> provider::Result<Option<Machine>> {
-        let (declared, held) = self.instance(host).await?;
-        Ok(held.map(|held| self.machine(&declared, &held)))
-    }
-
-    /// Makes the instance of `host` from `image`, or the snapshot its table restores, with
-    /// `credential` on its volume: stages what the project does not keep, creates the instance on
-    /// the locket's network at the host's address, and deletes what it staged.
-    async fn create(
-        &self,
-        host: &Host,
-        image: &Image,
-        credential: &Credential<identity::Host>,
-    ) -> provider::Result<Machine> {
+    /// Makes the instance of `host` as `boot` boots it, from its image or the snapshot its table
+    /// restores, with its credential on its volume: stages what the project does not keep,
+    /// creates the instance on the locket's network at the host's address, and deletes what it
+    /// staged. Returns the instance's id, `<zone>/<name>`.
+    async fn create(&self, host: &Host, boot: Boot<'_>) -> provider::Result<String> {
         let (declared, client, name) = self.open(host)?;
         let failed = |failure: Failure| failure.into_error(format!("instance `{name}`"));
-        let volume = volume(credential).map_err(|error| failed(unknown(&error)))?;
+        let volume = volume(boot.credential).map_err(|error| failed(unknown(&error)))?;
         let architecture = declared.architecture.to_string();
         let policies: Vec<String> = (declared.snapshots.iter()).map(|_| name.clone()).collect();
         let spec = Spec {
@@ -163,12 +213,12 @@ impl Driver for Compute {
         };
         let restore = declared.restore.as_ref().map(ToString::to_string);
         let digest;
-        let boot = match &restore {
-            Some(snapshot) => Boot::Snapshot(snapshot),
+        let disk = match &restore {
+            Some(snapshot) => Disk::Snapshot(snapshot),
             None => {
-                let (disk, hash) = digested(image).await.map_err(&failed)?;
+                let (disk, hash) = digested(boot.image).await.map_err(&failed)?;
                 digest = hash;
-                Boot::Image {
+                Disk::Image {
                     disk,
                     digest: &digest,
                 }
@@ -176,22 +226,148 @@ impl Driver for Compute {
         };
         let made = bounded(
             CREATION,
-            client.insert_instance(host.name.as_str(), &spec, boot, volume),
+            client.insert_instance(host.name.as_str(), &spec, disk, volume),
         )
         .await
         .map_err(failed)?;
-        Ok(self.machine(&declared, &made))
+        Ok(InstanceState::of(&made.0, [&made.1]).zone + "/" + &name)
+    }
+
+    /// Deletes `held`, the instance of `project`.
+    async fn delete(&self, project: &str, held: &Held<Instance>) -> provider::Result<()> {
+        let client = self.client(project, &format!("project `{project}`"))?;
+        let deleted = Instance::delete(&client, held).await;
+        deleted.map_err(|failure| failure.into_error(format!("instance `{}`", held.id)))
+    }
+}
+
+#[async_trait]
+impl Driver for Compute {
+    fn kind(&self) -> &'static str {
+        GOOGLE_CLOUD
+    }
+
+    async fn plan(&self, required: &Required) -> provider::Result<Machines> {
+        let (mut instances, notes) = self.instances(&required.hosts).await?;
+        let mut machines = Machines {
+            notes,
+            ..Machines::default()
+        };
+        for (name, host) in &required.hosts {
+            let held = instances.remove(name.as_str());
+            let ours = host
+                .machine
+                .as_ref()
+                .is_some_and(|table| table.kind == GOOGLE_CLOUD);
+            if !ours {
+                if held.is_some() {
+                    machines.notes.push(format!(
+                        "instance of host `{name}`, no longer of kind `{GOOGLE_CLOUD}`, is left"
+                    ));
+                }
+                continue;
+            }
+            if let Some(change) = self.change(host, held.as_ref())? {
+                machines.changes.insert(name.clone(), change);
+            }
+        }
+        for (host, (project, held)) in instances {
+            let Ok(name) = host.parse::<Name>() else {
+                continue;
+            };
+            let effect = Instance::effect(&held.key, &held.state, None);
+            let change = Change {
+                action: Action::Delete,
+                object: format!("{GOOGLE_CLOUD}/{project}/instance/{host}"),
+                differences: effect.into_iter().map(str::to_owned).collect(),
+            };
+            machines.changes.insert(name, change);
+        }
+        Ok(machines)
+    }
+
+    /// Makes `change` where the host's instance still needs it: a creation outright, which
+    /// Compute refuses where the instance exists; any other change once the instances are read
+    /// again.
+    async fn apply(
+        &self,
+        required: &Required,
+        host: &Name,
+        change: &Change,
+        boot: Option<Boot<'_>>,
+    ) -> provider::Result<Outcome> {
+        let declared = required.hosts.get(host);
+        let outcome = |made: provider::Result<Option<String>>| match made {
+            Ok(id) => Outcome::Done(id),
+            Err(error) => Outcome::Failed(Box::new(error)),
+        };
+        let boot = || {
+            boot.ok_or_else(|| provider::Error::Refused {
+                what: format!("host `{host}`"),
+                source: "no image to boot".into(),
+            })
+        };
+        if let (Action::Create, Some(declared)) = (change.action, declared) {
+            return Ok(outcome(
+                async { self.create(declared, boot()?).await.map(Some) }.await,
+            ));
+        }
+        let (mut instances, _) = self.instances(&required.hosts).await?;
+        let held = instances.remove(host.as_str());
+        let needed = match declared {
+            Some(declared) => self.change(declared, held.as_ref())?,
+            None => held.as_ref().map(|(project, _)| Change {
+                action: Action::Delete,
+                object: format!("{GOOGLE_CLOUD}/{project}/instance/{host}"),
+                differences: Vec::new(),
+            }),
+        };
+        if needed.as_ref().map(|needed| needed.action) != Some(change.action) {
+            return Ok(Outcome::Left(String::from(
+                "its instance no longer needs the change",
+            )));
+        }
+        Ok(match (change.action, declared, held) {
+            (Action::Update, Some(declared), Some((project, held))) => outcome(
+                async {
+                    let (table, client, _) = self.open(declared)?;
+                    let wanted = InstanceState::declared(&self.locket, &table, Some(&held.state));
+                    let updated = Instance::update(&client, &held, &wanted).await;
+                    let updated = updated.map_err(|failure| {
+                        failure.into_error(format!("instance `{}` of `{project}`", held.id))
+                    })?;
+                    Ok(Some(updated.id))
+                }
+                .await,
+            ),
+            (Action::Replace, Some(declared), Some((project, held))) => outcome(
+                async {
+                    let boot = boot()?;
+                    self.delete(&project, &held).await?;
+                    self.create(declared, boot).await.map(Some)
+                }
+                .await,
+            ),
+            (Action::Delete, None, Some((project, held))) => {
+                outcome(self.delete(&project, &held).await.map(|()| None))
+            }
+            _ => Outcome::Left(String::from("its instance no longer needs the change")),
+        })
     }
 
     /// Opens TCP to port 22 at the instance's external address.
     async fn reach(&self, host: &Host) -> provider::Result<Reach> {
-        let (_, held) = self.instance(host).await?;
+        let (declared, client, name) = self.open(host)?;
         let unavailable = |why: String| provider::Error::Unavailable {
             what: format!("host `{}`", host.name),
             source: why.into(),
         };
-        let (instance, _) = held.ok_or_else(|| unavailable(String::from("no instance")))?;
-        let address = (instance.network_interfaces.iter())
+        let held = match client.get_instance(&declared.zone.to_string(), &name).await {
+            Ok((instance, _)) => instance,
+            Err(Failure::Absent(_)) => return Err(unavailable(String::from("no instance"))),
+            Err(failure) => return Err(failure.into_error(format!("instance `{name}`"))),
+        };
+        let address = (held.network_interfaces.iter())
             .flat_map(|interface| &interface.access_configs)
             .find_map(|access| access.nat_ip.clone())
             .ok_or_else(|| unavailable(String::from("the instance has no external address")))?;

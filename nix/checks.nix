@@ -23,6 +23,15 @@
         pkgs.cacert
       ];
 
+      # The workspace's source without `modules/` and without each line of a manifest marked
+      # `# module`: the core alone, every module's crate and feature gone.
+      core = pkgs.runCommand "locket-core-source" { } ''
+        cp -r ${args.src} $out
+        chmod -R u+w $out
+        rm -r $out/modules
+        sed -i '/# module$/d' $out/Cargo.toml $out/bin/locket/Cargo.toml
+      '';
+
       # The configuration build renders of the fixture's host `name` (BLESS=1 writes them).
       rendered = name: lib.importTOML ../core/build/tests/configuration/${name}.toml;
 
@@ -148,6 +157,17 @@
             postCheck = "cargoWithProfile test --locked --doc";
             nativeBuildInputs = args.nativeBuildInputs ++ tools;
             env = args.env // workspace.templateEnv;
+          }
+        );
+        # The core alone builds and its tests pass, its lock written again without the modules.
+        core = craneLib.cargoNextest (
+          args
+          // {
+            src = core;
+            cargoExtraArgs = "";
+            cargoNextestExtraArgs = "--no-tests=pass --ignore-default-filter --no-fail-fast";
+            postCheck = "cargoWithProfile test --doc";
+            nativeBuildInputs = args.nativeBuildInputs ++ tools;
           }
         );
       }
