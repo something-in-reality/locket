@@ -23,7 +23,7 @@ pub enum Error {
         source: net::Error,
     },
     /// The stream to the host failed to open after it connected.
-    #[error("failed to open a stream to {host}")]
+    #[error("failed to open a stream to `{host}`")]
     Open {
         /// The host.
         host: EndpointId,
