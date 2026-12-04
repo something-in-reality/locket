@@ -6,6 +6,7 @@ use std::ops::RangeInclusive;
 use std::str::FromStr;
 
 use identity::Name;
+use jiff::SignedDuration;
 use serde::{Deserialize, Serialize};
 use serde_with::{DeserializeFromStr, SerializeDisplay};
 
@@ -217,10 +218,81 @@ impl Ports {
     }
 }
 
-/// Object storage a host's service writes.
+/// Object storage a host's services write.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Bucket {
-    /// The systemd service that writes it, whose identity the provider grants it to.
-    pub service: String,
+    /// The systemd services that write it, each given the identity the provider grants it to.
+    pub services: Vec<String>,
+    /// How often its services write a snapshot to it, which a provider notes a bucket late
+    /// against; none for a bucket of no schedule.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "interval")]
+    pub every: Option<SignedDuration>,
+}
+
+/// A bucket's interval as JSON holds it: a positive span in jiff's friendly format, days of 24
+/// hours, as `1d`.
+mod interval {
+    use jiff::{SignedDuration, Span, SpanRelativeTo};
+    use serde::{Deserialize as _, Deserializer, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(
+        every: &Option<SignedDuration>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match every {
+            Some(every) => serializer.collect_str(&format_args!("{every:#}")),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<SignedDuration>, D::Error> {
+        use serde::de::Error as _;
+        let Some(text) = Option::<String>::deserialize(deserializer)? else {
+            return Ok(None);
+        };
+        let invalid = |why: &dyn std::fmt::Display| {
+            D::Error::custom(format!("invalid interval `{text}`: {why}"))
+        };
+        let span: Span = text.parse().map_err(|error| invalid(&error))?;
+        let every = span
+            .to_duration(SpanRelativeTo::days_are_24_hours())
+            .map_err(|error| invalid(&error))?;
+        match every.is_positive() {
+            true => Ok(Some(every)),
+            false => Err(invalid(&"not positive")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Bucket;
+
+    // A bucket's interval reads jiff's friendly format, days as 24 hours, writes back as it reads,
+    // and is refused unless positive.
+    #[test]
+    fn a_buckets_interval_reads_and_writes_back() {
+        let read = |every: &str| {
+            serde_json::from_value::<Bucket>(
+                serde_json::json!({ "services": ["restic"], "every": every }),
+            )
+        };
+        let daily = read("1d").expect("an interval");
+        assert_eq!(daily.every.map(|every| every.as_secs()), Some(86_400));
+        let written = serde_json::to_value(&daily).expect("written");
+        assert_eq!(written["every"], "24h");
+        assert_eq!(
+            serde_json::from_value::<Bucket>(written)
+                .expect("read back")
+                .every,
+            daily.every
+        );
+        assert!(read("0s").is_err());
+        assert!(read("daily").is_err());
+        let none = serde_json::from_value::<Bucket>(serde_json::json!({ "services": ["restic"] }));
+        assert_eq!(none.expect("no interval").every, None);
+    }
 }

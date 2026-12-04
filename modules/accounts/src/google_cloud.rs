@@ -1,0 +1,489 @@
+//! Google Cloud: a project's Compute Engine instances, one per host whose machine is of kind
+//! `google-cloud`, with the network, address, firewall rule and snapshot schedule each needs, and
+//! the buckets hosts' services write.
+//!
+//! An account is a project, `accounts/google-cloud/<project>.toml`, which states the project's
+//! number and at most its billing account's cost export ([`Project`]), read by
+//! [`Accounts::cost`](crate::Accounts::cost); what the locket requires declares its objects, each
+//! kind of them an engine kind of its own file here. A host's machine is a [`Machine`] table, made
+//! by [`Compute`], the driver of kind `google-cloud`. The provider's token,
+//! `accounts/google-cloud/token.secret`, is a service account's key as JSON. It needs, beside
+//! Compute's roles, Storage Admin and IAM Workload Identity Pool Admin in the project, and IAM's
+//! API enabled.
+//!
+//! Every object the locket makes in a project is marked as its own ([`Locket`]): a Compute
+//! object's and a pool's `description` is `locket <id>`, the locket's id in
+//! iroh's z-base-32 form, and a bucket, which has no description, carries the id as its label
+//! `locket-cluster`, a staging bucket and a host's bucket its host as `locket-host`. A list reads
+//! the locket's objects by that mark and never by a name, and leaves those another locket marks,
+//! so one project holds a chain's lockets. Each object is named after the locket, `<locket>` or
+//! `<locket>-<host>`, and a locket whose names Compute, Cloud Storage or IAM would refuse is
+//! refused ([`Locket::refused`]).
+//!
+//! Compute's and Cloud Storage's calls go through Google's SDKs, an
+//! operation waited on to its end. IAM's workload identity pools, which no SDK covers, go through
+//! its JSON API over locket's client ([`federation`]).
+//!
+//! ```toml
+//! # locket.toml
+//! [hosts.forge]
+//! system  = "aarch64-linux"
+//! machine = { google-cloud = { project = "acme-infra", zone = "us-central1-a", machine-type = "c4a-standard-4",
+//!                              disk = "100GiB", snapshots = { every = "4h", keep = "14d" } } }
+//! ```
+
+use std::collections::{BTreeMap, HashMap};
+use std::fmt;
+use std::sync::{Arc, Mutex};
+
+use google_cloud_auth::credentials::{Credentials, service_account};
+use google_cloud_compute_v1::client;
+use google_cloud_compute_v1::model;
+use google_cloud_gax::error::Error as SdkError;
+use google_cloud_gax::error::rpc::Code;
+use google_cloud_storage::client::{Storage, StorageControl};
+use jiff::SignedDuration;
+use secrecy::{ExposeSecret as _, SecretString};
+use serde_json::Value as Json;
+use tokio::sync::OnceCell;
+
+use crate::http::{self, Call, Failure};
+use crate::mark;
+
+mod address;
+mod collection;
+pub(crate) mod cost;
+mod driver;
+#[cfg(test)]
+pub(crate) mod fake;
+pub(crate) mod federation;
+mod firewall;
+mod instance;
+mod kinds;
+mod network;
+mod project;
+mod snapshots;
+mod staging;
+mod storage;
+mod table;
+
+use collection::Collection;
+pub use cost::{Cost, Costs};
+pub use driver::Compute;
+pub use federation::{LIFETIME, token};
+pub(crate) use instance::Host;
+#[cfg(test)]
+pub(crate) use kinds::AddressState;
+pub(crate) use kinds::address_key;
+pub(crate) use kinds::{Address, GoogleCloud};
+pub use project::{Dataset, Project};
+pub(crate) use table::LONGEST;
+pub use table::{
+    Architecture, Invalid, Machine, MachineType, Port, Protocol, Schedule, SnapshotName, Zone,
+};
+
+/// The label of a staging bucket, and of a host's bucket, naming its host, beside the locket's
+/// ([`mark::LABEL`]).
+const HOST_LABEL: &str = "locket-host";
+
+/// The label of a host's bucket naming the bucket, beside its host's ([`HOST_LABEL`]).
+const BUCKET_LABEL: &str = "locket-bucket";
+
+/// The device name of an instance's volume, and the label of the volume's filesystem.
+const VOLUME: &str = "locket";
+
+/// Compute Engine's API.
+const COMPUTE: &str = "https://compute.googleapis.com";
+
+/// IAM's API.
+const IAM: &str = "https://iam.googleapis.com/";
+
+/// The locket a project's objects belong to: its name, which names them, and its id in iroh's
+/// z-base-32 form, which marks them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Locket {
+    /// The locket's name.
+    pub(crate) name: String,
+    /// The locket's id, in iroh's z-base-32 form: 52 lower-case letters and digits.
+    pub(crate) id: String,
+}
+
+impl Locket {
+    /// Returns the description that marks an object as the locket's: `locket <id>`.
+    fn mark(&self) -> String {
+        mark::locket(&self.id)
+    }
+
+    /// Returns whether an object of `description` is the locket's.
+    fn owns(&self, description: Option<&str>) -> bool {
+        description.and_then(mark::id) == Some(self.id.as_str())
+    }
+
+    /// Returns whether a bucket of `labels` is the locket's.
+    fn labels(&self, labels: &HashMap<String, String>) -> bool {
+        labels.get(mark::LABEL) == Some(&self.id)
+    }
+
+    /// Returns the name of `host`'s address, firewall rule, instance, boot disk and volume's
+    /// image: `<locket>-<host>`.
+    fn named(&self, host: &str) -> String {
+        format!("{}-{host}", self.name)
+    }
+
+    /// Returns the name of `host`'s volume's disk: `<locket>-<host>-volume`.
+    fn volume(&self, host: &str) -> String {
+        format!("{}-{host}-volume", self.name)
+    }
+
+    /// Returns the name the locket keeps the image of store path digest `digest` under:
+    /// `<locket>-<digest>`.
+    fn kept(&self, digest: &str) -> String {
+        format!("{}-{digest}", self.name)
+    }
+
+    /// Returns the bucket the instance of `host` in `project` is staged in:
+    /// `<project>-<locket>-<host>`.
+    fn bucket(&self, project: &str, host: &str) -> String {
+        format!("{project}-{}-{host}", self.name)
+    }
+
+    /// Returns the name of `host`'s bucket `name` in `project`:
+    /// `<project>-<locket>-<host>-<name>`.
+    pub(crate) fn stored(&self, project: &str, host: &str, name: &str) -> String {
+        format!("{}-{name}", self.bucket(project, host))
+    }
+
+    /// Returns the id of the locket's workload identity pool in a project: `locket-<name>`.
+    #[must_use]
+    pub(crate) fn pool(&self) -> String {
+        format!("locket-{}", self.name)
+    }
+
+    /// Returns the host an object of the locket named `name` is of: `name` without
+    /// `<locket>-`.
+    fn host<'a>(&self, name: &'a str) -> Option<&'a str> {
+        name.strip_prefix(self.name.as_str())?.strip_prefix('-')
+    }
+
+    /// Returns why Compute or Cloud Storage would refuse the names of `host`'s objects in
+    /// `project`: a locket's name that starts with no lower-case letter, as a Compute name
+    /// must; a host named `<other>-volume`, whose boot disk takes the name of the volume's disk of
+    /// a host `<other>`; a name of a disk, a kept image or a staging bucket longer than 63
+    /// characters.
+    #[must_use]
+    pub(crate) fn refused(&self, project: &str, host: &str) -> Option<String> {
+        let locket = &self.name;
+        if !locket.starts_with(|c: char| c.is_ascii_lowercase()) {
+            return Some(format!(
+                "invalid locket `{locket}` of cloud host `{host}`: Compute Engine names its \
+                 objects `{locket}-…`, and a name starts with a lower-case letter"
+            ));
+        }
+        if let Some(other) = host.strip_suffix("-volume") {
+            return Some(format!(
+                "invalid cloud host `{host}` of locket `{locket}`: its boot disk `{}` is the \
+                 name of the volume's disk of a host `{other}`",
+                self.named(host)
+            ));
+        }
+        let digest = "0".repeat(32);
+        let names = [
+            ("volume's disk", self.volume(host)),
+            ("kept image", self.kept(&digest)),
+            ("staging bucket", self.bucket(project, host)),
+        ];
+        let (what, name) = names.into_iter().find(|(_, name)| name.len() > LONGEST)?;
+        Some(format!(
+            "invalid cloud host `{host}` of locket `{locket}` in project `{project}`: its \
+             {what} `{name}` is longer than {LONGEST} characters"
+        ))
+    }
+}
+
+/// Returns the last segment of `link`, a Compute URL or a bare name.
+fn last(link: &str) -> &str {
+    link.rsplit('/').next().unwrap_or(link)
+}
+
+/// Returns the region of `zone`, a zone's name.
+fn region(zone: &str) -> &str {
+    zone.rsplit_once('-').map_or(zone, |(region, _)| region)
+}
+
+/// Returns the failure an SDK error stands for: an answer's status as [`Failure::answered`]
+/// reads it, with Compute's message; an operation's error by its code; and any other error, of a
+/// request that was not answered, unknown.
+fn failure(error: &SdkError) -> Failure {
+    let message = error
+        .status()
+        .map(|status| status.message.clone())
+        .filter(|message| !message.is_empty())
+        .unwrap_or_else(|| error.to_string());
+    match (error.http_status_code(), error.status()) {
+        (Some(status), _) => Failure::answered(status, format!("{status}: {message}")),
+        (None, Some(status)) => match status.code {
+            Code::NotFound => Failure::Absent(message),
+            Code::Unavailable | Code::Internal | Code::DeadlineExceeded | Code::Unknown => {
+                Failure::Unknown(message)
+            }
+            _ => Failure::Refused(message),
+        },
+        (None, None) if error.is_authentication() => Failure::Refused(message),
+        (None, None) => Failure::Unknown(message),
+    }
+}
+
+/// Returns the failure `operation` ended with, when it did: Compute ends an operation `DONE` with
+/// its errors in the operation itself, each `<code>: <message>`, under the HTTP status the
+/// request would have answered, as [`Failure::answered`] reads it.
+fn ended(operation: &model::Operation) -> Option<Failure> {
+    let errors = operation.error.iter().flat_map(|error| &error.errors);
+    let mut messages: Vec<String> = errors
+        .map(|error| {
+            let code = error.code.as_deref().unwrap_or("UNKNOWN");
+            format!("{code}: {}", error.message.as_deref().unwrap_or_default())
+        })
+        .collect();
+    if messages.is_empty() {
+        messages.extend(operation.http_error_message.clone());
+    }
+    let status = operation.http_error_status_code;
+    if messages.is_empty() && status.is_none_or(|status| status < 400) {
+        return None;
+    }
+    let message = messages.join("; ");
+    Some(match status.and_then(|status| u16::try_from(status).ok()) {
+        Some(status) => Failure::answered(status, format!("{status}: {message}")),
+        None => Failure::Refused(message),
+    })
+}
+
+/// Returns the credentials of the service account key `key`, Google Cloud's token. Its signing
+/// takes rustls's process default provider ([`http::provider`]).
+///
+/// # Errors
+///
+/// [`Failure::Refused`] when `key` is not a service account's key as JSON.
+fn credentials(key: &SecretString) -> Call<Credentials> {
+    http::provider();
+    let refused =
+        |why: &str| Failure::Refused(format!("failed to read the google-cloud token: {why}"));
+    let key: Json = serde_json::from_str(key.expose_secret())
+        .map_err(|_| refused("invalid service account key: not JSON"))?;
+    service_account::Builder::new(key)
+        .build()
+        .map_err(|error| refused(&identity::Report::new(&error).to_string()))
+}
+
+/// Returns the SDK call's outcome as a [`Call`].
+fn called<T>(outcome: Result<T, SdkError>) -> Call<T> {
+    outcome.map_err(|error| failure(&error))
+}
+
+/// The SDK's clients of the calls locket makes.
+#[derive(Debug)]
+struct Sdk {
+    networks: client::Networks,
+    addresses: client::Addresses,
+    firewalls: client::Firewalls,
+    instances: client::Instances,
+    disks: client::Disks,
+    resource_policies: client::ResourcePolicies,
+    snapshots: client::Snapshots,
+    images: client::Images,
+    subnetworks: client::Subnetworks,
+    machine_types: client::MachineTypes,
+}
+
+/// The SDK's clients of Cloud Storage.
+#[derive(Debug, Clone)]
+pub(crate) struct Clients {
+    /// Buckets, their IAM policies and their objects.
+    pub(crate) control: StorageControl,
+    /// An object's upload.
+    pub(crate) storage: Storage,
+}
+
+/// What one observe read of a project that several kinds' lists share, each read once.
+#[derive(Default)]
+struct Read {
+    images: OnceCell<Vec<model::Image>>,
+    disks: OnceCell<Vec<(String, model::Disk)>>,
+    buckets: OnceCell<Vec<google_cloud_storage::model::Bucket>>,
+    pool: OnceCell<Option<federation::Held>>,
+}
+
+/// One project's client, of one locket: the project's name, the locket, the service account's
+/// credentials, Compute's and IAM's endpoints, the SDKs' clients once built, locket's HTTP
+/// client, what the current observe read, and the project's number its file states.
+pub(crate) struct Client {
+    project: String,
+    locket: Locket,
+    credentials: Credentials,
+    compute: String,
+    iam: String,
+    sdk: OnceCell<Sdk>,
+    clients: OnceCell<Clients>,
+    http: reqwest::Client,
+    read: Mutex<Arc<Read>>,
+    number: u64,
+    /// How often each host's bucket, by `<host>/<name>`, is written a snapshot.
+    intervals: BTreeMap<String, SignedDuration>,
+}
+
+impl fmt::Debug for Client {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("google_cloud::Client")
+            .field("project", &self.project)
+            .field("locket", &self.locket.name)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Builds the SDK's client `$client`, with `credentials`, against `endpoint`, its API's own when
+/// none is given.
+macro_rules! built {
+    ($client:ty, $credentials:expr $(, $endpoint:expr)?) => {{
+        http::provider();
+        <$client>::builder()
+            .with_credentials($credentials.clone())
+            $(.with_endpoint($endpoint))?
+            .build()
+            .await
+            .map_err(|error| {
+                Failure::Refused(format!(
+                    "failed to build the `{}` client: {error}",
+                    stringify!($client)
+                ))
+            })?
+    }};
+}
+
+/// Where a project's client reaches Google: Compute's, IAM's and BigQuery's endpoints, and the
+/// credentials and the clients of Cloud Storage and IAM a test gives in place of the token's.
+#[derive(Debug, Clone)]
+pub(crate) struct Endpoints {
+    pub(crate) compute: String,
+    pub(crate) iam: String,
+    pub(crate) bigquery: String,
+    pub(crate) credentials: Option<Credentials>,
+    pub(crate) clients: Option<Clients>,
+}
+
+impl Default for Endpoints {
+    fn default() -> Self {
+        Endpoints {
+            compute: COMPUTE.to_owned(),
+            iam: IAM.to_owned(),
+            bigquery: cost::BIGQUERY.to_owned(),
+            credentials: None,
+            clients: None,
+        }
+    }
+}
+
+impl Endpoints {
+    /// Returns the credentials of the service account key `key`, unless a test gives its own.
+    ///
+    /// # Errors
+    ///
+    /// The failure of `key`, and [`Failure::Refused`] when it is not a service account's key.
+    pub(crate) fn credentials(&self, key: Result<&SecretString, &Failure>) -> Call<Credentials> {
+        match &self.credentials {
+            Some(credentials) => Ok(credentials.clone()),
+            None => credentials(key.map_err(Clone::clone)?),
+        }
+    }
+}
+
+impl Client {
+    /// Returns the client of `locket`'s objects in `project`, numbered `number`, authenticated by
+    /// the service account key `key`, against `endpoints`. The SDKs' clients take rustls's
+    /// process default provider ([`http::provider`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Endpoints::credentials`].
+    pub(crate) fn new(
+        project: &str,
+        locket: Locket,
+        number: u64,
+        key: Result<&SecretString, &Failure>,
+        endpoints: &Endpoints,
+    ) -> Call<Client> {
+        Ok(Client {
+            project: project.to_owned(),
+            locket,
+            credentials: endpoints.credentials(key)?,
+            compute: endpoints.compute.clone(),
+            iam: endpoints.iam.clone(),
+            sdk: OnceCell::new(),
+            clients: OnceCell::new_with(endpoints.clients.clone()),
+            http: http::client(),
+            read: Mutex::default(),
+            number,
+            intervals: BTreeMap::new(),
+        })
+    }
+
+    /// Returns the client, whose read notes each host's bucket of `intervals`, by `<host>/<name>`,
+    /// whose newest snapshot is missing or older than twice its interval.
+    #[must_use]
+    pub(crate) fn with_intervals(self, intervals: BTreeMap<String, SignedDuration>) -> Client {
+        Client { intervals, ..self }
+    }
+
+    /// Drops what the current observe read: the next list reads the project again.
+    fn reread(&self) {
+        *self.read.lock().expect("a read is never poisoned") = Arc::default();
+    }
+
+    /// Returns what the current observe read.
+    fn read(&self) -> Arc<Read> {
+        Arc::clone(&self.read.lock().expect("a read is never poisoned"))
+    }
+
+    /// Returns the SDK's clients, built on first use.
+    async fn sdk(&self) -> Call<&Sdk> {
+        self.sdk
+            .get_or_try_init(|| async {
+                let (credentials, endpoint) = (&self.credentials, &self.compute);
+                Ok::<_, Failure>(Sdk {
+                    networks: built!(client::Networks, credentials, endpoint),
+                    addresses: built!(client::Addresses, credentials, endpoint),
+                    firewalls: built!(client::Firewalls, credentials, endpoint),
+                    instances: built!(client::Instances, credentials, endpoint),
+                    disks: built!(client::Disks, credentials, endpoint),
+                    resource_policies: built!(client::ResourcePolicies, credentials, endpoint),
+                    snapshots: built!(client::Snapshots, credentials, endpoint),
+                    images: built!(client::Images, credentials, endpoint),
+                    subnetworks: built!(client::Subnetworks, credentials, endpoint),
+                    machine_types: built!(client::MachineTypes, credentials, endpoint),
+                })
+            })
+            .await
+    }
+
+    /// Returns the SDKs' clients of Cloud Storage, built on first use.
+    async fn clients(&self) -> Call<&Clients> {
+        self.clients
+            .get_or_try_init(|| async {
+                let credentials = &self.credentials;
+                Ok::<_, Failure>(Clients {
+                    control: built!(StorageControl, credentials),
+                    storage: built!(Storage, credentials),
+                })
+            })
+            .await
+    }
+
+    /// Waits for `operation`'s poller to its end, and fails with the error the operation ended
+    /// with ([`ended`]).
+    async fn done<P>(&self, poller: P) -> Call<()>
+    where
+        P: google_cloud_lro::Poller<model::Operation, model::Operation>,
+    {
+        let operation = called(poller.until_done().await)?;
+        ended(&operation).map_or(Ok(()), Err)
+    }
+}

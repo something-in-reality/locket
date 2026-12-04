@@ -18,6 +18,8 @@ fscommon.workspace = true
 identity.workspace = true
 # A DNS name's A-labels (Punycode), the form a zone holds a name in.
 idna.workspace = true
+# A bucket's interval, in jiff's friendly format.
+jiff.workspace = true
 # The platform a host's machine runs.
 nix.workspace = true
 serde.workspace = true
