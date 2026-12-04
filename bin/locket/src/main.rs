@@ -28,7 +28,7 @@ use clap::builder::styling::{AnsiColor, Styles};
 use clap::{CommandFactory as _, FromArgMatches as _, Parser, Subcommand};
 use clap_complete::CompleteEnv;
 use deploy::render::{Closed, failed};
-use deploy::{Consent, Deploy, Exit, Refusal, Verb};
+use deploy::{Deploy, Exit, Refusal, Verb};
 use identity::Name;
 
 use crate::modules::Modules;
@@ -50,14 +50,13 @@ const OPTIONS: &str = "locket --help lists the options every command takes.";
 
 /// What `deploy` does and prints.
 const DEPLOY: &str = "\
-Prints what diff shows, asks once, applies it, and follows each host until it
-runs its new system.
+Prints what diff shows, asks once, naming the hosts it reboots and the machines
+it deletes, applies it, and follows each host until it runs its new system.
+Writes the lock file it deploys from.
 
 Examples:
   locket deploy
   locket deploy --yes                  without the question
-  locket deploy --yes --reboot         without the question, rebooting hosts
-  locket deploy --yes --delete         deleting the machines of removed hosts
   locket deploy work                   one locket of a chain
   locket -C ~/infrastructure deploy    from another directory
 
@@ -227,15 +226,9 @@ enum Command {
     Deploy {
         /// Locket to deploy [default: the only one]
         locket: Option<Name>,
-        /// Make the changes without asking
+        /// Make the changes as printed without asking, reboots and deletions included
         #[arg(short, long)]
         yes: bool,
-        /// Reboot hosts whose new system changes their mounts, without asking
-        #[arg(long)]
-        reboot: bool,
-        /// Delete the machines of hosts removed from the locket, without asking
-        #[arg(long)]
-        delete: bool,
     },
     /// Show what would change
     #[command(after_help = DIFF)]
@@ -397,7 +390,7 @@ async fn main() -> ExitCode {
 /// terminal to ask at, and [`Exit::Failed`] otherwise.
 fn exit(error: &anyhow::Error) -> Exit {
     match error.downcast_ref::<Refusal>() {
-        Some(Refusal::Unasked { .. }) => Exit::Usage,
+        Some(Refusal::Unasked) => Exit::Usage,
         _ => Exit::Failed,
     }
 }
@@ -406,18 +399,8 @@ fn exit(error: &anyhow::Error) -> Exit {
 async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
     let settings = &arguments.settings;
     match arguments.command {
-        Command::Deploy {
-            locket,
-            yes,
-            reboot,
-            delete,
-        } => {
-            let consent = Consent {
-                changes: yes,
-                reboots: reboot,
-                deletes: delete,
-            };
-            let verb = Verb::Deploy(consent);
+        Command::Deploy { locket, yes } => {
+            let verb = Verb::Deploy { yes };
             return Ok(pipeline(settings, locket, verb).await?.into());
         }
         Command::Diff { locket } => {
@@ -709,26 +692,14 @@ mod tests {
             Command::Deploy {
                 locket: None,
                 yes: false,
-                reboot: false,
-                delete: false,
             }
         ));
         for yes in ["-y", "--yes"] {
             assert!(matches!(
                 command(&["deploy", yes, "work"]),
-                Command::Deploy { locket: Some(locket), yes: true, reboot: false, delete: false }
-                    if locket.as_str() == "work"
+                Command::Deploy { locket: Some(locket), yes: true } if locket.as_str() == "work"
             ));
         }
-        assert!(matches!(
-            command(&["deploy", "--yes", "--reboot", "--delete"]),
-            Command::Deploy {
-                yes: true,
-                reboot: true,
-                delete: true,
-                ..
-            }
-        ));
         assert!(matches!(
             command(&["diff", "work"]),
             Command::Diff { locket: Some(locket) } if locket.as_str() == "work"
@@ -743,6 +714,8 @@ mod tests {
         ));
         for refused in [
             &["deploy", "--dry-run"][..],
+            &["deploy", "--yes", "--reboot"],
+            &["deploy", "--delete"],
             &["deploy", "a", "b"],
             &["diff", "Dev_3"],
             &["apply"],

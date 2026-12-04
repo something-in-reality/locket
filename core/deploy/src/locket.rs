@@ -15,14 +15,10 @@ use provider::Existing;
 use crate::plan::Against;
 use crate::render::{self, Layout};
 use crate::tests::{Accounts, Declares, Fake, PLATFORM, locket, name};
-use crate::{Consent, Deploy, Exit, Linked, Reach, Refusal, Verb, follow, publish, status};
+use crate::{Deploy, Exit, Linked, Reach, Refusal, Verb, follow, publish, status};
 
-/// What deploys without the question, reboots included.
-const YES: Verb = Verb::Deploy(Consent {
-    changes: true,
-    reboots: true,
-    deletes: true,
-});
+/// What deploys without the question, reboots and deletions included.
+const YES: Verb = Verb::Deploy { yes: true };
 
 /// A locket of hosts in one process, `a` its store host running the builder unit: its files,
 /// its evaluation, and the operator's reach.

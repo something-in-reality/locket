@@ -15,13 +15,13 @@
 //! | [`publish`] | Adds each system's closure, appends the `Declaration` and its jobs, and serves the closures until a store host holds them |
 //! | [`follow`] | Follows the hosts until each runs its system or fails |
 //!
-//! [`Verb::Diff`] evaluates, observes, plans and prints the plan; [`Verb::Deploy`] asks when the
-//! plan changes something, a host reboots or a machine is deleted, then builds the images the
-//! created and replaced machines boot, deletes machines, applies each provider's plan, creates,
-//! updates and replaces machines, publishes and follows. Before anything changes a run refuses
-//! ([`Refusal`]) a requirement no provider satisfies, a machine kind no driver makes, a driver
-//! that fails to plan, a `Declaration` the log's newest refuses ([`control::fold::Ref::kept`])
-//! and a relay that moves.
+//! [`Verb::Diff`] evaluates, observes, plans and prints the plan; [`Verb::Deploy`] asks once when
+//! the plan changes something, naming the hosts it reboots and the machines it deletes, unless
+//! consented to, then builds the images the created and replaced machines boot, deletes machines,
+//! applies each provider's plan, creates, updates and replaces machines, publishes and follows.
+//! Before anything changes a run refuses ([`Refusal`]) a requirement no provider satisfies, a
+//! machine kind no driver makes, a driver that fails to plan, a `Declaration` the log's newest
+//! refuses ([`control::fold::Ref::kept`]) and a relay that moves.
 //! [`status`] prints how each host stands, and [`job`] submits what `locket build` is given.
 //! [`render`] holds what each prints.
 //!
@@ -233,10 +233,7 @@ pub enum Refusal {
     Unread,
     /// The plan changes something and standard input is no terminal to ask at.
     #[error("standard input is not a terminal")]
-    Unasked {
-        /// The flags that deploy without the question, as help.
-        help: String,
-    },
+    Unasked,
 }
 
 impl Refusal {
@@ -247,7 +244,7 @@ impl Refusal {
         match self {
             Refusal::Superseded => Some(String::from("run `locket diff` again")),
             Refusal::Unread => Some(String::from("run `locket deploy` again")),
-            Refusal::Unasked { help } => Some(help.clone()),
+            Refusal::Unasked => Some(String::from("pass `--yes` to deploy without the question")),
             Refusal::Unmet { feature: f, .. } | Refusal::Unmade { feature: f, .. } => {
                 f.map(feature)
             }
@@ -299,54 +296,31 @@ fn relay(relay: Option<&RelayUrl>) -> String {
 pub enum Verb {
     /// Prints the plan and changes nothing.
     Diff,
-    /// Prints the plan, asks unless the command line consented, and makes it.
-    Deploy(Consent),
+    /// Prints the plan, asks unless `yes`, and makes it.
+    Deploy {
+        /// The command line's consent to the plan as printed, reboots and deletions included.
+        yes: bool,
+    },
 }
 
-/// What the command line consented to without the question: the changes (`--yes`), a reboot
-/// (`--reboot`), and a machine's deletion (`--delete`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Consent {
-    /// The plan's changes.
-    pub changes: bool,
-    /// A host's reboot into its new system.
-    pub reboots: bool,
-    /// A machine's deletion, with its disks.
-    pub deletes: bool,
-}
-
-impl Consent {
-    /// Returns the question to ask before a plan that `changes`, reboots `reboots` and deletes
-    /// the machines of `deletes`, with the help that names the flags that skip it; `None` when
-    /// nothing is asked.
-    fn question(
-        self,
-        changes: bool,
-        reboots: &[Name],
-        deletes: &[Name],
-    ) -> Option<(String, String)> {
-        let listed = |hosts: &[Name]| {
-            let hosts: Vec<String> = hosts.iter().map(|host| format!("`{host}`")).collect();
-            hosts.join(", ")
-        };
-        let reboots = (!reboots.is_empty() && !self.reboots).then_some(reboots);
-        let deletes = (!deletes.is_empty() && !self.deletes).then_some(deletes);
-        if !changes || (self.changes && reboots.is_none() && deletes.is_none()) {
-            return None;
-        }
-        let mut question = String::from("make these changes");
-        let mut flags = vec!["--yes"];
-        if let Some(reboots) = reboots {
-            question += &format!(", rebooting {}", listed(reboots));
-            flags.push("--reboot");
-        }
-        if let Some(deletes) = deletes {
-            question += &format!(", deleting the machines of {}", listed(deletes));
-            flags.push("--delete");
-        }
-        let help = format!("pass `{}` to deploy without the question", flags.join(" "));
-        Some((question + "?", help))
+/// Returns the question `deploy` asks before a plan that `changes`, rebooting `reboots` and
+/// deleting the machines of `deletes`; `None` when nothing changes or `yes` consented to it.
+fn question(yes: bool, changes: bool, reboots: &[Name], deletes: &[Name]) -> Option<String> {
+    if yes || !changes {
+        return None;
     }
+    let listed = |hosts: &[Name]| {
+        let hosts: Vec<String> = hosts.iter().map(|host| format!("`{host}`")).collect();
+        hosts.join(", ")
+    };
+    let mut question = String::from("make these changes");
+    if !reboots.is_empty() {
+        question += &format!(", rebooting {}", listed(reboots));
+    }
+    if !deletes.is_empty() {
+        question += &format!(", deleting the machines of {}", listed(deletes));
+    }
+    Some(question + "?")
 }
 
 /// A run of the operator's pipeline over one locket: what it reads, and where nix's daemon
@@ -475,7 +449,7 @@ impl<'a> Deploy<'a> {
             anstream::eprintln!("note: {note}");
         }
         let changes = plan.changes() || provided.changes();
-        let Verb::Deploy(consent) = verb else {
+        let Verb::Deploy { yes } = verb else {
             return Ok(if failed.is_empty() {
                 Exit::Converged
             } else {
@@ -485,8 +459,8 @@ impl<'a> Deploy<'a> {
         if unplanned {
             return Ok(Exit::Failed);
         }
-        if let Some((question, help)) = consent.question(changes, &plan.reboots, &plan.deletions())
-            && !ask(question, help).await?
+        if let Some(question) = question(yes, changes, &plan.reboots, &plan.deletions())
+            && !ask(question).await?
         {
             eprintln!("deploy cancelled");
             return Ok(Exit::Failed);
@@ -597,13 +571,12 @@ impl<'a> Deploy<'a> {
 ///
 /// # Errors
 ///
-/// [`Refusal::Unasked`], with `help`, when standard input is no terminal; standard input failing
-/// to read.
-async fn ask(question: String, help: String) -> Result<bool> {
+/// [`Refusal::Unasked`] when standard input is no terminal; standard input failing to read.
+async fn ask(question: String) -> Result<bool> {
     let read = tokio::task::spawn_blocking(move || {
         let stdin = std::io::stdin();
         if !stdin.is_terminal() {
-            return Err(Refusal::Unasked { help }.into());
+            return Err(Refusal::Unasked.into());
         }
         anstream::eprint!("{question} [y/N] ");
         let mut answer = String::new();
