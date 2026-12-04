@@ -3,12 +3,13 @@
 use std::fmt;
 use std::time::Duration;
 
+use provider::Action;
 use serde::Serialize;
 
 use super::accounts::Accounts;
 use super::observed::{Address, Observed};
 use super::registry::Kinds;
-use crate::http::{Call, Failure};
+use crate::http::{Call, Failure, Refusal};
 use crate::locket::Locket;
 
 /// How long one call of a kind has to finish, unless the kind states another.
@@ -119,7 +120,7 @@ pub(crate) trait Kind: Sized + Clone + fmt::Debug + Send + Sync + 'static {
         _key: &Self::Key,
         _desired: &Self::State,
     ) -> impl Future<Output = Call<Held<Self>>> + Send {
-        async { Err(unsupported::<Self>("created")) }
+        async { Err(unsupported::<Self>(Action::Create)) }
     }
 
     /// Sets `held` to `desired`, and returns it as the provider then holds it. By default,
@@ -129,18 +130,21 @@ pub(crate) trait Kind: Sized + Clone + fmt::Debug + Send + Sync + 'static {
         _held: &Held<Self>,
         _desired: &Self::State,
     ) -> impl Future<Output = Call<Held<Self>>> + Send {
-        async { Err(unsupported::<Self>("set in place")) }
+        async { Err(unsupported::<Self>(Action::Update)) }
     }
 
     /// Deletes `held`. By default, refused.
     fn delete(_c: &Client<'_, Self>, _held: &Held<Self>) -> impl Future<Output = Call<()>> + Send {
-        async { Err(unsupported::<Self>("deleted")) }
+        async { Err(unsupported::<Self>(Action::Delete)) }
     }
 }
 
 /// Returns the failure of a call kind `K` does not make.
-fn unsupported<K: Kind>(verb: &str) -> Failure {
-    Failure::Refused(format!("a `{}` is not {verb}", K::NAME))
+fn unsupported<K: Kind>(action: Action) -> Failure {
+    Failure::Refused(Refusal::Unsupported {
+        kind: K::NAME,
+        action,
+    })
 }
 
 /// What is done with a held object the declaration does not state.

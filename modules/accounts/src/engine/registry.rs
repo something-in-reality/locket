@@ -12,7 +12,7 @@ use super::bounded;
 use super::kind::{Client, Context, Held, Kind, Known, Provider, Undeclared};
 use super::observed::{AccountHeld, Address, Effect, Listed, Stored};
 use super::plan::{Change, Difference, Entry, Note, Plan};
-use crate::http::{Call, Failure};
+use crate::http::{Call, Cause, Failure, Refusal};
 
 /// A provider's kinds, in dependency order: each registered after the kinds it comes after.
 pub(crate) struct Kinds<P: Provider> {
@@ -119,7 +119,10 @@ impl<K: Kind> Ops<K::Provider> for Op<K> {
             for object in listing.held {
                 let key = object.key.clone();
                 if held.insert(key.clone(), object).is_some() {
-                    return Err(Failure::Refused(format!("`{key}` is held twice")));
+                    return Err(Failure::Refused(Refusal::HeldTwice {
+                        kind: K::NAME,
+                        key: key.to_string(),
+                    }));
                 }
             }
             Ok(Box::new(Stored::<K> {
@@ -136,8 +139,12 @@ impl<K: Kind> Ops<K::Provider> for Op<K> {
         cx: &Context<'_, K::Provider>,
         held: &AccountHeld,
     ) -> Result<(Plan, Vec<Entry>), Failure> {
-        let desired = K::desired(cx)
-            .map_err(|refused| Failure::Refused(identity::Report::new(&refused).to_string()))?;
+        let desired = K::desired(cx).map_err(|refused| {
+            Failure::Refused(Refusal::Declared {
+                kind: K::NAME,
+                source: Cause::new(refused.0),
+            })
+        })?;
         let note = |text: String| Note {
             provider: <K::Provider as Provider>::NAME,
             account: cx.account.to_owned(),
@@ -178,7 +185,10 @@ impl<K: Kind> Ops<K::Provider> for Op<K> {
                     .map(|(key, _)| entry(key, Change::Failed(failure.clone()), None, None))
                     .collect();
                 if planned.entries.is_empty() {
-                    planned.notes.push(note(format!("not read: {failure}")));
+                    planned.notes.push(note(format!(
+                        "not read: {}",
+                        identity::Report::new(&failure)
+                    )));
                 }
                 return Ok((planned, Vec::new()));
             }
@@ -199,16 +209,19 @@ impl<K: Kind> Ops<K::Provider> for Op<K> {
         let mut declared = BTreeSet::new();
         for (key, known) in desired {
             if !declared.insert(key.clone()) {
-                return Err(Failure::Refused(format!(
-                    "`{}/{key}` is declared twice",
-                    K::NAME
-                )));
+                return Err(Failure::Refused(Refusal::DeclaredTwice {
+                    kind: K::NAME,
+                    key: key.to_string(),
+                }));
             }
             if stored.failed.contains_key(&key) {
                 continue;
             }
             if let Some(owner) = stored.foreign.get(&key) {
-                let refused = Failure::Refused(format!("`{key}` is locket `{owner}`'s"));
+                let refused = Failure::Refused(Refusal::Foreign {
+                    key: key.to_string(),
+                    owner: owner.clone(),
+                });
                 (planned.entries).push(entry(&key, Change::Failed(refused), None, None));
                 continue;
             }

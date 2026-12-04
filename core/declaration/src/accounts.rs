@@ -52,8 +52,9 @@ impl Accounts {
     ///
     /// # Errors
     ///
-    /// [`Error::Value`] if `file` is no sealed file's path, [`Error::Declared`] if it is absent or
-    /// `root` does not open it, and [`Error::Sealed`] if it holds no sealed value.
+    /// [`Error::Value`] if `file` is no sealed file's path, [`Error::NoSecret`] if it is absent,
+    /// [`Error::Unopened`] if `root` does not open it, and [`Error::Sealed`] if it holds no sealed
+    /// value.
     ///
     /// # Examples
     ///
@@ -74,9 +75,9 @@ impl Accounts {
         let secret = Secret::try_from(Path::new(ACCOUNTS).join(file).as_path())?;
         let Some(FileSystemObject::Regular { contents, .. }) = tree::within(&self.directory, file)
         else {
-            return Err(Error::declared(format!(
-                "secret `{secret}` not found; seal it with `locket seal {secret}`"
-            )));
+            return Err(Error::NoSecret {
+                secret: secret.to_string(),
+            });
         };
         secret.unseal(root, contents)
     }

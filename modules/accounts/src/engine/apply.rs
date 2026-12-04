@@ -9,7 +9,7 @@ use futures_util::stream::{FuturesUnordered, StreamExt as _};
 use super::accounts::Accounts;
 use super::observed::{Address, Effect, Observed};
 use super::plan::{Change, Entry, Failed};
-use crate::http::Failure;
+use crate::http::{Failure, Refusal};
 
 /// Reads what every account holds: the accounts together, each account's kinds in order.
 pub(crate) async fn observe(accounts: &Accounts<'_>) -> Observed {
@@ -130,20 +130,23 @@ async fn execute<'a>(
         queues.entry(key).or_default().push_back(entry);
     }
     let mut running: FuturesUnordered<BoxFuture<'a, Done<'a>>> = FuturesUnordered::new();
-    let start =
-        |running: &FuturesUnordered<BoxFuture<'a, Done<'a>>>, key: Key, entry: &'a Entry| {
-            let account = accounts.find(entry.address.provider, &entry.address.account);
-            running.push(Box::pin(async move {
-                let (effects, outcome) = match account {
-                    Some(account) => account.run(entry).await,
-                    None => (
-                        Vec::new(),
-                        Outcome::Failed(Failure::Refused(String::from("the account is not held"))),
-                    ),
-                };
-                (key, entry, effects, outcome)
-            }));
-        };
+    let start = |running: &FuturesUnordered<BoxFuture<'a, Done<'a>>>,
+                 key: Key,
+                 entry: &'a Entry| {
+        let account = accounts.find(entry.address.provider, &entry.address.account);
+        running.push(Box::pin(async move {
+            let (effects, outcome) = match account {
+                Some(account) => account.run(entry).await,
+                None => (
+                    Vec::new(),
+                    Outcome::Failed(Failure::Refused(Refusal::NoAccount {
+                        account: format!("{}/{}", entry.address.provider, entry.address.account),
+                    })),
+                ),
+            };
+            (key, entry, effects, outcome)
+        }));
+    };
     for (key, queue) in &mut queues {
         if let Some(entry) = next(accounts, queue, stopped, report) {
             start(&running, key.clone(), entry);
@@ -214,7 +217,7 @@ impl fmt::Display for Outcome {
             Outcome::Made(word, detail) => write!(f, "{word} {detail}"),
             Outcome::Left(why) => write!(f, "left {why}"),
             Outcome::Absent(why) => write!(f, "absent {why}"),
-            Outcome::Failed(failure) => write!(f, "failed {failure}"),
+            Outcome::Failed(failure) => write!(f, "failed {}", identity::Report::new(failure)),
         }
     }
 }

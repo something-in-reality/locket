@@ -14,6 +14,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::{Accounts, Endpoints};
 use crate::google_cloud::{self, fake};
+use crate::locket::Unmet;
 use crate::test_utils::{self, host, name, requirements, root, table};
 
 /// The project of the locket's cloud hosts.
@@ -222,7 +223,7 @@ fn cloudflare(result: Json) -> ResponseTemplate {
 }
 
 /// Returns `plan` as `deploy` prints it: each change, each note, and each requirement no
-/// account holds.
+/// account holds with why.
 fn render(plan: &provider::Plan, required: &Required) -> String {
     let mut text = String::new();
     for change in &plan.changes {
@@ -232,7 +233,11 @@ fn render(plan: &provider::Plan, required: &Required) -> String {
         text.push_str(&format!("note: {note}\n"));
     }
     for unmet in required.unmet([plan]) {
-        text.push_str(&format!("unmet: {unmet}\n"));
+        let reason = plan
+            .unmet
+            .get(&unmet)
+            .expect("an unmet requirement's reason");
+        text.push_str(&format!("unmet: {unmet}: {reason}\n"));
     }
     text
 }
@@ -317,13 +322,12 @@ async fn the_development_locket_plans_its_objects() {
             records: []
             region: ap-northeast-1
             status: verified
-        note: ports of `dev`: only a host whose machine is of kind `google-cloud` has a firewall its account holds
-        unmet: ports of `dev`
+        unmet: ports of `dev`: the machine of `dev` is not of kind `google-cloud`
     "#]].assert_eq(&rendered);
 }
 
 // A name no declared zone holds is left out of what the plan satisfies, which `deploy` refuses
-// naming the requirement.
+// naming the requirement, and the plan says why.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_name_in_no_zone_is_unmet() {
     let fakes = Fakes::empty().await;
@@ -340,13 +344,8 @@ async fn a_name_in_no_zone_is_unmet() {
         name: outside,
     };
     assert!(unmet.contains(&name), "{unmet:?}");
-    assert!(
-        plan.notes
-            .iter()
-            .any(|note| note.starts_with(&format!("{name}: no zone holds it"))),
-        "{:?}",
-        plan.notes
-    );
+    let reason = plan.unmet.get(&name).expect("why it is unmet");
+    assert_eq!(reason.downcast_ref::<Unmet>(), Some(&Unmet::Outside));
 }
 
 // Two hosts requiring one name is refused before any account is read.
@@ -398,7 +397,11 @@ async fn a_record_another_locket_marks_is_refused_and_the_rest_planned() {
         panic!("one object refused: {:?}", plan.refused);
     };
     assert_eq!(refused.object, "cloudflare/012.dev/dns_record/TXT/012.dev");
-    assert!(refused.reason.contains(&other), "{}", refused.reason);
+    assert!(
+        matches!(&refused.reason, provider::Reason::Foreign { owner } if *owner == other),
+        "{:?}",
+        refused.reason
+    );
     let records: Vec<_> = (plan.changes.iter())
         .filter(|change| change.object.starts_with("cloudflare/012.dev/"))
         .map(|change| (change.action, change.object.as_str()))

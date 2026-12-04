@@ -29,8 +29,8 @@
 //! `locket` maps what the locket requires onto objects: a name to an address record of its host's
 //! address, a record to a record in the zone that holds it, a host's ports to its instance's
 //! firewall rule, and a host's bucket to a Cloud Storage bucket and the workload identity that
-//! writes it. A requirement no account holds is left out of the plan's `satisfies`, with a note
-//! saying why.
+//! writes it. A requirement no account holds is left out of the plan's `satisfies`, and its
+//! `unmet` says why.
 //!
 //! `engine` reads, plans and applies every provider's objects over typed kinds: what is declared
 //! is made, and what the locket made and nothing declares is removed, retired or kept as its kind
@@ -38,7 +38,7 @@
 //! later changes of its kind and of each kind after it in its account, and the other accounts go
 //! on. `cloudflare`, `github`,
 //! `google_cloud` and `resend` are each a provider's grammar, client and kinds; `http` holds what
-//! their clients share, and [`Failure`].
+//! their clients share, and [`Failure`] with its [`Refusal`].
 //!
 //! # Examples
 //!
@@ -76,4 +76,4 @@ mod test_utils;
 pub use accounts::Accounts;
 pub use error::Error;
 pub use google_cloud::{Compute, Costs};
-pub use http::Failure;
+pub use http::{Cause, Failure, Refusal};

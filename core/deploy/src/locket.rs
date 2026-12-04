@@ -235,7 +235,9 @@ async fn a_refused_object_fails_diff_and_deploy_changes_nothing() {
             }],
             refused: vec![provider::Refused {
                 object: String::from("dns/example.com/TXT/b"),
-                reason: String::from("`TXT/b` is locket `other`'s"),
+                reason: provider::Reason::Foreign {
+                    owner: String::from("other"),
+                },
             }],
             ..provider::Plan::default()
         },

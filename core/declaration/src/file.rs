@@ -95,7 +95,7 @@ impl fmt::Display for RelativePath {
 ///
 /// # Errors
 ///
-/// [`Error::Declared`] if two sources claim one user's path, and [`Error::Value`] if a path is
+/// [`Error::SourceTwice`] if two sources claim one user's path, and [`Error::Value`] if a path is
 /// not relative of normal components.
 pub(crate) fn files(host: &Name, declared: &Declared, imports: &Imports) -> Result<Vec<File>> {
     let mut files = Vec::new();
@@ -107,10 +107,12 @@ pub(crate) fn files(host: &Name, declared: &Declared, imports: &Imports) -> Resu
             let path = RelativePath::try_from(managed.path.clone())?;
             for user in users {
                 if let Some(other) = sources.insert((user, path.clone()), source) {
-                    return Err(Error::declared(format!(
-                        "duplicate source for `~{user}/{path}` on host `{host}`: `{other}` and \
-                         `{source}`"
-                    )));
+                    return Err(Error::SourceTwice {
+                        path: format!("~{user}/{path}"),
+                        host: host.clone(),
+                        first: other.to_owned(),
+                        second: source.to_owned(),
+                    });
                 }
                 files.push(File {
                     owner: user.clone(),

@@ -3,7 +3,7 @@
 use google_cloud_compute_v1::model::Disk;
 use google_cloud_gax::paginator::Paginator as _;
 
-use crate::http::{Call, Failure};
+use crate::http::{Call, Failure, Refusal};
 
 use super::{Client, called};
 
@@ -65,7 +65,10 @@ impl Client {
         let project = &self.project;
         let located = || {
             location.ok_or_else(|| {
-                Failure::Refused(format!("missing location of `{collection}` `{name}`"))
+                Failure::Refused(Refusal::Unlocated {
+                    kind: collection.to_string(),
+                    key: name.to_owned(),
+                })
             })
         };
         match collection {

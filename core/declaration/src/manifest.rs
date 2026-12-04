@@ -33,7 +33,8 @@ const LOCK: &str = "lock";
 /// # Errors
 ///
 /// [`Error::Io`] when `chain/` or `locket.toml` fails to read, [`Error::Toml`] when `locket.toml`
-/// breaks the grammar, and [`Error::Declared`] when a locket's name is invalid.
+/// breaks the grammar, and [`Error::Name`] or [`Error::Reserved`] when a locket's name is invalid
+/// or `chain`.
 pub fn lockets(top: &Path) -> Result<BTreeMap<Name, PathBuf>> {
     let listed = |path: &Path| -> Result<Vec<OsString>> {
         let entries = file::optional(fs_err::read_dir(top.join(path)))?;
@@ -219,41 +220,33 @@ impl Document {
     fn validate(&self) -> Result<()> {
         let store = &self.roles.store;
         if store.is_empty() {
-            return Err(Error::declared("missing host of role `store`"));
+            return Err(Error::NoStore);
         }
         let mut seen = BTreeSet::new();
         if let Some(twice) = store.iter().find(|host| !seen.insert(*host)) {
-            return Err(Error::declared(format!(
-                "duplicate host `{twice}` in role `store`"
-            )));
+            return Err(Error::StoreTwice {
+                host: twice.clone(),
+            });
         }
         if let Some(host) = store.iter().find(|host| !self.hosts.contains_key(*host)) {
-            return Err(Error::declared(format!(
-                "unknown host `{host}` in role `store`"
-            )));
+            return Err(Error::UnknownStore { host: host.clone() });
         }
         let class = |declared: &Declared| Class::from(declared.system);
         let darwin = self.hosts.iter().find(|(_, d)| class(d) == Class::Darwin);
         if let (None, Some((host, _))) = (&self.locket.nix_darwin, darwin) {
-            return Err(Error::declared(format!(
-                "missing `nix-darwin` in `[locket]` for Mac `{host}`"
-            )));
+            return Err(Error::NoDarwin { host: host.clone() });
         }
         let classes: BTreeSet<Class> = self.hosts.values().map(class).collect();
         if let Some(class) = [Class::Nixos, Class::Darwin].into_iter().find(|class| {
             self.locket.state_version.of(*class).is_some() && !classes.contains(class)
         }) {
-            return Err(Error::declared_with_help(
-                format!("unused `{class}` in `[locket] state-version`"),
-                format!("the locket has no {class} host"),
-            ));
+            return Err(Error::UnusedVersion { class });
         }
         let mut seen = BTreeSet::new();
         if let Some(twice) = self.locket.modules.iter().find(|name| !seen.insert(*name)) {
-            return Err(Error::declared(format!(
-                "duplicate `{}` in `[locket] modules`",
-                twice.as_str()
-            )));
+            return Err(Error::ModuleTwice {
+                module: twice.as_str().to_owned(),
+            });
         }
         for (host, declared) in &self.hosts {
             let modules = declared
@@ -264,9 +257,11 @@ impl Document {
             let mut seen = BTreeSet::new();
             let mut named = modules.chain(users);
             if let Some((key, twice)) = named.find(|named| !seen.insert(*named)) {
-                return Err(Error::declared(format!(
-                    "duplicate `{twice}` in `{key}` of host `{host}`"
-                )));
+                return Err(Error::ImportTwice {
+                    host: host.clone(),
+                    key,
+                    name: twice.to_owned(),
+                });
             }
         }
         Ok(())
@@ -287,29 +282,30 @@ impl Document {
 /// `[locket] name` is `stated`, or `<top>/chain/<name>.toml`, which states no other name. No
 /// locket is named [`CHAIN`].
 fn locate(path: &Path, stated: Option<&Name>) -> Result<(Name, PathBuf)> {
-    let invalid =
-        |why: String| Error::declared(format!("invalid locket file `{}`: {why}", path.display()));
+    let path_ = || path.to_owned();
     let (name, top) = if path.file_name().is_some_and(|name| name == LOCKET) {
-        let name = stated.ok_or_else(|| invalid(String::from("missing `name` in `[locket]`")))?;
+        let name = stated.ok_or_else(|| Error::Unnamed { path: path_() })?;
         (name.clone(), path.parent())
     } else if let Some(stem) = stem(path) {
-        let name: Name = (stem.to_str().unwrap_or_default().parse())
-            .map_err(|error| invalid(format!("{error}")))?;
+        let name: Name =
+            (stem.to_str().unwrap_or_default().parse()).map_err(|source| Error::Name {
+                path: path_(),
+                source,
+            })?;
         if let Some(stated) = stated.filter(|stated| **stated != name) {
-            return Err(invalid(format!(
-                "mismatched name `{stated}`: a locket of `{CHAIN}/` is named by its file"
-            )));
+            return Err(Error::Mismatched {
+                path: path_(),
+                stated: stated.clone(),
+            });
         }
         (name, path.parent().and_then(Path::parent))
     } else {
-        return Err(invalid(format!(
-            "expected `{LOCKET}` or `{CHAIN}/<NAME>.{MANIFEST}`"
-        )));
+        return Err(Error::LocketPath { path: path_() });
     };
     if name.as_str() == CHAIN {
-        return Err(invalid(format!("reserved name `{CHAIN}`")));
+        return Err(Error::Reserved { path: path_() });
     }
-    let top = top.ok_or_else(|| invalid(String::from("no parent directory")))?;
+    let top = top.ok_or_else(|| Error::LocketPath { path: path_() })?;
     Ok((name, top.to_owned()))
 }
 
@@ -319,8 +315,10 @@ impl Manifest {
     ///
     /// # Errors
     ///
-    /// [`Error::Io`] if the file cannot be read, [`Error::Toml`] if it breaks the grammar, and
-    /// [`Error::Declared`] if the path or the name is not a locket's or a relation fails.
+    /// [`Error::Io`] if the file cannot be read, [`Error::Toml`] if it breaks the grammar, the
+    /// refusal of its path or name ([`Error::LocketPath`], [`Error::Unnamed`], [`Error::Name`],
+    /// [`Error::Mismatched`], [`Error::Reserved`]), and of a relation it breaks
+    /// ([`Error::NoStore`] and those after it).
     pub(crate) fn read(path: &Path) -> Result<(Name, Document)> {
         let document = Document::parse(&fs_err::read_to_string(path)?, path)?;
         let (name, _) = locate(path, document.locket.name.as_ref())?;
@@ -332,8 +330,8 @@ impl Manifest {
     /// # Errors
     ///
     /// [`Error::Io`] or [`Error::Ignore`] if the directory or file cannot be read,
-    /// [`Error::Toml`] if the file breaks the grammar, and [`Error::Declared`] if the locket does
-    /// not resolve.
+    /// [`Error::Toml`] if the file breaks the grammar, and the refusals of
+    /// [`read`](Manifest::read).
     pub(crate) fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = fs_err::canonicalize(path.as_ref())?;
         let document = Document::parse(&fs_err::read_to_string(&path)?, &path)?;
@@ -433,17 +431,16 @@ mod tests {
             let refusal = parse(&with(roles)).expect_err(roles);
             assert!(matches!(refusal, Error::Toml { .. }), "{roles}: {refusal}");
         }
-        for roles in [
-            "store = []",
-            "store = [\"a\", \"b\", \"a\"]",
-            "store = [\"ghost\"]",
-        ] {
-            let refusal = parse(&with(roles)).expect_err(roles);
-            assert!(
-                matches!(refusal, Error::Declared { .. }),
-                "{roles}: {refusal}"
-            );
-        }
+        let refused = |roles: &str| parse(&with(roles)).expect_err(roles);
+        assert!(matches!(refused("store = []"), Error::NoStore));
+        assert!(matches!(
+            refused("store = [\"a\", \"b\", \"a\"]"),
+            Error::StoreTwice { host } if host == name("a")
+        ));
+        assert!(matches!(
+            refused("store = [\"ghost\"]"),
+            Error::UnknownStore { host } if host == name("ghost")
+        ));
     }
 
     // A host states its platform and, where a driver makes it, its machine as a table under the
@@ -520,7 +517,7 @@ mod tests {
     fn broken_relation_names_its_key() {
         let darwin = "nix-darwin = \"github:nix-darwin/nix-darwin\"\n";
         let mac = "[hosts.laptop]\n            system = \"aarch64-darwin\"";
-        let rendered: Vec<String> = [
+        let refusals: Vec<Error> = [
             with("store = []"),
             with("store = [\"a\", \"b\", \"a\"]"),
             with("store = [\"ghost\"]"),
@@ -530,12 +527,26 @@ mod tests {
             host_with("system = \"aarch64-linux\"\nusers = [\"dyl\", \"dyl\"]"),
         ]
         .iter()
-        .map(|text| {
-            let refusal = parse(text).expect_err(text);
-            assert!(matches!(refusal, Error::Declared { .. }), "{refusal}");
-            render(&refusal)
-        })
+        .map(|text| parse(text).expect_err(text))
         .collect();
+        assert!(
+            matches!(
+                refusals.as_slice(),
+                [
+                    Error::NoStore,
+                    Error::StoreTwice { .. },
+                    Error::UnknownStore { .. },
+                    Error::ModuleTwice { .. },
+                    Error::NoDarwin { .. },
+                    Error::UnusedVersion {
+                        class: Class::Darwin
+                    },
+                    Error::ImportTwice { key: "users", .. },
+                ]
+            ),
+            "{refusals:?}"
+        );
+        let rendered: Vec<String> = refusals.iter().map(render).collect();
         expect![[r#"
             missing host of role `store`
             duplicate host `a` in role `store`
@@ -556,18 +567,29 @@ mod tests {
         assert_eq!((named, at.as_path()), (name("home"), top));
         let (named, at) = locate(&top.join("chain/dev.toml"), None).expect("a chain's");
         assert_eq!((named, at.as_path()), (name("dev"), top));
-        for (path, stated) in [
-            ("/top/locket.toml", None),
-            ("/top/chain/dev.toml", Some(name("other"))),
-            ("/top/chain/chain.toml", None),
-            ("/top/other.toml", None),
-        ] {
-            let refusal = locate(Path::new(path), stated.as_ref()).expect_err(path);
-            assert!(
-                matches!(refusal, Error::Declared { .. }),
-                "{path}: {refusal}"
-            );
-        }
+        let refused = |path: &str, stated: Option<Name>| {
+            locate(Path::new(path), stated.as_ref()).expect_err(path)
+        };
+        assert!(matches!(
+            refused("/top/locket.toml", None),
+            Error::Unnamed { .. }
+        ));
+        assert!(matches!(
+            refused("/top/chain/dev.toml", Some(name("other"))),
+            Error::Mismatched { stated, .. } if stated == name("other")
+        ));
+        assert!(matches!(
+            refused("/top/chain/chain.toml", None),
+            Error::Reserved { .. }
+        ));
+        assert!(matches!(
+            refused("/top/other.toml", None),
+            Error::LocketPath { .. }
+        ));
+        assert!(matches!(
+            refused("/top/chain/Dev.toml", None),
+            Error::Name { .. }
+        ));
         assert_eq!(
             lock(Path::new("chain/dev.toml")),
             Path::new("chain/dev.lock")

@@ -1,6 +1,7 @@
 //! [`Accounts`]: the provider of every account of `accounts/`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use identity::{Root, Seed};
@@ -13,7 +14,7 @@ use crate::error::Error;
 use crate::files::{Files, TOKEN};
 use crate::github::{self, Github};
 use crate::google_cloud::{self, Compute, Costs, GoogleCloud};
-use crate::http::{Call, Failure};
+use crate::http::{Call, Cause, Failure, Refusal};
 use crate::locket::Locket;
 use crate::resend::{self, Resend};
 
@@ -56,8 +57,8 @@ impl Default for Endpoints {
 ///
 /// As a [`Provider`], it holds them to what a locket requires and to what each account's file
 /// declares of its own. A requirement no account can hold is left out of the plan's
-/// [`satisfies`](Plan::satisfies), with a note saying why. It borrows the key, which derives the
-/// public key of each bucket's writer.
+/// [`satisfies`](Plan::satisfies), and its [`unmet`](Plan::unmet) says why. It borrows the key,
+/// which derives the public key of each bucket's writer.
 ///
 /// # Examples
 ///
@@ -108,7 +109,12 @@ impl<'a> Accounts<'a> {
                 let token = directory
                     .open(root, format!("{provider}/{TOKEN}"))
                     .map(|bytes| SecretString::from(String::from_utf8_lossy(&bytes).trim()))
-                    .map_err(|error| Failure::Refused(identity::Report::new(&error).to_string()));
+                    .map_err(|error| {
+                        Failure::Refused(Refusal::Token {
+                            provider,
+                            source: Cause::new(error),
+                        })
+                    });
                 (provider, token)
             })
             .collect();
@@ -191,7 +197,11 @@ impl<'a> Accounts<'a> {
 
     /// Returns `provider`'s token, or why it did not open.
     fn token(&self, provider: &str) -> Call<SecretString> {
-        let absent = || Failure::Refused(format!("missing `accounts/{provider}/{TOKEN}`"));
+        let absent = || {
+            Failure::Refused(Refusal::NoToken {
+                provider: provider.to_owned(),
+            })
+        };
         (self.tokens.get(provider))
             .cloned()
             .unwrap_or_else(|| Err(absent()))
@@ -269,7 +279,12 @@ impl Provider for Accounts<'_> {
     async fn plan(&self, required: &Required) -> provider::Result<Plan> {
         let locket = Locket::new(required, &self.files, self.root)?;
         let satisfies = locket.satisfies.clone();
-        let mut notes = locket.unmet.clone();
+        let unmet = (locket.unmet.iter())
+            .map(|(requirement, unmet)| {
+                let reason: Arc<dyn std::error::Error + Send + Sync> = Arc::new(unmet.clone());
+                (requirement.clone(), reason)
+            })
+            .collect();
         let accounts = self.engine(locket);
         let observed = engine::observe(&accounts).await;
         let planned = engine::plan(&accounts, &observed);
@@ -283,18 +298,25 @@ impl Provider for Accounts<'_> {
             match &entry.change {
                 engine::Change::Failed(failure) => refused.push(provider::Refused {
                     object: entry.address.to_string(),
-                    reason: failure.to_string(),
+                    reason: match failure {
+                        Failure::Refused(Refusal::Foreign { owner, .. }) => {
+                            provider::Reason::Foreign {
+                                owner: owner.clone(),
+                            }
+                        }
+                        failure => provider::Reason::Failed(Arc::new(failure.clone())),
+                    },
                 }),
                 _ => changes.push(entry.change()),
             }
         }
-        notes.extend(
-            (planned.notes.into_iter())
-                .map(|note| format!("{}/{}: {}", note.provider, note.account, note.text)),
-        );
+        let notes = (planned.notes.into_iter())
+            .map(|note| format!("{}/{}: {}", note.provider, note.account, note.text))
+            .collect();
         Ok(Plan {
             changes,
             satisfies,
+            unmet,
             notes,
             unchanged: planned.unchanged,
             refused,

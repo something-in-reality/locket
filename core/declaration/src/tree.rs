@@ -77,11 +77,11 @@ const DEFAULT_NIX: &str = "default.nix";
 const NIX: &str = ".nix";
 
 /// A module's shape, as a refusal of another names it.
-const MODULE: &str = "a module holds parts alone, each `<part>.nix`, or `<part>/default.nix` \
+pub(crate) const MODULE: &str = "a module holds parts alone, each `<part>.nix`, or `<part>/default.nix` \
      beside the part's `home/`, `secrets/` and other files";
 
 /// A part's directory's shape, as a refusal of another names it.
-const PART: &str = "a part's directory, as a user's folder, holds `default.nix` beside its \
+pub(crate) const PART: &str = "a part's directory, as a user's folder, holds `default.nix` beside its \
      `home/`, `secrets/` and other files";
 
 /// One directory a host imports: a module or a user, named, which must exist.
@@ -106,14 +106,15 @@ impl<'a> Import<'a> {
     /// Returns the refusal of the import where its directory is absent, naming the directory to
     /// create.
     fn unknown(&self) -> Error {
-        let (kind, name, holds) = match self {
-            Import::Module(name) => ("module", name.as_str(), "a folder of parts"),
-            Import::User(user) => ("user", user.as_str(), "one part"),
+        let (kind, name) = match self {
+            Import::Module(name) => ("module", name.as_str()),
+            Import::User(user) => ("user", user.as_str()),
         };
-        Error::declared_with_help(
-            format!("unknown {kind} `{name}`"),
-            format!("create `{}/`, {holds}", self.path().display()),
-        )
+        Error::UnknownImport {
+            kind,
+            name: name.to_owned(),
+            folder: self.path(),
+        }
     }
 
     /// Returns the users, of the host's `users`, that carry the directory's `home/` files: a
@@ -198,8 +199,9 @@ pub(crate) struct ManagedFile {
 ///
 /// # Errors
 ///
-/// [`Error::Declared`] if a module's folder holds other than parts, among them a `default.nix`,
-/// `home/` or `secrets/` of its own, or a part does not walk ([`part`]).
+/// [`Error::ModuleEntry`] if a module's folder holds other than parts, among them a
+/// `default.nix`, `home/` or `secrets/` of its own, [`Error::Link`] for a link, and a part's
+/// refusal ([`part`]).
 fn contents(
     import: Import<'_>,
     dir: &Path,
@@ -223,10 +225,7 @@ fn contents(
             }
             FileSystemObject::Symlink { .. } => return Err(link(&path)),
             FileSystemObject::Regular { .. } | FileSystemObject::Directory(_) => {
-                return Err(Error::declared(format!(
-                    "unsupported `{}`: {MODULE}",
-                    path.display()
-                )));
+                return Err(Error::ModuleEntry { path });
             }
         }
     }
@@ -238,9 +237,9 @@ fn contents(
 ///
 /// # Errors
 ///
-/// [`Error::Declared`] if `dir` holds no `default.nix`, holds a link at any depth, or its
-/// `home/` tree holds a sealed file: a secret is the part's own `secrets/<name>.secret`, which a
-/// user reads by name.
+/// [`Error::NoDefault`] if `dir` holds no `default.nix`, [`Error::Link`] if it holds a link at
+/// any depth, and [`Error::SealedHome`] if its `home/` tree holds a sealed file: a secret is the
+/// part's own `secrets/<name>.secret`, which a user reads by name.
 fn part(
     dir: &Path,
     entries: &BTreeMap<OsString, FileSystemObject>,
@@ -250,10 +249,9 @@ fn part(
         entries.get(OsStr::new(DEFAULT_NIX)),
         Some(FileSystemObject::Regular { .. })
     ) {
-        return Err(Error::declared(format!(
-            "missing `{}`: {PART}",
-            dir.join(DEFAULT_NIX).display()
-        )));
+        return Err(Error::NoDefault {
+            path: dir.join(DEFAULT_NIX),
+        });
     }
     let mut files = Vec::new();
     for (name, entry) in entries {
@@ -269,13 +267,11 @@ fn part(
         let below = relative(below);
         if secret::sealed_stem(&path.file_name().unwrap_or_default().to_string_lossy()).is_some() {
             let placed = below.strip_suffix(secret::SUFFIX).unwrap_or(&below);
-            let part = relative(dir);
-            return Err(Error::declared(format!(
-                "unsupported `{source}`: a `{HOME}/` tree holds plain files alone; seal the \
-                 secret as `{part}/{secrets}/<name>.secret` and set \
-                 `locket.secrets.<name>.path = \"{placed}\"`",
-                secrets = secret::SECRETS,
-            )));
+            return Err(Error::SealedHome {
+                path: source,
+                part: relative(dir),
+                placed: placed.to_owned(),
+            });
         }
         contents.files.push(ManagedFile {
             source,
@@ -316,7 +312,9 @@ fn walk(object: &FileSystemObject, path: &Path, files: &mut Vec<PathBuf>) -> Res
 
 /// Returns the refusal of the link at `path`.
 fn link(path: &Path) -> Error {
-    Error::declared(format!("unsupported symbolic link `{}`", path.display()))
+    Error::Link {
+        path: path.to_owned(),
+    }
 }
 
 /// Returns a declaration-relative path as the input writes it.
@@ -334,7 +332,7 @@ fn relative(path: &Path) -> String {
 ///
 /// - [`Error::Ignore`] if the walk or an ignore file fails.
 /// - [`Error::Io`] if a file or a link cannot be read.
-/// - [`Error::Declared`] if the directory holds other than regular files, links and directories.
+/// - [`Error::FileType`] if the directory holds other than regular files, links and directories.
 ///
 /// # Examples
 ///
@@ -382,11 +380,10 @@ pub fn directory(path: impl AsRef<Path>) -> Result<FileSystemObject> {
                 contents: fs_err::read(entry.path())?,
             }
         } else {
-            return Err(Error::declared(format!(
-                "unsupported {} `{}`",
-                kind_of(kind),
-                entry.path().display()
-            )));
+            return Err(Error::FileType {
+                kind: kind_of(kind),
+                path: entry.path().to_owned(),
+            });
         };
         let parent = relative.parent().unwrap_or(Path::new(""));
         let entries = parent
@@ -526,19 +523,40 @@ mod tests {
         std::os::unix::fs::symlink("/dev/null", &at).expect("a link");
         let dev = module("dev");
         refusals.push(walked(declaration.path(), &[Import::Module(&dev)]).expect_err("a link"));
-        let rendered: Vec<String> = refusals
-            .iter()
-            .inspect(|refusal| assert!(matches!(refusal, Error::Declared { .. }), "{refusal}"))
-            .map(render)
-            .collect();
+        assert!(
+            matches!(
+                refusals.as_slice(),
+                [
+                    Error::ModuleEntry { .. },
+                    Error::ModuleEntry { .. },
+                    Error::ModuleEntry { .. },
+                    Error::ModuleEntry { .. },
+                    Error::NoDefault { .. },
+                    Error::NoDefault { .. },
+                    Error::SealedHome { .. },
+                    Error::UnknownImport { kind: "module", .. },
+                    Error::UnknownImport { kind: "user", .. },
+                    Error::Link { .. },
+                ]
+            ),
+            "{refusals:?}"
+        );
+        let rendered: Vec<String> = refusals.iter().map(render).collect();
         expect![[r#"
-            unsupported `modules/mail/default.nix`: a module holds parts alone, each `<part>.nix`, or `<part>/default.nix` beside the part's `home/`, `secrets/` and other files
-            unsupported `modules/mail/home`: a module holds parts alone, each `<part>.nix`, or `<part>/default.nix` beside the part's `home/`, `secrets/` and other files
-            unsupported `modules/mail/secrets`: a module holds parts alone, each `<part>.nix`, or `<part>/default.nix` beside the part's `home/`, `secrets/` and other files
-            unsupported `modules/mail/notes.md`: a module holds parts alone, each `<part>.nix`, or `<part>/default.nix` beside the part's `home/`, `secrets/` and other files
-            missing `modules/mail/stalwart/default.nix`: a part's directory, as a user's folder, holds `default.nix` beside its `home/`, `secrets/` and other files
-            missing `users/sam/default.nix`: a part's directory, as a user's folder, holds `default.nix` beside its `home/`, `secrets/` and other files
-            unsupported `modules/mail/stalwart/home/.config/token.secret`: a `home/` tree holds plain files alone; seal the secret as `modules/mail/stalwart/secrets/<name>.secret` and set `locket.secrets.<name>.path = ".config/token"`
+            unsupported `modules/mail/default.nix`
+              help: a module holds parts alone, each `<part>.nix`, or `<part>/default.nix` beside the part's `home/`, `secrets/` and other files
+            unsupported `modules/mail/home`
+              help: a module holds parts alone, each `<part>.nix`, or `<part>/default.nix` beside the part's `home/`, `secrets/` and other files
+            unsupported `modules/mail/secrets`
+              help: a module holds parts alone, each `<part>.nix`, or `<part>/default.nix` beside the part's `home/`, `secrets/` and other files
+            unsupported `modules/mail/notes.md`
+              help: a module holds parts alone, each `<part>.nix`, or `<part>/default.nix` beside the part's `home/`, `secrets/` and other files
+            missing `modules/mail/stalwart/default.nix`
+              help: a part's directory, as a user's folder, holds `default.nix` beside its `home/`, `secrets/` and other files
+            missing `users/sam/default.nix`
+              help: a part's directory, as a user's folder, holds `default.nix` beside its `home/`, `secrets/` and other files
+            unsupported sealed file `modules/mail/stalwart/home/.config/token.secret` in a `home/` tree
+              help: seal the secret as `modules/mail/stalwart/secrets/<name>.secret` and set `locket.secrets.<name>.path = ".config/token"`
             unknown module `ghost`
               help: create `modules/ghost/`, a folder of parts
             unknown user `sam`

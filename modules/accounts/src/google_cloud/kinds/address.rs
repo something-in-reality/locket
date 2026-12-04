@@ -6,7 +6,7 @@ use serde::Serialize;
 use super::{Found, GoogleCloud, Key, declared, google, location, marked};
 use crate::engine::{Client, Context, Held, Kind, Known, Listing, Refused};
 use crate::google_cloud::Collection;
-use crate::http::{Call, Failure};
+use crate::http::{Call, Failure, Refusal};
 
 /// The external address of a host, `<locket>-<host>`, keyed `<region>/<host>`.
 #[derive(Debug, Clone, Copy)]
@@ -97,9 +97,12 @@ impl Kind for Address {
         let Key::Marked(marked) = key else {
             unreachable!("a declared address is marked")
         };
-        let (region, host) = marked
-            .split_once('/')
-            .ok_or_else(|| Failure::Refused(format!("address `{key}` has no region")))?;
+        let (region, host) = marked.split_once('/').ok_or_else(|| {
+            Failure::Refused(Refusal::Unlocated {
+                kind: String::from("address"),
+                key: key.to_string(),
+            })
+        })?;
         let address = c.insert_address(region, host).await?;
         Ok(Held {
             key: key.clone(),

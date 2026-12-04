@@ -11,7 +11,7 @@ use google_cloud_compute_v1::model::{
 };
 use google_cloud_gax::paginator::Paginator as _;
 
-use crate::http::{Call, Failure};
+use crate::http::{Call, Failure, Refusal};
 
 use super::table::{Architecture, Machine, Port, Schedule, SnapshotName, Zone};
 use super::{Client, VOLUME, called, region};
@@ -208,9 +208,12 @@ impl Client {
             .and_then(|held| held.name().map(str::to_owned))
             && held != architecture
         {
-            return Err(Failure::Refused(format!(
-                "machine type `{machine_type}` is {held}, not {architecture} of host `{host}`"
-            )));
+            return Err(Failure::Refused(Refusal::Architecture {
+                machine_type: machine_type.to_string(),
+                held,
+                architecture: architecture.to_string(),
+                host: host.to_string(),
+            }));
         }
         let ip = sdk
             .addresses

@@ -1,18 +1,21 @@
 //! [`Plan`], [`Change`] and [`Outcome`]: what a provider says it will do and did.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::Arc;
 
 use crate::error::BoxError;
 use crate::required::Requirement;
 
 /// The changes that make a provider's accounts what the locket requires.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct Plan {
     /// The changes, in the order they are made.
     pub changes: Vec<Change>,
     /// The requirements the accounts satisfy once the changes are made.
     pub satisfies: BTreeSet<Requirement>,
+    /// Why the accounts do not satisfy each requirement of a kind the provider holds.
+    pub unmet: BTreeMap<Requirement, Arc<dyn std::error::Error + Send + Sync>>,
     /// What `deploy` prints beside the changes and acts on in no way.
     pub notes: Vec<String>,
     /// The objects the plan leaves as they are.
@@ -22,12 +25,26 @@ pub struct Plan {
 }
 
 /// A declared object a provider cannot plan, as one another locket holds.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Refused {
     /// The object, in the provider's words: `<provider>/<account>/<kind>/<key>`.
     pub object: String,
     /// Why the provider refuses it.
-    pub reason: String,
+    pub reason: Reason,
+}
+
+/// Why a provider refuses a declared object.
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum Reason {
+    /// Another locket holds the object.
+    #[error("held by locket `{owner}`")]
+    Foreign {
+        /// The other locket's id, as its mark on the object writes it.
+        owner: String,
+    },
+    /// The provider fails to plan the object.
+    #[error(transparent)]
+    Failed(Arc<dyn std::error::Error + Send + Sync>),
 }
 
 impl Plan {

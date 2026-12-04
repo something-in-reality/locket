@@ -14,7 +14,7 @@ use super::{Found, GoogleCloud, Key, declared, marked};
 use crate::engine::{Client, Context, Held, Kind, Known, Listing, Refused};
 use crate::google_cloud::Collection;
 use crate::google_cloud::snapshots::{path, region, schedule};
-use crate::http::{Call, Failure};
+use crate::http::{Call, Failure, Refusal};
 
 /// The snapshot schedule of a host, `<locket>-<host>`.
 #[derive(Debug, Clone, Copy)]
@@ -47,7 +47,7 @@ impl ScheduleState {
     fn schedule(&self) -> Call<Schedule> {
         match (self.hours_in_cycle, self.max_retention_days) {
             (Some(hours), Some(days)) => Ok(Schedule { hours, days }),
-            _ => Err(Failure::Refused(String::from("a schedule states no cycle"))),
+            _ => Err(Failure::Refused(Refusal::Cycle)),
         }
     }
 }
@@ -178,10 +178,12 @@ impl Kind for SnapshotSchedule {
         held_: &Held<Self>,
         desired: &ScheduleState,
     ) -> Call<Held<Self>> {
-        let (region, name) = held_
-            .id
-            .split_once('/')
-            .ok_or_else(|| Failure::Refused(format!("schedule `{}` has no region", held_.key)))?;
+        let (region, name) = held_.id.split_once('/').ok_or_else(|| {
+            Failure::Refused(Refusal::Unlocated {
+                kind: String::from("schedule"),
+                key: held_.key.to_string(),
+            })
+        })?;
         let policy = c.patch_schedule(region, name, desired.schedule()?).await?;
         Ok(held(held_.key.clone(), &policy, region))
     }

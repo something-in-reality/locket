@@ -42,7 +42,7 @@ use serde::Deserialize;
 use serde_json::Value as Json;
 use tokio::sync::OnceCell;
 
-use crate::http::{self, Call, Failure};
+use crate::http::{self, Call, Failure, Refusal};
 
 mod dns;
 pub(crate) mod kinds;
@@ -206,12 +206,14 @@ impl Client {
             })
             .collect();
         match named.as_slice() {
-            [] => Err(Failure::Refused(format!("zone `{zone}` not found"))),
+            [] => Err(Failure::Refused(Refusal::NoZone {
+                zone: zone.to_owned(),
+            })),
             [found] => Ok(found.id.clone()),
-            found => Err(Failure::Refused(format!(
-                "duplicate zone `{zone}`: {} found",
-                found.len()
-            ))),
+            found => Err(Failure::Refused(Refusal::Zones {
+                zone: zone.to_owned(),
+                count: found.len(),
+            })),
         }
     }
 

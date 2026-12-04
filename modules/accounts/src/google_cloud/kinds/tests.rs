@@ -25,14 +25,15 @@ use super::provider::ProviderState;
 use super::schedule::ScheduleState;
 use super::staging::StagingState;
 use super::*;
+use crate::Error;
 use crate::engine::{
     Accounts, Change, Context, Held, Kind, Known, Listing, Observed, Refused, changes, difference,
     entry, held, observe, plan,
 };
 use crate::google_cloud::federation;
 use crate::google_cloud::{Clients, Endpoints, fake};
-use crate::http::Failure;
-use crate::test_utils::{self, root};
+use crate::http::{Failure, Refusal};
+use crate::test_utils::{self, answered, root};
 
 /// The Google Cloud project of the tests.
 const PROJECT: &str = "acme-infra";
@@ -124,7 +125,7 @@ fn client(server: &MockServer) -> Client {
 
 /// The client of `locket`'s objects in the project against `server`, with no credentials.
 fn client_of(server: &MockServer, locket: Locket) -> Client {
-    let unused = Failure::Refused(String::from("no key"));
+    let unused = answered("no key");
     Client::new(
         PROJECT,
         locket,
@@ -139,7 +140,7 @@ fn client_of(server: &MockServer, locket: Locket) -> Client {
 /// `project`, its uploads going to `server`.
 async fn reaching(server: &MockServer, project: &fake::Project) -> Client {
     let clients = project.clients(&server.uri()).await;
-    let unused = Failure::Refused(String::from("no key"));
+    let unused = answered("no key");
     Client::new(
         PROJECT,
         dev(),
@@ -1036,7 +1037,7 @@ async fn driver(
 ) -> crate::Compute {
     let clients = storage.clients(&server.uri()).await;
     let projects = BTreeMap::from([(PROJECT.to_owned(), project())]);
-    let unused = Err(Failure::Refused(String::from("no key")));
+    let unused = Err(answered("no key"));
     crate::Compute::new(
         &required.locket,
         projects,
@@ -1370,11 +1371,13 @@ async fn a_machine_type_of_another_architecture_is_refused_first() {
         matches!(refused, ::provider::Error::Refused { .. }),
         "{refused:?}"
     );
-    assert_eq!(
-        failure(&refused),
-        Some(&Failure::Refused(String::from(
-            "machine type `c4a-standard-4` is X86_64, not ARM64 of host `forge`"
-        )))
+    assert!(
+        matches!(
+            failure(&refused),
+            Some(Failure::Refused(Refusal::Architecture { held, architecture, .. }))
+                if held == "X86_64" && architecture == "ARM64"
+        ),
+        "{refused:?}"
     );
     assert_eq!(requests(&server).await.len(), 1);
 }
@@ -1432,9 +1435,9 @@ async fn an_operation_that_ends_with_an_error_fails_with_it() {
     .await;
     assert_eq!(
         failed.map(|held| held.id),
-        Err(Failure::Refused(String::from(
+        Err(answered(
             "403: QUOTA_EXCEEDED: Quota 'CPUS_ALL_REGIONS' exceeded. Limit: 12.0 globally."
-        )))
+        ))
     );
 }
 
@@ -1955,20 +1958,30 @@ fn names_google_cloud_refuses_are_refused() {
         locket.refused(PROJECT, host)
     };
     let longest = "h".repeat(49);
-    assert_eq!(named("dev", &longest[1..]), None);
-    assert_eq!(
+    assert!(named("dev", &longest[1..]).is_none());
+    assert!(matches!(
         named("dev", &longest),
-        Some(format!(
-            "invalid cloud host `{longest}` of locket `dev` in project `acme-infra`: its \
-             staging bucket `acme-infra-dev-{longest}` is longer than 63 characters"
-        ))
-    );
-    assert!(named("dev", "forge-volume").is_some());
+        Some(Error::LongName { object: "staging bucket", name, .. })
+            if name == format!("acme-infra-dev-{longest}")
+    ));
+    assert!(matches!(
+        named("dev", "forge-volume"),
+        Some(Error::VolumeName { other, .. }) if other == "forge"
+    ));
     assert!(
-        named(&"c".repeat(31), "forge").is_some(),
+        matches!(
+            named(&"c".repeat(31), "forge"),
+            Some(Error::LongName {
+                object: "kept image",
+                ..
+            })
+        ),
         "a locket of 31 characters keeps no image of a 63-character name"
     );
-    assert!(named("012", "forge").is_some());
+    assert!(matches!(
+        named("012", "forge"),
+        Some(Error::LocketName { .. })
+    ));
 }
 
 /// The public key of the P-256 key `forge` signs its bucket `backup`'s tokens with.
@@ -2059,7 +2072,7 @@ async fn a_hosts_bucket_late_to_snapshot_is_noted_and_another_lockets_is_foreign
     let other = bucket("acme-infra-dev-mail-backup", "US-CENTRAL1", &labels, None);
     hold(&project, other, role(), Vec::new());
     let clients = project.clients(&server.uri()).await;
-    let unused = Failure::Refused(String::from("no key"));
+    let unused = answered("no key");
     let endpoints = endpoints(&server, Some(clients));
     let daily = jiff::SignedDuration::from_hours(24);
     let intervals = ["laptop", "forge", "web"].map(|host| (format!("{host}/backup"), daily));
@@ -2219,11 +2232,7 @@ fn desired_of<K: Kind<Provider = GoogleCloud, Key = Key>>(
     locket: crate::locket::Locket,
 ) -> Result<Desired<K::State>, Refused> {
     let mut accounts = Accounts::new(locket);
-    accounts.add::<GoogleCloud>(
-        PROJECT,
-        project(),
-        Err(Failure::Refused(String::from("unread"))),
-    );
+    accounts.add::<GoogleCloud>(PROJECT, project(), Err(answered("unread")));
     let file = project();
     let observed = Observed::default();
     let cx = Context {
@@ -2446,11 +2455,7 @@ async fn an_instance_is_restored_from_its_snapshot() {
     };
     let locket = crate::locket::Locket::new(&new_forge(NEW), &files(), &root()).expect("mapped");
     let mut accounts = Accounts::new(locket);
-    accounts.add::<GoogleCloud>(
-        PROJECT,
-        project(),
-        Err(Failure::Refused(String::from("unread"))),
-    );
+    accounts.add::<GoogleCloud>(PROJECT, project(), Err(answered("unread")));
     let observed = Observed::default().with(PROJECT, vec![held]);
     let file = project();
     let cx = Context {
@@ -2485,7 +2490,7 @@ async fn a_hosts_bucket_is_listed_and_its_number_checked() {
             Vec::new(),
         );
         let clients = project.clients(&server.uri()).await;
-        let unused = Failure::Refused(String::from("no key"));
+        let unused = answered("no key");
         let endpoints = endpoints(&server, Some(clients));
         let c = Client::new(PROJECT, dev(), number, Err(&unused), &endpoints).expect("a client");
         let declared = [(
@@ -2510,7 +2515,7 @@ async fn a_hosts_bucket_is_listed_and_its_number_checked() {
     assert!(other.held.is_empty());
     assert!(matches!(
         &other.failed[..],
-        [(key, Failure::Refused(_))] if *key == marked("laptop/backup")
+        [(key, Failure::Refused(Refusal::Number { stated: 456, .. }))] if *key == marked("laptop/backup")
     ));
 }
 

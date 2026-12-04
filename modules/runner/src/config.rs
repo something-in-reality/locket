@@ -1,6 +1,7 @@
 //! [`Config`], the runner's configuration: every app of the host and what each is granted.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
@@ -74,6 +75,16 @@ pub enum Outgoing {
     Http,
     /// `wasi:sockets`: the host's network.
     Sockets,
+}
+
+impl fmt::Display for Outgoing {
+    /// Writes the grant as `outgoing` states it: `http` or `sockets`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Outgoing::Http => "http",
+            Outgoing::Sockets => "sockets",
+        })
+    }
 }
 
 impl Config {

@@ -763,11 +763,7 @@ fn help(error: &anyhow::Error) -> Option<Cow<'_, str>> {
         (cause
             .downcast_ref::<Help>()
             .map(|help| Cow::Borrowed(help.help.as_str())))
-        .or_else(|| {
-            declared
-                .and_then(declaration::Error::help)
-                .map(Cow::Borrowed)
-        })
+        .or_else(|| declared.and_then(declaration::Error::help).map(Cow::Owned))
         .or_else(|| built.and_then(build::Error::help).map(Cow::Owned))
         .or_else(|| controlled.and_then(control::Error::help).map(Cow::Owned))
         .or_else(|| refused.and_then(crate::Refusal::help).map(Cow::Owned))

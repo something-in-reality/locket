@@ -244,7 +244,7 @@ mod tests {
         fs_err::write(top.join(LOCKET), locket(Some(CHAIN), "a")).expect("locket.toml");
         let refused = declaration::lockets(&top).expect_err("reserved");
         assert!(
-            matches!(refused, declaration::Error::Declared { .. }),
+            matches!(refused, declaration::Error::Reserved { .. }),
             "{refused:?}"
         );
     }

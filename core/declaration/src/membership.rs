@@ -93,7 +93,7 @@ impl Membership {
     ///
     /// # Errors
     ///
-    /// [`Error::Io`], [`Error::Toml`] and [`Error::Declared`] as
+    /// [`Error::Io`], [`Error::Toml`] and the refusals of the file's path and relations as
     /// [`Locket::open`](crate::Locket::open) reads the file.
     pub fn open(manifest: impl AsRef<Path>, root: &Seed<Root>) -> Result<Self> {
         let (name, document) = Manifest::read(manifest.as_ref())?;

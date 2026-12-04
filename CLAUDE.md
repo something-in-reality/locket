@@ -546,9 +546,9 @@ it; a record to a record there, a `public-key` value as the DKIM key record (RFC
 `<project>-<locket>-<host>-<bucket>`, which its services write with the host's `"p256"` secret of
 the bucket's name through `locket-token` and the locket's workload identity pool.
 
-- What a requirement asks that no account holds is a note, left out of the plan's satisfied
-  requirements, which `deploy` refuses; what no account may hold as stated (one name of two hosts,
-  a record twice) refuses the plan.
+- What a requirement asks that no account holds is left out of the plan's satisfied
+  requirements with why (`provider::Plan::unmet`), which `deploy` refuses naming each reason; what
+  no account may hold as stated (one name of two hosts, a record twice) refuses the plan.
 - What is declared of an account and is no host's requirement (a zone's settings, an
   organization's repositories, a team's domains) is its account file's own.
 - Each kind of object is an engine kind (`accounts`'s `engine`), planned and applied once over

@@ -19,7 +19,7 @@ use super::{GoogleCloud, Key, written, written_key};
 use crate::engine::{Client, Context, Held, Kind, Known, Listing, Refused, Undeclared};
 use crate::google_cloud::storage::{self, RETENTION};
 use crate::google_cloud::{BUCKET_LABEL, HOST_LABEL, federation};
-use crate::http::{Call, Failure};
+use crate::http::{Call, Failure, Refusal};
 use crate::mark;
 
 /// Returns `duration` in jiff's friendly format, in days of 24 hours down to minutes.
@@ -124,10 +124,11 @@ impl Kind for HostBucket {
             if let (true, Some(held)) = (stated, number)
                 && held != c.number
             {
-                let refused = format!(
-                    "project `{}` has the number {held}, not {}, which its file states",
-                    c.project, c.number
-                );
+                let refused = Refusal::Number {
+                    project: c.project.clone(),
+                    held,
+                    stated: c.number,
+                };
                 listing.failed.push((key, Failure::Refused(refused)));
                 continue;
             }

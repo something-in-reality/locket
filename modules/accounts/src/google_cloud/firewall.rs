@@ -7,7 +7,7 @@ use crate::google_cloud::Port;
 use google_cloud_compute_v1::model::{self, Firewall};
 use google_cloud_gax::paginator::Paginator as _;
 
-use crate::http::{Call, Failure};
+use crate::http::{Call, Failure, Refusal};
 
 use super::{Client, called};
 
@@ -28,7 +28,7 @@ pub(super) fn allowed<'a>(ports: impl IntoIterator<Item = &'a Port>) -> Vec<Stri
 ///
 /// # Errors
 ///
-/// [`Failure::Refused`] for an entry of `allowed` of no protocol.
+/// [`Refusal::Allowed`] for an entry of `allowed` of no protocol.
 pub(super) fn rule(
     allowed: &[String],
     source_ranges: &[String],
@@ -36,9 +36,11 @@ pub(super) fn rule(
 ) -> Call<Firewall> {
     let mut by_protocol: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for entry in allowed {
-        let (protocol, ports) = entry
-            .split_once(':')
-            .ok_or_else(|| Failure::Refused(format!("invalid `allowed` entry `{entry}`")))?;
+        let (protocol, ports) = entry.split_once(':').ok_or_else(|| {
+            Failure::Refused(Refusal::Allowed {
+                entry: entry.clone(),
+            })
+        })?;
         by_protocol.entry(protocol).or_default().push(ports);
     }
     Ok(Firewall::new()

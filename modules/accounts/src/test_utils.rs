@@ -7,6 +7,7 @@ use identity::{Name, Root, Seed};
 use provider::{Locket, Required, Requirements, Table};
 
 use crate::files::Files;
+use crate::http::{Failure, Refusal};
 
 /// The tests' key: the known-answer seed `00 01 .. 1f`.
 pub(crate) fn root() -> Seed<Root> {
@@ -15,6 +16,11 @@ pub(crate) fn root() -> Seed<Root> {
     let hex: String = (0u8..32).map(|byte| format!("{byte:02x}")).collect();
     std::fs::write(&path, hex).expect("the seed's file");
     Seed::read(&path).expect("the seed")
+}
+
+/// Returns the failure of a provider's answer refusing a call with `message`.
+pub(crate) fn answered(message: &str) -> Failure {
+    Failure::Refused(Refusal::Answered(message.to_owned()))
 }
 
 /// Returns `text` as a name.

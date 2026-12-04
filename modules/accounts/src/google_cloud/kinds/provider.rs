@@ -10,7 +10,7 @@ use super::{GoogleCloud, Key, written, written_key};
 use crate::engine::{Client, Context, Held, Kind, Known, Listing, Refused, Undeclared};
 use crate::google_cloud::Client as Project;
 use crate::google_cloud::federation::{self, Settings};
-use crate::http::{Call, Failure};
+use crate::http::{Call, Failure, Refusal};
 use crate::mark;
 
 /// The provider of a host's bucket, by `<host>/<name>`.
@@ -65,7 +65,9 @@ fn held(c: &Project, provider: &federation::Held) -> Option<Held<PoolProvider>> 
 /// Returns `provider` as held, or why it is not the locket's.
 fn ours(c: &Project, provider: &federation::Held) -> Call<Held<PoolProvider>> {
     held(c, provider).ok_or_else(|| {
-        Failure::Refused(format!("provider `{}` is not the locket's", provider.id()))
+        Failure::Refused(Refusal::Provider {
+            id: provider.id().to_string(),
+        })
     })
 }
 

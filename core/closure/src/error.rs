@@ -23,7 +23,7 @@ pub enum Error {
         source: net::Error,
     },
     /// A provider failed to serve a closure's blobs.
-    #[error("failed to fetch build `{closure}` from `{provider}`")]
+    #[error("failed to fetch closure `{closure}` from `{provider}`")]
     Fetch {
         /// The closure.
         closure: Closure,
@@ -33,7 +33,7 @@ pub enum Error {
         source: Box<GetError>,
     },
     /// No provider served a closure: each failed, the last with `source`.
-    #[error("no provider served build `{closure}`")]
+    #[error("no provider served closure `{closure}`")]
     Unserved {
         /// The closure.
         closure: Closure,
@@ -41,7 +41,7 @@ pub enum Error {
         source: Box<Error>,
     },
     /// A closure has no provider other than the caller.
-    #[error("no provider for build `{closure}` besides this endpoint")]
+    #[error("no provider for closure `{closure}` besides this endpoint")]
     NoProvider {
         /// The closure.
         closure: Closure,
@@ -50,7 +50,7 @@ pub enum Error {
     #[error(transparent)]
     Nix(#[from] nix::Error),
     /// A closure's metadata fails to decode.
-    #[error("failed to read the metadata of build `{closure}`")]
+    #[error("failed to read the metadata of closure `{closure}`")]
     Metadata {
         /// The closure.
         closure: Closure,
@@ -58,7 +58,9 @@ pub enum Error {
         source: Box<identity::Error>,
     },
     /// A closure's hash sequence is not its metadata followed by one NAR per path.
-    #[error("invalid build `{closure}`: expected its metadata and one NAR per path, found {found}")]
+    #[error(
+        "invalid closure `{closure}`: expected its metadata and one NAR per path, found {found}"
+    )]
     Layout {
         /// The closure.
         closure: Closure,
