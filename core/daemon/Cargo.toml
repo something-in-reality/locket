@@ -30,6 +30,8 @@ test-utils = [
 
 [dependencies]
 anyhow.workspace = true
+# ring as rustls's process default provider, which reqwest's client takes.
+rustls.workspace = true
 # The command line, and its completions.
 clap.workspace = true
 clap_complete.workspace = true
@@ -90,7 +92,6 @@ sd-notify.workspace = true
 systemd.workspace = true
 # A Compute Engine instance's id, from its metadata server over plain HTTP.
 reqwest = { version = "0.13", default-features = false }
-rustls.workspace = true
 tracing-journald.workspace = true
 # systemd's manager over D-Bus: a transient unit, a reload, a unit's state.
 zbus.workspace = true
@@ -108,5 +109,7 @@ expect-test.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+# A Compute Engine metadata server in process.
+wiremock = "0.6.5"
 # A fake systemd manager, served over a peer-to-peer connection in process.
 zbus = { workspace = true, features = ["p2p", "service"] }

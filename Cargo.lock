@@ -4069,6 +4069,7 @@ dependencies = [
  "tracing-journald",
  "tracing-subscriber",
  "uzers",
+ "wiremock",
  "zbus",
  "zbus_systemd",
 ]
@@ -6080,6 +6081,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "iroh-blobs",
+ "rustls",
  "serde",
  "tempfile",
  "thiserror 2.0.21",

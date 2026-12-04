@@ -37,6 +37,10 @@ enum Error {
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    // The process's one TLS provider, which the edge's and the relay's certificates take.
+    rustls::crypto::ring::default_provider()
+        .install_default()
+        .expect("no provider is installed before `main`'s");
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
         .init();

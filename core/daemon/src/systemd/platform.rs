@@ -139,11 +139,31 @@ const PRODUCT: &str = "/sys/class/dmi/id/product_name";
 /// A Compute Engine instance's product name.
 const COMPUTE_ENGINE: &str = "Google Compute Engine";
 
-/// A Compute Engine instance's id, as its metadata server answers it.
-const INSTANCE_ID: &str = "http://169.254.169.254/computeMetadata/v1/instance/id";
+/// A Compute Engine instance's metadata server.
+const METADATA_SERVER: &str = "http://169.254.169.254";
 
 /// How long the metadata server has to answer.
 const METADATA: Duration = Duration::from_secs(10);
+
+/// Returns the instance's id the Compute Engine metadata server at `server` answers, within
+/// [`METADATA`]. reqwest's client takes rustls's process default provider: ring is installed as
+/// it unless one is.
+///
+/// # Errors
+///
+/// The request failing, or answered with a failure.
+async fn instance_id(server: &str) -> reqwest::Result<String> {
+    // An error is a default already installed, which stays.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let answer = reqwest::Client::new()
+        .get(format!("{server}/computeMetadata/v1/instance/id"))
+        .header("Metadata-Flavor", "Google")
+        .timeout(METADATA)
+        .send()
+        .await?
+        .error_for_status()?;
+    Ok(answer.text().await?.trim().to_owned())
+}
 
 impl Platform for Systemd {
     fn state(&self) -> &Path {
@@ -167,19 +187,8 @@ impl Platform for Systemd {
         if product.trim() != COMPUTE_ENGINE {
             return Ok(None);
         }
-        let id = async {
-            reqwest::Client::new()
-                .get(INSTANCE_ID)
-                .header("Metadata-Flavor", "Google")
-                .timeout(METADATA)
-                .send()
-                .await?
-                .error_for_status()?
-                .text()
-                .await
-        };
-        let id = id.await.context("failed to read the instance's id")?;
-        Ok(Some(id.trim().to_owned()))
+        let id = instance_id(METADATA_SERVER).await;
+        Ok(Some(id.context("failed to read the instance's id")?))
     }
 
     /// Spawns into `tasks` the journal's forwarder and the check of what the host keeps.
@@ -392,6 +401,24 @@ mod tests {
     fn named(name: &str) -> System {
         let path = format!("/nix/store/{}-{name}", "a".repeat(32));
         nix::test_utils::system(path.parse::<StorePath>().expect("a store path"))
+    }
+
+    // An instance's id is what its metadata server answers a request flavoured `Google`, in a
+    // process that installed no TLS provider of its own.
+    #[tokio::test]
+    async fn an_instances_id_is_its_metadata_servers_answer() {
+        use wiremock::matchers::{header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/computeMetadata/v1/instance/id"))
+            .and(header("Metadata-Flavor", "Google"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("4711\n"))
+            .mount(&server)
+            .await;
+        let id = instance_id(&server.uri()).await.expect("the instance's id");
+        assert_eq!(id, "4711");
     }
 
     // Each observation of a host's links and its trial is settled one way. A boot the boot
