@@ -10,12 +10,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::{self, Either};
+use futures_util::{Stream, stream};
 use identity::{EndpointId, Host, Id, Report};
 use iroh::endpoint::Connection;
 use iroh::protocol::{AcceptError, ProtocolHandler};
 use irpc::WithChannels;
 use net::{ANSWER, Endpoint};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 use tracing::{debug, info, warn};
 
@@ -25,6 +26,8 @@ use crate::offset::Offset;
 use crate::protocol::{
     Commit, Committed, Follow, Followed, Item, Leader, Message, Named, Protocol, Put, Subscribe,
 };
+use crate::record::Record;
+use crate::topic::Topic;
 use crate::{ALPN, Authorizer};
 pub use store::Role;
 use store::{READ, Store};
@@ -275,6 +278,32 @@ impl Server {
     /// later write. A server then exits, to restart from the store's journal.
     pub async fn closed(&self) {
         self.store.closed().await;
+    }
+
+    /// Returns every record the store holds from `from`, with its topic, in offset order, then
+    /// each as it is stored, without end: the store's own copy, on a leader or a replica alike.
+    ///
+    /// The stream reads the store in process, with no request and no [`Authorizer`]: it is the
+    /// store host's own reader of every topic, as a store host keeps the blobs the log names.
+    ///
+    /// # Errors
+    ///
+    /// An item is [`Error::Store`](crate::Error::Store), [`Error::Entry`](crate::Error::Entry)
+    /// or [`Error::Layout`](crate::Error::Layout) if the store cannot be read, and the stream ends
+    /// after it.
+    pub fn records(
+        &self,
+        from: Offset,
+    ) -> impl Stream<Item = Result<(Topic, Record<Vec<u8>>)>> + Send + Unpin + 'static {
+        let reading = Reading {
+            store: self.store.clone(),
+            end: self.store.end(),
+            next: from,
+            read: VecDeque::new(),
+            read_to: Offset::default(),
+            failed: false,
+        };
+        Box::pin(stream::unfold(reading, Reading::next))
     }
 
     /// Returns a client of the log for `endpoint`, whose id authors its records: it reaches this
@@ -607,6 +636,50 @@ enum Asked {
     Unanswered,
 }
 
+/// The state of [`Server::records`]: the records read and not yet yielded, the offset the next
+/// read starts at, and the store's end the last read reached.
+struct Reading {
+    store: Store,
+    end: watch::Receiver<Offset>,
+    next: Offset,
+    read: VecDeque<(Topic, Record<Vec<u8>>)>,
+    read_to: Offset,
+    failed: bool,
+}
+
+impl Reading {
+    /// Yields the next record, reading the store from the next offset when none is read, and
+    /// waiting for the store's end to pass it.
+    async fn next(mut self) -> Option<(Result<(Topic, Record<Vec<u8>>)>, Reading)> {
+        loop {
+            if self.failed {
+                return None;
+            }
+            if let Some((topic, record)) = self.read.pop_front() {
+                self.next = record.offset.next();
+                return Some((Ok((topic, record)), self));
+            }
+            let end = *self.end.borrow_and_update();
+            if self.next < end && self.read_to < end {
+                match self.store.read_all(self.next, end).await {
+                    Ok(records) => {
+                        if records.len() < READ {
+                            self.read_to = end;
+                        }
+                        self.read.extend(records);
+                    }
+                    Err(error) => {
+                        self.failed = true;
+                        return Some((Err(error), self));
+                    }
+                }
+                continue;
+            }
+            self.end.changed().await.ok()?;
+        }
+    }
+}
+
 impl ProtocolHandler for Server {
     /// Answers each request on `connection` on a task of its own, authored by the remote, until
     /// the connection ends, aborting the requests left unanswered.
@@ -812,6 +885,58 @@ mod tests {
         );
         drop(items);
         subscription.await.expect("the subscription ends");
+    }
+
+    // The store's records stream every record from the offset asked for, across topics and reads
+    // of the history, in offset order, then a record stored once they are read.
+    #[tokio::test]
+    async fn records_stream_the_store_then_each_record_stored() {
+        use futures_util::StreamExt as _;
+
+        let dir = tempfile::tempdir().expect("a directory");
+        let author = identity::SecretKey::from_bytes(&[2; 32]).public();
+        let server = Server::open(dir.path(), author, Locket).expect("the store");
+        server.store.lead().await.expect("the lead");
+        let append = |topic: &'static str| {
+            let keyspace = server.store.keyspace(topic).expect("the topic's keyspace");
+            async {
+                let put = store::Put {
+                    keyspace,
+                    payload: Vec::new(),
+                    end: None,
+                    leader: None,
+                };
+                match server.store.submit(author, vec![put]).await?.await? {
+                    Committed::Stored(offsets) => Ok::<_, Error>(offsets.start),
+                    answer => unreachable!("an unconditional batch: {answer:?}"),
+                }
+            }
+        };
+        let mut history = Vec::new();
+        for index in 0..=READ {
+            let topic = if index % 2 == 0 {
+                "note"
+            } else {
+                "site/blobs/pages"
+            };
+            history.push((append(topic).await.expect("a record"), topic));
+        }
+
+        let mut records = server.records(history[1].0);
+        let mut read = Vec::new();
+        for _ in 1..history.len() {
+            let (topic, record) = records.next().await.expect("a record").expect("readable");
+            read.push((record.offset, topic.as_str().to_owned()));
+        }
+        let expected = history[1..]
+            .iter()
+            .map(|(offset, topic)| (*offset, (*topic).to_owned()));
+        assert_eq!(read, expected.collect::<Vec<_>>());
+        let pending = tokio::time::timeout(Duration::from_millis(50), records.next()).await;
+        assert!(pending.is_err(), "a record past the store's end");
+        let live = append("note").await.expect("a live record");
+        let next = records.next().await.expect("a record").expect("readable");
+        assert_eq!(next.1.offset, live);
     }
 
     /// Serves `server` on `endpoint`.

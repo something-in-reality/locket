@@ -13,16 +13,17 @@
 //! where the unit's grant serves it.
 //!
 //! The unit's blob store is in memory, or on disk in a directory the unit names
-//! ([`Builder::blobs`]): content the unit adds is pulled by the store host it tags the content at
-//! ([`blob::Store::tag_at`]), a store host of the topology, and content it fetches comes from the
-//! topology's providers ([`control::Topology::providers`]).
+//! ([`Builder::blobs`]). A unit names content it adds by an entry of a topic of its prefix with
+//! the segment `blobs`, its value a [`blob::Content`]; each store host keeps what the entry names
+//! and pulls it from the unit, which holds it meanwhile ([`blob::Store::keep_unnamed`]). Content
+//! the unit fetches comes from the topology's providers ([`control::Topology::providers`]).
 //!
 //! # Removal
 //!
 //! A unit the newest `Declaration` no longer names is no principal: the log refuses its next
-//! request ([`log::Error::Refused`]), a store host its next tag, and each endpoint of the locket
-//! its next connection. [`Client::closed`] completes once the client's own fold sees it, so a
-//! unit's `main` ends by awaiting it.
+//! request ([`log::Error::Refused`]) and each endpoint of the locket its next connection.
+//! [`Client::closed`] completes once the client's own fold sees it, so a unit's `main` ends by
+//! awaiting it.
 //!
 //! The crates a unit is written against are re-exported, so a module's `Cargo.toml` names
 //! `client` alone.
@@ -125,8 +126,8 @@ impl Client {
         &self.log
     }
 
-    /// Returns the unit's blob store: content added to it, fetched into it, and tagged from it
-    /// at a store host under the unit's prefixes ([`blob::Store::tag_at`]).
+    /// Returns the unit's blob store: content added to it, which an entry of the unit's names for
+    /// the store hosts to keep ([`blob::Kept`]), and content fetched into it.
     #[must_use]
     pub fn blobs(&self) -> &blob::Store {
         &self.blobs

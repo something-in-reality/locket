@@ -3,6 +3,7 @@
 use std::fmt;
 use std::str::FromStr;
 
+use iroh_blobs::{Hash, HashAndFormat};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 use crate::error::{Error, Result};
@@ -26,6 +27,33 @@ use crate::error::{Error, Result};
 /// ```
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Closure([u8; 32]);
+
+impl Closure {
+    /// Returns the closure as iroh-blobs content: the hash sequence a blob store keeps, fetches
+    /// and awaits it by.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use control::Closure;
+    /// use iroh_blobs::Hash;
+    ///
+    /// let closure = Closure::from(Hash::from_bytes([0x0e; 32]));
+    /// assert!(closure.content().format.is_hash_seq());
+    /// assert_eq!(Closure::from(closure.content().hash), closure);
+    /// ```
+    #[must_use]
+    pub fn content(self) -> HashAndFormat {
+        HashAndFormat::hash_seq(Hash::from_bytes(self.0))
+    }
+}
+
+impl From<Hash> for Closure {
+    /// Returns the closure whose hash sequence is `hash`.
+    fn from(hash: Hash) -> Self {
+        Closure(*hash.as_bytes())
+    }
+}
 
 impl From<[u8; 32]> for Closure {
     /// Returns the closure whose hash is `hash`.

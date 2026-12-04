@@ -10,14 +10,21 @@ use std::time::Duration;
 
 use blob::Store;
 use closure::Error;
-use identity::SecretKey;
+use control::Closure;
+use identity::{EndpointId, SecretKey};
 use net::{Endpoint, Loopback};
 use nix::test_utils::{self, TempStore};
 use nix::{Daemon, FileSystemObject, PathInfo, StorePath, Tree};
 use tempfile::TempDir;
 
-/// The prefix the tests' stores tag closures under.
-const TAG: log::Prefix = control::CLOSURES;
+/// Returns what a `Declaration` naming `closure` names for a store to keep: the closure,
+/// provided by `provider`.
+fn kept(closure: Closure, provider: EndpointId) -> blob::Kept {
+    let mut kept = blob::Kept::default();
+    let topic = log::Topic::from_static("declaration");
+    kept.insert(topic, "host", closure.content(), provider);
+    kept
+}
 
 /// Returns a new directory and its canonical path, the root a blob store takes.
 fn directory() -> (TempDir, PathBuf) {
@@ -52,7 +59,7 @@ async fn endpoint(seed: u8, network: &Loopback) -> Endpoint {
     builder.admit(net::Open).bind().await.expect("an endpoint")
 }
 
-// The closure of a path holds it and the path it refers to; the store host tags it, then
+// The closure of a path holds it and the path it refers to; the store host keeps it, then
 // fetches it from the builder; and the closure installs into an empty store with every path the
 // builder's store records, the referred path first, its progress rising from none of the closure's
 // NAR size to all of it.
@@ -73,11 +80,11 @@ async fn closure_installs_from_a_store_host() {
     let (closure, held) = closure::add(&builder_store, &store_path, &mut builder_nix.daemon)
         .await
         .expect("the closure");
-    let content = closure::content(closure);
+    let content = closure.content();
     builder_store
-        .tag(&TAG, [content])
+        .keep(&kept(closure, builder.id()))
         .await
-        .expect("the closure tagged");
+        .expect("the closure kept");
     drop(held);
     let builder_router = builder
         .router()
@@ -92,9 +99,9 @@ async fn closure_installs_from_a_store_host() {
         .accept(blob::ALPN, store_blobs.clone())
         .spawn();
     store_blobs
-        .tag(&TAG, [content])
+        .keep(&kept(closure, builder.id()))
         .await
-        .expect("the closure tagged");
+        .expect("the closure kept");
     store_blobs
         .fetch(content, [store.id(), builder.id()])
         .await
@@ -208,7 +215,7 @@ async fn closure_installs_from_a_provider_when_the_store_fails_to_read_it() {
     let (closure, _held) = closure::add(&builder_store, &store_path, &mut builder_nix.daemon)
         .await
         .expect("the closure");
-    let content = closure::content(closure);
+    let content = closure.content();
     let builder_router = builder
         .router()
         .accept(blob::ALPN, builder_store.clone())
@@ -218,9 +225,9 @@ async fn closure_installs_from_a_provider_when_the_store_fails_to_read_it() {
     let store = endpoint(2, &lookup).await;
     let store_blobs = Store::open(&store_root, &store).await.expect("a store");
     store_blobs
-        .tag(&TAG, [content])
+        .keep(&kept(closure, builder.id()))
         .await
-        .expect("the closure tagged");
+        .expect("the closure kept");
     store_blobs
         .fetch(content, [builder.id()])
         .await
@@ -293,7 +300,7 @@ async fn closure_installs_from_the_next_provider_after_one_fails_part_way() {
     let (closure, _held) = closure::add(&whole_store, &store_path, &mut builder_nix.daemon)
         .await
         .expect("the closure");
-    let content = closure::content(closure);
+    let content = closure.content();
     let whole_router = whole
         .router()
         .accept(blob::ALPN, whole_store.clone())
@@ -363,7 +370,7 @@ async fn closure_installs_from_the_next_provider_after_one_fails_part_way() {
 }
 
 // A process's store in memory adds the closure of a path with no references and serves it; its
-// observation of a store host stays pending until the store host, having tagged the closure,
+// observation of a store host stays pending until the store host, keeping what names the closure,
 // fetches it; the store host installs it from its own blob store, and a host without one streams
 // it from the store host. Given only its own endpoint as a provider, an installation dials
 // nothing.
@@ -380,7 +387,7 @@ async fn closure_moves_by_pull_from_memory() {
     let (closure, held) = closure::add(&process_store, &store_path, &mut process_nix.daemon)
         .await
         .expect("the closure");
-    let content = closure::content(closure);
+    let content = closure.content();
     let process_router = process
         .router()
         .accept(blob::ALPN, process_store.clone())
@@ -405,9 +412,9 @@ async fn closure_moves_by_pull_from_memory() {
         "observed before the store host fetched"
     );
     store_blobs
-        .tag(&TAG, [content])
+        .keep(&kept(closure, process.id()))
         .await
-        .expect("the closure tagged");
+        .expect("the closure kept");
     store_blobs
         .fetch(content, [store.id(), process.id()])
         .await
