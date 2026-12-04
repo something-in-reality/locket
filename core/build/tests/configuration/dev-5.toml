@@ -1,7 +1,7 @@
 name = "dev-5"
 system = "aarch64-linux"
 state-version = "26.11"
-modules = ["modules/default/ssh", "modules/default/time.nix", "modules/nixos/firewall.nix", "modules/nixos/openssh.nix", "modules/nixos/tuning.nix", "modules/web/site.nix"]
+modules = ["modules/default/ssh", "modules/default/time.nix", "modules/nixos/firewall.nix", "modules/nixos/openssh.nix", "modules/nixos/tuning.nix", "modules/web/site.nix", "modules/builder/builder.nix"]
 users = []
 files = []
 

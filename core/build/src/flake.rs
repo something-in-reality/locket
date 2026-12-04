@@ -180,7 +180,6 @@ impl<'a> Flake<'a> {
             locket: provider::Locket {
                 name: self.locket.name().clone(),
                 id: self.locket.id(),
-                bucket: self.locket.bucket().cloned(),
             },
             requirements,
             hosts,
@@ -428,7 +427,8 @@ pub(crate) mod tests {
 
         let builder = configuration("local-server").await;
         assert_eq!(builder.units[&name("builder")].service, "locket-builder");
-        assert!(configuration("laptop").await.units.is_empty());
+        let mac = configuration("laptop").await;
+        assert_eq!(mac.units[&name("builder")].service, "locket-builder");
 
         let required = flake.required().await.expect("the requirements");
         assert_eq!(required.hosts.len(), 4);
@@ -440,7 +440,7 @@ pub(crate) mod tests {
     }
 
     /// Evaluates `dev-5`'s `configuration.json` of the fixture's `flake` with `module` beside its
-    /// modules and, given `alone`, as the locket's only host, and returns nix's last error line.
+    /// modules and, given `alone`, as the locket's only host, and returns its failed assertions.
     async fn refused(flake: &Flake<'_>, module: &str, alone: bool) -> String {
         let systems = if alone {
             "specialArgs.systems = { dev-5 = extended; };"
@@ -460,8 +460,14 @@ pub(crate) mod tests {
         let Err(nix::Error::Exit { message, .. }) = evaluated else {
             panic!("a refusal, not {evaluated:?}");
         };
-        let start = message.rfind("error: ").expect("nix's error");
-        message[start..].trim_end().to_owned()
+        let (_, failed) = message
+            .split_once("Failed assertions:")
+            .expect("failed assertions");
+        let lines = failed
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty());
+        lines.collect::<Vec<_>>().join("\n")
     }
 
     // A malformed prefix, two units of one service, and an ingress no host implements are each
@@ -474,13 +480,13 @@ pub(crate) mod tests {
         let locket = copied(dir.path());
         let flake = flake(&mut daemon, &locket, dir.path()).await;
         let prefix = r#"{ locket.units.web.append = lib.mkForce [ "Web/" ]; }"#;
-        expect!["error: invalid prefix `Web/` of unit `web`: expected names joined by `/`, each lowercase letters, digits and `-`"].assert_eq(&refused(&flake, prefix, false).await);
+        expect!["- invalid prefix `Web/` of unit `web`: expected names joined by `/`, each lowercase letters, digits and `-`"].assert_eq(&refused(&flake, prefix, false).await);
         let duplicate = r#"{ locket.units.copy.service = "web"; }"#;
-        expect!["error: duplicate unit of service `web`: `copy` and `web`"]
+        expect!["- duplicate unit of service `web`: `copy` and `web`"]
             .assert_eq(&refused(&flake, duplicate, false).await);
         expect![[r#"
-            error: unimplemented ingress of host `dev-5`
-                   help: enable on one host a module that sets `locket.ingress.controller`"#]]
+            - unimplemented ingress of host `dev-5`
+            help: enable on one host a module that sets `locket.ingress.controller`"#]]
         .assert_eq(&refused(&flake, "{ }", true).await);
     }
 }

@@ -10,7 +10,8 @@
     "modules/nixos/firewall.nix",
     "modules/nixos/openssh.nix",
     "modules/nixos/tuning.nix",
-    "modules/web/site.nix"
+    "modules/web/site.nix",
+    "modules/builder/builder.nix"
   ],
   "mounts": {
     "/": {
@@ -88,6 +89,7 @@
   },
   "secrets": {},
   "sources": {
+    "modules/builder/builder.nix": "",
     "modules/default/ssh": "",
     "modules/default/time.nix": "",
     "modules/nixos/firewall.nix": "",
@@ -96,6 +98,12 @@
     "modules/web/site.nix": ""
   },
   "units": {
+    "builder": {
+      "append": [],
+      "read": [],
+      "serves": [],
+      "service": "locket-builder"
+    },
     "web": {
       "append": [
         "web"

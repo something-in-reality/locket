@@ -491,7 +491,6 @@ accounts/                           the `accounts` module's directory, read by i
 | | `nixpkgs`, `nix-darwin`, `relay` | The inputs and the relay |
 | | `state-version` | One per class of host the locket has; a host states none |
 | | `modules` | Modules whose parts' `locket` module states what the locket requires beside its hosts |
-| | `bucket = { <kind> = { .. } }` | The object storage behind the blob store, under the kind of its provider |
 | `[roles]` | `store` | The hosts that hold the log and the blob store; the first holds the log. Every other role is a NixOS option |
 | `[hosts.<host>]` | `system` | Its platform |
 | | `machine = { <kind> = { .. } }` | Where its driver makes it; absent for a machine that exists |
@@ -520,16 +519,18 @@ The options of "What a module states to the core", with these the core adds:
 |---|---|
 | `systemd.services.<service>.secrets.<name> = "credential"` | The unit's `Credential<Unit>`, which the core sets as `locket` of each unit's service, placed at `/run/locket/units/<unit>` |
 | `locket.ingress.controller` | Set by the module that implements every host's ingress, on its host; an ingress while no host sets it is refused |
-| `locket.builder.enable`, `locket.builder.package` | The core's unit `builder`, the service `locket-builder` |
+| `locket.builder.enable`, `locket.builder.package` | The core's unit `builder`, the service `locket-builder`, on NixOS or a Mac; it builds for its host's platform |
 | `locket.secrets.<name>` | A user's secret, `true` or `{ path; }` |
 | `locket.gateway.enable` | The host is the edge: the module `gateway` sets `locket.ingress.controller` and runs the unit `gateway`; see "Gateway" |
 
 `lib.compose` imports every `modules/*/nix/module.nix` of locket's source into every NixOS host
 and hands each module `systems`, every host's system by name. Each host's toplevel links
 `configuration.json` (`build::System`): `units`, `requirements`, `modules`, `users`, `files`,
-`secrets`, `inputs`, `sources`, and on NixOS `mounts` and `persistence`. Evaluating it refuses a
-unit name or prefix out of its grammar, two units of one service, an ingress to a unit the host
-lacks, and an unimplemented ingress.
+`secrets`, `inputs`, `sources`, and on NixOS `mounts` and `persistence`. A refusal is an
+assertion, evaluated by the toplevel and by `configuration.json` alike (`lib.asserts.checkAssertWarn`),
+on either class: a unit name or prefix out of its grammar, two units of one service, an ingress to
+a unit the host lacks, an unimplemented ingress, a host whose platform no builder has, and each
+module's own.
 
 ### Secrets
 

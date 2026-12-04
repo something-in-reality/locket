@@ -1,8 +1,8 @@
 # The fixture locket of `declaration`'s tests and of `build`'s Nix checks: a Mac, `laptop`; its
 # guest `dev-3`, the first store host, which holds the log and enables the fixture's edge, the
 # module that implements ingress; `dev-5`, whose module `web` states a unit, what it requires of
-# the world and its ingress; and `local-server`, of another architecture, the second store host,
-# which builds for the others.
+# the world and its ingress; and `local-server`, of another architecture, the second store host.
+# `laptop`, `dev-5` and `local-server` each build for their platform, through the module `builder`.
 #
 # Each module is a folder of parts, each a `.nix` file or a directory with its `default.nix`.
 # A part of `modules/dev-3` and of `modules/shell`, and `users/dyl`, each hold an own secret in
@@ -18,7 +18,7 @@ store = ["dev-3", "local-server"]
 
 [hosts.laptop]
 system  = "aarch64-darwin"
-modules = ["default", "darwin", "laptop", "inputs", "shell"]
+modules = ["default", "darwin", "laptop", "inputs", "shell", "builder"]
 users   = ["sam", "dyl"]
 
 [hosts.dev-3]
@@ -30,7 +30,7 @@ users       = ["dyl"]
 
 [hosts.dev-5]
 system  = "aarch64-linux"
-modules = ["default", "nixos", "web"]
+modules = ["default", "nixos", "web", "builder"]
 
 [hosts.local-server]
 system  = "x86_64-linux"
