@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use anyhow::{Context as _, Result, anyhow};
 use control::fold::Ref;
+use control::job::Building;
 use control::{Diagnostic, Outcome, Phase, Progresses};
 use identity::{EndpointId, Host, Id, Name};
 use log::{Offset, Record};
@@ -111,20 +112,26 @@ impl Report {
         (lines, (outcome != Outcome::Converging).then_some(outcome))
     }
 
-    /// Returns what `host` is doing: the first line of the newest diagnostic of `heard`, the
-    /// hosts that tell of its way, each store path named by its name alone.
-    fn step(&self, heard: &[EndpointId], diagnostics: &Diagnostics) -> Option<String> {
-        let newest = (heard.iter())
-            .filter_map(|author| diagnostics.get(author))
-            .max_by_key(|record| record.offset)?;
-        let line = newest.payload.message.lines().next()?;
-        Some(line.split(' ').map(stored).collect::<Vec<_>>().join(" "))
-    }
-
     /// Returns the mark of each host's phase.
     fn marks(&self) -> Count {
         self.hosts.values().map(|(_, phase)| phase.into()).collect()
     }
+}
+
+/// Returns what `host` is doing, from `folds` and `diagnostics`: while a builder runs its build,
+/// the newest line of the build's log, and otherwise the first line of the host's newest
+/// diagnostic; each store path named by its name alone.
+fn step(host: Id<Host>, folds: &Ref<'_>, diagnostics: &Diagnostics) -> Option<String> {
+    let line = match folds.build(host) {
+        Some(Building::Running {
+            line: Some(line), ..
+        }) => line,
+        _ => {
+            let newest = diagnostics.get(&EndpointId::from(host))?;
+            newest.payload.message.lines().next()?
+        }
+    };
+    Some(line.split(' ').map(stored).collect::<Vec<_>>().join(" "))
 }
 
 /// Returns `word` with a store path in it named by its name alone, without the store's
@@ -164,12 +171,7 @@ pub async fn follow<I>(
         tokio::try_join!(diagnostics, progresses).context("failed to follow the hosts")?;
     let mut folds = published.folds.clone();
     let mut report = Report::new(published.offset, &published.awaited);
-    let heard: BTreeMap<Name, Vec<EndpointId>> = (published.awaited.iter())
-        .map(|(name, id)| {
-            let heard = published.declaration.heard(*id).map(EndpointId::from);
-            (name.clone(), heard.collect())
-        })
-        .collect();
+    let mut shown = Vec::new();
     let live = Live::new(layout);
     let names: Vec<render::Name> = (published.awaited.keys())
         .map(|name| name.as_str().into())
@@ -202,21 +204,30 @@ pub async fn follow<I>(
             deadline = Instant::now() + QUIET;
         }
         settle(&mut bars, lines);
-        for (host, bar) in &mut bars {
-            let progress = {
-                let borrowed = folds.borrow();
-                let progresses = progresses.borrow();
+        let showing: Vec<_> = (bars.iter_mut())
+            .map(|(host, bar)| {
                 let id = published.awaited[host];
-                borrowed
-                    .progress(&progresses, id)
-                    .map(|record| record.payload.clone())
-            };
-            if let Some(progress) = progress {
-                bar.phase(&render::changing(progress.stage, progress.counts));
-            }
-            if let Some(step) = report.step(&heard[host], &diagnostics.borrow()) {
-                bar.step(&step);
-            }
+                let (phase, step) = {
+                    let borrowed = folds.borrow();
+                    let progress = borrowed.progress(&progresses.borrow(), id);
+                    let phase =
+                        progress.map(|progress| render::changing(progress.stage, progress.counts));
+                    (phase, step(id, &borrowed, &diagnostics.borrow()))
+                };
+                if let Some(phase) = &phase {
+                    bar.phase(phase);
+                }
+                if let Some(step) = &step {
+                    bar.step(step);
+                }
+                (phase, step)
+            })
+            .collect();
+        // A build's progress arrives in its run, in the folds: a change of what a bar shows is
+        // progress heard.
+        if showing != shown {
+            deadline = Instant::now() + QUIET;
+            shown = showing;
         }
         if let Some(outcome) = outcome {
             return Ok(Followed {

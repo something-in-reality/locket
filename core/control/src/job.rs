@@ -13,9 +13,12 @@
 //! outputs' closures or why the build failed. A withdrawn job is not taken, and a builder running
 //! it leaves it.
 //!
+//! While it builds a target it appends `Progress` runs: nix's count of the target's derivations
+//! built and the newest line of its build log, which [`building`] reports of a running build.
+//!
 //! A builder is the core's unit `builder` on a host, Linux or a Mac; it takes jobs of its host's
-//! platform alone, with no emulation, and runs one at a time. A job of a platform no builder has
-//! is refused.
+//! platform alone, with no emulation, and runs as many at once as nix's `max-jobs`. A job of a
+//! platform no builder has is refused.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -28,6 +31,7 @@ use serde::{Deserialize, Serialize};
 use crate::closure::Closure;
 use crate::declaration::Declaration;
 use crate::error::{Error, Result};
+use crate::progress::Counts;
 
 /// A record of the `job` topic, which an operator appends.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,6 +108,15 @@ pub enum State {
         /// The closure of each target's output, in the job's order, or why the build failed.
         result: Result<Vec<Closure>, String>,
     },
+    /// The builder builds a target of the job.
+    Progress {
+        /// The target's index in the job.
+        target: usize,
+        /// The target's derivations built, as nix's `Builds` activity counts them.
+        counts: Counts,
+        /// The newest line of the target's build log.
+        line: Option<String>,
+    },
 }
 
 impl Format for Run {
@@ -162,36 +175,50 @@ pub struct Runs {
     newest: Option<Offset>,
 }
 
-/// One job's run: the builder that took it, and its `Finished` record once appended.
+/// One job's run: the builder that took it, its newest `Progress` record, and its `Finished`
+/// record once appended.
 #[derive(Debug, Clone)]
 pub struct Taken {
     /// The builder's endpoint.
     pub builder: EndpointId,
+    /// The newest `Progress` record the builder appended before it finished.
+    pub progress: Option<Record<Run>>,
     /// The `Finished` record, once the builder appended it.
     pub finished: Option<Record<Run>>,
 }
 
 impl Runs {
-    /// Folds `record` in: the first run of a job names its taker, and the taker's first
-    /// `Finished` its end.
+    /// Folds `record` in: the first run of a job names its taker, the taker's newest `Progress`
+    /// before its first `Finished` how far it has come, and that `Finished` its end.
     pub fn insert(&mut self, record: Record<Run>) {
         self.newest = self.newest.max(Some(record.offset));
         let job = record.payload.job;
-        match &record.payload.state {
-            State::Taken => {
-                self.runs.entry(job).or_insert(Taken {
-                    builder: record.author,
-                    finished: None,
-                });
-            }
-            State::Finished { .. } => {
-                if let Some(taken) = self.runs.get_mut(&job)
-                    && taken.builder == record.author
-                    && taken.finished.is_none()
+        if let State::Taken = record.payload.state {
+            self.runs.entry(job).or_insert(Taken {
+                builder: record.author,
+                progress: None,
+                finished: None,
+            });
+            return;
+        }
+        let Some(taken) = self.runs.get_mut(&job) else {
+            return;
+        };
+        if taken.builder != record.author || taken.finished.is_some() {
+            return;
+        }
+        match record.payload.state {
+            State::Finished { .. } => taken.finished = Some(record),
+            State::Progress { .. } => {
+                if taken
+                    .progress
+                    .as_ref()
+                    .is_none_or(|held| held.offset < record.offset)
                 {
-                    taken.finished = Some(record);
+                    taken.progress = Some(record);
                 }
             }
+            State::Taken => {}
         }
     }
 
@@ -215,7 +242,7 @@ impl Runs {
             State::Finished { log, result } => {
                 Some((*log, result.as_ref().map_or(&[][..], Vec::as_slice)))
             }
-            State::Taken => None,
+            State::Taken | State::Progress { .. } => None,
         })
     }
 
@@ -241,7 +268,8 @@ pub fn next<'a>(
 }
 
 /// Returns whether a builder runs an open job of `platform`, taken and unfinished: a builder
-/// takes one job at a time, so a job of the platform no builder has taken waits for it.
+/// takes a bounded number of jobs at once, so a job of the platform no builder has taken may
+/// wait for it.
 #[must_use]
 pub fn running(jobs: &Jobs, runs: &Runs, platform: Platform) -> bool {
     jobs.submitted.keys().any(|&job| {
@@ -275,6 +303,10 @@ pub enum Building<'a> {
     Running {
         /// The builder's endpoint.
         builder: EndpointId,
+        /// The derivations of the build done, once the builder reports its progress on it.
+        counts: Option<Counts>,
+        /// The newest line of its build log, once the builder reports one.
+        line: Option<&'a str>,
     },
     /// A run built it.
     Built {
@@ -313,9 +345,25 @@ pub fn building<'a>(jobs: &'a Jobs, runs: &'a Runs, drv_path: &StorePath) -> Opt
         let finished = taken.and_then(|taken| taken.finished.as_ref());
         let state = match (taken, finished) {
             (None, _) => Building::Queued,
-            (Some(taken), None) => Building::Running {
-                builder: taken.builder,
-            },
+            (Some(taken), None) => {
+                let progress = taken.progress.as_ref().map(|run| &run.payload.state);
+                match progress {
+                    Some(State::Progress {
+                        target,
+                        counts,
+                        line,
+                    }) if *target == index => Building::Running {
+                        builder: taken.builder,
+                        counts: Some(*counts),
+                        line: line.as_deref(),
+                    },
+                    _ => Building::Running {
+                        builder: taken.builder,
+                        counts: None,
+                        line: None,
+                    },
+                }
+            }
             (Some(_), Some(run)) => match &run.payload.state {
                 State::Finished {
                     result: Ok(closures),
@@ -329,7 +377,7 @@ pub fn building<'a>(jobs: &'a Jobs, runs: &'a Runs, drv_path: &StorePath) -> Opt
                 State::Finished {
                     result: Err(error), ..
                 } => Building::Failed { run, error },
-                State::Taken => continue,
+                State::Taken | State::Progress { .. } => continue,
             },
         };
         newest.get_or_insert(state);
@@ -424,6 +472,71 @@ mod tests {
         assert!(!running(&jobs, &runs, Platform::Aarch64Linux));
         assert_eq!(runs.finished(builder).count(), 1);
         assert_eq!(runs.finished(other).count(), 0);
+    }
+
+    // A running build reports its taker's newest progress on its own target: progress on another
+    // target, another builder's, an older one delivered late, and one after the run finished
+    // tell nothing.
+    #[test]
+    fn a_running_build_reports_its_takers_newest_progress() {
+        let target = |name: &str| {
+            let path = |suffix: &str| {
+                let path = format!("/nix/store/{}-{name}{suffix}", "a".repeat(32));
+                path.parse::<StorePath>().expect("a store path")
+            };
+            Target {
+                derivation: nix::test_utils::derivation(path(".drv"), path("")),
+                closure: Closure::from([0; 32]),
+            }
+        };
+        let (first, second) = (target("first"), target("second"));
+        let mut jobs = Jobs::default();
+        let job = Job::Submitted {
+            platform: Platform::Aarch64Linux,
+            targets: vec![first.clone(), second.clone()],
+        };
+        jobs.insert(record(0, 1, job));
+        let run = |state| Run {
+            job: Offset::from(0),
+            state,
+        };
+        let progress = |target, done| {
+            run(State::Progress {
+                target,
+                counts: Counts { done, total: 4 },
+                line: Some(format!("built {done}")),
+            })
+        };
+        let mut runs = Runs::default();
+        runs.insert(record(1, 7, run(State::Taken)));
+        let reported = |runs: &Runs, target: &Target| match building(
+            &jobs,
+            runs,
+            target.derivation.drv_path(),
+        ) {
+            Some(Building::Running { counts, line, .. }) => {
+                (counts.map(|counts| counts.done), line.map(str::to_owned))
+            }
+            other => panic!("expected a running build: {other:?}"),
+        };
+        assert_eq!(reported(&runs, &second), (None, None));
+
+        runs.insert(record(3, 7, progress(1, 2)));
+        runs.insert(record(2, 7, progress(1, 1)));
+        runs.insert(record(4, 8, progress(1, 3)));
+        assert_eq!(reported(&runs, &second), (Some(2), Some("built 2".into())));
+        assert_eq!(reported(&runs, &first), (None, None));
+
+        let finished = State::Finished {
+            log: Hash::new(b"log"),
+            result: Ok(Vec::new()),
+        };
+        runs.insert(record(5, 7, run(finished)));
+        runs.insert(record(6, 7, progress(1, 4)));
+        let held = runs
+            .get(Offset::from(0))
+            .and_then(|taken| taken.progress.as_ref());
+        assert_eq!(held.map(|run| u64::from(run.offset)), Some(3));
     }
 
     // A job and a run decode from what they encode.

@@ -10,7 +10,9 @@ use serde::{Deserialize, Serialize};
 /// of the `Declaration`, the [`Stage`], and the stage's [`Counts`] when its work is counted.
 ///
 /// The host appends one, the record's author, when its stage changes and at coarse steps within a
-/// stage, best-effort: a deployment never waits for one.
+/// stage, best-effort: a deployment never waits for one. The build's progress is its builder's,
+/// reported in the job's run ([`State::Progress`](crate::job::State::Progress)), which
+/// [`Ref::progress`](crate::fold::Ref::progress) gives at [`Stage::Build`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Progress {
     /// The host whose system it is.
@@ -30,7 +32,7 @@ pub struct Progress {
 #[strum(serialize_all = "lowercase")]
 pub enum Stage {
     /// Building the system from its derivation, counted in derivations built, as nix's `Builds`
-    /// activity counts them.
+    /// activity counts them; the builder's run reports it.
     Build,
     /// Fetching the system's closure into nix's store, counted in bytes of its NARs held.
     Fetch,

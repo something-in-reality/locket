@@ -6,8 +6,8 @@ use std::collections::BTreeSet;
 use control::admission::Admission;
 use control::job::{Building, Job, Jobs, Run, Runs, State, Target};
 use control::{
-    Change, Closure, Counts, Declaration, Folds, Outcome, Phase, Progress, Progresses, Stage,
-    Status, Statuses,
+    Closure, Counts, Declaration, Folds, Outcome, Phase, Progress, Progresses, Stage, Status,
+    Statuses,
 };
 use identity::{EndpointId, Host, Id, Locket, Name};
 use jiff::Timestamp;
@@ -279,7 +279,6 @@ struct Planned {
     change: String,
     system: StorePath,
     awaited: bool,
-    heard: BTreeSet<Name>,
 }
 
 /// How `hosts` stand together after the record at `at`, each toward the system the newest
@@ -300,12 +299,12 @@ struct Progressed {
     host: Vec<HostProgress>,
 }
 
-/// The offset of the `Progress` that tells how far `host`'s way has come, or none.
+/// The stage `host`'s way has reached, or none.
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct HostProgress {
     host: Name,
-    offset: Option<u64>,
+    stage: Option<String>,
 }
 
 /// Returns the result an optional error records.
@@ -558,9 +557,8 @@ fn topology_replays_to_the_known_answer() {
     assert_eq!(topology.providers(), answers.providers);
 }
 
-// `locket deploy` plans each host's change from the newest declaration to the one it appends,
-// waits for each host that changes, is new, or runs another system than its unchanged own, and
-// hears each such host and its builder.
+// `locket deploy` plans each host's change from the newest declaration to the one it appends, and
+// waits for each host that changes, is new, or runs another system than its unchanged own.
 #[test]
 fn plan_replays_to_the_known_answer() {
     let replay = Replay::read();
@@ -577,16 +575,11 @@ fn plan_replays_to_the_known_answer() {
         let plan = declared.plan(newest.as_ref());
         let planned: Vec<_> = plan
             .into_iter()
-            .map(|(host, id, change, system)| {
-                let heard = declared.heard(id).filter(|_| change != Change::Removed);
-                let named = |heard| declared.topology().name(heard).expect("a host").clone();
-                Planned {
-                    host,
-                    change: change.to_string(),
-                    awaited: folds.folds().borrow().awaits(id, change, &system),
-                    system: system.store_path().clone(),
-                    heard: heard.map(named).collect(),
-                }
+            .map(|(host, id, change, system)| Planned {
+                host,
+                change: change.to_string(),
+                awaited: folds.folds().borrow().awaits(id, change, &system),
+                system: system.store_path().clone(),
             })
             .collect();
         assert_eq!(planned, case.host, "{case:?}");
@@ -632,10 +625,9 @@ fn appenders_replay_to_the_known_answer() {
     }
 }
 
-// How far a host's way has come is its furthest `Progress` toward the newest declaration, from the
-// host or its builder, by stage and then offset: a record of an earlier stage appended late, one
-// toward another declaration, and one from another author tell nothing, and a host that runs its
-// system has none.
+// How far a host's way has come is its furthest `Progress` toward the newest declaration, by stage
+// and then offset: a record of an earlier stage appended late, one toward another declaration, and
+// one from another author tell nothing, and a host that runs its system has none.
 #[test]
 fn progress_replays_to_the_known_answer() {
     let replay = Replay::read();
@@ -653,7 +645,7 @@ fn progress_replays_to_the_known_answer() {
                 let progress = folds.progress(&folded.progresses, hosts[&expected.host]);
                 HostProgress {
                     host: expected.host.clone(),
-                    offset: progress.map(|record| u64::from(record.offset)),
+                    stage: progress.map(|progress| progress.stage.to_string()),
                 }
             })
             .collect();

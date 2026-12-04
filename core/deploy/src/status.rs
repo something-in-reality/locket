@@ -1,8 +1,8 @@
 //! [`run`]: `locket status`, one line per host the newest `Declaration` names, in columns: a
 //! margin that marks this machine, the host's [`Mark`], its name, the kind of its machine, its
 //! roles, and its state. A host that runs the declared system shows the age of its `Status`; one
-//! on its way shows a [`changing`] bar of the four [`Stage`]s at the stage and counts its
-//! `Progress` reports; one that failed shows the bar stopped at the failed stage and its error;
+//! on its way shows a [`changing`] bar of the four [`Stage`]s at the stage and counts its build's
+//! run or its `Progress` reports; one that failed shows the bar stopped at the failed stage and its error;
 //! one that never reported shows why. `--long` adds the system and the description under each
 //! host, and `--watch` redraws the table as records arrive.
 //!
@@ -22,7 +22,7 @@ use anyhow::{Context as _, Result, anyhow};
 use control::fold::Ref;
 use control::{Counts, Failure, Folds, Phase, Progresses, Stage};
 use declaration::Locket;
-use identity::{EndpointId, Host, Id, Name};
+use identity::{Host, Id, Name};
 use jiff::Timestamp;
 
 use crate::evaluate::EXISTING;
@@ -53,8 +53,8 @@ fn row(
     (now, long): (Timestamp, bool),
 ) -> Row {
     let running = folds.running(id);
-    let record = folds.progress(progresses, id);
-    let reported = |least: Stage| match record.map(|record| &record.payload) {
+    let progress = folds.progress(progresses, id);
+    let reported = |least: Stage| match &progress {
         Some(progress) if progress.stage >= least => (progress.stage, progress.counts),
         _ => (least, None),
     };
@@ -73,23 +73,22 @@ fn row(
             (Mark::Changing, changing(stage, counts))
         }
         Some(Phase::Failed(failure)) => {
-            let (failed, cause) = match &failure {
-                Failure::Build(cause) => (Stage::Build, cause),
-                Failure::Switch(cause) => (Stage::Switch, cause),
+            // A switch fails at the stage the host reported, a build at its own.
+            let ((stage, counts), cause) = match &failure {
+                Failure::Build(cause) => ((Stage::Build, None), cause),
+                Failure::Switch(cause) => {
+                    let stopped = progress
+                        .as_ref()
+                        .map(|progress| (progress.stage, progress.counts));
+                    (stopped.unwrap_or((Stage::Switch, None)), cause)
+                }
             };
-            // A switch fails at the stage the host reported; a build at the one its builder did.
-            let stopped = record.filter(|record| {
-                matches!(failure, Failure::Build(_)) || record.author == EndpointId::from(id)
-            });
-            let (stage, counts) = stopped.map_or((failed, None), |record| {
-                (record.payload.stage, record.payload.counts)
-            });
             let fraction = counts.as_ref().and_then(Counts::fraction);
             let cause = cause.lines().next().unwrap_or_default();
             let bar = bar(stage, fraction, true);
             (Mark::Failed, format!("{bar}  error: {cause}"))
         }
-        Some(Phase::Pending | Phase::Building) if running.is_some() => {
+        Some(Phase::Pending | Phase::Building) if running.is_some() || progress.is_some() => {
             let (stage, counts) = reported(Stage::Build);
             (Mark::Changing, changing(stage, counts))
         }

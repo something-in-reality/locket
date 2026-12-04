@@ -19,6 +19,8 @@ in
       wantedBy = [ "multi-user.target" ];
       after = [ "network.target" ];
       startLimitIntervalSec = 0;
+      # `nix config show`, which reads the `max-jobs` that bounds the jobs it runs at once.
+      path = [ config.nix.package ];
       serviceConfig = {
         ExecStart = lib.getExe' cfg.package "locket-builder";
         User = "locket-builder";

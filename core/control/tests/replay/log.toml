@@ -655,8 +655,7 @@ topic = "weights"
 appends = false
 
 # What `locket deploy` plans: each host's change from the declaration at `newest` to the one at
-# `declared`, whether it waits for the host after the record at `at`, and the hosts it hears of
-# it: the host and the hosts of its platform's builders.
+# `declared`, and whether it waits for the host after the record at `at`.
 [[plan]]
 at = 0
 declared = 0
@@ -666,35 +665,30 @@ host = "dev-1"
 change = "new"
 system = "/nix/store/dddddddddddddddddddddddddddddddd-nixos-system-dev-1-26.11"
 awaited = true
-heard = ["dev-1", "server"]
 
 [[plan.host]]
 host = "dev-2"
 change = "new"
 system = "/nix/store/cccccccccccccccccccccccccccccccc-nixos-system-dev-2-26.11"
 awaited = true
-heard = ["dev-2", "server"]
 
 [[plan.host]]
 host = "dev-3"
 change = "new"
 system = "/nix/store/11111111111111111111111111111111-nixos-system-dev-3-26.11"
 awaited = true
-heard = ["dev-3", "server"]
 
 [[plan.host]]
 host = "laptop"
 change = "new"
 system = "/nix/store/llllllllllllllllllllllllllllllll-darwin-system-26.11"
 awaited = true
-heard = ["laptop"]
 
 [[plan.host]]
 host = "server"
 change = "new"
 system = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-server-26.11"
 awaited = true
-heard = ["server"]
 
 [[plan]]
 at = 12
@@ -706,35 +700,30 @@ host = "dev-1"
 change = "unchanged"
 system = "/nix/store/dddddddddddddddddddddddddddddddd-nixos-system-dev-1-26.11"
 awaited = false
-heard = ["dev-1", "server"]
 
 [[plan.host]]
 host = "dev-2"
 change = "removed"
 system = "/nix/store/cccccccccccccccccccccccccccccccc-nixos-system-dev-2-26.11"
 awaited = false
-heard = []
 
 [[plan.host]]
 host = "dev-3"
 change = "changes"
 system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
 awaited = true
-heard = ["dev-1", "dev-3", "server"]
 
 [[plan.host]]
 host = "laptop"
 change = "changes"
 system = "/nix/store/mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm-darwin-system-26.11"
 awaited = true
-heard = ["laptop"]
 
 [[plan.host]]
 host = "server"
 change = "unchanged"
 system = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-server-26.11"
 awaited = false
-heard = ["dev-1", "server"]
 
 # How the hosts `locket deploy` waits for stand together after the record at `at`.
 [[outcome]]
@@ -757,20 +746,20 @@ at = 21
 hosts = ["dev-3", "laptop"]
 outcome = "Failed"
 
-# The `Progress` that tells how far each host's way has come after the record at `at`.
+# The stage each host's way has reached after the record at `at`, by its furthest `Progress`.
 [[progressed]]
 at = 34
 
 [[progressed.host]]
 host = "dev-1"
-offset = 32
+stage = "fetch"
 
 [[progressed.host]]
 host = "dev-3"
 
 [[progressed.host]]
 host = "laptop"
-offset = 30
+stage = "switch"
 
 [[progressed.host]]
 host = "server"

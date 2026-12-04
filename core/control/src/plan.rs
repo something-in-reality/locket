@@ -1,9 +1,9 @@
 //! What `locket deploy` plans and reports.
 //!
 //! [`Declaration::plan`] gives each host's [`Change`] from the newest `Declaration` to the one
-//! `deploy` appends; [`Ref::awaits`] the hosts `deploy` then waits for; [`Declaration::heard`] the
-//! hosts whose diagnostics it hears. [`Ref::phase`] reads a host's [`Phase`] from the folds, and
-//! an [`Outcome`] combines the phases of the hosts `deploy` waits for.
+//! `deploy` appends; [`Ref::awaits`] the hosts `deploy` then waits for. [`Ref::phase`] reads a
+//! host's [`Phase`] from the folds, and an [`Outcome`] combines the phases of the hosts `deploy`
+//! waits for.
 
 use std::fmt;
 
@@ -73,19 +73,6 @@ impl Declaration {
     fn systems(&self) -> impl Iterator<Item = (&Name, Id<Host>, System)> {
         let hosts = self.topology().hosts().iter();
         hosts.filter_map(|(name, &host)| Some((name, host, self.build(host)?.system())))
-    }
-
-    /// Returns the hosts whose diagnostics tell of `host`'s way to its system: the host, and the
-    /// hosts whose builders build for its platform.
-    pub fn heard(&self, host: Id<Host>) -> impl Iterator<Item = Id<Host>> {
-        let platform = self.build(host).map(|build| build.platform);
-        let builders = platform
-            .into_iter()
-            .flat_map(|platform| self.builders(platform));
-        let builders = builders
-            .map(|unit| unit.host)
-            .filter(move |builder| *builder != host);
-        std::iter::once(host).chain(builders)
     }
 }
 

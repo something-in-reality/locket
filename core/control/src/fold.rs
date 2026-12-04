@@ -331,24 +331,30 @@ impl Ref<'_> {
     }
 
     /// Returns how far `host`'s way to the system the newest `Declaration` names for it has come:
-    /// its furthest `Progress` toward that declaration ([`Progresses::get`]), until its newest
-    /// successful `Status` names the system.
+    /// while a builder runs its build, the build's counts as the run reports them
+    /// ([`Building::Running`]); otherwise its furthest `Progress` toward that declaration
+    /// ([`Progresses::get`]); none once its newest successful `Status` names the system.
     ///
-    /// A `Progress` toward an older declaration is ignored. A failed build or switch leaves the
-    /// `Progress` of the stage it stopped at.
+    /// A `Progress` toward an older declaration is ignored. A failed switch leaves the `Progress`
+    /// of the stage it stopped at.
     #[must_use]
-    pub fn progress<'p>(
-        &self,
-        progresses: &'p Progresses,
-        host: Id<Host>,
-    ) -> Option<&'p Record<Progress>> {
+    pub fn progress(&self, progresses: &Progresses, host: Id<Host>) -> Option<Progress> {
         let declaration = self.declaration()?;
         let system = declaration.payload.build(host)?.system();
         let runs = self.running(host);
         if runs.is_some_and(|status| status.payload.system == system) {
             return None;
         }
-        progresses.get(declaration, host)
+        if let Some(Building::Running { counts, .. }) = self.build(host) {
+            return Some(Progress {
+                host,
+                declaration: declaration.offset,
+                stage: Stage::Build,
+                counts,
+            });
+        }
+        let reported = progresses.get(declaration, host);
+        reported.map(|record| record.payload.clone())
     }
 
     /// Returns `host`'s newest successful `Status`: the system it runs.
