@@ -456,9 +456,11 @@ core/provider/      Requirements, Required, Provider and Driver, Existing; `Imag
 core/declaration/   the locket's file, the tree walk, secrets, accounts/ handed over
 core/build/         the generated flake, evaluation, each host's configuration.json, images
 core/build/nix/     lib.compose, lib.locket, lib.outputs, lib.modules, the core's options, the NixOS and darwin modules
+core/deploy/        `diff` and `deploy`, a module a stage: evaluate, provide, observe, plan, create, publish, follow, render; `status` and build jobs
 modules/gateway/    `locket-gateway`, the unit `gateway`: the edge, HTTPS by ACME and TCP by name or port, and the forwarder to a host's loopback ports
 modules/hypervisor/ the driver `hypervisor` of guests on a Mac; a guest's NixOS module and its Mac's darwin module
 modules/runner/     `locket-runner`, the unit `runner`: the host's apps, WASI components, in one wasmtime engine over its client; `template/`, the app a person starts from
+bin/locket/         `locket`, the operator's program: its commands, and the providers and drivers its features link
 bin/launcher/       `Locket`, launchd's daemon on a Mac: runs the process, forwards SIGTERM; TCC names it
 nix/                locket's packages, checks and development shell
 ```
@@ -535,7 +537,7 @@ The options of "What a module states to the core", with these the core adds:
 | `systemd.services.<service>.secrets.<name> = "credential"` | The unit's `Credential<Unit>`, which the core sets as `locket` of each unit's service, placed at `/run/locket/units/<unit>` |
 | `locket.ingress.controller` | Set by the module that implements every host's ingress, on its host; an ingress while no host sets it is refused |
 | `locket.builder.enable`, `locket.builder.package` | The core's unit `builder`, the service `locket-builder`, on NixOS or a Mac; it builds for its host's platform |
-| `locket.requires.records.*.value = { public-key = "<name>"; }` | A record of the public key of the host's `ed25519` secret `<name>`, as a DKIM record publishes it (`provider::Value::PublicKey`); `build::Flake::required` derives the key into `provider::Host::public_keys`, and the provider writes the record's text |
+| `locket.requires.records.*.value = { public-key = "<name>"; }` | A record of the public key of the host's `ed25519` secret `<name>`, as a DKIM record publishes it (`provider::Value::PublicKey`); `build::required` derives the key into `provider::Host::public_keys`, and the provider writes the record's text |
 | `locket.secrets.<name>` | A user's secret, `true` or `{ path; }` |
 | `locket.gateway.enable` | The host is the edge: the module `gateway` sets `locket.ingress.controller` and runs the unit `gateway`; see "Gateway" |
 
@@ -666,33 +668,48 @@ runs; the next `deploy` brings them forward.
 
 ## Deploy
 
-### By pull
+### Stages
+
+`deploy` and `diff` are one pipeline (`deploy::Deploy`), a module of `core/deploy` a stage, over
+the providers and drivers `bin/locket` links (`deploy::Linked`) and the locket's evaluation
+(`build::Evaluate`):
+
+| Stage | Does |
+|---|---|
+| `evaluate` | Each host's system and the requirements (`deploy::Declared`) |
+| `provide` | Each provider's plan against the requirements (`deploy::Provided`) |
+| `observe` | The log's folds, the systems the newest `Declaration` names, and each host's machine through its kind's driver; a driver's `Unreachable` is a machine that exists elsewhere (`deploy::Observed`) |
+| `plan` | Pure: one line per host against the newest `Declaration`, and the refusals (`deploy::Plan::new`) |
+| `create` | The images of absent machines, then each made by its driver |
+| `publish` | The `Declaration`, its closures held by a store host, the unbuilt systems as jobs |
+| `follow` | Each host's phase until it runs its system, fails, or `deploy::QUIET` passes |
+| `render` | The plan, the live table and the summary |
 
 1. `deploy` plans and prints what `diff` prints. It asks once on the terminal when something
    changes; `-y` skips the question, and with no terminal and no `-y` it is refused. A plan that
    reboots a host asks under `-y` too, unless `--reboot` is given.
-2. It builds what the machine running it builds, before anything changes: its Mac's system, and
-   the images of the machines it creates.
-3. It creates absent machines. A request naming a service account it has just made is sent
-   again, for up to a minute, while Google's other APIs refuse the account as nonexistent
-   (`provision::http::SETTLING`). A
-   store host whose instance it created, replaced or set is asked again every 2 seconds, for up
-   to `deploy::QUIET`, while it does not answer.
-4. It publishes: appends the `Declaration` and serves each derivation's closure until a store
-   host holds it.
-5. It submits each host's system no job has built as a `Job` per platform; a builder of the
-   platform, the core's unit `builder`, takes it, installs the derivation closure, builds, and
-   appends its `Run`. `deploy` refuses a `Declaration` with a host whose platform no builder
-   has (`control::Error::Unbuildable`).
-6. A host installs its system's closure, switches, and appends a `Status`.
+2. Refusals are `deploy::Refusal`, before anything changes: a requirement no linked provider
+   satisfies and a machine kind no linked driver makes, each naming its cargo feature; a log
+   moved to a host that held none of it; a relay other than the newest `Declaration`'s.
+3. It applies each provider's plan, observes the machines again, builds the images of the
+   absent ones and creates them.
+4. It publishes: appends the `Declaration` conditional on the newest one it planned against
+   (`Refusal::Superseded` otherwise), serves each closure until a store host holds it, and submits
+   each system no job has built as a `Job` per platform. A store host of a machine it changed is
+   asked again every 2 seconds, for up to `deploy::QUIET`, while it does not answer.
+5. A builder of the platform takes the job and appends its `Run`; each host installs its
+   system's closure, switches, and appends a `Status`, which `follow` reads.
 
 - A closure is one iroh-blobs hash sequence, verified by BLAKE3. One path installs it: the blob
   protocol (`blob::ALPN`) from the providers, the closure's producer among them, into a store
   host's blob store and from there into nix's store. Any other host, and a store host whose blob
   store holds a closure whole but fails to read a blob (a data file lost under it), installs
   straight into nix's store.
-- Each appends a `Progress`, best-effort (`daemon`), which `status` shows until the host's
+- Each host appends a `Progress`, best-effort (`daemon`), which `status` shows until the host's
   `Status` names its system.
+- The operator connects with the admission handshake: a fresh key signed by the locket's
+  (`control::admission::operator`), bound on the relay and store hosts of the locket's
+  membership (`deploy::Reach`).
 
 ### The tool deploys itself
 
@@ -826,11 +843,11 @@ whether it is the edge is whether `Config::edge` resolves to its own unit (`gate
 
 ## Commands
 
-`deploy`, `diff`, `status`, `ssh`, `new`, `seal`, `key`, `update`, `build`, `logs` and `cost`:
-flat, with `-C <DIR>` the one option. A command takes a locket as an argument where one is
-needed (`ssh` as `<locket>/<host>` when a host's name is not unique on the chain). The plumbing a
-unit or host runs (`log`, `daemon`, `switch`, `sshd`, `token`) is hidden and listed by
-`locket help --all`.
+`deploy`, `diff`, `status`, `ssh`, `build`, `logs`, `new`, `seal`, `key` and `update`: flat, with
+`-C <DIR>` the one option. A command takes a locket as an argument where one is needed (`ssh` as
+`<locket>/<host>` when a host's name is not unique on the chain). `bin/locket/src/modules.rs` links
+each module's providers and drivers by its cargo feature, each line marked `# module`; `cost`
+comes with `accounts`. A host's programs are their own binaries.
 
 ## Not built
 
