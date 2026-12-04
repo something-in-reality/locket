@@ -1,1 +1,0 @@
-{ darwin.networking.computerName = "laptop"; }

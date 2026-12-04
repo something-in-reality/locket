@@ -37,7 +37,7 @@
           pkgs.cargo-nextest
           pkgs.sccache
         ];
-        env = workspace.componentEnv // {
+        env = {
           LOCKET_OPENSSH = openssh;
           RUSTC_WRAPPER = lib.getExe pkgs.sccache;
           CARGO_INCREMENTAL = "0";
@@ -69,8 +69,6 @@
           enable = true;
           package = craneLib.rustfmt;
         };
-        # The declaration crate's fixture: its bytes are hashed into the lock committed beside it.
-        settings.global.excludes = [ "core/declaration/tests/fixture/**" ];
       };
     };
 }

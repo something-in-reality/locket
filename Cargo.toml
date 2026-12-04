@@ -3,10 +3,7 @@ resolver = "3"
 members = [
   "core/*",
   "bin/launcher",
-  "bin/locket",
 ]
-# The app template is a crate of its own, built for `wasm32-wasip3`.
-exclude = ["core/app/template"]
 
 [workspace.package]
 edition = "2024"
@@ -37,20 +34,7 @@ private_intra_doc_links = "warn"
 all = { level = "warn", priority = -1 }
 
 [workspace.dependencies]
-app = { path = "core/app" }
-build = { path = "core/build" }
-closure = { path = "core/closure" }
-daemon = { path = "core/daemon" }
-declaration = { path = "core/declaration" }
-deploy = { path = "core/deploy" }
-gateway = { path = "core/gateway" }
 identity = { path = "core/identity" }
-log = { path = "core/log" }
-nix = { path = "core/nix" }
-object = { path = "core/object" }
-protocol = { path = "core/protocol" }
-provision = { path = "core/provision" }
-ssh = { path = "core/ssh" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The paths of a deserialized value that its type does not read.
@@ -58,27 +42,11 @@ serde_json = "1"
 serde_with = "3"
 # A string-valued enum's spellings, stated once on its variants.
 strum = { version = "0.28", features = ["derive"] }
-# A size as a person writes one, `12GiB`, read into bytes.
-bytesize = { version = "2.3", features = ["serde"] }
-toml = "1.2.1"
-# Nix's syntax tree: an app's file, `apps/<app>.nix`, read as the plain attribute set it is.
-rnix = "0.15"
-# A secret in memory, redacted from `Debug` and zeroed on drop: a provider's opened token.
-secrecy = "0.10"
 # Compile-fail tests: programs the types refuse, with the compiler's message recorded.
 trybuild = "1"
-anyhow = "1"
 # ANSI styling stripped from text; a binary enables `auto`, which strips it where the stream is no
 # terminal or `NO_COLOR` is set.
 anstream = { version = "1", default-features = false }
-# ANSI styles: colours and effects, written as escape codes.
-anstyle = "1"
-# The width of the terminal standard output is, which output is cut and wrapped to.
-terminal_size = "0.4"
-# A line read from the terminal without echo: a secret typed at `seal`'s prompt.
-rpassword = "7"
-# The live lines `deploy` redraws on a terminal while hosts build and switch.
-indicatif = "0.18"
 # The derive behind every crate's one `Error`: `#[from]`, `#[source]` and the
 # `Display` line, with the chain left to `std::error::Error`.
 thiserror = "2"
@@ -87,16 +55,9 @@ thiserror = "2"
 fs-err = "3"
 hex = "0.4"
 getrandom = "0.4"
-# `.gitignore` semantics over a directory walk: the infrastructure directory as `locket` reads it.
-ignore = "0.4"
 # The root key as words: BIP-39 English, 24 words with the checksum.
 bip39 = { version = "3", features = ["zeroize"] }
 base64 = "0.23"
-# The ESP's FAT filesystem, read and written in place. `chrono` off: every entry carries the DOS
-# epoch, so equal inputs write equal bytes.
-fatfs = { version = "0.3.6", default-features = false, features = ["std", "alloc"] }
-# One partition of a disk image as a stream, the volume fatfs reads.
-fscommon = "0.1"
 # A file's copy-on-write clone, `clonefile` on APFS and `FICLONE` on Linux, or else its copy.
 reflink-copy = "0.1.33"
 blake3 = "1"
@@ -119,8 +80,6 @@ cmac = { version = "0.8", features = ["zeroize"] }
 # The encoding of every persisted locket format.
 postcard = { version = "1", default-features = false }
 proptest = "1"
-# Inline snapshots of the text that is a contract: `UPDATE_EXPECT=1` rewrites them.
-expect-test = "1"
 tempfile = "3"
 iroh-base = { version = "1.4.1", features = ["key"] }
 # QUIC endpoints. TLS is rustls on aws-lc-rs, the one provider of the tree.
@@ -133,34 +92,12 @@ iroh = { version = "1.4.1", default-features = false, features = [
 # The blob store: blobs and hash sequences, verified as they stream. `fs-store` is object's, the
 # store on disk. `rpc`, its store over noq, is off: it pulls noq's default provider, ring.
 iroh-blobs = { version = "0.105.0", default-features = false }
-# The verified chunks of a blob iroh-blobs streams, as its own get requests yield them.
-bao-tree = "0.17"
 # The log's protocol: typed requests and streams, in process or over an iroh connection.
 irpc = "1.0"
 # The log's store: one keyspace per topic, and a write batch synced once per group of appends.
 fjall = "3.1"
-# The waits of a reconnecting client and of a failed reconcile: exponential, with a cap.
-backon = { version = "1.6", default-features = false, features = ["std", "tokio-sleep"] }
 # A record's time, the log's clock at append.
 jiff = { version = "1.0", features = ["serde"] }
-# The version of locket a host reports in its `Status`.
-semver = { version = "1", features = ["serde"] }
-# A service's events, to systemd's journal.
-tracing-journald = "0.3"
-# A service's readiness, to systemd.
-sd-notify = "0.5"
-# The journal, read through libsystemd's sd-journal.
-systemd = { version = "0.11.1", default-features = false, features = ["journal"] }
-# systemd's manager over D-Bus: the proxies of its interfaces, generated from systemd's own.
-zbus_systemd = { version = "0.26201", features = ["systemd1", "zbus-async-tokio"] }
-# The D-Bus connection those proxies use, on tokio.
-zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] }
-# A unix user's and group's ids, by name.
-uzers = { version = "0.12", default-features = false }
-# A service binary's command line.
-clap = { version = "4", features = ["derive", "env"] }
-# A command line's shell completions, computed by the program itself from `COMPLETE=<shell>`.
-clap_complete = { version = "4.6", features = ["unstable-dynamic"] }
 # The free space of the disk a blob store fetches onto.
 rustix = { version = "1", features = ["fs"] }
 # A word quoted for a POSIX shell.
@@ -176,53 +113,8 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 zeroize = { version = "1", features = ["serde"] }
 futures-util = "0.3"
-# The runtime apps run in: components with the async ABI, compiled by Cranelift, instantiated from
-# the pooling allocator. Pinned: WASI 0.3's host side is experimental, and each upgrade is a step.
-wasmtime = { version = "=51.0.0", default-features = false, features = [
-  "async",
-  "component-model",
-  "component-model-async",
-  "cranelift",
-  "parallel-compilation",
-  "pooling-allocator",
-  "runtime",
-  "std",
-] }
-# WASI 0.3's clocks, random and cli, as an app imports them.
-wasmtime-wasi = { version = "=51.0.0", default-features = false, features = ["p3"] }
-# WASI 0.3's http: the `service` world an app exports, and the worker that serves it.
-wasmtime-wasi-http = { version = "=51.0.0", default-features = false, features = [
-  "component-model-async",
-  "p3",
-] }
-# An HTTP request and response, and their bodies, as hyper and wasmtime-wasi-http pass them.
-http = "1"
-http-body = "1"
-# HTTP/1.1 and HTTP/2: the gateway's server on ports 80 and 443, and HTTP/1.1 over an iroh stream
-# to the host that runs an app.
-hyper = { version = "1.12", features = ["client", "server", "http1", "http2"] }
-# hyper's server for both versions by what a connection speaks, on tokio.
-hyper-util = { version = "0.1.21", features = ["tokio", "server-auto", "http1", "http2"] }
 # TLS on aws-lc-rs, the one provider of the tree, which offers ML-KEM: `identity::tls` builds it.
 rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
-# The gateway's certificates: ACME with TLS-ALPN-01 on port 443, kept in a directory as a cache.
-# The PROXY protocol, version 2, in front of a connection the gateway forwards; Stalwart reads it
-# with the same crate.
-proxy-header = { version = "0.1", features = ["tokio"] }
-tokio-rustls-acme = { version = "0.11", default-features = false, features = [
-  "tls-aws-lc-rs",
-  "tls-webpki-roots",
-] }
-# One cached iroh connection per host the gateway forwards to.
-iroh-util = "0.7"
-http-body-util = "0.1"
-pin-project-lite = "0.2"
-# A component written as text, compiled for a test.
-wat = "1.263"
-# A component encoded from a WIT world, for a test.
-wit-component = { version = "0.263", features = ["dummy-module"] }
-wit-parser = "0.263"
 tokio-util = { version = "0.7", features = ["io", "io-util"] }
 bytes = "1"
 url = { version = "2", features = ["serde"] }

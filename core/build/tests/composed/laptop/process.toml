@@ -1,6 +1,0 @@
-roles = []
-users = ["sam", "dyl"]
-
-[secrets.services]
-
-[secrets.users.dyl]
