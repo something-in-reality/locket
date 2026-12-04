@@ -1,6 +1,9 @@
-//! The locket's accounts at Cloudflare, GitHub, Google Cloud and Resend: [`Accounts`], the
-//! [`Provider`](provider::Provider) that holds them to what the locket requires, and
-//! [`Compute`], the [`Driver`](provider::Driver) of the machines of kind `google-cloud`.
+//! The locket's accounts at Cloudflare, GitHub, Google Cloud and Resend.
+//!
+//! [`Accounts`] is the [`Provider`](provider::Provider) that holds every account of `accounts/`
+//! to what the locket requires; [`Accounts::open`] reads the directory and opens each provider's
+//! token. [`Compute`] is the [`Driver`](provider::Driver) of the machines of kind `google-cloud`,
+//! and [`Costs`] what they cost.
 //!
 //! # Files
 //!
@@ -17,39 +20,25 @@
 //! └── resend/<team>.toml                  # a team: its sending domains
 //! ```
 //!
-//! An account's file is its provider's grammar ([`cloudflare`], [`github`], [`google_cloud`],
-//! [`resend`]), and states what is declared of the account and is no host's requirement: a zone's
-//! settings, an organization and its repositories, a team's domains. A file that breaks it is
-//! refused, naming the file ([`Error`]).
+//! An account's file is its provider's grammar and states what the account holds of its own: a
+//! zone's settings, an organization and its repositories, a team's domains. A file that breaks it
+//! is refused, naming the file ([`Error`]).
 //!
-//! # From requirements to objects
+//! # Modules
 //!
-//! What the locket requires ([`provider::Required`]) becomes objects by one mapping:
+//! `locket` maps what the locket requires onto objects: a name to an address record of its host's
+//! address, a record to a record in the zone that holds it, a host's ports to its instance's
+//! firewall rule, and a host's bucket to a Cloud Storage bucket and the workload identity that
+//! writes it. A requirement no account holds is left out of the plan's `satisfies`, with a note
+//! saying why.
 //!
-//! | Requirement | Objects |
-//! |---|---|
-//! | A host's name | An address record of the host's address, in the zone that holds the name; the host's address is a Compute Engine static address, so the host's machine is of kind `google-cloud` |
-//! | A record | The record, in the zone that holds its name |
-//! | A host's ports | The firewall rule of the host's instance |
-//! | A host's bucket | A Cloud Storage bucket, `<project>-<locket>-<host>-<name>`, written by the federated principal `<host>-<name>` of the locket's workload identity pool, which admits a token the host's P-256 key of the bucket's name signs |
-//! | The locket's bucket, `[locket] bucket = { google-cloud = { project } }` | The bucket `<project>-<locket>`, written by the service account its store hosts' instances run as |
-//!
-//! The project of a host's bucket is the locket's bucket's, else the one project `accounts/`
-//! declares. A host's machine of kind `google-cloud` adds its network, address, firewall rule,
-//! snapshot schedule and instance to its project. A record is marked as its locket's and the
-//! host's that requires it, `locket <id> <host>`, or the locket's, `locket <id>`, by its comment;
-//! each Resend domain adds the records Resend lists of it to its zone. A requirement no account
-//! holds is left out of the plan's `satisfies`, with a note saying why; two hosts requiring one
-//! name, or a record at a name another host requires, are refused.
-//!
-//! # Plan and apply
-//!
-//! Each provider's kinds of object are read, planned and changed by one engine: what is
-//! declared is made, and what the locket made and nothing declares is removed, retired or kept
-//! as its kind says. An object is keyed by what the declaration states of it, so planning again
-//! after an interrupted apply finds what the apply made. A plan whose account fails to read fails
-//! whole; in an apply a failed change stops the later changes of its kind and of each kind after
-//! it in its account, and the other accounts go on.
+//! `engine` reads, plans and applies every provider's objects over typed kinds: what is declared
+//! is made, and what the locket made and nothing declares is removed, retired or kept as its kind
+//! says. A plan whose account fails to read fails whole; in an apply a failed change stops the
+//! later changes of its kind and of each kind after it in its account, and the other accounts go
+//! on. `cloudflare`, `github`,
+//! `google_cloud` and `resend` are each a provider's grammar, client and kinds; `http` holds what
+//! their clients share, and [`Failure`].
 //!
 //! # Examples
 //!

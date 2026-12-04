@@ -151,8 +151,9 @@ impl ProtocolHandler for Server {
 
 /// Returns the `sshd_config` of a server in `directory`.
 ///
-/// It admits `users` by the authorized user key alone and accepts `COLORTERM`. With `root` it also admits root and opens each session
-/// through PAM. Paths are quoted, as they may hold a space.
+/// It admits `users` by the authorized user key alone and accepts `COLORTERM`; with `root` it
+/// also admits root and opens each session through PAM. Paths are quoted, as they may hold a
+/// space.
 fn sshd_config(directory: &Path, users: &[UserName], root: bool) -> String {
     let allowed = root
         .then_some("root")

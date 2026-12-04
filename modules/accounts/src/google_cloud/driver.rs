@@ -24,7 +24,7 @@ const SSH: u16 = 22;
 /// the project, zone and machine type its [`Machine`](super::Machine) table states.
 ///
 /// [`Driver::plan`] reads the instances the locket's mark carries in every project of
-/// `accounts/google-cloud/` ([`Instance`]'s list): a host's absent instance is created, one that
+/// `accounts/google-cloud/` (the instance kind's list): a host's absent instance is created, one that
 /// differs from its table is set in place or, where Compute cannot set the difference, replaced,
 /// and the instance of a host the locket no longer has is deleted, its disks with it.
 /// [`Driver::apply`] makes the instance from the host's image, kept in the project as

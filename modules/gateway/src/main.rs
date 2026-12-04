@@ -1,6 +1,5 @@
-//! `locket-gateway <configuration>`: the unit `gateway`, the edge or a forwarder by its
-//! configuration (`gateway::Gateway`). systemd passes its credential, `locket`, and its state
-//! directory, which holds the edge's certificates.
+//! `locket-gateway <configuration>`: the unit `gateway` ([`gateway::Gateway`]). systemd passes
+//! its credential, `locket`, and its state directory, which holds the edge's certificates.
 
 use std::collections::BTreeMap;
 use std::net::Ipv6Addr;
@@ -28,7 +27,7 @@ enum Error {
     Bind {
         /// The port.
         port: u16,
-        /// What binding failed at.
+        /// The I/O error.
         source: std::io::Error,
     },
     /// The gateway cannot start.
@@ -54,8 +53,8 @@ async fn main() -> ExitCode {
     }
 }
 
-/// Reads the configuration, binds the edge's ports on every address, and serves, connecting the
-/// unit, until the unit is no longer declared.
+/// Reads the configuration, binds the edge's ports on every address, and serves until the unit
+/// is no longer declared.
 async fn run() -> Result<(), Error> {
     let mut arguments = std::env::args_os().skip(1);
     let (Some(path), None) = (arguments.next(), arguments.next()) else {

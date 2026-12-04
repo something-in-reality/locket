@@ -1,5 +1,16 @@
 //! An app's watcher: each entry of a bucket it watches handed to its `wasi:keyvalue/watcher`, in
 //! order, one at a time, its writes committed with the entry's position.
+//!
+//! The entries a watcher writes to buckets while it handles an entry are committed with the entry's
+//! position in one batch, or not at all. The position is the entry of key `<topic>` in the app's
+//! own topic `<app>`, which no bucket names. A handler that traps, or whose `increment` read a
+//! value another writer changed before the commit, is handed the entry again, as is the entry being
+//! handled when the runner stops. Its writes to a container are committed as it makes them.
+//!
+//! A commit whose answer the log loses is not known to have failed: after a backoff the watcher
+//! reads its position again from its fold of `<app>`. An entry whose batch the log stored but
+//! the fold has not yet received is handed again and its writes committed a second time, each
+//! `increment` adding again.
 
 use std::sync::Arc;
 use std::time::Duration;

@@ -1,22 +1,21 @@
 //! [`Systemd`]: a NixOS host's [`Platform`] under systemd.
 //!
-//! The process reports what the host's boot and its last switch left ([`observed`]). The
-//! observation reads the links to the system the host runs, the system it booted and the system
-//! its profile names ([`Paths`]), the trial the state directory records, and whether a switch
-//! runs, whose trial it then leaves to the switch but for its confirmation. The process appends
-//! each failure the log is missing and removes the trial it settled, waits for a switch under way
-//! and observes again what it left, and appends the `Status` of the system the host runs once
-//! that system is committed. Its switch starts `locket-daemon switch` as a transient unit
-//! ([`Launcher`]), which records its trial, and waits for it to end.
+//! The process reports what the host's boot and its last switch left ([`observed`]), from the
+//! links to the system the host runs, the system it booted and the system its profile names
+//! ([`Paths`]), the trial the state directory records, and whether a switch runs. It appends each
+//! failure the log is missing, removes the trial it settled, waits for a switch under way and
+//! observes again, and appends the `Status` of the system the host runs once that system is
+//! committed. Its switch starts `locket-daemon switch` as a transient unit ([`Launcher`]), which
+//! records its trial, and waits for it to end.
 //!
-//! A trial is confirmed by the reconcile that reaches its switch: while a switch runs whose
-//! unconfirmed trial is of the system the host runs, the report returns at once, the system
-//! uncommitted, and the reconcile goes on as it does to every switch, through the log's folds and
-//! the nix daemon, to [`Platform::switch`]. There, in place of starting a switch, the process
-//! starts a transient unit as a switch starts ([`Launcher::version`]), its second call at least
-//! over its connection to systemd's manager, and records the trial as confirmed once a new fold
-//! of the log resolves. A process that fails on the way confirms nothing: it records why beside
-//! the trial, and the switch, unconfirmed within its bound, fails with that cause and goes back.
+//! The reconcile that reaches its switch confirms a trial. While a switch runs whose unconfirmed
+//! trial is of the system the host runs, the report returns at once, the system uncommitted, and
+//! the reconcile goes on through the log's folds and the nix daemon to [`Platform::switch`].
+//! There the process starts a transient unit as a switch starts ([`Launcher::version`]), over
+//! the connection to systemd's manager it has used at least once before, and records the trial
+//! as confirmed once a new fold of the log resolves. A process that fails on the way records why
+//! beside the trial, and the switch, unconfirmed within its bound, fails with that cause and goes
+//! back.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -188,13 +187,14 @@ impl Platform for Systemd {
         spawn(tasks, log, folds, &self.state);
     }
 
-    /// Observes the host, each append once the status fold holds the one before: appends each
-    /// failure the log is missing, and removes the trial the observation settled while the state
-    /// directory still holds it. While a switch runs, returns at once when its trial is of the
-    /// system the host runs and awaits this process's confirmation, which the reconcile's switch
-    /// gives ([`Platform::switch`]); otherwise waits for the switch to end, which its reload of the
-    /// process otherwise cuts short, and observes again. Then appends the `Status` of the system
-    /// the host runs once the host has committed it.
+    /// Observes the host, appends each failure the log is missing, and removes the trial the
+    /// observation settled while the state directory still holds it.
+    ///
+    /// While a switch runs, returns at once when its trial is of the system the host runs and
+    /// awaits this process's confirmation, which the reconcile's switch gives
+    /// ([`Platform::switch`]); otherwise waits for the switch to end, or for its reload of the
+    /// process, and observes again. Then appends the `Status` of the system the host runs once
+    /// the host has committed it.
     async fn report(&self, reporter: &mut Reporter<'_>) -> Result<System> {
         loop {
             let switching = self.launcher.running().await?;
@@ -220,15 +220,15 @@ impl Platform for Systemd {
 
     /// While a switch runs, confirms its trial when it is of the system the host runs and awaits
     /// this process's confirmation ([`Systemd::confirm`]), whatever `system` is, and waits for
-    /// the switch to end; returns once it has when it switched to `system`. Otherwise starts the
-    /// switch to `system` ([`Launcher::start`]), and returns once it has ended with a trial
-    /// recorded, whose failure [`Platform::report`] appends.
+    /// the switch to end, returning if it switched to `system`. Otherwise starts the switch to
+    /// `system` ([`Launcher::start`]), and returns once it has ended with a trial recorded, whose
+    /// failure [`Platform::report`] appends.
     ///
     /// # Errors
     ///
-    /// systemd failing to answer, the confirmation failing, the switch failing to start, and
-    /// ending without a trial, as one that fails to record it on a full disk does, which
-    /// activated nothing and which the reconcile's backoff starts again.
+    /// systemd failing to answer, the confirmation failing, the switch failing to start, and the
+    /// switch ending without a trial, as one that fails to record it on a full disk does; it
+    /// activated nothing, and the reconcile's backoff starts it again.
     async fn switch(
         &self,
         system: &System,
@@ -296,27 +296,25 @@ struct Machine<'a> {
     switching: bool,
 }
 
-/// Returns what `machine`'s last boot and the switch whose trial is `recorded`, or failed to
-/// decode for the reason given, leave the host to settle. A function of these values alone, each
-/// of which [`Systemd::observe`] reads.
+/// Returns what `machine`'s last boot and the switch whose trial is `recorded` leave the host to
+/// settle; `recorded` is the reason where the trial failed to decode.
 ///
-/// A boot of the system the host runs, when the profile names another, is the boot loader
-/// falling back from the profile's system, unless a trial of the system is recorded: a switch
-/// activated it again, as one back to the booted system does. An unconfirmed trial of the running system awaits
-/// this process's confirmation, which the reconcile's switch to the system gives, and the
-/// switch's next try once its switch has ended. While a switch runs, its trial is otherwise left
-/// for the switch:
-/// the process observes again once the switch has ended. Once no switch runs, an unconfirmed
-/// trial of any other system is a switch that did not complete, and a failed trial is its
-/// failure. A confirmed trial is settled once the profile names its system; while the host runs
-/// the system uncommitted its switch has ended before its commit, which converge tells apart;
-/// and once the host runs another system the switch did not commit it. A trial that failed to
-/// decode is a failure of the system the host runs, which names no switch.
+/// - The host booted the system it runs while the profile names another, and no trial of the
+///   running system is recorded: the boot loader fell back from the profile's system, a failure.
+///   A recorded trial means a switch activated the system again, as one back to it does.
+/// - An unconfirmed trial of the running system awaits this process's confirmation, which the
+///   reconcile's switch gives, and the switch's next try once its switch has ended.
+/// - While a switch runs, any other trial is left to it.
+/// - Once no switch runs, an unconfirmed trial of another system is a switch that did not
+///   complete, and a failed trial is its failure. A confirmed trial is settled once the profile
+///   names its system; while the host runs it uncommitted, its switch ended before its commit
+///   and the trial is left; once the host runs another system, the switch did not commit it.
+/// - A trial that failed to decode is a failure of the running system.
 ///
-/// The host has committed the system it runs once the profile names it or the host booted it,
-/// and otherwise the system the profile names; the system of an unconfirmed trial it has not
-/// committed: the host has committed the system the profile names, or the system it booted where
-/// the profile names the trial's, as after a boot the boot loader fell back from it.
+/// The committed system is the running one where the profile names it or the host booted it,
+/// and otherwise the profile's. Under an unconfirmed trial of the running system it is the
+/// profile's, or the booted one where the profile names the trial's system, as after the boot
+/// loader fell back from it.
 fn observed(machine: &Machine<'_>, recorded: Option<Result<Trial, String>>) -> Observed {
     let Machine {
         running,

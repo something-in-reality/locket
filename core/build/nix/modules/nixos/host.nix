@@ -1,9 +1,8 @@
-# What a NixOS host is of its configuration: its release, system.stateVersion; its users, normal
-# users with homes; its name, which the kernel takes from systemd-sysctl, so a host converged from
-# the base system runs under its name; the UDP port its endpoint binds, which the firewall admits so
-# a peer's first packet reaches it with no relay, and so a host's required ports hold it; and on
-# Arm the PL011 serial port as a console where the machine has one, as a Compute Engine instance
-# does.
+# A NixOS host's system from its configuration: system.stateVersion; its users, normal users
+# with homes; its name, set through systemd-sysctl so a host converged from the base system runs
+# under it; the firewall admitting the UDP port its endpoint binds, so a peer's first packet
+# reaches it with no relay; and on aarch64 the PL011 serial port as a console, as a Compute Engine
+# instance has.
 { config, lib, ... }:
 let
   cfg = config.locket;

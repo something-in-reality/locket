@@ -1,11 +1,11 @@
-# lib.compose: a host's system from `configuration`, which `build` writes as TOML; the
-# declaration tree `infrastructure`; the locket's locked flake `inputs`; `systems`, the locket's
-# systems by host name; and `modules`, lib.modules's of the locket's modules, through nixpkgs'
-# `lib.nixosSystem` or nix-darwin's `lib.darwinSystem` by the class of the configuration's
-# `system`. Every module takes `inputs`, `systems` and `accounts`, the tree's `accounts/`, as
-# arguments: what one host's system takes of another's it reads through `systems`, so the systems
-# refer to each other without a cycle while no option one reads depends on the reader, and an
-# account's public facts it reads from the account's file.
+# lib.compose: a host's system, by nixpkgs' `lib.nixosSystem` or nix-darwin's `lib.darwinSystem`
+# for the class of `configuration.system`. It takes `configuration`, which `build` writes as TOML;
+# the declaration tree `infrastructure`; the locket's locked flake `inputs`; `systems`, the
+# locket's systems by host name; and `modules`, lib.modules's of the locket's modules.
+#
+# Every module takes `inputs`, `systems` and `accounts`, the tree's `accounts/`, as arguments. A
+# host reads what it takes of another's system through `systems`, without a cycle while no option
+# one reads depends on the reader, and an account's public facts from the account's file.
 { self }:
 {
   configuration,

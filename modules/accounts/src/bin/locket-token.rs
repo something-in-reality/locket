@@ -40,14 +40,14 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Returns the signing key of the credential `name` of the service, or why it does not read.
+/// Returns the signing key of the service's credential `name`, or why it fails to read.
 fn signing(name: &str) -> Result<p256::ecdsa::SigningKey, String> {
     let directory = std::env::var_os("CREDENTIALS_DIRECTORY")
         .ok_or_else(|| String::from("no credentials directory"))?;
     let path = PathBuf::from(directory).join(name);
     let pem = std::fs::read_to_string(&path)
-        .map_err(|error| format!("key `{}` does not read: {error}", path.display()))?;
+        .map_err(|error| format!("failed to read key `{}`: {error}", path.display()))?;
     let secret = p256::SecretKey::from_pkcs8_pem(&pem)
-        .map_err(|error| format!("key `{}` is no P-256 key: {error}", path.display()))?;
+        .map_err(|error| format!("invalid P-256 key `{}`: {error}", path.display()))?;
     Ok(p256::ecdsa::SigningKey::from(secret))
 }

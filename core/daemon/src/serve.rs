@@ -1,4 +1,4 @@
-//! [`serve`]: a host's daemon on any platform.
+//! [`serve()`]: a host's daemon on any platform.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -51,9 +51,9 @@ fn bind(
     builder.port(net::PORT)
 }
 
-/// Returns the folds of `log`, waiting without bound for the log to answer, and while the log
-/// refuses the host, as it refuses a host no `Declaration` names yet, asking again after a wait
-/// doubling from `backoff` to a minute.
+/// Returns the folds of `log`, waiting without bound for the log to answer. While the log refuses
+/// the host, as it refuses one no `Declaration` names, it asks again after a wait doubling from
+/// `backoff` to a minute.
 async fn folded(log: &Log, backoff: Duration) -> Result<Folds> {
     let mut waits = net::Backoff::new(backoff, Duration::from_mins(1));
     loop {
@@ -79,15 +79,15 @@ fn seated(folds: &control::fold::Ref<'_>, host: Id<Host>) -> Option<bool> {
 /// log's store.
 ///
 /// The daemon binds the host's endpoint on the credential's relay, admitting by
-/// [`admission::host`]. Its credential names the store hosts `config` names, then those it named
-/// ([`secrets::stores`]). It serves on one router admission's handshake, the blob store, ssh, whose sshd logs in `config`'s users, and on a store host, or one holding the log's
-/// store, the log from its [`Seat`]; any other host dials the store hosts. Where the platform names
-/// a link for them, the daemon opens `config`'s secrets below it. It tells its service manager it
-/// is ready, folds the log, waiting for it without bound, and runs its tasks under one
-/// [`Supervisor`]: admission kept to the newest `Declaration`, the platform's own, converge, the
-/// relay's follower where the platform loads the credential from a file, the seat and what its
-/// copy of the log names ([`kept::keep`]), and the check that the host's seat is the one the newest `Declaration` gives it,
-/// which ends the daemon to start again with it, a replica it no longer holds removed.
+/// [`admission::host`], with the store hosts `config` names first ([`secrets::stores`]). One
+/// router serves admission's handshake, the blob store, ssh for `config`'s users, and on a host
+/// that holds the log's store, the log from its seat; any other host dials the store hosts.
+/// Where the platform names a link for them, the daemon opens `config`'s secrets below it. It
+/// tells its service manager it is ready, folds the log, and runs its tasks under one
+/// [`Supervisor`]: admission, the platform's own, converge, the relay's follower where the
+/// platform loads the credential from a file, the seat and what its copy of the log names
+/// (`kept::keep`), and the role, which ends the daemon once the newest `Declaration` changes the
+/// host's seat; a replica the host no longer holds is then removed.
 ///
 /// # Errors
 ///

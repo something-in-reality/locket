@@ -24,8 +24,7 @@ fn normalised<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::E
     Ok(normalise(&String::deserialize(deserializer)?))
 }
 
-/// Returns `key` as its type and base64, which identify it: its comment and the whitespace around
-/// the tokens are not part of the key.
+/// Returns `key` as its type and base64 ([`key_tokens`]), or trimmed where it holds neither.
 fn normalise(key: &str) -> String {
     match key_tokens(key) {
         Some((kind, data)) => format!("{kind} {data}"),

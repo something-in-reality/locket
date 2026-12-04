@@ -1,11 +1,10 @@
 //! `r2`: the R2 buckets of a Cloudflare account, `accounts/cloudflare/<account-id>.toml`.
 //!
 //! The file is named by the account's id, 32 hexadecimal digits, as the dashboard copies it
-//! (Account ID). Each `[buckets.<name>]` declares the bucket of that name: its
-//! `jurisdiction`, `location` and default `storage_class`, in Cloudflare's names
-//! and values. A bucket left without a jurisdiction is in `default`, and without a storage class
-//! takes `Standard`; one left without a location is placed by Cloudflare. The token needs Workers
-//! R2 Storage Write on the account.
+//! (Account ID). Each `[buckets.<name>]` declares the bucket of that name: its `jurisdiction`,
+//! `location` and default `storage_class`, in Cloudflare's names and values. A bucket left without
+//! a jurisdiction is in `default`, and without a storage class takes `Standard`; one left without
+//! a location is placed by Cloudflare. The token needs Workers R2 Storage Write on the account.
 //!
 //! ```toml
 //! # accounts/cloudflare/0123456789abcdef0123456789abcdef.toml
@@ -99,7 +98,7 @@ pub(crate) enum StorageClass {
     InfrequentAccess,
 }
 
-/// `[buckets.<name>]`: the bucket `name`. A field left out takes [`defaults`].
+/// `[buckets.<name>]`: the bucket `name`. A field left out takes Cloudflare's default.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Bucket {

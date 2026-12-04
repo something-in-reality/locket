@@ -54,15 +54,10 @@ impl Default for Endpoints {
 /// organizations and users, Google Cloud's projects and Resend's teams, each a file of its
 /// provider's grammar, reached with its provider's token.
 ///
-/// As a [`Provider`], it holds them to what a locket requires through one mapping: each name to an
-/// address record in the zone that holds it, each record to a record there, each host's ports to
-/// a firewall rule, each bucket to a bucket and the workload identity that writes it, and the
-/// locket's `bucket` of kind `google-cloud` to a bucket and its store hosts' service account. What
-/// an account's file declares of its own, a zone's settings, an organization's repositories, a
-/// team's domains, is held beside it. A requirement no account can hold is left out of the plan's
-/// [`satisfies`](Plan::satisfies), with a note saying why.
-///
-/// It borrows the key, which derives the public key of each bucket's writer.
+/// As a [`Provider`], it holds them to what a locket requires and to what each account's file
+/// declares of its own. A requirement no account can hold is left out of the plan's
+/// [`satisfies`](Plan::satisfies), with a note saying why. It borrows the key, which derives the
+/// public key of each bucket's writer.
 ///
 /// # Examples
 ///
@@ -97,7 +92,7 @@ impl std::fmt::Debug for Accounts<'_> {
 impl<'a> Accounts<'a> {
     /// Returns the accounts of `directory`, each provider's token opened under `root`.
     ///
-    /// A token that does not open fails its provider's accounts when they are read.
+    /// A token that fails to open fails its provider's accounts when they are read.
     ///
     /// # Errors
     ///
@@ -167,8 +162,9 @@ impl<'a> Accounts<'a> {
     ///
     /// # Errors
     ///
-    /// [`Error::Table`] for a table that does not read, [`Error::Project`] for a project no file
-    /// states, and [`Error::NoProject`] when no machine is of kind `google-cloud`.
+    /// [`Error::Table`] for a table that breaks its grammar, [`Error::Project`] for a project no
+    /// file states, and [`Error::NoProject`] when no machine runs in a project and no project
+    /// names a billing export.
     pub async fn cost<'t>(
         &self,
         machines: impl IntoIterator<Item = (&'t identity::Name, &'t provider::Table)>,
@@ -195,7 +191,7 @@ impl<'a> Accounts<'a> {
 
     /// Returns `provider`'s token, or why it did not open.
     fn token(&self, provider: &str) -> Call<SecretString> {
-        let absent = || Failure::Refused(format!("`accounts/{provider}/{TOKEN}` is absent"));
+        let absent = || Failure::Refused(format!("missing `accounts/{provider}/{TOKEN}`"));
         (self.tokens.get(provider))
             .cloned()
             .unwrap_or_else(|| Err(absent()))

@@ -10,9 +10,8 @@ use serde_with::{DeserializeFromStr, SerializeDisplay};
 
 use crate::Error;
 
-/// A guest: a NixOS host in a virtual machine of the hypervisor on a Mac of the locket, as its
-/// `machine = { hypervisor = { host, memory, disk } }` states it, with `nested-virtualization`
-/// false unless stated.
+/// A guest, as its host's `machine = { hypervisor = { host, memory, disk } }` states it, with
+/// `nested-virtualization` false unless stated.
 ///
 /// The guest is given every core of its Mac but two. Its devices and the folders it shares with
 /// its Mac are its own system's (`locket.displays`, `locket.sound`, `locket.shares`).
@@ -99,8 +98,7 @@ impl TryFrom<&provider::Host> for Guest {
     }
 }
 
-/// A number of bytes, written as a whole number and a binary unit, `12GiB`, as the hypervisor
-/// reads one.
+/// A number of bytes, written as a whole number and a binary unit, as `12GiB`.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, SerializeDisplay, DeserializeFromStr,
 )]

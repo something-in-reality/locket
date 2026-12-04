@@ -301,9 +301,9 @@ impl Client {
         self.get_instance(zone, name).await
     }
 
-    /// Applies `edit` to the instance `name` in `zone`: grows its disk, detaches and attaches
-    /// its disk's schedules, sets its machine type with it stopped and starts it, and starts it when `edit` says it is not running. Returns it as the project
-    /// holds it.
+    /// Applies `edit` to the instance `name` in `zone`: grows its disk, detaches and attaches its
+    /// disk's schedules, sets its machine type with it stopped and starts it, and starts it when
+    /// `edit` says it is not running. Returns it as the project holds it.
     pub(super) async fn modify_instance(
         &self,
         zone: &str,

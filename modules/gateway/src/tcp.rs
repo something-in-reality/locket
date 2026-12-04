@@ -1,5 +1,5 @@
 //! TCP through the gateway: a connection's PROXY protocol version 2 header, its delivery to a
-//! port of the loopback, and [`Forwarder`], which delivers what the edge sends on [`TCP`].
+//! loopback port, and [`Forwarder`], which delivers what the edge sends on [`TCP`].
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -22,8 +22,8 @@ use crate::{Config, TCP};
 /// The application error code of a connection a forwarder closes: its peer is not the edge.
 const NOT_EDGE: VarInt = VarInt::from_u32(1);
 
-/// Returns the PROXY protocol version 2 header of a connection from `client` to `edge`, the
-/// edge's address and port, naming `name` as its authority (`PP2_TYPE_AUTHORITY`).
+/// Returns the PROXY protocol version 2 header of a connection from `client` to `edge`, naming
+/// `name` as its authority (`PP2_TYPE_AUTHORITY`).
 pub(crate) fn header(client: SocketAddr, edge: SocketAddr, name: &str) -> Vec<u8> {
     let address = ProxiedAddress::stream(client, edge);
     let header = ProxyHeader::with_tlvs(Some(address), [Tlv::Authority(name.into())]);
@@ -34,11 +34,11 @@ pub(crate) fn header(client: SocketAddr, edge: SocketAddr, name: &str) -> Vec<u8
     encoded
 }
 
-/// Connects to `port` on 127.0.0.1 and sends `header` first.
+/// Connects to `port` on 127.0.0.1 and sends `header`.
 ///
 /// # Errors
 ///
-/// An I/O error for a connection refused or failing.
+/// The I/O error of a refused or failed connection.
 pub(crate) async fn deliver(port: u16, header: &[u8]) -> io::Result<TcpStream> {
     let mut tcp = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await?;
     tcp.write_all(header).await?;
@@ -66,8 +66,8 @@ pub(crate) struct Forwarder {
 }
 
 impl Forwarder {
-    /// Returns the forwarder of `config`'s TCP ingress, admitting the edge by `topology` once
-    /// the client that serves it sets it.
+    /// Returns the forwarder of `config`'s TCP ingress, which resolves the edge in `topology`
+    /// once the unit's client sets it.
     pub(crate) fn new(
         config: Arc<Config>,
         topology: Arc<OnceLock<watch::Receiver<Topology>>>,

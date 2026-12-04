@@ -7,7 +7,7 @@ use identity::{Id, Locket, Name};
 /// The result of a `declaration` operation.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
-/// What `declaration` refuses.
+/// An error reading a locket's files.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {

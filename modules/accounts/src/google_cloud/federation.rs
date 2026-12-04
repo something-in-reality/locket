@@ -4,9 +4,9 @@
 //! key of the bucket's name ([`identity::Seed::p256_key`]), whose public key `deploy` uploads as
 //! the provider's JWKS, and whose subject the bucket grants its role.
 //!
-//! [`token`] is the one place a token is made: ES256, its key id and subject the provider's id,
-//! its issuer [`ISSUER`], its audience the provider's full name ([`audience`]), valid for
-//! [`LIFETIME`]. Google's STS exchanges it for an access token of the federated principal
+//! [`token`] is the one place a token is made: ES256, its key id and subject the provider's id, its
+//! issuer [`ISSUER`], its audience the provider's full name, valid for [`LIFETIME`]. Google's STS
+//! exchanges it for an access token of the federated principal
 //! `principal://iam.googleapis.com/projects/<number>/locations/global/workloadIdentityPools/<pool>/subject/<subject>`
 //! ([`principal`]). A provider admits only its own subject (its attribute condition), so a host's
 //! key of one bucket grants nothing of another's, nor of another host's.
@@ -125,7 +125,7 @@ pub(crate) fn jwks(key: &VerifyingKey, subject: &str) -> Jwks {
 }
 
 /// Returns a token of `subject` for `audience`, signed with `key` at `now`: a JWT (RFC 7519),
-/// ES256, its key id the subject, issued by [`ISSUER`] at `now` and expiring [`LIFETIME`] later.
+/// ES256, its key id the subject, issued by `ISSUER` at `now` and expiring [`LIFETIME`] later.
 #[must_use]
 pub fn token(key: &SigningKey, subject: &str, audience: &str, now: Timestamp) -> String {
     let header = json!({ "alg": "ES256", "typ": "JWT", "kid": subject });

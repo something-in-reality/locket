@@ -46,7 +46,7 @@ pub enum Error {
         /// The closure.
         closure: Closure,
     },
-    /// A nix error.
+    /// The nix daemon failed or refused.
     #[error(transparent)]
     Nix(#[from] nix::Error),
     /// A closure's metadata fails to decode.
@@ -70,7 +70,7 @@ pub enum Error {
 impl Error {
     /// Returns whether the operation may succeed if retried as it is.
     ///
-    /// A failure to reach or transfer a closure is transient: a `Declaration` lands before an
+    /// A failure to reach or transfer a closure is transient: a `Declaration` lands before a
     /// store host holds its closures. A wrong closure, whose blob fails verification or which
     /// departs from its layout, is not. The blob store's and nix's failures are as
     /// [`blob::Error::is_transient`] and [`nix::Error::is_transient`] say.

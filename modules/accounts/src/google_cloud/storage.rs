@@ -1,6 +1,6 @@
-//! The project's buckets through Cloud Storage's SDK: the bucket
-//! `<project>-<locket>-<host>-<name>` a host's service writes, whose one member of the role
-//! [`ROLE`] is its federated principal ([`federation`](super::federation)); and an instance's staging bucket
+//! The project's buckets through Cloud Storage's SDK: the bucket `<project>-<locket>-<host>-<name>`
+//! a host's service writes, whose one member of the role [`ROLE`] is its federated principal
+//! ([`federation`](super::federation)); and an instance's staging bucket
 //! ([`staging`](super::staging)).
 //!
 //! A bucket is marked by its label `locket-cluster`; a host's bucket by its host's,
@@ -27,8 +27,7 @@ use crate::http::{Call, Failure};
 use super::{Client, called};
 
 /// How long Cloud Storage keeps an object deleted from a bucket, or the bucket, restorable: 90
-/// days, the longest it takes, which gives the most time to notice a mistake and keeps what a
-/// host's own pruning deletes.
+/// days, the longest it takes, so what a host's own pruning deletes is kept as long.
 pub(super) const RETENTION: u64 = 90 * 24 * 60 * 60;
 
 /// The role on a bucket its one member holds: reading, writing, listing and deleting its

@@ -1,10 +1,14 @@
-//! The HTTP client every provider module calls its API with, its bounds and agent, which
-//! octocrab's client takes too; the one loop a request is sent again by ([`retry`]): after a rate
-//! limit, for as long as the provider asks within [`LIMITED`], and after a lost or failed answer
-//! as [`again`] says; the pace of one token's writes ([`Pace`]); the wait on an object just made,
-//! or on what is written under it, while its provider answers it absent or not yet shown
-//! ([`settled`]); and how an answer becomes a [`Failure`]
-//! ([`call`], [`Api`], [`Failed::answered`]).
+//! The HTTP client every provider module calls its API with, and how a call is sent again and
+//! fails.
+//!
+//! - [`client`]: the client, its bounds and agent, which octocrab's client takes too.
+//! - [`retry`]: the one loop a request is sent again by: after a rate limit, for as long as the
+//!   provider asks within [`LIMITED`], and after a lost or failed answer as [`again`] says.
+//! - [`Pace`]: the pace of one token's writes.
+//! - [`settled`]: the wait on an object just made, or on what is written under it, while its
+//!   provider answers it absent or not yet shown.
+//! - [`Failure`]: how a call fails, read from an answer by [`call`], [`Api`] and
+//!   [`Failed::answered`].
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -34,7 +38,7 @@ pub(crate) fn provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
-/// Returns the client every provider's calls go through: rustls on ring ([`provider`]) with the
+/// Returns the client every provider's calls go through: rustls on ring ([`provider()`]) with the
 /// Mozilla roots, each request bounded and naming locket as its agent.
 pub(crate) fn client() -> reqwest::Client {
     provider();
@@ -140,8 +144,7 @@ pub(crate) async fn retry<T, E: Attempt, F: Future<Output = Result<T, E>>>(
         .await
 }
 
-/// The least time between two writes of one token, and when its last write was sent: what keeps
-/// a provider's gap between writes, as GitHub's client does.
+/// The least time between two writes of one token, and when its last write was sent.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Pace {
     gap: Duration,
@@ -171,11 +174,11 @@ impl Pace {
     }
 }
 
-/// Returns what `request` answers about an object, or a change naming one, that its provider has
-/// not yet shown to the API the request goes to, sent again as [`SETTLING`] waits while `unseen`
-/// says the failure is that: a provider's read can lag its write ([`Attempt::is_absent`]), and a
-/// new service account is not at once visible to the other Google APIs. The pass's time limit
-/// bounds it, and any other failure is returned at once.
+/// Returns what `request` answers, sent again as [`SETTLING`] waits while `unseen` says it failed
+/// because the provider has not yet shown the object it names to the API it goes to: a
+/// provider's read can lag its write ([`Attempt::is_absent`]), and a new service account is not
+/// at once visible to the other Google APIs. The pass's time limit bounds it; any other failure
+/// returns at once.
 pub(crate) async fn settled<T, E, F: Future<Output = Result<T, E>>>(
     unseen: impl Fn(&E) -> bool,
     request: impl FnMut() -> F,

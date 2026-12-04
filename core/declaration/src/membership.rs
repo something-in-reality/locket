@@ -14,10 +14,9 @@ pub const MEMBERSHIP: &str = "/etc/locket/membership.toml";
 
 /// A locket's public identity: its id, its store hosts' ids, and its relay if it declares one.
 ///
-/// It is the `[locket]` table of a host's [`Membership`]. With it a verb reaches a host by name:
-/// the host's id derives from the locket's seed, which [`Pinned::verify`] holds to the id, and its
-/// endpoint binds on [`Pinned::relay`]. A host's running system names the store hosts it was
-/// built for, which serve the log ([`Pinned::stores`]).
+/// The `[locket]` table of a [`Membership`]. A command reaches a host by name with it: the host's
+/// id derives from the locket's seed, which [`Pinned::verify`] checks against the id, and the
+/// command's endpoint binds on [`Pinned::relay`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pinned {

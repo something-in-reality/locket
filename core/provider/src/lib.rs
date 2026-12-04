@@ -1,15 +1,17 @@
-//! What is outside the locket: what it [`Required`] of the world, and the [`Provider`]s and
-//! [`Driver`]s that hold the world to it.
+//! What the locket requires of the world outside it, and the providers and drivers that hold the
+//! world to it.
 //!
 //! Evaluation states each host's [`Requirements`]; `build` gathers them, the locket's name and
 //! id, and each host's `machine` [`Table`], whose grammar is its kind's, into [`Required`].
-//! A [`Provider`] plans and applies the changes that hold its accounts to it, each [`Plan`]
-//! naming the [`Requirement`]s it satisfies ([`Required::unmet`] is what none does). A [`Driver`]
-//! plans and makes the machines of its kind, created, set in place, replaced and deleted, in the
-//! same [`Change`]s, and reaches them; [`Existing`] is a machine's that exists already, and an
-//! [`Image`] what a driver boots with a host's credential ([`Boot`]). Both traits
-//! are object-safe through [`async_trait`], so `deploy` holds each as a `Box<dyn _>` by kind, and
-//! every future is `Send`.
+//!
+//! - A [`Provider`] plans and applies the changes that hold its accounts to [`Required`]. Each
+//!   [`Plan`] names the [`Requirement`]s it satisfies; [`Required::unmet`] returns those none does.
+//! - A [`Driver`] plans and makes the machines of its kind as [`Change`]s, and reaches them.
+//!   [`Existing`] is the driver of a machine that exists already. A machine a driver creates
+//!   boots an [`Image`] with the host's credential ([`Boot`]).
+//!
+//! Both traits are object-safe through [`async_trait`](mod@async_trait), so `deploy` holds each as a `Box<dyn _>`
+//! by kind, and every future is `Send`.
 //!
 //! # Examples
 //!

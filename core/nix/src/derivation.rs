@@ -128,8 +128,7 @@ impl<T: Output> Derivation<T> {
 impl Output for StorePath {
     type Error = Error;
 
-    /// Returns the `out` output's store path: any output, as a build of the project's checks
-    /// gives one.
+    /// Returns the `out` output's store path, whatever it holds.
     fn from_derivation(derivation: &Derivation<Self>) -> Result<Self> {
         Ok(derivation.out_path.clone())
     }

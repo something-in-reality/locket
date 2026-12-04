@@ -130,8 +130,8 @@ pub struct Record {
     pub value: Value,
 }
 
-/// A [`Record`]'s data: its text, or the public key of the signing key the host derives by a
-/// name, a service's `ed25519` secret, whose key [`Host::public_keys`](crate::Host) holds.
+/// A [`Record`]'s data: its text, or the public key of a service's `ed25519` secret, which
+/// [`Host::public_keys`](crate::Host::public_keys) holds.
 ///
 /// In JSON, the text, or `{ "public-key": "<name>" }`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -224,8 +224,8 @@ impl Ports {
 pub struct Bucket {
     /// The systemd services that write it, each given the identity the provider grants it to.
     pub services: Vec<String>,
-    /// How often its services write a snapshot to it, which a provider notes a bucket late
-    /// against; none for a bucket of no schedule.
+    /// How often its services write a snapshot to it, against which a provider notes a late
+    /// bucket; `None` for a bucket with no schedule.
     #[serde(default, skip_serializing_if = "Option::is_none", with = "interval")]
     pub every: Option<SignedDuration>,
 }

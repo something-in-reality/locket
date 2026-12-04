@@ -205,9 +205,8 @@ fn open(root: &Seed<Root>, source: &str, contents: &[u8]) -> Result<Zeroizing<Ve
     })
 }
 
-/// Returns the secrets of the locket in `directory` that hosts may read: each sealed file of the
-/// tree that is a module's or a user's own [`Secret`], one of a name in each module across its
-/// parts.
+/// Returns the secrets of the locket in `directory` that hosts may read: each sealed file that is
+/// a module's or a user's own [`Secret`], one of each name per module across its parts.
 ///
 /// # Errors
 ///
@@ -250,11 +249,10 @@ pub(crate) fn secrets(directory: &FileSystemObject) -> Result<Vec<Secret>> {
     Ok(secrets)
 }
 
-/// The secrets a host may read, by name: those of its services, each module's own of the modules
-/// it lists, and those of each user it lists, the user's own and each module's, the user's own
-/// of a name first.
+/// The secrets a host may read, by name: for its services, the own secrets of each module it
+/// lists; for each user it lists, the user's own and the modules', the user's own first.
 ///
-/// Which of them the host reads its configuration names; `lib.compose` keeps those alone.
+/// The host's configuration names which of them it reads; `lib.compose` keeps those alone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Readable<T> {
@@ -275,8 +273,8 @@ impl<T> Default for Readable<T> {
 }
 
 impl<T> Readable<T> {
-    /// Returns the readable secrets with `f` applied to each, given where the host places it
-    /// below its secrets: a service's `<name>`, a user's `<user>/<name>`.
+    /// Applies `f` to each secret and where the host places it below its secrets: a service's
+    /// `<name>`, a user's `<user>/<name>`.
     ///
     /// # Errors
     ///
@@ -305,8 +303,7 @@ impl<T> Readable<T> {
     }
 }
 
-/// Returns what host `host`, whose `imports` are the modules and users it lists, may read of
-/// `secrets`, the locket's ([`Readable`]).
+/// Returns what `host`, which lists `imports`, may read of the locket's `secrets`.
 ///
 /// # Errors
 ///

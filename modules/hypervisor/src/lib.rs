@@ -1,12 +1,11 @@
-//! The driver of guests: NixOS hosts in virtual machines of the hypervisor on a Mac of the locket,
-//! [`Hypervisor`].
+//! [`Hypervisor`], the driver of guests: NixOS hosts in virtual machines of the hypervisor on a
+//! Mac of the locket.
 //!
 //! A guest is a host whose `machine = { hypervisor = { host, memory, disk } }` names its Mac
-//! ([`Guest`]). Its Mac's system runs it: the Mac's darwin module (`nix/darwin.nix`) reads each
-//! guest's system through `systems` and writes the hypervisor's file of the guest, `<name>.toml`
-//! in [`Hypervisor::GUESTS`], with a launchd agent that runs the guest once its disk exists. The
-//! guest's NixOS module (`nix/module.nix`) imports the hypervisor's own guest module and states
-//! its devices and the folders it shares with its Mac.
+//! ([`Guest`]). The Mac's system runs it: its darwin module (`nix/darwin.nix`) writes the
+//! hypervisor's file of each guest, `<name>.toml` in [`Hypervisor::GUESTS`], and a launchd agent
+//! that runs the guest once its disk exists. The guest's NixOS module (`nix/module.nix`) imports
+//! the hypervisor's guest module and states its devices and the folders it shares with its Mac.
 //!
 //! The driver runs on the guest's Mac, which alone holds the guest:
 //!
@@ -16,11 +15,11 @@
 //! | [`apply`](provider::Driver::apply) | The disk written from the image with the guest's credential on its ESP | Refused, [`Error::Elsewhere`] |
 //! | [`reach`](provider::Driver::reach) | `hypervisor connect <file>`, the guest's sshd on vsock | [`provider::Error::Unreachable`] |
 //!
-//! A guest is never replaced or deleted by the driver: its directory carries no locket's mark, and
-//! the Mac's system stops running a guest the locket no longer has.
+//! The driver never replaces or deletes a guest: the Mac's system stops running a guest the
+//! locket no longer has.
 //!
-//! A machine is the Mac whose name is the first label of its host name, as macOS appends
-//! `.local`; the Mac's system sets its host name.
+//! The driver's Mac is the one named by the first label of this machine's host name, which the
+//! Mac's system sets.
 //!
 //! # Examples
 //!
@@ -117,8 +116,8 @@ impl Hypervisor {
         }
     }
 
-    /// Returns the guest of `host` as [`Hypervisor::guest`] does, the driver's error otherwise:
-    /// a guest of another Mac is reached on the locket's network alone.
+    /// Returns the guest of `host` as [`Hypervisor::guest`] does, with the driver's error: a
+    /// guest of another Mac is [`provider::Error::Unreachable`].
     fn here(&self, host: &Host) -> provider::Result<Guest> {
         self.guest(host).map_err(|error| match error {
             Error::Elsewhere { .. } => provider::Error::Unreachable {
@@ -181,9 +180,9 @@ impl Hypervisor {
             .map_err(|source| Error::Io { path: disk, source })
     }
 
-    /// Writes guest `name`'s disk, `boot`'s image copied with its credential on its ESP, in the
-    /// guest's directory, created readable by its owner alone where absent. A disk already there
-    /// is left as it is, and refused.
+    /// Writes guest `name`'s disk, `boot`'s image with its credential on its ESP, in the guest's
+    /// directory, created readable by its owner alone where absent. A disk already there is left
+    /// and refused.
     async fn create(&self, name: &Name, boot: Boot<'_>) -> Result<(), Error> {
         let directory = self.directory(name);
         let created = tokio::fs::DirBuilder::new()
@@ -215,8 +214,8 @@ impl Default for Hypervisor {
     }
 }
 
-/// Returns the name of the Mac whose host name is `nodename`: its first label, lowercase, as
-/// macOS appends `.local`.
+/// Returns the name of the Mac whose host name is `nodename`: its first label, lowercase, less
+/// the `.local` macOS appends.
 fn mac(nodename: &str) -> String {
     nodename
         .split('.')
@@ -250,8 +249,8 @@ impl Driver for Hypervisor {
         Guest::KIND
     }
 
-    /// Plans each guest of `required` on this Mac: one whose disk is absent is created, and what
-    /// its file holds that differs from its table is a note, as its Mac's system writes the file.
+    /// Plans each guest of `required` on this Mac: one whose disk is absent is created, and a
+    /// difference between its file and its table is a note, as the Mac's system writes the file.
     /// A guest of another Mac is a note.
     async fn plan(&self, required: &Required) -> provider::Result<Machines> {
         let mut machines = Machines::default();

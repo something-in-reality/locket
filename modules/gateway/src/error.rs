@@ -6,7 +6,7 @@ use std::path::PathBuf;
 /// The result of a `gateway` operation.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
-/// What starting a gateway fails at.
+/// An error starting or serving a gateway.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// The configuration cannot be read.
@@ -14,7 +14,7 @@ pub enum Error {
     Read {
         /// The configuration's path.
         path: PathBuf,
-        /// What reading it failed at.
+        /// The I/O error.
         source: io::Error,
     },
     /// The configuration is not the gateway's.
@@ -22,7 +22,7 @@ pub enum Error {
     Parse {
         /// The configuration's path.
         path: PathBuf,
-        /// What parsing it refused.
+        /// The parse error.
         source: serde_json::Error,
     },
     /// The locket's relay cannot start, as while its QUIC port is bound.
@@ -34,8 +34,7 @@ pub enum Error {
 }
 
 impl Error {
-    /// Returns whether serving may succeed if started again as it is: never, as each is the
-    /// configuration's or the relay's.
+    /// Returns whether starting again unchanged may succeed: never.
     #[must_use]
     pub fn is_transient(&self) -> bool {
         match self {

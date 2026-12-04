@@ -90,10 +90,11 @@ pub async fn add(
     Ok((Closure::from(held.hash()), held))
 }
 
-/// Adds `closure` to `daemon`'s store: each path the store lacks, from its NAR, in order. Calls
-/// `progress` with the bytes of the closure's NARs the store holds and their total, the closure's
-/// NAR size, which its metadata states: once the metadata is read, as each NAR streams in, and as
-/// each path is found held.
+/// Adds `closure` to `daemon`'s store: each path the store lacks, from its NAR, in order.
+///
+/// Calls `progress(held, total)`, the bytes of the closure's NARs the store holds and the
+/// closure's NAR size its metadata states, once the metadata is read, as each NAR streams in, and
+/// as each path is found held.
 ///
 /// With `store`, the host's blob store, the closure is fetched into it from `providers`
 /// ([`Store::fetch`]) and installed from its blobs, held by a temporary tag until its last path is

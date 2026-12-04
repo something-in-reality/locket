@@ -94,8 +94,9 @@ impl Config {
 
 impl App {
     /// Returns the topic bucket `identifier` of app `app` names, and whether the app writes it:
-    /// its own topic `<app>/<identifier>`, `<app>/default` for the empty identifier, or, for an identifier with a `/`, that topic, which it
-    /// reads where [`App::read`] holds it. `None` names no bucket the app opens.
+    /// `<app>/<identifier>`, written; `<app>/default` for the empty identifier; or an identifier
+    /// with a `/` as the topic itself, read where [`App::read`] holds it. `None` where the app
+    /// opens no such bucket.
     pub(crate) fn bucket(&self, app: &Name, identifier: &str) -> Option<(Topic, Access)> {
         if identifier.contains('/') {
             let topic: Topic = identifier.parse().ok()?;

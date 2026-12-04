@@ -1,11 +1,10 @@
-//! The locket's flake: its inputs and the `flake.nix` derived from them. `[locket]` names
-//! `nixpkgs` and `nix-darwin` by their keys, the input `locket` is the locket source the flake is
-//! derived for ([`source`]), and a part states its own beside its modules,
-//! `inputs.<name> = "<flake reference>";`, which its modules read as `inputs.<name>`. One name
-//! holds one reference across the locket. [`lock`] writes `flake.nix` in a scratch directory,
-//! holding the inputs and the outputs that compose each host ([`OUTPUTS`]), and nix locks it into
-//! `flake.lock` there, which tells the inputs each input declares and so which of them follow the
-//! locket's. The locket keeps the lock beside its file, as `locket.lock` or `chain/<name>.lock`.
+//! The locket's flake inputs and the `flake.nix` derived from them.
+//!
+//! `[locket]` states `nixpkgs` and `nix-darwin`, the input `locket` is the locket [`source`], and
+//! a part states its own as `inputs.<name> = "<flake reference>";`; one name holds one reference
+//! across the locket. [`lock`] writes `flake.nix` in a scratch directory and has nix lock it; the
+//! lock shows which inputs each input declares, and so which follow the locket's. The locket keeps
+//! the lock beside its file, as `locket.lock` or `chain/<name>.lock`.
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fmt;
@@ -34,8 +33,7 @@ pub(crate) type Directory = BTreeMap<OsString, FileSystemObject>;
 
 /// Returns the flake reference of this locket's own source, the input `locket` of every flake the
 /// running `locket` derives: `LOCKET_SOURCE` at compile time, the store path of the source a nix
-/// build compiles, or else the git checkout this crate is compiled in. The configurations, the
-/// log's records and the hosts' programs are then of the deploying binary's source.
+/// build compiles, or else the git checkout this crate is compiled in.
 #[must_use]
 pub fn source() -> FlakeRef {
     source_of(option_env!("LOCKET_SOURCE"))
@@ -300,11 +298,11 @@ struct Modules<'a> {
 /// names; keeps the lock beside the locket's file when it changed, and returns both files by
 /// name, the locket's flake.
 ///
-/// The inputs are `[locket]`'s and those the parts the hosts and `[locket] modules` take state,
-/// which one evaluation of nix over the declaration on disk reads. An input no module
-/// states any longer leaves `flake.nix`, and nix drops it from the lock. An input follows a locket input only where
-/// the lock shows it declares one; when the lock nix writes shows other follows than the flake it
-/// locked, as for an input new to it, the flake is written and locked again with them.
+/// The inputs are `[locket]`'s and those stated by the parts the hosts and `[locket] modules`
+/// take, read by one evaluation over the declaration on disk; nix drops an input no part states
+/// from the lock. An input follows a locket input only where the lock shows it declares one; when
+/// the lock shows other follows than the flake it locked, as for a new input, the flake is written
+/// and locked again with them.
 ///
 /// # Errors
 ///

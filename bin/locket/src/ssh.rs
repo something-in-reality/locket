@@ -7,8 +7,8 @@
 //! presents the derived host key and authorizes the derived user key ([`ssh::Session`]). Among
 //! the files the host's driver reaches it first, as a Mac reaches its own guest over the
 //! hypervisor's channel ([`provider::Driver::reach`]); a driver that does not reach it leaves the
-//! locket's network, an endpoint bound on the relay the locket's identity pins. It is the one way
-//! into a host: no client configuration or key file is written.
+//! locket's network, an endpoint bound on the relay the locket's identity pins. No client
+//! configuration or key file is written.
 //!
 //! Among a locket's files `locket ssh` refuses a host the locket does not declare, and root on a
 //! Mac. From a machine's membership the connection answers both: a name that is no host's fails

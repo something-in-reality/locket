@@ -1,5 +1,6 @@
 //! A bucket of no mark, which nothing declares. The locket's own buckets are its hosts'
-//! ([`HostBucket`](super::HostBucket)) and what an interrupted creation staged ([`Staging`](super::Staging)).
+//! ([`HostBucket`](super::HostBucket)) and what an interrupted creation staged
+//! ([`Staging`](super::Staging)).
 
 use super::{Found, GoogleCloud, Key, google};
 use crate::engine::{Client, Held, Kind, Known, Listing};

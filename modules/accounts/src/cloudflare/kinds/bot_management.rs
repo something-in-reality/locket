@@ -5,9 +5,8 @@
 //! whose held value agrees with it, as [`agrees`] compares them, is stated as the held value; an
 //! object field changes by the declared members laid over the held ones. A change puts the
 //! fields that change alone. The fields are those Cloudflare's reference names writable, each
-//! with the values it lists (`BotManagement`). A zone on
-//! per-category AI controls accepts `ai_bots_protection` and keeps its held value, which the
-//! apply's check reports as kept.
+//! with the values it lists (`BotManagement`). A zone on per-category AI controls accepts
+//! `ai_bots_protection` and keeps its held value, which the apply's check reports as kept.
 
 use std::collections::BTreeMap;
 

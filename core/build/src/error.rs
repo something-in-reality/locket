@@ -5,7 +5,7 @@ use std::path::PathBuf;
 /// The result of a `build` operation.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
-/// What `build` refuses.
+/// An error evaluating a locket.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
@@ -37,7 +37,7 @@ pub enum Error {
         /// What it states.
         source: Box<Error>,
     },
-    /// The locket refused: the key is not its own.
+    /// `declaration` refused, as for a key that is not the locket's.
     #[error(transparent)]
     Declaration(#[from] declaration::Error),
     /// nix refused.

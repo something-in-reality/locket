@@ -227,7 +227,7 @@ pub enum Refusal {
     /// Another `deploy` appended a `Declaration` after the one the plan read.
     #[error("superseded by another deploy")]
     Superseded,
-    /// The log answered once the plan was made, against nothing, holding a `Declaration`.
+    /// The plan read no log, and the log now holds a `Declaration`.
     #[error(
         "the log answered once the plan was made, holding a `Declaration` the plan did not read; \
          deploy again"

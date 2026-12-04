@@ -128,9 +128,7 @@ pub(super) fn qualified(zone: &str, name: &str) -> String {
     }
 }
 
-/// The types whose content is a host name: Cloudflare's reference describes a CNAME's as a valid
-/// hostname, an MX's as a mail server hostname, an NS's as a name server host name and a PTR's
-/// as the domain name pointing to the address.
+/// The types whose content is a host name, as Cloudflare's reference describes each.
 pub(super) const HOSTNAME: [&str; 4] = ["CNAME", "MX", "NS", "PTR"];
 
 /// Returns whether a record of `type` holds a host name as its content.

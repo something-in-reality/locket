@@ -251,7 +251,7 @@ mod tests {
             help: run `locket key export` at a terminal, not into a pipe or a file
             export of no key
             no key at `<dir>/missing`
-            help: create one with `locket new`
+            help: create one with `locket new`, or restore one with `locket key import`
             import without a terminal
             the key's words are read at a terminal alone
             help: run `locket key import` at a terminal

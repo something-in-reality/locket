@@ -3,7 +3,7 @@
 //!
 //! The driver of kind `google-cloud` ([`Compute`](crate::Compute)) lists the instances, sets in
 //! place what Compute sets in place, and deletes an instance to replace it or of a host the
-//! locket no longer has, through this kind; it is no kind of the provider's plan.
+//! locket does not have, through this kind; it is no kind of the provider's plan.
 
 use google_cloud_compute_v1::model;
 use serde::Serialize;
@@ -191,8 +191,8 @@ impl Kind for Instance {
     }
 
     /// A deletion or a replacement deletes the instance's disks; a machine type is set with the
-    /// instance stopped; a larger disk grows its pool at the next boot;
-    /// a schedule is attached or detached in place.
+    /// instance stopped; a larger disk grows its pool at the next boot; a schedule is attached or
+    /// detached in place.
     fn effect(
         _: &Key,
         held: &InstanceState,
@@ -216,7 +216,8 @@ impl Kind for Instance {
         }
     }
 
-    /// Grows the disk in place, sets the machine type with the instance stopped, and starts it where it stopped or is not running.
+    /// Grows the disk in place, sets the machine type with the instance stopped, and starts it
+    /// where it stopped or is not running.
     async fn update(
         c: &Client<'_, Self>,
         held_: &Held<Self>,

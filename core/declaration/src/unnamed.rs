@@ -1,6 +1,4 @@
-//! The entries beside a locket's file that no locket of its chain names, which `diff` notes:
-//! every name is checked both ways, a name without its entry refused where it is read, and an
-//! entry nothing names noted here.
+//! [`Locket::unnamed`]: the entries of `modules/` and `users/` that no locket of the chain names.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -19,7 +17,7 @@ impl Locket {
     ///
     /// # Errors
     ///
-    /// What the locket's own file returns, for another locket file of the chain.
+    /// [`Error::Toml`] or [`Error::Declared`] if another locket file of the chain does not parse.
     pub fn unnamed(&self) -> Result<Vec<PathBuf>> {
         let documents = documents(self.directory())?;
         let mut named = Vec::new();

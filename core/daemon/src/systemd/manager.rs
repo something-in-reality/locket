@@ -81,8 +81,8 @@ impl Manager {
 
     /// Starts the transient service `unit` running `command` with `environment`, each
     /// `NAME=value`, ordered before each unit of `before`, as `systemd-run --service-type=exec
-    /// --collect --property=Before=...` does, and returns once its start job is done. systemd holds
-    /// one unit of the name, so a unit of it refuses the start.
+    /// --collect --property=Before=...` does, and returns once its start job is done. systemd
+    /// refuses the start while a unit of the name exists.
     ///
     /// # Errors
     ///

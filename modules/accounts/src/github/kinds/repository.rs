@@ -6,7 +6,7 @@ use crate::http::{self, Call, Failure};
 
 use super::{Github, Login, agreeing, changed, members, unreturned};
 
-/// A repository: archived where the file no longer states it, never deleted. An archived
+/// A repository: archived where the file does not state it, never deleted. An archived
 /// repository is frozen, so only its `archived` is compared, unless the file states it
 /// unarchived: it is then unarchived first and set as the file states in the same update.
 #[derive(Debug, Clone, Copy)]

@@ -6,11 +6,10 @@
 //! R2 buckets ([`r2`]). A zone's file holds the zone's settings and bot management, and how
 //! Cloudflare serves the records the locket requires of it: `[records."<name>".<type>]` states
 //! their `ttl` and whether they are `proxied`, each automatic and unproxied where left out. The
-//! provider's token, `accounts/cloudflare/token.secret`, is an API
-//! token with Zone Read and DNS Write on every zone, Zone Settings Write and Bot Management Write
-//! on a zone that declares either, and Workers R2 Storage Write on an account that declares a
-//! bucket. A zone is found by its name, in Punycode where it has Unicode labels; locket creates
-//! and deletes no zone.
+//! provider's token, `accounts/cloudflare/token.secret`, is an API token with Zone Read and DNS
+//! Write on every zone, Zone Settings Write and Bot Management Write on a zone that declares
+//! either, and Workers R2 Storage Write on an account that declares a bucket. A zone is found by
+//! its name, in Punycode where it has Unicode labels; locket creates and deletes no zone.
 //!
 //! ```toml
 //! # accounts/cloudflare/012.dev.toml
@@ -21,18 +20,18 @@
 //! proxied = true
 //! ```
 //!
-//! A zone's records are those the locket and the Resend accounts require ([`kinds`]), marked as
-//! the crate documents. A record another locket marks is never changed or deleted, and a record
-//! the locket requires as the one of its type at its name, or of its content, is refused there.
+//! A zone's records are those the locket and the Resend accounts require ([`kinds`]), each marked
+//! by its comment. A record another locket marks is never changed or deleted, and a record the
+//! locket requires as the one of its type at its name, or of its content, is refused there.
 //!
 //! A held record's name is read in full, in Punycode, lower case, without a trailing dot. A
 //! held value agrees with a declared one as each kind's state is normalised: the host name of a
 //! CNAME, MX, NS or PTR up to case and one trailing dot, a TXT up to quoting and splitting into
-//! 255-byte strings, an AAAA up to address notation. A zone's file is refused where it
-//! serves records as Cloudflare's API refuses whatever the zone's plan: `proxied = true` of a type
-//! it does not proxy or with a TTL other than 1, and a TTL outside its range. A record is changed by
-//! overwriting it whole, so its comment and tags are kept; a proxied record's TTL is 1. A client
-//! looks its zone up once.
+//! 255-byte strings, an AAAA up to address notation. A zone's file is refused where it serves
+//! records as Cloudflare's API refuses on any plan: `proxied = true` of a type it does not proxy
+//! or with a TTL other than 1, and a TTL outside its range. A record is changed by overwriting it
+//! whole, so its comment and tags are kept; a proxied record's TTL is 1. A client looks its zone
+//! up once.
 
 use serde::de::DeserializeOwned;
 use std::fmt;

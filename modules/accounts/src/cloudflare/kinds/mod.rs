@@ -63,7 +63,7 @@ pub(crate) struct Serving {
 }
 
 impl Serving {
-    /// Returns why Cloudflare refuses records of `type` served so whatever the zone's plan:
+    /// Returns why Cloudflare refuses records of `type` served so on any plan:
     /// `proxied` of a type it does not proxy or with a TTL other than 1, or a TTL out of the
     /// range it takes.
     fn refused(&self, r#type: RecordType) -> Option<&'static str> {
@@ -87,7 +87,7 @@ const TTL: std::ops::RangeInclusive<u32> = 30..=86_400;
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Declaration {
     /// The file states what the sort of account it names does not hold.
-    #[error("the file of {sort} `{account}` states `{field}`")]
+    #[error("unsupported `{field}` in the file of {sort} `{account}`")]
     Misplaced {
         /// The account.
         account: String,

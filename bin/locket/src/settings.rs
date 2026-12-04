@@ -323,8 +323,7 @@ pub(crate) fn cache() -> Result<PathBuf> {
     .ok_or_else(|| anyhow!("cache directory not found: no home directory"))
 }
 
-/// Reads the key. A key missing at its path is refused with the command that creates one: only
-/// `locket new` writes a key.
+/// Reads the key at its path ([`key`]).
 pub(crate) fn root() -> Result<Seed<Root>> {
     read(&key()?)
 }
@@ -341,7 +340,7 @@ pub(crate) fn read(path: &Path) -> Result<Seed<Root>> {
         identity::Error::Io(error) if error.kind() == io::ErrorKind::NotFound => {
             anyhow!(deploy::render::Help::new(
                 format!("no key at `{}`", path.display()),
-                "create one with `locket new`"
+                "create one with `locket new`, or restore one with `locket key import`"
             ))
         }
         error => anyhow::Error::from(error)
@@ -649,7 +648,7 @@ stores = ["493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"]
             help: run `locket new`
             no key
             no key at `<key>`
-            help: create one with `locket new`
+            help: create one with `locket new`, or restore one with `locket key import`
         "#]]
         .assert_eq(&rendered);
     }

@@ -1,5 +1,5 @@
-//! [`plan`]: the decision, made by one pure function from what the accounts declare and what
-//! they hold, of each object's [`Change`].
+//! [`plan`]: each object's [`Change`], decided by a pure function from what the accounts declare
+//! and what they hold.
 
 use std::any::Any;
 use std::collections::BTreeMap;

@@ -2,7 +2,12 @@
 //! table of topic `a/blobs/c`, each key an object's name and each value its content
 //! ([`blob::Content`]), which the store hosts keep while the entry names it.
 //!
-//! An object's size is its blob's; its time of writing is not kept, and reads as 0.
+//! - A container exists while it holds an object; `create-container` refuses one that does.
+//! - A write adds the content to the runner's blob store and has each store host keep it before
+//!   the entry names it; a removed object's content is kept until its entry is gone. Each returns
+//!   once the log holds the entry.
+//! - A value an app writes is at most its memory's size. `get-data`'s range is inclusive.
+//! - An object's size is its blob's; its time of writing is not kept, and reads as 0.
 
 use std::sync::Arc;
 

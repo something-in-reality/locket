@@ -15,8 +15,8 @@ use crate::tree;
 /// The directory of the locket's accounts, at the top of its directory.
 pub const ACCOUNTS: &str = "accounts";
 
-/// `accounts/`, as the declaration's directory holds it: read by the module that holds the
-/// locket's accounts alone, whose grammar its files are. The core opens a sealed file there for it.
+/// `accounts/`, handed whole to the module that holds the locket's accounts, whose grammar its
+/// files are; [`Accounts::open`] opens a sealed file there for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Accounts {
     path: PathBuf,

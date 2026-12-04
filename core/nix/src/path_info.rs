@@ -1,5 +1,5 @@
-//! [`PathInfo`], what a copy of a store path carries, and [`ContentAddress`], the address of a
-//! path its contents determine.
+//! [`PathInfo`], what a copy of a store path carries, and [`ContentAddress`], a
+//! content-addressed path's address.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -14,9 +14,9 @@ use crate::store_path::StorePath;
 /// A store path and the part of its store record that a copy carries.
 ///
 /// [`Daemon::query_path_info`](crate::Daemon::query_path_info) reads one;
-/// [`Daemon::add_to_store_nar`](crate::Daemon::add_to_store_nar) adds the path it describes, with
-/// its content address and signatures, so the store it is added to can copy it on as nix copies
-/// a path whose contents determine it or a key signed.
+/// [`Daemon::add_to_store_nar`](crate::Daemon::add_to_store_nar) adds the path with its content
+/// address and signatures, so the receiving store copies it on as nix copies a content-addressed
+/// or signed path.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct PathInfo {
     /// The path.
@@ -27,8 +27,8 @@ pub struct PathInfo {
     pub nar_size: u64,
     /// The paths it refers to, itself included if it refers to itself.
     pub references: BTreeSet<StorePath>,
-    /// Its content address, for a path its contents determine, as a source or a fixed-output
-    /// derivation's output is.
+    /// Its content address, for a content-addressed path such as a source or a fixed-output
+    /// derivation's output.
     pub ca: Option<ContentAddress>,
     /// Its signatures, each `<key name>:<base64 signature>`.
     pub signatures: BTreeSet<String>,

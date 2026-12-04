@@ -22,10 +22,11 @@ pub trait Driver: Send + Sync {
     /// Returns the kind, as a host's `machine = { <kind> = { .. } }` names it.
     fn kind(&self) -> &'static str;
 
-    /// Reads the machines of its kind and returns the change each needs, by host: the machine of
-    /// a host of `required` whose machine is of the kind, created where absent and set in place or
-    /// replaced where it differs from its table; and a machine carrying the mark of `required`'s
-    /// locket of a host `required` no longer has, deleted.
+    /// Reads the machines of its kind and returns the change each needs, by host.
+    ///
+    /// The machine of a host of `required` whose `machine` is of this kind is created where
+    /// absent, and set in place or replaced where it differs from its table. A machine that
+    /// carries the mark of `required`'s locket, of a host `required` no longer has, is deleted.
     ///
     /// # Errors
     ///
@@ -33,9 +34,11 @@ pub trait Driver: Send + Sync {
     /// when it or a host's table refuses the read.
     async fn plan(&self, required: &Required) -> Result<Machines>;
 
-    /// Makes `change`, which [`Driver::plan`] planned of `host`'s machine; a machine it creates or
-    /// replaces boots `boot`. The machine is read again: a change it no longer needs is
-    /// [`Outcome::Left`].
+    /// Makes `change`, which [`Driver::plan`] planned for `host`'s machine, and returns how it
+    /// ended.
+    ///
+    /// A machine it creates or replaces boots `boot`. The machine is read again first: a change
+    /// it no longer needs is [`Outcome::Left`].
     ///
     /// # Errors
     ///

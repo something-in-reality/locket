@@ -1,5 +1,11 @@
 //! `wasi:keyvalue`'s store, atomics and batch over the log's tables, and the watcher an app
 //! exports.
+//!
+//! - The empty identifier names the bucket `default`, the one `wasmtime serve` opens.
+//! - A bucket named with a `/` is another prefix's topic: opened read-only where the app's
+//!   [`App::read`](crate::App::read) holds it, and refused otherwise.
+//! - `set` returns once the log holds the entry, and `get` reads the app's own writes. A value
+//!   `increment` keeps is its decimal text, as `wasmtime serve`'s store keeps it.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};

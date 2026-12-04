@@ -14,15 +14,14 @@
 //! `partially_verified` and `partially_failed` also meet, and `pending`, a verification Resend
 //! runs: a create asks Resend to verify the domain, and an update asks again; neither waits for
 //! the result. The records Resend requires of a domain are its state's, read from Resend, which
-//! the zone that holds the domain then holds
-//! ([`cloudflare`](crate::cloudflare::kinds::record)).
+//! the zone that holds the domain then holds ([`record`](crate::cloudflare::kinds::record)).
 //!
 //! A read lists the team's domains as Resend pages them, `limit` domains `after` the last of the
 //! page before, while a page says more remain, then reads each declared domain singly, which
-//! holds its records. The reads go through the SDK's `send_raw` as JSON, holding a domain's
-//! status and region as Resend states them: the SDK's `Domain` has a closed `DomainStatus`, which
-//! lacks Resend's `temporary_failure`. Every call is sent again as [`http::retry`] says: after a
-//! rate limit, at the wait Resend states, and after a lost or failed answer as its method allows.
+//! holds its records. The reads go through the SDK's `send_raw` as JSON, which holds a status the
+//! SDK's `DomainStatus` lacks, `temporary_failure`. Every call is sent again as [`http::retry`]
+//! says: after a rate limit, at the wait Resend states, and after a lost or failed answer as its
+//! method allows.
 
 use std::collections::BTreeMap;
 use std::fmt;

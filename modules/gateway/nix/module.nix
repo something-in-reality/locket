@@ -1,15 +1,13 @@
-# locket.gateway: the unit `gateway`, `locket-gateway` as its own user. The host that sets
-# `locket.gateway.enable` is the edge: it implements every host's `locket.ingress`, read through
-# `systems`, admits 80, 443 and each TCP ingress's port, and requires every ingress name. Every
-# other host with a TCP ingress runs the forwarder, serving `locket/tcp/1` to the edge's unit. A
-# port is one ingress's, or several's that each open with TLS under a name of their own, which the
-# edge routes by the ClientHello's; 80 is the edge's, and 443 is shared by the HTTP names and such
-# ingress. The program's configuration is `gateway::Config`, in JSON.
+# locket.gateway: the unit `gateway`, `locket-gateway` running as its own user, configured by
+# `gateway::Config` in JSON. The host that sets `locket.gateway.enable` is the edge: it implements
+# every host's `locket.ingress`, read through `systems`, opens 80, 443 and each TCP ingress's
+# port, and requires every ingress name. Every other host with a TCP ingress runs a forwarder,
+# serving `locket/tcp/1` to the edge's unit. A port is one ingress's, or shared by ingress that
+# each open with TLS under a name of their own; 80 is the edge's, and 443 the HTTP names'.
 #
-# `locket.gateway.relay.enable` runs the locket's relay in the gateway on the edge, at the name of
-# the locket's relay URL, `[locket] relay`: on 443 by its ClientHello's name, under the edge's
-# certificate of it, and its QUIC address discovery on UDP 7842, the port iroh's clients reach a
-# relay's on (`gateway::Relay`).
+# `locket.gateway.relay.enable` runs the locket's relay in the edge's gateway at the name of
+# `[locket] relay`: on 443 under the edge's certificate of the name, with QUIC address discovery
+# on UDP 7842, the port iroh's clients expect (`gateway::Relay`).
 {
   config,
   lib,
@@ -26,8 +24,7 @@ let
   service = "locket-gateway";
   relay = cfg.relay;
 
-  # The name of the locket's relay URL, `https://<name>/`, or null where it states none or another
-  # form.
+  # The name of the locket's relay URL, `https://<name>/`; null for none or another form.
   stated = config.locket.membership.locket.relay or null;
   named = if stated == null then null else builtins.match "https://([^/:]+)/" stated;
   name = if named == null then null else lib.head named;
@@ -43,9 +40,9 @@ let
   # Every host's ingress, by the host's name.
   offered = lib.mapAttrs (_: system: system.config.locket.ingress) systems;
 
-  # The unit `gateway` of `host`, or the unit `unit` of `host`, as gateway::Backend reads it.
+  # The unit `unit` of `host`, as `gateway::Backend` reads it.
   backend = host: unit: { inherit host unit; };
-  # `host`'s TCP ingress, each delivered by the unit `gateway` of `host`, or here for this host's.
+  # `host`'s TCP ingress, delivered by the unit `gateway` of `host`, or here for this host's own.
   forwarded =
     host:
     map (

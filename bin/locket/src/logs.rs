@@ -1,6 +1,6 @@
 //! `locket logs [LOCKET/]HOST [UNIT]`: a host's journal entries of locket's units, as the host
-//! forwards them to the log's `diagnostic` topic; no protocol queries a journal. Each entry is a
-//! line: its time, its unit, its priority and its message.
+//! forwards them to the log's `diagnostic` topic, a line each: its time, its unit, its priority
+//! and its message.
 
 use std::io::{self, Write as _};
 use std::str::FromStr;

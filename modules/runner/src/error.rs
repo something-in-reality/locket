@@ -7,7 +7,7 @@ use client::identity::Name;
 
 use crate::config::Outgoing;
 
-/// An error from a source this crate does not name.
+/// The error of a library whose type this crate does not name.
 pub(crate) type Source = Box<dyn std::error::Error + Send + Sync>;
 
 /// The result of a `runner` operation.
@@ -21,7 +21,7 @@ pub enum Error {
     Read {
         /// The file.
         path: PathBuf,
-        /// Why.
+        /// The I/O error.
         source: io::Error,
     },
     /// The text is no configuration.
@@ -105,7 +105,7 @@ pub enum Error {
         app: Name,
         /// The secret's name.
         name: String,
-        /// Why.
+        /// The I/O error.
         source: io::Error,
     },
     /// The runner's client cannot join the locket.
@@ -114,8 +114,8 @@ pub enum Error {
 }
 
 impl Error {
-    /// Returns whether the operation may succeed if tried again as it is: the locket did not
-    /// answer the client.
+    /// Returns whether trying again unchanged may succeed: the locket did not answer the
+    /// client.
     #[must_use]
     pub fn is_transient(&self) -> bool {
         match self {

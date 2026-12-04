@@ -20,11 +20,10 @@ const REDIRECT: u16 = 80;
 /// The port the edge takes HTTPS on.
 const HTTPS: u16 = 443;
 
-/// A gateway's configuration: the file its NixOS module writes into its host's system, in JSON.
+/// A gateway's configuration: the JSON file its NixOS module writes into its host's system.
 ///
-/// The edge and a forwarder read one form. The edge's names no edge and holds every host's
-/// ingress; a forwarder's names the edge's unit, the one peer it serves, and holds its own host's
-/// TCP ingress and no HTTP names.
+/// The edge's names no edge and holds every host's ingress; a forwarder's names the edge's unit,
+/// the one peer it serves, and holds its own host's TCP ingress alone.
 ///
 /// # Examples
 ///

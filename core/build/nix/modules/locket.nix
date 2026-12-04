@@ -1,12 +1,13 @@
-# The options of every host, of both classes. Under `locket`, read-only, the host's configuration
-# as `build` writes it (configured.nix): one definition, compose's, which every module reads. Beside
-# them what modules set: `units`, each a unit, a systemd service that joins the locket under its
-# own key and grant; `ingress`, what the host offers through the locket's edge, and `controller`,
-# set by the module that implements every host's ingress, as a Kubernetes ingress controller does;
-# `secrets`, the secrets the host's users read; and requires.nix's. Its name is the hostname, its
-# system nixpkgs.hostPlatform, and its membership /etc/locket/membership.toml. `roles.store` names
-# the store hosts, so a part tells whether its host is one: `lib.elem config.locket.name
-# config.locket.roles.store`.
+# The `locket` options of every host, of both classes.
+#
+# Read-only: the host's configuration as `build` writes it (configured.nix), defined once by
+# compose. Its name is the hostname, its system nixpkgs.hostPlatform, and its membership
+# /etc/locket/membership.toml; a part tells whether its host is a store host by
+# `lib.elem config.locket.name config.locket.roles.store`.
+#
+# Set by modules: `units`, the host's units and their grants; `ingress`, what the host offers
+# through the locket's edge, and `ingress.controller`, set by the module that implements it;
+# `secrets`, the secrets the host's users read; and requires.nix's.
 { self }:
 {
   config,
@@ -105,7 +106,7 @@ in
                 type = types.listOf types.str;
                 default = [ ];
                 example = [ "notes" ];
-                description = "The prefixes the unit appends to and tags blobs under, each names joined by `/`; no other unit is granted one of them.";
+                description = "The prefixes the unit appends to, each names joined by `/`; no other unit is granted one of them.";
               };
               read = mkOption {
                 type = types.listOf types.str;
