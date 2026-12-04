@@ -71,8 +71,8 @@
         );
       };
 
-      # The workspace member `pname`'s binary, with `env` in its build environment, and its bash,
-      # fish and zsh completions, which the binary prints under `COMPLETE=<shell>`. `locket` takes
+      # The workspace member `pname`'s binary, with `env` in its build environment; for `locket`,
+      # also its bash, fish and zsh completions, which it prints under `COMPLETE=<shell>`. `locket` takes
       # `LOCKET_SOURCE = "path:${inputs.self}"`, the input `locket` of every flake it derives.
       binary =
         pname: env:
@@ -84,12 +84,14 @@
             cargoExtraArgs = "--bin ${pname}";
             doCheck = false;
             nativeBuildInputs = args.nativeBuildInputs ++ [ pkgs.installShellFiles ];
-            postInstall = lib.optionalString (pkgs.stdenv.buildPlatform.canExecute hostPlatform) ''
-              installShellCompletion --cmd ${pname} \
-                --bash <(COMPLETE=bash $out/bin/${pname}) \
-                --fish <(COMPLETE=fish $out/bin/${pname}) \
-                --zsh <(COMPLETE=zsh $out/bin/${pname})
-            '';
+            postInstall =
+              lib.optionalString (pname == "locket" && pkgs.stdenv.buildPlatform.canExecute hostPlatform)
+                ''
+                  installShellCompletion --cmd ${pname} \
+                    --bash <(COMPLETE=bash $out/bin/${pname}) \
+                    --fish <(COMPLETE=fish $out/bin/${pname}) \
+                    --zsh <(COMPLETE=zsh $out/bin/${pname})
+                '';
             meta = {
               mainProgram = pname;
               description = "Run your machines and accounts";
