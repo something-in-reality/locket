@@ -494,8 +494,9 @@ async fn unanswered_log_plans_every_host_new() {
     );
 }
 
-// Against a log that answered, a host has reported once the log holds a `Status` of it; against
-// a log that did not answer, a store host has not, and whether another has is unknown.
+// Against a log that answered, a host has reported once the log holds a `Status` of it, and
+// whether a store host has is unknown while the log holds no `Declaration`; against a log that
+// did not answer, a store host has not, and whether another has is unknown.
 #[tokio::test]
 async fn a_host_has_reported_once_the_log_holds_a_status_of_it() {
     let planned = Planned::new(&[("a", ""), ("b", ""), ("c", "")]);
@@ -518,7 +519,7 @@ async fn a_host_has_reported_once_the_log_holds_a_status_of_it() {
             .map(|(name, host)| (name.to_string(), host.reported))
             .collect::<Vec<_>>()
     };
-    let answered = [("a", Some(false)), ("b", Some(true)), ("c", Some(false))];
+    let answered = [("a", None), ("b", Some(true)), ("c", Some(false))];
     assert_eq!(
         reported(observed.log.as_ref()),
         answered.map(|(h, r)| (h.to_owned(), r))

@@ -98,9 +98,10 @@ pub fn made(declared: &Declared, linked: &Linked<'_>) -> Result<(), Refusal> {
 /// folds it ([`provider::Host::reported`]), `None` where no store host answered.
 ///
 /// Where the log answered, a host has reported once it holds a `Status` of it, which its daemon
-/// appends as the newest `Declaration` names it. Where none answered, a store host has not, and
-/// whether any other has is unknown: a driver replaces the machine of a store host it has not
-/// marked reported, as no log tells one that never led from one that does not answer.
+/// appends as the newest `Declaration` names it; while the log holds no `Declaration`, whether a
+/// store host has is unknown, as one of them leads it. Where none answered, a store host has
+/// not, and whether any other has is unknown: a driver replaces the machine of a store host it
+/// has not marked reported, as no log tells one that never led from one that does not answer.
 #[must_use]
 pub fn reported(declared: &Declared, log: Option<&Folds>) -> provider::Required {
     let topology = &declared.topology;
@@ -108,6 +109,7 @@ pub fn reported(declared: &Declared, log: Option<&Folds>) -> provider::Required 
     let mut required = declared.required.clone();
     for host in required.hosts.values_mut() {
         host.reported = match &folds {
+            Some(folds) if folds.declaration().is_none() && topology.stores(host.id) => None,
             Some(folds) => Some(folds.statuses().get(host.id).is_some()),
             None => topology.stores(host.id).then_some(false),
         };
