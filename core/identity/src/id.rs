@@ -8,12 +8,12 @@ use iroh_base::{EndpointId, Signature};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::level::{Host, Level, Locket, Log};
+use crate::level::{Host, Level, Locket, Log, Unit};
 
 /// The prefix of every admission message, so the locket key's signature over an endpoint id
 /// signs nothing else.
-// A historical constant: every admission is signed over these bytes.
-const ADMISSION: &[u8] = b"belmont 2026-11-18 endpoint admission";
+// Every admission is signed over these bytes.
+const ADMISSION: &[u8] = b"locket 2026-12-04 endpoint admission";
 
 /// Returns the message the locket key signs to admit `endpoint`: [`ADMISSION`], then its 32
 /// bytes.
@@ -24,8 +24,8 @@ pub(crate) fn admission(endpoint: &EndpointId) -> Vec<u8> {
 /// The public half of a [`Seed<L>`](crate::Seed): its endpoint id, typed by level.
 ///
 /// Created by [`Seed::id`](crate::Seed::id). `Display`, `FromStr` and serde use the endpoint id's
-/// forms, so an `Id<L>` and an [`EndpointId`] encode alike. Only a host's and the log's ids
-/// convert into an [`EndpointId`]: the locket and the root bind no endpoint.
+/// forms, so an `Id<L>` and an [`EndpointId`] encode alike. Only a host's, a unit's and the
+/// log's ids convert into an [`EndpointId`]: the locket and the root bind no endpoint.
 ///
 /// # Examples
 ///
@@ -89,6 +89,13 @@ impl Id<Locket> {
 /// Returns the endpoint id the host binds.
 impl From<Id<Host>> for EndpointId {
     fn from(id: Id<Host>) -> Self {
+        id.endpoint_id
+    }
+}
+
+/// Returns the endpoint id the unit binds.
+impl From<Id<Unit>> for EndpointId {
+    fn from(id: Id<Unit>) -> Self {
         id.endpoint_id
     }
 }

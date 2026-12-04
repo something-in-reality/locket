@@ -12,7 +12,7 @@ use zeroize::Zeroizing;
 use crate::error::{Error, Result, Words};
 use crate::file;
 use crate::id::{self, Id};
-use crate::level::{Host, Level, Locket, Log, Parent, Root};
+use crate::level::{Host, Level, Locket, Log, Parent, Root, Unit};
 use crate::name::Name;
 use crate::sealed::Sealed;
 
@@ -268,11 +268,14 @@ impl Seed<Locket> {
     }
 }
 
-// Historical constants: every key, id and sealed value derives from these bytes.
+// Every key, id and sealed value derives from these bytes.
 
 /// The BLAKE3 `derive_key` context of the log's seed, and the associated data its sealed copy is
 /// bound to.
-const LOG: &str = "belmont 2026-12-02 log seed";
+const LOG: &str = "locket 2026-12-04 log seed";
+
+/// The BLAKE3 `derive_key` context of a unit's seed, which its host derives by the unit's name.
+const UNIT: &str = "locket 2026-12-04 unit seed";
 
 /// The BLAKE3 `derive_key` context of a secret a host derives by name.
 const DERIVED_SECRET: &str = "locket 2026-12-03 derived secret";
@@ -284,11 +287,33 @@ const ED25519_KEY: &str = "locket 2026-12-03 ed25519 key";
 const P256_KEY: &str = "locket 2026-12-04 p256 key";
 
 /// The BLAKE3 `derive_key` context of a host's SSH host key.
-const SSH_HOST_KEY: &str = "belmont 2026-11-30 ssh host key";
+const SSH_HOST_KEY: &str = "locket 2026-12-04 ssh host key";
 
 /// The BLAKE3 `derive_key` context of the SSH user key a host authorizes.
-const SSH_USER_KEY: &str = "belmont 2026-11-30 ssh user key";
+const SSH_USER_KEY: &str = "locket 2026-12-04 ssh user key";
 impl Seed<Host> {
+    /// Derives the seed of the unit named `name`, a systemd service of this host.
+    ///
+    /// The unit's seed is BLAKE3 `derive_key` under its own context of the host seed's 32 bytes
+    /// followed by the name, so `deploy` computes a unit's id from the root seed as it computes
+    /// the host's, and the unit, holding its own seed alone, derives nothing of its host's.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::{Root, Seed, Unit};
+    ///
+    /// let host = Seed::<Root>::generate().child(&"dev".parse()?).child(&"dev-3".parse()?);
+    /// let runner: Seed<Unit> = host.unit(&"runner".parse()?);
+    /// assert_eq!(runner.id(), host.unit(&"runner".parse()?).id());
+    /// assert_ne!(runner.id(), host.unit(&"gateway".parse()?).id());
+    /// # Ok::<(), identity::Error>(())
+    /// ```
+    #[must_use]
+    pub fn unit(&self, name: &Name) -> Seed<Unit> {
+        todo!()
+    }
+
     /// Returns the ed25519 host key the host's sshd presents.
     ///
     /// Whoever derives the host's seed derives the key, and so recognises the host.

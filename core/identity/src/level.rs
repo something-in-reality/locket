@@ -1,8 +1,8 @@
 //! The levels of the seed hierarchy as marker types, [`Level`] and [`Parent`].
 
-/// A level of the seed hierarchy: [`Root`], [`Locket`], [`Host`] or [`Log`].
+/// A level of the seed hierarchy: [`Root`], [`Locket`], [`Host`], [`Unit`] or [`Log`].
 ///
-/// The trait is sealed: these four types are its only implementors. A [`Seed`](crate::Seed) and an
+/// The trait is sealed: these five types are its only implementors. A [`Seed`](crate::Seed) and an
 /// [`Id`](crate::Id) carry their level as a type parameter.
 pub trait Level: private::Sealed {
     /// The level's name, as `Debug` writes it: `Host`.
@@ -11,7 +11,8 @@ pub trait Level: private::Sealed {
 
 /// A level whose seeds derive the seeds of the next level, [`Parent::Child`].
 ///
-/// [`Host`] and [`Log`] are not parents.
+/// [`Host`], [`Unit`] and [`Log`] are not parents: a host derives its units' seeds by
+/// [`Seed::unit`](crate::Seed::unit).
 ///
 /// # Examples
 ///
@@ -52,6 +53,11 @@ pub enum Locket {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Host {}
 
+/// The unit level: the seed of a systemd service of a host that joins the locket under its own
+/// key ([`Seed::unit`](crate::Seed::unit)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Unit {}
+
 /// The log's seed, one per locket ([`Seed::log`](crate::Seed::log)).
 ///
 /// Its endpoint key binds the endpoint the log is served on, so its id names the log whichever
@@ -71,19 +77,23 @@ impl Level for Host {
     const NAME: &'static str = "Host";
 }
 
+impl Level for Unit {
+    const NAME: &'static str = "Unit";
+}
+
 impl Level for Log {
     const NAME: &'static str = "Log";
 }
 
-// Historical constants: every key, id and sealed value derives from these bytes.
+// Every key, id and sealed value derives from these bytes.
 impl Parent for Root {
     type Child = Locket;
-    const CONTEXT: &'static str = "belmont 2026-10-01 cluster seed";
+    const CONTEXT: &'static str = "locket 2026-12-04 locket seed";
 }
 
 impl Parent for Locket {
     type Child = Host;
-    const CONTEXT: &'static str = "belmont 2026-10-01 host seed";
+    const CONTEXT: &'static str = "locket 2026-12-04 host seed";
 }
 
 /// The sealed supertrait of [`Level`].
@@ -96,24 +106,29 @@ pub(crate) mod private {
         const SEALING_KEY: &'static str;
     }
 
-    // Historical constants: every key, id and sealed value derives from these bytes.
+    // Every key, id and sealed value derives from these bytes.
     impl Sealed for super::Root {
-        const ENDPOINT_KEY: &'static str = "belmont 2026-10-01 endpoint key";
-        const SEALING_KEY: &'static str = "belmont 2026-10-01 sealing key";
+        const ENDPOINT_KEY: &'static str = "locket 2026-12-04 root endpoint key";
+        const SEALING_KEY: &'static str = "locket 2026-12-04 root sealing key";
     }
 
     impl Sealed for super::Locket {
-        const ENDPOINT_KEY: &'static str = "belmont 2026-11-19 cluster endpoint key";
-        const SEALING_KEY: &'static str = "belmont 2026-11-19 cluster sealing key";
+        const ENDPOINT_KEY: &'static str = "locket 2026-12-04 locket endpoint key";
+        const SEALING_KEY: &'static str = "locket 2026-12-04 locket sealing key";
     }
 
     impl Sealed for super::Host {
-        const ENDPOINT_KEY: &'static str = "belmont 2026-11-19 host endpoint key";
-        const SEALING_KEY: &'static str = "belmont 2026-11-19 host sealing key";
+        const ENDPOINT_KEY: &'static str = "locket 2026-12-04 host endpoint key";
+        const SEALING_KEY: &'static str = "locket 2026-12-04 host sealing key";
+    }
+
+    impl Sealed for super::Unit {
+        const ENDPOINT_KEY: &'static str = "locket 2026-12-04 unit endpoint key";
+        const SEALING_KEY: &'static str = "locket 2026-12-04 unit sealing key";
     }
 
     impl Sealed for super::Log {
-        const ENDPOINT_KEY: &'static str = "belmont 2026-12-02 log endpoint key";
-        const SEALING_KEY: &'static str = "belmont 2026-12-02 log sealing key";
+        const ENDPOINT_KEY: &'static str = "locket 2026-12-04 log endpoint key";
+        const SEALING_KEY: &'static str = "locket 2026-12-04 log sealing key";
     }
 }
