@@ -188,7 +188,6 @@ impl Fakes {
 
     /// Returns the accounts of [`files`] against the fakes, with the tests' key.
     async fn accounts<'a>(&self, root: &'a identity::Seed<identity::Root>) -> Accounts<'a> {
-        net::tls::install();
         let token = || Ok(SecretString::from("token"));
         let tokens = BTreeMap::from([
             ("cloudflare", token()),

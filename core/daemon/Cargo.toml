@@ -1,0 +1,111 @@
+[package]
+name = "locket-daemon"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "daemon"
+
+[[bin]]
+name = "locket-daemon"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[features]
+# `test_utils`: a locket of hosts in one process, each on a platform of the test's, with units and
+# builders attached.
+test-utils = [
+  "net/test-utils",
+  "nix/test-utils",
+  "log/server",
+  "dep:builder",
+  "dep:client",
+  "client/test-utils",
+]
+
+[dependencies]
+anyhow.workspace = true
+# The command line, and its completions.
+clap.workspace = true
+clap_complete.workspace = true
+# The closures a host installs and builds from.
+closure.workspace = true
+# The records, their folds and decisions, and admission.
+control.workspace = true
+# Each signing key the host derives, written as PKCS#8 PEM.
+ed25519-dalek.workspace = true
+p256.workspace = true
+fs-err.workspace = true
+futures-util.workspace = true
+identity.workspace = true
+iroh.workspace = true
+# A diagnostic's time.
+jiff.workspace = true
+# The log's client, and its server on a store host.
+log = { workspace = true, features = ["server"] }
+# The host's blob store.
+blob.workspace = true
+# The host's endpoints.
+net.workspace = true
+nix.workspace = true
+# The configuration, the opened secrets and the trial; the layout a system's `configuration.json`
+# states.
+serde.workspace = true
+serde_json.workspace = true
+# The host's sshd, per stream.
+ssh.workspace = true
+# A generation of opened secrets, and the link a build is rooted at.
+tempfile.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+tokio = { workspace = true, features = [
+  "io-util",
+  "macros",
+  "net",
+  "process",
+  "rt",
+  "rt-multi-thread",
+  "signal",
+  "sync",
+  "time",
+] }
+tracing.workspace = true
+# The filter of the process's events, and a Mac's writer of them to standard error.
+tracing-subscriber.workspace = true
+# The owner and group a secret's file is given, by name.
+uzers.workspace = true
+# `test-utils`: the builder a node runs, and a unit's client.
+builder = { workspace = true, optional = true }
+client = { workspace = true, optional = true }
+
+# What binds a NixOS host's process to systemd, which runs on Linux alone.
+[target.'cfg(target_os = "linux")'.dependencies]
+sd-notify.workspace = true
+# The journal of locket's units, which the host forwards to the log and serves.
+systemd.workspace = true
+# A Compute Engine instance's id, from its metadata server over plain HTTP.
+reqwest = { version = "0.13", default-features = false }
+tracing-journald.workspace = true
+# systemd's manager over D-Bus: a transient unit, a reload, a unit's state.
+zbus.workspace = true
+zbus_systemd.workspace = true
+# A unit's active state, parsed from systemd's name of it.
+strum.workspace = true
+
+[dev-dependencies]
+daemon = { path = ".", package = "locket-daemon", features = ["test-utils"] }
+# `Folds::of`, folds of fixed values.
+control = { workspace = true, features = ["test-utils"] }
+# The hashes the tests' closures name.
+iroh-blobs.workspace = true
+expect-test.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# A fake systemd manager, served over a peer-to-peer connection in process.
+zbus = { workspace = true, features = ["p2p", "service"] }

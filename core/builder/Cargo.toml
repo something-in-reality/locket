@@ -1,0 +1,40 @@
+[package]
+name = "locket-builder"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "builder"
+
+[[bin]]
+name = "locket-builder"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+# The command line, and its completions.
+clap.workspace = true
+clap_complete.workspace = true
+# The unit's place in the locket: the log, the blob store, the topology.
+client.workspace = true
+# The closures a job's `.drv` files arrive as and its outputs leave as.
+closure.workspace = true
+fs-err.workspace = true
+# A run's build log and outputs, as the blobs a `Run` names.
+iroh-blobs.workspace = true
+nix.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
+tracing.workspace = true
+# The program's events, to standard error, which the journal takes.
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+client = { workspace = true, features = ["test-utils"] }
+nix = { workspace = true, features = ["test-utils"] }
+tempfile.workspace = true

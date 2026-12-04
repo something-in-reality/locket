@@ -55,9 +55,9 @@ impl Project {
     }
 
     /// Returns the clients of the project, whose uploads go to Cloud Storage's JSON API at
-    /// `upload`, on the provider `locket`'s main installs.
+    /// `upload`.
     pub(crate) async fn clients(&self, upload: &str) -> Clients {
-        net::tls::install();
+        crate::http::provider();
         let storage = google_cloud_storage::client::Storage::builder()
             .with_endpoint(upload)
             .with_credentials(google_cloud_auth::credentials::anonymous::Builder::new().build())

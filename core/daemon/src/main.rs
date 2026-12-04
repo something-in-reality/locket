@@ -1,0 +1,22 @@
+//! `locket-daemon`: a host's locket daemon ([`daemon::Cli`]).
+
+use std::process::ExitCode;
+
+use clap::{CommandFactory as _, Parser as _};
+use daemon::Cli;
+
+fn main() -> ExitCode {
+    clap_complete::CompleteEnv::with_factory(Cli::command).complete();
+    let cli = Cli::parse();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("the runtime builds");
+    match runtime.block_on(cli.run()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("error: {error:?}");
+            ExitCode::FAILURE
+        }
+    }
+}

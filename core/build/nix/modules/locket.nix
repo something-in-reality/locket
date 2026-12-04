@@ -4,7 +4,9 @@
 # own key and grant; `ingress`, what the host offers through the locket's edge, and `controller`,
 # set by the module that implements every host's ingress, as a Kubernetes ingress controller does;
 # `secrets`, the secrets the host's users read; and requires.nix's. Its name is the hostname, its
-# system nixpkgs.hostPlatform, and its membership /etc/locket/membership.toml.
+# system nixpkgs.hostPlatform, and its membership /etc/locket/membership.toml. `roles.store` names
+# the store hosts, so a part tells whether its host is one: `lib.elem config.locket.name
+# config.locket.roles.store`.
 { self }:
 {
   config,
@@ -71,6 +73,15 @@ in
       readable = mkOption {
         type = types.attrsOf types.anything;
         description = "Every secret the host may read, each rekeyed for it, as declaration::Readable writes them: `services`, by name, and `users`, by user and name. The class's secrets module opens those the host's configuration names.";
+      };
+      roles = mkOption {
+        type = types.submodule {
+          options.store = mkOption {
+            type = types.listOf types.str;
+            description = "The store hosts' names, as `[roles] store` states them, the first holding the log; empty on the base system.";
+          };
+        };
+        description = "The locket's roles, the same on every host.";
       };
       membership = mkOption {
         type = types.nullOr (types.attrsOf types.anything);
@@ -206,6 +217,9 @@ in
   config = {
     nixpkgs.hostPlatform = cfg.system;
     networking.hostName = lib.mkIf (cfg.name != null) cfg.name;
+    # The store hosts the host's system names, its membership's: the daemon dials them for the log
+    # and each unit's credential names them.
+    locket.opened.stores = if cfg.membership == null then [ ] else cfg.membership.locket.stores;
     environment.etc."locket/membership.toml" = lib.mkIf (cfg.membership != null) {
       source = (pkgs.formats.toml { }).generate "membership.toml" cfg.membership;
     };

@@ -259,12 +259,13 @@ fn ended(operation: &model::Operation) -> Option<Failure> {
 }
 
 /// Returns the credentials of the service account key `key`, Google Cloud's token. Its signing
-/// takes rustls's process default provider ([`net::tls::install`]).
+/// takes rustls's process default provider ([`http::provider`]).
 ///
 /// # Errors
 ///
 /// [`Failure::Refused`] when `key` is not a service account's key as JSON.
 fn credentials(key: &SecretString) -> Call<Credentials> {
+    http::provider();
     let refused =
         |why: &str| Failure::Refused(format!("failed to read the google-cloud token: {why}"));
     let key: Json = serde_json::from_str(key.expose_secret())
@@ -342,7 +343,8 @@ impl fmt::Debug for Client {
 /// Builds the SDK's client `$client`, with `credentials`, against `endpoint`, its API's own when
 /// none is given.
 macro_rules! built {
-    ($client:ty, $credentials:expr $(, $endpoint:expr)?) => {
+    ($client:ty, $credentials:expr $(, $endpoint:expr)?) => {{
+        http::provider();
         <$client>::builder()
             .with_credentials($credentials.clone())
             $(.with_endpoint($endpoint))?
@@ -354,7 +356,7 @@ macro_rules! built {
                     stringify!($client)
                 ))
             })?
-    };
+    }};
 }
 
 /// Where a project's client reaches Google: Compute's, IAM's and BigQuery's endpoints, and the
@@ -397,7 +399,7 @@ impl Endpoints {
 impl Client {
     /// Returns the client of `locket`'s objects in `project`, numbered `number`, authenticated by
     /// the service account key `key`, against `endpoints`. The SDKs' clients take rustls's
-    /// process default provider ([`net::tls::install`]).
+    /// process default provider ([`http::provider`]).
     ///
     /// # Errors
     ///

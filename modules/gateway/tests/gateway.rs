@@ -88,10 +88,6 @@ async fn bind() -> TcpListener {
 }
 
 /// Returns the TLS client configuration trusting `roots`.
-#[allow(
-    clippy::disallowed_methods,
-    reason = "a client on rustls's default provider, as a browser's"
-)]
 fn tls(roots: RootCertStore) -> rustls::ClientConfig {
     rustls::ClientConfig::builder()
         .with_root_certificates(roots)

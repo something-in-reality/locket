@@ -54,10 +54,8 @@ fn client(file: &str, server: &MockServer) -> At {
     }
 }
 
-/// The address of GitHub's API as `server` serves it, with rustls's process default installed,
-/// which octocrab's client takes.
+/// The address of GitHub's API as `server` serves it.
 fn api(server: &MockServer) -> String {
-    net::tls::install();
     format!("{}/github/", server.uri())
 }
 

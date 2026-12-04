@@ -8,3 +8,6 @@ files = []
 [readable.services]
 
 [readable.users]
+
+[roles]
+store = []

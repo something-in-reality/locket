@@ -19,7 +19,6 @@ declaration.workspace = true
 identity.workspace = true
 idna.workspace = true
 # The TLS provider of every API call, `net::tls`.
-net.workspace = true
 # The platform a host's machine runs.
 nix.workspace = true
 # What the locket requires, and the interfaces this crate implements.
@@ -44,7 +43,7 @@ bytesize = { version = "2.3", features = ["serde"] }
 backon = { version = "1.6", default-features = false, features = ["std", "tokio-sleep"] }
 # A token in memory, redacted from `Debug`.
 secrecy = "0.10"
-# The providers' REST APIs. TLS is rustls on `net::tls`'s provider, with the Mozilla roots.
+# The providers' REST APIs. TLS is rustls on ring, the tree's one provider, with the Mozilla roots.
 reqwest = { version = "0.13", default-features = false, features = [
   "rustls-no-provider",
   "json",
@@ -55,13 +54,12 @@ reqwest = { version = "0.13", default-features = false, features = [
 ] }
 rustls.workspace = true
 webpki-roots = "1"
-# GitHub's REST API: octocrab on rustls with the Mozilla roots, its client on rustls's process
-# default, `net::tls::install`'s; `rustls-aws-lc-rs` is the provider feature its `rustls`
-# requires. `http` names the headers octocrab is configured with.
+# GitHub's REST API: octocrab on rustls with the Mozilla roots, on ring, the tree's one provider.
+# `http` names the headers octocrab is configured with.
 octocrab = { version = "0.54.9", default-features = false, features = [
   "default-client",
   "rustls",
-  "rustls-aws-lc-rs",
+  "rustls-ring",
   "rustls-webpki-tokio",
   "retry",
   "timeout",
@@ -71,7 +69,7 @@ http = "1"
 resend-rs = { version = "0.38", default-features = false }
 # A Google Cloud service account's credentials. Default features are off: their
 # `default-rustls-provider` and `default-idtoken-backend` build a provider of their own, and the
-# credentials take rustls's process default, `net::tls::install`'s, instead.
+# credentials take rustls's process default, ring, the tree's one provider, instead.
 google-cloud-auth = { version = "1.19", default-features = false }
 # Compute Engine's API, one feature per client locket calls. Default features are off: they build
 # a provider of their own, where the clients take the process default. Its errors, pages and

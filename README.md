@@ -61,7 +61,7 @@ A role is what a host does for the whole locket. `[roles]` lists each role's hos
 | Role | A host of it | May be | Needed |
 |---|---|---|---|
 | `store` | Keeps built systems as blobs. The first listed leads the log; the others keep a copy of it. | Any host | Always |
-| `builder` | Builds the NixOS hosts' systems, and what `locket build` submits. | A NixOS host | When a NixOS host is not to build its own system |
+| `builder` | Builds the systems of its platform's hosts, and what `locket build` submits for it. | A NixOS host or a Mac | One per platform the locket's hosts run |
 | `gateway` | The public edge: serves HTTPS for each app's domain, and forwards TCP to each service a host lists in `locket.listeners`. | One Google Cloud host | When an app states a domain, or a host lists a service |
 
 ## Components

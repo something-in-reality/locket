@@ -105,10 +105,9 @@ fn done() -> ResponseTemplate {
     }))
 }
 
-/// Returns Compute, IAM and BigQuery at `server`, with no credentials, the SDKs on the provider
-/// `locket`'s main installs, and Cloud Storage at `clients`.
+/// Returns Compute, IAM and BigQuery at `server`, with no credentials, and Cloud Storage at
+/// `clients`.
 pub(crate) fn endpoints(server: &MockServer, clients: Option<Clients>) -> Endpoints {
-    net::tls::install();
     Endpoints {
         compute: server.uri(),
         iam: format!("{}/", server.uri()),
@@ -2133,7 +2132,8 @@ async fn a_hosts_bucket_late_to_snapshot_is_noted_and_another_lockets_is_foreign
             "held web/backup",
             "foreign mail/backup of ops",
         ]
-    "#]].assert_debug_eq(&lines);
+    "#]]
+    .assert_debug_eq(&lines);
 }
 
 /// The client of `dev`'s objects in the project against `server` and `project`.

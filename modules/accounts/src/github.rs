@@ -329,6 +329,7 @@ impl Client {
     /// locket as [`crate::http::client`] does, its writes unpaced. octocrab sends each request
     /// once; [`Client::again`] sends one again as [`http::retry`] says.
     pub(crate) fn at(login: &str, token: SecretString, api: &str) -> Client {
+        http::provider();
         let crab = Octocrab::builder()
             .base_uri(api)
             .expect("an API address is a URI")

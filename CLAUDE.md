@@ -445,11 +445,11 @@ In dependency order; "The rebuild" lists the crates still to land:
 
 ```
 core/identity/      seeds (`Seed<Unit>` among them), ids, names, sealing, `Credential<L>`, the persisted Format, Report
-core/net/           a principal's endpoint from its credential, `Alpn`, `Admit`, the TLS providers, Backoff, loopback for tests
+core/net/           a principal's endpoint from its credential, `Alpn`, `Admit`, Backoff, loopback for tests
 core/ssh/           SSH over a stream on a net endpoint: keys a seed derives, sshd per connection, the client session
 core/nix/           the nix daemon's protocol, evaluation, flakes, profiles, a Mac's switch
 core/log/           the log's client (writer, fold, `Table`) and its server on fjall, asking an `Authorizer`; `Topic`, `Prefix`, `Entry`
-core/blob/          the blob store over iroh-blobs: fetch, per-consumer tags under a `Prefix`, pull only, the tag protocol, the bucket by URL
+core/blob/          the blob store over iroh-blobs: fetch, per-consumer tags under a `Prefix`, pull only, the tag protocol
 core/control/       the control plane's state: the records, the topology with units and grants, admission, jobs, the folds and decisions
 core/closure/       a nix closure as a hash sequence: added from nix's store, installed into it
 core/client/        a unit's place in the locket: its endpoint from its credential, its fold of `declaration`, the log, its blob store
@@ -536,8 +536,9 @@ The options of "What a module states to the core", with these the core adds:
 |---|---|
 | `systemd.services.<service>.secrets.<name> = "credential"` | The unit's `Credential<Unit>`, which the core sets as `locket` of each unit's service, placed at `/run/locket/units/<unit>` |
 | `locket.ingress.controller` | Set by the module that implements every host's ingress, on its host; an ingress while no host sets it is refused |
-| `locket.builder.enable`, `locket.builder.package` | The core's unit `builder`, the service `locket-builder`, on NixOS or a Mac; it builds for its host's platform |
+| `locket.builder.enable`, `locket.builder.package` | The core's unit `builder`, the service `locket-builder`, on NixOS or a Mac; it builds for its host's platform. On NixOS its user is one of the nix daemon's `trusted-users`, which `AddToStoreNar` of a job's closure needs |
 | `locket.requires.records.*.value = { public-key = "<name>"; }` | A record of the public key of the host's `ed25519` secret `<name>`, as a DKIM record publishes it (`provider::Value::PublicKey`); `build::Flake::required` derives the key into `provider::Host::public_keys`, and the provider writes the record's text |
+| `locket.roles.store` | Read-only: the store hosts' names, `[roles] store`, the same on every host; empty on the base system |
 | `locket.secrets.<name>` | A user's secret, `true` or `{ path; }` |
 | `locket.gateway.enable` | The host is the edge: the module `gateway` sets `locket.ingress.controller` and runs the unit `gateway`; see "Gateway" |
 
@@ -573,8 +574,16 @@ was placed, and a host's membership those of the system it runs.
 
 ## Hosts
 
-Every host runs `locket daemon`, one process over its service manager (systemd on NixOS, launchd
-on a Mac), which follows the log, switches the host and reports what it runs.
+Every host runs `locket-daemon` as root, one process over its service manager behind
+`daemon::Platform` (systemd on NixOS, launchd on a Mac). It joins with the host's
+`Credential<Host>`; holds its seat in the log, leading or following it on a store host
+(`daemon::seat`); serves the blob store, and ssh to operators and hosts alone; folds the log and
+converges the host to the newest `Declaration`; and appends `Status` and `Progress`. Before a
+unit's service starts it opens the host's secrets and places the unit's `Credential<Unit>` at
+`units/<unit>`: on NixOS `locket-daemon secrets`, under `locket-secrets.service`; on a Mac the
+daemon itself at its start, below `/Library/Application Support/locket/secrets`. The daemon's
+state directory (`daemon::Layout`) is the daemon's alone: the log, the blob store, the sshd files,
+the trial and the journal's cursor.
 
 ### How a machine comes to exist
 
@@ -644,7 +653,7 @@ one whose disk was is unchanged, so the key may stay or go once the host runs.
 A snapshot is crash-consistent: the disk as a power cut would leave it (Hyperdisk takes no
 guest flush). Each store on it recovers as from a crash: the log holds every batch it
 acknowledged (each commit syncs); the blob store is consistent and may lack recent blobs, which
-the log's tags fetch again from other holders or the bucket; Stalwart's RocksDB recovers a
+the log's tags fetch again from other holders; Stalwart's RocksDB recovers a
 consistent prefix that may lack mail accepted in the seconds before.
 
 ## The log
@@ -711,7 +720,8 @@ runs; the next `deploy` brings them forward.
    host holds it.
 5. It submits each host's system no job has built as a `Job` per platform; a builder of the
    platform, the core's unit `builder`, takes it, installs the derivation closure, builds, and
-   appends its `Run`. A host with no builder of its platform builds its own.
+   appends its `Run`. `deploy` refuses a `Declaration` with a host whose platform no builder
+   has (`control::Error::Unbuildable`).
 6. A host installs its system's closure, switches, and appends a `Status`.
 
 - A closure is one iroh-blobs hash sequence, verified by BLAKE3. One path installs it: the blob
@@ -737,7 +747,9 @@ A NixOS host switches through a transient unit with a trial. The target's proces
 its reconcile's own switch, reached as the next deploy reaches it: the log folded, the nix daemon
 answering, systemd's manager starting a transient unit over the connection it keeps. A process
 that cannot confirms nothing; it records why, and the switch fails with that cause and goes back.
-A Mac runs `darwin-rebuild`'s commands with no trial (`daemon`). A system that drops or changes a
+A Mac runs `darwin-rebuild`'s commands as root, in a process group of their own under a lock, with
+no trial (`daemon`). A store host creates the log's replica before it switches to a system that
+names it one. A system that drops or changes a
 filesystem of the running one is committed and booted into, and one is refused while `/pool`
 holds an entry no path it keeps holds whose tree holds data, a file of nonzero length or a link
 but one into `/nix/store`, naming each (`daemon`); empty directories and files,
@@ -746,8 +758,16 @@ which systemd and NixOS create at boot, lose nothing.
 ### Build jobs
 
 A build is a job, one path: `deploy` submits each host's system and `locket build` what it is
-given as a `Job` that one builder of their platform takes and runs (`control::job`, `builder`);
-with no such builder the host builds its own system, and `locket build` builds where it runs.
+given as a `Job` that one builder of their platform takes and runs (`control::job`, `builder`).
+The builder is the core's unit `builder`, `locket-builder`, on `client`, `nix` and `closure`: a
+systemd service of its own user on NixOS, a launchd daemon running as root on a Mac, reading the
+credential the daemon places. Its platform is its host's, as the newest `Declaration` names it. It
+finishes a job it took before it takes another, takes the oldest open job of its platform with a
+`Taken` run conditional on the `run` topic's newest record, installs each target's `.drv`
+closure unless nix's store holds the output or the `.drv`, builds through the nix daemon, adds the
+log and each output's closure to its blob store, and appends the `Finished` run once. The blobs of
+its newest `builder::KEPT` finished runs stay tagged under `control::RUNS`. A job of a platform
+no builder has is refused (`control::Job::submit`), and no host builds outside a job.
 
 ## Services on a host
 
@@ -759,43 +779,28 @@ with no such builder the host builds its own system, and `locket build` builds w
 | Tags | `locket/tag/1` (`blob::TAG`) | A store host | A unit, under its granted prefixes |
 | HTTP for an ingress name | `locket/http/1` (`gateway::HTTP`) | The unit the name's ingress states; `runner` (`runner::ALPN`) for an app | Any principal, by the unit's grant; the edge forwards to it |
 | TCP for an ingress port | `locket/tcp/1` (`gateway::TCP`) | The unit `gateway` of a host with a TCP ingress, not the edge | The edge's unit `gateway` alone |
-| SSH | `locket/ssh/1` | Every host (`ssh::Server`) | Endpoints admission admits |
-| The journal | `locket/journal/1` | A NixOS host (`daemon`) | Endpoints admission admits |
+| SSH | `locket/ssh/1` | Every host (`ssh::Server`) | Operators and hosts; a unit reaches the log, blobs and tags alone |
 
-### Bucket
+### Blob store
 
-The blob store is one content-addressed store with one interface (`blob::Store`). `[locket]
-bucket` places object storage for it; a store host opens it by its URL through `object_store`, with
-the credentials of its environment and no provider named (`blob::Bucket::open`). The bucket is
-then the system of record for the locket's blobs, and the disk of each store host that reaches it
-is a cache of it, evicting blobs the bucket holds and no reader holds, least recently read first,
-while free space is under `blob::Bucket`'s `min_free` (`blob`). `deploy`
-declares the bucket with the store hosts' service account (`accounts`'s `google_cloud`) and never
-removes it: without the key the plan removes the service account, and the project's read notes the
-bucket. Any other host, and every host of a locket that declares no bucket, has none: its disk is
-the backing store.
-
-- Writes are write-behind: a store host holds a blob on its disk before it uploads it, retried
-  after a wait doubling from a second to an hour.
-- A peer waiting for a store host to hold a blob (`blob::Store::await_completion`), as
-  `deploy` waits for its closures and an app's producer for the blobs its outputs name, sees it
-  held once the store host's bucket holds it, and on a store host without one once its disk
-  does; a store host waiting on itself answers by the same rule. A producer therefore releases a
-  blob only once it is in the system of record.
-- A read of a blob the disk has evicted is a read-through: the store host waits for room on its
-  disk, restores the blob from the bucket and only then answers. One that takes longer than 5
-  minutes and a second for every MiB of the blob fails (`blob::Error::Timeout`) and leaves
-  the disk no entry of the blob; a peer's request is then served what the disk holds.
+The blob store is iroh-blobs' own store on each host's disk (`blob::Store`). A fetch first takes
+the content's verified sizes and writes nothing unless the disk has room for it whole
+(`blob::Error::Full`). A peer waiting for a host to hold a blob (`blob::Store::await_completion`),
+as `deploy` waits for its closures and an app's producer for the blobs its outputs name, sees it
+held once that host's disk holds it whole.
 
 ### SSH
 
 `locket ssh` is the one way into a host: russh's client in the binary speaking to one OpenSSH
-`sshd -i` per stream, with keys the host's seed derives and no client file (`ssh`).
+`sshd -i` per stream, with keys the host's seed derives and no client file (`ssh`). A guest's sshd on vsock is
+`locket-daemon sshd`, one such `sshd -i` on its standard streams, of the files the daemon wrote.
 
 ### Journal
 
-`locket logs` queries a NixOS host's journal, and the host forwards its locket units' entries as
-`Diagnostic`s; journald alone holds the journal (`daemon`).
+A NixOS host forwards its locket units' journal entries to the log as `Diagnostic`s, each once:
+the cursor of the last entry the log took is saved, and the forwarder resumes after it
+(`daemon::systemd::journal`). `locket logs` reads the `diagnostic` topic; no protocol queries a
+journal, and journald alone holds the rest.
 
 ### Apps
 
@@ -870,12 +875,11 @@ unit or host runs (`log`, `daemon`, `switch`, `sshd`, `token`) is hidden and lis
 | Area | Not built |
 |---|---|
 | Chain | Deploying every locket of a chain in one command; a locket key handed to someone who runs one locket; catching a record two lockets of a chain both derive |
-| Log | Recovering a log whose leader is gone for good, which takes no `Declaration` naming another; finding the log for a principal whose known store hosts have all left `store` while it was away, until its credential is placed again; moving the log to a host the same `deploy` creates; recovering the log from the bucket; compaction of the `progress` topic, whose superseded records the log keeps |
-| Hosts | Trial activation on macOS; tunables; removing objects no tag reaches from the bucket, which only grows; a single blob larger than the room above `min_free` flowing through a store host's disk, which streaming its ranges into a multipart upload lifts; moving a host with `snapshots` to another region, whose schedule is replaced while its disk still holds it |
+| Log | Recovering a log whose leader is gone for good, which takes no `Declaration` naming another; finding the log for a principal whose known store hosts have all left `store` while it was away, until its credential is placed again; moving the log to a host the same `deploy` creates; compaction of the `progress` topic, whose superseded records the log keeps |
+| Hosts | Trial activation on macOS; tunables; moving a host with `snapshots` to another region, whose schedule is replaced while its disk still holds it |
 | Mail | Stalwart (`stalwart_1`, RocksDB) acknowledges mail before its write-ahead log is synced (default `WriteOptions`, `wal_bytes_per_sync` 1 MiB, and no setting to sync), so a snapshot or a power cut can lose mail accepted in the seconds before it; synced commits in Stalwart's store, or a store that syncs each commit (PostgreSQL), would close it |
 | Apps | A watcher's commit whose answer the log loses and whose fold lags: committed twice, which a conditional append on the log's server would close. A watcher's writes to a container committed with its position. An app's outbound HTTP through the gateway |
 | Gateway | `status`'s roles column, read from the topology, which does not hold `gateway`. Once the relay or outbound traffic need the role in the log, it enters the `Topology` over two releases |
-| Key exchange | X25519MLKEM768 on iroh's QUIC: its ClientHello spans two Initial datagrams, and noq-proto sends no CONNECTION_CLOSE for a handshake it fails on a later datagram of a path it has not validated, so a refused ALPN costs the dialer its 30 s idle timeout (`identity::tls::quic_provider`) |
 
 A third-party service's own outbound connections are not routed by locket: they are its module's
 concern.
@@ -887,14 +891,13 @@ newest record naming a leader, and the machine it runs on.
 
 | Invariant | Held by |
 |---|---|
-| Decisions are pure | `core/protocol/clippy.toml` refuses `now()`; `protocol/tests/replay.rs` |
+| Decisions are pure | `core/control/clippy.toml` refuses `now()`; `control/tests/replay.rs` |
 | Illegal states do not compile | `core/*/tests/ui`, held by `trybuild` |
-| A persisted value has one encoding | `protocol/tests/golden.rs` and each format's known-answer test |
+| A persisted value has one encoding | `control/tests/golden.rs` and each format's known-answer test |
 | Nix reads what Rust writes, and Rust what Nix writes | `build/tests/configuration/`, `BLESS=1`; `build/tests/composed/<host>/configuration.json`, the `configuration` check's `passthru.composed` |
-| Failures are records | `deploy::locket::{failed_build, failed_switch}`; the log client's and the daemon's tests |
+| Failures are records | `deploy::locket::{failed_build, failed_switch}`; the daemon's `failed_switch_*` and `failures_render`, the builder's failed run |
 | A trial confirms only a process that can take the next deploy | `daemon`'s `systemd::platform` tests `trial_is_confirmed_by_the_reconcile_that_reaches_its_switch` and `trial_stays_unconfirmed_while_systemd_refuses_a_call`, over a fake systemd that refuses what systemd refuses |
-| Derived, not stored | `deploy::locket::wiped_state`; the builder's out-link test |
-| TLS runs on `identity::tls`'s providers alone | `deny.toml` bans ring (the `deny` check); `clippy.toml` refuses another provider and the process default; `protocol/tests/relay.rs`'s `a_refused_alpn_reaches_the_dialer_at_once` |
+| Derived, not stored | `deploy::locket::wiped_state`; the builder's runs tagged under `control::RUNS` (`builder`'s test) |
 
 ## Where the next thing goes
 
@@ -942,10 +945,10 @@ locket ssh laptop -- sh -c 'cd <clone> && nix develop -c cargo check -p daemon -
 - Tests are in-process Rust. Design them so the suite runs in seconds; test behaviour that will
   stay, not code likely to be replaced. No VM tests.
 - A locket is tested in one process, on Linux and macOS and in the build sandbox:
-  `daemon::test_utils::Locket` runs hosts that each run `daemon::test_utils::serve` on a
-  `Platform` of the test's, over a `nix::test_utils::Store` (nix's worker protocol, in memory) and
+  `daemon::test_utils::Locket` runs hosts that each run `daemon::serve` on a `Platform` of the
+  test's, over a `nix::test_utils::Store` (nix's worker protocol, in memory) and
   iroh on loopback. `core/deploy/src/locket.rs` runs `deploy`'s steps against it, and
-  `core/daemon/src/seat/locket.rs` moves the log across it.
+  `core/daemon/tests/locket.rs` converges hosts, runs jobs and moves the log across it.
 - A unit is tested against `client::test_utils::Locket`: one host's log and blob store on
   loopback, admitting by the `Declaration` its operator appends.
 - The real machines alone show NixOS's switch, trial and boot counting, a Mac's launchd and
@@ -989,7 +992,6 @@ locket ssh laptop -- sh -c 'cd <clone> && nix develop -c cargo check -p daemon -
 | Formats | TOML for configuration, postcard on the wire and at rest, JSON where nix speaks it; an app's value as its WAVE text, wasmtime's `wave` |
 | Versions | The release version is one line in `nix/package.nix`; the crates are `0.0.0`. A persisted form that changes bumps its `identity::Format` version |
 | Commits | Conventional commits; a breaking change carries `!`. No attribution trailers |
-| Key exchange | TLS over TCP (the gateway, ACME, the providers' APIs, the bucket) on `identity::tls::provider`, X25519MLKEM768 first and X25519 accepted; iroh's QUIC and relay on `identity::tls::quic_provider`, X25519; SSH on `mlkem768x25519-sha256` alone |
 
 ### Errors
 

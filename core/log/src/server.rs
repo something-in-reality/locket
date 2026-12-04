@@ -833,7 +833,9 @@ mod tests {
     /// Binds an endpoint under `key` on `network`.
     async fn bound(network: &net::Loopback, key: u8) -> Endpoint {
         let key = identity::SecretKey::from_bytes(&[key; 32]);
-        let builder = net::Builder::new(key, None).loopback(network);
+        let builder = net::Builder::new(key, None)
+            .loopback(network)
+            .admit(net::Open);
         builder.bind().await.expect("an endpoint")
     }
 

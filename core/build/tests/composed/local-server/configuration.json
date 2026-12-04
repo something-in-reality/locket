@@ -59,6 +59,7 @@
       "/var/lib/hjem",
       "/var/lib/locket",
       "/var/lib/dhcpcd",
+      "/var/lib/locket-builder",
       "/home/dyl/.config/locket"
     ],
     "root": "/pool"

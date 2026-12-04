@@ -15,7 +15,6 @@ use serde_json::json;
 const JWT: &str = "urn:ietf:params:oauth:token-type:jwt";
 
 fn main() -> ExitCode {
-    net::tls::install();
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let [name, subject, audience] = arguments.as_slice() else {
         eprintln!("usage: locket-token <name> <subject> <audience>");

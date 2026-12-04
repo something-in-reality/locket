@@ -17,6 +17,9 @@ pub enum Error {
     /// The unit's endpoint cannot bind.
     #[error("failed to bind unit endpoint")]
     Bind(#[source] net::Error),
+    /// The unit's blob store on disk cannot be opened.
+    #[error("failed to open blob store")]
+    Blobs(#[source] blob::Error),
     /// The log refused or did not answer the unit's fold of the `declaration` topic.
     #[error("failed to fold `declaration`")]
     Log(#[source] log::Error),
@@ -34,6 +37,7 @@ impl Error {
     pub fn is_transient(&self) -> bool {
         match self {
             Error::Log(source) => source.is_transient(),
+            Error::Blobs(source) => source.is_transient(),
             Error::Credentials
             | Error::Credential(_)
             | Error::Bind(_)

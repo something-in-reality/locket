@@ -1,7 +1,7 @@
 //! Units' clients in a locket in process: a table of a unit's prefix, read by a grant and refused
 //! outside it; blobs tagged at the store host and fetched by another unit; a protocol a unit
-//! accepts, reached by principals on what its grant serves alone; and a unit removed by a newer
-//! `Declaration`.
+//! accepts, reached by principals on what its grant serves alone; a unit removed by a newer
+//! `Declaration`; and a unit no `Declaration` names.
 
 use std::time::Duration;
 
@@ -212,4 +212,29 @@ async fn a_removed_unit_is_refused_and_learns_it() {
     let open = tokio::time::timeout(Duration::from_millis(100), kept_client.closed()).await;
     assert!(open.is_err());
     assert_eq!(kept_client.topology().borrow().units().len(), 1);
+}
+
+// A unit no `Declaration` names is refused at the log's endpoint, which its client reports at
+// once as undeclared.
+#[tokio::test]
+async fn an_undeclared_unit_learns_it_at_once() {
+    let locket = Locket::new().await;
+    let (site, _) = locket.unit("site", Grant::default());
+    let (_, undeclared) = locket.unit("other", Grant::default());
+    locket.declare([site]).await;
+    let started = std::time::Instant::now();
+    let connected = Client::builder(undeclared)
+        .loopback(locket.network())
+        .connect()
+        .await;
+    assert!(
+        matches!(connected, Err(client::Error::Undeclared { .. })),
+        "{:?}",
+        connected.err()
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        started.elapsed()
+    );
 }

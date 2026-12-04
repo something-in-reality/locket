@@ -51,7 +51,7 @@
         strictDeps = true;
         env = {
           LOCKET_OPENSSH = openssh;
-          # aws-lc-sys, the TLS provider's AWS-LC, builds from its own source with the C compiler,
+          # aws-lc-sys, the AWS-LC of russh's ciphers, builds from its own source with the C compiler,
           # with no probe for a libcrypto on the machine.
           AWS_LC_SYS_USE_SYSTEM = "0";
         };

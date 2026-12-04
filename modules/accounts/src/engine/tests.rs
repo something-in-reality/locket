@@ -636,13 +636,15 @@ async fn an_object_another_locket_marks_is_never_touched() {
     let plan = planned(&accounts).await;
     expect![[r#"
         mem/shared/zone/a failed refused: `a` is locket `ops`'s
-    "#]].assert_eq(&render(&plan));
+    "#]]
+    .assert_eq(&render(&plan));
     let (reports, _) = applied(&accounts, &plan).await;
     expect![[r#"
         [
             "mem/shared/zone/a failed refused: `a` is locket `ops`'s",
         ]
-    "#]].assert_debug_eq(&reports);
+    "#]]
+    .assert_debug_eq(&reports);
     assert!(world("shared").borrow_mut().log.is_empty());
 }
 

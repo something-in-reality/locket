@@ -85,7 +85,9 @@ fn run(server: &Server, host: &Endpoint, seeds: &[u8]) {
 
 /// Binds an endpoint under `key` on `network`.
 async fn endpoint(network: &Loopback, key: SecretKey) -> Endpoint {
-    let builder = net::Builder::new(key, None).loopback(network);
+    let builder = net::Builder::new(key, None)
+        .loopback(network)
+        .admit(net::Open);
     builder.bind().await.expect("an endpoint")
 }
 
@@ -832,5 +834,36 @@ async fn a_read_the_authorizer_refuses_is_refused() {
     let refused = log.fold(Vec::<Record<Mark>>::push).await;
     assert!(matches!(refused, Err(Error::Refused { .. })), "{refused:?}");
     log.fold(Vec::<Record<Note>>::push).await.expect("the fold");
+    router.shutdown().await.expect("the router stops");
+}
+
+// A log whose endpoint admits no peer refuses a writer's commit and a reader's fold at once, as
+// its endpoint's refusal, which no retry outlasts.
+#[tokio::test]
+async fn a_request_the_logs_endpoint_refuses_fails_at_once() {
+    let network = Loopback::default();
+    let store = tempfile::tempdir().expect("a directory");
+    let host = net::Builder::new(key(1), None).loopback(&network);
+    let host = host.bind().await.expect("an endpoint");
+    let server = Server::open(store.path(), host.id(), Admits(everyone)).expect("the store");
+    let router = host.router().accept(log::ALPN, server).spawn();
+    let log = Log::new(endpoint(&network, key(2)).await, [store_host(1)]);
+    let refused = |error: &Error| {
+        matches!(error, Error::Net(net::Error::Refused { peer, alpn })
+            if *peer == key(1).public() && *alpn == log::ALPN)
+            && error.is_refused()
+            && !error.is_transient()
+    };
+
+    let started = std::time::Instant::now();
+    let committed = put(&log.writer(), &Note("one".into())).await;
+    assert!(committed.as_ref().is_err_and(refused), "{committed:?}");
+    let folded = log.fold(Vec::<Record<Note>>::push).await;
+    assert!(folded.as_ref().is_err_and(refused), "{:?}", folded.err());
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        started.elapsed()
+    );
     router.shutdown().await.expect("the router stops");
 }

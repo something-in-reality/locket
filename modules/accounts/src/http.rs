@@ -27,12 +27,24 @@ pub(crate) fn agent() -> String {
     format!("locket/{}", identity::VERSION)
 }
 
-/// Returns the client every provider's calls go through: rustls on [`net::tls::provider`]
-/// with the Mozilla roots, each request bounded and naming locket as its agent.
+/// Installs ring, the tree's one provider, as rustls's process default, which every client of
+/// the providers' APIs and a credential's signing take; a default already installed is kept.
+pub(crate) fn provider() {
+    // An error is a default already installed, which stays.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
+/// Returns the client every provider's calls go through: rustls on ring ([`provider`]) with the
+/// Mozilla roots, each request bounded and naming locket as its agent.
 pub(crate) fn client() -> reqwest::Client {
+    provider();
     let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     reqwest::Client::builder()
-        .tls_backend_preconfigured(net::tls::client(roots))
+        .tls_backend_preconfigured(
+            rustls::ClientConfig::builder()
+                .with_root_certificates(roots)
+                .with_no_client_auth(),
+        )
         .user_agent(agent())
         .connect_timeout(CONNECT)
         .timeout(REQUEST)

@@ -38,7 +38,8 @@ pub struct Locket {
     credential: Credential<Host>,
     host: Endpoint,
     admission: watch::Sender<Admission>,
-    operator: Log,
+    operator: Endpoint,
+    log: Log,
     _router: Router,
     _store: TempDir,
 }
@@ -66,11 +67,11 @@ impl Locket {
         let credential = Credential::new(&root, names, &[name(Locket::HOST)], None);
         let locket = root.child(&name(Locket::NAME));
         let (admission, admitted) = watch::channel(Admission::new(credential.locket()));
-        let bind =
-            |builder: net::Builder| builder.loopback(&network).admit(admitted.clone()).bind();
-
-        let host = bind(Endpoint::builder(&credential)).await;
-        let host = host.expect("the host's endpoint");
+        let admit = admission::host(admitted.clone(), [log::ALPN, blob::ALPN, blob::TAG]);
+        let host = Endpoint::builder(&credential)
+            .loopback(&network)
+            .admit(admit);
+        let host = host.bind().await.expect("the host's endpoint");
         let store = tempfile::tempdir().expect("a temporary directory");
         let server = log::server::Server::open(store.path(), host.id(), admitted.clone());
         let server = server.expect("the log");
@@ -91,7 +92,8 @@ impl Locket {
         let operator = admission::operator(&locket, None).loopback(&network);
         let operator = operator.bind().await.expect("the operator's endpoint");
         Locket {
-            operator: Log::new(operator, credential.stores().iter().copied()),
+            log: Log::new(operator.clone(), credential.stores().iter().copied()),
+            operator,
             network,
             credential,
             host,
@@ -112,6 +114,19 @@ impl Locket {
     #[must_use]
     pub fn host(&self) -> &Endpoint {
         &self.host
+    }
+
+    /// Returns the operator's endpoint, admitted by the handshake, which appends the
+    /// `Declaration` and any other record an operator appends.
+    #[must_use]
+    pub fn operator(&self) -> &Endpoint {
+        &self.operator
+    }
+
+    /// Returns the log as the operator reads and appends to it.
+    #[must_use]
+    pub fn log(&self) -> &Log {
+        &self.log
     }
 
     /// Returns the host's unit `name`, granted `grant`, and its credential as the host derives
@@ -146,7 +161,7 @@ impl Locket {
         let declaration = Declaration::new(topology, BTreeMap::new()).expect("no builds");
         let mut batch = Batch::new();
         batch.put(&declaration);
-        let appended = self.operator.writer().commit(&batch).await;
+        let appended = self.log.writer().commit(&batch).await;
         appended.expect("the log takes the operator's declaration");
         self.admission
             .send_modify(|admission| admission.declare(&declaration));

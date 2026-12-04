@@ -46,7 +46,10 @@ in
         ExecStart = utils.escapeSystemdExecArgs [
           (lib.getExe' config.services.locket.package "locket-daemon")
           "--config"
-          (toml.generate "locket.toml" { inherit (config.locket) users; })
+          (toml.generate "locket.toml" {
+            inherit (config.locket) users;
+            opened = { inherit (config.locket.opened) stores; };
+          })
         ];
         # A switch reloads the process: its `SIGHUP` starts converge's reconcile over, which
         # observes the host again. The process reads `--config` at its start alone, and the reload

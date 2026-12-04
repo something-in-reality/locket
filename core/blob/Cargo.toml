@@ -10,29 +10,18 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-# A blob read in parts and written to the bucket.
-bytes.workspace = true
 futures-util.workspace = true
-# The log of a bucket's failures.
+# The report of a failure the collector logs, and the record's format.
 identity.workspace = true
 iroh.workspace = true
 # `Prefix`, under which a consumer's tags lie, a path of names as a unit's topics are.
 log.workspace = true
-# The endpoint the store is served on and dials from, and the TLS of its bucket's client.
+# The endpoint the store is served on and dials from.
 net.workspace = true
 # The store, on disk and in memory, and the protocol that serves it.
 iroh-blobs = { workspace = true, features = ["fs-store"] }
 # The error iroh-blobs' tag requests answer with.
 irpc.workspace = true
-# The bucket that backs a store, opened from its URL with any of object_store's stores.
-object_store = { version = "0.14.2", default-features = false, features = [
-  "aws",
-  "azure",
-  "gcp",
-  "http",
-] }
-# A bucket's URL, `gs://<bucket>`.
-url.workspace = true
 # The free space of the disk a fetch writes onto.
 rustix.workspace = true
 # A consumer's record of what it keeps, a blob of the store.
@@ -47,8 +36,6 @@ tokio-util = { workspace = true, features = ["rt"] }
 tracing.workspace = true
 
 [dev-dependencies]
-# A bucket that refuses its first writes, as object_store's trait is written.
-async-trait = "0.1"
 # The file the integration test publishes, generated and compared by its hash.
 blake3.workspace = true
 tempfile.workspace = true

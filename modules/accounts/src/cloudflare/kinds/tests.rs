@@ -498,7 +498,8 @@ fn a_zones_file_serves_its_records() {
         [
             "`[records.\"gone.012.dev\".A]` names no record the locket requires",
         ]
-    "#]].assert_debug_eq(&notes);
+    "#]]
+    .assert_debug_eq(&notes);
 }
 
 /// The team `acme`, which sends from `012.dev` in Tokyo.

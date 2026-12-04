@@ -132,7 +132,7 @@
             env = args.env // workspace.templateEnv;
           }
         );
-        # The dependency graph deny.toml bans from: no ring.
+        # The dependency graph deny.toml holds.
         deny = craneLib.cargoDeny (
           commonArgs
           // {
@@ -236,6 +236,13 @@
             [
               "builder's credential"
               (lib.elem "locket:/run/locket/units/builder" builder.systemd.services.locket-builder.serviceConfig.LoadCredential)
+            ]
+            [
+              "builder trusted"
+              (
+                lib.elem "locket-builder" builder.nix.settings.trusted-users
+                && !lib.elem "locket-builder" fixture.dev-3.config.nix.settings.trusted-users
+              )
             ]
             [
               "sealed without a file"
@@ -496,8 +503,9 @@
             ]
           ];
 
-        # Each host installs its locket's membership, which names the store hosts; the base system
-        # none.
+        # Each host installs its locket's membership, which names the store hosts by id, and reads
+        # the store hosts' names as `locket.roles.store`, the same on every host of either class;
+        # the base system neither.
         membership =
           let
             installed = name: fixture.${name}.config.environment.etc."locket/membership.toml";
@@ -512,21 +520,61 @@
               (lib.length fixture.dev-5.config.locket.membership.locket.stores == 2)
             ]
             [
+              "roles"
+              (lib.all (
+                name:
+                fixture.${name}.config.locket.roles.store == [
+                  "dev-3"
+                  "local-server"
+                ]
+              ) (lib.attrNames fixture))
+            ]
+            [
               "base"
-              (!(base.config.environment.etc ? "locket/membership.toml"))
+              (!(base.config.environment.etc ? "locket/membership.toml") && base.config.locket.roles.store == [ ])
             ]
           ];
 
         # The Mac composes through nix-darwin: it is the builder of its platform, the unit
-        # `builder`, and its users' homes are below /Users.
+        # `builder`, which launchd runs on the credential the daemon places; launchd runs the
+        # launcher as root, whose child is `locket-daemon`, logging to /Library/Logs; and its
+        # users' homes are below /Users.
         darwin =
           let
             laptop = fixture.laptop.config;
+            daemon = laptop.launchd.daemons.locket.serviceConfig;
+            command = lib.last daemon.ProgramArguments;
           in
           holds "darwin" [
             [
+              "launchd label"
+              (daemon.Label == "org.nixos.locket")
+            ]
+            [
+              "root"
+              ((daemon.UserName or null) == null)
+            ]
+            [
+              "launcher"
+              (lib.hasInfix "-locket-launcher/bin/Locket /nix/store/" command)
+            ]
+            [
+              "daemon"
+              (lib.hasInfix "/bin/locket-daemon --config /nix/store/" command)
+            ]
+            [
+              "log path"
+              (daemon.StandardErrorPath == "/Library/Logs/locket.log")
+            ]
+            [
               "builder"
               (composed.laptop.units.builder.service == "locket-builder")
+            ]
+            [
+              "builder's credential"
+              (lib.hasInfix "--credential '/Library/Application Support/locket/secrets/units/builder'" (
+                lib.last laptop.launchd.daemons.locket-builder.serviceConfig.ProgramArguments
+              ))
             ]
             [
               "refused without a builder"

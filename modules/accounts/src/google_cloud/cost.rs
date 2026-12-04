@@ -218,13 +218,14 @@ fn charge(row: serde_json::Map<String, Json>) -> Call<Charge> {
 /// Returns the cost of `project` in the export `dataset`, read with `credentials` from BigQuery
 /// at `endpoint`: the query as a job of the dataset's project, then its results' further pages,
 /// waiting for it to finish. The SDK's HTTP client takes rustls's process default provider
-/// ([`net::tls::install`]).
+/// ([`http::provider`](crate::http::provider)).
 async fn read(
     credentials: &Credentials,
     dataset: &Dataset,
     project: &str,
     endpoint: &str,
 ) -> Call<Cost> {
+    crate::http::provider();
     let jobs = JobService::builder()
         .with_credentials(credentials.clone())
         .with_endpoint(endpoint)
@@ -412,9 +413,8 @@ mod tests {
     }
 
     /// Returns the cost of the project `web` the export at `server` answers, read with no
-    /// credentials, its SDK on the provider `locket`'s main installs.
+    /// credentials.
     async fn cost_at(server: &MockServer) -> Call<Cost> {
-        net::tls::install();
         let credentials = anonymous::Builder::new().build();
         read(&credentials, &dataset(), "web", &server.uri()).await
     }

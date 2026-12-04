@@ -358,7 +358,11 @@ impl Client {
         let read = self.read();
         let pool = read.pool.get_or_try_init(|| async {
             let pools: Vec<Held> = self.list(&self.pools(None)).await?;
-            Ok::<_, Failure>(pools.into_iter().find(|pool| pool.id() == self.locket.pool()))
+            Ok::<_, Failure>(
+                pools
+                    .into_iter()
+                    .find(|pool| pool.id() == self.locket.pool()),
+            )
         });
         Ok(pool.await?.clone())
     }

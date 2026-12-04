@@ -6,8 +6,8 @@ use std::collections::BTreeSet;
 use control::admission::Admission;
 use control::job::{Building, Job, Jobs, Run, Runs, State, Target};
 use control::{
-    Change, Closure, Counts, Declaration, Folds, Outcome, Phase, Progress, Progresses, Source,
-    Stage, Status, Statuses,
+    Change, Closure, Counts, Declaration, Folds, Outcome, Phase, Progress, Progresses, Stage,
+    Status, Statuses,
 };
 use identity::{EndpointId, Host, Id, Locket, Name};
 use jiff::Timestamp;
@@ -183,8 +183,7 @@ struct Retry {
     missing: Vec<Missing>,
 }
 
-/// A host running `running` moves to `system`: from `closure`, which a run built, or without one
-/// by building it itself; or stays.
+/// A host running `running` moves to `system` from `closure`, which a run built, or stays.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Switch {
@@ -401,18 +400,12 @@ fn converge(folded: &Folded, switch: &[Switch], missing: &[Missing]) {
     for case in switch {
         let running = nix::test_utils::system(case.running.clone());
         let next = folds
-            .next(case.host, &running, false)
-            .map(|(system, source)| {
-                let closure = match source {
-                    Source::Closure(closure) => Some(closure),
-                    Source::Build(build) => {
-                        assert_eq!(build.system(), system, "{case:?}");
-                        None
-                    }
-                };
-                (system.store_path().clone(), closure)
-            });
-        let expected = case.system.clone().map(|system| (system, case.closure));
+            .next(case.host, &running)
+            .map(|(system, closure)| (system.store_path().clone(), closure));
+        let expected = case
+            .system
+            .clone()
+            .map(|system| (system, case.closure.expect("a closure")));
         assert_eq!(next, expected, "{case:?}");
     }
     for case in missing {
@@ -437,8 +430,7 @@ fn converge_replays_to_the_known_answer() {
 }
 
 // A host waits for the run that builds its system; a failed switch stops converge until a newer
-// declaration or run, which retries it once; a host that builds its own system moves to it from
-// the declaration alone.
+// declaration or run, which retries it once.
 #[test]
 fn failed_switch_retries_after_a_new_declaration() {
     let replay = Replay::read();
@@ -448,8 +440,8 @@ fn failed_switch_retries_after_a_new_declaration() {
     }
 }
 
-// `locket deploy` submits each build of a platform with a builder that no job built, queued or
-// runs, or whose job failed, one job per platform.
+// `locket deploy` submits each build that no job built, queued or runs, or whose job failed, one
+// job per platform.
 #[test]
 fn unbuilt_replays_to_the_known_answer() {
     let replay = Replay::read();
@@ -459,12 +451,15 @@ fn unbuilt_replays_to_the_known_answer() {
         let declared = declared.find(|recorded| recorded.offset == case.declared);
         let declared = &declared.expect("a declaration").payload;
         let jobs = replay.folds(case.at).folds().borrow().unbuilt(declared);
+        let mut platforms = BTreeSet::new();
         let targets = jobs.iter().flat_map(|job| match job {
-            Job::Submitted { targets, .. } => targets.as_slice(),
+            Job::Submitted { platform, targets } => {
+                assert!(platforms.insert(*platform), "{case:?}");
+                targets.as_slice()
+            }
             Job::Withdrawn { .. } => &[],
         });
         let targets: Vec<_> = targets.map(|t| t.derivation.drv_path().clone()).collect();
-        assert!(jobs.len() <= 1, "{case:?}");
         assert_eq!(targets, case.targets, "{case:?}");
     }
 }
@@ -550,7 +545,7 @@ fn topology_replays_to_the_known_answer() {
     let folds = replay.folds(replay.decisions.at);
     let answers = &replay.decisions.topology;
     let declaration = folds.declaration.as_ref().expect("a declaration");
-    assert_eq!(u64::from(declaration.offset), 18);
+    assert_eq!(u64::from(declaration.offset), 24);
     let topology = declaration.payload.topology();
     let hosts: BTreeSet<Id<Host>> = topology.hosts().values().copied().collect();
     assert_eq!(hosts, answers.hosts);
