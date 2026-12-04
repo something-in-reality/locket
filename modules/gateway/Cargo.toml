@@ -1,0 +1,48 @@
+[package]
+name = "gateway"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "locket-gateway"
+path = "src/main.rs"
+
+[features]
+# `Certificates::test`: each name's certificate from a test CA, and the roots that trust it.
+test-utils = []
+
+[dependencies]
+bytes.workspace = true
+# The ACME states' events.
+futures-util.workspace = true
+# The unit's place in the locket: its endpoint, the topology its backends resolve in.
+client.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+# The connection a forwarder closes on a peer that is not the edge.
+iroh.workspace = true
+iroh-util.workspace = true
+proxy-header.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# `DnsName` through its `FromStr`.
+serde_with.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
+tokio-rustls.workspace = true
+tokio-rustls-acme.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+client = { workspace = true, features = ["test-utils"] }
+gateway = { path = ".", features = ["test-utils"] }

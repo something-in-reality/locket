@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
   "core/*",
+  "modules/*",
   "bin/launcher",
 ]
 
@@ -39,6 +40,7 @@ net = { path = "core/net" }
 log = { path = "core/log" }
 blob = { path = "core/blob" }
 control = { path = "core/control" }
+client = { path = "core/client" }
 nix = { path = "core/nix" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -129,6 +131,24 @@ semver = { version = "1", features = ["serde"] }
 # The recorded log a test reads.
 toml = "1.2.1"
 url = { version = "2", features = ["serde"] }
+# An HTTP request and response, and their bodies, as hyper passes them.
+http = "1"
+http-body-util = "0.1"
+# HTTP/1.1 and HTTP/2: the gateway's server on ports 80 and 443, and HTTP/1.1 over an iroh stream
+# to the unit that answers a name.
+hyper = { version = "1.12", features = ["client", "server", "http1", "http2"] }
+# hyper's server for both versions by what a connection speaks, on tokio.
+hyper-util = { version = "0.1.21", features = ["tokio", "server-auto", "http1", "http2"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
+# The gateway's certificates: ACME with TLS-ALPN-01 on port 443, kept in a directory as a cache.
+tokio-rustls-acme = { version = "0.11", default-features = false, features = [
+  "tls-aws-lc-rs",
+  "tls-webpki-roots",
+] }
+# The PROXY protocol, version 2, in front of a connection the gateway forwards.
+proxy-header = { version = "0.1", features = ["tokio"] }
+# One cached iroh connection per unit the gateway forwards to.
+iroh-util = "0.7"
 
 # The crates that hash a closure's bytes as `deploy` adds it: sha2 checks each NAR the nix daemon
 # sends against its path's hash, and iroh-blobs hashes each blob it stores with blake3 over
