@@ -75,9 +75,13 @@ impl Format for Persisted<'_> {
 }
 
 impl Credential {
-    /// The credential's name as a file on the ESP (`/boot/locket`) and as a systemd credential
-    /// (`$CREDENTIALS_DIRECTORY/locket`).
+    /// The credential's name as a file at the root of the ESP ([`Credential::PATH`]) and as a
+    /// systemd credential (`$CREDENTIALS_DIRECTORY/locket`).
     pub const NAME: &'static str = "locket";
+
+    /// The credential's file on a NixOS host: [`Credential::NAME`] on the ESP, mounted at
+    /// `/boot`.
+    pub const PATH: &'static str = "/boot/locket";
 
     /// Mints the credential of host `names.host` in locket `names.locket` under `root`.
     ///

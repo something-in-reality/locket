@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
-use identity::Format as _;
+use identity::{Credential, Format as _};
 use iroh::protocol::RouterBuilder;
 use log::{Log, Record};
 use nix::System;
@@ -147,17 +147,14 @@ const INSTANCE_ID: &str = "http://169.254.169.254/computeMetadata/v1/instance/id
 /// How long the metadata server has to answer.
 const METADATA: Duration = Duration::from_secs(10);
 
-/// The host's credential on its ESP, which `locket.service` loads as `locket`.
-const CREDENTIAL: &str = "/boot/locket";
-
 impl Platform for Systemd {
     fn state(&self) -> &Path {
         &self.state
     }
 
-    /// Returns `/boot/locket`, the credential on the ESP that `locket.service` loads.
+    /// Returns [`Credential::PATH`], the credential on the ESP that `locket.service` loads.
     fn credential(&self) -> Option<&Path> {
-        Some(Path::new(CREDENTIAL))
+        Some(Path::new(Credential::PATH))
     }
 
     fn ready(&self) -> Result<()> {
