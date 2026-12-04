@@ -96,6 +96,7 @@ fn guest() -> Host {
         system: Platform::Aarch64Linux,
         machine: Some(Table::try_from(table).expect("one kind")),
         requirements: Requirements::default(),
+        public_keys: std::collections::BTreeMap::new(),
     }
 }
 

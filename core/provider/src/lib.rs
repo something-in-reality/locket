@@ -35,7 +35,7 @@ pub use driver::{Driver, Existing, Image, Machine, Reach, ReadWrite};
 pub use error::{BoxError, Error, Result};
 pub use plan::{Action, Change, Outcome, Plan};
 pub use required::{Host, Locket, Required, Requirement, Table};
-pub use requirements::{Bucket, DomainName, Ports, Record, RecordType, Requirements};
+pub use requirements::{Bucket, DomainName, Ports, Record, RecordType, Requirements, Value};
 
 /// Holds accounts outside the locket to what it requires: what a requirement states is made, and
 /// what the provider made for this locket and no requirement states is removed.
