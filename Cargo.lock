@@ -3798,6 +3798,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "provider"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "identity",
+ "idna",
+ "nix 0.0.0",
+ "serde",
+ "serde_json",
+ "serde_with",
+ "strum",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml",
+]
+
+[[package]]
 name = "quick-error"
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

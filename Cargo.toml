@@ -35,6 +35,19 @@ all = { level = "warn", priority = -1 }
 
 [workspace.dependencies]
 identity = { path = "core/identity" }
+nix = { path = "core/nix" }
+provider = { path = "core/provider" }
+declaration = { path = "core/declaration" }
+# Object-safe async traits, the form a `Box<dyn Provider>` is called through.
+async-trait = "0.1"
+# A DNS name's A-labels (Punycode).
+idna = "1"
+# The locket's file, an account's file and a host's configuration.
+toml = "1.2.1"
+# A declaration's directory less what its ignore files exclude.
+ignore = "0.4"
+# Inline snapshots of the text a person reads.
+expect-test = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The paths of a deserialized value that its type does not read.
