@@ -12,8 +12,8 @@ use client::identity::{EndpointId, Report};
 use client::{AcceptError, Bytes, Connection, ProtocolHandler};
 use http::header::{FORWARDED, HOST, HeaderValue};
 use http::{Request, Response, StatusCode};
-use http_body_util::BodyExt as _;
 use http_body_util::combinators::UnsyncBoxBody;
+use http_body_util::{BodyExt as _, Limited};
 use hyper::body::Incoming;
 use hyper_util::rt::TokioIo;
 use tokio::sync::watch;
@@ -27,8 +27,8 @@ use wasmtime_wasi_http::handler::{
 use wasmtime_wasi_http::p3::bindings::ServicePre;
 use wasmtime_wasi_http::{ErrorResponse, WasiHttpView};
 
-use crate::RESPONSE;
 use crate::state::{Context, State};
+use crate::{BODY, RESPONSE};
 
 /// A response's body as the runner sends it.
 type Body = UnsyncBoxBody<Bytes, wasmtime_wasi_http::Error>;
@@ -83,8 +83,7 @@ impl Ingress {
             );
         }
         let head = request.method() == http::Method::HEAD;
-        let request =
-            request.map(|body| body.map_err(wasmtime_wasi_http::Error::from).boxed_unsync());
+        let request = request.map(bounded);
         match app.handle((), request).await {
             Ok(response) if head => response.map(|_| empty()),
             Ok(response) => response,
@@ -131,6 +130,25 @@ impl ProtocolHandler for Ingress {
         }
         Ok(())
     }
+}
+
+/// Returns `body` as an app reads it: failing past [`BODY`] bytes.
+fn bounded<B>(body: B) -> Body
+where
+    B: hyper::body::Body<Data = Bytes> + Send + 'static,
+    wasmtime_wasi_http::Error: From<B::Error>,
+{
+    use wasmtime_wasi_http::Error;
+    // `Limited` boxes the body's own errors beside its `LengthLimitError`.
+    Limited::new(body.map_err(Error::from), BODY)
+        .map_err(|error| {
+            error
+                .downcast::<Error>()
+                .map_or(Error::HttpRequestBodySize(Some(BODY as u64)), |error| {
+                    *error
+                })
+        })
+        .boxed_unsync()
 }
 
 /// Returns an empty response of `status`.
@@ -250,5 +268,35 @@ impl WorkerExpiration for Expiration {
             }
             WorkerStatus::PostReturn | WorkerStatus::Idle => Poll::Pending,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use http_body_util::Full;
+
+    use super::*;
+
+    /// Returns a body of `length` zero bytes, as hyper hands one.
+    fn zeros(
+        length: usize,
+    ) -> impl hyper::body::Body<Data = Bytes, Error = wasmtime_wasi_http::Error> {
+        Full::new(Bytes::from(vec![0; length])).map_err(|never| match never {})
+    }
+
+    // A request's body past `BODY` bytes fails as `wasi:http` names it, and one within passes whole.
+    #[tokio::test]
+    async fn a_request_body_is_bounded() {
+        let within = bounded(zeros(BODY)).collect().await;
+        assert_eq!(
+            within.expect("a body within the bound").to_bytes().len(),
+            BODY
+        );
+
+        let past = bounded(zeros(BODY + 1)).collect().await;
+        assert!(matches!(
+            past,
+            Err(wasmtime_wasi_http::Error::HttpRequestBodySize(Some(_)))
+        ));
     }
 }
