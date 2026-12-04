@@ -21,7 +21,7 @@ pub struct Declared {
     pub hosts: BTreeMap<Name, Evaluated>,
     /// The hosts, the store hosts and the units with their grants.
     pub topology: Topology,
-    /// The relay every endpoint of the locket homes on; `None` is n0's.
+    /// The locket's relay, if it states one, which every endpoint uses beside n0's.
     pub relay: Option<RelayUrl>,
     /// What the locket requires of the world.
     pub required: Required,

@@ -161,15 +161,19 @@ appends to `builder`: a topic has one writer.
 daemon and a unit each take an `Endpoint` from their credential (`Endpoint::builder`), and a
 `locket` process from a fresh key the locket's key signs (`control::admission::operator`).
 
-- An endpoint homes on the locket's relay alone, or on iroh's n0 relays and address lookup where
-  `[locket] relay` is absent. A host binds UDP `net::PORT`, which its firewall admits.
+- An endpoint's relays are iroh's n0 relays and, where `[locket] relay` states one, the locket's
+  relay beside them. It homes on the fastest that answers, as iroh chooses, and peers connect
+  directly once a path is found. Its address lookup resolves a peer's id to every relay of its
+  own, through each of which iroh sends a connection's first packets, so a peer is reached
+  whichever it homes on; n0's relays see the endpoint ids dialled, and no address is published.
+  A host binds UDP `net::PORT`, which its firewall admits.
 - `Builder::admit` takes an `Admit`, asked of each connection once the handshake names the peer and
   the ALPN; a refused connection closes with `NOT_ADMITTED` before any handler reads it, and the
   peer's request fails `net::Error::Refused`. An endpoint admits none without one.
 - `Endpoint::connect` waits no longer than `net::ANSWER`; `Endpoint::router` is iroh's router of
   the endpoint's protocols.
 - An operator's endpoint presents the signature on the admission handshake before it connects to
-  a peer (`Builder::present`), and to the relay as its auth token.
+  a peer (`Builder::present`), and to the locket's relay alone as its auth token.
 
 Cryptography is each library's own default: iroh's handshake, rustls's provider, russh's key
 exchange; `locket` installs rustls's ring provider as the process default for the dependencies
@@ -450,7 +454,7 @@ accounts/                           the `accounts` module's directory, read by i
 |---|---|---|
 | `[locket]` | `name` | The locket's name, in `locket.toml` alone |
 | | `store` | The store hosts; the first leads the log |
-| | `nixpkgs`, `nix-darwin`, `relay` | The inputs, and the relay, which the edge serves; absent, iroh's n0 relays |
+| | `nixpkgs`, `nix-darwin`, `relay` | The inputs, and the relay, which the edge serves and endpoints use beside iroh's n0 relays; absent, n0's alone |
 | | `state-version` | One per class of host the locket has; a host states none |
 | `[hosts.<host>]` | `system` | Its platform |
 | | `machine = { <kind> = { .. } }` | Where its driver makes it, in the kind's grammar (`provider::Table`); absent for a machine that exists |
@@ -533,10 +537,9 @@ outside a job.
 
 A Mac by `deploy` on it; any other by the driver of its machine's kind. A NixOS host a driver makes
 boots the base image of its platform, which runs the daemon and the builder, and converges from
-the log: its builder builds its system once the newest `Declaration` names it. The first store host
-of a locket whose log holds no `Declaration` boots its own system's image instead
-(`deploy::machines::boots_own`): nothing reaches a locket before its store host and the relay its
-edge serves are up. An image carries no credential until the driver stamps the host's onto a
+the log: its builder builds its system once the newest `Declaration` names it. A new locket's
+first store host boots it too and leads a new log from it, reached through n0's relays until the
+edge serves the locket's. An image carries no credential until the driver stamps the host's onto a
 copy's ESP (`provider::Image::stamp`). Each stage of a change, building an image, writing or
 uploading a disk with its bytes sent, and each wait on a provider, is a line of the run; a made
 machine that never answers prints its console's newest lines (`provider::Driver::console`).
@@ -553,7 +556,7 @@ machine that never answers prints its console's newest lines (`provider::Driver:
   output and input and the hypervisor's display device; its displays are opened on its Mac with
   `hypervisor display <guest>`.
 - A cloud host is `machine = { google-cloud = { .. } }`, made by `accounts::Compute` from the
-  host's image, kept in the project as `<locket>-<digest>`, which a second host of the same image
+  base image, kept in the project as `<locket>-<digest>`, which a second host of the same image
   boots without an upload, or from the snapshot its table restores. Its console is the instance's
   first serial port. It holds a made instance to its table in place, replaces one it cannot, and deletes the
   marked instance of a host the locket no longer has. An instance the locket neither names nor
@@ -683,7 +686,7 @@ with a TCP ingress; its configuration is `gateway::Config`, a JSON file of its h
   relay and has no edge is refused in evaluation (`locket.ingress.controller`). It admits by `control::Admission::relays`: a
   principal of the newest `Declaration`, an endpoint whose relay token is the locket key's
   signature over its id, and the edge's own unit and the store hosts its credential names. The
-  edge serves before its unit's client connects, through that relay.
+  edge serves the relay before its unit's client connects.
 
 A third-party service's own outbound connections are not routed by locket: they are its module's
 concern.
@@ -702,7 +705,7 @@ is refused, naming the feature, without it.
 |---|---|
 | Chain | Deploying every locket of a chain in one command; a locket key handed to someone who runs one locket; catching a record two lockets of a chain both derive |
 | Log | Recovering a log whose leader is gone for good, which takes no `Declaration` naming another; finding the log for a principal whose known store hosts have all left `store` while it was away, until its credential is placed again; moving the log to a host the same `deploy` creates; compaction, so a topic keeps every entry and the `progress` topic its superseded records |
-| Relay | Moving the locket's relay (`Refusal::Relay`); an operator's relay token, which never expires and admits its id until the locket's key changes |
+| Relay | Moving the locket's relay (`Refusal::Relay`); an operator's relay token, which never expires and admits its id until the locket's key changes; an endpoint that uses the locket's relay alone, which iroh does not offer: it homes on the fastest relay that answers and has no preference, and the latencies it measures are behind its unstable `net_report` |
 | Hosts | A machine no driver makes that needs a disk written by hand; trial activation on macOS; tunables; moving a host with `snapshots` to another region, whose schedule is replaced while its disk still holds it |
 | Blobs | A store backed by a bucket, which is iroh-blobs' to provide (its issue 163); locket writes no store backend |
 | Mail | Stalwart (`stalwart_1`, RocksDB) acknowledges mail before its write-ahead log is synced, so a snapshot or a power cut can lose mail accepted in the seconds before it; synced commits in Stalwart's store, or a store that syncs each commit (PostgreSQL), would close it |

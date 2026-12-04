@@ -61,7 +61,7 @@ module that implements it:
 | Option | A host that sets it |
 |---|---|
 | `locket.builder.enable` | Builds the systems of its platform's hosts; a host booted from the base image runs it |
-| `locket.gateway.enable` | The edge: serves HTTPS for each ingress name, forwards TCP to each host's ingress ports, and serves the locket's relay where `[locket] relay` states one |
+| `locket.gateway.enable` | The edge: serves HTTPS for each ingress name, forwards TCP to each host's ingress ports, and serves the locket's relay, which endpoints use beside iroh's n0 relays, where `[locket] relay` states one |
 
 ## Components
 
