@@ -1,5 +1,6 @@
 //! Endpoints of a locket that declares a relay, in process: one relay server, no lookup service,
-//! each endpoint reaching the others through the relay alone; and a host's endpoint on its port.
+//! each endpoint reaching the others through the relay alone, the relay routing a key to its
+//! newest endpoint; and a host's endpoint on its port.
 
 use std::net::{Ipv4Addr, UdpSocket};
 use std::time::Duration;
@@ -147,6 +148,35 @@ async fn an_unserved_or_refused_alpn_reaches_the_dialer_at_once() {
     for router in routers {
         router.shutdown().await.expect("the router stops");
     }
+}
+
+/// Returns the byte `dialer` reads from `host` on [`ECHO`], within `bound`.
+async fn byte(dialer: &Endpoint, host: &Endpoint, bound: Duration) -> Option<Vec<u8>> {
+    let read = async {
+        let connection = dialer.connect(host.id(), &ECHO).await.ok()?;
+        let mut recv = connection.accept_uni().await.ok()?;
+        recv.read_to_end(1).await.ok()
+    };
+    tokio::time::timeout(bound, read).await.ok().flatten()
+}
+
+// A relay routes an endpoint id to its newest connection alone: of two endpoints bound at once
+// under one key, the newer reaches a host through the relay and the older no longer does. So one
+// key is one process, and an operator, of which a person runs any number at once, binds a key of
+// its own and presents the locket's signature (`Builder::present`).
+#[tokio::test]
+async fn a_relay_reaches_only_the_newest_endpoint_of_a_key() {
+    let (_, url, _server) = iroh::test_utils::run_relay_server()
+        .await
+        .expect("a relay server");
+    let host = endpoint(&url, 1, Open).await;
+    let router = host.router().accept(&ECHO, Byte).spawn();
+    let older = endpoint(&url, 2, Open).await;
+    assert_eq!(byte(&older, &host, WAIT).await.as_deref(), Some(&b"x"[..]));
+    let newer = endpoint(&url, 2, Open).await;
+    assert_eq!(byte(&newer, &host, WAIT).await.as_deref(), Some(&b"x"[..]));
+    assert_eq!(byte(&older, &host, REFUSAL).await, None);
+    router.shutdown().await.expect("the router stops");
 }
 
 // A host's endpoint binds its port, and fails naming it while another socket holds it. If another
