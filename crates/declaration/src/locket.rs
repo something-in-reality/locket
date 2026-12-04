@@ -10,11 +10,11 @@ use protocol::process::RekeyedSecret;
 use url::Url;
 use zeroize::Zeroizing;
 
-use crate::accounts::{self, ACCOUNTS, CLOUDFLARE};
+use crate::accounts::{self, CLOUDFLARE, GOOGLE_CLOUD};
 use crate::app::{self, App, AppName};
 use crate::error::{Error, Result};
 use crate::file;
-use crate::google_cloud;
+use crate::google_cloud::{self, Project};
 use crate::host::{Class, Host, Machine};
 use crate::manifest::Manifest;
 use crate::membership::{Membership, Pinned};
@@ -65,6 +65,10 @@ impl Locket {
     /// Reads the locket at `path`, `locket.toml` or `chain/<name>.toml`, and its directory, and
     /// resolves every host under `root`.
     ///
+    /// `accounts/` is read whole, as [`accounts`](crate::accounts()) reads it: the Google Cloud
+    /// projects and the Cloudflare zones the locket uses are its accounts, so a malformed file of
+    /// any provider fails the open.
+    ///
     /// Every id derives from `root` and the declaration. Each secret a host may read
     /// ([`Readable`](crate::Readable)) is opened under `root` and sealed under the host's seed; sealing is deterministic, so an unchanged secret
     /// seals to unchanged bytes.
@@ -72,8 +76,10 @@ impl Locket {
     /// # Errors
     ///
     /// - [`Error::Io`] or [`Error::Ignore`] if a file cannot be read.
-    /// - [`Error::Toml`] if the locket's file breaks its grammar.
-    /// - [`Error::Declared`] if the declaration does not resolve: the path is not a locket's, a
+    /// - [`Error::Toml`] if the locket's file breaks its grammar, an account's file is not TOML,
+    ///   or a project's file is not a project's.
+    /// - [`Error::Declared`] if `accounts/` holds what its layout does not name, or the
+    ///   declaration does not resolve: the path is not a locket's, a
     ///   relation fails, an import does not walk, a host does not compose, or a secret does not
     ///   open under `root`.
     pub fn open(path: impl AsRef<Path>, root: &Seed<Root>) -> Result<Locket> {
@@ -86,8 +92,20 @@ impl Locket {
         let locket = root.child(&manifest.name);
         let secrets = secret::secrets(&manifest.directory)?;
         let apps = app::apps(&manifest.directory)?;
-        served(&apps, &accounts::declared(&manifest.directory, CLOUDFLARE))?;
-        let projects = accounts::projects(&manifest.directory)?;
+        let accounts = accounts::files(&manifest.directory)?;
+        let zones = (accounts.keys())
+            .filter_map(|(provider, zone)| (provider == CLOUDFLARE).then_some(zone));
+        served(&apps, zones)?;
+        let projects = (accounts.iter())
+            .filter(|((provider, _), _)| provider == GOOGLE_CLOUD)
+            .map(|((_, project), table)| {
+                let file: Project = table.clone().try_into().map_err(|source| Error::Toml {
+                    path: accounts::account(GOOGLE_CLOUD, project),
+                    source,
+                })?;
+                Ok((project.clone(), file.number))
+            })
+            .collect::<Result<_>>()?;
         let mut plaintexts: BTreeMap<String, Zeroizing<Vec<u8>>> = BTreeMap::new();
         let hosts = manifest.hosts(
             imports,
@@ -307,19 +325,22 @@ impl Locket {
     }
 }
 
-/// Refuses an app of `apps` whose domain no zone of `zones`, the stems of
+/// Refuses an app of `apps` whose domain no zone of `zones`, the accounts of
 /// `accounts/cloudflare/`, holds.
-fn served(apps: &BTreeMap<AppName, App>, zones: &std::collections::BTreeSet<String>) -> Result<()> {
+fn served<'a>(
+    apps: &BTreeMap<AppName, App>,
+    zones: impl Iterator<Item = &'a String> + Clone,
+) -> Result<()> {
     for (name, app) in apps {
         let Some(domain) = app.domain() else {
             continue;
         };
-        if !zones.iter().any(|zone| domain.within(zone)) {
+        if !zones.clone().any(|zone| domain.within(zone)) {
             return Err(Error::declared_with_help(
                 format!("unknown zone of domain `{domain}` of app `{name}`"),
                 format!(
-                    "declare the zone that holds it as `{}/{}/<zone>.toml`",
-                    ACCOUNTS, CLOUDFLARE
+                    "declare the zone that holds it as `{}`",
+                    accounts::account(CLOUDFLARE, "<zone>").display()
                 ),
             ));
         }

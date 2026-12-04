@@ -90,7 +90,7 @@ fn create(start: &Path, name: Option<Name>, key: &Path) -> Result<()> {
             self::key(key)?;
         }
         New::Chained(top, name) => {
-            let file = Path::new(CHAIN).join(format!("{name}.toml"));
+            let file = declaration::chained(&name);
             write(&top.join(&file), &template(None))?;
             eprintln!("wrote {} for locket `{name}`", file.display());
             self::key(key)?;
@@ -222,7 +222,7 @@ fn chain(top: &Path) -> Result<(PathBuf, PathBuf)> {
         .expect("a directory holding locket.toml holds one locket");
     let dir = top.join(CHAIN);
     fs_err::create_dir(&dir)?;
-    let moved = Path::new(CHAIN).join(format!("{name}.toml"));
+    let moved = declaration::chained(&name);
     fs_err::rename(&file, top.join(&moved))?;
     let lock = declaration::lock(&file);
     if lock.exists() {

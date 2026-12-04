@@ -1,15 +1,15 @@
 //! [`Accounts`]: the owner's accounts in `accounts/`, as the declaration holds them.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use identity::{Name, Root, Seed};
 use nix::FileSystemObject;
 use secrecy::SecretString;
 
 use crate::error::{Error, Result};
-use crate::google_cloud::{Port, Project, Protocol};
+use crate::google_cloud::{Port, Protocol};
 use crate::host::Machine;
 use crate::locket::Locket;
 use crate::requirements::Requirements;
@@ -20,40 +20,21 @@ use crate::tree;
 pub const ACCOUNTS: &str = "accounts";
 
 /// The directory of the Cloudflare accounts, under [`ACCOUNTS`].
-pub(crate) const CLOUDFLARE: &str = "cloudflare";
+pub const CLOUDFLARE: &str = "cloudflare";
 
 /// The directory of the Google Cloud accounts, under [`ACCOUNTS`].
-pub(crate) const GOOGLE_CLOUD: &str = "google-cloud";
+pub const GOOGLE_CLOUD: &str = "google-cloud";
 
-/// Returns the Google Cloud projects `directory` declares, each
-/// `accounts/google-cloud/<project>.toml` by its stem, with the number its file states.
-///
-/// # Errors
-///
-/// - [`Error::Toml`] if a project's file is not a project's ([`Project`]).
-/// - [`Error::Declared`] if a project's file is not UTF-8.
-pub(crate) fn projects(directory: &FileSystemObject) -> Result<BTreeMap<String, u64>> {
-    let dir = Path::new(ACCOUNTS).join(GOOGLE_CLOUD);
-    let Some(FileSystemObject::Directory(entries)) = tree::within(directory, &dir) else {
-        return Ok(BTreeMap::new());
-    };
-    let files = entries.iter().filter_map(|(name, object)| {
-        let FileSystemObject::Regular { contents, .. } = object else {
-            return None;
-        };
-        let project = name.to_str()?.strip_suffix(".toml")?;
-        (!project.is_empty()).then_some((project, contents))
-    });
-    files
-        .map(|(project, contents)| {
-            let path = dir.join(format!("{project}.toml"));
-            let text = std::str::from_utf8(contents)
-                .map_err(|_| Error::declared(format!("invalid `{}`: not UTF-8", path.display())))?;
-            let file: Project =
-                toml::from_str(text).map_err(|source| Error::Toml { path, source })?;
-            Ok((project.to_owned(), file.number))
-        })
-        .collect()
+/// The suffix of an account's file.
+const ACCOUNT: &str = ".toml";
+
+/// Returns the file of `provider`'s account `account`, `accounts/<provider>/<account>.toml`,
+/// relative to the declaration's root.
+#[must_use]
+pub fn account(provider: &str, account: &str) -> PathBuf {
+    Path::new(ACCOUNTS)
+        .join(provider)
+        .join(format!("{account}{ACCOUNT}"))
 }
 
 /// Returns the refusal of `host` running in `project`, which `accounts/` does not declare.
@@ -61,24 +42,11 @@ pub(crate) fn projects(directory: &FileSystemObject) -> Result<BTreeMap<String, 
 pub fn unknown_project(project: &str, host: &Name) -> Error {
     Error::declared_with_help(
         format!("unknown project `{project}` of host `{host}`"),
-        format!("declare it as `{ACCOUNTS}/{GOOGLE_CLOUD}/{project}.toml`"),
+        format!(
+            "declare it as `{}`",
+            account(GOOGLE_CLOUD, project).display()
+        ),
     )
-}
-
-/// Returns the accounts of `provider` that `directory` declares: the stem of each
-/// `accounts/<provider>/<account>.toml`.
-pub(crate) fn declared(directory: &FileSystemObject, provider: &str) -> BTreeSet<String> {
-    let dir = Path::new(ACCOUNTS).join(provider);
-    let Some(FileSystemObject::Directory(entries)) = tree::within(directory, &dir) else {
-        return BTreeSet::new();
-    };
-    entries
-        .iter()
-        .filter(|(_, object)| matches!(object, FileSystemObject::Regular { .. }))
-        .filter_map(|(name, _)| name.to_str()?.strip_suffix(".toml"))
-        .filter(|stem| !stem.is_empty())
-        .map(str::to_owned)
-        .collect()
 }
 
 /// The accounts a declaration holds: each account's file, parsed as TOML, by its provider's
@@ -114,19 +82,34 @@ impl Accounts {
 }
 
 /// Reads the accounts `accounts/` declares in the declaration `infrastructure`, less what its
-/// ignore files exclude.
-///
-/// Each provider's directory holds its token, `token.secret`, and its accounts, each one file,
-/// `<account>.toml`, whose name is lower-case DNS labels joined by dots. A declaration without
-/// `accounts/` declares no account.
+/// ignore files exclude, as [`files`] reads them.
 ///
 /// # Errors
 ///
 /// - [`Error::Io`] or [`Error::Ignore`] if the declaration cannot be read.
-/// - [`Error::Toml`] if an account's file is not TOML.
-/// - [`Error::Declared`] if `accounts/` holds what its layout does not name.
+/// - The errors of [`files`].
 pub fn accounts(infrastructure: impl AsRef<Path>) -> Result<Accounts> {
     let directory = tree::directory(infrastructure.as_ref())?;
+    Ok(Accounts {
+        files: files(&directory)?,
+        directory,
+    })
+}
+
+/// Reads each account's file of `accounts/` in `directory`, the declaration's tree, by its
+/// provider's directory name and the account's name.
+///
+/// Each provider's directory holds its token, `token.secret`, and its accounts, each one
+/// file, `<account>.toml`, whose name is lower-case DNS labels joined by dots. A declaration
+/// without `accounts/` declares no account.
+///
+/// # Errors
+///
+/// - [`Error::Toml`] if an account's file is not TOML.
+/// - [`Error::Declared`] if `accounts/` holds what its layout does not name.
+pub(crate) fn files(
+    directory: &FileSystemObject,
+) -> Result<BTreeMap<(String, String), toml::Table>> {
     let dir = Path::new(ACCOUNTS);
     let refused = |path: &Path| {
         Error::declared(format!(
@@ -136,7 +119,7 @@ pub fn accounts(infrastructure: impl AsRef<Path>) -> Result<Accounts> {
         ))
     };
     let mut files = BTreeMap::new();
-    if let Some(object) = tree::within(&directory, dir) {
+    if let Some(object) = tree::within(directory, dir) {
         let FileSystemObject::Directory(providers) = object else {
             return Err(refused(dir));
         };
@@ -154,7 +137,7 @@ pub fn accounts(infrastructure: impl AsRef<Path>) -> Result<Accounts> {
                     FileSystemObject::Regular { .. } if name == TOKEN => {}
                     FileSystemObject::Regular { contents, .. } => {
                         let account = name
-                            .strip_suffix(".toml")
+                            .strip_suffix(ACCOUNT)
                             .filter(|stem| !stem.is_empty())
                             .ok_or_else(|| refused(&path))?;
                         if !account
@@ -185,7 +168,7 @@ pub fn accounts(infrastructure: impl AsRef<Path>) -> Result<Accounts> {
             }
         }
     }
-    Ok(Accounts { directory, files })
+    Ok(files)
 }
 
 /// Refuses, in `locket` with a gateway, a name a host other than the gateway's answers to, and a
