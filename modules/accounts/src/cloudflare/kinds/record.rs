@@ -192,9 +192,9 @@ impl crate::engine::Kind for Kind {
     /// The records [`required`] of the zone, each the one of its type at its name where the
     /// zone requires one, as it requires one CNAME of a name at most.
     fn desired(cx: &Context<'_, Cloudflare>) -> Result<Vec<(Key, Known<State>)>, Refused> {
-        if cx.file.zone(cx.account).map_err(Refused::new)?.is_none() {
+        let Some(file) = cx.file.zone(cx.account).map_err(Refused::new)? else {
             return Ok(Vec::new());
-        }
+        };
         let required: Vec<_> = required(cx)
             .map_err(Refused::new)?
             .into_iter()
@@ -213,21 +213,45 @@ impl crate::engine::Kind for Kind {
                     Known::After(_) => "",
                 };
                 let key = Key::of(&claim.r#type, &claim.name, content, one);
-                (key, claim.state.clone())
+                let state = match &claim.state {
+                    Known::Now(state) => {
+                        let (ttl, proxied) = file.serving(&claim.r#type, &claim.name);
+                        Known::Now(State {
+                            ttl,
+                            proxied,
+                            ..state.clone()
+                        })
+                    }
+                    Known::After(at) => Known::After(at.clone()),
+                };
+                (key, state)
             })
             .collect())
     }
 
+    /// Notes each domain that sends mail no Resend account lists, and each serving of the
+    /// zone's file that names no record the zone holds for the locket.
     fn notes(cx: &Context<'_, Cloudflare>) -> Vec<String> {
-        match required(cx) {
-            Ok(required) if matches!(cx.file.zone(cx.account), Ok(Some(_))) => {
-                unsent(cx, &required)
-            }
-            _ => Vec::new(),
-        }
+        let (Ok(required), Ok(Some(file))) = (required(cx), cx.file.zone(cx.account)) else {
+            return Vec::new();
+        };
+        let mut notes = unsent(cx, &required);
+        notes.extend(
+            file.served()
+                .filter(|(r#type, name)| {
+                    !(required.iter()).any(|claim| {
+                        claim.zone == cx.account && claim.r#type == *r#type && claim.name == *name
+                    })
+                })
+                .map(|(r#type, name)| {
+                    format!("`[records.\"{name}\".{type}]` names no record the locket requires")
+                }),
+        );
+        notes
     }
 
-    /// Lists the records the zone's client reads, each by its content.
+    /// Lists the records the zone's client reads, each by its content, and another locket's
+    /// records, each at the key of the one record of its type at its name and at its content's.
     async fn list(
         c: &crate::engine::Client<'_, Self>,
         _: &[(Key, Known<State>)],
@@ -236,13 +260,19 @@ impl crate::engine::Kind for Kind {
             return Ok(Listing::default());
         };
         let id = client.zone_id().await?;
-        let records = client.read_records(id).await?;
-        Ok(Listing {
-            held: (records.iter())
-                .map(|record| held_record(&client.zone, record, None))
-                .collect(),
-            ..Listing::default()
-        })
+        let mut listing = Listing::default();
+        for record in client.read_records(id).await? {
+            let held = held_record(&client.zone, &record, None);
+            match client.owner_of(&record) {
+                None => listing.held.push(held),
+                Some(owner) => {
+                    let one = Key::of(held.key.r#type(), held.key.name(), "", true);
+                    listing.foreign.push((one, owner.to_owned()));
+                    listing.foreign.push((held.key, owner.to_owned()));
+                }
+            }
+        }
+        Ok(listing)
     }
 
     /// Of the records of a type at a name the zone declares one of, keys the one holding the

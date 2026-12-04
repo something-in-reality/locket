@@ -11,11 +11,6 @@ use crate::http::{Call, Failure};
 
 use super::Client;
 
-/// Reads any value as stated.
-pub(super) fn stated<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
-    serde::de::IgnoredAny::deserialize(deserializer).map(|_| true)
-}
-
 /// `bot-management`: the fields of the zone's bot management Cloudflare's reference names
 /// writable, by its names, each with the values it lists. A field left out is kept as held.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

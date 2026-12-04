@@ -246,7 +246,7 @@ fn record_content_is_normalised_by_type() {
 /// `acme-infra` where `cloud`, requiring `requirements`.
 fn dev(records: Json, mail: Option<(Json, bool)>) -> Required {
     let root = root();
-    let mut required = test_utils::required(&root, "dev", None, &[]);
+    let mut required = test_utils::required(&root, "dev");
     required.requirements = requirements(json!({ "records": records }));
     if let Some((requirements, cloud)) = mail {
         let machine = cloud.then(|| {
@@ -388,30 +388,73 @@ fn a_hosts_name_waits_on_its_address() {
     .assert_eq(&required(&accounts, &observed).expect("required"));
 }
 
-// What a zone's file does not hold is refused, naming the field.
+// What a zone's or the Cloudflare account's file does not hold is refused, naming the field, and
+// so is a serving Cloudflare refuses: proxying an MX record, or a proxied record's TTL.
 #[test]
-fn a_zones_file_refuses_what_it_does_not_hold() {
-    let in_zone = toml::from_str::<File>("[[records]]\ntype = \"A\"\n").expect("parses");
-    let bucket = toml::from_str::<File>("[buckets.abc]\n").expect("parses");
-    for (file, field) in [(in_zone, "records"), (bucket, "buckets")] {
+fn a_file_refuses_what_its_account_does_not_hold() {
+    let account = "0123456789abcdef0123456789abcdef";
+    let served = "[records.\"www.012.dev\".A]\nttl = 300\n";
+    let refused = |account: &str, file: &str| {
+        let file = toml::from_str::<File>(file).expect("parses");
         let accounts = Accounts::new(Locket::empty());
         let observed = Observed::default();
         let refused = record::Kind::desired(&Context {
-            account: "012.dev",
+            account,
             file: &file,
             accounts: &accounts,
             observed: &observed,
-        })
-        .expect_err("refused");
-        let declaration = refused
-            .0
-            .downcast_ref::<Declaration>()
-            .expect("a declaration");
-        assert!(
-            matches!(declaration, Declaration::Misplaced { field: stated, .. } if *stated == field),
-            "{declaration:?}"
-        );
-    }
+        });
+        match refused {
+            Ok(_) => None,
+            Err(refused) => {
+                refused
+                    .0
+                    .downcast_ref::<Declaration>()
+                    .map(|declaration| match declaration {
+                        Declaration::Misplaced { field, .. }
+                        | Declaration::Serving { field, .. } => (*field).to_owned(),
+                        Declaration::Bucket { .. } => String::from("bucket"),
+                    })
+            }
+        }
+    };
+    assert_eq!(
+        refused("012.dev", "[buckets.abc]\n").as_deref(),
+        Some("buckets")
+    );
+    assert_eq!(refused(account, served).as_deref(), Some("records"));
+    assert_eq!(refused("012.dev", served), None);
+    let mx = "[records.\"012.dev\".MX]\nproxied = true\n";
+    assert_eq!(refused("012.dev", mx).as_deref(), Some("proxied"));
+    let ttl = "[records.\"www.012.dev\".A]\nproxied = true\nttl = 300\n";
+    assert_eq!(refused("012.dev", ttl).as_deref(), Some("ttl"));
+    let short = "[records.\"www.012.dev\".A]\nttl = 10\n";
+    assert_eq!(refused("012.dev", short).as_deref(), Some("ttl"));
+}
+
+// The records the zone's file serves take its TTL and proxying, by name and type, the others
+// Cloudflare's automatic TTL unproxied; a serving that names no required record is a note.
+#[test]
+fn a_zones_file_serves_its_records() {
+    let own = json!([
+        { "name": "www.012.dev", "type": "CNAME", "value": "target.example" },
+        { "name": "012.dev", "type": "TXT", "value": "a" },
+        { "name": "012.dev", "type": "TXT", "value": "b" },
+    ]);
+    let files = test_utils::files(&[("cloudflare", "012.dev", "")]);
+    let locket = Locket::new(&dev(own, None), &files, &root()).expect("mapped");
+    let mut accounts = Accounts::new(locket);
+    let file: File = toml::from_str(
+        "[records.\"www.012.dev\".CNAME]\nproxied = true\n\
+         [records.\"012.dev\".TXT]\nttl = 300\n\
+         [records.\"gone.012.dev\".A]\nttl = 60\n",
+    )
+    .expect("a zone's file");
+    accounts.add::<Cloudflare>("012.dev", file, unread());
+    let observed = Observed::default();
+    let notes = zone_context(&accounts, &observed, record::Kind::notes);
+    expect![[r#""#]].assert_eq(&required(&accounts, &observed).expect("required"));
+    expect![[r#""#]].assert_debug_eq(&notes);
 }
 
 /// The team `acme`, which sends from `012.dev` in Tokyo.

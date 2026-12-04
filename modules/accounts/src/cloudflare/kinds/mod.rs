@@ -8,11 +8,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use provider::{DomainName, RecordType};
 use secrecy::SecretString;
 use serde::Deserialize;
 use serde_json::Value as Json;
 
-use super::zone::{BotManagement, stated};
+use super::zone::BotManagement;
 use super::{Client, r2};
 use crate::engine::{Kinds, Provider};
 use crate::http::{Call, Failure};
@@ -34,9 +35,9 @@ pub(crate) struct Cloudflare;
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub(crate) struct File {
-    /// Whether the file states `[[records]]`, which a zone's file does not hold.
-    #[serde(default, deserialize_with = "stated")]
-    records: bool,
+    /// How Cloudflare serves the records the locket requires of a zone, by name and type.
+    #[serde(default)]
+    records: BTreeMap<DomainName, BTreeMap<RecordType, Serving>>,
     /// A zone's settings, by Cloudflare's id, each with its value.
     #[serde(default)]
     settings: BTreeMap<String, Json>,
@@ -46,6 +47,41 @@ pub(crate) struct File {
     #[serde(default)]
     buckets: BTreeMap<String, r2::Bucket>,
 }
+
+/// How Cloudflare serves the records of one type at one name, `[records."<name>".<type>]` of a
+/// zone's file: their TTL in seconds, 1 for Cloudflare's automatic, and whether Cloudflare
+/// proxies them. What is left out is automatic and unproxied.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Serving {
+    /// The TTL in seconds; 1 is Cloudflare's automatic.
+    #[serde(default)]
+    ttl: Option<u32>,
+    /// Whether Cloudflare proxies the name.
+    #[serde(default)]
+    proxied: Option<bool>,
+}
+
+impl Serving {
+    /// Returns why Cloudflare refuses records of `type` served so whatever the zone's plan:
+    /// `proxied` of a type it does not proxy or with a TTL other than 1, or a TTL out of the
+    /// range it takes.
+    fn refused(&self, r#type: RecordType) -> Option<&'static str> {
+        let proxied = self.proxied == Some(true);
+        let ttl = self.ttl.filter(|ttl| *ttl != 1);
+        if proxied && !matches!(r#type, RecordType::A | RecordType::Aaaa | RecordType::Cname) {
+            Some("proxied")
+        } else if (proxied && ttl.is_some()) || ttl.is_some_and(|ttl| !TTL.contains(&ttl)) {
+            Some("ttl")
+        } else {
+            None
+        }
+    }
+}
+
+/// The widest range of TTLs in seconds a record takes besides 1, Cloudflare's automatic: 30 to
+/// 86400 on an Enterprise zone, from 60 on any other, whose plan locket does not read.
+const TTL: std::ops::RangeInclusive<u32> = 30..=86_400;
 
 /// What a file states that its account cannot hold.
 #[derive(Debug, thiserror::Error)]
@@ -58,6 +94,19 @@ pub(crate) enum Declaration {
         /// `zone` or `account`.
         sort: &'static str,
         /// What it states.
+        field: &'static str,
+    },
+    /// A record's serving is one Cloudflare refuses: `proxied` of a type other than A, AAAA
+    /// and CNAME, a TTL other than 1 of a proxied record, or a TTL outside 30 to 86400.
+    #[error("invalid `{field}` of records `{name} {type}` of zone `{account}`")]
+    Serving {
+        /// The zone.
+        account: String,
+        /// The records' name.
+        name: DomainName,
+        /// Their type.
+        r#type: RecordType,
+        /// The field Cloudflare refuses.
         field: &'static str,
     },
     /// A bucket's name breaks Cloudflare's grammar of bucket names.
@@ -89,7 +138,7 @@ impl File {
         };
         if r2::names(account) {
             let field = [
-                (self.records, "records"),
+                (!self.records.is_empty(), "records"),
                 (!self.settings.is_empty(), "settings"),
                 (self.bot_management.is_some(), "bot-management"),
             ]
@@ -100,16 +149,44 @@ impl File {
                 None => Ok(Sort::Account(&self.buckets)),
             };
         }
-        let field = [
-            (self.records, "records"),
-            (!self.buckets.is_empty(), "buckets"),
-        ]
-        .into_iter()
-        .find_map(|(stated, field)| stated.then_some(field));
-        match field {
-            Some(field) => Err(misplaced("zone", field)),
-            None => Ok(Sort::Zone(self)),
+        if !self.buckets.is_empty() {
+            return Err(misplaced("zone", "buckets"));
         }
+        for (name, types) in &self.records {
+            for (r#type, serving) in types {
+                if let Some(field) = serving.refused(*r#type) {
+                    return Err(Declaration::Serving {
+                        account: account.to_owned(),
+                        name: name.clone(),
+                        r#type: *r#type,
+                        field,
+                    });
+                }
+            }
+        }
+        Ok(Sort::Zone(self))
+    }
+
+    /// Returns how Cloudflare serves the zone's records of `type` at `name`, as records are
+    /// compared: automatic and unproxied where the file states none.
+    pub(super) fn serving(&self, r#type: &str, name: &str) -> (u32, bool) {
+        let serving = (self.records.iter())
+            .find(|(stated, _)| super::normal(stated.as_str()) == name)
+            .and_then(|(_, types)| {
+                types
+                    .iter()
+                    .find(|(stated, _)| stated.to_string() == r#type)
+            })
+            .map(|(_, serving)| *serving)
+            .unwrap_or_default();
+        (serving.ttl.unwrap_or(1), serving.proxied.unwrap_or(false))
+    }
+
+    /// Returns each `[records."<name>".<type>]` of the file, as records are compared.
+    pub(super) fn served(&self) -> impl Iterator<Item = (String, String)> + '_ {
+        (self.records.iter()).flat_map(|(name, types)| {
+            (types.keys()).map(move |r#type| (r#type.to_string(), super::normal(name.as_str())))
+        })
     }
 
     /// Returns the file of the zone `account`, none when `account` is the Cloudflare account.

@@ -25,7 +25,7 @@ pub(crate) const COMMENT: &str = "comment";
 /// The most characters Cloudflare holds of a record's comment on any plan.
 pub(crate) const COMMENT_LENGTH: usize = 100;
 
-/// A record the locket requires, in Cloudflare's fields, with an automatic TTL and unproxied.
+/// A record the locket requires, in Cloudflare's fields beside how it is served.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Record {
     /// The type.
@@ -219,21 +219,15 @@ pub(super) fn overwrite(current: Json, fields: &Fields) -> Call<Json> {
 }
 
 impl Client {
-    /// Returns whether the client reads `record`: no comment marks it, or the client's locket
-    /// does.
-    pub(super) fn reads(&self, record: &CloudflareRecord) -> bool {
-        match record.comment.as_deref().and_then(mark::marked) {
-            Some((id, _)) => self.owner.as_deref() == Some(id),
-            None => true,
-        }
+    /// Returns the id of the locket other than the client's whose mark `record`'s comment is;
+    /// none for a record the client reads, of no mark or of the client's locket's.
+    pub(super) fn owner_of<'r>(&self, record: &'r CloudflareRecord) -> Option<&'r str> {
+        let (id, _) = record.comment.as_deref().and_then(mark::marked)?;
+        (self.owner.as_deref() != Some(id)).then_some(id)
     }
 
-    /// Returns the records of the zone, held as `id`, that the client reads.
+    /// Returns the records of the zone held as `id`.
     pub(super) async fn read_records(&self, id: &str) -> Call<Vec<CloudflareRecord>> {
-        let records: Vec<CloudflareRecord> = self.list(&format!("zones/{id}/dns_records")).await?;
-        Ok(records
-            .into_iter()
-            .filter(|record| self.reads(record))
-            .collect())
+        self.list(&format!("zones/{id}/dns_records")).await
     }
 }
