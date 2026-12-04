@@ -905,9 +905,8 @@ async fn a_host_line_is_its_phase_and_the_system_it_runs() {
         };
         let folds = Folds::of(Some(record.clone()), built.0, built.1, statuses);
         let line = follow::line(&name("a"), id, &folds.borrow(), &Layout::default());
-        lines.push(render::plain(
-            &Layout::default().table([&line.name]).line(&line),
-        ));
+        let line = render::plain(&Layout::default().table([&line.name]).line(&line));
+        lines.push(String::from(line.trim_start()));
     }
     expect![[r#"
           … a  building
