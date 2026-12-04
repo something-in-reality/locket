@@ -53,14 +53,14 @@ host's configuration takes from another's is taken in evaluation, through `syste
 | host | A machine in a locket. | `Seed<Host>`, `declaration::Host` |
 | chain | Several lockets under one key, one file each in `chain/`. | `Seed<Locket>` per locket |
 | key | The one secret a person holds, `~/.config/locket/key` or `LOCKET_KEY`. | `Seed<Root>` |
-| store host | A host of `[roles] store`: holds the log and the blob store; the first leads the log. | `control::Roles` |
+| store host | A host of `[locket] store`: holds the log and the blob store; the first leads the log. | `control::Roles` |
 | principal | An endpoint the locket admits: an operator, a host, a unit. | `control::admission::Principal` |
 | operator | A `locket` process, admitted by the locket key's signature over its endpoint id. | `control::admission::operator` |
 | unit | A systemd service of a host that joins the locket under its own key and grant. | `locket.units.<name>`; `control::Unit` |
-| requirement | What a host, or the locket beside its hosts, needs from outside the locket. | `provider::Requirements`, gathered as `provider::Required` |
+| requirement | What a host needs from outside the locket. | `provider::Requirements`, gathered as `provider::Required` |
 | provider, driver | What holds accounts outside the locket to the requirements; what makes the machines of one kind. | `provider::Provider`, `provider::Driver` |
 | app | A WebAssembly component the unit `runner` runs. | `locket.runner.apps.<name>`; `runner::App` |
-| edge | The host that sets `locket.gateway.enable`: the locket's public HTTPS and TCP. | `modules/gateway` |
+| edge | The host that sets `locket.gateway.enable`: the locket's public HTTPS and TCP, and its relay. | `modules/gateway` |
 
 ## Layout
 
@@ -79,7 +79,7 @@ core/client/        a unit's place in the locket: its endpoint, its fold of `dec
 core/provider/      Requirements, Required, Provider and Driver, Existing; Image and the volume that carries a credential
 core/declaration/   the locket's file, the tree walk, secrets, accounts/ handed over
 core/build/         the generated flake, evaluation, each host's configuration.json, images
-core/build/nix/     lib.compose, lib.locket, lib.outputs, lib.modules, the core's options, the NixOS and darwin modules
+core/build/nix/     lib.compose, lib.outputs, lib.modules, the core's options, the NixOS and darwin modules
 core/daemon/        `locket-daemon`: one process over systemd or launchd, and its switch
 core/builder/       `locket-builder`, the core's unit `builder`
 core/deploy/        `diff`, `deploy`, `status` and build jobs: one module a stage, and render
@@ -213,7 +213,7 @@ every entry; a table is its reader's fold from the topic's first record. `Table:
 ### Store hosts
 
 The log has no key of its own: each store host serves it at its own id
-(`log::server::Server`). The first of `[roles] store` leads and takes appends; the others are
+(`log::server::Server`). The first of `[locket] store` leads and takes appends; the others are
 replicas that follow it and serve reads (`log::server::Role`). A principal dials the first store
 host it knows, its credential's or its host's membership's. A store that takes no append names
 the leader it knows; on no answer the client asks every store host it knows which leader the
@@ -356,17 +356,17 @@ locket.builder.enable = true;           # the core's unit `builder`
 | `systemd.services.<service>.secrets` | `sealed`: a listed module's `secrets/<name>.secret`; `derived`, `ed25519`, `p256`: derived from the host's seed by name; `credential`: the unit's `Credential<Unit>`, which `locket.units` sets as `locket` of each unit's service |
 | `locket.requires.records.*.value = { public-key = "<name>"; }` | A record of the public key of the host's `ed25519` secret `<name>`, as a DKIM record publishes it (`provider::Value::PublicKey`) |
 | `locket.persistence` | What a NixOS host keeps across boots of its tmpfs root, bound from `/pool` (impermanence); `mounted`, paths another filesystem holds, below which nothing is kept |
-| `locket.ingress.controller` | The core declares `locket.ingress` and a module implements it, as Kubernetes declares Ingress and a controller implements it |
+| `locket.ingress.controller` | The core declares `locket.ingress` and a module implements it, as Kubernetes declares Ingress and a controller implements it; that module also serves `[locket] relay` |
 | `locket.builder.enable` | The service `locket-builder`, on NixOS or a Mac; on NixOS its user is one of the nix daemon's `trusted-users` |
-| `locket.name`, `locket.roles.store`, `locket.machine`, … | Read-only: the host's configuration as `build` writes it, one definition every module reads |
+| `locket.name`, `locket.store`, `locket.machine`, `locket.membership`, … | Read-only: the host's configuration as `build` writes it, one definition every module reads |
 
 Each host's toplevel links `configuration.json` (`build::System`): `units`, `requirements`,
 `modules`, `users`, `files`, `secrets`, `user-secrets`, `inputs`, `sources`, and on NixOS `mounts`
 and `persistence`. A refusal is an assertion, evaluated by the toplevel and `configuration.json`
 alike: a unit name or prefix out of its grammar, two units of one service, an ingress to a unit the
-host lacks, an ingress no host implements, a host whose platform no builder has, a record of the
-public key of no `ed25519` secret, and each module's own. A module's evaluation checks are
-`modules/<module>/nix/checks.nix`.
+host lacks, an ingress or a relay no host implements, a host whose platform no builder has, a
+record of the public key of no `ed25519` secret, and each module's own. A module's evaluation
+checks are `modules/<module>/nix/checks.nix`.
 
 ## What is outside the locket: `provider`
 
@@ -388,7 +388,7 @@ pub trait Driver: Send + Sync {
 ```
 
 - `Required` gathers each host's `Requirements` (`names`, `records`, `ports`, `buckets`), the
-  locket's own, its name and id, and each host's `machine` table. A plan names the requirements it
+  locket's name and id, and each host's `machine` table. A plan names the requirements it
   satisfies; `Required::unmet` is what none does.
 - A driver plans create, update, replace, or delete of a machine of a host the locket no longer
   has that carries the locket's mark; a machine it creates or replaces boots an `Image` stamped
@@ -404,8 +404,10 @@ pub trait Driver: Send + Sync {
 
 `declaration` is the one reader of a locket's files. It keeps five rules:
 
-1. A locket's file states machines only: `[locket]`, `[roles]` and `[hosts.*]`, and no other
-   table.
+1. A locket's file states what a command needs to reach the locket without evaluating anything,
+   its name, store hosts and relay, and each host's platform and machine: `[locket]` and
+   `[hosts.*]`, and no other table. Everything else is a NixOS option, and a role an option of
+   the module that implements it (`locket.builder.enable`, `locket.gateway.enable`).
 2. Everything else is a folder beside it, each entry one whole thing.
 3. A fact lives with the thing it is about.
 4. Every name is checked both ways: a name with no entry is refused, naming the file to write, and
@@ -434,21 +436,19 @@ accounts/                           the `accounts` module's directory, read by i
 | Table | Key | States |
 |---|---|---|
 | `[locket]` | `name` | The locket's name, in `locket.toml` alone |
-| | `nixpkgs`, `nix-darwin`, `relay` | The inputs, and the relay; absent, iroh's n0 relays |
+| | `store` | The store hosts; the first leads the log |
+| | `nixpkgs`, `nix-darwin`, `relay` | The inputs, and the relay, which the edge serves; absent, iroh's n0 relays |
 | | `state-version` | One per class of host the locket has; a host states none |
-| | `modules` | Modules whose parts' `locket` module states what the locket requires beside its hosts |
-| `[roles]` | `store` | The store hosts. Every other role is a NixOS option |
 | `[hosts.<host>]` | `system` | Its platform |
 | | `machine = { <kind> = { .. } }` | Where its driver makes it, in the kind's grammar (`provider::Table`); absent for a machine that exists |
-| | `description`, `modules`, `users` | A line on what it is for; the modules and users it takes |
+| | `modules`, `users` | The modules and users it takes |
 
-A part is `{ inputs?; nixos?; darwin?; locket?; }`:
+A part is `{ inputs?; nixos?; darwin?; }`:
 
 | Attribute | Is | Evaluated by |
 |---|---|---|
 | `inputs` | Flake inputs, written into the generated flake and handed to each module | `build` |
 | `nixos`, `darwin` | The module of a host's class | `lib.compose`, for each part a host takes |
-| `locket` | What the locket requires beside its hosts, `locket.requires` | `lib.locket`, for each part of `[locket] modules` |
 
 An app is declared in a part like any other configuration: its flake as the part's input, and
 `locket.runner.apps.<name>` with its ingress names.
@@ -528,10 +528,10 @@ stamps the host's onto a copy's ESP (`provider::Image::stamp`).
   (`hypervisor::Guest`). Its Mac alone makes and reaches it (`hypervisor::Hypervisor`): the disk is
   the image with the guest's credential on its ESP, and its sshd is reached by `hypervisor
   connect`; elsewhere it is reached on the locket's network alone. The Mac's system reads each
-  guest's system through `systems` and writes the hypervisor's file of it and its launchd agent;
-  the guest's system states its sound and shares (`locket.sound`, `locket.shares`), each refused
-  on a host that is no guest. Every guest has the hypervisor's display device; its displays are
-  opened on its Mac with `hypervisor display <guest>`.
+  guest's system through `systems` and writes the hypervisor's file of it and its launchd agent.
+  A guest's hardware is its `machine` table and nothing of its system: every guest has sound
+  output and input and the hypervisor's display device; its displays are opened on its Mac with
+  `hypervisor display <guest>`.
 - A cloud host is `machine = { google-cloud = { .. } }`, made by `accounts::Compute` from the
   host's image, kept in the project as `<locket>-<digest>`, or from the snapshot its table
   restores. It holds a made instance to its table in place, replaces one it cannot, and deletes the
@@ -584,9 +584,8 @@ may lack mail accepted in the seconds before.
 | `render` | The plan, the live table and the summary |
 
 1. `deploy` plans and prints what `diff` prints. It asks once on the terminal when something
-   changes; `-y` skips the question, and with no terminal and no `-y` it is refused. A plan that
-   reboots a host, or deletes a machine, asks under `-y` too, naming the hosts, unless `--reboot`,
-   or `--delete`, is given.
+   changes, naming the hosts it reboots and the machines it deletes; `--yes` consents to the plan
+   as printed, reboots and deletions included, and with no terminal and no `--yes` it is refused.
 2. Before anything changes it refuses (`deploy::Refusal`): a requirement no linked provider
    satisfies and a machine kind no linked driver makes, each naming its cargo feature; a driver
    that fails to plan; a `Declaration` the log's newest refuses, among them a log moved to a host
@@ -611,7 +610,8 @@ with `LOCKET_SOURCE`, the `path:` reference of this flake's source in the store,
 references and so keeps in its closure (`build::inputs::source`; a cargo build names its own
 checkout). The configurations, the records and the hosts' processes are therefore of the
 deploying binary's commit, and the lock follows the binary. Upgrading is installing a new `locket`
-and deploying.
+and deploying. `update` and `deploy` write the lock beside the locket's file; every other command
+evaluates against the lock composed in a scratch directory and leaves it as it is.
 
 ## Services on a host
 
@@ -656,8 +656,9 @@ with a TCP ingress; its configuration is `gateway::Config`, a JSON file of its h
 - A port is one ingress's, or several's each with `implicit-tls` under a name of its own; 80 is
   the edge's and 443 is shared by the HTTP names. Evaluation refuses otherwise, and an HTTP ingress
   whose unit does not serve `locket/http/1`.
-- `locket.gateway.relay.enable` runs the locket's relay, iroh's relay server, in `locket-gateway`
-  at the name of `[locket] relay` (`gateway::Relay`). It admits by `control::Admission::relays`: a
+- The edge serves the locket's relay, iroh's relay server, in `locket-gateway` at the name of
+  `[locket] relay` wherever the locket states one (`gateway::Relay`); a locket that states a
+  relay and has no edge is refused in evaluation (`locket.ingress.controller`). It admits by `control::Admission::relays`: a
   principal of the newest `Declaration`, an endpoint whose relay token is the locket key's
   signature over its id, and the edge's own unit and the store hosts its credential names. The
   edge serves before its unit's client connects, through that relay.
@@ -668,7 +669,7 @@ concern.
 ## Commands
 
 `deploy`, `diff`, `status`, `cost`, `ssh`, `new`, `seal`, `key`, `update`, `build` and `logs`,
-with `-C <DIR>` the one global option. A command takes a locket as an argument where one is needed
+with `-C <DIR>` the one global option. `diff`, `status`, `cost`, `ssh` and `logs` write nothing. A command takes a locket as an argument where one is needed
 (`ssh` as `[USER@][LOCKET/]HOST`, the locket where a host's name is not unique on the chain). `key`
 has `export` and `import`, and `build` has `image <HOST>`. `cost` is the `accounts` module's and
 is refused, naming the feature, without it.
@@ -716,7 +717,7 @@ newest record naming a leader, and the machine it runs on.
 | Kind of object a provider holds | A file implementing `engine::Kind` and its `Kinds::with` line in its provider's `kinds()` |
 | Secret a NixOS unit reads | `modules/<module>/<part>/secrets/<name>.secret` and `systemd.services.<service>.secrets.<name> = "sealed"`, or `"derived"`, `"ed25519"` or `"p256"` with no file (`core/build/nix/modules/nixos/secrets.nix`) |
 | Kind of value a host derives by name | A context label beside `DERIVED_SECRET` in `core/identity/src/seed.rs`, and its method on `Seed<Host>` beside `derived_secret` |
-| Device a guest's hypervisor gives it | An option of `modules/hypervisor/nix/module.nix` and its key in the guest's file, `modules/hypervisor/nix/darwin.nix` |
+| Device a guest's hypervisor gives it | Its key in every guest's file, `modules/hypervisor/nix/darwin.nix` |
 | A module's evaluation check | `modules/<module>/nix/checks.nix`, a function of `{ self, inputs, lib, pkgs }` to checks by name, which `nix/checks.nix` adds |
 | Thing a host's configuration requires of the locket | A field of `provider::Requirements` and its option in `core/build/nix/modules/requires.nix` |
 | Decision `diff` or `deploy` takes before it changes anything | A pure function of what `deploy::observe` read, in `deploy::Plan::new` or on `control::fold::Ref`/`Topology`, refusing with a variant of `deploy::Refusal`, tested as a unit |
