@@ -20,7 +20,7 @@ pub struct File {
     pub owner: UserName,
     /// The path below the owner's home.
     pub path: RelativePath,
-    /// The declaration-relative path of the file it links to the store copy of.
+    /// The declaration-relative path of its source, whose store copy it links to.
     pub source: String,
 }
 
