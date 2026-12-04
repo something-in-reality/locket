@@ -1,0 +1,104 @@
+# locket.requires: what a host, or the locket beside its hosts, needs from outside the locket; and
+# locket.requirements, what provider::Requirements reads of it: its names, records and buckets,
+# and on a NixOS host the ports `networking.firewall` admits from anywhere. Definitions from
+# several modules merge. A module of lib.locket, which has no firewall, and of each host's class.
+{
+  config,
+  lib,
+  options,
+  ...
+}:
+let
+  inherit (lib) mkOption types;
+  cfg = config.locket.requires;
+  firewall = config.networking.firewall;
+  # Each port of `ports` as the range of itself, then each range of `ranges`, as Rust's
+  # `RangeInclusive` reads one.
+  ranges =
+    ports: ranges:
+    map (port: {
+      start = port;
+      end = port;
+    }) ports
+    ++ map (range: {
+      start = range.from;
+      end = range.to;
+    }) ranges;
+  admits = lib.hasAttrByPath [ "networking" "firewall" "allowedTCPPorts" ] options;
+in
+{
+  options.locket.requires = {
+    names = mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      example = [ "mail.example.com" ];
+      description = "The DNS names that resolve to the host's addresses.";
+    };
+    records = mkOption {
+      type = types.listOf (
+        types.submodule {
+          options = {
+            name = mkOption {
+              type = types.str;
+              description = "The record's owner name.";
+            };
+            type = mkOption {
+              type = types.enum [
+                "A"
+                "AAAA"
+                "CNAME"
+                "MX"
+                "TXT"
+                "SRV"
+                "CAA"
+              ];
+              description = "The record's type.";
+            };
+            value = mkOption {
+              type = types.str;
+              description = "The record's data in its type's presentation format: an MX record's `10 mail.example.com`.";
+            };
+          };
+        }
+      );
+      default = [ ];
+      description = "The DNS records the host needs beside the addresses of its names.";
+    };
+    buckets = mkOption {
+      type = types.attrsOf (
+        types.submodule {
+          options.service = mkOption {
+            type = types.str;
+            description = "The systemd service that writes the bucket, whose identity the provider grants it to.";
+          };
+        }
+      );
+      default = { };
+      example = {
+        media.service = "web";
+      };
+      description = "The object storage the host's services write, by name.";
+    };
+  };
+
+  options.locket.requirements = mkOption {
+    type = types.attrsOf types.anything;
+    readOnly = true;
+    internal = true;
+    description = "What the host requires of the world, as provider::Requirements reads it; each field absent when empty.";
+    default =
+      lib.filterAttrs (_: value: value != [ ] && value != { }) {
+        names = lib.unique cfg.names;
+        records = lib.unique cfg.records;
+        inherit (cfg) buckets;
+      }
+      // lib.optionalAttrs admits (
+        lib.filterAttrs (_: value: value != { }) {
+          ports = lib.filterAttrs (_: value: value != [ ]) {
+            tcp = ranges firewall.allowedTCPPorts firewall.allowedTCPPortRanges;
+            udp = ranges firewall.allowedUDPPorts firewall.allowedUDPPortRanges;
+          };
+        }
+      );
+  };
+}

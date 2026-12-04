@@ -1,0 +1,122 @@
+{
+  "files": [
+    {
+      "owner": "dyl",
+      "path": ".ssh/config",
+      "source": "modules/default/ssh/home/.ssh/config"
+    },
+    {
+      "owner": "dyl",
+      "path": ".zshrc",
+      "source": "modules/shell/zsh/home/.zshrc"
+    },
+    {
+      "owner": "dyl",
+      "path": ".config/git/config",
+      "source": "users/dyl/home/.config/git/config"
+    }
+  ],
+  "inputs": {
+    "nix-darwin": "",
+    "nixpkgs": ""
+  },
+  "modules": [
+    "modules/default/ssh",
+    "modules/default/time.nix",
+    "modules/nixos/firewall.nix",
+    "modules/nixos/openssh.nix",
+    "modules/nixos/tuning.nix",
+    "modules/dev-3/console.nix",
+    "modules/dev-3/edge.nix",
+    "modules/dev-3/relay",
+    "modules/shell/tmux.nix",
+    "modules/shell/zsh",
+    "users/dyl"
+  ],
+  "mounts": {
+    "/": {
+      "options": "x-initrd.mount,mode=0755",
+      "type": "tmpfs",
+      "what": "none"
+    },
+    "/boot": {
+      "options": "umask=0077",
+      "type": "vfat",
+      "what": "/dev/disk/by-partlabel/esp"
+    },
+    "/etc/machine-id": {
+      "options": "x-initrd.mount,bind",
+      "type": "none",
+      "what": "/pool/etc/machine-id"
+    },
+    "/nix": {
+      "options": "x-initrd.mount,bind",
+      "type": "none",
+      "what": "/pool/nix"
+    },
+    "/pool": {
+      "options": "x-systemd.growfs,x-initrd.mount,noatime",
+      "type": "ext4",
+      "what": "/dev/disk/by-partlabel/pool"
+    }
+  },
+  "persistence": {
+    "kept": [
+      "/var/lib/nixos",
+      "/var/lib/systemd",
+      "/var/log",
+      "/var/lib/hjem",
+      "/var/lib/locket",
+      "/var/lib/dhcpcd",
+      "/home/dyl/.config/locket"
+    ],
+    "root": "/pool"
+  },
+  "requirements": {
+    "names": [
+      "www.example.com",
+      "imap.example.com"
+    ],
+    "ports": {
+      "tcp": [
+        {
+          "end": 22,
+          "start": 22
+        },
+        {
+          "end": 80,
+          "start": 80
+        },
+        {
+          "end": 443,
+          "start": 443
+        },
+        {
+          "end": 993,
+          "start": 993
+        }
+      ]
+    }
+  },
+  "secrets": {},
+  "sources": {
+    "modules/default/ssh": "",
+    "modules/default/ssh/home/.ssh/config": "",
+    "modules/default/time.nix": "",
+    "modules/dev-3/console.nix": "",
+    "modules/dev-3/edge.nix": "",
+    "modules/dev-3/relay": "",
+    "modules/nixos/firewall.nix": "",
+    "modules/nixos/openssh.nix": "",
+    "modules/nixos/tuning.nix": "",
+    "modules/shell/tmux.nix": "",
+    "modules/shell/zsh": "",
+    "modules/shell/zsh/home/.zshrc": "",
+    "users/dyl": "",
+    "users/dyl/home/.config/git/config": ""
+  },
+  "units": {},
+  "users": [
+    "dyl"
+  ]
+}

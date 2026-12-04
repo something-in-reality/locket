@@ -1,0 +1,35 @@
+[package]
+name = "build"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+declaration.workspace = true
+# A built image's ESP, written as FAT, and the volume that carries a credential.
+fatfs.workspace = true
+fscommon.workspace = true
+# The path an `io::Error` drops, folded back in where the read happens.
+fs-err.workspace = true
+identity.workspace = true
+nix.workspace = true
+provider.workspace = true
+serde.workspace = true
+# A system's `configuration.json`, a lock file, and systemd-repart's description of a disk.
+serde_json.workspace = true
+# `Prefix` and `Alpn` through their `Display` and `FromStr`.
+serde_with.workspace = true
+# The scratch directory nix locks the generated flake in.
+tempfile.workspace = true
+thiserror.workspace = true
+# A host's configuration, as `lib.compose` reads it.
+toml.workspace = true
+
+[dev-dependencies]
+expect-test.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }

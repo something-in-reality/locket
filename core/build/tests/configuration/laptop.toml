@@ -1,0 +1,68 @@
+name = "laptop"
+system = "aarch64-darwin"
+state-version = 6
+modules = ["modules/default/ssh", "modules/default/time.nix", "modules/darwin/dock.nix", "modules/laptop/computer", "modules/inputs/alt", "modules/shell/tmux.nix", "modules/shell/zsh", "users/sam", "users/dyl"]
+users = ["sam", "dyl"]
+
+[[files]]
+owner = "sam"
+path = ".ssh/config"
+source = "modules/default/ssh/home/.ssh/config"
+
+[[files]]
+owner = "dyl"
+path = ".ssh/config"
+source = "modules/default/ssh/home/.ssh/config"
+
+[[files]]
+owner = "sam"
+path = ".hushlogin"
+source = "modules/laptop/computer/home/.hushlogin"
+
+[[files]]
+owner = "dyl"
+path = ".hushlogin"
+source = "modules/laptop/computer/home/.hushlogin"
+
+[[files]]
+owner = "sam"
+path = ".zshrc"
+source = "modules/shell/zsh/home/.zshrc"
+
+[[files]]
+owner = "dyl"
+path = ".zshrc"
+source = "modules/shell/zsh/home/.zshrc"
+
+[[files]]
+owner = "sam"
+path = ".config/git/config"
+source = "users/sam/home/.config/git/config"
+
+[[files]]
+owner = "dyl"
+path = ".config/git/config"
+source = "users/dyl/home/.config/git/config"
+
+[readable.services.api-token]
+sealed = "AB3KpUz40UHZo86R+Oc7lMJX+soqzkOhF184d6rqlw=="
+associated-data = ["modules/shell/zsh/secrets/api-token.secret", "api-token"]
+
+[readable.users.dyl.api-token]
+sealed = "AB0ndLx3wlLh8Ndf9HnsbSX7bn2rsOBrTlFFfwyaiQ=="
+associated-data = ["modules/shell/zsh/secrets/api-token.secret", "dyl/api-token"]
+
+[readable.users.dyl.git-credentials]
+sealed = "AC8OKuBlPBEdtBcBMIsQYCQtTJ5lGr0+s7fid+W/xrY/xYIB0wjAlvDB4EvUoxlTFw=="
+associated-data = ["users/dyl/secrets/git-credentials.secret", "dyl/git-credentials"]
+
+[readable.users.sam.api-token]
+sealed = "AB1/dZ834PafLG/5t90UaN1LI3zp5eOOletmkhwfhA=="
+associated-data = ["modules/shell/zsh/secrets/api-token.secret", "sam/api-token"]
+
+[membership]
+name = "dev"
+
+[membership.locket]
+id = "208de09e6948c8f7d7bfe39eec074c41ccb4e248aead2e7b68c5a4923bb4d80b"
+log = "faeb64af5f1ca46a1dd03b87b0493da8a7b5b29d04f81cc060c0420134ce758b"
