@@ -232,6 +232,28 @@ async fn a_base_image_host_named_a_store_host_later_follows_the_log() {
     held.expect("`b` holds the second declaration");
 }
 
+// A host named a store host converges and follows the log though the leader restarts before
+// the host serves its copy.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_store_host_follows_a_leader_that_restarts_before_it_serves() {
+    let locket = Locket::new(&[("a", Platform::CURRENT), ("b", Platform::CURRENT)]).await;
+    let a = locket.config(&["a"], &["builder"]);
+    locket.boot("a", a.clone());
+    locket.boot("b", locket.config(&["a"], &[]));
+    locket.start().await;
+    let _builder = locket.hosts["a"].builder();
+    let first = BTreeMap::from([("a", a.clone())]);
+    locket.deploy(&["a"], &[("a", "builder")], &first).await;
+    locket.converged().await;
+
+    let both = BTreeMap::from([("a", a), ("b", locket.config(&["a", "b"], &["runner"]))]);
+    let units = [("a", "builder"), ("b", "runner")];
+    locket.deploy(&["a", "b"], &units, &both).await;
+    locket.hosts["a"].stop().await;
+    locket.hosts["a"].start().await;
+    locket.converged().await;
+}
+
 /// Serves a relay on `port` of 127.0.0.1, admitting every endpoint, as the edge serves the
 /// locket's.
 async fn serve_relay(port: u16) -> Server {
