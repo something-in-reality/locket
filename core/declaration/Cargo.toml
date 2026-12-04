@@ -18,7 +18,7 @@ ignore.workspace = true
 # The flake references `[locket]` names, the platform a host runs, and the directory as nix's
 # store models it.
 nix.workspace = true
-# A host's `machine` and the locket's `bucket`, each a table under a kind.
+# A host's `machine`, a table under a kind.
 provider.workspace = true
 serde.workspace = true
 # `tree::Root` through its directory's name.

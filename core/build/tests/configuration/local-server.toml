@@ -26,3 +26,7 @@ name = "dev"
 [membership.locket]
 id = "aad8bdad1a8c1dc813bc95e5484d1922365c380e137b6f8ea2d35820fd140d9d"
 log = "63de27f615711f75eadd7a9603116e90dbfad39112f08f03da89e320d5bf9999"
+
+[machine.google-cloud]
+machine-type = "c4-standard-4"
+zone = "us-central1-a"

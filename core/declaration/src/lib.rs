@@ -50,7 +50,6 @@
 //! relay         = "https://relay.example.org"
 //! state-version = { nixos = "26.11", darwin = 6 }
 //! modules       = ["zones"]
-//! bucket        = { google-cloud = { project = "acme" } }
 //!
 //! [roles]
 //! store = ["edge", "laptop"]     # the log and the blob store; the first holds the log
@@ -66,7 +65,7 @@
 //! modules = ["shell", "web"]
 //! ```
 //!
-//! A host's `system` is its platform. Its `machine`, and the locket's `bucket`, is one table under
+//! A host's `system` is its platform. Its `machine` is one table under
 //! a kind ([`provider::Table`]): the kind names the driver or provider registered for it, whose
 //! grammar the table is, and this crate reads no further. `[locket] modules` are the modules
 //! whose parts' `locket` module states what the locket requires beside its hosts. Every other

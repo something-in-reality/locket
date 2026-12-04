@@ -4,16 +4,17 @@
 use declaration::{File, Host, Locket, Membership, Readable, RekeyedSecret, StateVersion};
 use identity::{Name, Sealed, UserName};
 use nix::Platform;
+use provider::Table;
 use serde::Serialize;
 
 /// What `lib.compose` reads of one host, the read-only options under `locket`: its name, its
 /// platform, its state version, the parts it takes, its users, the files it links to their store
-/// copies, every secret it may read, its locket's membership, and on the first store host the
-/// log's sealed seed.
+/// copies, every secret it may read, its locket's membership, where a driver makes it its
+/// `machine` table, and on the first store host the log's sealed seed.
 ///
 /// The base system's configuration names no host, membership or log, which TOML omits, and takes
 /// no part.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) struct Configuration {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -26,6 +27,8 @@ pub(crate) struct Configuration {
     readable: Readable<RekeyedSecret>,
     #[serde(skip_serializing_if = "Option::is_none")]
     membership: Option<Membership>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    machine: Option<Table>,
     #[serde(skip_serializing_if = "Option::is_none")]
     log: Option<Sealed>,
 }
@@ -43,6 +46,7 @@ impl Configuration {
             files: host.files().to_vec(),
             readable: host.secrets().clone(),
             membership: Some(locket.membership()),
+            machine: host.machine().cloned(),
             log: first.then(|| locket.log().clone()),
         }
     }
@@ -58,6 +62,7 @@ impl Configuration {
             files: Vec::new(),
             readable: Readable::default(),
             membership: None,
+            machine: None,
             log: None,
         }
     }
