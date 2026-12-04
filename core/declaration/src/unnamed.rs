@@ -17,7 +17,8 @@ impl Locket {
     ///
     /// # Errors
     ///
-    /// [`Error::Toml`] or [`Error::Declared`] if another locket file of the chain does not parse.
+    /// [`Error::Text`] or [`Error::Toml`] if another locket file of the chain does not parse, and
+    /// the refusal of a relation it breaks, as [`Error::NoStore`].
     pub fn unnamed(&self) -> Result<Vec<PathBuf>> {
         let documents = documents(self.directory())?;
         let mut named = Vec::new();
@@ -68,8 +69,9 @@ fn documents(directory: &FileSystemObject) -> Result<Vec<Document>> {
         .into_iter()
         .map(|path| {
             let contents = regular(&path).expect("a locket's file is a regular file");
-            let text = std::str::from_utf8(contents).map_err(|_| {
-                Error::declared(format!("invalid locket file `{}`", path.display()))
+            let text = std::str::from_utf8(contents).map_err(|source| Error::Text {
+                path: path.clone(),
+                source,
             })?;
             Document::parse(text, &path)
         })

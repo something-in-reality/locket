@@ -383,10 +383,17 @@ fn accounts_are_handed_over_with_their_sealed_files() {
     let other = accounts
         .open(&Seed::<Root>::generate(), "github/token.secret")
         .expect_err("key");
+    assert!(matches!(&absent, Error::NoSecret { .. }), "{absent:?}");
+    assert!(
+        matches!(&other, Error::Unopened { key: None, .. }),
+        "{other:?}"
+    );
     let rendered = [render(&absent), render(&other)].join("\n");
     expect![[r#"
-        secret `accounts/resend/token.secret` not found; seal it with `locket seal accounts/resend/token.secret`
-        failed to open secret `accounts/github/token.secret` with this key; set `LOCKET_KEY` to the key it was sealed under"#]]
+        secret `accounts/resend/token.secret` not found
+          help: seal it with `locket seal accounts/resend/token.secret`
+        failed to open secret `accounts/github/token.secret` with this key
+          help: set `LOCKET_KEY` to the key it was sealed under"#]]
     .assert_eq(&rendered);
 }
 
@@ -402,7 +409,12 @@ fn rewrite(dir: &Path, relative: &str, change: impl FnOnce(String) -> String) {
 #[test]
 fn locket_refuses_each_broken_relation() {
     let host = |refusal: &Error| match refusal {
-        Error::Host { host, source } if matches!(**source, Error::Declared { .. }) => {
+        Error::Host { host, source }
+            if matches!(
+                **source,
+                Error::UnknownImport { .. } | Error::SealedHome { .. }
+            ) =>
+        {
             Some(host.as_str().to_owned())
         }
         _ => None,
@@ -428,7 +440,10 @@ fn locket_refuses_each_broken_relation() {
         let refusal = open(dir.path()).expect_err(to);
         assert_eq!(host(&refusal).as_deref(), refused, "{refusal:?}");
         if refused.is_none() {
-            assert!(matches!(refusal, Error::Declared { .. }), "{refusal:?}");
+            assert!(
+                matches!(refusal, Error::UnknownImport { kind: "module", .. }),
+                "{refusal:?}"
+            );
         }
     }
     let secrets = |dir: &Path| dir.join("modules/dev-3/relay/secrets");
@@ -453,7 +468,7 @@ fn locket_refuses_each_broken_relation() {
     let relay_key = secrets(dir.path()).join("relay-key.secret");
     fs::copy(&relay_key, secrets(dir.path()).join("Relay.secret")).expect("a copy");
     let refusal = open(dir.path()).expect_err("no secret's name");
-    assert!(matches!(refusal, Error::Declared { .. }), "{refusal:?}");
+    assert!(matches!(refusal, Error::NotSecret { .. }), "{refusal:?}");
     let dir = fixture_copy();
     let part = dir.path().join("modules/dev-3/relay-2");
     fs::create_dir_all(part.join("secrets")).expect("the directory");
@@ -464,7 +479,10 @@ fn locket_refuses_each_broken_relation() {
     )
     .expect("a copy");
     let refusal = open(dir.path()).expect_err("one name in two parts");
-    assert!(matches!(refusal, Error::Declared { .. }), "{refusal:?}");
+    assert!(
+        matches!(&refusal, Error::SecretTwice { name, .. } if name == "relay-key"),
+        "{refusal:?}"
+    );
 }
 
 // Two sources of one destination on a host are refused, naming both.
@@ -474,7 +492,7 @@ fn a_host_refuses_two_sources_for_one_destination() {
     fs::create_dir_all(dir.path().join("users/sam/home")).expect("the home tree");
     fs::write(dir.path().join("users/sam/home/.hushlogin"), "").expect("a second source");
     let refused = open(dir.path()).expect_err("two sources");
-    assert!(matches!(refused, Error::Declared { .. }), "{refused:?}");
+    assert!(matches!(refused, Error::SourceTwice { .. }), "{refused:?}");
     expect!["duplicate source for `~sam/.hushlogin` on host `laptop`: `modules/laptop/computer/home/.hushlogin` and `users/sam/home/.hushlogin`"].assert_eq(&render(&refused));
 }
 

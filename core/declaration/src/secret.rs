@@ -25,7 +25,7 @@ pub const SECRETS: &str = "secrets";
 pub(crate) const SUFFIX: &str = ".secret";
 
 /// The grammar of a secret's source, as an error names it.
-const GRAMMAR: &str = "a module's own secret, held by one of its parts, \
+pub(crate) const GRAMMAR: &str = "a module's own secret, held by one of its parts, \
      `modules/<module>/<part>/secrets/<name>.secret`, a user's, \
      `users/<user>/secrets/<name>.secret`, or a sealed file of `accounts/`, \
      `accounts/<path>/<name>.secret`";
@@ -103,10 +103,9 @@ impl Secret {
         let path = Path::new(&self.0);
         let Some(FileSystemObject::Regular { contents, .. }) = tree::within(infrastructure, path)
         else {
-            return Err(Error::declared(format!(
-                "secret `{path}` not found; seal it with `locket seal {path}`",
-                path = self.0
-            )));
+            return Err(Error::NoSecret {
+                secret: self.0.clone(),
+            });
         };
         self.unseal(root, contents)
     }
@@ -135,8 +134,8 @@ impl Secret {
 /// # Errors
 ///
 /// [`Error::Value`] if `source` leaves the locket's directory, [`Error::Io`] if the file cannot
-/// be read, [`Error::Sealed`] if it holds no sealed value, and [`Error::Declared`] if `root` does
-/// not open it.
+/// be read, [`Error::Sealed`] if it holds no sealed value, and [`Error::Unopened`] if `root`
+/// does not open it.
 pub fn unseal(
     root: &Seed<Root>,
     workdir: impl AsRef<Path>,
@@ -193,16 +192,11 @@ fn open(root: &Seed<Root>, source: &str, contents: &[u8]) -> Result<Zeroizing<Ve
         path: Path::new(source).to_owned(),
         source: source_error,
     })?;
-    root.open(&[source.as_bytes()], &sealed).map_err(|_| {
-        let key = match root.path() {
-            Some(key) => format!("the key at `{}`", key.display()),
-            None => String::from("this key"),
-        };
-        Error::declared(format!(
-            "failed to open secret `{source}` with {key}; set `LOCKET_KEY` to the key it was \
-             sealed under"
-        ))
-    })
+    root.open(&[source.as_bytes()], &sealed)
+        .map_err(|_| Error::Unopened {
+            secret: source.to_owned(),
+            key: root.path().map(Path::to_owned),
+        })
 }
 
 /// Returns the secrets of the locket in `directory` that hosts may read: each sealed file that is
@@ -210,8 +204,8 @@ fn open(root: &Seed<Root>, source: &str, contents: &[u8]) -> Result<Zeroizing<Ve
 ///
 /// # Errors
 ///
-/// [`Error::Declared`] if a sealed file is no secret's, or two parts of one module hold own
-/// secrets of one name.
+/// [`Error::NotSecret`] if a sealed file is no secret's, and [`Error::SecretTwice`] if two parts
+/// of one module hold own secrets of one name.
 pub(crate) fn secrets(directory: &FileSystemObject) -> Result<Vec<Secret>> {
     let mut secrets = Vec::new();
     let mut pending = vec![(PathBuf::new(), directory)];
@@ -220,12 +214,8 @@ pub(crate) fn secrets(directory: &FileSystemObject) -> Result<Vec<Secret>> {
             if !path.to_string_lossy().ends_with(SUFFIX) {
                 continue;
             }
-            let secret = Secret::try_from(path.as_path()).map_err(|_| {
-                Error::declared(format!(
-                    "unsupported sealed file `{}`: a secret is {GRAMMAR}",
-                    path.display()
-                ))
-            })?;
+            let secret = Secret::try_from(path.as_path())
+                .map_err(|_| Error::NotSecret { path: path.clone() })?;
             if secret.owned().is_some() {
                 secrets.push(secret);
             }
@@ -240,10 +230,12 @@ pub(crate) fn secrets(directory: &FileSystemObject) -> Result<Vec<Secret>> {
             .owned()
             .expect("a collected secret is a folder's own");
         if let Some(other) = owned.insert((folder.clone(), name.clone()), secret) {
-            return Err(Error::declared(format!(
-                "duplicate secret `{name}` of `{folder}`: `{other}` and `{secret}`",
-                folder = folder.display()
-            )));
+            return Err(Error::SecretTwice {
+                name: name.to_string(),
+                folder: folder.clone(),
+                first: other.to_string(),
+                second: secret.to_string(),
+            });
         }
     }
     Ok(secrets)
@@ -307,7 +299,7 @@ impl<T> Readable<T> {
 ///
 /// # Errors
 ///
-/// [`Error::Declared`] if two modules the host lists hold own secrets of one name.
+/// [`Error::HostSecretTwice`] if two modules the host lists hold own secrets of one name.
 pub(crate) fn readable<'a>(
     host: &Name,
     secrets: &'a [Secret],
@@ -326,9 +318,12 @@ pub(crate) fn readable<'a>(
             Import::Module(_) => {
                 for (name, secret) in own(&import) {
                     if let Some(other) = readable.services.insert(name.clone(), secret) {
-                        return Err(Error::declared(format!(
-                            "duplicate secret `{name}` on host `{host}`: `{other}` and `{secret}`"
-                        )));
+                        return Err(Error::HostSecretTwice {
+                            name: name.to_string(),
+                            host: host.clone(),
+                            first: other.to_string(),
+                            second: secret.to_string(),
+                        });
                     }
                 }
             }
@@ -518,9 +513,16 @@ mod tests {
             .write(&Seed::<Root>::generate(), &infrastructure, b"token")
             .expect("sealed under another seed");
         let tree = tree::directory(&infrastructure).expect("the tree");
-        let refusal = render(&secret.open(&root, &tree).expect_err("another seed"))
-            .replace(&seed.display().to_string(), "<seed>");
-        expect!["failed to open secret `accounts/cloudflare/token.secret` with the key at `<seed>`; set `LOCKET_KEY` to the key it was sealed under"].assert_eq(&refusal);
+        let refusal = secret.open(&root, &tree).expect_err("another seed");
+        assert!(
+            matches!(&refusal, Error::Unopened { key: Some(key), .. } if *key == seed),
+            "{refusal:?}"
+        );
+        let refusal = render(&refusal).replace(&seed.display().to_string(), "<seed>");
+        expect![[r#"
+            failed to open secret `accounts/cloudflare/token.secret` with the key at `<seed>`
+              help: set `LOCKET_KEY` to the key it was sealed under"#]]
+        .assert_eq(&refusal);
     }
 
     // A secret is a module's part's or a user's own sealed file in its `secrets/`, which a host
@@ -668,6 +670,10 @@ mod tests {
         );
         let imports = [Import::Module(&mail), Import::Module(&other)];
         let refusal = super::readable(&host, &twice, imports).expect_err("one name twice");
+        assert!(
+            matches!(&refusal, Error::HostSecretTwice { name, .. } if name == "relay-key"),
+            "{refusal:?}"
+        );
         expect!["duplicate secret `relay-key` on host `mail`: `modules/mail/stalwart/secrets/relay-key.secret` and `modules/other/relay/secrets/relay-key.secret`"].assert_eq(&render(&refusal));
     }
 
@@ -706,6 +712,7 @@ mod tests {
             .collect();
         assert_eq!(found, ["users/dyl/secrets/git-token.secret"]);
         let refusal = secrets(&tree(Some("Git.secret"))).expect_err("a stray sealed file");
+        assert!(matches!(refusal, Error::NotSecret { .. }), "{refusal:?}");
         let mut rendered = format!("{}\n", render(&refusal));
         let part = || {
             let secrets = directory(vec![("relay-key.secret", regular())]);
@@ -714,9 +721,11 @@ mod tests {
         let mail = directory(vec![("smtp", part()), ("stalwart", part())]);
         let clash = directory(vec![("modules", directory(vec![("mail", mail)]))]);
         let refusal = secrets(&clash).expect_err("one name in two parts of one module");
+        assert!(matches!(refusal, Error::SecretTwice { .. }), "{refusal:?}");
         rendered.push_str(&render(&refusal));
         expect![[r#"
-            unsupported sealed file `users/dyl/secrets/Git.secret`: a secret is a module's own secret, held by one of its parts, `modules/<module>/<part>/secrets/<name>.secret`, a user's, `users/<user>/secrets/<name>.secret`, or a sealed file of `accounts/`, `accounts/<path>/<name>.secret`
+            unsupported sealed file `users/dyl/secrets/Git.secret`
+              help: a secret is a module's own secret, held by one of its parts, `modules/<module>/<part>/secrets/<name>.secret`, a user's, `users/<user>/secrets/<name>.secret`, or a sealed file of `accounts/`, `accounts/<path>/<name>.secret`
             duplicate secret `relay-key` of `modules/mail`: `modules/mail/smtp/secrets/relay-key.secret` and `modules/mail/stalwart/secrets/relay-key.secret`"#]].assert_eq(&rendered);
     }
 }

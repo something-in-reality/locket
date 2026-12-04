@@ -61,8 +61,11 @@ impl Locket {
     ///
     /// - [`Error::Io`] or [`Error::Ignore`] if a file cannot be read.
     /// - [`Error::Toml`] if the locket's file breaks its grammar.
-    /// - [`Error::Declared`] if the locket does not resolve: the path is not a locket's, a
-    ///   relation fails, an import does not walk, or a secret does not open under `root`.
+    /// - The refusal of the file's path or of a relation it breaks, as
+    ///   [`Error::LocketPath`] or [`Error::NoStore`].
+    /// - [`Error::Host`] if a host's import does not walk.
+    /// - [`Error::NotSecret`], [`Error::SecretTwice`] or [`Error::Unopened`] if a sealed file
+    ///   names no secret, two parts hold one, or one does not open under `root`.
     pub fn open(path: impl AsRef<Path>, root: &Seed<Root>) -> Result<Locket> {
         let manifest = Manifest::open(path)?;
         let imports = manifest.walk()?;
