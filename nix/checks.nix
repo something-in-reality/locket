@@ -129,6 +129,7 @@
           args
           // {
             cargoClippyExtraArgs = "--all-targets -- --deny warnings";
+            env = args.env // workspace.templateEnv;
           }
         );
         # The dependency graph deny.toml bans from: no ring.
@@ -146,6 +147,7 @@
             cargoNextestExtraArgs = "--no-tests=pass --ignore-default-filter --no-fail-fast";
             postCheck = "cargoWithProfile test --locked --doc";
             nativeBuildInputs = args.nativeBuildInputs ++ tools;
+            env = args.env // workspace.templateEnv;
           }
         );
       }
@@ -494,7 +496,8 @@
             ]
           ];
 
-        # Each host installs its locket's membership, and the first store host alone holds the log.
+        # Each host installs its locket's membership, which names the store hosts; the base system
+        # none.
         membership =
           let
             installed = name: fixture.${name}.config.environment.etc."locket/membership.toml";
@@ -505,8 +508,8 @@
               (lib.hasSuffix "membership.toml" (toString (installed "dev-5").source))
             ]
             [
-              "log"
-              (fixture.dev-3.config.locket.log != null && fixture.dev-5.config.locket.log == null)
+              "stores"
+              (lib.length fixture.dev-5.config.locket.membership.locket.stores == 2)
             ]
             [
               "base"

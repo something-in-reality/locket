@@ -2,18 +2,18 @@
 //! [`LocketConfiguration`], what `lib.locket` reads of the locket.
 
 use declaration::{File, Host, Locket, Membership, Readable, RekeyedSecret, StateVersion};
-use identity::{Name, Sealed, UserName};
+use identity::{Name, UserName};
 use nix::Platform;
 use provider::Table;
 use serde::Serialize;
 
 /// What `lib.compose` reads of one host, the read-only options under `locket`: its name, its
 /// platform, the UDP port its endpoint binds, its state version, the parts it takes, its users, the files it links to their store
-/// copies, every secret it may read, its locket's membership, where a driver makes it its
-/// `machine` table, and on the first store host the log's sealed seed.
+/// copies, every secret it may read, its locket's membership, and where a driver makes it its
+/// `machine` table.
 ///
-/// The base system's configuration names no host, membership or log, which TOML omits, and takes
-/// no part.
+/// The base system's configuration names no host or membership, which TOML omits, and takes no
+/// part.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) struct Configuration {
@@ -30,14 +30,11 @@ pub(crate) struct Configuration {
     membership: Option<Membership>,
     #[serde(skip_serializing_if = "Option::is_none")]
     machine: Option<Table>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    log: Option<Sealed>,
 }
 
 impl Configuration {
     /// Returns the configuration of `host`, a host of `locket`, of `state_version`.
     pub(crate) fn host(locket: &Locket, host: &Host, state_version: StateVersion) -> Self {
-        let first = locket.store().first() == Some(host.name());
         Configuration {
             name: Some(host.name().clone()),
             system: host.system(),
@@ -49,7 +46,6 @@ impl Configuration {
             readable: host.secrets().clone(),
             membership: Some(locket.membership()),
             machine: host.machine().cloned(),
-            log: first.then(|| locket.log().clone()),
         }
     }
 
@@ -66,7 +62,6 @@ impl Configuration {
             readable: Readable::default(),
             membership: None,
             machine: None,
-            log: None,
         }
     }
 }
@@ -124,8 +119,8 @@ mod tests {
     }
 
     // Each host of declaration's fixture, of both classes, renders its committed configuration,
-    // which reads back with the locket's membership; the first store host alone carries the log;
-    // and so do the base system and the locket's own.
+    // which reads back with the locket's membership; and so do the base system and the locket's
+    // own.
     #[test]
     fn configuration_is_the_known_answer() {
         let locket = fixture_declaration();
@@ -136,8 +131,6 @@ mod tests {
             let rendered: toml::Table = render(&configuration).parse().expect("a document");
             let membership = rendered["membership"].clone().try_into::<Membership>();
             assert_eq!(membership.expect("a membership"), locket.membership());
-            let first = host.name().as_str() == "dev-3";
-            assert_eq!(rendered.contains_key("log"), first, "{}", host.name());
         }
         let release = StateVersion::Release("26.11".to_owned());
         let base = Configuration::base(Platform::Aarch64Linux, release);

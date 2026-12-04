@@ -106,6 +106,8 @@ impl Certificates {
         names: impl IntoIterator<Item = &'a DnsName>,
         mut acme: impl FnMut(&str) -> AcmeConfig<io::Error>,
     ) -> Certificates {
+        // The process's provider, where the dependency graph enables more than one.
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let mut configs = BTreeMap::new();
         let mut states = Vec::new();
         for name in names {

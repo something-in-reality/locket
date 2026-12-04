@@ -1,10 +1,13 @@
 # The check `hypervisor`, over declaration's fixture: its Mac `laptop`, whose primary user is
-# `dyl`, and its guest `dev-3`, which states one display, sound and two shares, composed with this
-# module and build's test module `edge`. Each share mounts at its path below the user's home, and
-# the directory above the nested one is that user's; the guest imports the hypervisor's module,
-# which serves that user's home, and its vsock socket runs locket's sshd. The Mac holds the
-# guest's file and its agent. `dev-5`, a machine that exists, has none of it and is refused each
-# device; a guest of an undeclared Mac is refused.
+# `dyl`, and its guest `dev-3`, which states one display, sound, two shares and nested
+# virtualization, composed with this module and build's test module `edge`. Each share mounts at
+# its path below the user's home, and the directory above the nested one is that user's; a share
+# with an empty, `.` or `..` segment is refused. The guest imports the hypervisor's module, which
+# serves that user's home, and its vsock socket runs locket's sshd. The Mac holds the guest's file
+# and its agent, which names no store path: a change of the guest's devices or of the hypervisor
+# leaves the agent, and so the running guest, as it is, and the hypervisor applies the file at the
+# guest's next start. `dev-5`, a machine that exists, has none of it and is refused each device;
+# a guest of an undeclared Mac is refused.
 {
   self,
   inputs,
@@ -61,6 +64,15 @@ let
   file = mac.locket.guests.dev-3;
   agent = mac.launchd.user.agents.hypervisor-dev-3.serviceConfig;
   other = fixture.dev-5;
+  # Whether `paths` as the guest's shares fail its option's type.
+  unshared =
+    paths:
+    let
+      shares =
+        (fixture.dev-3.extendModules { modules = [ { locket.shares = lib.mkForce paths; } ]; })
+        .config.locket.shares;
+    in
+    !(builtins.tryEval (builtins.deepSeq shares shares)).success;
   stray = compose (lib.recursiveUpdate (rendered "dev-3") { machine.hypervisor.host = "dev-5"; });
 in
 {
@@ -80,13 +92,24 @@ in
     assert lib.hasSuffix "/bin/locket-daemon sshd" ssh.ExecStart && ssh.StateDirectory == "locket";
     assert refused fixture.dev-3 == [ ];
     assert file.memory == "12GiB" && file.disk_size == "64GiB" && file.home;
-    assert file.displays == 1 && file.sound.input && file.sound.output;
+    assert file.displays == 1 && file.sound.input && file.sound.output && file.nested_virtualization;
+    assert
+      lib.all unshared [
+        [ "../etc" ]
+        [ "/etc" ]
+        [ "code/./x" ]
+        [ "code//x" ]
+        [ "code/" ]
+        [ "" ]
+      ]
+      && !unshared [ ".config/locket" ];
     assert
       map (share: share.path) file.share == [
         "/Users/dyl/code"
         "/Users/dyl/.config/locket"
       ];
     assert agent.KeepAlive.PathState ? "/var/lib/locket/guests/dev-3/disk.raw";
+    assert !lib.hasInfix builtins.storeDir (builtins.toJSON agent);
     assert !other.config.services.samba.enable && other.config.hypervisor.home == null;
     assert
       refused (other.extendModules { modules = [ { locket.sound = true; } ]; }) == [

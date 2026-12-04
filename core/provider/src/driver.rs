@@ -1,13 +1,11 @@
 //! [`Driver`]: what makes a host's machine exist, and [`Existing`], the driver of one that does.
 
-use std::path::PathBuf;
-
 use async_trait::async_trait;
 use identity::Credential;
-use nix::Platform;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::error::{Error, Result};
+use crate::image::Image;
 use crate::required::Host;
 
 /// Makes the machines of one kind exist.
@@ -58,15 +56,6 @@ pub struct Machine {
     /// What differs between the machine and the host's table, each
     /// `<field>: <held> -> <declared>`; empty when it is as declared.
     pub differences: Vec<String>,
-}
-
-/// A disk image a NixOS host's machine boots from, its ESP holding no credential.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Image {
-    /// The raw disk image.
-    pub path: PathBuf,
-    /// The platform it boots.
-    pub system: Platform,
 }
 
 /// A byte stream, both ways.
@@ -121,6 +110,7 @@ mod tests {
     use super::*;
     use crate::requirements::Requirements;
     use identity::{Root, Seed};
+    use nix::Platform;
 
     fn host() -> Host {
         let locket = Seed::<Root>::generate().child(&"dev".parse().unwrap());

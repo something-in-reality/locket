@@ -133,8 +133,8 @@ fn refuse_defaults<'de, D: Deserializer<'de>>(_: D) -> std::result::Result<(), D
     ))
 }
 
-/// `[roles]`: `store`, the hosts that hold the log and the blob store, the first the log. Every
-/// other role is a NixOS option of the host that holds it.
+/// `[roles]`: `store`, the hosts that hold the log and the blob store, the first leading the log.
+/// Every other role is a NixOS option of the host that holds it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Roles {

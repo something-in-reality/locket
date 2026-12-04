@@ -7,9 +7,8 @@
 //! ```text
 //! Seed<Root>           the key
 //! └─ Seed<Locket>      by the locket's name
-//!    ├─ Seed<Host>     by the host's name
-//!    │  └─ Seed<Unit>  by the unit's name
-//!    └─ Seed<Log>      apart from any host
+//!    └─ Seed<Host>     by the host's name
+//!       └─ Seed<Unit>  by the unit's name
 //! ```
 //!
 //! Every seed has an ed25519 endpoint key, whose public half is its [`Id`], and an AES-256-SIV
@@ -19,7 +18,8 @@
 //! ([`Seed::sign`], [`Id::verify`]).
 //!
 //! No key is generated on a host and none is copied between hosts. A principal on a host holds
-//! one [`Credential`]: its seed, the locket's name and id, the log's id and the relay. A NixOS
+//! one [`Credential`]: its seed, the locket's name and id, the store hosts' ids when it was
+//! placed, and the relay. A NixOS
 //! host holds a `Credential<Host>`, and derives each of its units' `Credential<Unit>` from it
 //! ([`Credential::unit`]); a Mac holds the root and derives its own.
 //!
@@ -51,7 +51,7 @@
 //! let sealed = locket.child(&host).seal(&[b"token"], b"hunter2");
 //!
 //! let names = Names { locket: "dev".parse()?, host };
-//! let credential = Credential::new(&root, names, None);
+//! let credential = Credential::new(&root, names, &[], None);
 //! assert_eq!(*credential.seed().open(&[b"token"], &sealed)?, b"hunter2");
 //! # Ok::<(), identity::Error>(())
 //! ```
@@ -74,7 +74,7 @@ pub use encoding::Format;
 pub use error::{Error, Result, Words};
 pub use id::Id;
 pub use iroh_base::{EndpointId, RelayUrl, SecretKey, Signature};
-pub use level::{Host, Level, Locket, Log, Parent, Root, Unit};
+pub use level::{Host, Level, Locket, Parent, Root, Unit};
 pub use name::{Name, UserName};
 pub use report::Report;
 pub use sealed::Sealed;

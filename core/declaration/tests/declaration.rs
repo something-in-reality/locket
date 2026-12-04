@@ -205,7 +205,7 @@ fn hosts_hold_no_path_of_the_reader() {
     let one = open(one.path()).expect("the first copy");
     let two = open(&two.path().join("elsewhere")).expect("the second copy");
     assert!(one.hosts().eq(two.hosts()));
-    assert_eq!((one.log(), one.directory()), (two.log(), two.directory()));
+    assert_eq!(one.directory(), two.directory());
 }
 
 const MANIFEST: &str = "chain/dev.toml";
@@ -271,11 +271,8 @@ fn hosts_resolve_their_parts_files_and_machines() {
     assert_eq!(locket.store(), ["dev-3", "local-server"].map(name));
     let seed = known_root().child(&name("dev"));
     assert_eq!(locket.id(), seed.id());
-    let log = seed.child(&name("dev-3")).open_log(locket.log());
-    assert_eq!(
-        log.expect("sealed to the first store host").id(),
-        seed.log().id()
-    );
+    let stores = ["dev-3", "local-server"].map(|host| seed.child(&name(host)).id());
+    assert_eq!(locket.membership().locket().stores(), stores);
     let dev_3 = locket.host(&name("dev-3")).expect("dev-3");
     assert_eq!(dev_3.id(), seed.child(&name("dev-3")).id());
     assert_eq!(dev_3.system(), Platform::Aarch64Linux);

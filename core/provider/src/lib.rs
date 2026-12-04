@@ -6,8 +6,9 @@
 //! A [`Provider`] plans and applies the changes that hold its accounts to it, each [`Plan`]
 //! naming the [`Requirement`]s it satisfies ([`Required::unmet`] is what none does). A [`Driver`]
 //! observes, creates and reaches the machines of its kind; [`Existing`] is a machine's that
-//! exists already. Both traits are object-safe through [`async_trait`], so `deploy` holds each
-//! as a `Box<dyn _>` by kind, and every future is `Send`.
+//! exists already, and an [`Image`] what a driver copies with a host's credential. Both traits
+//! are object-safe through [`async_trait`], so `deploy` holds each as a `Box<dyn _>` by kind, and
+//! every future is `Send`.
 //!
 //! # Examples
 //!
@@ -26,13 +27,15 @@
 
 mod driver;
 mod error;
+mod image;
 mod plan;
 mod required;
 mod requirements;
 
 pub use async_trait::async_trait;
-pub use driver::{Driver, Existing, Image, Machine, Reach, ReadWrite};
+pub use driver::{Driver, Existing, Machine, Reach, ReadWrite};
 pub use error::{BoxError, Error, Result};
+pub use image::{Image, volume};
 pub use plan::{Action, Change, Outcome, Plan};
 pub use required::{Host, Locket, Required, Requirement, Table};
 pub use requirements::{Bucket, DomainName, Ports, Record, RecordType, Requirements, Value};

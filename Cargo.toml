@@ -54,8 +54,6 @@ toml = "1.2.1"
 ignore = "0.4"
 # Inline snapshots of the text a person reads.
 expect-test = "1"
-# A disk image's partitions, read from its GUID partition table.
-gpt = "4"
 # A built image's ESP and the credential's volume, as FAT.
 fatfs = { version = "0.3.6", default-features = false, features = ["std", "alloc"] }
 fscommon = "0.1"
@@ -164,6 +162,33 @@ tokio-rustls-acme = { version = "0.11", default-features = false, features = [
 proxy-header = { version = "0.1", features = ["tokio"] }
 # One cached iroh connection per unit the gateway forwards to.
 iroh-util = "0.7"
+
+# The command line of a program.
+clap = { version = "4", features = ["derive"] }
+# The runtime apps run in: components with the async ABI, compiled by Cranelift. Pinned: WASI 0.3's
+# host side is experimental, and each upgrade is a step.
+wasmtime = { version = "=51.0.0", default-features = false, features = [
+  "async",
+  "component-model",
+  "component-model-async",
+  "cranelift",
+  "parallel-compilation",
+  "runtime",
+  "std",
+] }
+# WASI 0.3's cli, clocks, random and sockets, as an app imports them, and 0.2's in-memory streams.
+wasmtime-wasi = { version = "=51.0.0", default-features = false, features = ["p3"] }
+# WASI 0.3's http: the `service` world an app exports, the worker that serves it, and the client.
+wasmtime-wasi-http = { version = "=51.0.0", default-features = false, features = [
+  "component-model-async",
+  "p3",
+] }
+# `wasi:io` 0.2's streams, an app's objects of `wasi:blobstore` are written and read through.
+wasmtime-wasi-io = "=51.0.0"
+# `wasi:config/store`: an app's settings and secrets.
+wasmtime-wasi-config = "=51.0.0"
+# A component written as text, in tests.
+wat = "1.263"
 
 # The crates that hash a closure's bytes as `deploy` adds it: sha2 checks each NAR the nix daemon
 # sends against its path's hash, and iroh-blobs hashes each blob it stores with blake3 over
