@@ -181,6 +181,7 @@ impl<'a> Flake<'a> {
                 name: self.locket.name().clone(),
                 id: self.locket.id(),
                 bucket: self.locket.bucket().cloned(),
+                store: self.locket.store().to_vec(),
             },
             requirements,
             hosts,

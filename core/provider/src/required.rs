@@ -69,6 +69,8 @@ pub struct Locket {
     pub id: Id<identity::Locket>,
     /// The object storage behind its blob store, `[locket] bucket`.
     pub bucket: Option<Table>,
+    /// The hosts that hold the log and the blob store, `[roles] store`, which write the bucket.
+    pub store: Vec<Name>,
 }
 
 /// A host, as a provider or driver reads it.

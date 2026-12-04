@@ -66,6 +66,6 @@ pub trait Provider: Send + Sync {
         &self,
         required: &Required,
         plan: &Plan,
-        report: &mut (dyn FnMut(&Change, &Outcome) + Send),
+        report: &mut (dyn for<'c> FnMut(&'c Change, &'c Outcome) + Send),
     ) -> Result<()>;
 }
