@@ -1,9 +1,9 @@
-# locket.runner: the unit `runner`, `locket-runner` as its own user, which runs the host's apps,
-# each a WebAssembly component of WASI worlds, in one engine. Each app's options become its entry
-# of /etc/locket/runner.toml, its ingress names `locket.ingress.http` names to the unit, and its
-# secrets the service's. A change to the configuration reloads the service, whose reload checks
-# every component before it signals the process, so a component that does not load fails the
-# switch; the system's build checks them first.
+# locket.runner: the unit `runner`, `locket-runner` running as its own user, which runs the host's
+# apps, WebAssembly components of WASI worlds, in one engine. Each app's options become its entry
+# of /etc/locket/runner.toml, its ingress names entries of `locket.ingress.http` for the unit, and
+# its secrets the service's. A change to the configuration reloads the service, whose reload
+# checks every component before it signals the process, so a component that does not load fails
+# the switch; the system's build checks them first.
 {
   config,
   lib,
@@ -47,7 +47,7 @@ let
         example = {
           api-token = "sealed";
         };
-        description = "The secrets `wasi:config/store` gives the app under their names, each of a kind as `systemd.services.<service>.secrets` states it, read by the service `locket-runner`.";
+        description = "The secrets `wasi:config/store` gives the app under their names, each of a kind as `systemd.services.<service>.secrets` states it.";
       };
       watch = mkOption {
         type = types.listOf types.str;
@@ -138,8 +138,7 @@ in
       wantedBy = [ "multi-user.target" ];
       after = [ "network.target" ];
       secrets = lib.foldl' (secrets: app: secrets // app.secrets) { } (lib.attrValues cfg.apps);
-      # The process reads its configuration at a fixed path, so a change to it reloads the unit
-      # rather than restarting it.
+      # The process reads its configuration at a fixed path, so a change to it reloads the unit.
       reloadTriggers = [ configuration ];
       startLimitIntervalSec = 0;
       serviceConfig = {

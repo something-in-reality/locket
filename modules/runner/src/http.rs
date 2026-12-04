@@ -31,8 +31,8 @@ use wasmtime_wasi_http::{ErrorResponse, WasiHttpView};
 use crate::state::{Context, State};
 use crate::{BODY, RESPONSE};
 
-/// The name of the unit whose `Forwarded` the runner keeps: the module `gateway`'s, the edge that
-/// forwards each request of an ingress name.
+/// The name of the unit whose `Forwarded` the runner keeps: the gateway, which forwards each
+/// request of an ingress name.
 const FORWARDER: &str = "gateway";
 
 /// A response's body as the runner sends it.
@@ -227,8 +227,8 @@ impl HandlerState for Instances {
     }
 }
 
-/// One instance's lifetime: one request, so no request sees another's state, given
-/// [`RESPONSE`].
+/// An instance's lifetime: one request, given [`RESPONSE`] to answer, so no request sees
+/// another's state.
 pub(crate) struct Worker {
     context: Arc<Context>,
 }

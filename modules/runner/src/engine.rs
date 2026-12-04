@@ -1,5 +1,10 @@
 //! The engine every app of the runner shares, its linker, and an app's component loaded against
 //! its grants.
+//!
+//! A component is refused that imports an interface the runner does not implement
+//! ([`Error::Unimplemented`]) or that its options do not grant ([`Error::Ungranted`]), or that
+//! lacks `wasi:http/handler` while it has an ingress or `wasi:keyvalue/watcher` while it watches a
+//! bucket ([`Error::Unexported`]).
 
 use client::identity::Name;
 use wasmtime::component::{Component, Linker};
