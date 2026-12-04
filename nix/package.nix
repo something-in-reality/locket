@@ -36,40 +36,9 @@
         ];
       };
 
-      # The app template's component, built for `wasm32-wasip3` from its own lock on the toolchain
-      # its `rust-toolchain.toml` names, once its logic's tests pass on this system's own target:
-      # the component `app`'s and `daemon`'s tests load.
-      template =
-        let
-          templateCrane = (inputs.crane.mkLib pkgs).overrideToolchain (
-            pkgs:
-            (inputs.rust-overlay.lib.mkRustBin { } pkgs).fromRustupToolchainFile
-              ../crates/app/template/rust-toolchain.toml
-          );
-          templateArgs = {
-            src = lib.fileset.toSource {
-              root = ../crates/app/template;
-              fileset = lib.fileset.unions [
-                (templateCrane.fileset.commonCargoSources ../crates/app/template)
-                ../crates/app/template/src/index.html
-                ../crates/app/template/wit
-              ];
-            };
-            strictDeps = true;
-            CARGO_BUILD_TARGET = "wasm32-wasip3";
-          };
-          native = "--target ${hostPlatform.rust.rustcTarget}";
-        in
-        templateCrane.buildPackage (
-          templateArgs
-          // {
-            cargoArtifacts = templateCrane.buildDepsOnly templateArgs;
-            checkPhaseCargoCommand = "cargoWithProfile test --locked ${native}";
-            installPhaseCommand = ''
-              install -D target/wasm32-wasip3/release/component.wasm $out/component.wasm
-            '';
-          }
-        );
+      # The app template's component, as the template's own flake builds it, evaluated with
+      # locket's inputs: the component `app`'s and `daemon`'s tests load.
+      template = ((import ../crates/app/template/flake.nix).outputs inputs).packages.${system}.default;
       # The template's component's path, as `app`'s and `daemon`'s tests read it at compile time.
       componentEnv.LOCKET_TEMPLATE_COMPONENT = "${template}/component.wasm";
       # The OpenSSH sshd locket runs: built with its configuration directory in the store, where
