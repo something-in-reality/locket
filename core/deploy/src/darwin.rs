@@ -98,8 +98,8 @@ pub fn commands(system: &System) -> [Command; 4] {
         .expect("the credential's file has a directory");
     let mut created = Command::new("install");
     created.args(["-d", "-m", "700"]).arg(directory);
-    let mut installed = Command::new("install");
-    installed.args(["-m", "600", "/dev/stdin", path]);
+    let mut installed = Command::new("sh");
+    installed.args(["-c", "umask 077 && cat >\"$0\"", path]);
     let [set, activate] = system.switch_commands();
     [created, installed, set, activate].map(|command| sudo(&command))
 }
@@ -158,7 +158,7 @@ mod tests {
             ran,
             [
                 "sudo install -d -m 700 /Library/Application Support/locket",
-                "sudo install -m 600 /dev/stdin /Library/Application Support/locket/locket",
+                "sudo sh -c umask 077 && cat >\"$0\" /Library/Application Support/locket/locket",
                 "sudo <system>/sw/bin/nix-env --profile /nix/var/nix/profiles/system --set <system>",
                 "sudo <system>/activate",
             ]
