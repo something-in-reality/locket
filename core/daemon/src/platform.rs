@@ -33,7 +33,7 @@ pub(crate) const SSH: &str = "ssh";
 pub struct Settings {
     /// The socket of the nix daemon that holds the machine's store, [`Daemon::SOCKET`].
     pub nix: PathBuf,
-    /// The first wait after a failed run of a task, 15 s, which doubles up to an hour.
+    /// The first wait after a failed run of a task, 15 s, which doubles up to five minutes.
     pub backoff: Duration,
     /// The network every endpoint binds on, or `None` for the host's own.
     #[cfg(feature = "test-utils")]

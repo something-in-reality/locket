@@ -107,7 +107,7 @@ impl Systemd {
     /// failing to record.
     async fn confirm(&self, trial: &Trial, reporter: &Reporter<'_>) -> Result<()> {
         reporter.confirming(&trial.system);
-        self.launcher.version().await?;
+        self.launcher.version(&trial.system).await?;
         reporter
             .log
             .fold(|(): &mut (), _: Record<Status>| {})

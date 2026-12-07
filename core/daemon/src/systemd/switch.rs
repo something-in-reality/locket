@@ -1,5 +1,6 @@
-//! [`Switch`]: `locket-daemon switch <system>`, which converge starts as a transient systemd unit
-//! through [`Launcher`], so it outlives a restart of the host process the activation causes.
+//! [`Switch`]: `locket-daemon switch <system>`, which converge starts from the system's own daemon
+//! as a transient systemd unit through [`Launcher`], so it outlives a restart of the host process
+//! the activation causes and runs a program the store keeps while the system is installed.
 //!
 //! A switch tries, then commits, each step resting on the [`Trial`] it reads in the state
 //! directory:
@@ -64,6 +65,9 @@ const PROFILE: Duration = Duration::from_mins(2);
 
 /// The file of a system's toplevel that states its layout, among the rest of its configuration.
 const CONFIGURATION: &str = "configuration.json";
+
+/// The link in a system's toplevel to its `locket-daemon`, which the system's switch runs.
+const PROGRAM: &str = "locket-daemon";
 
 /// The longest `switch-to-configuration` takes.
 const ACTIVATE: Duration = Duration::from_mins(10);
@@ -448,9 +452,10 @@ impl Launcher {
         self.manager.get_or_try_init(Manager::system).await
     }
 
-    /// Starts `locket-daemon switch <system>` as the switch's transient unit, as `nixos-rebuild`
-    /// starts `switch-to-configuration`, and returns once systemd has started it
-    /// ([`Launcher::run`]). systemd refuses the start while a switch is under way.
+    /// Starts `<system>/locket-daemon switch <system>`, the daemon of the system switched to, as
+    /// the switch's transient unit, as `nixos-rebuild` starts `switch-to-configuration`, and
+    /// returns once systemd has started it ([`Launcher::run`]). systemd refuses the start while a
+    /// switch is under way.
     ///
     /// # Errors
     ///
@@ -458,34 +463,37 @@ impl Launcher {
     pub(crate) async fn start(&self, system: &System) -> Result<()> {
         info!(%system, "starting the switch");
         let args = ["switch".to_owned(), system.store_path().to_string()];
-        self.run(SWITCH_UNIT, args)
+        self.run(system, SWITCH_UNIT, args)
             .await
             .with_context(|| format!("failed to start the switch to `{system}`"))
     }
 
-    /// Starts `locket-daemon --version` as the transient unit [`CONFIRM_UNIT`] through the call
-    /// that starts a switch ([`Launcher::run`]), and returns once systemd has started it.
+    /// Starts `<system>/locket-daemon --version` as the transient unit [`CONFIRM_UNIT`] through
+    /// the call that starts a switch ([`Launcher::run`]), and returns once systemd has started it.
     ///
     /// # Errors
     ///
     /// What [`Launcher::run`] returns.
-    pub(crate) async fn version(&self) -> Result<()> {
-        self.run(CONFIRM_UNIT, ["--version".to_owned()]).await
+    pub(crate) async fn version(&self, system: &System) -> Result<()> {
+        self.run(system, CONFIRM_UNIT, ["--version".to_owned()])
+            .await
     }
 
-    /// Starts this program with `args` as the transient unit `unit`, with this unit's `PATH`,
-    /// `LOCALE_ARCHIVE` and `NIXOS_NO_CHECK` and the state directory as its own, ordered before
-    /// `locket.service`, so a shutdown stops it after the host process, and returns once its start
-    /// job is done.
+    /// Starts the daemon of `system`, its toplevel's [`PROGRAM`], with `args` as the transient
+    /// unit `unit`, with this unit's `PATH`, `LOCALE_ARCHIVE` and `NIXOS_NO_CHECK` and the state
+    /// directory as its own, ordered before `locket.service`, so a shutdown stops it after the host
+    /// process, and returns once its start job is done.
     ///
     /// # Errors
     ///
     /// systemd refusing the unit or failing to start it, and outlasting [`START`].
-    async fn run(&self, unit: &str, args: impl IntoIterator<Item = String>) -> Result<()> {
-        let program = std::env::current_exe().context("failed to find the path of this program")?;
-        let program = program.into_os_string().into_string().map_err(|program| {
-            anyhow!("invalid program path `{}`: not UTF-8", program.display())
-        })?;
+    async fn run(
+        &self,
+        system: &System,
+        unit: &str,
+        args: impl IntoIterator<Item = String>,
+    ) -> Result<()> {
+        let program = format!("{}/{PROGRAM}", system.store_path());
         let command = std::iter::once(program).chain(args).collect();
         let passed = ["PATH", "LOCALE_ARCHIVE", "NIXOS_NO_CHECK"].into_iter();
         let passed =

@@ -13,7 +13,7 @@ use tokio::task::{JoinError, JoinSet};
 use tracing::{debug, info, warn};
 
 /// The longest wait after a failed run.
-pub(crate) const LONGEST: Duration = Duration::from_hours(1);
+pub(crate) const LONGEST: Duration = Duration::from_mins(5);
 
 /// What the supervisor does once a task's run ends, as systemd's `Restart=` states it for a unit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,7 +114,7 @@ pub struct Supervisor {
 
 impl Supervisor {
     /// Returns a supervisor of no task, which waits `first` after a task's first failed run,
-    /// doubling up to an hour, or until the next of `reloads`.
+    /// doubling up to five minutes, or until the next of `reloads`.
     #[must_use]
     pub fn new(first: Duration, reloads: watch::Receiver<()>) -> Supervisor {
         Supervisor {

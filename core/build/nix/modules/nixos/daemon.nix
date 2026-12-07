@@ -1,5 +1,5 @@
 # The daemon on NixOS: `locket-daemon`, the host's one locket process, a systemd unit of
-# `Type=notify`; locket-credential.service, which places the host's credential at /boot/locket;
+# `Type=notify`, linked at the system's toplevel; locket-credential.service, which places the host's credential at /boot/locket;
 # and locket-boot-check.service, the check a counted boot passes before systemd-boot blesses it.
 {
   config,
@@ -68,6 +68,9 @@ in
         RestartSec = "5s";
       };
     };
+
+    # The system's own daemon at its toplevel, which the host's switch to the system runs.
+    system.systemBuilderCommands = "ln -s ${lib.getExe' config.services.locket.package "locket-daemon"} $out/locket-daemon";
 
     # The host's credential where the disk it booted carries none at /boot/locket: taken from the
     # file `locket` of the FAT volume labelled `locket`, a second disk of a Compute Engine

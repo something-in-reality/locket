@@ -525,7 +525,8 @@ store holds a closure whole but fails to read a blob, straight into nix's store.
 appends a `Status`, with a best-effort `Progress` for each stage, which `status` shows until the
 `Status` names the system.
 
-A NixOS host switches through a transient unit with a trial. The target's process confirms it in
+A NixOS host switches through a transient unit with a trial, which runs the daemon the system
+links at its toplevel (`locket-daemon`). The target's process confirms it in
 its reconcile's own switch, reached as the next deploy reaches it: the log folded, the nix daemon
 answering, systemd's manager starting a transient unit over the connection it keeps. A process
 that cannot confirms nothing; it records why, and the switch fails with that cause and goes back.
