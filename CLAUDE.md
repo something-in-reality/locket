@@ -370,7 +370,7 @@ locket.builder.enable = true;           # the core's unit `builder`
 |---|---|
 | `systemd.services.<service>.secrets` | `sealed`: a listed module's `secrets/<name>.secret`; `derived`, `ed25519`, `p256`: derived from the host's seed by name; `credential`: the unit's `Credential<Unit>`, which `locket.units` sets as `locket` of each unit's service |
 | `locket.requires.records.*.value = { public-key = "<name>"; }` | A record of the public key of the host's `ed25519` secret `<name>`, as a DKIM record publishes it (`provider::Value::PublicKey`) |
-| `locket.persistence` | What a NixOS host keeps across boots of its tmpfs root, bound from `/pool` (impermanence); `mounted`, paths another filesystem holds, below which nothing is kept |
+| `locket.persistence` | What a NixOS host keeps across boots of its tmpfs root, bound from `/pool` (impermanence): its own state, its users' `~/.config/locket`, each unit's `StateDirectory=` and what modules add; the base system keeps its own state alone; `mounted`, paths another filesystem holds, below which nothing is kept |
 | `locket.ingress.controller` | The core declares `locket.ingress` and a module implements it, as Kubernetes declares Ingress and a controller implements it; that module also serves `[locket] relay` |
 | `locket.builder.enable` | The service `locket-builder`, on NixOS or a Mac; on NixOS its user is one of the nix daemon's `trusted-users` |
 | `locket.name`, `locket.store`, `locket.machine`, `locket.membership`, … | Read-only: the host's configuration as `build` writes it, one definition every module reads |

@@ -10,8 +10,10 @@
 # Kept and excluded on every host: the host's own state, which a rebuilt host makes anew and which
 # holds its identity: the users' and groups' ids, systemd's timers and random seed, the journal,
 # hjem's manifest, locket's state directory, and each user's ~/.config/locket, which holds the
-# user's key. Kept: each systemd unit's StateDirectory=, under /var/lib/private for a unit of
-# DynamicUser=. /nix, /boot, which holds the host's seed, and /etc/machine-id are filesystem.nix's
+# user's key. Kept on a host's system: each systemd unit's StateDirectory=, under /var/lib/private
+# for a unit of DynamicUser=. The base system, which composes no host, keeps the host's own state
+# alone, so no system a host switches to from it finds on /pool a service's state it does not keep.
+# /nix, /boot, which holds the host's seed, and /etc/machine-id are filesystem.nix's
 # own mounts, outside the statement.
 #
 # configuration.json holds `persistence`, the root and every kept path, absolute, which the host's
@@ -138,7 +140,7 @@ in
 
   config = {
     locket.persistence = {
-      directories = state ++ stateDirectories;
+      directories = state ++ lib.optionals (config.locket.name != null) stateDirectories;
       exclude = state;
       users = lib.mapAttrs (_: _: {
         directories = [ ".config/locket" ];

@@ -181,6 +181,13 @@
               (base.config.locket.builder.enable && base.config.locket.units ? builder)
             ]
             [
+              "the base system keeps its own state and no unit's"
+              (
+                lib.elem "/var/lib/locket" base.config.locket.persistence.kept
+                && !lib.elem "/var/lib/locket-builder" base.config.locket.persistence.kept
+              )
+            ]
+            [
               "users are read-only"
               (!evaluates fixture.dev-5 { locket.users = [ "mallory" ]; })
             ]
