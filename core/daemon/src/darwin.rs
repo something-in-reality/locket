@@ -24,8 +24,7 @@
 //! | the opened secrets, below the link `--secrets` names | the daemon, at its start | the closure's rekeyed secrets and the host's seed |
 //! | `switch.log` | a switch | the last switch's output |
 
-use std::fs::{DirBuilder, File, TryLockError};
-use std::os::unix::fs::DirBuilderExt as _;
+use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -170,16 +169,9 @@ async fn running(output: &Path) -> Result<System> {
     Ok(System::from_link(System::CURRENT)?)
 }
 
-/// Opens the output at `path`, created with its directories when absent, and takes its lock,
-/// waiting while a switch holds it.
+/// Opens the output at `path`, created when absent in the state directory the system's activation
+/// creates, and takes its lock, waiting while a switch holds it.
 async fn locked(path: &Path) -> Result<File> {
-    if let Some(directory) = path.parent() {
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(directory)
-            .with_context(|| format!("failed to create `{}`", directory.display()))?;
-    }
     let output = fs_err::OpenOptions::new()
         .append(true)
         .create(true)

@@ -558,8 +558,9 @@ outside a job but a Mac `deploy` brings in, its own system.
 
 A Mac by `deploy` on it (`deploy::darwin`): run on a Mac that is a host of the locket, its machine
 `existing`, named as this machine's host name, and that has not reported, or where no store host
-answers, `deploy` builds the host's system here, installs its credential where the daemon reads
-it, and switches to the system once, each through `sudo`, before any machine changes; its plan
+answers, `deploy` builds the host's system here, switches to it once, its activation creating the
+daemon's state directory, and writes its credential there, each through `sudo`, before any machine
+changes; its plan
 line is a new host's, and its daemon then converges it. Any other machine is made by the driver
 of its kind. A NixOS host a driver makes boots the base image of its platform, which runs the
 daemon and the builder, and converges from the log: its builder takes jobs once the newest `Declaration` names it a builder, its system setting

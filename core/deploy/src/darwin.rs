@@ -1,7 +1,9 @@
 //! [`brought_in`] and [`bring_in`]: the host `deploy` on a Mac brings in, this machine where it
-//! is a host of the locket that has not reported, and how: its system built here, its
-//! credential written where the daemon reads it ([`Credential::DARWIN_PATH`]), and one switch to
-//! the system, each as root through `sudo`. The system's daemon then converges the Mac.
+//! is a host of the locket that has not reported, and how: its system built here, one switch to
+//! the system, whose activation creates the daemon's state directory, and its credential written
+//! there, where the daemon reads it ([`Credential::DARWIN_PATH`]), each as root through `sudo`.
+//! The system's daemon, which launchd starts again until the credential is in place, then
+//! converges the Mac.
 
 use std::io::Write as _;
 use std::path::Path;
@@ -73,35 +75,32 @@ pub(crate) async fn bring_in(
     Ok(line.with(Detail::Text(plan::version(name, &system))))
 }
 
-/// Runs [`commands`] of `system` in turn, `credential` on the standard input of the second.
+/// Runs [`commands`] of `system` in turn, `credential` on the standard input of the last.
 ///
 /// # Errors
 ///
 /// A command failing to run or exiting unsuccessfully.
 fn switch(system: &System, credential: &Credential<Host>) -> Result<()> {
-    let [directory, install, set, activate] = commands(system);
-    run(directory, None)?;
-    run(install, Some(&credential.to_bytes()))
-        .with_context(|| format!("failed to write `{}`", Credential::<Host>::DARWIN_PATH))?;
+    let [set, activate, install] = commands(system);
     run(set, None).with_context(|| format!("failed to set the system profile to `{system}`"))?;
-    run(activate, None).with_context(|| format!("failed to activate `{system}`"))
+    run(activate, None).with_context(|| format!("failed to activate `{system}`"))?;
+    run(install, Some(&credential.to_bytes()))
+        .with_context(|| format!("failed to write `{}`", Credential::<Host>::DARWIN_PATH))
 }
 
-/// Returns the commands that bring this Mac in on `system`, each through `sudo`: the state
-/// directory created, the credential installed from standard input at
-/// [`Credential::DARWIN_PATH`], then [`System::switch_commands`].
+/// Returns the commands that bring this Mac in on `system`, each through `sudo`:
+/// [`System::switch_commands`], then the credential written from standard input at
+/// [`Credential::DARWIN_PATH`], in the state directory the activation creates.
 #[must_use]
-pub fn commands(system: &System) -> [Command; 4] {
-    let path = Credential::<Host>::DARWIN_PATH;
-    let directory = Path::new(path)
-        .parent()
-        .expect("the credential's file has a directory");
-    let mut created = Command::new("install");
-    created.args(["-d", "-m", "755"]).arg(directory);
+pub fn commands(system: &System) -> [Command; 3] {
     let mut installed = Command::new("sh");
-    installed.args(["-c", "umask 077 && cat >\"$0\"", path]);
+    installed.args([
+        "-c",
+        "umask 077 && cat >\"$0\"",
+        Credential::<Host>::DARWIN_PATH,
+    ]);
     let [set, activate] = system.switch_commands();
-    [created, installed, set, activate].map(|command| sudo(&command))
+    [set, activate, installed].map(|command| sudo(&command))
 }
 
 /// Returns `command` run as root through `sudo`.
@@ -138,8 +137,8 @@ fn run(mut command: Command, input: Option<&[u8]>) -> Result<()> {
 mod tests {
     use super::*;
 
-    // Bringing a Mac in creates the state directory, installs the credential from standard input
-    // at the path the daemon reads, then switches, each through `sudo`.
+    // Bringing a Mac in switches, then writes the credential from standard input at the path the
+    // daemon reads, each through `sudo`.
     #[test]
     fn a_mac_is_brought_in_through_sudo() {
         let toplevel = "/nix/store/00000000000000000000000000000000-darwin-system-26.11";
@@ -157,10 +156,9 @@ mod tests {
         assert_eq!(
             ran,
             [
-                "sudo install -d -m 755 /Library/Application Support/locket",
-                "sudo sh -c umask 077 && cat >\"$0\" /Library/Application Support/locket/locket",
                 "sudo <system>/sw/bin/nix-env --profile /nix/var/nix/profiles/system --set <system>",
                 "sudo <system>/activate",
+                "sudo sh -c umask 077 && cat >\"$0\" /Library/Application Support/locket/locket",
             ]
         );
     }

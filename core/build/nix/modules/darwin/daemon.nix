@@ -1,6 +1,7 @@
 # The daemon on a Mac: `locket-daemon`, the host's one locket process, the launchd daemon `locket`
-# running as root. Its state directory is /Library/Application Support/locket, which holds the
-# host's credential at `locket`; it opens the secrets of locket.opened below
+# running as root. Its state directory is /Library/Application Support/locket, mode 0755, which
+# each activation creates before launchd starts the daemon, and which holds the host's credential
+# at `locket`; it opens the secrets of locket.opened below
 # services.locket.secrets at its start, each unit's credential at `units/<unit>`, and its standard
 # error is /Library/Logs/locket.log.
 #
@@ -29,6 +30,10 @@ in
   };
 
   config = {
+    system.activationScripts.preActivation.text = ''
+      install -d -m 0755 "/Library/Application Support/locket"
+    '';
+
     # launchd starts the launcher at boot, once the store is mounted, and again whenever it exits.
     # `--config` is the users ssh logs in, and the secrets the daemon opens below `--secrets` with
     # the store hosts the system names. An activation that changes the daemon's program
