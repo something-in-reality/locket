@@ -7,7 +7,6 @@
 //! reads the file again at each exchange.
 
 use std::io::Write as _;
-use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -46,46 +45,8 @@ fn signing(name: &str) -> Result<SigningKey, String> {
     Ok(SigningKey::from(secret))
 }
 
-/// Replaces the file at `path` with `token`, mode 0400, by a rename, so a reader finds the
-/// previous token or this one whole.
+/// Replaces the file at `path` with `token`, mode 0400, so a reader finds the previous token or
+/// this one whole.
 fn write(path: &Path, token: &str) -> std::io::Result<()> {
-    let mut staged = path.as_os_str().to_owned();
-    staged.push(".new");
-    let staged = PathBuf::from(staged);
-    // An error is a staged file absent, which the write creates.
-    let _ = std::fs::remove_file(&staged);
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o400)
-        .open(&staged)?;
-    file.write_all(token.as_bytes())?;
-    file.sync_all()?;
-    std::fs::rename(&staged, path)
-}
-
-#[cfg(test)]
-mod tests {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    use super::*;
-
-    // A write replaces the token the file held, readable by its owner alone.
-    #[test]
-    fn a_write_replaces_the_token_readable_by_its_owner() {
-        let directory = tempfile::tempdir().expect("a temporary directory");
-        let path = directory.path().join("backup");
-        write(&path, "first").expect("the first write");
-        write(&path, "second").expect("the second write");
-        assert_eq!(std::fs::read_to_string(&path).expect("the token"), "second");
-        let mode = std::fs::metadata(&path)
-            .expect("metadata")
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o400);
-        let entries = std::fs::read_dir(directory.path())
-            .expect("the directory")
-            .count();
-        assert_eq!(entries, 1);
-    }
+    identity::file::write(path, 0o400, |file| file.write_all(token.as_bytes()))
 }
