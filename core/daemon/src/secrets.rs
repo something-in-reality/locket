@@ -9,7 +9,9 @@
 //! `<user>/<name>`, in a directory of the user's own, owned by the user and read by the user
 //! alone. Each unit's `Credential<Unit>`, which the host derives from its own, sits at
 //! `units/<unit>`, read by root alone, which systemd loads into the unit's service as the
-//! credential `locket`.
+//! credential `locket`. A token ([`identity::token`]) signed with the host's P-256 key of its name
+//! sits at its name, given to its group and read by the opener and the group, valid for
+//! [`LIFETIME`](identity::token::LIFETIME) from its opening, so the opener runs again within it.
 
 use std::collections::BTreeMap;
 use std::fs::Permissions;
@@ -26,6 +28,9 @@ use serde::{Deserialize, Serialize};
 
 /// The mode of an opened secret: read by its owner.
 const MODE: u32 = 0o400;
+
+/// The mode of an opened token: read by its owner and its group.
+const TOKEN: u32 = 0o440;
 
 /// The mode of a user's directory: listed and searched by the user alone.
 const USER: u32 = 0o500;
@@ -89,6 +94,20 @@ pub enum Secret {
     Ed25519,
     /// A P-256 ECDSA signing key the host derives from its seed ([`Seed::p256_key`]).
     P256,
+    /// A token signed with the P-256 key the host derives by the secret's name.
+    Token(Token),
+}
+
+/// A token's claims beside the issuer's, and the group that reads it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Token {
+    /// The subject.
+    pub subject: String,
+    /// The audience.
+    pub audience: String,
+    /// The group the token's file is given to.
+    pub group: String,
 }
 
 /// A secret sealed for one host, with the associated data that opens it: the secret's source,
@@ -150,14 +169,24 @@ pub fn open(opened: &Opened, credential: &Credential<Host>, link: &Path) -> Resu
     Ok(())
 }
 
-/// Writes `plaintext` at `path`, read by its owner alone, given to `owner` when named.
+/// Writes `plaintext` at `path` with [`MODE`], given to `owner` when named.
 fn write(path: &Path, plaintext: &[u8], owner: Option<(u32, u32)>) -> Result<()> {
-    file::write(path, MODE, |opened| {
+    let (uid, gid) = owner.unzip();
+    written(path, MODE, plaintext, uid, gid)
+}
+
+/// Writes `plaintext` at `path` with `mode`, given to the user `uid` and the group `gid` where
+/// named.
+fn written(
+    path: &Path,
+    mode: u32,
+    plaintext: &[u8],
+    uid: Option<u32>,
+    gid: Option<u32>,
+) -> Result<()> {
+    file::write(path, mode, |opened| {
         opened.write_all(plaintext)?;
-        match owner {
-            Some((uid, gid)) => fchown(&*opened, Some(uid), Some(gid)),
-            None => Ok(()),
-        }
+        fchown(&*opened, uid, gid)
     })
     .with_context(|| format!("failed to write `{}`", path.display()))
 }
@@ -188,6 +217,17 @@ fn fill(opened: &Opened, credential: &Credential<Host>, directory: &Path) -> Res
                     .to_pkcs8_pem(LineEnding::LF)
                     .with_context(|| format!("failed to encode signing key `{name}`"))?;
                 write(&path, pem.as_bytes(), None)?;
+            }
+            Secret::Token(token) => {
+                let group = uzers::get_group_by_name(&token.group)
+                    .with_context(|| format!("group `{}` not found on the host", token.group))?;
+                let issued = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .context("the clock is before the Unix epoch")?
+                    .as_secs();
+                let key = seed.p256_key(name);
+                let signed = identity::token::token(&key, &token.subject, &token.audience, issued);
+                written(&path, TOKEN, signed.as_bytes(), None, Some(group.gid()))?;
             }
         }
     }
@@ -340,6 +380,48 @@ mod tests {
     fn mode(path: &Path) -> u32 {
         let metadata = fs_err::metadata(path).expect("the file");
         metadata.permissions().mode() & 0o777
+    }
+
+    // A token is signed with the host's P-256 key of its name, for its subject and audience, and
+    // given to its group, which reads it.
+    #[test]
+    fn a_token_is_signed_by_the_key_of_its_name_and_read_by_its_group() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let dir = tempfile::tempdir().expect("a directory");
+        let link = dir.path().join("secrets");
+        let credential = laptop();
+        let group =
+            uzers::get_group_by_gid(uzers::get_current_gid()).expect("this process's group");
+        let token = Token {
+            subject: String::from("laptop-backup"),
+            audience: String::from("//iam.googleapis.com/projects/1/providers/laptop-backup"),
+            group: group.name().to_str().expect("a UTF-8 name").to_owned(),
+        };
+        let opened = Opened {
+            services: BTreeMap::from([(String::from("backup"), Secret::Token(token))]),
+            ..Opened::default()
+        };
+        open(&opened, &credential, &link).expect("the secrets");
+        let path = link.join("backup");
+        assert_eq!(mode(&path), TOKEN);
+        assert_eq!(
+            fs_err::metadata(&path).expect("the token").gid(),
+            group.gid()
+        );
+        let signed = fs_err::read_to_string(&path).expect("the token");
+        let (message, signature) = signed.rsplit_once('.').expect("a signed token");
+        let signature =
+            base64::Engine::decode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, signature)
+                .expect("base64url");
+        let signature = p256::ecdsa::Signature::from_slice(&signature).expect("a signature");
+        let key = credential.seed().p256_key("backup");
+        p256::ecdsa::signature::Verifier::verify(
+            key.verifying_key(),
+            message.as_bytes(),
+            &signature,
+        )
+        .expect("signed by the key of its name");
     }
 
     // A process opens the secrets as its own user, as a Mac's does: a service's at its name, a

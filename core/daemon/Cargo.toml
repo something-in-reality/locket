@@ -100,6 +100,8 @@ zbus_systemd.workspace = true
 strum.workspace = true
 
 [dev-dependencies]
+# A token's signature, base64url.
+base64.workspace = true
 daemon = { path = ".", package = "locket-daemon", features = ["test-utils"] }
 # `Folds::of`, folds of fixed values.
 control = { workspace = true, features = ["test-utils"] }

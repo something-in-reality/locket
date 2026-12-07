@@ -4,8 +4,8 @@
 //! key of the bucket's name ([`identity::Seed::p256_key`]), whose public key `deploy` uploads as
 //! the provider's JWKS, and whose subject the bucket grants its role.
 //!
-//! [`token`] is the one place a token is made: ES256, its key id and subject the provider's id, its
-//! issuer [`ISSUER`], its audience the provider's full name, valid for [`LIFETIME`]. Google's STS
+//! [`identity::token`] makes a token: its subject the provider's id, its audience the provider's
+//! full name. Google's STS
 //! exchanges it for an access token of the federated principal
 //! `principal://iam.googleapis.com/projects/<number>/locations/global/workloadIdentityPools/<pool>/subject/<subject>`
 //! ([`principal`]). A provider admits only its own subject (its attribute condition), so a host's
@@ -24,9 +24,8 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use google_cloud_auth::credentials::CacheableResource;
-use jiff::{SignedDuration, Timestamp};
-use p256::ecdsa::signature::Signer as _;
-use p256::ecdsa::{Signature, SigningKey, VerifyingKey};
+pub(crate) use identity::token::ISSUER;
+use p256::ecdsa::VerifyingKey;
 use reqwest::RequestBuilder;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -37,14 +36,6 @@ use crate::http::{self, Api, Call, Cause, Failure, Refusal};
 use crate::mark;
 
 use super::Client;
-
-/// The issuer of every token, which a provider takes as its own and never fetches: it reads the
-/// keys from its JWKS.
-pub(crate) const ISSUER: &str = "https://locket.invalid";
-
-/// How long a token is valid: Google's STS takes a token issued in the last 24 hours, and its
-/// documentation asks for one that expires within 6.
-pub const LIFETIME: SignedDuration = SignedDuration::from_hours(1);
 
 /// The shortest and longest id of a pool and of a provider IAM takes.
 const IDS: std::ops::RangeInclusive<usize> = 4..=32;
@@ -122,25 +113,6 @@ pub(crate) fn jwks(key: &VerifyingKey, subject: &str) -> Jwks {
             y: coordinate(point.y().map(|y| y.as_slice())),
         }],
     }
-}
-
-/// Returns a token of `subject` for `audience`, signed with `key` at `now`: a JWT (RFC 7519),
-/// ES256, its key id the subject, issued by `ISSUER` at `now` and expiring [`LIFETIME`] later.
-#[must_use]
-pub fn token(key: &SigningKey, subject: &str, audience: &str, now: Timestamp) -> String {
-    let header = json!({ "alg": "ES256", "typ": "JWT", "kid": subject });
-    let issued = now.as_second();
-    let claims = json!({
-        "iss": ISSUER,
-        "sub": subject,
-        "aud": audience,
-        "iat": issued,
-        "exp": issued + LIFETIME.as_secs(),
-    });
-    let encoded = |value: &Json| URL_SAFE_NO_PAD.encode(value.to_string());
-    let signed = format!("{}.{}", encoded(&header), encoded(&claims));
-    let signature: Signature = key.sign(signed.as_bytes());
-    format!("{signed}.{}", URL_SAFE_NO_PAD.encode(signature.to_bytes()))
 }
 
 /// Returns the subject of `host`'s bucket `name`, and the id of its provider: `<host>-<name>`.
@@ -465,6 +437,8 @@ impl Client {
 
 #[cfg(test)]
 mod tests {
+    use identity::token::token;
+    use p256::ecdsa::Signature;
     use p256::ecdsa::signature::Verifier as _;
 
     use super::*;
@@ -490,8 +464,7 @@ mod tests {
             .child(&"laptop".parse().expect("a name"));
         let key = seed.p256_key("backup");
         let audience = audience(123_456_789_012, "dev", "laptop-backup");
-        let now = Timestamp::from_second(1_800_000_000).expect("a time");
-        let token = token(&key, "laptop-backup", &audience, now);
+        let token = token(&key, "laptop-backup", &audience, 1_800_000_000);
         let (header, claims, signature, signed) = parts(&token);
         assert_eq!(
             header,

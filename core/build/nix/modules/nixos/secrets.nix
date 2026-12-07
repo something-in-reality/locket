@@ -1,8 +1,11 @@
 # The host's secrets on NixOS.
 #
 # - systemd.services.<name>.secrets: the secrets a service reads, each sealed, derived, a signing
-#   key or a unit's credential. They order the service after the opener, load into it as
-#   credentials, and restart it when a sealed one changes.
+#   key, a token or a unit's credential. They order the service after the opener, load into it as
+#   credentials, a token excepted, which its group reads in place, and restart it when a sealed
+#   one changes.
+# - locket-secrets-refresh.timer: where the host opens a token, the opener runs again every 30
+#   minutes, within a token's hour.
 # - locket.opened: the secrets the host reads, of those it may read, so its system holds no
 #   other; and each unit, whose service takes its `Credential<Unit>` as the credential `locket`.
 # - locket-secrets.service: the one unit that opens them below services.locket.secrets,
@@ -42,13 +45,18 @@ let
         other = lib.findFirst (secret: secret.kind != first.kind) null secrets;
       in
       if other != null then
-        throw "conflicting kinds of secret `${name}`: `${first.kind}` at ${at first} and `${other.kind}` at ${at other}"
+        throw "conflicting kinds of secret `${name}`: `${kindOf first}` at ${at first} and `${kindOf other}` at ${at other}"
       else if lib.elem name config.locket.users then
         throw "secret `${name}` at ${at first} is named like user `${name}`\nhelp: rename the secret, user secrets are at `/run/locket/${name}`"
       else
         first
     ) (lib.groupBy (secret: secret.name) stated);
   at = secret: "`systemd.services.${secret.unit}.secrets.${secret.name}`";
+  kindOf = secret: if builtins.isAttrs secret.kind then "token" else secret.kind;
+
+  # The group that reads the token `name`.
+  group = name: "locket-token-${name}";
+  tokens = lib.filterAttrs (_: secret: builtins.isAttrs secret.kind) services;
 
   # A service's secret as the opener reads it: a sealed one as `{ sealed = <secret>; }`, which a
   # listed module's own file must hold; a derived one or a signing key as its kind, which none
@@ -61,6 +69,12 @@ let
         sealed =
           readable.services.${secret.name}
             or (throw "secret `${secret.name}` at ${at secret} not found in any module of the host\nhelp: seal it with `locket seal modules/<module>/<part>/secrets/${secret.name}.secret`");
+      }
+    else if builtins.isAttrs secret.kind then
+      {
+        token = secret.kind.token // {
+          group = group secret.name;
+        };
       }
     else if readable.services ? ${secret.name} then
       throw "derived secret `${secret.name}` at ${at secret} has the sealed file `${
@@ -88,7 +102,10 @@ let
           "${name}:${link}/units/${unitOf service}"
         else
           "${name}:${link}/${name}"
-      ) secrets;
+      ) (lib.filterAttrs (_: kind: !builtins.isAttrs kind) secrets);
+      serviceConfig.SupplementaryGroups = map group (
+        lib.attrNames (lib.filterAttrs (_: builtins.isAttrs) secrets)
+      );
     };
 
   # The unit whose service `service` is.
@@ -174,13 +191,33 @@ in
         {
           options.secrets = mkOption {
             type = types.attrsOf (
-              types.enum [
-                "sealed"
-                "derived"
-                "ed25519"
-                "p256"
-                "credential"
-              ]
+              types.either
+                (types.enum [
+                  "sealed"
+                  "derived"
+                  "ed25519"
+                  "p256"
+                  "credential"
+                ])
+                (
+                  types.submodule {
+                    options.token = mkOption {
+                      description = "The token's subject and audience.";
+                      type = types.submodule {
+                        options = {
+                          subject = mkOption {
+                            type = types.str;
+                            description = "The token's subject.";
+                          };
+                          audience = mkOption {
+                            type = types.str;
+                            description = "The token's audience.";
+                          };
+                        };
+                      };
+                    };
+                  }
+                )
             );
             default = { };
             example = {
@@ -202,7 +239,12 @@ in
               unencrypted PKCS#8 PEM private key; or `credential`, the `Credential<Unit>` of the
               unit whose service this is, which the host derives from its own, placed at
               `/run/locket/units/<unit>`, which `locket.units` sets as `locket` of each unit's
-              service. A name has one kind on a host, and is no user's name.
+              service; or `{ token = { subject; audience; }; }`, an OIDC ID token of that
+              subject for that audience (`identity::token`) signed with the `p256` key of the
+              name, valid for an hour, which the host opens again every 30 minutes at
+              `/run/locket/<name>`, given to the group `locket-token-<name>`, which the module
+              stating it declares and the service joins and reads it in place by. A name has one kind on a host, and is no user's
+              name.
 
               The host opens each at `/run/locket/<name>`, root's. The service starts after
               `locket-secrets.service` has opened them, takes each through
@@ -240,7 +282,31 @@ in
       ) config.locket.units
       // {
         locket-secrets = opener;
+        # The opener run again, which signs each token anew; its timer starts it where the host
+        # opens a token.
+        locket-secrets-refresh = {
+          description = "locket's secrets opened again";
+          serviceConfig = {
+            Type = "oneshot";
+            ExecStart = "${config.systemd.package}/bin/systemctl try-restart locket-secrets.service";
+          };
+        };
       };
+    systemd.timers.locket-secrets-refresh = lib.mkIf (tokens != { }) {
+      description = "locket's secrets opened again within a token's hour";
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnActiveSec = "30min";
+        OnUnitActiveSec = "30min";
+        AccuracySec = "1min";
+      };
+    };
+    # The groups are the stating module's to declare: `users.groups` is read in evaluating the
+    # services that state the tokens.
+    assertions = lib.mapAttrsToList (name: secret: {
+      assertion = config.users.groups ? ${group name};
+      message = "token `${name}` at ${at secret} has no group `${group name}`\nhelp: declare `users.groups.${group name}`";
+    }) tokens;
 
     # A ramfs, which never swaps: secrets stay in memory, as sops-nix and agenix keep theirs.
     systemd.mounts = [

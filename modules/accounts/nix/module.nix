@@ -6,21 +6,17 @@
 #
 # Each bucket `<name>` is `<project>-<locket>-<host>-<name>`, its one member the federated principal
 # of the subject `<host>-<name>` of the locket's workload identity pool `locket-<locket>`, whose
-# provider of that id admits a token signed by the host's P-256 key of the bucket's name. The unit
-# `locket-token-<name>` takes that key as its secret `"p256"` `<name>` and writes with
-# `locket-token` a token for the provider's full name at `/run/locket-token/<name>`, readable by
-# root alone; its timer writes it again every half of the token's hour, so the file always holds a
-# token valid for at least half an hour. Each of the bucket's services runs after that unit, and its
-# environment names a credential of type `external_account` sourced from that file, which Google's
-# Security Token Service exchanges for an access token, reading the file again at each exchange.
+# provider of that id admits a token signed by the host's P-256 key of the bucket's name. Each of
+# the bucket's services reads that token as its secret `<name>` of kind `token`, which the host
+# opens at `/run/locket/<name>` and signs anew every 30 minutes, and its environment names a
+# credential of type `external_account` sourced from that file, which Google's Security Token
+# Service exchanges for an access token, reading the file again at each exchange.
 # The project's number, which that name holds, is read from the project's file,
 # `accounts/google-cloud/<project>.toml`.
 {
   config,
   lib,
   pkgs,
-  utils,
-  inputs,
   accounts,
   systems,
   ...
@@ -61,7 +57,6 @@ let
     subject = "${host}-${name}";
     audience = "//iam.googleapis.com/projects/${toString cfg.number}/locations/global/workloadIdentityPools/locket-${locket}/providers/${subject}";
   };
-  token = name: "/run/locket-token/${name}";
   credential =
     name: bucket:
     pkgs.writeText "${bucket.subject}.json" (
@@ -70,7 +65,7 @@ let
         inherit (bucket) audience;
         subject_token_type = "urn:ietf:params:oauth:token-type:jwt";
         token_url = "https://sts.googleapis.com/v1/token";
-        credential_source.file = token name;
+        credential_source.file = "${config.services.locket.secrets}/${name}";
       }
     );
   services = lib.concatMap (bucket: bucket.services) (lib.attrValues requires);
@@ -90,12 +85,6 @@ in
       default = number;
       defaultText = "`number` of `accounts/google-cloud/<project>.toml`";
       description = "The project's number, which a token's audience names.";
-    };
-    token = mkOption {
-      type = types.package;
-      default = inputs.locket.packages.${pkgs.stdenv.hostPlatform.system}.locket-token;
-      defaultText = lib.literalExpression "inputs.locket.packages.\${pkgs.stdenv.hostPlatform.system}.locket-token";
-      description = "The package of `locket-token`, the accounts module's signer of a bucket's tokens.";
     };
     buckets = mkOption {
       type = types.attrsOf (
@@ -130,57 +119,23 @@ in
         message = "a service writes one bucket of `locket.requires.buckets`";
       }
     ];
-    systemd.services = lib.mkMerge [
-      (lib.mapAttrs' (
-        name: _:
-        lib.nameValuePair "locket-token-${name}" {
-          description = "locket's token of the bucket ${name}";
-          secrets.${name} = "p256";
-          serviceConfig = {
-            Type = "oneshot";
-            RuntimeDirectory = "locket-token";
-            RuntimeDirectoryMode = "0700";
-            RuntimeDirectoryPreserve = true;
-            ExecStart = utils.escapeSystemdExecArgs [
-              (lib.getExe' cfg.token "locket-token")
-              name
-              cfg.buckets.${name}.subject
-              cfg.buckets.${name}.audience
-              (token name)
-            ];
-          };
-        }
-      ) requires)
-      (lib.listToAttrs (
-        lib.concatLists (
-          lib.mapAttrsToList (
-            name: required:
-            map (
-              service:
-              lib.nameValuePair service {
-                wants = [ "locket-token-${name}.service" ];
-                after = [ "locket-token-${name}.service" ];
-                environment = {
-                  GOOGLE_APPLICATION_CREDENTIALS = toString (credential name cfg.buckets.${name});
-                  GOOGLE_CLOUD_PROJECT = cfg.project;
-                };
-              }
-            ) required.services
-          ) requires
-        )
-      ))
-    ];
-    systemd.timers = lib.mapAttrs' (
-      name: _:
-      lib.nameValuePair "locket-token-${name}" {
-        description = "locket's token of the bucket ${name}, written again before it expires";
-        wantedBy = [ "timers.target" ];
-        timerConfig = {
-          OnActiveSec = "30min";
-          OnUnitActiveSec = "30min";
-          AccuracySec = "1min";
-        };
-      }
-    ) requires;
+    users.groups = lib.mapAttrs' (name: _: lib.nameValuePair "locket-token-${name}" { }) requires;
+    systemd.services = lib.listToAttrs (
+      lib.concatLists (
+        lib.mapAttrsToList (
+          name: required:
+          map (
+            service:
+            lib.nameValuePair service {
+              secrets.${name}.token = { inherit (cfg.buckets.${name}) subject audience; };
+              environment = {
+                GOOGLE_APPLICATION_CREDENTIALS = toString (credential name cfg.buckets.${name});
+                GOOGLE_CLOUD_PROJECT = cfg.project;
+              };
+            }
+          ) required.services
+        ) requires
+      )
+    );
   };
 }

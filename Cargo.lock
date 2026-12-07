@@ -3188,6 +3188,7 @@ dependencies = [
  "proptest",
  "reflink-copy",
  "serde",
+ "serde_json",
  "serde_with",
  "tempfile",
  "thiserror 2.0.21",
@@ -4033,6 +4034,7 @@ name = "locket-daemon"
 version = "1.0.0"
 dependencies = [
  "anyhow",
+ "base64 0.23.1",
  "blob",
  "clap",
  "clap_complete",

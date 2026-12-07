@@ -219,8 +219,13 @@
                 secrets = {
                   relay-key = "sealed";
                   admin-password = "derived";
+                  media.token = {
+                    subject = "dev-3-media";
+                    audience = "//iam.googleapis.com/providers/dev-3-media";
+                  };
                 };
               };
+              users.groups.locket-token-media = { };
               locket.secrets.git-credentials.path = ".config/git/credentials";
             };
             dev-3 = fixture.dev-3.extendModules { modules = [ readers ]; };
@@ -233,6 +238,22 @@
             linked = path: { locket.secrets.git-credentials.path = lib.mkForce path; };
           in
           holds "secrets" [
+            [
+              "a token is opened for its group, which its service joins, and opened again"
+              (
+                reader.locket.opened.services.media == {
+                  token = {
+                    subject = "dev-3-media";
+                    audience = "//iam.googleapis.com/providers/dev-3-media";
+                    group = "locket-token-media";
+                  };
+                }
+                && relay.serviceConfig.SupplementaryGroups == [ "locket-token-media" ]
+                && !lib.any (lib.hasPrefix "media:") relay.serviceConfig.LoadCredential
+                && reader.users.groups ? locket-token-media
+                && reader.systemd.timers ? locket-secrets-refresh
+              )
+            ]
             [
               "credential"
               (lib.elem "locket:/run/locket/units/web" web.systemd.services.web.serviceConfig.LoadCredential)
@@ -270,6 +291,7 @@
               (
                 lib.attrNames reader.locket.opened.services == [
                   "admin-password"
+                  "media"
                   "relay-key"
                 ]
                 &&

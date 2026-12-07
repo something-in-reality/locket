@@ -67,6 +67,7 @@ mod name;
 mod report;
 mod sealed;
 mod seed;
+pub mod token;
 
 pub use credential::{Credential, Names};
 pub use encoding::Format;

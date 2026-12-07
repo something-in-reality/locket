@@ -107,7 +107,13 @@ in
         files
         ;
       secrets = lib.mapAttrs (
-        _: secret: if secret ? sealed then "sealed" else secret
+        _: secret:
+        if secret ? sealed then
+          "sealed"
+        else if secret ? token then
+          "token"
+        else
+          secret
       ) cfg.opened.services;
       inputs = lib.mapAttrs (_: revision) inputs;
       sources = lib.genAttrs paths (path: "${source path}");

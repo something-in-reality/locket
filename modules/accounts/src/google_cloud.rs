@@ -70,7 +70,6 @@ mod table;
 use collection::Collection;
 pub use cost::{Cost, Costs};
 pub use driver::Compute;
-pub use federation::{LIFETIME, token};
 pub(crate) use instance::Host;
 #[cfg(test)]
 pub(crate) use kinds::AddressState;

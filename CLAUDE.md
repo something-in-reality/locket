@@ -85,7 +85,7 @@ core/builder/       `locket-builder`, the core's unit `builder`
 core/deploy/        `diff`, `deploy` and `status`: one module a stage, and render
 bin/locket/         `locket`, the operator's program: its commands, and the providers and drivers its features link
 bin/launcher/       `Locket`, launchd's daemon on a Mac: runs the process, forwards SIGTERM; TCC names it
-modules/accounts/   the Provider of Cloudflare's, GitHub's, Google Cloud's and Resend's accounts; the Driver `google-cloud`; cost; `locket-token`
+modules/accounts/   the Provider of Cloudflare's, GitHub's, Google Cloud's and Resend's accounts; the Driver `google-cloud`; cost
 modules/hypervisor/ the Driver `hypervisor` of guests on a Mac; a guest's NixOS module and its Mac's darwin module
 modules/runner/     `locket-runner`, the unit `runner`: the host's apps in one wasmtime engine; `template/`, the app `locket new app` writes; `tests/app/`, the app its tests run
 modules/gateway/    `locket-gateway`, the unit `gateway`: the edge, its relay, and the forwarder to a host's loopback ports
@@ -498,7 +498,6 @@ and the host's opener places them.
 | `locket-daemon` | On every host: join, seat, converge, switch, journal, secrets | Root, under systemd or launchd (`daemon::Platform`) |
 | `locket-builder` | The core's unit `builder` on a host that sets `locket.builder.enable` | Its own user on NixOS; root under launchd on a Mac |
 | `locket-runner`, `locket-gateway` | A module's unit | Its own user |
-| `locket-token` | The writer of a bucket's token, the file its services' Google credential reads (`modules/accounts`) | Root, as `locket-token-<bucket>.service` and its timer |
 
 The programs are built from one source, the one the generated flake names, and are separate
 binaries: the operator's holds no switch and a host's no evaluation.
@@ -515,7 +514,9 @@ the journal's cursor.
 
 Before a unit's service starts, the opener places the host's secrets and each unit's
 `Credential<Unit>` at `units/<unit>`: on NixOS `locket-daemon secrets`, run by
-`locket-secrets.service` into a ramfs at `/run/locket`; on a Mac the daemon itself at its start.
+`locket-secrets.service` into a ramfs at `/run/locket`, run again every 30 minutes by
+`locket-secrets-refresh.timer` where it opens a token (`identity::token`), valid for an hour; on a
+Mac the daemon itself at its start.
 
 ### Converge and switch
 
@@ -597,9 +598,9 @@ in one place: a name to an address record of its host's Compute address, in the 
 it; a record to a record there, a `public-key` value as the DKIM key record (RFC 8463) of the
 `ed25519` secret's public key; a host's ports to its instance's firewall rule; a bucket to
 `<project>-<locket>-<host>-<bucket>`, which its services write through the locket's workload
-identity pool with a token of the host's `"p256"` secret of the bucket's name, which
-`locket-token-<bucket>.service` writes at `/run/locket-token/<bucket>` and its timer every 30
-minutes.
+identity pool with the host's token of the bucket's name, signed with its P-256 key of that name:
+each service's secret of kind `token`, at `/run/locket/<bucket>`, which its group
+`locket-token-<bucket>` reads.
 
 - What a requirement asks that no account holds is left out of the plan's satisfied
   requirements with why (`provider::Plan::unmet`), which `deploy` refuses naming each reason; what
@@ -840,8 +841,8 @@ locket ssh laptop -- sh -c 'cd <clone> && nix develop -c cargo check -p locket-d
   `secrets/<name>.secret` that the host's configuration names, or a derived one: sealed in the
   repository, opened by that host's key, placed at its path, and found there by the tool that
   needs it. Nothing reads a secret out for a caller, and no token is passed by hand or per
-  command. The host's `"p256"` secret of a bucket's name signs the tokens its services write it
-  with, through `locket-token`; Google holds only the derived public key.
+  command. The host's P-256 key of a bucket's name signs the token its services write it with,
+  a secret of kind `token`; Google holds only the derived public key.
 - A provider account changes only through its files under `accounts/` and `deploy`; `diff` reads
   its state. No provider CLI, dashboard or one-off API call changes or inspects what the locket
   holds.

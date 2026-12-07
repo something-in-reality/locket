@@ -134,6 +134,8 @@ pub enum SecretKind {
     Ed25519,
     /// A P-256 signing key derived from the host's seed.
     P256,
+    /// A token signed with the P-256 key derived from the host's seed by the secret's name.
+    Token,
 }
 
 impl Persistence {

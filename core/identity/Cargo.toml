@@ -28,6 +28,7 @@ postcard.workspace = true
 # A file written whole as a copy of another: a clone where the filesystem clones files.
 reflink-copy.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 # `Name` and `UserName` through their `Display` and `FromStr`.
 serde_with.workspace = true
 # The temporary file a file is written in before it is renamed to its path.
