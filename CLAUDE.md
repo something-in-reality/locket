@@ -914,5 +914,10 @@ explicitly. A new topic is off that path: a previous release's daemon never fold
    tests and doctests, and the module evaluations, in the sandbox.
 2. Bump the workspace's `version` in `Cargo.toml`, commit `chore: release <version>`, tag
    `v<version>`, push both.
-3. In `~/code/infrastructure`: install the release's `locket`, then `locket diff` and
+3. In the declaration repository: install the release's `locket`, then `locket diff` and
    `locket deploy`, and commit the lock it wrote.
+
+A base image is released once per tag `image-<n>`: the releaser builds `packages.<system>.image` on
+a builder of each Linux platform that has one, uploads each `base-<system>.raw.zst` to the tag's
+release with `gh release upload`, points the input `image-<system>` of each uploaded platform at
+it, and commits the lock. A platform with no uploaded image has no input.

@@ -1,8 +1,7 @@
 # The base image of each Linux platform, `packages.<system>.image`: the base system, which composes
 # no host and runs the daemon and the builder, on this flake's nixpkgs with its release as state
 # version, as image.nix's raw GPT disk compressed by zstd into the one file
-# `base-<system>.raw.zst`, which `.github/workflows/image.yml` publishes to the release of a tag
-# `image-*`.
+# `base-<system>.raw.zst`, which the releaser uploads to the release of a tag `image-<n>`.
 { self, inputs, ... }:
 {
   perSystem =
