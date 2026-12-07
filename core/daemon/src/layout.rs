@@ -1,9 +1,9 @@
-//! [`Layout`]: what a NixOS system mounts and what it keeps across boots, as its toplevel's
-//! `configuration.json` states them. The host's switch and `locket diff` read it.
+//! [`Layout`]: what a NixOS system boots, mounts and keeps across boots, as its toplevel's
+//! `configuration.json` states them. The host's switch reads it.
 //!
 //! A system whose [`Layout::reboots`] holds against the running one is activated at the next
-//! boot: `switch-to-configuration` stops a filesystem the new system drops or changes, and one in
-//! use, as `/var` and `/home` are, does not stop. A system that keeps paths ([`Persistence`])
+//! boot: `switch-to-configuration` loads no kernel or initrd, and stops a filesystem the new
+//! system drops or changes, and one in use, as `/var` and `/home` are, does not stop. A system that keeps paths ([`Persistence`])
 //! refuses a switch while its persistent root holds an entry no kept path holds
 //! ([`Persistence::keeps`]).
 
@@ -20,12 +20,26 @@ pub(crate) const VOLATILE: [&str; 5] = ["cache", "tmp", "lock", "run", "empty"];
 /// where `configuration.json` does not state it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct Layout {
+    /// What the system boots.
+    #[serde(default)]
+    pub boot: Option<Boot>,
     /// Each filesystem of the system's fstab, by its mount point.
     #[serde(default)]
     pub mounts: BTreeMap<String, Mount>,
     /// What the system keeps across boots of a root that starts empty.
     #[serde(default)]
     pub persistence: Option<Persistence>,
+}
+
+/// What a system boots: the kernel's image, the initrd, and the kernel's command line.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Boot {
+    /// The kernel's image.
+    pub kernel: String,
+    /// The initrd.
+    pub initrd: String,
+    /// The kernel's command line.
+    pub params: String,
 }
 
 /// A mount: what is mounted, its type, and its options, comma-separated.
@@ -51,12 +65,15 @@ pub struct Persistence {
 }
 
 impl Layout {
-    /// Returns whether the running system `self` reaches `to` only by a reboot: `to` drops or
-    /// changes a mount of `self`. A `to` that states no mounts changes none.
+    /// Returns whether the running system `self` reaches `to` only by a reboot: `to` boots
+    /// another kernel, initrd or command line, or drops or changes a mount of `self`. A `to` that
+    /// states no boot or no mounts changes none of it.
     #[must_use]
     pub fn reboots(&self, to: &Layout) -> bool {
-        !to.mounts.is_empty()
-            && (self.mounts.iter()).any(|(at, mount)| to.mounts.get(at) != Some(mount))
+        let boots = to.boot.is_some() && self.boot != to.boot;
+        let mounts = !to.mounts.is_empty()
+            && (self.mounts.iter()).any(|(at, mount)| to.mounts.get(at) != Some(mount));
+        boots || mounts
     }
 }
 
@@ -109,6 +126,25 @@ mod tests {
         assert!(before.reboots(&dropped));
         assert!(before.reboots(&changed));
         assert!(!Layout::default().reboots(&dropped));
+        assert!(!before.reboots(&Layout::default()));
+    }
+
+    // A system reboots into another that boots another kernel, initrd or command line, and into
+    // any that states its boot from one that states none; a system that states none reboots
+    // nothing.
+    #[test]
+    fn another_boot_reboots() {
+        let boot = |kernel: &str| {
+            layout(
+                json!({ "boot": { "kernel": kernel, "initrd": "/nix/store/b-initrd/initrd",
+                                     "params": "console=ttyS0" } }),
+            )
+        };
+        let before = boot("/nix/store/a-linux-6.18/Image");
+        let after = boot("/nix/store/c-linux-7.3.7/Image");
+        assert!(!before.reboots(&before));
+        assert!(before.reboots(&after));
+        assert!(Layout::default().reboots(&after));
         assert!(!before.reboots(&Layout::default()));
     }
 

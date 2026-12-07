@@ -13,7 +13,7 @@
 //! and what it names in the blob store; `relay` follows the declared relay; [`secrets`] opens the
 //! host's secrets and each unit's credential; `progress` appends `Progress`. `systemd` is a NixOS
 //! host's platform, with the switch and its trial and the journal's forwarder, and `darwin` a
-//! Mac's. [`Layout`] is what a system mounts and keeps, which a switch checks.
+//! Mac's. [`Layout`] is what a system boots, mounts and keeps, which a switch checks.
 //!
 //! # State
 //!
@@ -54,7 +54,7 @@ use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 
 pub use crate::config::Config;
-pub use crate::layout::{Layout, Mount, Persistence};
+pub use crate::layout::{Boot, Layout, Mount, Persistence};
 pub use crate::platform::{Platform, Reporter, Settings};
 pub use crate::serve::{EVENTS, serve};
 pub use crate::supervisor::{Ended, Restart, Supervisor};

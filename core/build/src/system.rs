@@ -66,6 +66,9 @@ pub struct System {
     /// The store path of each part and managed file, by its path in the declaration.
     #[serde(default)]
     pub sources: BTreeMap<String, String>,
+    /// On NixOS, what the system boots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot: Option<Boot>,
     /// On NixOS, each filesystem of its fstab by its mount point.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub mounts: BTreeMap<String, Mount>,
@@ -82,6 +85,18 @@ pub struct Unit {
     /// What the unit may do in the locket.
     #[serde(flatten)]
     pub grant: Grant,
+}
+
+/// What a NixOS system boots: the kernel's image, the initrd, and the kernel's command line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Boot {
+    /// The kernel's image.
+    pub kernel: String,
+    /// The initrd.
+    pub initrd: String,
+    /// The kernel's command line, its parameters joined by spaces.
+    pub params: String,
 }
 
 /// A filesystem of a NixOS host's fstab.
@@ -168,16 +183,27 @@ impl System {
         Ok(Some(system))
     }
 
-    /// Returns whether the host reaches `to` from `self` only by a reboot: `to` drops or changes
-    /// a filesystem of `self`. A system that states no mounts changes none.
+    /// Returns whether the host reaches `to` from `self` only by a reboot: `to` boots another
+    /// kernel, initrd or command line, or drops or changes a filesystem of `self`. A system that
+    /// states no boot or no mounts changes none of it.
     #[must_use]
     pub fn reboots(&self, to: &System) -> bool {
+        self.boots(to) || self.remounts(to)
+    }
+
+    /// Returns whether `to` states a boot other than `self`'s.
+    fn boots(&self, to: &System) -> bool {
+        to.boot.is_some() && self.boot != to.boot
+    }
+
+    /// Returns whether `to` drops or changes a filesystem of `self`.
+    fn remounts(&self, to: &System) -> bool {
         !to.mounts.is_empty()
             && (self.mounts.iter()).any(|(at, mount)| to.mounts.get(at) != Some(mount))
     }
 
-    /// Returns what differs from `self` to `to`, each as a few words: `reboots: mounts change`
-    /// where [`System::reboots`]; each kept path added or removed, `kept /var/lib/web added`;
+    /// Returns what differs from `self` to `to`, each as a few words: `reboots: boot changes`
+    /// and `reboots: mounts change` where [`System::reboots`]; each kept path added or removed, `kept /var/lib/web added`;
     /// each input that moved, `nixpkgs e713fda → 1b2c3d4`; the parts added, changed, moved and
     /// removed, a part removed under one path and added under another with the same source being
     /// moved; each user added or removed; the managed files added, changed and removed; parts and
@@ -186,7 +212,10 @@ impl System {
     #[must_use]
     pub fn changes(&self, to: &System) -> Vec<String> {
         let mut changes = Vec::new();
-        if self.reboots(to) {
+        if self.boots(to) {
+            changes.push(String::from("reboots: boot changes"));
+        }
+        if self.remounts(to) {
             changes.push(String::from("reboots: mounts change"));
         }
         let kept = |system: &System| -> BTreeMap<String, ()> {
@@ -468,6 +497,28 @@ pub(crate) mod tests {
         let none = System::default();
         assert!(!none.reboots(&kept));
         assert!(!kept.reboots(&none));
+    }
+
+    // Another kernel, initrd or command line reboots; a system that states no boot changes none.
+    #[test]
+    fn another_boot_reboots() {
+        let system = |kernel: &str| System {
+            boot: Some(Boot {
+                kernel: kernel.to_owned(),
+                initrd: String::from("/nix/store/b-initrd/initrd"),
+                params: String::from("console=ttyS0"),
+            }),
+            ..System::default()
+        };
+        let (before, after) = (
+            system("/nix/store/a-linux-6.18/Image"),
+            system("/nix/store/c-linux-7.3/Image"),
+        );
+        assert!(!before.reboots(&before));
+        assert!(before.reboots(&after));
+        assert!(System::default().reboots(&after));
+        assert!(!before.reboots(&System::default()));
+        assert_eq!(before.changes(&after), ["reboots: boot changes"]);
     }
 
     // Forty parts moved from one directory to another, each with its source, are one counted

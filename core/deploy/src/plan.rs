@@ -217,7 +217,7 @@ impl Plan {
             {
                 reboots.push(name.clone());
                 notes.push(format!(
-                    "host `{name}` reboots into its new system, whose filesystems change"
+                    "host `{name}` reboots into its new system, whose boot or filesystems change"
                 ));
             }
             hosts.push(HostPlan {

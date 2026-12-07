@@ -533,7 +533,9 @@ that cannot confirms nothing; it records why, and the switch fails with that cau
 A Mac runs nix-darwin's commands as root, in a process group of their own under a lock, with no
 trial. A store host creates the log's replica before it switches to a system that names it one.
 
-A system that drops or changes a filesystem of the running one is committed and booted into. One
+A system that boots another kernel, initrd or kernel command line than the running one, or drops
+or changes a filesystem of it, is committed and booted into, as `configuration.json`'s `boot` and
+`mounts` state them; `deploy` names the hosts it reboots so. One
 is refused while `/pool` holds an entry no path it keeps holds whose tree holds data, a file of
 nonzero length or a link but one into `/nix/store`, naming each; empty directories and files,
 which systemd and NixOS create at boot, lose nothing.

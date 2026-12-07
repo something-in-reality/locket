@@ -74,9 +74,9 @@
           )
         ) entries;
 
-      # What `configuration.json` holds of `composed`, a system, less its inputs' revisions and
-      # its sources' store paths: build/tests/composed/<host>/configuration.json, which
-      # build::System reads.
+      # What `configuration.json` holds of `composed`, a system, less its inputs' revisions, its
+      # sources' store paths and what it boots: build/tests/composed/<host>/configuration.json,
+      # which build::System reads.
       configuration =
         composed:
         let
@@ -89,7 +89,8 @@
         // {
           inputs = blank read.inputs;
           sources = blank read.sources;
-        };
+        }
+        // lib.optionalAttrs (read ? boot) { boot = blank read.boot; };
       composed = lib.mapAttrs (_: configuration) fixture;
 
       # The messages of the failed assertions of `composed` with `modules`.

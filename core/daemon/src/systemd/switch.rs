@@ -32,8 +32,8 @@
 //! Before it activates, the switch reads both systems' [`Layout`]s. A system that keeps paths is
 //! refused while its persistent root holds an entry no kept path holds, among each home's
 //! entries, `var/lib`'s and `var`'s but its [`VOLATILE`] ones, and the failure names every such
-//! entry. A system that drops or changes a mount of the running one ([`Layout::reboots`]) is
-//! committed before it is tried, and the host reboots into it: the unit sets the profile,
+//! entry. A system that boots another kernel, initrd or command line than the running one, or
+//! drops or changes a mount of it ([`Layout::reboots`]), is committed before it is tried, and the host reboots into it: the unit sets the profile,
 //! installs the boot entry and runs `systemctl reboot`, and the unconfirmed trial awaits the
 //! process that boots the system, which confirms it. A boot of the system that fails falls back
 //! to the one before, as boot counting does, and that process appends the failure. The unit is
@@ -788,6 +788,7 @@ mod tests {
             kept: kept.iter().map(PathBuf::from).collect(),
         });
         Layout {
+            boot: None,
             mounts: mounts.collect(),
             persistence,
         }

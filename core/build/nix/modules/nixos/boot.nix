@@ -1,8 +1,17 @@
 # How every locket host boots: UEFI firmware loads systemd-boot from the ESP's fallback path, and
 # systemd-boot loads the ESP's default NixOS generation, from the ESP mounted at /boot. The disk
 # alone decides what boots, so the firmware's variables stay as the platform set them.
-{ lib, ... }:
+#
+# configuration.json holds `boot`, the kernel, the initrd and the kernel's command line the
+# system boots, which the host's switch and `deploy` compare to decide whether it reboots.
+{ config, lib, ... }:
 {
+  locket.configuration.boot = builtins.mapAttrs (_: builtins.unsafeDiscardStringContext) {
+    kernel = "${config.boot.kernelPackages.kernel}/${config.system.boot.loader.kernelFile}";
+    initrd = "${config.system.build.initialRamdisk}/${config.system.boot.loader.initrdFile}";
+    params = lib.concatStringsSep " " config.boot.kernelParams;
+  };
+
   boot.loader.systemd-boot.enable = true;
   boot.loader.efi.canTouchEfiVariables = false;
 

@@ -1,4 +1,9 @@
 {
+  "boot": {
+    "initrd": "",
+    "kernel": "",
+    "params": ""
+  },
   "files": [
     {
       "owner": "dyl",
