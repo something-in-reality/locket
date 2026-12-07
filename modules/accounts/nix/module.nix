@@ -65,7 +65,10 @@ let
         inherit (bucket) audience;
         subject_token_type = "urn:ietf:params:oauth:token-type:jwt";
         token_url = "https://sts.googleapis.com/v1/token";
-        credential_source.file = "${config.services.locket.secrets}/${name}";
+        credential_source = {
+          file = "${config.services.locket.secrets}/${name}";
+          format.type = "text";
+        };
       }
     );
   services = lib.concatMap (bucket: bucket.services) (lib.attrValues requires);
