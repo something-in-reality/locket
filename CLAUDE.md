@@ -498,7 +498,7 @@ and the host's opener places them.
 | `locket-daemon` | On every host: join, seat, converge, switch, journal, secrets | Root, under systemd or launchd (`daemon::Platform`) |
 | `locket-builder` | The core's unit `builder` on a host that sets `locket.builder.enable` | Its own user on NixOS; root under launchd on a Mac |
 | `locket-runner`, `locket-gateway` | A module's unit | Its own user |
-| `locket-token` | A bucket's service's Google credential executable (`modules/accounts`) | The service |
+| `locket-token` | The writer of a bucket's token, the file its services' Google credential reads (`modules/accounts`) | Root, as `locket-token-<bucket>.service` and its timer |
 
 The programs are built from one source, the one the generated flake names, and are separate
 binaries: the operator's holds no switch and a host's no evaluation.
@@ -593,8 +593,10 @@ machine that never answers prints its console's newest lines (`provider::Driver:
 in one place: a name to an address record of its host's Compute address, in the zone that holds
 it; a record to a record there, a `public-key` value as the DKIM key record (RFC 8463) of the
 `ed25519` secret's public key; a host's ports to its instance's firewall rule; a bucket to
-`<project>-<locket>-<host>-<bucket>`, which its services write with the host's `"p256"` secret of
-the bucket's name through `locket-token` and the locket's workload identity pool.
+`<project>-<locket>-<host>-<bucket>`, which its services write through the locket's workload
+identity pool with a token of the host's `"p256"` secret of the bucket's name, which
+`locket-token-<bucket>.service` writes at `/run/locket-token/<bucket>` and its timer every 30
+minutes.
 
 - What a requirement asks that no account holds is left out of the plan's satisfied
   requirements with why (`provider::Plan::unmet`), which `deploy` refuses naming each reason; what
@@ -835,8 +837,8 @@ locket ssh laptop -- sh -c 'cd <clone> && nix develop -c cargo check -p locket-d
   `secrets/<name>.secret` that the host's configuration names, or a derived one: sealed in the
   repository, opened by that host's key, placed at its path, and found there by the tool that
   needs it. Nothing reads a secret out for a caller, and no token is passed by hand or per
-  command. What writes to a host's bucket reads the host's `"p256"` secret of the bucket's name
-  and signs its own tokens with `locket-token`; Google holds only the derived public key.
+  command. The host's `"p256"` secret of a bucket's name signs the tokens its services write it
+  with, through `locket-token`; Google holds only the derived public key.
 - A provider account changes only through its files under `accounts/` and `deploy`; `diff` reads
   its state. No provider CLI, dashboard or one-off API call changes or inspects what the locket
   holds.
