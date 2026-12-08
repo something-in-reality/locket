@@ -1,0 +1,39 @@
+# Proofs of the edge on wasmtime 51: the web and the blob store as components. A workspace of its
+# own, outside the root's members.
+[workspace]
+resolver = "3"
+members = ["kernel", "guests/*"]
+# `cargo test` runs the host's tests; a guest builds with `-p <guest> --target wasm32-wasip3`.
+default-members = ["kernel"]
+
+[workspace.package]
+edition = "2024"
+version = "0.0.0"
+publish = false
+
+[workspace.dependencies]
+futures = { version = "0.3", default-features = false, features = ["async-await", "std"] }
+wit-bindgen = { version = "0.63", default-features = false, features = ["async", "async-spawn", "macros", "realloc", "std"] }
+wasip3 = { version = "0.10", features = ["http-compat"] }
+http = "1"
+http-body = "1"
+http-body-util = "0.1"
+bytes = "1"
+# TLS on ring, in the guest and in the native comparison alike.
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem", "crypto"] }
+bao-tree = { version = "0.17", default-features = false }
+blake3 = { version = "1", features = ["wasm32_simd"] }
+
+# ring 0.17's getrandom 0.2 reads randomness through `wasi` 0.11, WASI 0.1, which the linker
+# adapts to WASI 0.2 imports; the shim answers it with WASI 0.3. Only wasm32 targets build `wasi`.
+[patch.crates-io]
+wasi = { path = "shim/wasi" }
+
+# The tests measure: everything is optimised as a release is, the host's own crates too, where
+# wasmtime's generic code (a store's lifting and lowering, WASI's streams) is instantiated.
+[profile.dev]
+opt-level = 3
+debug-assertions = false
+overflow-checks = false

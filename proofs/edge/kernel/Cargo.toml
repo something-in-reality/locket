@@ -1,0 +1,38 @@
+[package]
+name = "edge"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytes.workspace = true
+futures.workspace = true
+http.workspace = true
+http-body.workspace = true
+http-body-util.workspace = true
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time", "fs", "process"] }
+wasmtime = { version = "=51.0.0", default-features = false, features = [
+  "async",
+  "component-model",
+  "component-model-async",
+  "cranelift",
+  "parallel-compilation",
+  "runtime",
+  "std",
+] }
+wasmtime-wasi = { version = "=51.0.0", default-features = false, features = ["p3"] }
+wasmtime-wasi-http = { version = "=51.0.0", default-features = false, features = [
+  "component-model-async",
+  "p3",
+] }
+
+[dev-dependencies]
+blake3.workspace = true
+rcgen.workspace = true
+rustls.workspace = true
+tokio-rustls.workspace = true
+hyper = { version = "1.12", features = ["client", "server", "http1", "http2"] }
+hyper-util = { version = "0.1.21", features = ["tokio"] }
+reqwest = { version = "0.13", default-features = false, features = ["http2", "rustls-no-provider", "stream"] }
+serde_json = "1"
+tempfile = "3"
