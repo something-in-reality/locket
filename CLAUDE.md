@@ -165,7 +165,8 @@ mechanisms; take no crate layout from it.
 - Where several components export one interface, the declaration says which a request reaches: a
   website by its name, a consumer by its topic, a provider by its resource.
 - A grant scopes an import that names what it reaches as it runs: a directory, a port, a host, a
-  program, a topic, a container. An import with no grant reaches nothing.
+  program, a topic, a container. An import with no grant reaches nothing. A container's grant
+  is its topic's: one a component reads it may read, and one it writes it may read and produce.
 - An interface one WebAssembly component exports to another passes values and `stream<u8>`, a
   stream with its end as `tuple<stream<u8>, future<result<_, error>>>`, and no `resource`. Each
   of its functions returns `result<_, error>`, `error` being `retry(string)` or `reject(string)`
@@ -269,12 +270,13 @@ log names it; a transfer resumes; a store never fills its disk.
 - Every host holds a store (iroh-blobs), and `blob` serves `locket:blobstore` on it. A container
   is a topic, and an object an event of it that names a blob and its size. Writing an object
   adds its content to the host's store and publishes the event; reading one streams the blob,
-  pulled from a store host where this host lacks it.
+  pulled from the host of the event's author or a store host where this host lacks it.
 - An object's name carries its media type, as a file's does.
 - A store host keeps what the log names: the objects of every container the declaration grants,
-  and the components of the newest declaration. Before each sweep it reads those from `log`, and
-  iroh-blobs' collector deletes the rest. It fetches each named blob from the host of the
-  event's author. Any other host keeps what it wrote or read for a day.
+  and the components of the newest declaration. It follows those containers and fetches each
+  named blob from the host of the event's author as the event arrives. Before each sweep it
+  reads what is named from `log`, and iroh-blobs' collector deletes the rest. Any other host
+  keeps what it wrote or read for a day.
 - Blobs move by pull, on iroh-blobs' own protocol.
 
 ### `nix`, `nix-cache`, `nixos`, `nix-darwin`
@@ -342,8 +344,9 @@ command makes the first host and changes the hundredth setting.
 `locket.toml` and the worlds, evaluated and built: its serial; hosts with their keys, platforms,
 systems (a store path the cache holds) and machines; the store hosts, in order; components with
 their source (a blob, or native), world, hosts, names, access, settings and grants; topics with
-what each keeps; and the component that issues tokens. The native components run on every host
-and are placed by no file.
+what each keeps; and the component that issues tokens. The native components are placed by no
+file: each runs on every host, and the command's on the hosts of `deploy`. Their worlds and
+grants are the contract's.
 
 - Everything the declaration names exists when it is published.
 - A setting is a value, or bytes sealed to each host that runs the component.

@@ -203,10 +203,10 @@ impl Grants {
     /// it reads it may read, and one it writes it may read and produce.
     fn uses(&self, topic: &str, how: Use) -> bool {
         let stated = self.topics.get(topic).is_some_and(|uses| uses.contains(&how));
-        let contained = match (self.containers.get(topic), how) {
-            (Some(_), Use::Read) | (Some(Mode::Write), Use::Produce) => true,
-            _ => false,
-        };
+        let contained = matches!(
+            (self.containers.get(topic), how),
+            (Some(_), Use::Read) | (Some(Mode::Write), Use::Produce)
+        );
         stated || contained
     }
 }
