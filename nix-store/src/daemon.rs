@@ -96,17 +96,29 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Daemon<R, W> {
         }
         let trusted = async {
             // The client's protocol features, none, then the daemon's.
-            Request::default().strings::<[&str; 0]>([]).write(&mut writer).await?;
+            Request::default()
+                .strings::<[&str; 0]>([])
+                .write(&mut writer)
+                .await?;
             wire::strings(&mut reader).await?;
             // The obsolete CPU affinity and space reservation, both unset.
-            Request::default().number(0).number(0).write(&mut writer).await?;
+            Request::default()
+                .number(0)
+                .number(0)
+                .write(&mut writer)
+                .await?;
             // The daemon's version of nix, then whether it trusts this client.
             wire::string(&mut reader).await?;
             wire::number(&mut reader).await
         };
         let trusted = trusted.await.map_err(Error::Daemon)? == TRUSTED;
         stderr(&mut reader, &mut Log::default()).await?;
-        Ok(Daemon { reader, writer, trusted, synced: true })
+        Ok(Daemon {
+            reader,
+            writer,
+            trusted,
+            synced: true,
+        })
     }
 
     /// Returns which of `paths` the store holds as valid paths.
@@ -118,9 +130,14 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Daemon<R, W> {
         self.begin()?;
         let request = Request::new(Op::QueryValidPaths).strings(paths).number(0);
         let result = async {
-            request.write(&mut self.writer).await.map_err(Error::Daemon)?;
+            request
+                .write(&mut self.writer)
+                .await
+                .map_err(Error::Daemon)?;
             stderr(&mut self.reader, &mut Log::default()).await?;
-            let valid = wire::strings(&mut self.reader).await.map_err(Error::Daemon)?;
+            let valid = wire::strings(&mut self.reader)
+                .await
+                .map_err(Error::Daemon)?;
             Ok(valid.into_iter().collect())
         };
         let result = result.await;
@@ -136,9 +153,15 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Daemon<R, W> {
         self.begin()?;
         let request = Request::new(Op::QueryPathInfo).string(path);
         let result = async {
-            request.write(&mut self.writer).await.map_err(Error::Daemon)?;
+            request
+                .write(&mut self.writer)
+                .await
+                .map_err(Error::Daemon)?;
             stderr(&mut self.reader, &mut Log::default()).await?;
-            match wire::number(&mut self.reader).await.map_err(Error::Daemon)? {
+            match wire::number(&mut self.reader)
+                .await
+                .map_err(Error::Daemon)?
+            {
                 0 => Ok(None),
                 1 => Ok(Some(path_info(&mut self.reader, path).await?)),
                 found => Err(Error::Protocol(format!("validity {found}"))),
@@ -158,9 +181,14 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Daemon<R, W> {
         self.begin()?;
         let request = Request::new(Op::AddTempRoot).string(path);
         let result = async {
-            request.write(&mut self.writer).await.map_err(Error::Daemon)?;
+            request
+                .write(&mut self.writer)
+                .await
+                .map_err(Error::Daemon)?;
             stderr(&mut self.reader, &mut Log::default()).await?;
-            wire::number(&mut self.reader).await.map_err(Error::Daemon)?;
+            wire::number(&mut self.reader)
+                .await
+                .map_err(Error::Daemon)?;
             Ok(())
         };
         let result = result.await;
@@ -199,7 +227,10 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Daemon<R, W> {
             .number(0) // repair
             .number(1); // dontCheckSigs
         let result = async {
-            request.write(&mut self.writer).await.map_err(Error::Daemon)?;
+            request
+                .write(&mut self.writer)
+                .await
+                .map_err(Error::Daemon)?;
             let mut log = Log::default();
             let (sent, done) = futures::join!(
                 wire::frames(nar, &mut self.writer),
@@ -228,7 +259,10 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Daemon<R, W> {
         self.begin()?;
         let request = Request::new(Op::NarFromPath).string(&info.path);
         let started = async {
-            request.write(&mut self.writer).await.map_err(Error::Daemon)?;
+            request
+                .write(&mut self.writer)
+                .await
+                .map_err(Error::Daemon)?;
             stderr(&mut self.reader, &mut Log::default()).await
         };
         if let Err(error) = started.await {
@@ -255,13 +289,18 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Daemon<R, W> {
             .strings([format!("{derivation}!*")])
             .number(0); // bmNormal
         let result = async {
-            request.write(&mut self.writer).await.map_err(Error::Daemon)?;
+            request
+                .write(&mut self.writer)
+                .await
+                .map_err(Error::Daemon)?;
             let mut log = Log::default();
             match stderr(&mut self.reader, &mut log).await {
                 Err(Error::Refused(message)) => return Err(Error::Build(log.failure(&message))),
                 done => done?,
             }
-            let failures = build_results(&mut self.reader).await.map_err(Error::Daemon)?;
+            let failures = build_results(&mut self.reader)
+                .await
+                .map_err(Error::Daemon)?;
             match failures.as_slice() {
                 [] => Ok(()),
                 failures => Err(Error::Build(log.failure(&failures.join("\n")))),
@@ -281,7 +320,10 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Daemon<R, W> {
         self.begin()?;
         let request = Request::new(Op::QueryDerivationOutputMap).string(derivation);
         let result = async {
-            request.write(&mut self.writer).await.map_err(Error::Daemon)?;
+            request
+                .write(&mut self.writer)
+                .await
+                .map_err(Error::Daemon)?;
             stderr(&mut self.reader, &mut Log::default()).await?;
             let read = async {
                 let mut outputs = BTreeMap::new();
@@ -359,7 +401,9 @@ impl<R: AsyncRead + Unpin, W> AsyncRead for Nar<'_, R, W> {
             }
             return Poll::Ready(Ok(0));
         }
-        let len = buf.len().min(usize::try_from(this.remaining).unwrap_or(usize::MAX));
+        let len = buf
+            .len()
+            .min(usize::try_from(this.remaining).unwrap_or(usize::MAX));
         let polled = Pin::new(&mut this.daemon.reader).poll_read(cx, &mut buf[..len]);
         let Poll::Ready(Ok(read)) = polled else {
             return polled;
@@ -375,7 +419,9 @@ impl<R: AsyncRead + Unpin, W> AsyncRead for Nar<'_, R, W> {
 
 impl<R, W> fmt::Debug for Nar<'_, R, W> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Nar").field("remaining", &self.remaining).finish_non_exhaustive()
+        f.debug_struct("Nar")
+            .field("remaining", &self.remaining)
+            .finish_non_exhaustive()
     }
 }
 
@@ -393,7 +439,11 @@ impl Log {
     /// Returns the message of a failure whose own message is `message`: the error messages
     /// logged before it, then it.
     fn failure(&self, message: &str) -> String {
-        let lines = self.messages.iter().map(String::as_str).chain([message.trim_end()]);
+        let lines = self
+            .messages
+            .iter()
+            .map(String::as_str)
+            .chain([message.trim_end()]);
         lines.collect::<Vec<_>>().join("\n")
     }
 }
@@ -509,7 +559,10 @@ async fn fields(reader: &mut (impl AsyncRead + Unpin)) -> io::Result<()> {
             0 => drop(wire::number(reader).await?),
             1 => drop(wire::string(reader).await?),
             found => {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, format!("field type {found}")));
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("field type {found}"),
+                ));
             }
         }
     }
@@ -537,7 +590,10 @@ async fn refusal(reader: &mut (impl AsyncRead + Unpin)) -> Result<String> {
 
 /// Returns `message` without its ANSI styling and trailing whitespace.
 fn strip(message: &str) -> String {
-    anstream::adapter::strip_str(message).to_string().trim_end().to_owned()
+    anstream::adapter::strip_str(message)
+        .to_string()
+        .trim_end()
+        .to_owned()
 }
 
 #[cfg(test)]
@@ -584,7 +640,10 @@ mod tests {
     #[test]
     fn handshake_refuses_other_versions() {
         for version in [0x125, 0x226] {
-            let bytes = Request::default().number(DAEMON_MAGIC).number(version).into_bytes();
+            let bytes = Request::default()
+                .number(DAEMON_MAGIC)
+                .number(version)
+                .into_bytes();
             let refused = block_on(Daemon::handshake(Cursor::new(bytes), Vec::new()));
             assert!(matches!(refused, Err(Error::Protocol(_))), "{refused:?}");
         }
@@ -632,7 +691,10 @@ mod tests {
             content_address: None,
         };
         assert_eq!(info, Some(expected));
-        assert_eq!(block_on(daemon.query_path_info(PATH)).expect("the answer"), None);
+        assert_eq!(
+            block_on(daemon.query_path_info(PATH)).expect("the answer"),
+            None
+        );
     }
 
     // A refusal is nix's message and traces, stripped of styling; the connection stays synced.
@@ -682,9 +744,17 @@ mod tests {
                 .string("{}")
                 .into_bytes()
         };
-        let mut answers = Request::default().number(STDERR_LAST).number(1).into_bytes();
+        let mut answers = Request::default()
+            .number(STDERR_LAST)
+            .number(1)
+            .into_bytes();
         answers.extend(result(0, ""));
-        answers.extend(Request::default().number(STDERR_LAST).number(1).into_bytes());
+        answers.extend(
+            Request::default()
+                .number(STDERR_LAST)
+                .number(1)
+                .into_bytes(),
+        );
         answers.extend(result(3, "builder for 'hello.drv' failed with exit code 1"));
         let mut bytes = Request::default()
             .number(DAEMON_MAGIC)
@@ -695,8 +765,8 @@ mod tests {
             .number(STDERR_LAST)
             .into_bytes();
         bytes.extend(answers);
-        let mut daemon = block_on(Daemon::handshake(Cursor::new(bytes), Vec::new()))
-            .expect("the handshake");
+        let mut daemon =
+            block_on(Daemon::handshake(Cursor::new(bytes), Vec::new())).expect("the handshake");
         let drv = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-hello.drv";
         block_on(daemon.build(drv)).expect("a build");
         match block_on(daemon.build(drv)) {
@@ -735,15 +805,21 @@ mod tests {
             .into_bytes();
         bytes.extend(answers(&nar));
         bytes.extend(answers(b"nar bytez"));
-        let mut daemon = block_on(Daemon::handshake(Cursor::new(bytes), Vec::new()))
-            .expect("the handshake");
+        let mut daemon =
+            block_on(Daemon::handshake(Cursor::new(bytes), Vec::new())).expect("the handshake");
         block_on(async {
             let mut read = Vec::new();
             let mut reader = daemon.nar_from_path(&info).await.expect("the NAR");
-            reader.read_to_end(&mut read).await.expect("the NAR read whole");
+            reader
+                .read_to_end(&mut read)
+                .await
+                .expect("the NAR read whole");
             assert_eq!(read, nar);
             let mut reader = daemon.nar_from_path(&info).await.expect("the second NAR");
-            let failed = reader.read_to_end(&mut Vec::new()).await.expect_err("a NAR that differs");
+            let failed = reader
+                .read_to_end(&mut Vec::new())
+                .await
+                .expect_err("a NAR that differs");
             assert_eq!(failed.kind(), io::ErrorKind::InvalidData);
             let unsynced = daemon.add_temp_root(PATH).await;
             assert!(matches!(unsynced, Err(Error::Unsynced)), "{unsynced:?}");

@@ -14,7 +14,8 @@ use crate::inner::Inner;
 /// A closure from the principal and the request's bytes to a future of the response's is one.
 pub trait Handler: Send + Sync + 'static {
     /// Handles `request` from `principal`, whom the kernel has admitted.
-    fn handle(&self, principal: Principal, request: Vec<u8>) -> BoxFuture<'static, Result<Vec<u8>>>;
+    fn handle(&self, principal: Principal, request: Vec<u8>)
+    -> BoxFuture<'static, Result<Vec<u8>>>;
 }
 
 impl<F, R> Handler for F
@@ -22,7 +23,11 @@ where
     F: Fn(Principal, Vec<u8>) -> R + Send + Sync + 'static,
     R: Future<Output = Result<Vec<u8>>> + Send + 'static,
 {
-    fn handle(&self, principal: Principal, request: Vec<u8>) -> BoxFuture<'static, Result<Vec<u8>>> {
+    fn handle(
+        &self,
+        principal: Principal,
+        request: Vec<u8>,
+    ) -> BoxFuture<'static, Result<Vec<u8>>> {
         Box::pin(self(principal, request))
     }
 }
@@ -34,7 +39,9 @@ impl Handler for Kernel {
     fn handle(&self, _: Principal, request: Vec<u8>) -> BoxFuture<'static, Result<Vec<u8>>> {
         let inner = self.0.clone();
         Box::pin(async move {
-            let inner = inner.upgrade().ok_or_else(|| Error::Retry("kernel stopped".into()))?;
+            let inner = inner
+                .upgrade()
+                .ok_or_else(|| Error::Retry("kernel stopped".into()))?;
             let response = match locket::decode::<Request>(&request)? {
                 Request::Status => Response::Status(inner.status()),
                 Request::Declare(declaration) => {

@@ -44,7 +44,10 @@ const POLL: Duration = Duration::from_secs(5);
 /// Switches the host to the system the newest declaration states, for as long as the component
 /// runs.
 async fn run() -> Result<(), ()> {
-    match reconcile::run("nixos", async |cursor: &mut Cursor| round(&WORLD, cursor).await).await {}
+    match reconcile::run("nixos", async |cursor: &mut Cursor| {
+        round(&WORLD, cursor).await
+    })
+    .await {}
 }
 
 /// Takes the next step toward the declared system.
@@ -53,7 +56,13 @@ async fn round(client: &impl Client, cursor: &mut Cursor) -> nix_store::Result<(
         return cursor.changed(client).await;
     };
     let observed = observe().await?;
-    let Switching { host, declaration, run, switch, .. } = &read;
+    let Switching {
+        host,
+        declaration,
+        run,
+        switch,
+        ..
+    } = &read;
     match switch::next(declaration, host, run.as_ref(), switch.as_ref(), &observed) {
         Step::Wait => cursor.changed(client).await,
         Step::Poll => {
@@ -63,12 +72,19 @@ async fn round(client: &impl Client, cursor: &mut Cursor) -> nix_store::Result<(
         Step::Try { system, closure } => {
             let mut daemon = nix_store::proc::daemon().await?;
             nix_store::blob::install(client, &mut daemon, &closure).await?;
-            let under_way = Switch { host: host.clone(), system: system.clone(), result: None };
+            let under_way = Switch {
+                host: host.clone(),
+                system: system.clone(),
+                result: None,
+            };
             let Ok(offset) = client.publish_if(&under_way, read.expected).await? else {
                 return Ok(());
             };
             if let Err(failure) = try_system(&system).await? {
-                let failed = Switch { result: Some(Err(failure)), ..under_way };
+                let failed = Switch {
+                    result: Some(Err(failure)),
+                    ..under_way
+                };
                 client.publish_if(&failed, Expected::At(offset)).await?.ok();
             }
             drop(daemon);
@@ -76,7 +92,15 @@ async fn round(client: &impl Client, cursor: &mut Cursor) -> nix_store::Result<(
         }
         Step::Confirm { system } => {
             let result = commit(&system, &observed.profile).await?;
-            read.publish(client, &Switch { host: host.clone(), system, result: Some(result) }).await
+            read.publish(
+                client,
+                &Switch {
+                    host: host.clone(),
+                    system,
+                    result: Some(result),
+                },
+            )
+            .await
         }
         Step::Revert => Ok(revert().await?),
         Step::Publish(switch) => read.publish(client, &switch).await,
@@ -95,7 +119,11 @@ async fn try_system(system: &str) -> locket::Result<Result<(), String>> {
     let unit = format!("--unit={TRIAL}");
     let after = format!("--on-active={}", CONFIRM.as_secs());
     let elapse = "--timer-property=RemainAfterElapse=no";
-    let started = output("systemd-run", &[&unit, &after, elapse, "--collect", BOOT, "test"]).await?;
+    let started = output(
+        "systemd-run",
+        &[&unit, &after, elapse, "--collect", BOOT, "test"],
+    )
+    .await?;
     if !started.success() {
         return Ok(Err(started.failure("trial not started")));
     }
@@ -143,7 +171,11 @@ async fn observe() -> nix_store::Result<Observed> {
     let revert = format!("{TRIAL}.service");
     let activation = format!("{ACTIVATION}.service");
     let property = "--property=Id,ActiveState,Result";
-    let shown = output("systemctl", &["show", property, &timer, &revert, &activation]).await?;
+    let shown = output(
+        "systemctl",
+        &["show", property, &timer, &revert, &activation],
+    )
+    .await?;
     let mut units = switch::units(&String::from_utf8_lossy(&shown.stdout));
     let mut unit = |name: &str| units.remove(name).unwrap_or(Unit::Inactive);
     Ok(Observed {

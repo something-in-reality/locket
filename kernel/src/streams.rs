@@ -71,7 +71,11 @@ impl<W> WriteConsumer<W> {
 }
 
 impl<W: AsyncWrite + Send + 'static> WriteConsumer<W> {
-    fn poll_flush(&mut self, cx: &mut Context<'_>, finish: bool) -> Poll<wasmtime::Result<StreamResult>> {
+    fn poll_flush(
+        &mut self,
+        cx: &mut Context<'_>,
+        finish: bool,
+    ) -> Poll<wasmtime::Result<StreamResult>> {
         match self.writer.as_mut().poll_flush(cx) {
             Poll::Ready(Ok(())) => {
                 self.flushing = false;
@@ -96,8 +100,8 @@ impl<D, W: AsyncWrite + Send + 'static> StreamConsumer<D> for WriteConsumer<W> {
     fn poll_consume(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
-        store: StoreContextMut<D>,
-        source: Source<u8>,
+        store: StoreContextMut<'_, D>,
+        source: Source<'_, u8>,
         finish: bool,
     ) -> Poll<wasmtime::Result<StreamResult>> {
         if self.flushing {
@@ -120,4 +124,3 @@ impl<D, W: AsyncWrite + Send + 'static> StreamConsumer<D> for WriteConsumer<W> {
         }
     }
 }
-

@@ -21,15 +21,21 @@ pub(crate) fn line(name: &str) -> Option<(String, Interface)> {
     if package.starts_with("wasi:") {
         return None;
     }
-    let interface = INTERFACES.into_iter().find(|known| known.as_str() == interface)?;
-    let major = version.split('.').next().filter(|major| !major.is_empty())?;
+    let interface = INTERFACES
+        .into_iter()
+        .find(|known| known.as_str() == interface)?;
+    let major = version
+        .split('.')
+        .next()
+        .filter(|major| !major.is_empty())?;
     Some((format!("{package}@{major}"), interface))
 }
 
 /// Returns whether `name` is the WASI interface `interface` at any version: whether
 /// `wasi:http/handler@0.3.0` is `wasi:http/handler`.
 pub(crate) fn is(name: &str, interface: &str) -> bool {
-    name.strip_prefix(interface).is_some_and(|version| version.starts_with('@'))
+    name.strip_prefix(interface)
+        .is_some_and(|version| version.starts_with('@'))
 }
 
 #[cfg(test)]
@@ -38,13 +44,18 @@ mod tests {
 
     #[test]
     fn a_line_is_its_package_by_major_version_and_its_interface() {
-        let line = |name| super::line(name);
-        assert_eq!(line("locket:blob/client@1.0.0"), Some(("locket:blob@1".into(), Interface::Client)));
+        assert_eq!(
+            line("locket:blob/client@1.0.0"),
+            Some(("locket:blob@1".into(), Interface::Client))
+        );
         assert_eq!(
             line("acme:proofs/producer@2.3.4"),
             Some(("acme:proofs@2".into(), Interface::Producer))
         );
-        assert_eq!(line("locket:log/handler@1.0.0"), Some(("locket:log@1".into(), Interface::Handler)));
+        assert_eq!(
+            line("locket:log/handler@1.0.0"),
+            Some(("locket:log@1".into(), Interface::Handler))
+        );
         for other in [
             "wasi:http/handler@0.3.0",
             "wasi:cli/run@0.3.0",

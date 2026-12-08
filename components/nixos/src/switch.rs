@@ -95,10 +95,20 @@ pub(crate) fn next(
     switch: Option<&Switch>,
     observed: &Observed,
 ) -> Step {
-    let Some(derivation) = declaration.hosts.get(host).and_then(|host| host.system.as_ref()) else {
+    let Some(derivation) = declaration
+        .hosts
+        .get(host)
+        .and_then(|host| host.system.as_ref())
+    else {
         return Step::Wait;
     };
-    let Some(Run { derivation: built, state: State::Built { outputs, closure, .. } }) = run else {
+    let Some(Run {
+        derivation: built,
+        state: State::Built {
+            outputs, closure, ..
+        },
+    }) = run
+    else {
         return Step::Wait;
     };
     let Some(system) = outputs.get(OUT).filter(|_| *built == derivation.path) else {
@@ -108,19 +118,31 @@ pub(crate) fn next(
         return Step::Poll;
     }
     let publish = |result| {
-        Step::Publish(Switch { host: host.to_owned(), system: system.clone(), result: Some(result) })
+        Step::Publish(Switch {
+            host: host.to_owned(),
+            system: system.clone(),
+            result: Some(result),
+        })
     };
     let running = observed.current == *system;
     let pending = observed.timer == Unit::Active;
-    match switch.filter(|switch| switch.system == *system).map(|switch| &switch.result) {
+    match switch
+        .filter(|switch| switch.system == *system)
+        .map(|switch| &switch.result)
+    {
         Some(Some(_)) => Step::Wait,
         None if running => publish(Ok(())),
         None if pending => Step::Poll,
-        None => Step::Try { system: system.clone(), closure: closure.clone() },
+        None => Step::Try {
+            system: system.clone(),
+            closure: closure.clone(),
+        },
         Some(None) => match (&observed.activation, pending) {
             (Unit::Failed(_), true) => Step::Revert,
             (Unit::Failed(result), false) => publish(Err(format!("activation failed: {result}"))),
-            (_, true) if running => Step::Confirm { system: system.clone() },
+            (_, true) if running => Step::Confirm {
+                system: system.clone(),
+            },
             (_, true) => Step::Poll,
             (_, false) if running && observed.profile == *system => publish(Ok(())),
             (_, false) if running => publish(Err("trial ended unconfirmed".into())),
@@ -138,7 +160,9 @@ pub(crate) fn units(shown: &str) -> BTreeMap<String, Unit> {
     let mut units = BTreeMap::new();
     for block in shown.split("\n\n") {
         let property = |name: &str| {
-            block.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
+            block
+                .lines()
+                .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
         };
         let Some(id) = property("Id") else {
             continue;
@@ -166,12 +190,25 @@ mod tests {
     const OLD: &str = "/nix/store/22222222222222222222222222222222-nixos-system-york";
 
     fn blob() -> Blob {
-        Blob { hash: Hash([1; 32]), size: 1, media_type: locket::nix::CLOSURE.to_owned() }
+        Blob {
+            hash: Hash([1; 32]),
+            size: 1,
+            media_type: locket::nix::CLOSURE.to_owned(),
+        }
     }
 
     fn declaration() -> Declaration {
-        let system = Derivation { path: DRV.into(), platform: Platform::X86_64Linux, closure: blob() };
-        let host = Host { id: [0; 32], platform: Platform::X86_64Linux, system: Some(system), machine: None };
+        let system = Derivation {
+            path: DRV.into(),
+            platform: Platform::X86_64Linux,
+            closure: blob(),
+        };
+        let host = Host {
+            id: [0; 32],
+            platform: Platform::X86_64Linux,
+            system: Some(system),
+            machine: None,
+        };
         Declaration {
             locket: "test".into(),
             hosts: BTreeMap::from([("york".into(), host)]),
@@ -187,11 +224,18 @@ mod tests {
             nars: Vec::new(),
             component: None,
         };
-        Run { derivation: DRV.into(), state }
+        Run {
+            derivation: DRV.into(),
+            state,
+        }
     }
 
     fn switch(result: Option<Result<(), String>>) -> Switch {
-        Switch { host: "york".into(), system: NEW.into(), result }
+        Switch {
+            host: "york".into(),
+            system: NEW.into(),
+            result,
+        }
     }
 
     /// Returns a host that runs and boots `OLD`, every unit inactive.
@@ -206,30 +250,73 @@ mod tests {
     }
 
     fn step(switch: Option<Switch>, observed: Observed) -> Step {
-        next(&declaration(), "york", Some(&built()), switch.as_ref(), &observed)
+        next(
+            &declaration(),
+            "york",
+            Some(&built()),
+            switch.as_ref(),
+            &observed,
+        )
     }
 
     // A system not yet built, or built for another derivation, waits; a built one is tried.
     #[test]
     fn built_system_is_tried() {
         assert_eq!(next(&declaration(), "york", None, None, &old()), Step::Wait);
-        let other = Run { derivation: "/nix/store/other.drv".into(), ..built() };
-        assert_eq!(next(&declaration(), "york", Some(&other), None, &old()), Step::Wait);
-        assert_eq!(next(&declaration(), "leeds", Some(&built()), None, &old()), Step::Wait);
-        assert_eq!(step(None, old()), Step::Try { system: NEW.into(), closure: blob() });
-        let earlier = Switch { system: OLD.into(), ..switch(Some(Ok(()))) };
-        assert_eq!(step(Some(earlier), old()), Step::Try { system: NEW.into(), closure: blob() });
+        let other = Run {
+            derivation: "/nix/store/other.drv".into(),
+            ..built()
+        };
+        assert_eq!(
+            next(&declaration(), "york", Some(&other), None, &old()),
+            Step::Wait
+        );
+        assert_eq!(
+            next(&declaration(), "leeds", Some(&built()), None, &old()),
+            Step::Wait
+        );
+        assert_eq!(
+            step(None, old()),
+            Step::Try {
+                system: NEW.into(),
+                closure: blob()
+            }
+        );
+        let earlier = Switch {
+            system: OLD.into(),
+            ..switch(Some(Ok(())))
+        };
+        assert_eq!(
+            step(Some(earlier), old()),
+            Step::Try {
+                system: NEW.into(),
+                closure: blob()
+            }
+        );
     }
 
     // A trial pending while the host runs the system is confirmed; while it runs another, the
     // round polls.
     #[test]
     fn running_system_on_trial_is_confirmed() {
-        let on_trial = Observed { current: NEW.into(), timer: Unit::Active, ..old() };
-        assert_eq!(step(Some(switch(None)), on_trial), Step::Confirm { system: NEW.into() });
-        let activating = Observed { timer: Unit::Active, ..old() };
+        let on_trial = Observed {
+            current: NEW.into(),
+            timer: Unit::Active,
+            ..old()
+        };
+        assert_eq!(
+            step(Some(switch(None)), on_trial),
+            Step::Confirm { system: NEW.into() }
+        );
+        let activating = Observed {
+            timer: Unit::Active,
+            ..old()
+        };
         assert_eq!(step(Some(switch(None)), activating.clone()), Step::Poll);
-        let running = Observed { activation: Unit::Active, ..activating };
+        let running = Observed {
+            activation: Unit::Active,
+            ..activating
+        };
         assert_eq!(step(Some(switch(None)), running), Step::Poll);
     }
 
@@ -243,9 +330,16 @@ mod tests {
             ..old()
         };
         assert_eq!(step(Some(switch(None)), failed.clone()), Step::Revert);
-        let reverting = Observed { revert: Unit::Active, ..failed.clone() };
+        let reverting = Observed {
+            revert: Unit::Active,
+            ..failed.clone()
+        };
         assert_eq!(step(Some(switch(None)), reverting), Step::Poll);
-        let reverted = Observed { current: OLD.into(), timer: Unit::Inactive, ..failed };
+        let reverted = Observed {
+            current: OLD.into(),
+            timer: Unit::Inactive,
+            ..failed
+        };
         assert_eq!(
             step(Some(switch(None)), reverted),
             Step::Publish(switch(Some(Err("activation failed: exit-code".into()))))
@@ -255,13 +349,25 @@ mod tests {
     // A switch under way whose trial ended: committed, it succeeded; reverted, or not, it failed.
     #[test]
     fn ended_trial_publishes_its_outcome() {
-        let committed = Observed { current: NEW.into(), profile: NEW.into(), ..old() };
-        assert_eq!(step(Some(switch(None)), committed), Step::Publish(switch(Some(Ok(())))));
+        let committed = Observed {
+            current: NEW.into(),
+            profile: NEW.into(),
+            ..old()
+        };
+        assert_eq!(
+            step(Some(switch(None)), committed),
+            Step::Publish(switch(Some(Ok(()))))
+        );
         assert_eq!(
             step(Some(switch(None)), old()),
-            Step::Publish(switch(Some(Err("not confirmed within 600s; reverted".into()))))
+            Step::Publish(switch(Some(Err(
+                "not confirmed within 600s; reverted".into()
+            ))))
         );
-        let stuck = Observed { current: NEW.into(), ..old() };
+        let stuck = Observed {
+            current: NEW.into(),
+            ..old()
+        };
         assert_eq!(
             step(Some(switch(None)), stuck),
             Step::Publish(switch(Some(Err("trial ended unconfirmed".into()))))
@@ -272,11 +378,20 @@ mod tests {
     // of it publishes that it does.
     #[test]
     fn decided_switch_is_not_tried_again() {
-        assert_eq!(step(Some(switch(Some(Err("reverted".into())))), old()), Step::Wait);
+        assert_eq!(
+            step(Some(switch(Some(Err("reverted".into())))), old()),
+            Step::Wait
+        );
         assert_eq!(step(Some(switch(Some(Ok(())))), old()), Step::Wait);
-        let running = Observed { current: NEW.into(), ..old() };
+        let running = Observed {
+            current: NEW.into(),
+            ..old()
+        };
         assert_eq!(step(None, running), Step::Publish(switch(Some(Ok(())))));
-        let pending = Observed { timer: Unit::Active, ..old() };
+        let pending = Observed {
+            timer: Unit::Active,
+            ..old()
+        };
         assert_eq!(step(None, pending), Step::Poll);
     }
 
@@ -289,7 +404,10 @@ mod tests {
         assert_eq!(
             units(shown),
             BTreeMap::from([
-                ("locket-switch.service".into(), Unit::Failed("exit-code".into())),
+                (
+                    "locket-switch.service".into(),
+                    Unit::Failed("exit-code".into())
+                ),
                 ("locket-trial.service".into(), Unit::Inactive),
                 ("locket-trial.timer".into(), Unit::Active),
             ])

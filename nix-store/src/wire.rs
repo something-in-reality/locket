@@ -170,7 +170,9 @@ mod tests {
     // A string is padded to eight bytes and reads back without the padding.
     #[test]
     fn string_is_padded_to_eight_bytes() {
-        let request = Request::new(Op::QueryPathInfo).string("/nix/store").strings(["", "ab"]);
+        let request = Request::new(Op::QueryPathInfo)
+            .string("/nix/store")
+            .strings(["", "ab"]);
         assert_eq!(
             hex::encode(request.into_bytes()),
             "1a00000000000000\
@@ -179,7 +181,10 @@ mod tests {
              0000000000000000\
              02000000000000006162000000000000"
         );
-        let encoded = Request::default().string("/nix/store").strings(["", "ab"]).into_bytes();
+        let encoded = Request::default()
+            .string("/nix/store")
+            .strings(["", "ab"])
+            .into_bytes();
         let mut reader = &encoded[..];
         block_on(async {
             assert_eq!(string(&mut reader).await.expect("a string"), "/nix/store");
@@ -203,7 +208,10 @@ mod tests {
         let mut written = Vec::new();
         let read = block_on(frames(&b"nar"[..], &mut written)).expect("frames");
         read.expect("the source reads whole");
-        assert_eq!(hex::encode(&written), "03000000000000006e61720000000000000000");
+        assert_eq!(
+            hex::encode(&written),
+            "03000000000000006e61720000000000000000"
+        );
 
         struct Lost;
         impl AsyncRead for Lost {
@@ -217,7 +225,13 @@ mod tests {
         }
         let mut written = Vec::new();
         let read = block_on(frames((&b"nar"[..]).chain(Lost), &mut written)).expect("frames");
-        assert_eq!(read.expect_err("the source's failure").kind(), io::ErrorKind::ConnectionReset);
-        assert_eq!(hex::encode(&written), "03000000000000006e61720000000000000000");
+        assert_eq!(
+            read.expect_err("the source's failure").kind(),
+            io::ErrorKind::ConnectionReset
+        );
+        assert_eq!(
+            hex::encode(&written),
+            "03000000000000006e61720000000000000000"
+        );
     }
 }

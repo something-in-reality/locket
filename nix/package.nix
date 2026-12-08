@@ -2,11 +2,12 @@
 # dependency-only build per target:
 #
 # - `components`: every crate under components/ built for wasm32-wasip3 in release, as
-#   `<name>/<name>.wasm` beside `<name>/world.wit`.
-# - `locket`: the `locket` command, which reads that directory from `LOCKET_COMPONENTS`, named
-#   at build time.
-# - `kernel`: the same binary with an empty `LOCKET_COMPONENTS`, which a host runs, so a host's
-#   closure holds no component.
+#   `<name>/component.wasm` beside `<name>/world.wit`; its output `examples` holds the examples
+#   under examples/, which the tests load.
+# - `locket`: the `locket` command, which reads that directory from `LOCKET_COMPONENTS` and the
+#   published base images from `LOCKET_IMAGES`, both named at build time.
+# - `kernel`: the same binary with both directories empty, which a host runs, so a host's closure
+#   holds no component and no image.
 # - `launcher`, on a Mac: the program launchd runs as the daemon `locket`.
 #
 # `workspace`, a module argument of each system, holds what checks.nix and dev.nix build with.
@@ -24,19 +25,39 @@
         pkgs: (inputs.rust-overlay.lib.mkRustBin { } pkgs).fromRustupToolchainFile ../rust-toolchain.toml;
       craneLib = (inputs.crane.mkLib pkgs).overrideToolchain toolchain;
 
-      version = (lib.importTOML ../Cargo.toml).workspace.package.version;
+      cargo = (lib.importTOML ../Cargo.toml).workspace;
+      inherit (cargo.package) version;
 
-      # The workspace's Cargo sources, its WIT, nextest's configuration, and the compiler messages
-      # its compile-fail tests expect; less the proofs and the launcher, which are not members.
+      # The workspace's members by path, each `<dir>/*` as the directories under `<dir>`.
+      members = lib.concatMap (
+        member:
+        let
+          dir = lib.removeSuffix "/*" member;
+        in
+        if dir == member then
+          [ member ]
+        else
+          map (name: "${dir}/${name}") (
+            lib.attrNames (lib.filterAttrs (_: type: type == "directory") (builtins.readDir (../. + "/${dir}")))
+          )
+      ) cargo.members;
+
+      # The workspace's Cargo sources, its WIT, nextest's configuration, the compile-fail tests'
+      # expected messages, and the fixtures: the crate `tests` and each member's `tests/`; less the
+      # proofs and the launcher, which are not members.
       src = lib.fileset.toSource {
         root = ../.;
         fileset =
           lib.fileset.difference
-            (lib.fileset.unions [
-              (craneLib.fileset.commonCargoSources ../.)
-              (lib.fileset.fileFilter (file: file.hasExt "wit" || file.hasExt "stderr") ../.)
-              ../.config
-            ])
+            (lib.fileset.unions (
+              [
+                (craneLib.fileset.commonCargoSources ../.)
+                (lib.fileset.fileFilter (file: file.hasExt "wit" || file.hasExt "stderr") ../.)
+                ../.config
+                ../tests
+              ]
+              ++ map (member: lib.fileset.maybeMissing (../. + "/${member}/tests")) members
+            ))
             (
               lib.fileset.unions [
                 (lib.fileset.maybeMissing ../proofs)
@@ -58,35 +79,57 @@
           CARGO_TARGET_WASM32_WASIP3_RUSTFLAGS = "-C target-feature=+simd128";
         };
 
-      # Each component's name, its directory's and its package's.
-      names = lib.attrNames (
-        lib.filterAttrs (_: type: type == "directory") (builtins.readDir ../components)
-      );
+      # The names of the members under `dir`, each its directory's and its package's.
+      under = dir: map (lib.removePrefix "${dir}/") (lib.filter (lib.hasPrefix "${dir}/") members);
+      componentNames = under "components";
+      exampleNames = under "examples";
+      # The file the release build writes for the package `name`.
+      built = name: "target/wasm32-wasip3/release/${lib.replaceStrings [ "-" ] [ "_" ] name}.wasm";
 
-      # The components' release build: each package version-qualified, as `log` alone is also a
-      # crate of the registry.
+      # The release build of the components and the examples, each package version-qualified, as
+      # `log` alone is also a crate of the registry.
       wasm = {
         inherit src version;
         pname = "locket-components";
         strictDeps = true;
         env = wasmEnv;
         buildPhaseCargoCommand = "cargoWithProfile build --locked --target wasm32-wasip3 ${
-          lib.concatMapStringsSep " " (name: "-p ${name}@${version}") names
+          lib.concatMapStringsSep " " (name: "-p ${name}@${version}") (componentNames ++ exampleNames)
         }";
         doCheck = false;
       };
 
+      # `out`: each component as `<name>/component.wasm` beside `<name>/world.wit`. `examples`: each
+      # example as the release build names it, which the tests load.
       components = craneLib.mkCargoDerivation (
         wasm
         // {
+          outputs = [
+            "out"
+            "examples"
+          ];
           cargoArtifacts = craneLib.buildDepsOnly wasm;
           doInstallCargoArtifacts = false;
-          installPhaseCommand = lib.concatMapStrings (name: ''
-            install -D -m 0444 target/wasm32-wasip3/release/${lib.replaceStrings [ "-" ] [ "_" ] name}.wasm \
-              $out/${name}/${name}.wasm
-            install -m 0444 components/${name}/world.wit $out/${name}/world.wit
-          '') names;
+          installPhaseCommand = ''
+            mkdir -p $out $examples
+            ${lib.concatMapStrings (name: ''
+              install -D -m 0444 ${built name} $out/${name}/component.wasm
+              install -m 0444 components/${name}/world.wit $out/${name}/world.wit
+            '') componentNames}
+            ${lib.concatMapStrings (name: ''
+              install -m 0444 ${built name} $examples/
+            '') exampleNames}
+          '';
         }
+      );
+
+      # The published base image of each Linux platform, `<system>.raw.zst`, from the flake's input
+      # `image-<system>`.
+      images = pkgs.linkFarm "locket-images" (
+        lib.mapAttrsToList (name: input: {
+          name = "${lib.removePrefix "image-" name}.raw.zst";
+          path = input.outPath;
+        }) (lib.filterAttrs (name: _: lib.hasPrefix "image-" name) inputs)
       );
 
       native = {
@@ -108,18 +151,17 @@
         }
       );
 
-      # The `locket` binary, reading its components from the directory `components`.
+      # The `locket` binary, reading its components and images from the directories `env` names.
       binary =
-        pname: components:
+        pname: env:
         craneLib.buildPackage (
           native
           // {
             inherit pname;
             cargoArtifacts = nativeDeps;
             cargoExtraArgs = "--locked -p locket-cli";
-            env = {
+            env = lib.mapAttrs (_: toString) env // {
               LOCKET_VERSION = version;
-              LOCKET_COMPONENTS = "${components}";
             };
             doCheck = false;
             meta = {
@@ -139,7 +181,8 @@
           native
           nativeDeps
           components
-          names
+          componentNames
+          built
           wasmEnv
           ;
         toolchain = toolchain pkgs;
@@ -147,8 +190,14 @@
 
       packages = rec {
         inherit components;
-        locket = binary "locket" components;
-        kernel = binary "locket-kernel" pkgs.emptyDirectory;
+        locket = binary "locket" {
+          LOCKET_COMPONENTS = components;
+          LOCKET_IMAGES = images;
+        };
+        kernel = binary "locket-kernel" {
+          LOCKET_COMPONENTS = pkgs.emptyDirectory;
+          LOCKET_IMAGES = pkgs.emptyDirectory;
+        };
         default = locket;
       }
       // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {

@@ -313,7 +313,8 @@ impl Store {
         Ok(newest(&keys, &events, topic, key)?.map(|(offset, entry)| entry.record(offset)))
     }
 
-    /// Returns the newest event of each key after `after`, at most `limit`.
+    /// Returns the newest event of each key after `after` that holds one, at most `limit`: a key
+    /// whose newest event removes it is skipped.
     fn list(
         &self,
         principal: &Principal,
@@ -328,13 +329,19 @@ impl Store {
             Bound::Excluded((topic, after))
         });
         let mut records = Vec::new();
-        for item in keys.range((start, Bound::Unbounded))?.take(limit as usize) {
+        for item in keys.range((start, Bound::Unbounded))? {
+            if records.len() == limit as usize {
+                break;
+            }
             let (key, offset) = item?;
             if key.value().0 != topic {
                 break;
             }
             let offset = offset.value();
-            records.push(stored(&events, offset)?.record(offset));
+            let entry = stored(&events, offset)?;
+            if entry.value.is_some() {
+                records.push(entry.record(offset));
+            }
         }
         Ok(records)
     }
@@ -859,7 +866,8 @@ mod tests {
         assert_eq!(put(&store, &Principal::Operator, NOTES, "two", "2"), 1);
     }
 
-    // `Get` returns a key's newest event, a removal included; `List` each key's, in key order.
+    // `Get` returns a key's newest event, a removal included; `List` the newest event of each key
+    // that holds one, in key order, a removed key neither returned nor counted.
     #[test]
     fn keys_hold_their_newest_event() {
         let (_directory, store) = store();
@@ -869,6 +877,7 @@ mod tests {
         put(&store, &operator, NOTES, "b", "3");
         put(&store, &operator, "test:other@1", "c", "4");
         answer(&store, &operator, &append(NOTES, "a", None, &[]));
+        put(&store, &operator, NOTES, "c", "5");
 
         let get = |key: &str| {
             let request = R::Get { topic: NOTES.into(), key: encode(key) };
@@ -885,10 +894,12 @@ mod tests {
             let request = R::List { topic: NOTES.into(), after: after.map(encode), limit };
             offsets(answer(&store, &operator, &request))
         };
-        assert_eq!(list(None, 10), [4, 2]);
-        assert_eq!(list(None, 1), [4]);
-        assert_eq!(list(Some("a"), 10), [2]);
-        assert_eq!(list(Some("b"), 10), Vec::<u64>::new());
+        assert_eq!(list(None, 10), [2, 5]);
+        assert_eq!(list(None, 1), [2]);
+        assert_eq!(list(Some("a"), 10), [2, 5]);
+        assert_eq!(list(Some("b"), 10), [5]);
+        assert_eq!(list(Some("c"), 10), Vec::<u64>::new());
+        assert_eq!(list(None, 0), Vec::<u64>::new());
     }
 
     // An append happens only where its key's newest event is as expected.

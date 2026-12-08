@@ -50,6 +50,10 @@ Use these words and no others for these things.
 |---|---|
 | `locket/` | The contract: `Principal`, `Error`, `Request`, `Event`, `Client`, the WIT, and a module of types for each of locket's own packages |
 | `macros/` | `component!`: a crate's `world.wit` as Rust |
+| `world/` | A `world.wit` parsed into its lines |
+| `manifest/` | `locket.toml` as types |
+| `provider/` | What the provider components share: the plan's diff, JSON over `wasi:http`, the image |
+| `nix-store/` | The nix daemon's protocol over any byte stream, NARs and closures |
 | `kernel/` | The kernel as a library: wasmtime, WASI under grants, the wire, admission, `proc`, and the test locket behind `test-utils` |
 | `identity/` | The root key and what derives from it: seeds, sealing, tokens |
 | `components/<name>/` | One component: `world.wit`, `src/lib.rs` |

@@ -15,10 +15,10 @@ mod claim;
 
 use std::collections::BTreeMap;
 
+use locket::Client;
 use locket::declaration::Declaration;
 use locket::log::Expected;
 use locket::nix::{Run, State};
-use locket::Client;
 use nix_store::reconcile::{self, Cursor};
 
 locket::component! {
@@ -27,7 +27,10 @@ locket::component! {
 
 /// Realises the derivations the newest declaration states, for as long as the component runs.
 async fn run() -> Result<(), ()> {
-    match reconcile::run("nix", async |cursor: &mut Cursor| round(&WORLD, cursor).await).await {}
+    match reconcile::run("nix", async |cursor: &mut Cursor| {
+        round(&WORLD, cursor).await
+    })
+    .await {}
 }
 
 /// Claims and realises the next derivation, or waits for the log to change where there is none.
@@ -47,15 +50,28 @@ async fn round(client: &impl Client, cursor: &mut Cursor) -> nix_store::Result<(
         return cursor.changed(client).await;
     };
     let path = claim.derivation.path.clone();
-    let building = Run { derivation: path.clone(), state: State::Building { host: host.clone() } };
+    let building = Run {
+        derivation: path.clone(),
+        state: State::Building { host: host.clone() },
+    };
     let Ok(claimed) = client.publish_if(&building, claim.expected).await? else {
         return Ok(());
     };
     let mut daemon = nix_store::proc::daemon().await?;
     let state = build::realise(client, &mut daemon, &host, &claim.derivation).await?;
-    let outcome = Run { derivation: path, state };
-    if client.publish_if(&outcome, Expected::At(claimed)).await?.is_err() {
-        eprintln!("nix: outcome of `{}` not published: its claim was taken over", outcome.derivation);
+    let outcome = Run {
+        derivation: path,
+        state,
+    };
+    if client
+        .publish_if(&outcome, Expected::At(claimed))
+        .await?
+        .is_err()
+    {
+        eprintln!(
+            "nix: outcome of `{}` not published: its claim was taken over",
+            outcome.derivation
+        );
     }
     Ok(())
 }

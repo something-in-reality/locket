@@ -2,7 +2,8 @@
 # The tree's one type check. Nothing else runs cargo while code is being written.
 #
 #   nix/check run          Checks the tree whenever a source changes, for as long as it runs: the
-#                          workspace for this machine, then every component for wasm32-wasip3.
+#                          workspace for this machine, then every component and example for
+#                          wasm32-wasip3.
 #                          Each round replaces target/check/log.
 #   nix/check [<path>...]  Waits for a round that started after the call, then prints its
 #                          diagnostics under the paths, or all of them. Exits 1 if it printed any
@@ -19,10 +20,10 @@ sources() {
     --exec-batch stat --format '%Y %n' | sort | sha256sum
 }
 
-# Prints the version-qualified name of each component's package: `log@1.0.0` is the workspace's
-# `log`, where `log` alone is also a crate of the registry.
+# Prints the version-qualified name of each component's and example's package: `log@1.0.0` is the
+# workspace's `log`, where `log` alone is also a crate of the registry.
 components() {
-  for manifest in components/*/Cargo.toml; do
+  for manifest in components/*/Cargo.toml examples/*/Cargo.toml; do
     [ -e "$manifest" ] && printf -- '-p %s@1.0.0 ' "$(basename "$(dirname "$manifest")")"
   done
 }

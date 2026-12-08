@@ -36,9 +36,10 @@ const ACTIVATE: &str = "/nix/var/nix/profiles/system/activate";
 /// Switches the Mac to the system the newest declaration states, for as long as the component
 /// runs.
 async fn run() -> Result<(), ()> {
-    match reconcile::run("nix-darwin", async |cursor: &mut Cursor| round(&WORLD, cursor).await)
-        .await
-    {}
+    match reconcile::run("nix-darwin", async |cursor: &mut Cursor| {
+        round(&WORLD, cursor).await
+    })
+    .await {}
 }
 
 /// Takes the next step toward the declared system.
@@ -48,20 +49,42 @@ async fn round(client: &impl Client, cursor: &mut Cursor) -> nix_store::Result<(
     };
     let current = output("readlink", &["-f", CURRENT]).await?;
     let current = String::from_utf8_lossy(&current.stdout);
-    let Switching { host, declaration, run, switch, .. } = &read;
-    match switch::next(declaration, host, run.as_ref(), switch.as_ref(), current.trim_end()) {
+    let Switching {
+        host,
+        declaration,
+        run,
+        switch,
+        ..
+    } = &read;
+    match switch::next(
+        declaration,
+        host,
+        run.as_ref(),
+        switch.as_ref(),
+        current.trim_end(),
+    ) {
         Step::Wait => cursor.changed(client).await,
         Step::Switch { system, closure } => {
             let mut daemon = nix_store::proc::daemon().await?;
             nix_store::blob::install(client, &mut daemon, &closure).await?;
-            let under_way = Switch { host: host.clone(), system: system.clone(), result: None };
+            let under_way = Switch {
+                host: host.clone(),
+                system: system.clone(),
+                result: None,
+            };
             let Ok(offset) = client.publish_if(&under_way, read.expected).await? else {
                 return Ok(());
             };
             let result = activate(&system).await?;
             drop(daemon);
-            let switched = Switch { result: Some(result), ..under_way };
-            client.publish_if(&switched, Expected::At(offset)).await?.ok();
+            let switched = Switch {
+                result: Some(result),
+                ..under_way
+            };
+            client
+                .publish_if(&switched, Expected::At(offset))
+                .await?
+                .ok();
             Ok(())
         }
         Step::Publish(switch) => read.publish(client, &switch).await,

@@ -118,7 +118,10 @@ impl HostWithStore<State> for HasProc {
     ) -> wasmtime::Result<Ran> {
         let (granted, proc) = accessor.with(|mut access| {
             let state = access.get();
-            (state.programs.contains(&command.program), state.proc.clone())
+            (
+                state.programs.contains(&command.program),
+                state.proc.clone(),
+            )
         });
         if !granted {
             stdin.close_with(accessor)?;
@@ -136,7 +139,9 @@ impl HostWithStore<State> for HasProc {
             Ok(process) => process,
             Err(error) => {
                 stdin.close_with(accessor)?;
-                return Ok(Err(bindings::Error::Reject(format!("`{program}`: {error}"))));
+                return Ok(Err(bindings::Error::Reject(format!(
+                    "`{program}`: {error}"
+                ))));
             }
         };
         accessor.with(|mut store| {

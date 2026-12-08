@@ -39,14 +39,23 @@ pub(crate) struct Claim {
 /// Returns each derivation `declaration` states, once, in the order of their paths: each host's
 /// system and each component built from a derivation.
 pub(crate) fn derivations(declaration: &Declaration) -> Vec<&Derivation> {
-    let systems = declaration.hosts.values().filter_map(|host| host.system.as_ref());
-    let components = declaration.components.values().filter_map(|component| match &component.source {
-        Source::Derivation(derivation) => Some(derivation),
-        Source::Blob(_) => None,
-    });
+    let systems = declaration
+        .hosts
+        .values()
+        .filter_map(|host| host.system.as_ref());
+    let components =
+        declaration
+            .components
+            .values()
+            .filter_map(|component| match &component.source {
+                Source::Derivation(derivation) => Some(derivation),
+                Source::Blob(_) => None,
+            });
     let mut seen = BTreeSet::new();
-    let mut derivations: Vec<&Derivation> =
-        systems.chain(components).filter(|derivation| seen.insert(&derivation.path)).collect();
+    let mut derivations: Vec<&Derivation> = systems
+        .chain(components)
+        .filter(|derivation| seen.insert(&derivation.path))
+        .collect();
     derivations.sort_by(|a, b| a.path.cmp(&b.path));
     derivations
 }
@@ -67,22 +76,41 @@ pub(crate) fn next(
         !declaration.hosts.contains_key(by)
             || now.saturating_sub(record.time) > STALE.as_nanos() as u64
     };
-    let claims = derivations(declaration).into_iter().filter(|derivation| derivation.platform == platform);
+    let claims = derivations(declaration)
+        .into_iter()
+        .filter(|derivation| derivation.platform == platform);
     let claims = claims.filter_map(|derivation| {
         let record = runs.get(&derivation.path);
-        let (own, expected) = match record.and_then(|record| Some((record, record.value.as_ref()?))) {
+        let (own, expected) = match record.and_then(|record| Some((record, record.value.as_ref()?)))
+        {
             None => (false, Expected::Absent),
-            Some((record, Run { state: State::Building { host: by }, .. })) if by == host => {
-                (true, Expected::At(record.offset))
-            }
-            Some((record, Run { state: State::Building { host: by }, .. })) if stale(record, by) => {
-                (false, Expected::At(record.offset))
-            }
+            Some((
+                record,
+                Run {
+                    state: State::Building { host: by },
+                    ..
+                },
+            )) if by == host => (true, Expected::At(record.offset)),
+            Some((
+                record,
+                Run {
+                    state: State::Building { host: by },
+                    ..
+                },
+            )) if stale(record, by) => (false, Expected::At(record.offset)),
             Some(_) => return None,
         };
-        Some((!own, Claim { derivation: derivation.clone(), expected }))
+        Some((
+            !own,
+            Claim {
+                derivation: derivation.clone(),
+                expected,
+            },
+        ))
     });
-    claims.min_by_key(|(other, _)| *other).map(|(_, claim)| claim)
+    claims
+        .min_by_key(|(other, _)| *other)
+        .map(|(_, claim)| claim)
 }
 
 #[cfg(test)]
@@ -97,7 +125,11 @@ mod tests {
     const HOUR: u64 = 3_600_000_000_000;
 
     fn blob() -> Blob {
-        Blob { hash: Hash([0; 32]), size: 1, media_type: locket::nix::EXPORT.to_owned() }
+        Blob {
+            hash: Hash([0; 32]),
+            size: 1,
+            media_type: locket::nix::EXPORT.to_owned(),
+        }
     }
 
     fn derivation(name: &str, platform: Platform) -> Derivation {
@@ -109,7 +141,12 @@ mod tests {
     }
 
     fn host(platform: Platform, system: Option<Derivation>) -> Host {
-        Host { id: [0; 32], platform, system, machine: None }
+        Host {
+            id: [0; 32],
+            platform,
+            system,
+            machine: None,
+        }
     }
 
     /// Returns a declaration of the builders `exeter` and `mac`, the host `york` whose system is
@@ -129,8 +166,17 @@ mod tests {
         Declaration {
             locket: "test".into(),
             hosts: BTreeMap::from([
-                ("exeter".into(), host(linux, Some(derivation("exeter", linux)))),
-                ("mac".into(), host(Platform::Aarch64Darwin, Some(derivation("mac", Platform::Aarch64Darwin)))),
+                (
+                    "exeter".into(),
+                    host(linux, Some(derivation("exeter", linux))),
+                ),
+                (
+                    "mac".into(),
+                    host(
+                        Platform::Aarch64Darwin,
+                        Some(derivation("mac", Platform::Aarch64Darwin)),
+                    ),
+                ),
                 ("york".into(), host(linux, Some(derivation("york", linux)))),
             ]),
             components: BTreeMap::from([("app".into(), app)]),
@@ -140,9 +186,21 @@ mod tests {
 
     fn record(name: &str, offset: u64, time: u64, state: State) -> (String, Record<Run>) {
         let path = derivation(name, Platform::X86_64Linux).path;
-        let run = Run { derivation: path.clone(), state };
+        let run = Run {
+            derivation: path.clone(),
+            state,
+        };
         let author = Principal::Host("exeter".into());
-        (path.clone(), Record { offset, time, author, key: path, value: Some(run) })
+        (
+            path.clone(),
+            Record {
+                offset,
+                time,
+                author,
+                key: path,
+                value: Some(run),
+            },
+        )
     }
 
     fn building(host: &str) -> State {
@@ -152,7 +210,11 @@ mod tests {
     fn claimed(runs: &[(String, Record<Run>)], host: &str, now: u64) -> Option<(String, Expected)> {
         let runs: BTreeMap<_, _> = runs.iter().cloned().collect();
         let claim = next(&declaration(), host, &runs, now)?;
-        let name = claim.derivation.path.rsplit_once('-').map(|(_, name)| name.to_owned());
+        let name = claim
+            .derivation
+            .path
+            .rsplit_once('-')
+            .map(|(_, name)| name.to_owned());
         Some((name.expect("a named derivation"), claim.expected))
     }
 
@@ -160,10 +222,27 @@ mod tests {
     // paths, each where its key holds none; a builder of another platform claims its own.
     #[test]
     fn unclaimed_derivations_of_the_platform_are_claimed_in_order() {
-        assert_eq!(claimed(&[], "exeter", HOUR), Some(("app.drv".into(), Expected::Absent)));
-        let runs = [record("app", 4, HOUR, State::Failed { host: "exeter".into(), reason: "1".into() })];
-        assert_eq!(claimed(&runs, "exeter", HOUR), Some(("exeter.drv".into(), Expected::Absent)));
-        assert_eq!(claimed(&[], "mac", HOUR), Some(("mac.drv".into(), Expected::Absent)));
+        assert_eq!(
+            claimed(&[], "exeter", HOUR),
+            Some(("app.drv".into(), Expected::Absent))
+        );
+        let runs = [record(
+            "app",
+            4,
+            HOUR,
+            State::Failed {
+                host: "exeter".into(),
+                reason: "1".into(),
+            },
+        )];
+        assert_eq!(
+            claimed(&runs, "exeter", HOUR),
+            Some(("exeter.drv".into(), Expected::Absent))
+        );
+        assert_eq!(
+            claimed(&[], "mac", HOUR),
+            Some(("mac.drv".into(), Expected::Absent))
+        );
         assert_eq!(claimed(&[], "unknown", HOUR), None);
     }
 
@@ -171,10 +250,22 @@ mod tests {
     // builder's claim is left while it is fresh.
     #[test]
     fn own_claim_is_taken_over_first() {
-        let runs = [record("york", 7, HOUR, building("exeter")), record("app", 8, HOUR, building("york"))];
-        assert_eq!(claimed(&runs, "exeter", HOUR), Some(("york.drv".into(), Expected::At(7))));
-        let runs = [record("app", 8, HOUR, building("york")), record("exeter", 9, HOUR, building("york"))];
-        assert_eq!(claimed(&runs, "exeter", 2 * HOUR), Some(("york.drv".into(), Expected::Absent)));
+        let runs = [
+            record("york", 7, HOUR, building("exeter")),
+            record("app", 8, HOUR, building("york")),
+        ];
+        assert_eq!(
+            claimed(&runs, "exeter", HOUR),
+            Some(("york.drv".into(), Expected::At(7)))
+        );
+        let runs = [
+            record("app", 8, HOUR, building("york")),
+            record("exeter", 9, HOUR, building("york")),
+        ];
+        assert_eq!(
+            claimed(&runs, "exeter", 2 * HOUR),
+            Some(("york.drv".into(), Expected::Absent))
+        );
     }
 
     // Another builder's claim is taken over once it is older than `STALE`, or once its host is
@@ -204,8 +295,15 @@ mod tests {
             nars: Vec::new(),
             component: None,
         };
-        let failed = State::Failed { host: "exeter".into(), reason: "exit 1".into() };
-        let runs = [record("app", 1, 0, built.clone()), record("exeter", 2, 0, failed), record("york", 3, 0, built)];
+        let failed = State::Failed {
+            host: "exeter".into(),
+            reason: "exit 1".into(),
+        };
+        let runs = [
+            record("app", 1, 0, built.clone()),
+            record("exeter", 2, 0, failed),
+            record("york", 3, 0, built),
+        ];
         assert_eq!(claimed(&runs, "exeter", 100 * HOUR), None);
     }
 
@@ -215,7 +313,10 @@ mod tests {
         let mut declaration = declaration();
         let york = declaration.hosts["york"].clone();
         declaration.hosts.insert("leeds".into(), york);
-        let paths: Vec<&str> = derivations(&declaration).iter().map(|d| d.path.as_str()).collect();
+        let paths: Vec<&str> = derivations(&declaration)
+            .iter()
+            .map(|d| d.path.as_str())
+            .collect();
         assert_eq!(paths.len(), 4);
         assert!(paths.is_sorted());
     }

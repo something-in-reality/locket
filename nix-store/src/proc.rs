@@ -88,14 +88,21 @@ pub async fn output(program: &str, arguments: &[&str]) -> locket::Result<Output>
     drop(input);
     let child = locket::proc::run(command(program, arguments), stdin).await?;
     let (stdout, stderr) = futures::join!(child.stdout.collect(), child.stderr.collect());
-    Ok(Output { status: child.status.await, stdout, stderr })
+    Ok(Output {
+        status: child.status.await,
+        stdout,
+        stderr,
+    })
 }
 
 /// Returns the command that runs `program` with `arguments`.
 fn command(program: &str, arguments: &[&str]) -> Command {
     Command {
         program: program.to_owned(),
-        arguments: arguments.iter().map(|&argument| argument.to_owned()).collect(),
+        arguments: arguments
+            .iter()
+            .map(|&argument| argument.to_owned())
+            .collect(),
         environment: Vec::new(),
         directory: None,
     }
@@ -127,7 +134,11 @@ enum ReadState {
 impl Reader {
     /// Returns a reader of `stream`.
     pub fn new(stream: StreamReader<u8>) -> Reader {
-        Reader { state: ReadState::Idle(stream), buffer: Vec::new(), position: 0 }
+        Reader {
+            state: ReadState::Idle(stream),
+            buffer: Vec::new(),
+            position: 0,
+        }
     }
 }
 
@@ -173,7 +184,9 @@ impl AsyncRead for Reader {
 
 impl fmt::Debug for Reader {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Reader").field("buffered", &(self.buffer.len() - self.position)).finish()
+        f.debug_struct("Reader")
+            .field("buffered", &(self.buffer.len() - self.position))
+            .finish()
     }
 }
 
@@ -193,7 +206,9 @@ enum WriteState {
 impl Writer {
     /// Returns a writer to `stream`.
     pub fn new(stream: StreamWriter<u8>) -> Writer {
-        Writer { state: WriteState::Idle(stream) }
+        Writer {
+            state: WriteState::Idle(stream),
+        }
     }
 
     /// Completes the write under way, if any.

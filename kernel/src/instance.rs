@@ -42,7 +42,9 @@ pub(crate) struct Backoff {
 impl Backoff {
     /// Returns the backoff of no failure yet.
     pub(crate) fn new() -> Backoff {
-        Backoff { next: Duration::from_secs(1) }
+        Backoff {
+            next: Duration::from_secs(1),
+        }
     }
 
     /// Returns the wait after one more failure.
@@ -68,7 +70,10 @@ enum Job {
         reply: oneshot::Sender<Result<Vec<u8>>>,
     },
     /// A request on the export `wasi:http/handler`.
-    Http { request: HttpRequest, reply: oneshot::Sender<HttpResponse> },
+    Http {
+        request: HttpRequest,
+        reply: oneshot::Sender<HttpResponse>,
+    },
 }
 
 /// The sending side of a component's requests.
@@ -87,7 +92,12 @@ impl Jobs {
         bytes: Vec<u8>,
     ) -> Result<Vec<u8>> {
         let (reply, response) = oneshot::channel();
-        let job = Job::Request { principal, package, bytes, reply };
+        let job = Job::Request {
+            principal,
+            package,
+            bytes,
+            reply,
+        };
         if self.jobs.send(job).is_err() {
             return Err(Error::Retry(format!("`{}` stopped", self.name)));
         }
@@ -101,7 +111,9 @@ impl Jobs {
         if self.jobs.send(Job::Http { request, reply }).is_err() {
             return web::status(http::StatusCode::SERVICE_UNAVAILABLE);
         }
-        response.await.unwrap_or_else(|_| web::status(http::StatusCode::SERVICE_UNAVAILABLE))
+        response
+            .await
+            .unwrap_or_else(|_| web::status(http::StatusCode::SERVICE_UNAVAILABLE))
     }
 }
 
@@ -168,7 +180,10 @@ impl Slot {
         };
         Slot {
             component,
-            jobs: Jobs { name: name.into(), jobs },
+            jobs: Jobs {
+                name: name.into(),
+                jobs,
+            },
             shown,
             task: tokio::spawn(task.supervise()),
         }
@@ -187,7 +202,11 @@ impl Slot {
     /// Returns its status, as the component `name`.
     pub(crate) fn status(&self, name: &str) -> kernel::Component {
         let shown = lock(&self.shown.0).clone();
-        kernel::Component { name: name.to_owned(), hash: shown.hash, state: shown.state }
+        kernel::Component {
+            name: name.to_owned(),
+            hash: shown.hash,
+            state: shown.state,
+        }
     }
 }
 
@@ -220,7 +239,8 @@ impl Exports {
 }
 
 /// The export `handle` of a package's `handler`.
-type Handle = TypedFunc<(bindings::Principal, Vec<u8>), (std::result::Result<Vec<u8>, bindings::Error>,)>;
+type Handle =
+    TypedFunc<(bindings::Principal, Vec<u8>), (std::result::Result<Vec<u8>, bindings::Error>,)>;
 
 /// The export `run` of `wasi:cli/run`.
 type Run = TypedFunc<(), (std::result::Result<(), ()>,)>;
@@ -305,7 +325,11 @@ impl Task {
 
     /// Obtains, compiles and links the component.
     fn load(&self) -> impl Future<Output = std::result::Result<Loaded, String>> + use<> {
-        let (inner, source, shown) = (self.inner.clone(), self.component.source.clone(), self.shown.clone());
+        let (inner, source, shown) = (
+            self.inner.clone(),
+            self.component.source.clone(),
+            self.shown.clone(),
+        );
         let name = self.name.clone();
         async move {
             let wasm = obtain(&inner, &source, &shown).await;
@@ -320,14 +344,26 @@ impl Task {
             let pre = linker
                 .instantiate_pre(&component)
                 .map_err(|error| format!("linking failed: {error:#}"))?;
-            Ok(Loaded { pre, exports: Exports::of(&component) })
+            Ok(Loaded {
+                pre,
+                exports: Exports::of(&component),
+            })
         }
     }
 
     /// Runs the `generation`th instance until it traps, or until the slot is dropped.
     async fn run(&mut self, loaded: &Loaded, generation: u64) -> std::result::Result<(), String> {
-        let inner = self.inner.upgrade().ok_or_else(|| "kernel stopped".to_owned())?;
-        let state = State::new(&inner, &self.declaration, &self.name, &self.component, generation)?;
+        let inner = self
+            .inner
+            .upgrade()
+            .ok_or_else(|| "kernel stopped".to_owned())?;
+        let state = State::new(
+            &inner,
+            &self.declaration,
+            &self.name,
+            &self.component,
+            generation,
+        )?;
         drop(inner);
         let mut store = Store::new(runtime::engine(), state);
         store.limiter(|state| &mut state.memory);
@@ -340,7 +376,9 @@ impl Task {
             .map_err(|error| format!("exports: {error:#}"))?;
         self.shown.set(kernel::State::Running);
         let (name, jobs) = (&self.name, &mut self.jobs);
-        let served = store.run_concurrent(async |accessor| serve(accessor, name, &funcs, jobs).await).await;
+        let served = store
+            .run_concurrent(async |accessor| serve(accessor, name, &funcs, jobs).await)
+            .await;
         match served {
             Ok(Ok(())) => Ok(()),
             Ok(Err(error)) | Err(error) => Err(format!("{error:#}")),
@@ -358,12 +396,21 @@ fn funcs(
     for (package, name) in &exports.handlers {
         handlers.insert(package.clone(), func(instance, store, name, "handle")?);
     }
-    let run = exports.run.as_deref().map(|name| func(instance, store, name, "run")).transpose()?;
-    let http = match exports.http {
-        true => Some(Arc::new(Proxy::P3(Service::new(&mut *store, instance)?))),
-        false => None,
+    let run = exports
+        .run
+        .as_deref()
+        .map(|name| func(instance, store, name, "run"))
+        .transpose()?;
+    let http = if exports.http {
+        Some(Arc::new(Proxy::P3(Service::new(&mut *store, instance)?)))
+    } else {
+        None
     };
-    Ok(Funcs { handlers, run, http })
+    Ok(Funcs {
+        handlers,
+        run,
+        http,
+    })
 }
 
 /// Returns the function `name` of the instance `interface` exports.
@@ -465,7 +512,12 @@ async fn obtain(inner: &Weak<Inner>, source: &Source, shown: &Shared) -> Option<
         Source::Blob(blob) => blob.clone(),
         Source::Derivation(derivation) => built(inner, &derivation.path, shown).await?,
     };
-    let path = inner.upgrade()?.directories.cache.join("components").join(format!("{}.wasm", blob.hash));
+    let path = inner
+        .upgrade()?
+        .directories
+        .cache
+        .join("components")
+        .join(format!("{}.wasm", blob.hash));
     if let Ok(wasm) = tokio::fs::read(&path).await
         && Hash::of(&wasm) == blob.hash
     {
@@ -474,7 +526,8 @@ async fn obtain(inner: &Weak<Inner>, source: &Source, shown: &Shared) -> Option<
     let mut backoff = Backoff::new();
     loop {
         shown.set(kernel::State::Waiting(format!("blob {}", blob.hash)));
-        match fetch(&inner.upgrade()?, &blob).await {
+        let strong = inner.upgrade()?;
+        match fetch(&strong, &blob).await {
             Ok(wasm) => {
                 let written = write(path, wasm.clone()).await;
                 if let Err(error) = written {
@@ -483,7 +536,10 @@ async fn obtain(inner: &Weak<Inner>, source: &Source, shown: &Shared) -> Option<
                 return Some((blob.hash, wasm));
             }
             Err(error) => {
-                shown.set(kernel::State::Waiting(format!("blob {}: {error}", blob.hash)));
+                shown.set(kernel::State::Waiting(format!(
+                    "blob {}: {error}",
+                    blob.hash
+                )));
                 tokio::time::sleep(backoff.next()).await;
             }
         }
@@ -511,39 +567,56 @@ async fn write(path: std::path::PathBuf, bytes: Vec<u8>) -> std::io::Result<()> 
 /// Returns `None` once the kernel stops.
 async fn built(inner: &Weak<Inner>, path: &str, shown: &Shared) -> Option<Blob> {
     let mut backoff = Backoff::new();
-    let mut after = None;
+    // `None` until the derivation's newest run is read; then the offset the topic is watched
+    // after, `None` for its start.
+    let mut after: Option<Option<u64>> = None;
     shown.set(kernel::State::Waiting(format!("build of `{path}`")));
     loop {
-        let kernel = inner.upgrade()?;
+        let strong = inner.upgrade()?;
         let read = match after {
-            None => Own(&kernel).get::<nix::Run>(&path.to_owned()).await.map(|run| {
-                Vec::from_iter(run)
-            }),
-            Some(_) => Own(&kernel).watch::<nix::Run>(after, 64).await,
+            None => Own(&strong)
+                .get::<nix::Run>(&path.to_owned())
+                .await
+                .map(|run| run.into_iter().collect()),
+            Some(after) => Own(&strong).watch::<nix::Run>(after, 64).await,
         };
-        drop(kernel);
-        let records = match read {
+        drop(strong);
+        let records: Vec<_> = match read {
             Ok(records) => records,
             Err(error) => {
-                shown.set(kernel::State::Waiting(format!("build of `{path}`: {error}")));
+                let reason = format!("build of `{path}`: {error}");
+                shown.set(kernel::State::Waiting(reason));
                 tokio::time::sleep(backoff.next()).await;
                 continue;
             }
         };
         backoff.reset();
-        // Without a record of the derivation, watch the topic from its newest event on.
-        after = Some(records.last().map_or(after.unwrap_or(0), |record| record.offset));
+        after = Some(
+            records
+                .last()
+                .map(|record| record.offset)
+                .or(after.flatten()),
+        );
         let runs = records.into_iter().filter(|record| record.key == path);
-        let Some(run) = runs.filter_map(|record| record.value).last() else {
+        let Some(run) = runs.filter_map(|record| record.value).next_back() else {
             continue;
         };
         match run.state {
-            nix::State::Built { component: Some(blob), .. } => return Some(blob),
-            nix::State::Built { component: None, .. } => {
-                shown.set(kernel::State::Waiting(format!("`{path}` builds no component")));
+            nix::State::Built {
+                component: Some(blob),
+                ..
+            } => return Some(blob),
+            nix::State::Built {
+                component: None, ..
+            } => {
+                shown.set(kernel::State::Waiting(format!(
+                    "`{path}` builds no component"
+                )));
             }
             nix::State::Building { host } => {
-                shown.set(kernel::State::Waiting(format!("build of `{path}` on `{host}`")));
+                shown.set(kernel::State::Waiting(format!(
+                    "build of `{path}` on `{host}`"
+                )));
             }
             nix::State::Failed { host, reason } => {
                 let reason = format!("build of `{path}` failed on `{host}`: {reason}");

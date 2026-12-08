@@ -7,14 +7,14 @@ use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
 use ed25519_dalek::SigningKey;
-use iroh_base::{EndpointId, SecretKey, Signature};
+use iroh_base::SecretKey;
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result, Words};
 #[cfg(unix)]
 use crate::file;
-use crate::id::{self, Id};
-use crate::level::{Component, Host, Level, Locket, Parent, Root};
+use crate::id::Id;
+use crate::level::{Component, Host, Level, Parent, Root};
 use crate::name::Name;
 use crate::sealed::Sealed;
 
@@ -232,34 +232,11 @@ impl<L: Parent> Seed<L> {
     }
 }
 
-impl Seed<Locket> {
-    /// Signs the endpoint id of a `locket` process for admission.
-    ///
-    /// The signature is ed25519 by the endpoint key over locket's admission context followed by
-    /// the id's 32 bytes. [`Id::verify`](crate::Id::verify) on the locket's id checks it.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use identity::{Root, SecretKey, Seed};
-    ///
-    /// let locket = Seed::<Root>::generate().child(&"dev".parse()?);
-    /// let process = SecretKey::from_bytes(&[7; 32]).public();
-    /// let signature = locket.sign(&process);
-    /// assert!(locket.id().verify(&process, &signature).is_ok());
-    /// # Ok::<(), identity::Error>(())
-    /// ```
-    #[must_use]
-    pub fn sign(&self, endpoint: &EndpointId) -> Signature {
-        self.endpoint_key().sign(&id::admission(endpoint))
-    }
-}
-
 // Every key, id and sealed value derives from these bytes.
 
 /// The BLAKE3 `derive_key` context of a component's seed, which its host derives by the
 /// component's name.
-const UNIT: &str = "locket 2026-12-04 unit seed";
+const COMPONENT: &str = "locket 2026-12-04 unit seed";
 
 /// The BLAKE3 `derive_key` context of a secret a host derives by name.
 const DERIVED_SECRET: &str = "locket 2026-12-03 derived secret";
@@ -589,7 +566,6 @@ impl Seed<Root> {
     /// # Errors
     ///
     /// [`Error::Io`] if the file cannot be read, and [`Error::Seed`] if it does not hold a seed.
-    #[cfg(unix)]
     pub fn read(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
         let contents = Zeroizing::new(fs_err::read(path)?);
@@ -857,27 +833,6 @@ mod tests {
                 host.component(&b).endpoint_key().public(),
             ];
             prop_assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), ids.len());
-        }
-
-        // A locket's signature over one endpoint verifies under its own id alone, and over that
-        // endpoint alone.
-        #[test]
-        fn signature_verifies_for_its_locket_and_endpoint(
-            locket in any::<[u8; 32]>(),
-            other in any::<[u8; 32]>(),
-            endpoint in any::<[u8; 32]>(),
-            elsewhere in any::<[u8; 32]>(),
-        ) {
-            prop_assume!(locket != other && endpoint != elsewhere);
-            let (locket, other) = (fixture::seed::<Locket>(locket), fixture::seed::<Locket>(other));
-            let endpoint = SecretKey::from_bytes(&endpoint).public();
-            let elsewhere = SecretKey::from_bytes(&elsewhere).public();
-            let signature = locket.sign(&endpoint);
-            prop_assert!(locket.id().verify(&endpoint, &signature).is_ok());
-            prop_assert!(matches!(locket.id().verify(&elsewhere, &signature), Err(Error::Signature)));
-            prop_assert!(matches!(other.id().verify(&endpoint, &signature), Err(Error::Signature)));
-            let unprefixed = locket.endpoint_key().sign(endpoint.as_bytes());
-            prop_assert!(matches!(locket.id().verify(&endpoint, &unprefixed), Err(Error::Signature)));
         }
 
         // One parent's bytes and one name derive a distinct child at each level: the level's

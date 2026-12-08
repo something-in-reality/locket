@@ -8,7 +8,7 @@
 //! # The floor
 //!
 //! A kernel reaches outside itself through three traits, so a whole locket runs in one process
-//! under fakes ([`test`], behind the feature `test-utils`):
+//! under fakes (the module `test`, behind the feature `test-utils`):
 //!
 //! | Trait | Reaches | Real | Test |
 //! |---|---|---|---|
@@ -146,7 +146,11 @@ pub struct Builder {
 impl Kernel {
     /// Returns the builder of the kernel of the host `credential` is of, which reaches the other
     /// kernels through `wire` and keeps its files in `directories`.
-    pub fn host(credential: Credential<Host>, wire: impl Wire, directories: Directories) -> Builder {
+    pub fn host(
+        credential: Credential<Host>,
+        wire: impl Wire,
+        directories: Directories,
+    ) -> Builder {
         Builder::new(Keys::Host(credential), Arc::new(wire), directories)
     }
 
@@ -206,8 +210,11 @@ impl Kernel {
     ) -> Result<R::Response> {
         let bytes = locket::encode(request);
         let place = self.0.0.place(component, host)?;
-        let response =
-            self.0.0.send(place, None, component, R::PACKAGE, Interface::Client, bytes).await?;
+        let response = self
+            .0
+            .0
+            .send(place, None, component, R::PACKAGE, Interface::Client, bytes)
+            .await?;
         locket::decode(&response)
     }
 }
@@ -240,18 +247,27 @@ impl Builder {
 
     /// Runs the host's programs through `proc`.
     pub fn proc(self, proc: impl Proc) -> Builder {
-        Builder { proc: Arc::new(proc), ..self }
+        Builder {
+            proc: Arc::new(proc),
+            ..self
+        }
     }
 
     /// Takes the time from `clock`, which the components' WASI clocks also read.
     pub fn clock(self, clock: impl Clock) -> Builder {
-        Builder { clock: Arc::new(clock), ..self }
+        Builder {
+            clock: Arc::new(clock),
+            ..self
+        }
     }
 
     /// Seeds each component's WASI randomness from `seed`, its host and its name, in place of
     /// the operating system's.
     pub fn seed(self, seed: u64) -> Builder {
-        Builder { seed: Some(seed), ..self }
+        Builder {
+            seed: Some(seed),
+            ..self
+        }
     }
 
     /// Starts the kernel: answers its wire, applies the declaration its cache holds, and on a

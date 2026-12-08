@@ -1,7 +1,12 @@
 //! `locket:plug` and `locket:proc` as wasmtime's bindgen generates them, and the conversions
 //! between the plug's types and the contract's.
 
-#[allow(unreachable_pub, missing_docs, missing_debug_implementations, clippy::all)]
+#[allow(
+    unreachable_pub,
+    missing_docs,
+    missing_debug_implementations,
+    clippy::all
+)]
 mod generated {
     wasmtime::component::bindgen!({
         path: ["../locket/wit/plug.wit", "../locket/wit/proc.wit"],
@@ -18,9 +23,7 @@ mod generated {
 }
 
 pub(crate) use generated::Kernel as Imports;
-pub(crate) use generated::locket::plug::types::{
-    Error, Host as TypesHost, Placement, Principal,
-};
+pub(crate) use generated::locket::plug::types::{Error, Host as TypesHost, Placement, Principal};
 pub(crate) use generated::locket::proc::proc::{Command, Host as ProcHost, HostWithStore};
 
 impl From<locket::Principal> for Principal {

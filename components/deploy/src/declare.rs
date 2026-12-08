@@ -109,7 +109,7 @@ pub(crate) fn declaration(
     let issuer: Name = ISSUER.parse().expect("`authentication` is a DNS label");
     let issuers = placed(manifest, ISSUER)
         .iter()
-        .map(|host| *locket.child(host).unit(&issuer).id().as_bytes())
+        .map(|host| *locket.child(host).component(&issuer).id().as_bytes())
         .collect();
     let declaration = Declaration {
         locket: manifest.name.to_string(),
@@ -375,7 +375,7 @@ mod tests {
             Some(Hash([1; 32]))
         );
         assert_eq!(declaration.hosts["laptop"].system, None);
-        let issuer = exeter.unit(&"authentication".parse().expect("a name")).id();
+        let issuer = exeter.component(&"authentication".parse().expect("a name")).id();
         assert_eq!(declaration.issuers, [*issuer.as_bytes()]);
 
         let site = &declaration.components["site"];

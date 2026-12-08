@@ -141,7 +141,8 @@ fn send_pins(store: &'static Store) {
 }
 
 /// Sends `blob` the pins pending now and records them as sent; returns whether any were.
-async fn send_round(store: &Store) -> Result<bool> {    let pending = store.pins()?;
+async fn send_round(store: &Store) -> Result<bool> {
+    let pending = store.pins()?;
     if pending.is_empty() {
         return Ok(false);
     }

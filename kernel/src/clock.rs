@@ -27,7 +27,9 @@ pub struct System {
 impl System {
     /// Returns the host's clocks, the monotonic one beginning now.
     pub fn new() -> System {
-        System { start: Instant::now() }
+        System {
+            start: Instant::now(),
+        }
     }
 }
 
@@ -39,7 +41,9 @@ impl Default for System {
 
 impl Clock for System {
     fn now(&self) -> Duration {
-        SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default()
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
     }
 
     fn monotonic(&self) -> Duration {

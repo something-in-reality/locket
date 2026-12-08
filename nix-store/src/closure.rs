@@ -28,8 +28,14 @@ where
         if infos.contains_key(&path) {
             continue;
         }
-        let info = daemon.query_path_info(&path).await?.ok_or_else(|| Error::Absent(path.clone()))?;
-        let references = info.references.iter().filter(|reference| !infos.contains_key(*reference));
+        let info = daemon
+            .query_path_info(&path)
+            .await?
+            .ok_or_else(|| Error::Absent(path.clone()))?;
+        let references = info
+            .references
+            .iter()
+            .filter(|reference| !infos.contains_key(*reference));
         unread.extend(references.cloned());
         infos.insert(path, info);
     }
@@ -63,7 +69,11 @@ fn place<'a>(
     if !placed.insert(path) {
         return;
     }
-    for reference in info.references.iter().filter(|reference| *reference != path) {
+    for reference in info
+        .references
+        .iter()
+        .filter(|reference| *reference != path)
+    {
         place(reference, infos, placed, ordered);
     }
     ordered.push(info.clone());
@@ -80,7 +90,10 @@ mod tests {
             deriver: None,
             nar_hash: [0; 32],
             nar_size: 8,
-            references: references.iter().map(|reference| (*reference).to_owned()).collect(),
+            references: references
+                .iter()
+                .map(|reference| (*reference).to_owned())
+                .collect(),
             content_address: None,
         };
         (path.to_owned(), info)
@@ -91,7 +104,10 @@ mod tests {
     #[test]
     fn references_come_first() {
         let infos = BTreeMap::from([
-            info("/nix/store/a-app", &["/nix/store/z-lib", "/nix/store/a-app"]),
+            info(
+                "/nix/store/a-app",
+                &["/nix/store/z-lib", "/nix/store/a-app"],
+            ),
             info("/nix/store/m-tool", &[]),
             info("/nix/store/z-lib", &["/nix/store/y-libc"]),
             info("/nix/store/y-libc", &[]),
@@ -99,7 +115,12 @@ mod tests {
         let ordered: Vec<String> = order(infos).into_iter().map(|info| info.path).collect();
         assert_eq!(
             ordered,
-            ["/nix/store/y-libc", "/nix/store/z-lib", "/nix/store/a-app", "/nix/store/m-tool"]
+            [
+                "/nix/store/y-libc",
+                "/nix/store/z-lib",
+                "/nix/store/a-app",
+                "/nix/store/m-tool"
+            ]
         );
     }
 }

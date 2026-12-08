@@ -23,8 +23,15 @@ use crate::wire::{HttpRequest, HttpResponse};
 
 /// What `send_request` answers: the response, and the future of its I/O.
 type Sent = Box<
-    dyn Future<Output = Result<(HttpResponse, Box<dyn Future<Output = Result<(), Error>> + Send>), Error>>
-        + Send,
+    dyn Future<
+            Output = Result<
+                (
+                    HttpResponse,
+                    Box<dyn Future<Output = Result<(), Error>> + Send>,
+                ),
+                Error,
+            >,
+        > + Send,
 >;
 
 /// Returns a response of `status` with no body.
@@ -45,7 +52,9 @@ pub(crate) fn failed(error: &wasmtime::Error) -> HttpResponse {
 
 /// Returns an empty body.
 fn empty() -> crate::wire::Body {
-    Full::new(Bytes::new()).map_err(|never| match never {}).boxed_unsync()
+    Full::new(Bytes::new())
+        .map_err(|never| match never {})
+        .boxed_unsync()
 }
 
 /// Returns the bearer token `headers` carry in `Authorization`.
@@ -133,7 +142,10 @@ impl WasiHttpHooks for Client {
 /// Defines `handle` of the import `import`, a version of `wasi:http/handler`, in `linker`:
 /// `wasmtime-wasi-http`'s client `send`, through [`State::routed`], whose hooks are the
 /// [`Router`].
-pub(crate) fn add_handler_to_linker(linker: &mut Linker<State>, import: &str) -> wasmtime::Result<()> {
+pub(crate) fn add_handler_to_linker(
+    linker: &mut Linker<State>,
+    import: &str,
+) -> wasmtime::Result<()> {
     linker.instance(import)?.func_wrap_concurrent(
         "handle",
         |accessor: &Accessor<State>, (request,): (Resource<Request>,)| {

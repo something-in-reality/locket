@@ -68,7 +68,9 @@ impl State {
             let seed = random(seed, inner.principal(), name, generation);
             wasi.secure_random(StdRng::from_seed(seed));
             wasi.insecure_random(StdRng::from_seed(blake3::hash(&seed).into()));
-            wasi.insecure_random_seed(u128::from_le_bytes(seed[..16].try_into().expect("16 bytes")));
+            wasi.insecure_random_seed(u128::from_le_bytes(
+                seed[..16].try_into().expect("16 bytes"),
+            ));
         }
         for (path, mode) in &grants.filesystem {
             let host = inner.directories.root.join(path.trim_start_matches('/'));
@@ -91,8 +93,13 @@ impl State {
             wasi: wasi.build(),
             table: ResourceTable::new(),
             http: WasiHttpCtx::new(),
-            client: web::Client { hosts: grants.http.clone() },
-            router: web::Router { inner: Arc::downgrade(inner), component: name.to_owned() },
+            client: web::Client {
+                hosts: grants.http.clone(),
+            },
+            router: web::Router {
+                inner: Arc::downgrade(inner),
+                component: name.to_owned(),
+            },
             config: crate::setting::variables(&inner.keys, declaration, name, component)?,
             programs: grants.proc.clone(),
             proc: inner.proc.clone(),
@@ -105,7 +112,11 @@ impl State {
 
     /// Returns the view of `wasi:http` a request through the imported `wasi:http/handler` takes.
     pub(crate) fn routed(&mut self) -> WasiHttpCtxView<'_> {
-        WasiHttpCtxView { ctx: &mut self.http, table: &mut self.table, hooks: &mut self.router }
+        WasiHttpCtxView {
+            ctx: &mut self.http,
+            table: &mut self.table,
+            hooks: &mut self.router,
+        }
     }
 
     /// Returns the view of `wasi:config`.
@@ -116,26 +127,36 @@ impl State {
 
 impl WasiView for State {
     fn ctx(&mut self) -> WasiCtxView<'_> {
-        WasiCtxView { ctx: &mut self.wasi, table: &mut self.table }
+        WasiCtxView {
+            ctx: &mut self.wasi,
+            table: &mut self.table,
+        }
     }
 }
 
 /// `wasi:http/types` and `wasi:http/client`, whose requests take the client's hooks.
 impl WasiHttpView for State {
     fn http(&mut self) -> WasiHttpCtxView<'_> {
-        WasiHttpCtxView { ctx: &mut self.http, table: &mut self.table, hooks: &mut self.client }
+        WasiHttpCtxView {
+            ctx: &mut self.http,
+            table: &mut self.table,
+            hooks: &mut self.client,
+        }
     }
 }
 
 /// Grants `wasi:sockets` the TCP ports `grants` listens on and the addresses it connects to.
 fn sockets(wasi: &mut WasiCtxBuilder, grants: &Grants) {
-    let (listen, connect) = (grants.sockets.listen.clone(), grants.sockets.connect.clone());
+    let (listen, connect) = (
+        grants.sockets.listen.clone(),
+        grants.sockets.connect.clone(),
+    );
     if listen.is_empty() && connect.is_empty() {
         return;
     }
     wasi.allow_tcp(true);
     wasi.allow_ip_name_lookup(!connect.is_empty());
-    wasi.socket_addr_check(move |address, using| {
+    wasi.socket_addr_check(move |address, using| -> Check {
         let granted = match using {
             SocketAddrUse::TcpBind => {
                 listen.contains(&address.port()) || (address.port() == 0 && !connect.is_empty())
@@ -149,17 +170,19 @@ fn sockets(wasi: &mut WasiCtxBuilder, grants: &Grants) {
     });
 }
 
+/// What a socket check answers: whether the use of an address is granted.
+type Check = std::pin::Pin<Box<dyn Future<Output = bool> + Send + Sync>>;
+
 /// Returns whether `address` is one of the addresses `connect` names, each `host:port`.
-fn connects(
-    connect: Vec<String>,
-    address: SocketAddr,
-) -> std::pin::Pin<Box<dyn Future<Output = bool> + Send + Sync>> {
+fn connects(connect: Vec<String>, address: SocketAddr) -> Check {
     if connect.iter().any(|granted| granted.parse() == Ok(address)) {
         return Box::pin(std::future::ready(true));
     }
     let resolved = tokio::task::spawn_blocking(move || {
         connect.iter().any(|granted| {
-            granted.to_socket_addrs().is_ok_and(|mut resolved| resolved.any(|one| one == address))
+            granted
+                .to_socket_addrs()
+                .is_ok_and(|mut resolved| resolved.any(|one| one == address))
         })
     });
     Box::pin(async move { resolved.await.unwrap_or(false) })
@@ -242,9 +265,9 @@ fn send(
     interface: Interface,
 ) -> wasmtime::Result<()> {
     let (inner, name) = (Arc::downgrade(inner), name.to_owned());
-    linker.instance(import)?.func_wrap_concurrent(
-        "send",
-        move |_, (request,): (Vec<u8>,)| {
+    linker
+        .instance(import)?
+        .func_wrap_concurrent("send", move |_, (request,): (Vec<u8>,)| {
             let (inner, name, package) = (inner.clone(), name.clone(), package.clone());
             Box::pin(async move {
                 let response = match inner.upgrade() {
@@ -253,6 +276,5 @@ fn send(
                 };
                 Ok((response.map_err(bindings::Error::from),))
             })
-        },
-    )
+        })
 }

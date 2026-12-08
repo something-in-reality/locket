@@ -109,7 +109,13 @@ pub struct Parser<R> {
 impl<R: AsyncRead + Unpin> Parser<R> {
     /// Returns a parser of the NAR `reader` reads.
     pub fn new(reader: R) -> Parser<R> {
-        Parser { reader, directories: Vec::new(), state: State::Start, remaining: 0, padding: 0 }
+        Parser {
+            reader,
+            directories: Vec::new(),
+            state: State::Start,
+            remaining: 0,
+            padding: 0,
+        }
     }
 
     /// Returns the next object and its path below the root, `""` for the root and `bin/hello`
@@ -136,7 +142,9 @@ impl<R: AsyncRead + Unpin> Parser<R> {
                             let target = self.token(TARGET).await?;
                             self.expect(")").await?;
                             self.state = State::Closed;
-                            Node::Symlink { target: String::from_utf8_lossy(&target).into_owned() }
+                            Node::Symlink {
+                                target: String::from_utf8_lossy(&target).into_owned(),
+                            }
                         }
                         b"directory" => {
                             self.directories.push(path.clone());
@@ -149,9 +157,12 @@ impl<R: AsyncRead + Unpin> Parser<R> {
                 }
                 State::Contents => {
                     let skipped = self.remaining + self.padding;
-                    let read = futures::io::copy((&mut self.reader).take(skipped), &mut futures::io::sink())
-                        .await
-                        .map_err(Error::Source)?;
+                    let read = futures::io::copy(
+                        (&mut self.reader).take(skipped),
+                        &mut futures::io::sink(),
+                    )
+                    .await
+                    .map_err(Error::Source)?;
                     if read != skipped {
                         return Err(Error::Source(io::ErrorKind::UnexpectedEof.into()));
                     }
@@ -219,7 +230,9 @@ impl<R: AsyncRead + Unpin> Parser<R> {
         if token != b"contents" {
             return Err(unexpected("`contents`", &token));
         }
-        let size = wire::number(&mut self.reader).await.map_err(Error::Source)?;
+        let size = wire::number(&mut self.reader)
+            .await
+            .map_err(Error::Source)?;
         self.remaining = size;
         self.padding = wire::padding(size);
         self.state = State::Contents;
@@ -228,12 +241,19 @@ impl<R: AsyncRead + Unpin> Parser<R> {
 
     /// Reads a token of at most `max` bytes.
     async fn token(&mut self, max: u64) -> Result<Vec<u8>> {
-        let len = wire::number(&mut self.reader).await.map_err(Error::Source)?;
+        let len = wire::number(&mut self.reader)
+            .await
+            .map_err(Error::Source)?;
         if len > max {
-            return Err(Error::Nar(format!("string of {len} bytes, longer than {max}")));
+            return Err(Error::Nar(format!(
+                "string of {len} bytes, longer than {max}"
+            )));
         }
         let mut bytes = vec![0; (len + wire::padding(len)) as usize];
-        self.reader.read_exact(&mut bytes).await.map_err(Error::Source)?;
+        self.reader
+            .read_exact(&mut bytes)
+            .await
+            .map_err(Error::Source)?;
         bytes.truncate(len as usize);
         Ok(bytes)
     }
@@ -250,7 +270,10 @@ impl<R: AsyncRead + Unpin> Parser<R> {
 
 /// Returns the error of a NAR that holds `found` where it should hold `expected`.
 fn unexpected(expected: &str, found: &[u8]) -> Error {
-    Error::Nar(format!("expected {expected}, found `{}`", String::from_utf8_lossy(found)))
+    Error::Nar(format!(
+        "expected {expected}, found `{}`",
+        String::from_utf8_lossy(found)
+    ))
 }
 
 /// The contents of a NAR's regular file.
@@ -271,7 +294,9 @@ impl<R: AsyncRead + Unpin> AsyncRead for Contents<'_, R> {
         if !matches!(parser.state, State::Contents) || parser.remaining == 0 {
             return Poll::Ready(Ok(0));
         }
-        let len = buf.len().min(usize::try_from(parser.remaining).unwrap_or(usize::MAX));
+        let len = buf
+            .len()
+            .min(usize::try_from(parser.remaining).unwrap_or(usize::MAX));
         let polled = Pin::new(&mut parser.reader).poll_read(cx, &mut buf[..len]);
         let Poll::Ready(Ok(read)) = polled else {
             return polled;
@@ -295,7 +320,11 @@ pub(crate) struct Hashed<R> {
 impl<R> Hashed<R> {
     /// Returns a reader of `inner` that hashes what it reads.
     pub(crate) fn new(inner: R) -> Hashed<R> {
-        Hashed { inner, hasher: Sha256::new(), len: 0 }
+        Hashed {
+            inner,
+            hasher: Sha256::new(),
+            len: 0,
+        }
     }
 
     /// Returns the SHA-256 and the length of what was read.
@@ -349,7 +378,10 @@ pub(crate) mod tests {
         };
         put(nar, &[b"(", b"type"]);
         match object {
-            Object::Regular { executable, contents } => {
+            Object::Regular {
+                executable,
+                contents,
+            } => {
                 put(nar, &[b"regular"]);
                 if *executable {
                     put(nar, &[b"executable", b""]);
@@ -371,14 +403,20 @@ pub(crate) mod tests {
 
     /// Returns a regular file holding `contents`.
     pub(crate) fn file(contents: &str) -> Object {
-        Object::Regular { executable: false, contents: contents.as_bytes().to_vec() }
+        Object::Regular {
+            executable: false,
+            contents: contents.as_bytes().to_vec(),
+        }
     }
 
     /// Returns a tree: `bin/hello` executable, `component.wasm`, and `lib` a link to `bin`.
     pub(crate) fn tree() -> Object {
         let bin = Object::Directory(BTreeMap::from([(
             "hello",
-            Object::Regular { executable: true, contents: b"#!/bin/sh\n".to_vec() },
+            Object::Regular {
+                executable: true,
+                contents: b"#!/bin/sh\n".to_vec(),
+            },
         )]));
         Object::Directory(BTreeMap::from([
             ("bin", bin),
@@ -416,7 +454,11 @@ pub(crate) mod tests {
         block_on(async {
             while let Some((path, node)) = parser.next().await.expect("an object") {
                 if path == "component.wasm" {
-                    parser.contents().read_to_end(&mut wasm).await.expect("the contents");
+                    parser
+                        .contents()
+                        .read_to_end(&mut wasm)
+                        .await
+                        .expect("the contents");
                 }
                 read.push((path, node));
             }
@@ -426,9 +468,26 @@ pub(crate) mod tests {
             [
                 (String::new(), Node::Directory),
                 ("bin".to_owned(), Node::Directory),
-                ("bin/hello".to_owned(), Node::Regular { executable: true, size: 10 }),
-                ("component.wasm".to_owned(), Node::Regular { executable: false, size: 4 }),
-                ("lib".to_owned(), Node::Symlink { target: "bin".to_owned() }),
+                (
+                    "bin/hello".to_owned(),
+                    Node::Regular {
+                        executable: true,
+                        size: 10
+                    }
+                ),
+                (
+                    "component.wasm".to_owned(),
+                    Node::Regular {
+                        executable: false,
+                        size: 4
+                    }
+                ),
+                (
+                    "lib".to_owned(),
+                    Node::Symlink {
+                        target: "bin".to_owned()
+                    }
+                ),
             ]
         );
         assert_eq!(wasm, b"\0asm");

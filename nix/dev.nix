@@ -1,5 +1,6 @@
 # The dev shell and the formatter. In the shell a `locket` built by cargo reads its components
-# from target/components, laid out as the package `components`.
+# from target/components, which nix/gate lays out as the package `components`, and the base
+# images from target/images.
 { inputs, ... }:
 {
   imports = [ inputs.treefmt-nix.flakeModule ];
@@ -15,7 +16,7 @@
         ];
         env = workspace.wasmEnv;
         shellHook = ''
-          export LOCKET_COMPONENTS="$PWD/target/components"
+          export LOCKET_COMPONENTS="$PWD/target/components" LOCKET_IMAGES="$PWD/target/images"
         '';
       };
 

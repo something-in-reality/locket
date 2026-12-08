@@ -34,9 +34,10 @@ where
     W: AsyncWrite + Unpin,
 {
     match built(client, daemon, derivation).await {
-        Err(error) if !error.is_transient() => {
-            Ok(State::Failed { host: host.to_owned(), reason: nix_store::reconcile::report(&error) })
-        }
+        Err(error) if !error.is_transient() => Ok(State::Failed {
+            host: host.to_owned(),
+            reason: nix_store::reconcile::report(&error),
+        }),
         built => built,
     }
 }
@@ -62,5 +63,10 @@ where
         None => None,
     };
     let nars = paths.into_iter().map(|path| path.nar).collect();
-    Ok(State::Built { outputs, closure, nars, component })
+    Ok(State::Built {
+        outputs,
+        closure,
+        nars,
+        component,
+    })
 }

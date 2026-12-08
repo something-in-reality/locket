@@ -38,13 +38,20 @@ pub struct Exported {
 /// Returns [`Error::Export`] or [`Error::Nar`] where the content is not an export, and
 /// [`Error::Source`] where it fails to read.
 pub async fn read(reader: impl AsyncRead + Unpin) -> Result<Vec<Exported>> {
-    let mut reader = Counted { inner: reader, count: 0 };
+    let mut reader = Counted {
+        inner: reader,
+        count: 0,
+    };
     let mut paths = Vec::new();
     loop {
         match wire::number(&mut reader).await.map_err(source)? {
             0 => return Ok(paths),
             1 => {}
-            found => return Err(Error::Export(format!("expected a path's mark, found {found}"))),
+            found => {
+                return Err(Error::Export(format!(
+                    "expected a path's mark, found {found}"
+                )));
+            }
         }
         let offset = reader.count;
         let mut hashed = Hashed::new(&mut reader);
@@ -63,7 +70,9 @@ pub async fn read(reader: impl AsyncRead + Unpin) -> Result<Vec<Exported>> {
         };
         let (magic, path, references, deriver) = trailer.await.map_err(source)?;
         if magic != MAGIC {
-            return Err(Error::Export(format!("expected {MAGIC:#x} after a NAR, found {magic:#x}")));
+            return Err(Error::Export(format!(
+                "expected {MAGIC:#x} after a NAR, found {magic:#x}"
+            )));
         }
         let info = PathInfo {
             path,
@@ -128,7 +137,9 @@ pub(crate) mod tests {
             export.extend_from_slice(&MAGIC.to_le_bytes());
             wire::put_string(&mut export, path);
             export.extend_from_slice(&(references.len() as u64).to_le_bytes());
-            references.iter().for_each(|reference| wire::put_string(&mut export, reference));
+            references
+                .iter()
+                .for_each(|reference| wire::put_string(&mut export, reference));
             wire::put_string(&mut export, deriver);
             export.extend_from_slice(&0u64.to_le_bytes());
         }
@@ -140,21 +151,30 @@ pub(crate) mod tests {
     #[test]
     fn export_reads_each_path_and_where_its_nar_is() {
         let (glibc, hello) = (nar(&file("libc")), nar(&tree()));
-        let bytes = export(&[(GLIBC, &glibc, &[], ""), (HELLO, &hello, &[GLIBC, HELLO], DRV)]);
+        let bytes = export(&[
+            (GLIBC, &glibc, &[], ""),
+            (HELLO, &hello, &[GLIBC, HELLO], DRV),
+        ]);
         let paths = block_on(read(&bytes[..])).expect("the export");
         let [first, second] = paths.as_slice() else {
             panic!("expected two paths, found {paths:?}");
         };
         assert_eq!(first.info.path, GLIBC);
         assert_eq!(first.offset, 8);
-        assert_eq!(first.info.nar_hash, <[u8; 32]>::from(Sha256::digest(&glibc)));
+        assert_eq!(
+            first.info.nar_hash,
+            <[u8; 32]>::from(Sha256::digest(&glibc))
+        );
         assert_eq!(first.info.nar_size, glibc.len() as u64);
         assert_eq!(first.info.deriver, None);
         let at = second.offset as usize;
         assert_eq!(&bytes[at..at + hello.len()], hello.as_slice());
         assert_eq!(second.info.nar_size, hello.len() as u64);
         assert_eq!(second.info.deriver.as_deref(), Some(DRV));
-        assert_eq!(second.info.references.iter().collect::<Vec<_>>(), [GLIBC, HELLO]);
+        assert_eq!(
+            second.info.references.iter().collect::<Vec<_>>(),
+            [GLIBC, HELLO]
+        );
     }
 
     // A NAR followed by other than the export's number is refused.

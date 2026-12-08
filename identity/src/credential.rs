@@ -1,7 +1,6 @@
 //! [`Credential`], a principal's identity on its host.
 
 use std::borrow::Cow;
-#[cfg(unix)]
 use std::path::Path;
 
 use iroh_base::RelayUrl;
@@ -105,7 +104,6 @@ impl<L: Level> Credential<L> {
     /// # Errors
     ///
     /// [`Error::Io`] if the file cannot be read, and the errors of [`Credential::try_from`].
-    #[cfg(unix)]
     pub fn read(path: impl AsRef<Path>) -> Result<Self> {
         let bytes = Zeroizing::new(fs_err::read(path.as_ref())?);
         Self::try_from(bytes.as_slice())
@@ -411,7 +409,8 @@ mod tests {
             let component = host.component(&name("runner"));
             assert_eq!(hex::encode(&*component.to_bytes()), *bytes);
             let bytes = Zeroizing::new(hex::decode(bytes).expect("the vector is hex"));
-            let read = Credential::<Component>::try_from(bytes.as_slice()).expect("the vector decodes");
+            let read =
+                Credential::<Component>::try_from(bytes.as_slice()).expect("the vector decodes");
             let expected = root
                 .child(&name("dev"))
                 .child(&name("dev-3"))

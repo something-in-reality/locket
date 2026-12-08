@@ -63,11 +63,17 @@ pub async fn add(
     let mut chunk = vec![0; CHUNK as usize];
     let mut offset = 0;
     loop {
-        let len = fill(&mut content, &mut chunk).await.map_err(Error::Source)?;
+        let len = fill(&mut content, &mut chunk)
+            .await
+            .map_err(Error::Source)?;
         if len == 0 {
             break;
         }
-        let request = Request::Append { upload, offset, bytes: chunk[..len].to_vec() };
+        let request = Request::Append {
+            upload,
+            offset,
+            bytes: chunk[..len].to_vec(),
+        };
         let Response::Size(size) = client.send(&request).await? else {
             return Err(unexpected().into());
         };
@@ -76,7 +82,10 @@ pub async fn add(
             break;
         }
     }
-    let request = Request::Commit { upload, media_type: media_type.to_owned() };
+    let request = Request::Commit {
+        upload,
+        media_type: media_type.to_owned(),
+    };
     match client.send(&request).await? {
         Response::Blob(blob) => Ok(blob),
         _ => Err(unexpected().into()),
@@ -93,7 +102,11 @@ pub async fn add(
 /// # Errors
 ///
 /// The errors of [`export::read`], of every [`Daemon`] operation, and of a request of `blob`.
-pub async fn import<R, W>(client: &impl Client, daemon: &mut Daemon<R, W>, export: &Blob) -> Result<()>
+pub async fn import<R, W>(
+    client: &impl Client,
+    daemon: &mut Daemon<R, W>,
+    export: &Blob,
+) -> Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -105,7 +118,10 @@ where
         daemon.add_temp_root(path).await?;
     }
     let valid = daemon.query_valid_paths(&paths).await?;
-    for path in exported.iter().filter(|path| !valid.contains(&path.info.path)) {
+    for path in exported
+        .iter()
+        .filter(|path| !valid.contains(&path.info.path))
+    {
         let nar = reader(client, export.hash, path.offset, path.info.nar_size);
         daemon.add_to_store_nar(&path.info, nar).await?;
     }
@@ -120,7 +136,11 @@ where
 ///
 /// The errors of every [`Daemon`] operation, and of a request of `blob`, which also rejects a
 /// closure that is not postcard of [`StorePath`]s.
-pub async fn install<R, W>(client: &impl Client, daemon: &mut Daemon<R, W>, closure: &Blob) -> Result<()>
+pub async fn install<R, W>(
+    client: &impl Client,
+    daemon: &mut Daemon<R, W>,
+    closure: &Blob,
+) -> Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -182,7 +202,10 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let info = daemon.query_path_info(path).await?.ok_or_else(|| Error::Absent(path.to_owned()))?;
+    let info = daemon
+        .query_path_info(path)
+        .await?
+        .ok_or_else(|| Error::Absent(path.to_owned()))?;
     let mut parser = Parser::new(daemon.nar_from_path(&info).await?);
     let mut added = None;
     while let Some((found, node)) = parser.next().await? {
@@ -190,13 +213,21 @@ where
             added = Some(add(client, media_type, parser.contents()).await?);
         }
     }
-    parser.into_inner().read_to_end(&mut Vec::new()).await.map_err(Error::Source)?;
+    parser
+        .into_inner()
+        .read_to_end(&mut Vec::new())
+        .await
+        .map_err(Error::Source)?;
     Ok(added)
 }
 
 /// Adds the NAR of the path `info` describes to `blob` where `blob` lacks it, and returns its
 /// blob.
-async fn add_nar<R, W>(client: &impl Client, daemon: &mut Daemon<R, W>, info: &PathInfo) -> Result<Blob>
+async fn add_nar<R, W>(
+    client: &impl Client,
+    daemon: &mut Daemon<R, W>,
+    info: &PathInfo,
+) -> Result<Blob>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -270,7 +301,11 @@ mod tests {
                     uploads.insert(upload, Vec::new());
                     Response::Upload(upload)
                 }
-                Request::Append { upload, offset, bytes } => {
+                Request::Append {
+                    upload,
+                    offset,
+                    bytes,
+                } => {
                     assert!(bytes.len() <= CHUNK as usize);
                     let mut uploads = self.uploads.borrow_mut();
                     let content = uploads.get_mut(&upload).expect("a begun upload");
@@ -279,10 +314,20 @@ mod tests {
                     Response::Size(content.len() as u64)
                 }
                 Request::Commit { upload, media_type } => {
-                    let content = self.uploads.borrow_mut().remove(&upload).expect("an upload");
+                    let content = self
+                        .uploads
+                        .borrow_mut()
+                        .remove(&upload)
+                        .expect("an upload");
                     let hash = Hash::of(&content);
-                    let blob = Blob { hash, size: content.len() as u64, media_type };
-                    self.blobs.borrow_mut().insert(hash, (blob.clone(), content));
+                    let blob = Blob {
+                        hash,
+                        size: content.len() as u64,
+                        media_type,
+                    };
+                    self.blobs
+                        .borrow_mut()
+                        .insert(hash, (blob.clone(), content));
                     Response::Blob(blob)
                 }
                 Request::Stat(hash) => {
@@ -308,7 +353,12 @@ mod tests {
         let content: Vec<u8> = (0..(CHUNK as usize * 2 + 3)).map(|at| at as u8).collect();
         let blob = block_on(add(&blobs, NAR, &content[..])).expect("the blob");
         assert_eq!(blob.hash, Hash::of(&content));
-        let appends = blobs.sent.borrow().iter().filter(|sent| matches!(sent, Request::Append { .. })).count();
+        let appends = blobs
+            .sent
+            .borrow()
+            .iter()
+            .filter(|sent| matches!(sent, Request::Append { .. }))
+            .count();
         assert_eq!(appends, 3);
         let mut read = Vec::new();
         let offset = u64::from(CHUNK) - 5;
@@ -321,7 +371,12 @@ mod tests {
     fn failed_request_fails_the_reader() {
         struct Refusing;
         impl Client for Refusing {
-            async fn send_bytes(&self, _: &str, _: Interface, _: Vec<u8>) -> locket::Result<Vec<u8>> {
+            async fn send_bytes(
+                &self,
+                _: &str,
+                _: Interface,
+                _: Vec<u8>,
+            ) -> locket::Result<Vec<u8>> {
                 Err(locket::Error::Retry("blob restarting".into()))
             }
         }

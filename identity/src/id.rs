@@ -1,24 +1,14 @@
-//! [`Id`], a seed's endpoint id typed by level, and the admission signature's message.
+//! [`Id`], a seed's endpoint id typed by level.
 
 use std::fmt;
 use std::marker::PhantomData;
 use std::str::FromStr;
 
-use iroh_base::{EndpointId, Signature};
+use iroh_base::EndpointId;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::level::{Host, Level, Locket, Component};
-
-/// The prefix of every admission message, so the locket key's signature over an endpoint id
-/// signs nothing else.
-const ADMISSION: &[u8] = b"locket 2026-12-04 endpoint admission";
-
-/// Returns the message the locket key signs to admit `endpoint`: [`ADMISSION`], then its 32
-/// bytes.
-pub(crate) fn admission(endpoint: &EndpointId) -> Vec<u8> {
-    [ADMISSION, endpoint.as_bytes()].concat()
-}
+use crate::level::{Component, Host, Level};
 
 /// The public half of a [`Seed<L>`](crate::Seed): its endpoint id, typed by level.
 ///
@@ -68,20 +58,6 @@ impl<L: Level> Id<L> {
     #[must_use]
     pub fn to_z32(&self) -> String {
         self.endpoint_id.to_z32()
-    }
-}
-
-impl Id<Locket> {
-    /// Verifies that `signature` is this locket's [`Seed::sign`](crate::Seed::sign) over
-    /// `endpoint`.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Signature`] if it is not.
-    pub fn verify(&self, endpoint: &EndpointId, signature: &Signature) -> Result<()> {
-        self.endpoint_id
-            .verify(&admission(endpoint), signature)
-            .map_err(|_| Error::Signature)
     }
 }
 

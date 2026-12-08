@@ -78,7 +78,11 @@ pub fn sign(key: &SecretKey, claims: &Claims) -> String {
         let time = seconds.and_then(|seconds| jiff::Timestamp::from_second(seconds).ok());
         time.expect("a token's time is before the year 10000")
     };
-    let json = Json { sub: claims.subject.clone(), iat: time(claims.issued), exp: time(claims.expires) };
+    let json = Json {
+        sub: claims.subject.clone(),
+        iat: time(claims.issued),
+        exp: time(claims.expires),
+    };
     let message = serde_json::to_vec(&json).expect("claims encode as JSON");
     signed(key, &message, b"", b"")
 }
@@ -95,8 +99,13 @@ pub fn verify(token: &str, public_key: &[u8; 32], now: u64) -> Result<Claims, Er
     let key = PublicKey::from_bytes(public_key).map_err(|_| Error::Key)?;
     let (message, _) = opened(token, &key, b"")?;
     let json: Json = serde_json::from_slice(&message).map_err(|_| Error::Claims)?;
-    let seconds = |time: jiff::Timestamp| u64::try_from(time.as_second()).map_err(|_| Error::Claims);
-    let claims = Claims { subject: json.sub, issued: seconds(json.iat)?, expires: seconds(json.exp)? };
+    let seconds =
+        |time: jiff::Timestamp| u64::try_from(time.as_second()).map_err(|_| Error::Claims);
+    let claims = Claims {
+        subject: json.sub,
+        issued: seconds(json.iat)?,
+        expires: seconds(json.exp)?,
+    };
     if now >= claims.expires {
         return Err(Error::Expired);
     }
@@ -125,11 +134,15 @@ fn opened(token: &str, key: &PublicKey, implicit: &[u8]) -> Result<(Vec<u8>, Vec
         Some((body, footer)) => (decode(body)?, decode(footer)?),
         None => (decode(rest)?, Vec::new()),
     };
-    let split = body.len().checked_sub(Signature::LENGTH).ok_or(Error::Token)?;
+    let split = body
+        .len()
+        .checked_sub(Signature::LENGTH)
+        .ok_or(Error::Token)?;
     let (message, signature) = body.split_at(split);
     let signature = Signature::from_bytes(signature.try_into().map_err(|_| Error::Token)?);
     let encoded = pae(&[HEADER.as_bytes(), message, &footer, implicit]);
-    key.verify(&encoded, &signature).map_err(|_| Error::Signature)?;
+    key.verify(&encoded, &signature)
+        .map_err(|_| Error::Signature)?;
     Ok((message.to_vec(), footer))
 }
 
@@ -152,7 +165,8 @@ mod tests {
     // The test vectors of PASETO's v4.public: 4-S-1, 4-S-2 and 4-S-3.
     const SEED: &str = "b4cbfb43df4ce210727d953e4a713307fa19bb7d9f85041438d9e11b942a3774";
     const PUBLIC: &str = "1eb9dbbbbc047c03fd70604e0071f0987e16b28b757225c11f00415d0e20b1a2";
-    const MESSAGE: &str = r#"{"data":"this is a signed message","exp":"2022-01-01T00:00:00+00:00"}"#;
+    const MESSAGE: &str =
+        r#"{"data":"this is a signed message","exp":"2022-01-01T00:00:00+00:00"}"#;
     const FOOTER: &str = r#"{"kid":"zVhMiPBP9fRf2snEcT7gFTioeA9COcNy9DfgL1W60haN"}"#;
     const VECTORS: [(&str, &str, &str); 3] = [
         (
@@ -188,10 +202,18 @@ mod tests {
     fn signing_matches_the_test_vectors() {
         assert_eq!(hex::encode(key().public().as_bytes()), PUBLIC);
         for (footer, implicit, token) in VECTORS {
-            let signed = signed(&key(), MESSAGE.as_bytes(), footer.as_bytes(), implicit.as_bytes());
+            let signed = signed(
+                &key(),
+                MESSAGE.as_bytes(),
+                footer.as_bytes(),
+                implicit.as_bytes(),
+            );
             assert_eq!(signed, token);
             let opened = opened(token, &key().public(), implicit.as_bytes());
-            assert_eq!(opened, Ok((MESSAGE.as_bytes().to_vec(), footer.as_bytes().to_vec())));
+            assert_eq!(
+                opened,
+                Ok((MESSAGE.as_bytes().to_vec(), footer.as_bytes().to_vec()))
+            );
         }
     }
 
@@ -199,34 +221,66 @@ mod tests {
     fn a_token_verifies_under_its_key_and_its_implicit_assertion_alone() {
         let (_, implicit, token) = VECTORS[2];
         let other = SecretKey::from_bytes(&[7; 32]).public();
-        assert_eq!(opened(token, &other, implicit.as_bytes()), Err(Error::Signature));
+        assert_eq!(
+            opened(token, &other, implicit.as_bytes()),
+            Err(Error::Signature)
+        );
         assert_eq!(opened(token, &key().public(), b""), Err(Error::Signature));
         let local = token.replacen("v4.public.", "v4.local.", 1);
-        assert_eq!(opened(&local, &key().public(), implicit.as_bytes()), Err(Error::Token));
+        assert_eq!(
+            opened(&local, &key().public(), implicit.as_bytes()),
+            Err(Error::Token)
+        );
         let short = &token[..HEADER.len() + 40];
-        assert_eq!(opened(short, &key().public(), implicit.as_bytes()), Err(Error::Token));
+        assert_eq!(
+            opened(short, &key().public(), implicit.as_bytes()),
+            Err(Error::Token)
+        );
     }
 
     #[test]
     fn claims_round_trip_until_they_expire() {
-        let claims = Claims { subject: "operator".into(), issued: 1_767_225_600, expires: 1_767_226_200 };
+        let claims = Claims {
+            subject: "operator".into(),
+            issued: 1_767_225_600,
+            expires: 1_767_226_200,
+        };
         let token = sign(&key(), &claims);
         let public = key().public();
-        assert_eq!(verify(&token, public.as_bytes(), claims.issued), Ok(claims.clone()));
-        assert_eq!(verify(&token, public.as_bytes(), claims.expires - 1), Ok(claims.clone()));
-        assert_eq!(verify(&token, public.as_bytes(), claims.expires), Err(Error::Expired));
+        assert_eq!(
+            verify(&token, public.as_bytes(), claims.issued),
+            Ok(claims.clone())
+        );
+        assert_eq!(
+            verify(&token, public.as_bytes(), claims.expires - 1),
+            Ok(claims.clone())
+        );
+        assert_eq!(
+            verify(&token, public.as_bytes(), claims.expires),
+            Err(Error::Expired)
+        );
         let other = SecretKey::from_bytes(&[7; 32]).public();
-        assert_eq!(verify(&token, other.as_bytes(), claims.issued), Err(Error::Signature));
+        assert_eq!(
+            verify(&token, other.as_bytes(), claims.issued),
+            Err(Error::Signature)
+        );
     }
 
     // The claims' JSON is the registered claims, the times in RFC 3339.
     #[test]
     fn claims_are_written_as_registered_claims() {
-        let claims = Claims { subject: "a".into(), issued: 0, expires: 1_640_995_200 };
+        let claims = Claims {
+            subject: "a".into(),
+            issued: 0,
+            expires: 1_640_995_200,
+        };
         let token = sign(&key(), &claims);
         let (message, _) = opened(&token, &key().public(), b"").expect("the token opens");
         let json = String::from_utf8(message).expect("JSON is UTF-8");
-        assert_eq!(json, r#"{"sub":"a","iat":"1970-01-01T00:00:00Z","exp":"2022-01-01T00:00:00Z"}"#);
+        assert_eq!(
+            json,
+            r#"{"sub":"a","iat":"1970-01-01T00:00:00Z","exp":"2022-01-01T00:00:00Z"}"#
+        );
     }
 
     #[test]

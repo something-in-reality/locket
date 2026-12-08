@@ -46,5 +46,9 @@ pub(crate) async fn compile(hash: Hash, wasm: Vec<u8>) -> wasmtime::Result<Arc<C
 
 /// Returns the component of `hash` where a user holds it compiled.
 fn compiled(hash: Hash) -> Option<Arc<Component>> {
-    COMPILED.lock().unwrap_or_else(PoisonError::into_inner).get(&hash)?.upgrade()
+    COMPILED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&hash)?
+        .upgrade()
 }

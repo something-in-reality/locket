@@ -100,7 +100,11 @@ impl Inner {
         let (principal, host, locket) = match &builder.keys {
             Keys::Host(credential) => {
                 let host = credential.names().host.to_string();
-                (Principal::Host(host.clone()), Some(host), *credential.locket().as_bytes())
+                (
+                    Principal::Host(host.clone()),
+                    Some(host),
+                    *credential.locket().as_bytes(),
+                )
             }
             Keys::Operator(locket) => (Principal::Operator, None, *locket.id().as_bytes()),
         };
@@ -129,10 +133,14 @@ impl Inner {
         let after = cached.as_ref().and_then(|cached| cached.offset);
         if let Some(cached) = cached {
             let declaration = Arc::new(cached.declaration);
-            inner.apply(Applied { declaration, offset: cached.offset, operator: None });
+            inner.apply(Applied {
+                declaration,
+                offset: cached.offset,
+                operator: None,
+            });
         }
         if inner.host.is_some() {
-            let watcher = tokio::spawn(watch(Arc::downgrade(&inner), after));
+            let watcher = tokio::spawn(read_declarations(Arc::downgrade(&inner), after));
             *lock(&inner.watcher) = Some(watcher);
         }
         inner
@@ -158,7 +166,10 @@ impl Inner {
 
     /// Returns the declaration applied.
     pub(crate) fn declaration(&self) -> Option<Arc<Declaration>> {
-        self.applied.borrow().as_ref().map(|applied| applied.declaration.clone())
+        self.applied
+            .borrow()
+            .as_ref()
+            .map(|applied| applied.declaration.clone())
     }
 
     /// Returns the declaration applied, with its offset and operator.
@@ -174,7 +185,11 @@ impl Inner {
     /// Applies `declaration`, which `operator` handed, until the log holds a newer one.
     pub(crate) fn declare(&self, declaration: Declaration, operator: Option<EndpointId>) {
         let declaration = Arc::new(declaration);
-        self.apply(Applied { declaration, offset: None, operator });
+        self.apply(Applied {
+            declaration,
+            offset: None,
+            operator,
+        });
     }
 
     /// Returns what the kernel runs.
@@ -183,7 +198,10 @@ impl Inner {
         let natives = lock(&self.natives);
         let slots = lock(&self.slots);
         let mut components = Vec::new();
-        for (name, component) in applied.iter().flat_map(|applied| &applied.declaration.components) {
+        for (name, component) in applied
+            .iter()
+            .flat_map(|applied| &applied.declaration.components)
+        {
             if !self.runs(&component.hosts) {
                 continue;
             }
@@ -198,7 +216,10 @@ impl Inner {
             });
         }
         Status {
-            host: self.host.clone().unwrap_or_else(|| self.principal.to_string()),
+            host: self
+                .host
+                .clone()
+                .unwrap_or_else(|| self.principal.to_string()),
             version: identity::VERSION.to_owned(),
             declaration: applied.and_then(|applied| applied.offset),
             components,
@@ -228,7 +249,10 @@ impl Inner {
             return;
         };
         let declaration = applied.declaration.clone();
-        let cached = Cached { offset: applied.offset, declaration: (*declaration).clone() };
+        let cached = Cached {
+            offset: applied.offset,
+            declaration: (*declaration).clone(),
+        };
         self.applied.send_replace(Some(Arc::new(applied)));
         let natives = lock(&self.natives);
         let native = |name: &str| natives.keys().any(|(component, _)| component == name);
@@ -239,7 +263,9 @@ impl Inner {
             .collect();
         let mut slots = lock(&self.slots);
         slots.retain(|name, slot| {
-            placed.get(name).is_some_and(|component| **component == slot.component)
+            placed
+                .get(name)
+                .is_some_and(|component| **component == slot.component)
         });
         for (name, component) in &placed {
             if !slots.contains_key(name.as_str()) {
@@ -247,10 +273,12 @@ impl Inner {
                 slots.insert(name.to_string(), slot);
             }
         }
-        let blobs = placed.values().filter_map(|component| match &component.source {
-            Source::Blob(blob) => Some(blob.hash),
-            Source::Derivation(_) => None,
-        });
+        let blobs = placed
+            .values()
+            .filter_map(|component| match &component.source {
+                Source::Blob(blob) => Some(blob.hash),
+                Source::Derivation(_) => None,
+            });
         let hashes: Vec<Hash> = blobs.chain(slots.values().filter_map(Slot::hash)).collect();
         let cache = self.directories.cache.clone();
         tokio::task::spawn_blocking(move || {
@@ -265,10 +293,21 @@ impl Inner {
     }
 
     /// Answers `request` from `peer`.
-    pub(crate) async fn inbound(&self, peer: EndpointId, request: wire::Request) -> Result<Vec<u8>> {
+    pub(crate) async fn inbound(
+        &self,
+        peer: EndpointId,
+        request: wire::Request,
+    ) -> Result<Vec<u8>> {
         let principal = self.principal_of(peer, &request.sender);
-        let wire::Request { target, package, interface, bytes, .. } = request;
-        self.deliver(principal, &target, &package, interface, bytes).await
+        let wire::Request {
+            target,
+            package,
+            interface,
+            bytes,
+            ..
+        } = request;
+        self.deliver(principal, &target, &package, interface, bytes)
+            .await
     }
 
     /// Answers the `wasi:http` request `request` from `peer`, a host or an operator.
@@ -287,7 +326,10 @@ impl Inner {
     /// whose token the locket's key signed is the operator; any other is anonymous.
     fn principal_of(&self, peer: EndpointId, sender: &Sender) -> Principal {
         if let Some(declaration) = self.declaration() {
-            let host = declaration.hosts.iter().find(|(_, host)| host.id == *peer.as_bytes());
+            let host = declaration
+                .hosts
+                .iter()
+                .find(|(_, host)| host.id == *peer.as_bytes());
             if let Some((host, _)) = host {
                 return match &sender.component {
                     Some(component) => Principal::Component(Placement {
@@ -348,18 +390,23 @@ impl Inner {
             Interface::Client => package,
             _ => log::Request::PACKAGE,
         };
-        let native = lock(&self.natives).get(&(target.to_owned(), served.to_owned())).cloned();
+        let native = lock(&self.natives)
+            .get(&(target.to_owned(), served.to_owned()))
+            .cloned();
         if let Some(native) = native {
             return native.handle(principal, bytes).await;
         }
-        self.jobs(target)?.request(principal, served.to_owned(), bytes).await
+        self.jobs(target)?
+            .request(principal, served.to_owned(), bytes)
+            .await
     }
 
     /// Returns the jobs of `target`'s instance on this kernel.
     fn jobs(&self, target: &str) -> Result<Jobs> {
         let slots = lock(&self.slots);
         let slot = slots.get(target);
-        slot.map(Slot::jobs).ok_or_else(|| Error::Retry(format!("`{target}` does not run here")))
+        slot.map(Slot::jobs)
+            .ok_or_else(|| Error::Retry(format!("`{target}` does not run here")))
     }
 
     /// Returns where a request for `component` is delivered: on `host`, or where the declaration
@@ -373,12 +420,18 @@ impl Inner {
         let declaration = self.declaration();
         let host = match host {
             Some(host) => host,
-            None if lock(&self.natives).keys().any(|(native, _)| native == component) => {
+            None if lock(&self.natives)
+                .keys()
+                .any(|(native, _)| native == component) =>
+            {
                 return Ok(Place::Local);
             }
             None => {
                 let declaration = declaration.as_deref().ok_or_else(undeclared)?;
-                let hosts = declaration.components.get(component).map(|component| &component.hosts);
+                let hosts = declaration
+                    .components
+                    .get(component)
+                    .map(|component| &component.hosts);
                 match hosts {
                     None => return Err(Error::Reject(format!("no component `{component}`"))),
                     Some(Hosts::Operator) if self.host.is_none() => return Ok(Place::Local),
@@ -388,9 +441,8 @@ impl Inner {
                     Some(Hosts::Named(_)) => {
                         let from = self.host.as_deref().unwrap_or_default();
                         let host = declaration.host(component, from);
-                        let host = host.ok_or_else(|| {
-                            Error::Reject(format!("no host runs `{component}`"))
-                        })?;
+                        let host = host
+                            .ok_or_else(|| Error::Reject(format!("no host runs `{component}`")))?;
                         return self.place(component, Some(host));
                     }
                 }
@@ -427,11 +479,15 @@ impl Inner {
                     }),
                     _ => self.principal.clone(),
                 };
-                self.deliver(principal, target, package, interface, bytes).await
+                self.deliver(principal, target, package, interface, bytes)
+                    .await
             }
             Place::Peer(peer) => {
                 let request = wire::Request {
-                    sender: Sender { component: sender.map(str::to_owned), token: self.token() },
+                    sender: Sender {
+                        component: sender.map(str::to_owned),
+                        token: self.token(),
+                    },
                     target: target.to_owned(),
                     package: package.to_owned(),
                     interface,
@@ -452,11 +508,16 @@ impl Inner {
         bytes: Vec<u8>,
     ) -> Result<Vec<u8>> {
         let declaration = self.declaration().ok_or_else(undeclared)?;
-        let target = declaration.route(component, package, interface).ok_or_else(|| {
-            Error::Reject(format!("no route for `{package}/{interface}` from `{component}`"))
-        })?;
+        let target = declaration
+            .route(component, package, interface)
+            .ok_or_else(|| {
+                Error::Reject(format!(
+                    "no route for `{package}/{interface}` from `{component}`"
+                ))
+            })?;
         let place = self.place(target, None)?;
-        self.send(place, Some(component), target, package, interface, bytes).await
+        self.send(place, Some(component), target, package, interface, bytes)
+            .await
     }
 
     /// Sends `bytes` from the kernel itself on the interface `interface` of `package`, to the
@@ -470,7 +531,8 @@ impl Inner {
         let declaration = self.declaration().ok_or_else(undeclared)?;
         let target = handler_of(&declaration, package, interface)?;
         let place = self.place(target, None)?;
-        self.send(place, None, target, package, interface, bytes).await
+        self.send(place, None, target, package, interface, bytes)
+            .await
     }
 
     /// Sends `bytes` from the kernel itself to the operator `peer`, on the interface `interface`
@@ -484,7 +546,8 @@ impl Inner {
     ) -> Result<Vec<u8>> {
         let declaration = self.declaration().ok_or_else(undeclared)?;
         let target = handler_of(&declaration, package, interface)?;
-        self.send(Place::Peer(peer), None, target, package, interface, bytes).await
+        self.send(Place::Peer(peer), None, target, package, interface, bytes)
+            .await
     }
 
     /// Answers the `wasi:http` request `request` from a component of this kernel's, routed by
@@ -495,13 +558,17 @@ impl Inner {
         component: &str,
         mut request: wire::HttpRequest,
     ) -> std::result::Result<HttpResponse, wasmtime_wasi_http::Error> {
-        let declaration = self.declaration().ok_or(wasmtime_wasi_http::Error::DestinationNotFound)?;
+        let declaration = self
+            .declaration()
+            .ok_or(wasmtime_wasi_http::Error::DestinationNotFound)?;
         let name = request.uri().host().map(str::to_owned).or_else(|| {
             let host = request.headers().get(http::header::HOST)?.to_str().ok()?;
             Some(host.split(':').next().unwrap_or(host).to_owned())
         });
         let name = name.ok_or(wasmtime_wasi_http::Error::HttpRequestUriInvalid)?;
-        let target = declaration.named(&name).ok_or(wasmtime_wasi_http::Error::DestinationNotFound)?;
+        let target = declaration
+            .named(&name)
+            .ok_or(wasmtime_wasi_http::Error::DestinationNotFound)?;
         let principal = match web::bearer(request.headers()) {
             None => Principal::Anonymous,
             Some(token) => {
@@ -527,8 +594,15 @@ impl Inner {
         Ok(match place {
             Place::Local => self.serve_http(target, request).await,
             Place::Peer(peer) => {
-                let sender = Sender { component: Some(component.to_owned()), token: self.token() };
-                let http = wire::Http { sender, target: target.to_owned(), request };
+                let sender = Sender {
+                    component: Some(component.to_owned()),
+                    token: self.token(),
+                };
+                let http = wire::Http {
+                    sender,
+                    target: target.to_owned(),
+                    request,
+                };
                 self.wire.http(peer, http).await.map_err(web::unreachable)?
             }
         })
@@ -545,7 +619,11 @@ impl Inner {
 
 /// Returns the component that handles the interface `interface` of `package`: the package's
 /// handler for `client`, and `log` for a topic's.
-fn handler_of<'a>(declaration: &'a Declaration, package: &str, interface: Interface) -> Result<&'a str> {
+fn handler_of<'a>(
+    declaration: &'a Declaration,
+    package: &str,
+    interface: Interface,
+) -> Result<&'a str> {
     let served = match interface {
         Interface::Client => package,
         _ => log::Request::PACKAGE,
@@ -585,7 +663,12 @@ fn prune(directory: &std::path::Path, hashes: &[Hash]) {
 pub(crate) struct Own<'a>(pub(crate) &'a Inner);
 
 impl Client for Own<'_> {
-    async fn send_bytes(&self, package: &str, interface: Interface, request: Vec<u8>) -> Result<Vec<u8>> {
+    async fn send_bytes(
+        &self,
+        package: &str,
+        interface: Interface,
+        request: Vec<u8>,
+    ) -> Result<Vec<u8>> {
         self.0.send_own(package, interface, request).await
     }
 }
@@ -594,13 +677,20 @@ impl Client for Own<'_> {
 pub(crate) struct Operator<'a>(pub(crate) &'a Inner, pub(crate) EndpointId);
 
 impl Client for Operator<'_> {
-    async fn send_bytes(&self, package: &str, interface: Interface, request: Vec<u8>) -> Result<Vec<u8>> {
-        self.0.send_operator(self.1, package, interface, request).await
+    async fn send_bytes(
+        &self,
+        package: &str,
+        interface: Interface,
+        request: Vec<u8>,
+    ) -> Result<Vec<u8>> {
+        self.0
+            .send_operator(self.1, package, interface, request)
+            .await
     }
 }
 
 /// Applies the newest declaration of the log, as it is published, after the offset `after`.
-async fn watch(inner: Weak<Inner>, mut after: Option<u64>) {
+async fn read_declarations(inner: Weak<Inner>, mut after: Option<u64>) {
     let mut backoff = Backoff::new();
     loop {
         let Some(kernel) = inner.upgrade() else {
@@ -616,14 +706,17 @@ async fn watch(inner: Weak<Inner>, mut after: Option<u64>) {
             Some(_) => Own(&kernel).watch::<Declaration>(after, 16).await,
         };
         match read {
-            Ok(records) => {
+            Ok(mut records) => {
                 backoff.reset();
-                let newest = records.into_iter().last();
-                if let Some(record) = newest {
+                if let Some(record) = records.pop() {
                     after = Some(record.offset);
                     if let Some(declaration) = record.value {
                         let declaration = Arc::new(declaration);
-                        kernel.apply(Applied { declaration, offset: after, operator: None });
+                        kernel.apply(Applied {
+                            declaration,
+                            offset: after,
+                            operator: None,
+                        });
                     }
                 }
             }

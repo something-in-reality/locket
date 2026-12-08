@@ -109,7 +109,10 @@ impl Network {
 
     /// Returns the wire of the endpoint `id`.
     pub fn wire(&self, id: EndpointId) -> Memory {
-        Memory { id, network: self.clone() }
+        Memory {
+            id,
+            network: self.clone(),
+        }
     }
 
     /// Partitions `a` from `b`: each request between them is dropped.
@@ -144,12 +147,11 @@ impl Network {
         if links.partitions.contains(&(from, to)) || links.random.random_bool(loss) {
             return Err(unreachable());
         }
-        let delay = match links.delay.is_empty() {
-            true => links.delay.start,
-            false => {
-                let range = links.delay.clone();
-                links.random.random_range(range)
-            }
+        let delay = if links.delay.is_empty() {
+            links.delay.start
+        } else {
+            let range = links.delay.clone();
+            links.random.random_range(range)
         };
         let inbound = links.kernels.get(&to).cloned().ok_or_else(unreachable)?;
         Ok((inbound, delay))
@@ -201,7 +203,10 @@ pub struct Paused {
 impl Paused {
     /// Returns the clock, its wall clock at `epoch` since the Unix epoch now.
     pub fn new(epoch: Duration) -> Paused {
-        Paused { epoch, start: tokio::time::Instant::now() }
+        Paused {
+            epoch,
+            start: tokio::time::Instant::now(),
+        }
     }
 }
 
@@ -263,7 +268,8 @@ impl Proc for Programs {
             let mut read = Vec::new();
             input.read_to_end(&mut read).await?;
             let ran = program(command, read).await;
-            let (out, err) = tokio::join!(output.write_all(&ran.stdout), error.write_all(&ran.stderr));
+            let (out, err) =
+                tokio::join!(output.write_all(&ran.stdout), error.write_all(&ran.stderr));
             out?;
             err?;
             io::Result::Ok(ran.status)
@@ -334,15 +340,30 @@ impl Builder {
     /// Its world is the lines its imports and exports name; it has no grants and holds
     /// [`MEMORY`].
     pub fn component(mut self, name: &str, wasm: impl Into<PathBuf>, hosts: Hosts) -> Builder {
-        let planned = Planned { component: component(Vec::new(), hosts), wasm: Some(wasm.into()) };
+        let planned = Planned {
+            component: component(Vec::new(), hosts),
+            wasm: Some(wasm.into()),
+        };
         self.components.insert(name.to_owned(), planned);
         self
     }
 
     /// Adds the component `name` on `hosts`, whose export `handler` of `package` is `handler`.
-    pub fn native(mut self, name: &str, hosts: Hosts, package: &str, handler: impl Handler) -> Builder {
-        let line = Line { package: package.to_owned(), interface: Interface::Handler };
-        let planned = Planned { component: component(vec![line], hosts), wasm: None };
+    pub fn native(
+        mut self,
+        name: &str,
+        hosts: Hosts,
+        package: &str,
+        handler: impl Handler,
+    ) -> Builder {
+        let line = Line {
+            package: package.to_owned(),
+            interface: Interface::Handler,
+        };
+        let planned = Planned {
+            component: component(vec![line], hosts),
+            wasm: None,
+        };
         self.components.insert(name.to_owned(), planned);
         self.natives.push(Native {
             component: name.to_owned(),
@@ -353,7 +374,11 @@ impl Builder {
     }
 
     /// Edits the declaration of the component `name`: its grants, settings, names, memory.
-    pub fn edit(mut self, name: &str, edit: impl FnOnce(&mut Component) + Send + 'static) -> Builder {
+    pub fn edit(
+        mut self,
+        name: &str,
+        edit: impl FnOnce(&mut Component) + Send + 'static,
+    ) -> Builder {
         self.edits.push((name.to_owned(), Box::new(edit)));
         self
     }
@@ -389,13 +414,15 @@ impl Builder {
         let mut compiled = Vec::new();
         for (name, mut planned) in self.components {
             if let Some(path) = &planned.wasm {
-                let bytes = std::fs::read(path).unwrap_or_else(|error| {
-                    panic!("`{}` does not read: {error}", path.display())
-                });
+                let bytes = std::fs::read(path)
+                    .unwrap_or_else(|error| panic!("`{}` does not read: {error}", path.display()));
                 let hash = Hash::of(&bytes);
-                let component = runtime::compile(hash, bytes.clone())
-                    .await
-                    .unwrap_or_else(|error| panic!("`{}` does not compile: {error:#}", path.display()));
+                let component =
+                    runtime::compile(hash, bytes.clone())
+                        .await
+                        .unwrap_or_else(|error| {
+                            panic!("`{}` does not compile: {error:#}", path.display())
+                        });
                 planned.component.world = world(&component);
                 planned.component.source = Source::Blob(Blob {
                     hash,
@@ -412,29 +439,48 @@ impl Builder {
             edit(component.unwrap_or_else(|| panic!("no component `{name}` to edit")));
         }
         let start = |kernel: crate::Builder| {
-            kernel.proc(self.programs.clone()).clock(Paused::new(EPOCH)).seed(self.seed).start()
+            kernel
+                .proc(self.programs.clone())
+                .clock(Paused::new(EPOCH))
+                .seed(self.seed)
+                .start()
         };
         let mut hosts = BTreeMap::new();
         for name in &self.hosts {
             let host: identity::Name = name.parse().expect("a host's name is a name");
-            let names = Names { locket: locket.clone(), host };
+            let names = Names {
+                locket: locket.clone(),
+                host,
+            };
             let credential = Credential::new(&root, names, &[], None);
             let id = credential.seed().id();
-            declaration.hosts.insert(name.clone(), Host {
-                id: *id.as_bytes(),
-                platform: Platform::X86_64Linux,
-                system: None,
-                machine: None,
-            });
+            declaration.hosts.insert(
+                name.clone(),
+                Host {
+                    id: *id.as_bytes(),
+                    platform: Platform::X86_64Linux,
+                    system: None,
+                    machine: None,
+                },
+            );
             let directories = directories(directory.path(), name);
             for (hash, bytes) in &wasm {
-                let path = directories.cache.join("components").join(format!("{hash}.wasm"));
+                let path = directories
+                    .cache
+                    .join("components")
+                    .join(format!("{hash}.wasm"));
                 std::fs::write(path, bytes).expect("the cache directory is written");
             }
             let wire = network.wire(EndpointId::from(id));
-            hosts.insert(name.clone(), start(Kernel::host(credential, wire, directories)));
+            hosts.insert(
+                name.clone(),
+                start(Kernel::host(credential, wire, directories)),
+            );
         }
-        let key = blake3::derive_key("locket 2026-12-08 test operator key", &self.seed.to_le_bytes());
+        let key = blake3::derive_key(
+            "locket 2026-12-08 test operator key",
+            &self.seed.to_le_bytes(),
+        );
         let wire = network.wire(SecretKey::from_bytes(&key).public());
         let directories = directories(directory.path(), "operator");
         let operator = start(Kernel::operator(root.child(&locket), wire, directories));
@@ -445,12 +491,20 @@ impl Builder {
             };
             for kernel in hosts {
                 let handler = native.handler.clone();
-                let handler =
-                    move |principal: Principal, request: Vec<u8>| handler.handle(principal, request);
+                let handler = move |principal: Principal, request: Vec<u8>| {
+                    handler.handle(principal, request)
+                };
                 kernel.register(&native.component, &native.package, handler);
             }
         }
-        let locket = Locket { network, operator, hosts, declaration, compiled, directory };
+        let locket = Locket {
+            network,
+            operator,
+            hosts,
+            declaration,
+            compiled,
+            directory,
+        };
         locket.declare(locket.declaration.clone()).await;
         locket
     }
@@ -469,7 +523,11 @@ fn directories(directory: &Path, name: &str) -> Directories {
         state: directory.join(name).join("state"),
         cache: directory.join(name).join("cache"),
     };
-    for path in [&directories.root, &directories.state, &directories.cache.join("components")] {
+    for path in [
+        &directories.root,
+        &directories.state,
+        &directories.cache.join("components"),
+    ] {
         std::fs::create_dir_all(path).expect("the kernel's directories are created");
     }
     directories
@@ -477,7 +535,11 @@ fn directories(directory: &Path, name: &str) -> Directories {
 
 /// Returns a component on `hosts` with the world `world`, no grants and [`MEMORY`].
 fn component(world: Vec<Line>, hosts: Hosts) -> Component {
-    let empty = Blob { hash: Hash::of(&[]), size: 0, media_type: "application/wasm".to_owned() };
+    let empty = Blob {
+        hash: Hash::of(&[]),
+        size: 0,
+        media_type: "application/wasm".to_owned(),
+    };
     Component {
         source: Source::Blob(empty),
         world,
@@ -548,7 +610,9 @@ impl Locket {
     ///
     /// Panics where the locket has no such host.
     pub fn host(&self, name: &str) -> &Kernel {
-        self.hosts.get(name).unwrap_or_else(|| panic!("no host `{name}`"))
+        self.hosts
+            .get(name)
+            .unwrap_or_else(|| panic!("no host `{name}`"))
     }
 
     /// Returns the operator's kernel.
@@ -580,7 +644,10 @@ impl Locket {
         self.operator.declare(declaration.clone());
         let request = locket::kernel::Request::Declare(Box::new(declaration));
         for host in self.hosts.keys() {
-            let declared = self.operator.send_to(locket::kernel::NAME, Some(host), &request).await;
+            let declared = self
+                .operator
+                .send_to(locket::kernel::NAME, Some(host), &request)
+                .await;
             if let Err(error) = declared {
                 panic!("`{host}` refused the declaration: {error}");
             }
@@ -605,9 +672,11 @@ impl Locket {
             if waiting.is_empty() {
                 return;
             }
-            assert!(tokio::time::Instant::now() < deadline, "components do not run: {waiting:?}");
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "components do not run: {waiting:?}"
+            );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
-
 }

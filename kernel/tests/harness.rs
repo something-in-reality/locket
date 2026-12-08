@@ -37,21 +37,34 @@ async fn locket() -> Locket {
 async fn the_operator_reads_a_hosts_status_over_the_wire() {
     let locket = locket().await;
     locket.running().await;
-    let response = locket.operator().send_to(NAME, Some("two"), &Request::Status).await;
+    let response = locket
+        .operator()
+        .send_to(NAME, Some("two"), &Request::Status)
+        .await;
     let Ok(Response::Status(status)) = response else {
         panic!("a status: {response:?}");
     };
     assert_eq!(status.host, "two");
     assert_eq!(status.declaration, None);
-    let components: Vec<_> = status.components.iter().map(|c| (c.name.as_str(), &c.state)).collect();
+    let components: Vec<_> = status
+        .components
+        .iter()
+        .map(|c| (c.name.as_str(), &c.state))
+        .collect();
     assert_eq!(components, [("echo", &State::Running)]);
-    assert_eq!(locket.host("one").declaration().as_deref(), Some(locket.declaration()));
+    assert_eq!(
+        locket.host("one").declaration().as_deref(),
+        Some(locket.declaration())
+    );
 }
 
 #[tokio::test(start_paused = true)]
 async fn the_operator_reaches_a_handler_by_its_package() {
     let locket = locket().await;
-    let response = locket.operator().send_bytes(ECHO, Interface::Client, b"hi".to_vec()).await;
+    let response = locket
+        .operator()
+        .send_bytes(ECHO, Interface::Client, b"hi".to_vec())
+        .await;
     assert_eq!(response.as_deref(), Ok(&b"operator hi"[..]));
 }
 
@@ -60,26 +73,40 @@ async fn a_partition_makes_a_peer_retry_until_it_heals() {
     let locket = locket().await;
     let (operator, two) = (locket.operator().id(), locket.host("two").id());
     locket.network().partition(operator, two);
-    let response = locket.operator().send_bytes(ECHO, Interface::Client, Vec::new()).await;
+    let response = locket
+        .operator()
+        .send_bytes(ECHO, Interface::Client, Vec::new())
+        .await;
     assert!(matches!(response, Err(Error::Retry(_))), "{response:?}");
     locket.network().heal(operator, two);
-    let response = locket.operator().send_bytes(ECHO, Interface::Client, Vec::new()).await;
+    let response = locket
+        .operator()
+        .send_bytes(ECHO, Interface::Client, Vec::new())
+        .await;
     assert_eq!(response.as_deref(), Ok(&b"operator "[..]));
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_host_is_refused_a_package_the_declaration_does_not_grant_it() {
     let locket = locket().await;
-    let response = locket.host("one").send_bytes(ECHO, Interface::Client, Vec::new()).await;
+    let response = locket
+        .host("one")
+        .send_bytes(ECHO, Interface::Client, Vec::new())
+        .await;
     assert!(matches!(response, Err(Error::Reject(_))), "{response:?}");
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_delayed_wire_takes_tokios_time() {
     let locket = locket().await;
-    locket.network().delay(Duration::from_secs(5)..Duration::from_secs(6));
+    locket
+        .network()
+        .delay(Duration::from_secs(5)..Duration::from_secs(6));
     let start = tokio::time::Instant::now();
-    let response = locket.operator().send_bytes(ECHO, Interface::Client, Vec::new()).await;
+    let response = locket
+        .operator()
+        .send_bytes(ECHO, Interface::Client, Vec::new())
+        .await;
     assert!(response.is_ok(), "{response:?}");
     assert!(start.elapsed() >= Duration::from_secs(5));
 }
@@ -97,7 +124,11 @@ async fn a_fake_program_reads_its_input_and_writes_its_output() {
     let programs = Programs::default();
     programs.insert("rev", |command: Command, mut input: Vec<u8>| async move {
         input.reverse();
-        Output { stdout: input, stderr: command.arguments.join(" ").into_bytes(), status: 3 }
+        Output {
+            stdout: input,
+            stderr: command.arguments.join(" ").into_bytes(),
+            status: 3,
+        }
     });
     let command = Command {
         program: "rev".into(),
@@ -106,11 +137,23 @@ async fn a_fake_program_reads_its_input_and_writes_its_output() {
         directory: None,
     };
     let mut process = programs.spawn(command).expect("`rev` is a program");
-    process.stdin.write_all(b"abc").await.expect("standard input is written");
+    process
+        .stdin
+        .write_all(b"abc")
+        .await
+        .expect("standard input is written");
     drop(process.stdin);
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-    process.stdout.read_to_end(&mut stdout).await.expect("standard output is read");
-    process.stderr.read_to_end(&mut stderr).await.expect("standard error is read");
+    process
+        .stdout
+        .read_to_end(&mut stdout)
+        .await
+        .expect("standard output is read");
+    process
+        .stderr
+        .read_to_end(&mut stderr)
+        .await
+        .expect("standard error is read");
     assert_eq!((stdout, stderr), (b"cba".to_vec(), b"-v".to_vec()));
     assert_eq!(process.status.await.expect("an exit status"), 3);
     let missing = Command {

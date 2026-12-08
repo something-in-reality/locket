@@ -37,7 +37,12 @@ where
             Err(error) => {
                 eprintln!("{name}: round failed: {}", report(&error));
                 failures += 1;
-                sleep(FIRST.saturating_mul(1 << (failures - 1).min(16)).min(LONGEST)).await;
+                sleep(
+                    FIRST
+                        .saturating_mul(1 << (failures - 1).min(16))
+                        .min(LONGEST),
+                )
+                .await;
             }
         }
     }
@@ -118,15 +123,26 @@ impl Switching {
         let Some(declaration) = cursor.read(client.get::<Declaration>(&()).await?) else {
             return Ok(None);
         };
-        let derivation = declaration.hosts.get(&host).and_then(|host| host.system.as_ref());
+        let derivation = declaration
+            .hosts
+            .get(&host)
+            .and_then(|host| host.system.as_ref());
         let run = match derivation {
             Some(derivation) => cursor.read(client.get::<Run>(&derivation.path).await?),
             None => None,
         };
         let switch = client.get::<Switch>(&host).await?;
-        let expected = switch.as_ref().map_or(Expected::Absent, |record| Expected::At(record.offset));
+        let expected = switch
+            .as_ref()
+            .map_or(Expected::Absent, |record| Expected::At(record.offset));
         let switch = switch.and_then(|record| record.value);
-        Ok(Some(Self { host, declaration, run, switch, expected }))
+        Ok(Some(Self {
+            host,
+            declaration,
+            run,
+            switch,
+            expected,
+        }))
     }
 
     /// Publishes `switch` where the host's newest switch is still the one read. A newer switch
@@ -137,7 +153,10 @@ impl Switching {
     /// Returns the error of the publish.
     pub async fn publish(&self, client: &impl Client, switch: &Switch) -> Result<()> {
         if client.publish_if(switch, self.expected).await?.is_err() {
-            eprintln!("switch to `{}` not published: a newer switch is", switch.system);
+            eprintln!(
+                "switch to `{}` not published: a newer switch is",
+                switch.system
+            );
         }
         Ok(())
     }
@@ -165,7 +184,9 @@ pub fn now() -> u64 {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn now() -> u64 {
     let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-    since.map_or(0, |since| u64::try_from(since.as_nanos()).unwrap_or(u64::MAX))
+    since.map_or(0, |since| {
+        u64::try_from(since.as_nanos()).unwrap_or(u64::MAX)
+    })
 }
 
 /// Waits `duration`.
@@ -192,10 +213,21 @@ mod tests {
     #[test]
     fn cursor_keeps_newest_offset() {
         let mut cursor = Cursor::default();
-        let run = Run { derivation: "/nix/store/a.drv".into(), state: State::Building { host: "york".into() } };
+        let run = Run {
+            derivation: "/nix/store/a.drv".into(),
+            state: State::Building {
+                host: "york".into(),
+            },
+        };
         let record = |offset| {
             let (author, key) = (Principal::Operator, run.derivation.clone());
-            Some(Record { offset, time: 0, author, key, value: Some(run.clone()) })
+            Some(Record {
+                offset,
+                time: 0,
+                author,
+                key,
+                value: Some(run.clone()),
+            })
         };
         assert!(cursor.read::<Run>(None).is_none());
         assert_eq!(cursor, Cursor(None));

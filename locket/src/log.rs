@@ -112,7 +112,8 @@ pub enum Response {
     Appended(u64),
     /// The event was not appended.
     Conflict(Conflict),
-    /// The key's newest event, or `None` where the key holds none.
+    /// The key's newest event: its removal, with no value, where the key was removed; `None`
+    /// where the key was never written.
     Record(Option<Record>),
     /// Events, in the order asked for.
     Records(Vec<Record>),

@@ -56,9 +56,6 @@ pub enum Error {
         /// The level it was read as.
         expected: &'static str,
     },
-    /// The signature does not verify for this key and endpoint id.
-    #[error("invalid signature over endpoint id")]
-    Signature,
     /// The bytes are not the canonical encoding of a value: no value encodes to them.
     #[error("failed to decode {format}")]
     Decode {

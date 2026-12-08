@@ -5,7 +5,7 @@
 //! component reads [`locket::setting::LOCKET`], and on a host [`locket::setting::HOST`] and,
 //! where it is granted `key`, [`locket::setting::KEY`]: the seed its host derives for it.
 
-use identity::{Format as _, Host, Level, Name, Seed, Sealed};
+use identity::{Format as _, Host, Level, Name, Sealed, Seed};
 use locket::declaration::{Component, Declaration, Setting};
 use wasmtime_wasi_config::WasiConfigVariables;
 
@@ -25,7 +25,11 @@ use crate::inner::Keys;
 /// # Ok::<(), identity::Error>(())
 /// ```
 pub fn seal(host: &Seed<Host>, component: &str, setting: &str, value: &str) -> Vec<u8> {
-    host.seal(&[component.as_bytes(), setting.as_bytes()], value.as_bytes()).encode()
+    host.seal(
+        &[component.as_bytes(), setting.as_bytes()],
+        value.as_bytes(),
+    )
+    .encode()
 }
 
 /// Returns the value [`seal`] sealed to `seed`.
@@ -65,8 +69,9 @@ pub(crate) fn variables(
     if let Keys::Host(credential) = keys {
         variables.insert(locket::setting::HOST, credential.names().host.as_str());
         if component.grants.key {
-            let label: Name =
-                name.parse().map_err(|error| format!("no key for `{name}`: {error}"))?;
+            let label: Name = name
+                .parse()
+                .map_err(|error| format!("no key for `{name}`: {error}"))?;
             let key = credential.seed().component(&label).to_hex();
             variables.insert(locket::setting::KEY, key.as_str());
         }
@@ -102,7 +107,9 @@ mod tests {
 
     fn host(name: &str) -> Seed<Host> {
         let locket = Seed::<Root>::from_hex(&"07".repeat(32)).expect("a seed");
-        locket.child(&"test".parse().expect("a name")).child(&name.parse().expect("a name"))
+        locket
+            .child(&"test".parse().expect("a name"))
+            .child(&name.parse().expect("a name"))
     }
 
     // A value sealed to a host opens under its seed, for its component and setting alone.

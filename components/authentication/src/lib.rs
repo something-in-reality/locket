@@ -6,8 +6,8 @@
 //! [`locket::SESSION`] for every name of the setting [`DOMAIN`], then sends the person back to the
 //! URL they came from, where it is a name of that domain ([`session::target`]). Nothing is stored.
 //!
-//! Its settings are [`KEY`](locket::setting::KEY), whose public half the declaration lists among
-//! its issuers, [`DOMAIN`] and [`FROM`].
+//! Its settings are [`KEY`](locket::setting::KEY), the seed whose id the declaration lists among
+//! its issuers and whose endpoint key signs the tokens, [`DOMAIN`] and [`FROM`].
 
 mod code;
 mod page;
@@ -20,6 +20,7 @@ use http::header::{self, HeaderValue};
 use http::{Method, StatusCode};
 use http_body_util::{BodyExt as _, Full, Limited};
 use identity::paseto::{self, Claims};
+use identity::{Component, Seed};
 use locket::mail::Message;
 use locket::{Client as _, Principal};
 use wasip3::clocks::system_clock;
@@ -63,7 +64,11 @@ async fn handle(request: Request) -> Result<Response, ErrorCode> {
 /// The component's settings.
 #[derive(Debug)]
 struct Settings {
+    /// The key's bytes, which codes derive from.
     key: [u8; 32],
+    /// The key's endpoint key, which signs tokens: its public half is the issuer the declaration
+    /// lists.
+    signing: identity::SecretKey,
     domain: String,
     from: String,
 }
@@ -72,8 +77,10 @@ impl Settings {
     /// Reads the settings.
     fn read() -> anyhow::Result<Settings> {
         let key = setting(locket::setting::KEY)?;
+        let seed = Seed::<Component>::from_hex(&key).context("invalid setting `key`")?;
         Ok(Settings {
-            key: <[u8; 32]>::from_hex(key).context("invalid setting `key`")?,
+            key: <[u8; 32]>::from_hex(key.trim_ascii()).context("invalid setting `key`")?,
+            signing: seed.endpoint_key(),
             domain: setting(DOMAIN)?.to_ascii_lowercase(),
             from: setting(FROM)?,
         })
@@ -185,7 +192,7 @@ fn sign_in(settings: &Settings, address: &str, code: &str, to: Option<&str>) -> 
         issued: now,
         expires: now + session::LIFETIME.as_secs(),
     };
-    let token = paseto::sign(&identity::SecretKey::from_bytes(&settings.key), &claims);
+    let token = paseto::sign(&settings.signing, &claims);
     let mut response = match to {
         Some(to) => {
             let mut response = html(StatusCode::SEE_OTHER, String::new());

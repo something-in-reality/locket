@@ -20,6 +20,7 @@ bip39.workspace = true
 blake3 = { workspace = true, features = ["zeroize"] }
 ed25519-dalek.workspace = true
 p256.workspace = true
+fs-err.workspace = true
 getrandom.workspace = true
 hex.workspace = true
 iroh-base.workspace = true
@@ -38,9 +39,8 @@ zeroize.workspace = true
 aes.workspace = true
 cmac.workspace = true
 
-# Files: a seed's, a credential's, and those `file` writes, which a component does not touch.
+# The atomic writes of `file`, on Unix.
 [target.'cfg(unix)'.dependencies]
-fs-err.workspace = true
 # A file written whole as a copy of another: a clone where the filesystem clones files.
 reflink-copy.workspace = true
 # The temporary file a file is written in before it is renamed to its path.
