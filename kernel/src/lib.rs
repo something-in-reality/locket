@@ -35,7 +35,7 @@
 //! # Applying a declaration
 //!
 //! A kernel applies a [`Signed`] declaration that the locket's key signed, whose serial is above
-//! the one it applies, and keeps it on disk, so a host starts without the log. It starts each
+//! the one it keeps, and keeps it on disk, so a host starts without the log. It starts each
 //! component of WebAssembly the declaration places on its host, stops each it no longer places,
 //! replaces each whose statement changes, and tells each native component.
 //!
@@ -342,14 +342,26 @@ impl Kernel {
     }
 
     /// Applies `signed` where the locket's key signed it and its serial is above the one the
-    /// kernel applies. The declaration applied, handed again, changes nothing.
+    /// kernel keeps, and keeps it. The declaration kept, handed again, changes nothing.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Reject`] where the signature is not the locket key's, or the serial is
-    /// not above the one applied.
+    /// not above the one kept.
     pub fn declare(&self, signed: Signed) -> Result<(), Error> {
         self.inner()?.declare(signed)
+    }
+
+    /// Applies `signed` as [`Kernel::declare`] does, without keeping it: the kernel runs it
+    /// until another is applied, and compares the serial of one handed later with the
+    /// declaration it keeps; the declaration it keeps, applied so, is run again. The `locket`
+    /// command runs its host's kernel so on a declaration it has not yet published.
+    ///
+    /// # Errors
+    ///
+    /// As [`Kernel::declare`].
+    pub fn apply(&self, signed: Signed) -> Result<(), Error> {
+        self.inner()?.apply(signed)
     }
 
     /// Returns what the kernel runs: nothing once it has stopped.

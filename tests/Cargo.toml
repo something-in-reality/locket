@@ -47,6 +47,11 @@ provider.workspace = true
 serde.workspace = true
 expect-test.workspace = true
 gpt.workspace = true
+# The command's tests: the command in process, and each host's `ssh`.
+locket-cli.workspace = true
+anyhow.workspace = true
+ssh.workspace = true
+anstream.workspace = true
 fatfs.workspace = true
 flate2.workspace = true
 tar.workspace = true

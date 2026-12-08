@@ -1,27 +1,26 @@
-//! The `locket` command: an operator's kernel, with a person in front of it, and with
-//! `locket kernel` a host's.
+//! The `locket` command: the kernel of the host it runs on, with a person in front of it; and with
+//! `locket kernel`, a host's kernel as a service.
 //!
-//! An operator's commands run in a locket's directory, the current one or `--directory`. They
-//! start a kernel of the locket's key that runs `deploy` and a `blob` of its own, send it
-//! requests, and render the results. A failure prints `error:` and its chain on one line, and
-//! exits non-zero.
+//! A command of a locket runs in its directory, the current one or `-C`. A failure prints
+//! `error:` and its chain on one line. The command exits 0 converged, 1 failed, 2 usage, 75
+//! unfinished and 130 interrupted.
 
-use std::path::PathBuf;
+use std::io::{IsTerminal as _, Read as _};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use anstyle::{AnsiColor, Style};
+use anyhow::{Context as _, Result, anyhow};
 use clap::{Args, Parser, Subcommand};
-use identity::{Name, Report};
-
-mod deploy;
-mod follow;
-mod host;
-mod key;
-mod new;
-mod operator;
-mod render;
-mod seal;
-mod status;
+use futures::FutureExt as _;
+use identity::{Credential, Host, Name, Report};
+use kernel::proc::System;
+use kernel::wire::Iroh;
+use kernel::{Directories, Kernel};
+use locket_cli::files::{self, Files};
+use locket_cli::{Command, Exit, Machine, Options, Release, host, key, new, update};
+use tokio::signal::unix::{SignalKind, signal};
 
 /// The style of the label `error:`.
 const ERROR: Style = AnsiColor::Red.on_default().bold();
@@ -31,33 +30,30 @@ const ERROR: Style = AnsiColor::Red.on_default().bold();
 #[command(name = "locket", version = identity::VERSION)]
 struct Arguments {
     #[command(subcommand)]
-    command: Command,
+    command: Verb,
 }
 
 /// A command.
 #[derive(Debug, Subcommand)]
-enum Command {
+enum Verb {
     /// Runs a host's kernel until a signal.
     Kernel {
         /// The host's credential.
         #[arg(long)]
         credential: PathBuf,
-        /// The directory of each component's state.
+        /// The directory of each component's state and the kernel's own.
         #[arg(long)]
         state: PathBuf,
-        /// The directory of the newest declaration and the components loaded.
-        #[arg(long)]
-        cache: PathBuf,
     },
-    /// Evaluates the locket's files, publishes the declaration, and follows each host to it.
+    /// Deploys the locket's files, and follows each host to the declaration.
     Deploy {
         #[command(flatten)]
         locket: Locket,
-        /// Publishes without asking.
+        /// Consents to the changes without asking.
         #[arg(long)]
         yes: bool,
     },
-    /// Shows the changes `deploy` would publish, and changes nothing.
+    /// Shows what `deploy` would change, and changes nothing.
     Diff {
         #[command(flatten)]
         locket: Locket,
@@ -67,38 +63,65 @@ enum Command {
         #[command(flatten)]
         locket: Locket,
     },
-    /// Makes the key, or shows its words.
-    Key {
-        #[command(subcommand)]
-        command: KeyCommand,
+    /// Shows the lines the components wrote to standard error.
+    Logs {
+        #[command(flatten)]
+        locket: Locket,
+        /// Only the lines of this host.
+        host: Option<String>,
+        /// Only the lines of this component.
+        component: Option<String>,
     },
-    /// Seals a component's secret into the locket's directory.
+    /// Opens a shell on a host, or runs a command there.
+    Ssh {
+        #[command(flatten)]
+        locket: Locket,
+        /// The host, as `[USER@]HOST`; the user is `root` where unnamed.
+        target: String,
+        /// The command and its arguments.
+        #[arg(last = true)]
+        command: Vec<String>,
+    },
+    /// Seals a component's secret into the locket's directory, read from the terminal or from
+    /// standard input.
     Seal {
         #[command(flatten)]
         locket: Locket,
         /// The component, as `locket.toml` names it.
         component: Name,
         /// The secret, as the component's `secrets` name it.
-        secret: Name,
+        secret: String,
+    },
+    /// Makes the key, or shows its words.
+    Key {
+        #[command(subcommand)]
+        command: KeyVerb,
     },
     /// Writes something new.
     New {
         #[command(subcommand)]
-        command: NewCommand,
+        command: NewVerb,
+    },
+    /// Locks the locket's flake again: every input, or those named.
+    Update {
+        #[command(flatten)]
+        locket: Locket,
+        /// The inputs.
+        inputs: Vec<String>,
     },
 }
 
-/// The locket an operator's command is for.
+/// The locket a command is of.
 #[derive(Debug, Args)]
 struct Locket {
     /// The locket's directory.
-    #[arg(long, default_value = ".")]
+    #[arg(short = 'C', default_value = ".")]
     directory: PathBuf,
 }
 
 /// A command of the key.
 #[derive(Debug, Subcommand)]
-enum KeyCommand {
+enum KeyVerb {
     /// Makes a new key, where none is.
     New,
     /// Prints the key as 24 words, to a terminal.
@@ -107,10 +130,10 @@ enum KeyCommand {
 
 /// A command that writes something new.
 #[derive(Debug, Subcommand)]
-enum NewCommand {
-    /// Writes a component's crate in a new directory of its name.
-    Component {
-        /// The component's name.
+enum NewVerb {
+    /// Writes an app in a new directory of its name.
+    App {
+        /// The app's name.
         name: Name,
     },
 }
@@ -118,47 +141,146 @@ enum NewCommand {
 #[tokio::main]
 async fn main() -> ExitCode {
     match run(Arguments::parse().command).await {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(exit) => exit.into(),
         Err(error) => {
-            anstream::eprintln!("{ERROR}error:{ERROR:#} {}", Report::new(AsRef::<dyn std::error::Error>::as_ref(&error)));
-            ExitCode::FAILURE
+            let error: &(dyn std::error::Error + 'static) = error.as_ref();
+            anstream::eprintln!("{ERROR}error:{ERROR:#} {}", Report::new(error));
+            Exit::Failed.into()
         }
     }
 }
 
-/// Runs `command`.
-async fn run(command: Command) -> anyhow::Result<()> {
-    match command {
-        Command::Kernel {
-            credential,
-            state,
-            cache,
-        } => host::run(&credential, state, cache).await,
-        Command::Deploy { locket, yes } => {
-            let options = deploy::Options { diff: false, yes };
-            deploy::run(&locket.directory, &options).await
+/// Runs `verb`.
+async fn run(verb: Verb) -> Result<Exit> {
+    let mut out = anstream::stdout();
+    match verb {
+        Verb::Kernel { credential, state } => kernel(&credential, state).await.map(|()| Exit::Converged),
+        Verb::Deploy { locket, yes } => {
+            let deploy = command(&locket)?.deploy(Options { diff: false, yes }, &mut out);
+            interruptible(deploy).await
         }
-        Command::Diff { locket } => {
-            let options = deploy::Options {
-                diff: true,
-                yes: false,
-            };
-            deploy::run(&locket.directory, &options).await
+        Verb::Diff { locket } => command(&locket)?.deploy(Options { diff: true, yes: false }, &mut out).await,
+        Verb::Status { locket } => command(&locket)?.status(&mut out).await,
+        Verb::Logs { locket, host, component } => {
+            command(&locket)?.logs(host.as_deref(), component.as_deref(), &mut out).await
         }
-        Command::Status { locket } => status::run(&locket.directory).await,
-        Command::Key {
-            command: KeyCommand::New,
-        } => key::new(),
-        Command::Key {
-            command: KeyCommand::Words,
-        } => key::words(),
-        Command::Seal {
-            locket,
-            component,
-            secret,
-        } => seal::run(&locket.directory, &component, &secret),
-        Command::New {
-            command: NewCommand::Component { name },
-        } => new::component(&name),
+        Verb::Ssh { locket, target, command: argv } => {
+            let (user, host) = target.split_once('@').unwrap_or(("root", &target));
+            let code = command(&locket)?.ssh(host, user, &argv).await?;
+            std::process::exit(code.into());
+        }
+        Verb::Seal { locket, component, secret } => {
+            let files = Files::read(&directory(&locket)?)?;
+            let value = read_secret(&format!("{component}'s {secret}: "))?;
+            files::seal(&key::read()?, &files, &component, &secret, &value)?;
+            anstream::eprintln!("sealed `{}`", files::secret(component.as_str(), &secret).display());
+            Ok(Exit::Converged)
+        }
+        Verb::Key { command: KeyVerb::New } => key::new().map(|()| Exit::Converged),
+        Verb::Key { command: KeyVerb::Words } => key::words().map(|()| Exit::Converged),
+        Verb::New { command: NewVerb::App { name } } => {
+            new::app(Path::new("."), &name, &release()?)?;
+            anstream::eprintln!("wrote the app `{name}` in {name}/");
+            Ok(Exit::Converged)
+        }
+        Verb::Update { locket, inputs } => {
+            update::run(&directory(&locket)?, &inputs, &mut out).await.map(|()| Exit::Converged)
+        }
     }
+}
+
+/// Returns what `future` returns, or [`Exit::Interrupted`] once an interrupt arrives first.
+async fn interruptible(future: impl Future<Output = Result<Exit>>) -> Result<Exit> {
+    tokio::select! {
+        exit = future => exit,
+        interrupted = tokio::signal::ctrl_c() => {
+            interrupted.context("failed to watch for an interrupt")?;
+            Ok(Exit::Interrupted)
+        }
+    }
+}
+
+/// Returns the locket's directory, absolute.
+fn directory(locket: &Locket) -> Result<PathBuf> {
+    std::fs::canonicalize(&locket.directory)
+        .with_context(|| format!("failed to resolve `{}`", locket.directory.display()))
+}
+
+/// Returns the release this build of `locket` is installed with: the directories
+/// `LOCKET_COMPONENTS` and `LOCKET_IMAGES` name, as built or else as set.
+fn release() -> Result<Release> {
+    let named = |built: Option<&'static str>, variable: &str| -> Result<PathBuf> {
+        built
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os(variable).map(PathBuf::from))
+            .with_context(|| format!("no release: `{variable}` is not set"))
+    };
+    Ok(Release {
+        components: named(option_env!("LOCKET_COMPONENTS"), "LOCKET_COMPONENTS")?,
+        images: named(option_env!("LOCKET_IMAGES"), "LOCKET_IMAGES")?,
+    })
+}
+
+/// Returns the command of the locket `locket` on this machine: its kernel's state in the user's
+/// state directory, its root the machine's, and its wire iroh.
+fn command(locket: &Locket) -> Result<Command> {
+    let state = state()?;
+    let machine = Machine {
+        directories: Directories { root: "/".into(), state },
+        proc: Arc::new(System),
+        kernel: Box::new(|credential: Credential<Host>, directories: Directories| {
+            async move {
+                let wire = Iroh::bind(credential.seed().endpoint_key()).await.map_err(std::io::Error::other)?;
+                Ok(Kernel::host(credential, wire, directories))
+            }
+            .boxed()
+        }),
+    };
+    Ok(Command { root: key::read()?, directory: directory(locket)?, release: release()?, machine })
+}
+
+/// Returns the directory of the command's kernel's state: `locket` in `$XDG_STATE_HOME`, or in
+/// `~/.local/state`.
+fn state() -> Result<PathBuf> {
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|directory| directory.is_absolute())
+        .or_else(|| std::env::home_dir().map(|home| home.join(".local/state")))
+        .ok_or_else(|| anyhow!("no home directory for the kernel's state"))?;
+    Ok(base.join("locket"))
+}
+
+/// Returns a secret: typed at the terminal after `prompt`, without echo, or else standard input
+/// to its end.
+fn read_secret(prompt: &str) -> Result<Vec<u8>> {
+    if std::io::stdin().is_terminal() {
+        let line = rpassword::prompt_password(prompt).context("failed to read the secret")?;
+        return Ok(line.into_bytes());
+    }
+    let mut value = Vec::new();
+    std::io::stdin().read_to_end(&mut value).context("failed to read the secret")?;
+    Ok(value)
+}
+
+/// Runs the kernel of the host whose credential is the file `credential`, its state under
+/// `state`, until a signal ends it.
+async fn kernel(credential: &Path, state: PathBuf) -> Result<()> {
+    tracing_subscriber::fmt().with_max_level(tracing::Level::INFO).with_writer(std::io::stderr).init();
+    let credential = Credential::<Host>::read(credential)
+        .with_context(|| format!("failed to read the credential `{}`", credential.display()))?;
+    let host = credential.names().host.as_str().to_owned();
+    let keys = ssh::Keys::from(credential.seed());
+    let wire = Iroh::bind(credential.seed().endpoint_key()).await.context("failed to bind the endpoint")?;
+    let directories = Directories { root: "/".into(), state };
+    let builder = Kernel::host(credential, wire, directories.clone());
+    let (builder, _) = host::natives(builder, &host, &keys, &directories, Arc::new(System))
+        .context("failed to write `ssh`'s files")?;
+    let kernel = builder.start().await.context("failed to start the kernel")?;
+    let mut terminate = signal(SignalKind::terminate()).context("failed to watch for SIGTERM")?;
+    tokio::select! {
+        interrupted = tokio::signal::ctrl_c() => interrupted.context("failed to watch for SIGINT")?,
+        _ = terminate.recv() => {}
+    }
+    drop(kernel);
+    Ok(())
 }

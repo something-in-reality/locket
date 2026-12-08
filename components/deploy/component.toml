@@ -1,6 +1,6 @@
 memory = "128 MiB"
 
 [grants]
-filesystem = { "/nix/store" = "read" }
+filesystem = { "/nix/store" = "read", "directory" = "read" }
 proc = ["nix"]
 topics = { "locket:derivation@1" = ["read", "produce"] }

@@ -1,14 +1,12 @@
 //! A machine's image: a raw disk compressed by zstd (RFC 8878), whose frame states the disk's
-//! size. It is a file of the provider's `images` directory, which the setting [`IMAGES`] names,
-//! and is read and decompressed in order ([`Image`]).
+//! size. It is a file of the release's directory of images, which the `locket` command's setting
+//! [`IMAGES`] names, and is read and decompressed in order ([`Image`]).
 
+pub use locket::setting::IMAGES;
 use locket::{Error, Hash, Result};
 use ruzstd::decoding::FrameDecoder;
 use wasip3::filesystem::types::{Descriptor, DescriptorFlags, ErrorCode, OpenFlags, PathFlags};
 use wasip3::wit_bindgen::{FutureReader, StreamReader, StreamResult};
-
-/// The setting that names the directory of the images, which the provider is granted to read.
-pub const IMAGES: &str = "images";
 
 /// The most bytes read, and decompressed, at a time.
 const CHUNK: usize = 1 << 20;

@@ -23,11 +23,12 @@ use futures::future::BoxFuture;
 use kernel::proc::Command;
 use kernel::test::{Locket, Output};
 use kernel::{Message, Native};
-use locket::declaration::{Declaration, Mode, Platform, Setting, Use, World};
+use locket::declaration::{Declaration, Platform, Setting, Use, World};
 use locket::deploy::{Component, Evaluated, Host, Requirements};
 use locket::interface::DEPLOY;
 use locket::nix::{Derivation, Narinfo, StorePath};
 use locket::provider::Ports;
+use locket::setting::DIRECTORY;
 use locket::{Error, Event as _, Principal, native};
 use log::{Offset, Topic};
 use nix_store::cache::PORT;
@@ -50,9 +51,6 @@ const CACHE: &str = "nix-cache";
 
 /// The locket's directory, which `deploy`'s grant reads.
 const LOCKET: &str = "/locket";
-
-/// The setting of `deploy` that names the locket's directory.
-const DIRECTORY: &str = "directory";
 
 /// The locket's `locket.toml`: a Linux host with modules, which builds, and a Mac with none.
 const LOCKET_TOML: &str = r#"
@@ -393,18 +391,18 @@ where
         for (topic, &keep) in &requirements.topics {
             builder = builder.topic(topic, keep);
         }
+        let mut values = BTreeMap::from([(PORT.to_owned(), port.to_string())]);
+        if name == DEPLOY_COMPONENT {
+            values.insert(DIRECTORY.to_owned(), LOCKET.to_owned());
+        }
+        let grants = requirements.grants(name, &values).unwrap_or_else(|error| panic!("`{name}`: {error}"));
         builder = builder.component(name, wasm(name), &[HOST]).edit(name, move |component| {
             component.memory = requirements.memory;
-            component.grants = requirements.grants;
+            component.grants = grants;
             if !component.grants.sockets.listen.is_empty() {
                 component.grants.sockets.listen = vec![port];
             }
-            let mut settings = BTreeMap::from([(PORT.to_owned(), Setting::Value(port.to_string()))]);
-            if name == DEPLOY_COMPONENT {
-                component.grants.filesystem.insert(LOCKET.to_owned(), Mode::Read);
-                settings.insert(DIRECTORY.to_owned(), Setting::Value(LOCKET.to_owned()));
-            }
-            component.settings = settings;
+            component.settings = values.into_iter().map(|(name, value)| (name, Setting::Value(value))).collect();
         });
     }
     let locket = builder.build().await;
@@ -484,7 +482,7 @@ fn sorted(mut evaluated: Evaluated) -> Evaluated {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_locket_s_files_evaluate_to_each_host_s_system_and_requirements_and_each_component_s_derivation_world_and_requirements() {
+async fn a_locket_s_files_evaluate_to_each_host_s_system_and_requirements_and_each_component_s_world_and_requirements_and_a_component_of_the_release_has_no_derivation() {
     let stand_in = StandIn::default();
     let test = built(stand_in.program(Components::Placed, None), false).await;
     let evaluated = test.evaluate().await.expect("the files evaluate");
@@ -492,7 +490,7 @@ async fn a_locket_s_files_evaluate_to_each_host_s_system_and_requirements_and_ea
     let required = Requirements { ports: Ports { tcp: vec![22, 5000], udp: Vec::new() }, ..Requirements::default() };
     let exeter = Host { system: linux(SYSTEM), requirements: required };
     let component = |name: &str| Component {
-        derivation: linux(&derivation(name)),
+        derivation: None,
         world: world(name),
         requirements: component_toml(name),
     };

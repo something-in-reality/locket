@@ -1,1 +1,4 @@
 memory = "512 MiB"
+
+[grants]
+filesystem = { "images" = "read", "guests" = "write" }

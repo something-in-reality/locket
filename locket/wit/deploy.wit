@@ -127,8 +127,9 @@ interface deploy {
 
     /// A WebAssembly component, as the flake that provides it states it.
     record component {
-        /// The derivation whose output holds its `component.wasm`.
-        derivation: derivation,
+        /// The derivation whose output holds its `component.wasm`; none for a component of the
+        /// release, which is never built by a deploy.
+        derivation: option<derivation>,
 
         /// Its world, as its `world.wit` and `deps/` resolve.
         %world: %world,

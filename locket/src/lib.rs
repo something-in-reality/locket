@@ -161,6 +161,18 @@ pub mod setting {
     pub fn is_kernels(name: &str) -> bool {
         matches!(name, HOST | LOCKET | LOCKET_ID | KEY)
     }
+
+    /// The locket's directory on the host the `locket` command runs on: set where a component's
+    /// `filesystem` grant names it.
+    pub const DIRECTORY: &str = "directory";
+    /// The directory of the images of the `locket` command's release, each `<platform>.raw.zst`:
+    /// set where a component's `filesystem` grant names it.
+    pub const IMAGES: &str = "images";
+
+    /// Returns whether `name` is a setting the `locket` command gives, which no file states.
+    pub fn is_commands(name: &str) -> bool {
+        matches!(name, DIRECTORY | IMAGES)
+    }
 }
 
 /// A component on one of its hosts.

@@ -1,9 +1,10 @@
 # The Cargo workspace through crane, on the toolchain rust-toolchain.toml names, with one
 # dependency-only build per target:
 #
-# - `components`: every crate under components/ built for wasm32-wasip3 in release, as
-#   `<name>/component.wasm` beside `<name>/world.wit`; its output `examples` holds the examples
-#   under examples/, which the tests load.
+# - `components`: the release, every crate under components/ built for wasm32-wasip3 in release,
+#   as `<name>/component.wasm` beside `<name>/world.wit`, `<name>/deps/` and
+#   `<name>/component.toml`; its output `examples` holds the examples under examples/, which the
+#   tests load.
 # - `locket`: the `locket` command, which reads that directory from `LOCKET_COMPONENTS` and the
 #   published base images from `LOCKET_IMAGES`, both named at build time.
 # - `kernel`: the same binary with both directories empty, which a host runs, so a host's closure
@@ -42,7 +43,7 @@
           )
       ) cargo.members;
 
-      # The workspace's Cargo sources, its WIT, nextest's configuration, the compile-fail tests'
+      # The workspace's Cargo sources, its WIT, each `component.toml`, nextest's configuration, the compile-fail tests'
       # expected messages, and the fixtures: the crate `tests` and each member's `tests/`; less the
       # proofs and the launcher, which are not members.
       src = lib.fileset.toSource {
@@ -52,7 +53,9 @@
             (lib.fileset.unions (
               [
                 (craneLib.fileset.commonCargoSources ../.)
-                (lib.fileset.fileFilter (file: file.hasExt "wit" || file.hasExt "stderr") ../.)
+                (lib.fileset.fileFilter (
+                  file: file.hasExt "wit" || file.hasExt "stderr" || file.name == "component.toml"
+                ) ../.)
                 ../.config
                 ../tests
               ]
@@ -115,6 +118,11 @@
             ${lib.concatMapStrings (name: ''
               install -D -m 0444 ${built name} $out/${name}/component.wasm
               install -m 0444 components/${name}/world.wit $out/${name}/world.wit
+              install -m 0444 components/${name}/component.toml $out/${name}/component.toml
+              if [ -d components/${name}/deps ]; then
+                cp -rL components/${name}/deps $out/${name}/deps
+                chmod -R a-w $out/${name}/deps
+              fi
             '') componentNames}
             ${lib.concatMapStrings (name: ''
               install -m 0444 ${built name} $examples/

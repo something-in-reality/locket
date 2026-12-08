@@ -2,7 +2,8 @@
 //!
 //! `evaluate` returns what nix states of the locket's files: each host's system, as a
 //! [`Derivation`], and what its modules require of the accounts; and each WebAssembly component's
-//! derivation, its [`World`] and its `component.toml`. `build` copies each derivation's closure to
+//! derivation, its [`World`] and its `component.toml`. A component of the release has no
+//! derivation: it is never built by a deploy. `build` copies each derivation's closure to
 //! the cache and publishes it. Each type here is laid out as its WIT type is, so its postcard is
 //! the value the kernel carries; a `list<tuple<string, T>>` is a map.
 
@@ -48,8 +49,9 @@ pub struct Requirements {
 /// A WebAssembly component, as the flake that provides it states it: `component`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Component {
-    /// The derivation whose output holds its `component.wasm`.
-    pub derivation: Derivation,
+    /// The derivation whose output holds its `component.wasm`; `None` for a component of the
+    /// release, which the `locket` command is installed with.
+    pub derivation: Option<Derivation>,
     /// Its world, as its `world.wit` and `deps/` resolve.
     pub world: World,
     /// The text of its `component.toml`, which `manifest::Requirements` parses.
@@ -62,19 +64,20 @@ mod tests {
     use crate::declaration::Platform;
     use crate::nix::StorePath;
 
-    // A component crosses as the postcard of its WIT record: its derivation's path and platform,
-    // its world's imports and exports, then its `component.toml`.
+    // A component crosses as the postcard of its WIT record: its derivation's case, path and
+    // platform, its world's imports and exports, then its `component.toml`.
     #[test]
     fn a_component_is_laid_out_as_its_wit_record() {
         let component = Component {
-            derivation: Derivation {
+            derivation: Some(Derivation {
                 path: StorePath("/nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-site.drv".into()),
                 platform: Platform::X86_64Linux,
-            },
+            }),
             world: World { imports: vec!["a:b/c@1.0.0".into()], exports: Vec::new() },
             requirements: "memory = \"1 MiB\"".into(),
         };
-        let mut expected = crate::encode(&component.derivation.path.0);
+        let mut expected = vec![1];
+        expected.extend(crate::encode("/nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-site.drv"));
         expected.push(1);
         expected.extend(crate::encode(&component.world.imports));
         expected.extend(crate::encode(&component.world.exports));

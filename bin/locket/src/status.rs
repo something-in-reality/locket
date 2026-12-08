@@ -1,76 +1,82 @@
-//! `locket status`: what each host's kernel answers it runs, beside the host's newest switch.
+//! What the log holds, as a person reads it: `status`, what each host runs; `logs`, the lines its
+//! components wrote to standard error; and `ssh`, a shell on a host.
 
-use std::collections::BTreeMap;
-use std::path::Path;
+use std::io::Write;
 
-use anyhow::Result;
-use futures::future::join_all;
-use locket::declaration::Declaration;
-use locket::nix::Switch;
-use locket::{Client as _, Record};
+use anyhow::{Context as _, Result};
+use locket::Event as _;
+use locket::kernel::Diagnostic;
+use log::Offset;
 
-use crate::operator::{self, ASK, Operator, Shipped};
-use crate::{key, render};
+use crate::follow::{self, Observed};
+use crate::send::topic;
+use crate::{Command, Exit, Refusal, deploy, render};
 
-/// Shows what each host of the locket in `directory` runs.
-///
-/// The operator's kernel routes by the hosts `locket.toml` states until it reads the newest
-/// declaration from `log`, and then by that declaration's; it runs no component.
-///
-/// # Errors
-///
-/// Returns an error where `locket.toml`, the key or a shipped component does not read.
-pub(crate) async fn run(directory: &Path) -> Result<()> {
-    let manifest = operator::manifest(directory)?;
-    let root = key::read()?;
-    let locket = root.child(&manifest.name);
-    let routing = operator::routing(&manifest, &locket, &Shipped::new()?)?;
-    let started = operator::start(locket, None, Vec::new()).await?;
-    let kernel = &started.kernel;
-    kernel.declare(routing.clone());
-    let newest = tokio::time::timeout(ASK, kernel.get::<Declaration>(&())).await;
-    let declaration = match newest {
-        Ok(Ok(Some(Record {
-            value: Some(declaration),
-            ..
-        }))) => declaration,
-        _ => routing,
-    };
-    kernel.declare(operator::hosted(&declaration));
-    let lines = render::status(
-        &declaration,
-        &statuses(kernel, &declaration).await,
-        &switches(kernel, &declaration).await,
-    );
-    for line in lines {
-        anstream::println!("{line}");
-    }
-    Ok(())
-}
+/// The most events one read of `locket:diagnostic@1` takes.
+const PAGE: usize = 256;
 
-/// Returns what each host of `declaration` answers it runs.
-async fn statuses<O: Operator>(
-    operator: &O,
-    declaration: &Declaration,
-) -> BTreeMap<String, Option<locket::kernel::Status>> {
-    let asked = declaration
-        .hosts
-        .keys()
-        .map(|host| async move { (host.clone(), operator::status(operator, host).await) });
-    join_all(asked).await.into_iter().collect()
-}
-
-/// Returns the newest switch of each host of `declaration` that `log` holds one of.
-async fn switches<O: Operator>(operator: &O, declaration: &Declaration) -> BTreeMap<String, Switch> {
-    let asked = declaration.hosts.keys().map(|host| async move {
-        let switch = tokio::time::timeout(ASK, operator.get::<Switch>(host)).await;
-        match switch {
-            Ok(Ok(Some(Record {
-                value: Some(switch),
-                ..
-            }))) => Some((host.clone(), switch)),
-            _ => None,
+impl Command {
+    /// Writes to `out` what each host of the declaration published runs, beside its switch.
+    /// Exits converged where each runs it, failed where one failed, and unfinished otherwise.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Refusal::Undeclared`] where no declaration is published,
+    /// [`Refusal::Unreachable`] where the log does not answer, and the errors of the files, the
+    /// kernel and `out`.
+    pub async fn status(self, out: &mut (dyn Write + Send)) -> Result<Exit> {
+        let deploy::Published { started, declaration, .. } = deploy::published(self).await?;
+        let observed: Observed = follow::observe(&started.log, &declaration).await.map_err(Refusal::Unreachable)?;
+        for line in render::status(&declaration, &observed.statuses, &observed.switches) {
+            writeln!(out, "{line}")?;
         }
-    });
-    join_all(asked).await.into_iter().flatten().collect()
+        let progress = follow::progress(&declaration, &observed);
+        Ok(follow::verdict(&progress).unwrap_or(Exit::Unfinished))
+    }
+
+    /// Writes to `out` each line the log holds that a component wrote to standard error: those
+    /// of `host`, and of `component`, where given.
+    ///
+    /// # Errors
+    ///
+    /// As [`Command::status`].
+    pub async fn logs(self, host: Option<&str>, component: Option<&str>, out: &mut (dyn Write + Send)) -> Result<Exit> {
+        let deploy::Published { started, .. } = deploy::published(self).await?;
+        let diagnostics = topic(Diagnostic::TOPIC);
+        let mut from = Offset::from(0);
+        loop {
+            let events = started.log.range(locket::native::LOCKET, &diagnostics, from, PAGE).await;
+            let events = events.map_err(Refusal::Unreachable)?;
+            let Some(last) = events.last() else {
+                return Ok(Exit::Converged);
+            };
+            from = last.offset.next();
+            for event in &events {
+                let Some(diagnostic) = event.value.as_deref().and_then(|value| locket::decode::<Diagnostic>(value).ok()) else {
+                    continue;
+                };
+                let shown = host.is_none_or(|host| diagnostic.host == host)
+                    && component.is_none_or(|component| diagnostic.component == component);
+                if shown {
+                    writeln!(out, "{}", render::diagnostic(&diagnostic))?;
+                }
+            }
+        }
+    }
+
+    /// Opens a shell, or runs `argv`, on the host `host` as `user`, and returns its exit code.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of the files, the kernel and the session.
+    pub async fn ssh(self, host: &str, user: &str, argv: &[String]) -> Result<u8> {
+        let deploy::Published { locket, started, .. } = deploy::published(self).await?;
+        let name: identity::Name = host.parse().with_context(|| format!("invalid host `{host}`"))?;
+        let keys = ssh::Keys::from(&locket.child(&name));
+        let stream = ssh::open(&started.kernel, host).await?;
+        let session = ssh::Session::connect(stream, &keys, user).await?;
+        let exit = session.attach(argv).await?;
+        session.close().await?;
+        Ok(exit.code())
+    }
 }

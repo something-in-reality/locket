@@ -156,7 +156,7 @@ impl WasiHttpView for State {
 }
 
 /// Returns the linker of the imports of `component`, the component `name` of `declaration` on
-/// `inner`'s host: each in its world, a `wasi:` interface but `wasi:http/handler` the kernel's,
+/// `inner`'s host: each in its world or of a package served with no grant, a `wasi:` interface but `wasi:http/handler` the kernel's,
 /// one a native component exports that component's, and any other linked to its route.
 ///
 /// # Errors
@@ -181,7 +181,7 @@ pub(crate) fn linker(
         .world;
     let mut natives = BTreeSet::new();
     for (import, _) in component.component_type().imports(engine) {
-        if !world.imports.iter().any(|listed| listed == import) {
+        if !(names::ungranted(import) || world.imports.iter().any(|listed| listed == import)) {
             bail!("`{import}` is not in its world");
         }
         if names::is(import, "wasi:http/handler") {

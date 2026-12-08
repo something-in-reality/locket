@@ -21,7 +21,7 @@ use futures::future::BoxFuture;
 use http::{Method, StatusCode};
 use kernel::test::Locket;
 use kernel::{Message, Native};
-use locket::declaration::{Declaration, Mode, Platform, Setting, World};
+use locket::declaration::{Declaration, Platform, Setting, World};
 use locket::interface::{BUCKET, DNS, MACHINE};
 use locket::provider::{Change, Kind, Machine, Outcome, Ports, Record};
 use locket::{Error, Principal};
@@ -503,7 +503,6 @@ async fn built(names: &[&str]) -> Test {
             async move { answer }
         });
     }
-    let value = |value: &str| Setting::Value(value.to_owned());
     let key = json!({
         "type": "service_account",
         "client_email": format!("locket@{PROJECT}.iam.gserviceaccount.com"),
@@ -511,27 +510,24 @@ async fn built(names: &[&str]) -> Test {
         "token_uri": "https://oauth2.googleapis.com/token",
     });
     for &name in names {
-        let (settings, filesystem) = match name {
-            CLOUDFLARE => (vec![("token", value("cloudflare-token"))], vec![]),
-            GOOGLE_CLOUD => (
-                vec![
-                    ("project", value(PROJECT)),
-                    ("service-account", value(&key.to_string())),
-                    (provider::image::IMAGES, value(IMAGES)),
-                ],
-                vec![(IMAGES, Mode::Read)],
-            ),
-            _ => (
-                vec![("guests", value(GUESTS)), (provider::image::IMAGES, value(IMAGES))],
-                vec![(IMAGES, Mode::Read), (GUESTS, Mode::Write)],
-            ),
-        };
+        let settings: BTreeMap<String, String> = match name {
+            CLOUDFLARE => vec![("token", "cloudflare-token".to_owned())],
+            GOOGLE_CLOUD => vec![
+                ("project", PROJECT.to_owned()),
+                ("service-account", key.to_string()),
+                (provider::image::IMAGES, IMAGES.to_owned()),
+            ],
+            _ => vec![("guests", GUESTS.to_owned()), (provider::image::IMAGES, IMAGES.to_owned())],
+        }
+        .into_iter()
+        .map(|(name, value)| (name.to_owned(), value))
+        .collect();
         let requirements = requirements(name);
+        let grants = requirements.grants(name, &settings).unwrap_or_else(|error| panic!("`{name}`: {error}"));
         builder = builder.component(name, wasm(name), &[OPERATOR]).edit(name, move |component| {
             component.memory = requirements.memory;
-            component.grants = requirements.grants;
-            component.grants.filesystem.extend(filesystem.into_iter().map(|(path, mode)| (path.to_owned(), mode)));
-            component.settings = settings.into_iter().map(|(name, value)| (name.to_owned(), value)).collect();
+            component.grants = grants;
+            component.settings = settings.into_iter().map(|(name, value)| (name, Setting::Value(value))).collect();
         });
     }
     let locket = builder.build().await;

@@ -5,8 +5,9 @@
 //! [`COMPONENTS`] names each WebAssembly component's directory in the store, which holds its
 //! `world.wit`, its `deps/` and its `component.toml`. A component's grants state the ports it
 //! listens on and whether it builds, so [`DERIVATIONS`] is applied after: it evaluates each
-//! host's system, its firewall admitting the ports its components listen on, and each
-//! component's derivation on the platform of a builder.
+//! host's system, its firewall admitting the ports its components listen on, and the derivation
+//! of each component a flake's input provides, on the platform of a builder. A component of the
+//! release has no derivation: the `locket` command is installed with it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -68,10 +69,10 @@ struct HostArguments<'a> {
     listen: Vec<u16>,
 }
 
-/// A component: the input that provides it, and the platform it is built on.
+/// A component a flake's input provides: the input, and the platform it is built on.
 #[derive(Debug, Serialize)]
 struct ComponentArguments<'a> {
-    source: Option<&'a str>,
+    source: &'a str,
     #[serde(serialize_with = "platform")]
     platform: Platform,
 }
@@ -145,8 +146,8 @@ pub fn relative(path: &str) -> Result<&str, Error> {
 }
 
 /// Returns the arguments of [`DERIVATIONS`]: each host with modules, with its platform, its
-/// modules and the ports its components listen on; and each WebAssembly component, built on the
-/// first platform, in [`Platform`]'s order, a builder runs on.
+/// modules and the ports its components listen on; and each WebAssembly component a flake's input
+/// provides, built on the first platform, in [`Platform`]'s order, a builder runs on.
 ///
 /// A builder is a component `stated` grants to watch `locket:derivation@1`, on its hosts.
 ///
@@ -190,9 +191,11 @@ pub fn derivations<'a>(
     }
     let mut components = BTreeMap::new();
     for (name, component) in &manifest.components {
+        let Some(source) = component.source.as_deref() else {
+            continue;
+        };
         let platform = *builders.first().ok_or_else(|| Error::NoBuilder(name.as_str().to_owned()))?;
-        let arguments = ComponentArguments { source: component.source.as_deref(), platform };
-        components.insert(name.as_str(), arguments);
+        components.insert(name.as_str(), ComponentArguments { source, platform });
     }
     Ok(Arguments { hosts, components })
 }
@@ -271,8 +274,9 @@ impl Required {
 }
 
 /// Returns what the locket's files evaluate to: each host of `arguments` with the system
-/// [`DERIVATIONS`] printed in `json` and what its modules require, and each component with its
-/// derivation and what `stated` holds of it.
+/// [`DERIVATIONS`] printed in `json` and what its modules require, and each component of
+/// `stated` with what it holds of it and its derivation, where `arguments` has the component
+/// built.
 ///
 /// # Errors
 ///
@@ -303,9 +307,13 @@ pub fn evaluated(
     for (&name, component) in &arguments.components {
         let path = printed.components.remove(name).ok_or_else(|| lacks(name))?;
         let Stated { world, text, .. } = stated.remove(name).ok_or_else(|| lacks(name))?;
-        let derivation = derivation(path, component.platform)?;
+        let derivation = Some(derivation(path, component.platform)?);
         let component = Component { derivation, world, requirements: text };
         evaluated.components.insert(name.to_owned(), component);
+    }
+    for (name, Stated { world, text, .. }) in stated {
+        let component = Component { derivation: None, world, requirements: text };
+        evaluated.components.insert(name, component);
     }
     Ok(evaluated)
 }
@@ -375,7 +383,6 @@ mod tests {
             serde_json::json!({
                 "hosts": { "exeter": { "platform": "x86_64-linux", "modules": ["base"], "listen": [80, 443] } },
                 "components": {
-                    "nix": { "source": null, "platform": "x86_64-linux" },
                     "site": { "source": "site", "platform": "x86_64-linux" },
                 },
             })
@@ -395,7 +402,7 @@ mod tests {
         unbuilt.insert("nix".into(), stated("memory = \"64 MiB\""));
         let mut files = manifest();
         files.hosts.values_mut().for_each(|host| host.modules = None);
-        assert!(matches!(derivations(&files, &unbuilt), Err(Error::NoBuilder(component)) if component == "nix"));
+        assert!(matches!(derivations(&files, &unbuilt), Err(Error::NoBuilder(component)) if component == "site"));
     }
 
     #[test]
@@ -448,7 +455,6 @@ mod tests {
                 },
             } },
             "components": {
-                "nix": "/nix/store/1c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-nix.drv",
                 "site": "/nix/store/2c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-site.drv",
             },
         });
@@ -469,8 +475,9 @@ mod tests {
         assert_eq!(exeter.requirements, requirements);
         assert_eq!(evaluation.hosts.keys().collect::<Vec<_>>(), ["exeter"]);
         let site = &evaluation.components["site"];
-        assert_eq!(site.derivation.platform, Platform::X86_64Linux);
+        assert_eq!(site.derivation.as_ref().map(|derivation| derivation.platform), Some(Platform::X86_64Linux));
         assert_eq!(site.requirements, components()["site"].text);
+        assert_eq!(evaluation.components["nix"].derivation, None, "a component of the release is not built");
         let lacking = serde_json::to_vec(&serde_json::json!({ "hosts": {}, "components": {} })).expect("JSON");
         assert!(matches!(evaluated(&arguments, &lacking, components()), Err(Error::Invalid { .. })));
     }

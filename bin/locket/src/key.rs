@@ -17,7 +17,7 @@ const VARIABLE: &str = "LOCKET_KEY";
 /// # Errors
 ///
 /// Returns an error where neither `$LOCKET_KEY` nor the home directory is known.
-pub(crate) fn path() -> Result<PathBuf> {
+pub fn path() -> Result<PathBuf> {
     if let Some(path) = std::env::var_os(VARIABLE) {
         return Ok(path.into());
     }
@@ -30,7 +30,7 @@ pub(crate) fn path() -> Result<PathBuf> {
 /// # Errors
 ///
 /// Returns an error where the file does not read or holds no key.
-pub(crate) fn read() -> Result<Seed<Root>> {
+pub fn read() -> Result<Seed<Root>> {
     let path = path()?;
     Seed::<Root>::read(&path).with_context(|| format!("failed to read the key `{}`", path.display()))
 }
@@ -40,7 +40,7 @@ pub(crate) fn read() -> Result<Seed<Root>> {
 /// # Errors
 ///
 /// Returns an error where a file is at the path already, or the file does not write.
-pub(crate) fn new() -> Result<()> {
+pub fn new() -> Result<()> {
     let path = path()?;
     let root = Seed::<Root>::create_new(&path)
         .with_context(|| format!("failed to make the key `{}`", path.display()))?;
@@ -54,7 +54,7 @@ pub(crate) fn new() -> Result<()> {
 /// # Errors
 ///
 /// Returns an error where standard output is no terminal, or the key does not read.
-pub(crate) fn words() -> Result<()> {
+pub fn words() -> Result<()> {
     let mut out = io::stdout().lock();
     if !out.is_terminal() {
         bail!("the key's words print to a terminal alone");

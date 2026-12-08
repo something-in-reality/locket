@@ -1,8 +1,8 @@
 //! `deploy`: evaluates the locket's files through nix, and publishes what they need built.
 //!
-//! It exports `locket:deploy/deploy`. Its setting [`DIRECTORY`] names the locket's directory,
-//! which its grant reads: `locket.toml`, and the flake whose output `locket` the evaluation
-//! applies. Its setting [`PORT`] is the port of the host's cache.
+//! It exports `locket:deploy/deploy`. Its setting [`DIRECTORY`], which the `locket` command gives,
+//! names the locket's directory, which its grant reads: `locket.toml`, and the flake whose output
+//! `locket` the evaluation applies. Its setting [`PORT`] is the port of the host's cache.
 //!
 //! `evaluate` reads `locket.toml`, has nix name each WebAssembly component's directory in the
 //! store ([`evaluation::COMPONENTS`]), reads each directory's world ([`world`]) and
@@ -28,6 +28,7 @@ use locket::declaration::{Platform, World};
 use locket::deploy::{Component, Evaluated, Host, Requirements};
 use locket::guest::Topic;
 use locket::guest::component::types;
+use locket::setting::DIRECTORY;
 use locket::nix::Derivation;
 use locket::provider::{Bucket, Kind, Ports, Record};
 use manifest::Manifest;
@@ -41,9 +42,6 @@ pub use error::Error;
 
 use crate::evaluation::{STORE, Stated};
 use crate::world::{DEPS, Files};
-
-/// The setting that names the locket's directory, which the component's grant reads.
-pub const DIRECTORY: &str = "directory";
 
 /// The component: it exports `locket:deploy/deploy`.
 struct Deploy;
@@ -333,7 +331,7 @@ impl From<World> for wit::World {
 impl From<Component> for wit::Component {
     fn from(component: Component) -> wit::Component {
         wit::Component {
-            derivation: component.derivation.into(),
+            derivation: component.derivation.map(wit::Derivation::from),
             world: component.world.into(),
             requirements: component.requirements,
         }

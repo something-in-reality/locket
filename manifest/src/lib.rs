@@ -33,7 +33,7 @@
 //! memory = "64 MiB"
 //!
 //! [grants]
-//! filesystem = { "/var/lib/site" = "read" }
+//! filesystem = { "/var/lib/site" = "read", "uploads" = "write" }
 //! state = true
 //! sockets = { listen = [8080], connect = ["127.0.0.1:5432"] }
 //! http = ["api.example.org"]
@@ -46,12 +46,16 @@
 //! keep = "30 days"                # `every`, `newest`, or a period
 //! ```
 //!
+//! A `filesystem` grant names a path, or a setting in place of one: the directory the setting
+//! holds, a value of `locket.toml` or a setting the `locket` command gives
+//! ([`locket::setting::is_commands`]).
+//!
 //! A host's `modules` name directories of the locket's `modules/`; a host with none is one locket
 //! does not switch. A key either file does not know is refused, and a refusal names its key.
 //! The files place no native component: [`declare`] places each on every host, and the command's
 //! own on the hosts of the component that exports `locket:deploy/deploy`.
 //! [`Build::of`] returns what a deploy builds and shows first; [`declare`] joins the two files
-//! with each component's world and what was built.
+//! with each component's world and what exists.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -170,19 +174,21 @@ pub struct Build {
     pub edge: Vec<String>,
 }
 
-/// What the command and a build add to what the files state.
+/// What exists beside the files: what the command derives, and what is built.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Built {
     /// One more than the declaration this replaces.
     pub serial: u64,
     /// Each host's endpoint key, which the command derives.
     pub hosts: BTreeMap<String, [u8; 32]>,
-    /// The system of each host that has modules, as built.
+    /// The system each host runs, by its name; a host it lacks runs its image as it is.
     pub systems: BTreeMap<String, nix::StorePath>,
-    /// Each WebAssembly component, as built.
+    /// The WebAssembly of each component that exists: each of the release, and each built.
     pub sources: BTreeMap<String, Object>,
     /// The keys of the component that issues tokens: one for each host it runs on.
     pub issuer: Vec<[u8; 32]>,
+    /// The settings the `locket` command gives ([`locket::setting::is_commands`]), by name.
+    pub settings: BTreeMap<String, String>,
 }
 
 /// Why the files state no declaration.
@@ -224,9 +230,9 @@ pub enum Error {
         /// The setting.
         setting: String,
     },
-    /// A component states, as a setting or a secret, a setting the kernel gives every component
-    /// ([`locket::setting`]).
-    #[error("`{component}` states `{setting}`, which the kernel sets")]
+    /// A component states, as a setting or a secret, a setting the kernel or the `locket` command
+    /// gives ([`locket::setting`]).
+    #[error("`{component}` states `{setting}`, which locket sets")]
     Reserved {
         /// The component.
         component: String,
@@ -243,15 +249,18 @@ pub enum Error {
         /// The host.
         host: String,
     },
-    /// A host has no key in what was built.
+    /// A host has no key in what exists.
     #[error("`{0}` has no key")]
     Unkeyed(String),
-    /// A host with modules has no system in what was built.
-    #[error("`{0}` has modules and no built system")]
-    NoSystem(String),
-    /// A WebAssembly component has no source in what was built.
-    #[error("`{0}` has no built source")]
-    NoSource(String),
+    /// A component's `filesystem` grant names a setting that holds no directory: one not set,
+    /// or sealed.
+    #[error("`{component}` is granted the directory of `{setting}`, which is not set")]
+    Unset {
+        /// The component.
+        component: String,
+        /// The setting.
+        setting: String,
+    },
     /// The issuer is no component of `locket.toml`.
     #[error("the issuer `{0}` is no component")]
     UnknownIssuer(String),
@@ -311,6 +320,55 @@ impl Requirements {
     pub fn parse(text: &str) -> Result<Requirements, Error> {
         parse(text, Requirements::FILE)
     }
+
+    /// Returns the grants of the component `component`, whose settings are `settings`: each
+    /// `filesystem` grant that names a setting in place of a path granted the directory the
+    /// setting holds.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Unset`] for a setting a grant names that `settings` lacks.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::collections::BTreeMap;
+    ///
+    /// use locket_manifest::Requirements;
+    ///
+    /// let requirements = Requirements::parse(
+    ///     "memory = \"1 MiB\"\n[grants]\nfilesystem = { \"guests\" = \"write\" }\n",
+    /// )?;
+    /// let settings = BTreeMap::from([("guests".to_owned(), "/var/lib/guests".to_owned())]);
+    /// let grants = requirements.grants("hypervisor", &settings)?;
+    /// assert!(grants.filesystem.contains_key("/var/lib/guests"));
+    /// # Ok::<(), locket_manifest::Error>(())
+    /// ```
+    pub fn grants(
+        &self,
+        component: &str,
+        settings: &BTreeMap<String, String>,
+    ) -> Result<Grants, Error> {
+        let mut filesystem = BTreeMap::new();
+        for (path, &mode) in &self.grants.filesystem {
+            let path = if path.starts_with('/') {
+                path.clone()
+            } else {
+                settings.get(path).cloned().ok_or_else(|| Error::Unset {
+                    component: component.to_owned(),
+                    setting: path.clone(),
+                })?
+            };
+            filesystem.insert(path, mode);
+        }
+        Ok(Grants { filesystem, ..self.grants.clone() })
+    }
+
+    /// Returns the settings the `locket` command gives that the grants name.
+    fn commands(&self) -> impl Iterator<Item = &str> {
+        let named = self.grants.filesystem.keys().map(String::as_str);
+        named.filter(|&setting| setting::is_commands(setting))
+    }
 }
 
 impl Build {
@@ -350,9 +408,11 @@ impl Build {
     }
 }
 
-/// Returns the declaration the files state, with what the command and a build add.
+/// Returns the declaration the files state, with what exists.
 ///
-/// Each of [`native::components`] is placed on every host, with [`Source::Native`], except the
+/// Each host is stated with its key, and the system `built` names for it, or none. A component
+/// whose WebAssembly `built` lacks is not built yet, and is left out. Each of
+/// [`native::components`] is placed on every host, with [`Source::Native`], except the
 /// command's own ([`native::LOCKET`]), which is placed on the hosts of the components that export
 /// `locket:deploy/deploy`. Its grants are the contract's, `blob` reading every container a
 /// component is granted, and its `memory` is 0: it holds the kernel's.
@@ -366,8 +426,9 @@ impl Build {
 /// the files place, [`Error::Unstated`] for a component `components` lacks,
 /// [`Error::StatedTwice`] for a topic stated twice, [`Error::SettingAndSecret`] and
 /// [`Error::Unsealed`] for a secret that is also a setting or is not sealed to a host of its
-/// component, [`Error::Reserved`] for a setting or secret the kernel sets, [`Error::Unkeyed`], [`Error::NoSystem`] and [`Error::NoSource`] for what `built`
-/// lacks, [`Error::UnknownIssuer`] for an issuer that is no component, and [`Error::Problem`]
+/// component, [`Error::Reserved`] for a setting or secret locket sets, [`Error::Unset`] for a
+/// grant of a setting's directory that is not set, [`Error::Unkeyed`] for a host `built` has no
+/// key of, [`Error::UnknownIssuer`] for an issuer that is no component, and [`Error::Problem`]
 /// for the first of the declaration's [`problems`](Declaration::problems).
 pub fn declare(
     manifest: &Manifest,
@@ -389,7 +450,11 @@ pub fn declare(
                 return Err(Error::StatedTwice(topic.clone()));
             }
         }
-        placed.insert(name.to_owned(), component.declare(name, stated, sealed, built)?);
+        let declared = component.declare(name, stated, sealed, built)?;
+        if let Some(&source) = built.sources.get(name) {
+            let source = Source::Blob(source);
+            placed.insert(name.to_owned(), declaration::Component { source, ..declared });
+        }
     }
     let mut deploys: Vec<String> = placed
         .values()
@@ -452,16 +517,14 @@ fn stated<'a>(components: &'a BTreeMap<String, Stated>, name: &str) -> Result<&'
 }
 
 impl Host {
-    /// Returns the host `name` as the declaration states it, with its key and system as built.
+    /// Returns the host `name` as the declaration states it, with its key and the system it
+    /// runs.
     fn declare(&self, name: &str, built: &Built) -> Result<declaration::Host, Error> {
         let id = *built.hosts.get(name).ok_or_else(|| Error::Unkeyed(name.to_owned()))?;
-        let system = |_: &Vec<String>| {
-            built.systems.get(name).cloned().ok_or_else(|| Error::NoSystem(name.to_owned()))
-        };
         Ok(declaration::Host {
             id,
             platform: self.platform,
-            system: self.modules.as_ref().map(system).transpose()?,
+            system: built.systems.get(name).cloned(),
             machine: self.machine.clone(),
         })
     }
@@ -469,7 +532,8 @@ impl Host {
 
 impl Component {
     /// Returns the component `name` as the declaration states it, with what its source states,
-    /// its secrets sealed to each of its hosts, and its WebAssembly as built.
+    /// its secrets sealed to each of its hosts, and each setting of the `locket` command its
+    /// grants name; its source is native until its WebAssembly is set.
     fn declare(
         &self,
         name: &str,
@@ -503,18 +567,30 @@ impl Component {
                 });
             }
         }
-        if let Some(setting) = settings.keys().find(|setting| setting::is_kernels(setting)) {
+        let reserved = |setting: &&String| setting::is_kernels(setting) || setting::is_commands(setting);
+        if let Some(setting) = settings.keys().find(reserved) {
             return Err(Error::Reserved { component: name.to_owned(), setting: setting.clone() });
         }
-        let source = *built.sources.get(name).ok_or_else(|| Error::NoSource(name.to_owned()))?;
+        for given in stated.requirements.commands() {
+            if let Some(value) = built.settings.get(given) {
+                settings.insert(given.to_owned(), Setting::Value(value.clone()));
+            }
+        }
+        let values = settings
+            .iter()
+            .filter_map(|(setting, value)| match value {
+                Setting::Value(value) => Some((setting.clone(), value.clone())),
+                Setting::Sealed(_) => None,
+            })
+            .collect();
         Ok(declaration::Component {
-            source: Source::Blob(source),
+            source: Source::Native,
             world: stated.world.clone(),
             hosts: self.hosts.iter().map(|host| host.as_str().to_owned()).collect(),
             names: self.names.clone(),
             access: self.access.clone(),
             settings,
-            grants: stated.requirements.grants.clone(),
+            grants: stated.requirements.grants(name, &values)?,
             memory: stated.requirements.memory,
         })
     }
@@ -826,6 +902,7 @@ mod tests {
             systems: BTreeMap::from([("exeter".to_owned(), system())]),
             sources: BTreeMap::from([("site".to_owned(), SITE_BLOB)]),
             issuer: vec![[3; 32]],
+            settings: BTreeMap::new(),
         }
     }
 
@@ -1091,22 +1168,51 @@ mod tests {
         secrets.insert(("site".into(), setting::KEY.into()), key);
         let reserved = Error::Reserved { component: "site".into(), setting: setting::KEY.into() };
         assert_eq!(refusal(&files, &stated(), &secrets, &built()), reserved);
+        let mut files = manifest();
+        let site = files.components.get_mut(&name("site")).expect("site");
+        site.settings.insert(setting::DIRECTORY.into(), "/locket".into());
+        let reserved = Error::Reserved { component: "site".into(), setting: setting::DIRECTORY.into() };
+        assert_eq!(refusal(&files, &stated(), &sealed(), &built()), reserved);
     }
 
     #[test]
-    fn what_a_build_lacks_is_refused() {
+    fn a_host_with_no_key_is_refused() {
         let mut lacking = built();
         lacking.hosts.remove("laptop");
         let unkeyed = Error::Unkeyed("laptop".into());
         assert_eq!(refusal(&manifest(), &stated(), &sealed(), &lacking), unkeyed);
+    }
+
+    #[test]
+    fn a_host_whose_system_is_not_built_runs_its_image_and_a_component_not_built_is_left_out() {
         let mut lacking = built();
         lacking.systems.clear();
-        let unbuilt = Error::NoSystem("exeter".into());
-        assert_eq!(refusal(&manifest(), &stated(), &sealed(), &lacking), unbuilt);
-        let mut lacking = built();
         lacking.sources.clear();
-        let unbuilt = Error::NoSource("site".into());
-        assert_eq!(refusal(&manifest(), &stated(), &sealed(), &lacking), unbuilt);
+        let declared =
+            declare(&manifest(), &stated(), &sealed(), &lacking).expect("the declaration");
+        assert_eq!(declared.hosts["exeter"].system, None);
+        assert!(!declared.components.contains_key("site"));
+        assert!(declared.topics.contains_key("site:visit@1"));
+    }
+
+    #[test]
+    fn a_grant_of_a_setting_s_directory_is_the_directory_it_holds() {
+        let text = "memory = \"1 MiB\"\n[grants]\nfilesystem = { \"uploads\" = \"write\", \"images\" = \"read\" }";
+        let mut components = stated();
+        components.get_mut("site").expect("site").requirements = Requirements::parse(text).expect("a component's file");
+        let mut files = manifest();
+        let site = files.components.get_mut(&name("site")).expect("site");
+        site.settings.insert("uploads".into(), "/var/lib/uploads".into());
+        let mut given = built();
+        given.settings.insert(setting::IMAGES.into(), "/images".into());
+        let declared = declare(&files, &components, &sealed(), &given).expect("the declaration");
+        let site = &declared.components["site"];
+        let granted: Vec<&str> = site.grants.filesystem.keys().map(String::as_str).collect();
+        assert_eq!(granted, ["/images", "/var/lib/uploads"]);
+        assert_eq!(site.settings[setting::IMAGES], Setting::Value("/images".into()));
+        given.settings.clear();
+        let unset = Error::Unset { component: "site".into(), setting: setting::IMAGES.into() };
+        assert_eq!(refusal(&files, &components, &sealed(), &given), unset);
     }
 
     #[test]
@@ -1155,8 +1261,7 @@ mod tests {
                 host: "exeter".into(),
             },
             Error::Unkeyed("laptop".into()),
-            Error::NoSystem("exeter".into()),
-            Error::NoSource("site".into()),
+            Error::Unset { component: "hypervisor".into(), setting: "guests".into() },
             Error::UnknownIssuer("authentication".into()),
             Error::Problem(Problem::UnknownHost { component: "log".into(), host: "bath".into() }),
         ];
@@ -1169,11 +1274,10 @@ mod tests {
             `site` states no world or requirements
             the topic `site:visit@1` is stated twice
             `site` states `token` as a setting and as a secret
-            `site` states `host`, which the kernel sets
+            `site` states `host`, which locket sets
             `site`'s secret `token` is not sealed to `exeter`
             `laptop` has no key
-            `exeter` has modules and no built system
-            `site` has no built source
+            `hypervisor` is granted the directory of `guests`, which is not set
             the issuer `authentication` is no component
             `log` runs on `bath`, which is no host
         "#]]

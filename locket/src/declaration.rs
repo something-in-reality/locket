@@ -76,7 +76,8 @@ pub struct Host {
     /// What it runs on.
     pub platform: Platform,
     /// The system its modules evaluate to, which the cache holds and `nixos` or `nix-darwin`
-    /// switches it to. `None` for a host locket does not switch.
+    /// switches it to. `None` for a host that runs its image as it is: one with no modules, or
+    /// whose system is not built yet.
     pub system: Option<nix::StorePath>,
     /// What makes the machine. `None` for a machine that exists.
     pub machine: Option<Machine>,

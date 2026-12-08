@@ -44,6 +44,8 @@ blob = { path = "blob" }
 ssh = { path = "ssh" }
 nix-store = { path = "nix-store" }
 provider = { path = "provider", package = "locket-provider" }
+# The command as a library, which the tests run in process.
+locket-cli = { path = "bin/locket" }
 # The example components, whose types and messages the tests share.
 verify = { path = "examples/verify" }
 notifier = { path = "examples/notifier" }

@@ -47,6 +47,9 @@ pub(crate) struct Inner {
     pub(crate) directories: Directories,
     /// The declaration applied.
     applied: watch::Sender<Option<Arc<Declaration>>>,
+    /// The declaration kept: the newest declared, whose serial a declaration handed after it is
+    /// compared with.
+    kept: Mutex<Option<Arc<Declaration>>>,
     /// Held while a declaration is compared with the one applied, kept and applied.
     declaring: Mutex<()>,
     slots: Mutex<BTreeMap<String, Slot>>,
@@ -121,6 +124,7 @@ impl Inner {
                 stderr,
                 directories,
                 applied: watch::Sender::new(None),
+                kept: Mutex::default(),
                 declaring: Mutex::default(),
                 slots: Mutex::default(),
                 natives: natives
@@ -203,15 +207,31 @@ impl Inner {
         self.applied.borrow().clone()
     }
 
-    /// Applies `signed` where the locket's key signed it and its serial is above the one
-    /// applied, keeps it on disk, and tells each native component. The declaration applied,
-    /// handed again, changes nothing.
+    /// Applies `signed` where the locket's key signed it and its serial is above the one kept,
+    /// keeps it on disk, and tells each native component. The declaration kept, handed again,
+    /// changes nothing.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Reject`] where the signature is not the locket key's, the bytes are no
-    /// declaration, or its serial is not above the one applied.
+    /// declaration, or its serial is not above the one kept.
     pub(crate) fn declare(&self, signed: Signed) -> Result<()> {
+        self.take(signed, true)
+    }
+
+    /// Applies `signed` as [`Inner::declare`] does, and keeps it neither on disk nor as the
+    /// declaration a later one's serial is compared with. The declaration kept, applied so,
+    /// replaces one applied without being kept.
+    ///
+    /// # Errors
+    ///
+    /// As [`Inner::declare`].
+    pub(crate) fn apply(&self, signed: Signed) -> Result<()> {
+        self.take(signed, false)
+    }
+
+    /// Applies `signed`, and keeps it where `keep`.
+    fn take(&self, signed: Signed, keep: bool) -> Result<()> {
         let signature = <[u8; 64]>::try_from(signed.signature.as_slice())
             .map_err(|_| Error::Reject("a signature is 64 bytes".into()))?;
         let signature = Signature::from_bytes(&signature);
@@ -221,24 +241,31 @@ impl Inner {
             .map_err(|_| Error::Reject("the locket's key did not sign the declaration".into()))?;
         let declaration: Declaration = locket::decode(&signed.declaration)?;
         let _declaring = lock(&self.declaring);
-        if let Some(held) = self.declaration() {
+        if let Some(held) = lock(&self.kept).clone() {
             if *held == declaration {
-                return Ok(());
-            }
-            if declaration.serial <= held.serial {
+                if keep {
+                    return Ok(());
+                }
+            } else if declaration.serial <= held.serial {
                 return Err(Error::Reject(
                     "the declaration's serial is not above the one held".into(),
                 ));
             }
         }
-        let bytes = locket::encode(&signed);
-        let written = identity::file::write(self.kept(), 0o600, |file| {
-            io::Write::write_all(file, &bytes)
-        });
-        if let Err(error) = written {
-            tracing::warn!("keeping the declaration failed: {error}");
-        }
         let declaration = Arc::new(declaration);
+        if keep {
+            let bytes = locket::encode(&signed);
+            let written = identity::file::write(self.kept(), 0o600, |file| {
+                io::Write::write_all(file, &bytes)
+            });
+            if let Err(error) = written {
+                tracing::warn!("keeping the declaration failed: {error}");
+            }
+            *lock(&self.kept) = Some(declaration.clone());
+        }
+        if self.declaration().as_ref() == Some(&declaration) {
+            return Ok(());
+        }
         self.applied.send_replace(Some(declaration.clone()));
         for native in self.natives.values() {
             native.apply(declaration.clone());
@@ -631,9 +658,10 @@ async fn read_declarations(inner: Weak<Inner>) {
 }
 
 /// Publishes the kernel's status on `locket:status` as the component `kernel`: at each change of
-/// what it runs, and every [`STATUS`].
+/// what it runs, again with backoff while publishing fails, and every [`STATUS`].
 async fn publish_status(inner: Weak<Inner>, changed: Arc<Notify>) {
     let mut published = None;
+    let mut backoff = Backoff::new();
     loop {
         let Some(kernel) = inner.upgrade() else {
             return;
@@ -642,20 +670,27 @@ async fn publish_status(inner: Weak<Inner>, changed: Arc<Notify>) {
         let events = kernel
             .events()
             .filter(|_| published.as_ref() != Some(&status));
+        let mut wait = STATUS;
         if let Some(events) = events {
             let value = Some(locket::encode(&status));
             let set = events.set(native::KERNEL, Status::TOPIC, Some(&kernel.host), value);
             drop(kernel);
             match set.await {
-                Ok(()) => published = Some(status),
-                Err(error) => tracing::debug!("publishing the status failed: {error}"),
+                Ok(()) => {
+                    published = Some(status);
+                    backoff.reset();
+                }
+                Err(error) => {
+                    tracing::debug!("publishing the status failed: {error}");
+                    wait = backoff.next();
+                }
             }
         } else {
             drop(kernel);
         }
         tokio::select! {
             () = changed.notified() => {}
-            () = tokio::time::sleep(STATUS) => published = None,
+            () = tokio::time::sleep(wait) => published = None,
         }
     }
 }

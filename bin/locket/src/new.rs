@@ -1,16 +1,21 @@
-//! `locket new component <name>`: a component's crate in a new directory of its name.
+//! `locket new app <name>`: an app, a component in a repository of its own, in a new directory of
+//! its name.
 //!
-//! The crate exports the package `<name>:<name>`, whose handler answers a request with a
-//! greeting; its unit test calls the handler's logic natively. Its flake's default package
-//! holds `component.wasm`, which a locket's `deploy` reads where `locket.toml` names the flake
-//! as a component's `source`.
+//! The app is a `world.wit` that exports `wasi:http/handler`, a `component.toml`, a crate whose
+//! `src/lib.rs` answers each request with a greeting, the WIT of WASI's packages in `deps/`, taken
+//! from the release, and a flake. The flake's output `components.<name>` is the directory of its
+//! world, `deps/` and `component.toml`; `packages.<platform>.<name>` holds its `component.wasm`. A
+//! locket's `locket.toml` places it with the flake as a component's `source`.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::{Context as _, Result, ensure};
 use identity::Name;
 
-/// The `Cargo.toml` of a component, with `{name}` for its name and `{version}` for locket's.
+use crate::release::Release;
+
+/// The `Cargo.toml` of an app, with `{name}` for its name.
 const CARGO: &str = r#"[package]
 name = "{name}"
 version = "0.1.0"
@@ -20,49 +25,65 @@ edition = "2024"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-locket = { git = "https://github.com/something-in-reality/locket", tag = "v{version}" }
-postcard-schema = { version = "0.2.6", features = ["derive"] }
-serde = { version = "1", features = ["derive"] }
+bytes = "1"
+http = "1"
+http-body-util = "0.1"
+wasip3 = { version = "0.11", features = ["http-compat"] }
+wit-bindgen = { version = "0.64", default-features = false, features = ["async", "async-spawn", "macros", "realloc", "std"] }
 "#;
 
-/// The `world.wit` of a component, with `{name}` for its name.
-const WORLD: &str = r#"package component:{name};
+/// The `world.wit` of an app, with `{name}` for its name.
+const WORLD: &str = r#"package app:{name};
 
+/// Answers each request for its names.
 world {name} {
-    export {name}:{name}/handler@1.0.0;
+    export wasi:http/handler@0.3.2;
 }
 "#;
 
-/// The `src/lib.rs` of a component, with `{name}` for its name.
-const LIB: &str = r#"//! `{name}`: answers each request with a greeting.
+/// The `component.toml` of an app.
+const COMPONENT: &str = r#"memory = "64 MiB"
+"#;
 
-use locket::{Principal, Schema};
-use serde::{Deserialize, Serialize};
+/// The `src/lib.rs` of an app, with `{name}` for its name.
+const LIB: &str = r#"//! `{name}`: answers each request for its names with a greeting.
 
-locket::component! {
-    "{name}:{name}/handler" => handle,
+use bindings::exports::wasi::http::handler::Guest;
+use bytes::Bytes;
+use http_body_util::Full;
+use wasip3::http::types::{ErrorCode, Request, Response};
+use wasip3::http_compat::{http_from_wasi_request, http_into_wasi_response};
+
+/// The component: it exports `wasi:http/handler`.
+struct App;
+
+impl Guest for App {
+    async fn handle(request: Request) -> Result<Response, ErrorCode> {
+        let request = http_from_wasi_request(request)?;
+        let body = greeting(request.uri().path());
+        http_into_wasi_response(http::Response::new(Full::new(Bytes::from(body))))
+    }
 }
 
-/// A request of `{name}:{name}@1`: whom to greet.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-pub struct Request {
-    /// Whom to greet.
-    pub person: String,
+/// Returns the greeting of a request for `path`.
+fn greeting(path: &str) -> String {
+    format!("hello from {path}\n")
 }
 
-impl locket::Request for Request {
-    const PACKAGE: &'static str = "{name}:{name}@1";
-    type Response = String;
-}
+/// wit-bindgen's bindings of the world in `world.wit`, and the export of [`App`].
+mod bindings {
+    use super::App;
 
-/// Handles a request of `{name}:{name}@1`.
-async fn handle(_principal: Principal, request: Request) -> locket::Result<String> {
-    Ok(greeting(&request.person))
-}
+    wit_bindgen::generate!({
+        path: ".",
+        world: "app:{name}/{name}",
+        with: {
+            "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
+            "wasi:http/types@0.3.2": ::wasip3::http::types,
+        },
+    });
 
-/// Returns the greeting of `person`.
-fn greeting(person: &str) -> String {
-    format!("hello, {person}")
+    export!(App with_types_in self);
 }
 
 #[cfg(test)]
@@ -70,16 +91,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn greets_by_name() {
-        assert_eq!(greeting("alice"), "hello, alice");
+    fn a_greeting_names_the_path() {
+        assert_eq!(greeting("/"), "hello from /\n");
     }
 }
 "#;
 
-/// The `flake.nix` of a component, with `{name}` for its name and `{file}` for the name of the
+/// The `flake.nix` of an app, with `{name}` for its name and `{file}` for the name of the
 /// WebAssembly its release build writes.
 const FLAKE: &str = r#"{
-  description = "{name}: a locket component";
+  description = "{name}: a locket app";
 
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
@@ -106,6 +127,16 @@ const FLAKE: &str = r#"{
       ];
     in
     {
+      # The app's world, the WIT it resolves against, and what it requires.
+      components.{name} = lib.fileset.toSource {
+        root = ./.;
+        fileset = lib.fileset.unions [
+          ./world.wit
+          ./deps
+          ./component.toml
+        ];
+      };
+
       # `component.wasm`: the crate built for wasm32-wasip3 in release.
       packages = lib.genAttrs systems (
         system:
@@ -123,6 +154,7 @@ const FLAKE: &str = r#"{
               fileset = lib.fileset.unions [
                 (craneLib.fileset.commonCargoSources ./.)
                 ./world.wit
+                ./deps
               ];
             };
             strictDeps = true;
@@ -131,7 +163,7 @@ const FLAKE: &str = r#"{
           };
         in
         {
-          default = craneLib.mkCargoDerivation (
+          {name} = craneLib.mkCargoDerivation (
             args
             // {
               cargoArtifacts = craneLib.buildDepsOnly args;
@@ -148,47 +180,65 @@ const FLAKE: &str = r#"{
 }
 "#;
 
-/// Writes the crate of the component `name` in the new directory `name`.
+/// Writes the app `name` in the new directory `name` of `directory`, with the WIT of WASI's
+/// packages from `release`.
 ///
 /// # Errors
 ///
 /// Returns an error where `name` is no WIT identifier, the directory exists, or a file does not
-/// write.
-pub(crate) fn component(name: &Name) -> Result<()> {
-    let directory = Path::new(name.as_str());
-    for (path, contents) in files(name)? {
-        let path = directory.join(path);
-        let parent = path.parent().unwrap_or(directory);
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create `{}`", parent.display()))?;
-        let mut file = std::fs::File::create_new(&path)
-            .with_context(|| format!("failed to create `{}`", path.display()))?;
-        std::io::Write::write_all(&mut file, contents.as_bytes())
-            .with_context(|| format!("failed to write `{}`", path.display()))?;
+/// read or write.
+pub fn app(directory: &Path, name: &Name, release: &Release) -> Result<()> {
+    let app = directory.join(name.as_str());
+    let mut files = files(name)?;
+    files.extend(wasi(release)?.into_iter().map(|(file, text)| (format!("deps/{file}"), text)));
+    std::fs::create_dir(&app).with_context(|| format!("failed to create `{}`", app.display()))?;
+    for (path, contents) in files {
+        let path = app.join(path);
+        let parent = path.parent().unwrap_or(&app);
+        std::fs::create_dir_all(parent).with_context(|| format!("failed to create `{}`", parent.display()))?;
+        std::fs::write(&path, contents).with_context(|| format!("failed to write `{}`", path.display()))?;
     }
-    println!("created component `{name}` in {name}/");
     Ok(())
 }
 
-/// Returns each file of the crate of the component `name`, by its path in the crate.
-fn files(name: &Name) -> Result<[(&'static str, String); 4]> {
+/// Returns each file of the app `name`, by its path in the app.
+fn files(name: &Name) -> Result<Vec<(String, String)>> {
     let name = name.as_str();
     ensure!(
         name.split('-').all(|word| word.starts_with(|c: char| c.is_ascii_lowercase())),
         "`{name}` is no WIT identifier: each word of it starts with a letter"
     );
-    let fill = |template: &str| {
-        template
-            .replace("{name}", name)
-            .replace("{version}", identity::VERSION)
-            .replace("{file}", &name.replace('-', "_"))
-    };
-    Ok([
-        ("Cargo.toml", fill(CARGO)),
-        ("world.wit", fill(WORLD)),
-        ("src/lib.rs", fill(LIB)),
-        ("flake.nix", fill(FLAKE)),
+    let fill = |template: &str| template.replace("{name}", name).replace("{file}", &name.replace('-', "_"));
+    Ok(vec![
+        ("Cargo.toml".into(), fill(CARGO)),
+        ("world.wit".into(), fill(WORLD)),
+        (manifest::Requirements::FILE.into(), COMPONENT.into()),
+        ("src/lib.rs".into(), fill(LIB)),
+        ("flake.nix".into(), fill(FLAKE)),
     ])
+}
+
+/// Returns each file of WASI's packages the release's components resolve against, by its name:
+/// each `deps/*.wit` whose package is of `wasi:`.
+fn wasi(release: &Release) -> Result<BTreeMap<String, String>> {
+    let mut wasi = BTreeMap::new();
+    let components = std::fs::read_dir(&release.components)
+        .with_context(|| format!("failed to read `{}`", release.components.display()))?;
+    for component in components {
+        let Ok(deps) = std::fs::read_dir(component?.path().join("deps")) else {
+            continue;
+        };
+        for file in deps {
+            let path = file?.path();
+            let name = path.file_name().map(|name| name.to_string_lossy().into_owned());
+            let Some(name) = name.filter(|name| name.ends_with(".wit")) else { continue };
+            let text = std::fs::read_to_string(&path).with_context(|| format!("failed to read `{}`", path.display()))?;
+            if text.lines().any(|line| line.starts_with("package wasi:")) {
+                wasi.entry(name).or_insert(text);
+            }
+        }
+    }
+    Ok(wasi)
 }
 
 #[cfg(test)]
@@ -197,24 +247,26 @@ mod tests {
 
     use super::*;
 
-    // The world and the handler name the package `<name>:<name>`, and the flake the file the
-    // build writes, with underscores for hyphens.
+    // The world and the flake name the app throughout; the flake names the file the build
+    // writes, with underscores for hyphens.
     #[test]
-    fn files_name_the_component_throughout() {
+    fn files_name_the_app_throughout() {
         let name: Name = "hello-world".parse().expect("a name");
-        let [cargo, world, lib, flake] = files(&name).expect("the files");
-        assert!(cargo.1.contains("name = \"hello-world\""));
+        let files = files(&name).expect("the files");
+        let file = |path: &str| &files.iter().find(|(at, _)| at == path).expect("the file").1;
+        assert!(file("Cargo.toml").contains("name = \"hello-world\""));
         expect![[r#"
-            package component:hello-world;
+            package app:hello-world;
 
+            /// Answers each request for its names.
             world hello-world {
-                export hello-world:hello-world/handler@1.0.0;
+                export wasi:http/handler@0.3.2;
             }
         "#]]
-        .assert_eq(&world.1);
-        assert!(lib.1.contains("\"hello-world:hello-world/handler\" => handle"));
-        assert!(lib.1.contains("const PACKAGE: &'static str = \"hello-world:hello-world@1\";"));
-        assert!(flake.1.contains("release/hello_world.wasm $out/component.wasm"));
+        .assert_eq(file("world.wit"));
+        assert!(file("src/lib.rs").contains("world: \"app:hello-world/hello-world\""));
+        assert!(file("flake.nix").contains("release/hello_world.wasm $out/component.wasm"));
+        assert!(file("flake.nix").contains("components.hello-world = "));
     }
 
     // A name with a word that starts with a digit is no WIT identifier.
@@ -222,9 +274,6 @@ mod tests {
     fn a_word_starting_with_a_digit_is_refused() {
         let name: Name = "app-2x".parse().expect("a name");
         let refused = files(&name).expect_err("no WIT identifier");
-        assert_eq!(
-            refused.to_string(),
-            "`app-2x` is no WIT identifier: each word of it starts with a letter"
-        );
+        assert_eq!(refused.to_string(), "`app-2x` is no WIT identifier: each word of it starts with a letter");
     }
 }
