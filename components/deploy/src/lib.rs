@@ -1,374 +1,379 @@
-//! `deploy`: evaluates the locket's files and publishes the declaration.
+//! `deploy`: evaluates the locket's files through nix, and publishes what they need built.
 //!
-//! It runs in an operator's `locket` process, which sends it `locket:deploy@1`'s three requests
-//! in order. Its settings name the paths it reads, each granted to it:
+//! It exports `locket:deploy/deploy`. Its setting [`DIRECTORY`] names the locket's directory,
+//! which its grant reads: `locket.toml`, and the flake whose output `locket` the evaluation
+//! applies. Its setting [`PORT`] is the port of the host's cache.
 //!
-//! | Setting | Names |
-//! |---|---|
-//! | `directory` | The locket's directory: `locket.toml`, its flake, `modules/`, `accounts/` |
-//! | `key` | The key file, the root seed |
-//! | `components` | The directory of locket's own components: `<name>/component.wasm`, `<name>/world.wit` |
-//! | `images` | The directory of the image of each platform, `<platform>.raw.zst` |
+//! `evaluate` reads `locket.toml`, has nix name each WebAssembly component's directory in the
+//! store ([`evaluation::COMPONENTS`]), reads each directory's world ([`world`]) and
+//! `component.toml`, and has nix evaluate each host's system and each component's derivation
+//! ([`evaluation::DERIVATIONS`]). Nothing it reads is outside the locket's directory and the
+//! store.
 //!
-//! An evaluation reads `locket.toml`, evaluates its hosts and components through the locket's
-//! flake with `nix`, adds each derivation's closure and each of locket's own components to
-//! `blob`, opens each secret, and derives the declaration. The resources are a pure function of
-//! the declaration, the hosts' requirements and the machines as made.
+//! `build` copies the closure of each derivation not yet published to the cache in one `nix copy`,
+//! then publishes each on `locket:derivation@1`, conditional on its path holding no event. A
+//! builder substitutes the derivation and every derivation it needs from the cache, and realises
+//! what the cache lacks, so derivations are published in no order among themselves, each after
+//! its closure is in the cache.
 
-mod declare;
-mod evaluation;
-mod resources;
+mod error;
+pub mod evaluation;
+pub mod world;
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Display;
-use std::fs::File;
-use std::io::Read as _;
-use std::path::{Path, PathBuf};
+use std::collections::BTreeMap;
 
-use futures::join;
-use identity::{Format as _, Report, Root, Sealed, Seed};
-use locket::blob::{self, CHUNK};
-use locket::declaration::{Platform, Source};
-use locket::deploy::{Request, Response};
-use locket::proc::{self, Child, Command, StreamReader, StreamResult};
-use locket::{Blob, Client as _, Error, Hash, Principal, Result, config, nix};
+use bindings::exports::locket::deploy::deploy as wit;
+use bindings::wasi::config::store;
+use locket::declaration::{Platform, World};
+use locket::deploy::{Component, Evaluated, Host, Requirements};
+use locket::guest::Topic;
+use locket::guest::component::types;
+use locket::nix::Derivation;
+use locket::provider::{Bucket, Kind, Ports, Record};
 use manifest::Manifest;
-use world::World;
+use nix_store::cache::PORT;
+use nix_store::{Cache, file, proc};
+use serde::Serialize;
+use wasip3::filesystem::preopens;
+use wasip3::filesystem::types::{Descriptor, DescriptorFlags, DescriptorType, ErrorCode, OpenFlags, PathFlags};
 
-use crate::declare::Gathered;
-use crate::evaluation::{Arguments, Evaluation};
+pub use error::Error;
 
-locket::component! {
-    "locket:deploy/handler" => handle,
-}
+use crate::evaluation::{STORE, Stated};
+use crate::world::{DEPS, Files};
 
-/// The setting that names the locket's directory.
-const DIRECTORY: &str = "directory";
+/// The setting that names the locket's directory, which the component's grant reads.
+pub const DIRECTORY: &str = "directory";
 
-/// The setting that names the key file.
-const KEY: &str = "key";
+/// The component: it exports `locket:deploy/deploy`.
+struct Deploy;
 
-/// The setting that names the directory of locket's own components.
-const COMPONENTS: &str = "components";
+impl wit::Guest for Deploy {
+    async fn evaluate() -> Result<wit::Evaluated, types::Error> {
+        let evaluated = evaluate().await.map_err(locket::Error::from)?;
+        Ok(evaluated.into())
+    }
 
-/// The setting that names the directory of the images.
-const IMAGES: &str = "images";
-
-/// The media type of a component's WebAssembly.
-const WASM: &str = "application/wasm";
-
-/// The media type of an image: a raw disk compressed by zstd (RFC 8878).
-const IMAGE: &str = "application/zstd";
-
-/// Handles a request of `locket:deploy@1`.
-async fn handle(_principal: Principal, request: Request) -> Result<Response> {
-    match request {
-        Request::Evaluate => evaluate().await,
-        Request::Resources {
-            declaration,
-            requirements,
-            machines,
-        } => {
-            let resources = resources::resources(&declaration, &requirements, &machines)
-                .map_err(Error::Reject)?;
-            Ok(Response::Resources {
-                records: resources.records,
-                buckets: resources.buckets,
-            })
-        }
-        Request::Publish(declaration) => {
-            Ok(Response::Published(WORLD.publish(&*declaration).await?))
-        }
+    async fn build(derivations: Vec<wit::Derivation>) -> Result<(), types::Error> {
+        let derivations = derivations.into_iter().map(Derivation::try_from);
+        let derivations = derivations.collect::<locket::Result<Vec<_>>>()?;
+        Ok(build(derivations).await.map_err(locket::Error::from)?)
     }
 }
 
-/// Evaluates the locket's files: the declaration, the machines its hosts state, and what each
-/// host requires.
-async fn evaluate() -> Result<Response> {
-    let directory = PathBuf::from(setting(DIRECTORY)?);
-    let manifest = Manifest::parse(&text(&directory.join(Manifest::FILE))?)
-        .map_err(|error| Error::Reject(error.to_string()))?;
-    let key = setting(KEY)?;
-    let root = Seed::<Root>::read(&key).map_err(|error| reject("failed to read the key", error))?;
-
-    let arguments = Arguments::of(&manifest).map_err(Error::Reject)?;
-    let output = run("nix", arguments.command(&directory.to_string_lossy())).await?;
-    let evaluation: Evaluation = serde_json::from_slice(&output)
-        .map_err(|error| reject("invalid evaluation of the locket's flake", error))?;
-
-    let mut gathered = Gathered::default();
-    let mut requirements = BTreeMap::new();
-    let mut ports = BTreeMap::new();
-    for (name, host) in &manifest.hosts {
-        let Some(evaluated) = evaluation.hosts.get(name.as_str()) else {
-            continue;
-        };
-        let system = export(&evaluated.system, host.platform).await?;
-        gathered.systems.insert(name.to_string(), system);
-        requirements.insert(name.to_string(), evaluated.requirements.requirements());
-        ports.insert(name.to_string(), evaluated.requirements.ports());
+/// Evaluates the locket's files.
+async fn evaluate() -> Result<Evaluated, Error> {
+    let directory = setting(DIRECTORY)?;
+    let manifest = file::read(&directory, Manifest::FILE).await?;
+    let manifest = text(manifest, || format!("{directory}/{}", Manifest::FILE))?;
+    let manifest = Manifest::parse(&manifest).map_err(Error::Manifest)?;
+    let sources = evaluation::sources(&manifest);
+    let printed = eval(&directory, evaluation::COMPONENTS, &sources).await?;
+    let store = granted_store()?;
+    let mut stated = BTreeMap::new();
+    for (name, path) in evaluation::directories(&printed)? {
+        let read = state(&store, &name, &path).await?;
+        stated.insert(name, read);
     }
-    for (name, component) in &manifest.components {
-        let (source, world) = match &component.source {
-            Some(_) => {
-                let evaluated = evaluation
-                    .components
-                    .get(name.as_str())
-                    .ok_or_else(|| Error::Reject(format!("`{name}` was not evaluated")))?;
-                let platform = evaluation::builder(&manifest).ok_or_else(|| {
-                    Error::Reject(format!("no host runs `{}`", evaluation::BUILDER))
-                })?;
-                let derivation = export(&evaluated.derivation, platform).await?;
-                (Source::Derivation(derivation), evaluated.world.clone())
-            }
-            None => {
-                let shipped = Path::new(&setting(COMPONENTS)?).join(name.as_str());
-                let blob = add(&shipped.join("component.wasm"), WASM).await?;
-                (Source::Blob(blob), text(&shipped.join("world.wit"))?)
-            }
-        };
-        gathered
-            .components
-            .insert(name.to_string(), (source, world_of(name.as_str(), &world)?));
-        for secret in &component.secrets {
-            let file = manifest::secret(name, secret);
-            let sealed = Sealed::decode(&read(&directory.join(&file))?)
-                .map_err(|error| reject(format_args!("invalid sealed file `{file}`"), error))?;
-            let plaintext = root
-                .open(&[file.as_bytes()], &sealed)
-                .map_err(|error| reject(format_args!("failed to open `{file}`"), error))?;
-            gathered
-                .secrets
-                .insert((name.to_string(), secret.to_string()), plaintext);
-        }
-    }
-    let declaration = declare::declaration(&manifest, &root, gathered)
-        .map_err(|problems| Error::Reject(problems.join("; ")))?;
+    let arguments = evaluation::derivations(&manifest, &stated)?;
+    let printed = eval(&directory, evaluation::DERIVATIONS, &arguments).await?;
+    evaluation::evaluated(&arguments, &printed, stated)
+}
 
-    let platforms: BTreeSet<Platform> = manifest
-        .hosts
-        .values()
-        .filter(|host| host.machine.is_some())
-        .map(|host| host.platform)
-        .collect();
-    let mut images = BTreeMap::new();
-    for platform in platforms {
-        let file = format!("{}.raw.zst", platform.as_str());
-        images.insert(
-            platform,
-            add(&Path::new(&setting(IMAGES)?).join(file), IMAGE).await?,
-        );
+/// Runs nix to apply the function `function` of the flake in `directory` to `arguments`, and
+/// returns what it prints.
+async fn eval(directory: &str, function: &str, arguments: &impl Serialize) -> Result<Vec<u8>, Error> {
+    let command = proc::nix(evaluation::command(directory, function, arguments));
+    Ok(proc::output(command).await?)
+}
+
+/// Returns what the directory `path` of the store states of the component `name`.
+async fn state(store: &Descriptor, name: &str, path: &str) -> Result<Stated, Error> {
+    let at = |file: &str| format!("{STORE}/{path}/{file}");
+    let directory = open(store, path).await?.ok_or_else(|| Error::Missing(format!("{STORE}/{path}")))?;
+    let world = world::world(&wit_files(&directory).await?)
+        .map_err(|message| Error::World { component: name.to_owned(), message })?;
+    let requirements = read(&directory, manifest::Requirements::FILE).await?;
+    let text = text(requirements, || at(manifest::Requirements::FILE))?;
+    let requirements = manifest::Requirements::parse(&text)
+        .map_err(|source| Error::Requirements { component: name.to_owned(), source })?;
+    Ok(Stated { world, requirements, text })
+}
+
+/// Returns the directory of the store, which the component's grant reads.
+fn granted_store() -> Result<Descriptor, Error> {
+    let mut granted = preopens::get_directories().into_iter();
+    let store = granted.find_map(|(directory, path)| (path == STORE).then_some(directory));
+    store.ok_or_else(|| locket::Error::Reject(format!("`{STORE}` is not granted")).into())
+}
+
+/// Returns the error of reading `path`, which failed with `code`.
+fn unread(path: &str, code: ErrorCode) -> Error {
+    locket::Error::Reject(format!("`{path}` does not read: {code}")).into()
+}
+
+/// Opens the directory `path` of `directory`, each link followed; `None` where there is none.
+async fn open(directory: &Descriptor, path: &str) -> Result<Option<Descriptor>, Error> {
+    let opened = directory
+        .open_at(PathFlags::SYMLINK_FOLLOW, path.to_owned(), OpenFlags::DIRECTORY, DescriptorFlags::READ)
+        .await;
+    match opened {
+        Ok(opened) => Ok(Some(opened)),
+        Err(ErrorCode::NoEntry) => Ok(None),
+        Err(code) => Err(unread(path, code)),
     }
-    let machines = declare::machines(&manifest, &root, &declaration, &ports, &images)
-        .map_err(Error::Reject)?;
-    Ok(Response::Evaluated {
-        declaration: Box::new(declaration),
-        machines,
-        requirements,
+}
+
+/// Returns the bytes of the file `path` of `directory`, each link followed; `None` where there is
+/// none.
+async fn read(directory: &Descriptor, path: &str) -> Result<Option<Vec<u8>>, Error> {
+    let opened = directory
+        .open_at(PathFlags::SYMLINK_FOLLOW, path.to_owned(), OpenFlags::empty(), DescriptorFlags::READ)
+        .await;
+    let file = match opened {
+        Ok(file) => file,
+        Err(ErrorCode::NoEntry) => return Ok(None),
+        Err(code) => return Err(unread(path, code)),
+    };
+    let (content, end) = file.read_via_stream(0);
+    let bytes = content.collect().await;
+    end.await.map_err(|code| unread(path, code))?;
+    Ok(Some(bytes))
+}
+
+/// Returns `bytes`, the file `path` names, as text.
+///
+/// # Errors
+///
+/// Returns [`Error::Missing`] where there is no file, and [`Error::Invalid`] where it is not
+/// UTF-8.
+fn text(bytes: Option<Vec<u8>>, path: impl FnOnce() -> String) -> Result<String, Error> {
+    let bytes = bytes.ok_or_else(|| Error::Missing(path()))?;
+    String::from_utf8(bytes).map_err(|error| Error::Invalid {
+        what: "text",
+        value: String::from_utf8_lossy(error.as_bytes()).into_owned(),
     })
 }
 
-/// Returns the world `text` states, of the component `name`.
-fn world_of(name: &str, text: &str) -> Result<World> {
-    World::parse(text).map_err(|error| reject(format_args!("invalid world of `{name}`"), error))
+/// Returns each entry of `directory` by its name, and its type with each link followed.
+async fn entries(directory: &Descriptor) -> Result<Vec<(String, DescriptorType)>, Error> {
+    let (listed, end) = directory.read_directory();
+    let listed = listed.collect().await;
+    end.await.map_err(|code| unread(".", code))?;
+    let mut entries = Vec::with_capacity(listed.len());
+    for entry in listed {
+        let stat = directory.stat_at(PathFlags::SYMLINK_FOLLOW, entry.name.clone()).await;
+        let stat = stat.map_err(|code| unread(&entry.name, code))?;
+        entries.push((entry.name, stat.type_));
+    }
+    Ok(entries)
 }
 
-/// Returns the setting `name`.
-fn setting(name: &str) -> Result<String> {
-    config::get(name)?.ok_or_else(|| Error::Reject(format!("no setting `{name}`")))
-}
-
-/// Returns the contents of the file at `path`.
-fn read(path: &Path) -> Result<Vec<u8>> {
-    std::fs::read(path)
-        .map_err(|error| reject(format_args!("failed to read `{}`", path.display()), error))
-}
-
-/// Returns the text of the file at `path`.
-fn text(path: &Path) -> Result<String> {
-    String::from_utf8(read(path)?)
-        .map_err(|error| reject(format_args!("invalid text in `{}`", path.display()), error))
-}
-
-/// Returns the rejection of `error`, after `context`.
-fn reject(context: impl Display, error: impl std::error::Error) -> Error {
-    Error::Reject(format!("{context}: {}", Report::new(error)))
-}
-
-/// Returns the blob of the file at `path`: the blob `blob` holds of its content, or else the
-/// content added as `media_type`.
-async fn add(path: &Path, media_type: &str) -> Result<Blob> {
-    let open = || {
-        File::open(path)
-            .map_err(|error| reject(format_args!("failed to open `{}`", path.display()), error))
+/// Returns the WIT files of the package `directory` holds: its own `*.wit`, each `deps/*.wit`,
+/// and each `*.wit` of each directory of `deps/`.
+async fn wit_files(directory: &Descriptor) -> Result<Files, Error> {
+    let mut files = Files::new();
+    let is_wit = |name: &str, kind: &DescriptorType| {
+        matches!(kind, DescriptorType::RegularFile) && name.ends_with(".wit")
     };
-    let mut hasher = blake3::Hasher::new();
-    hasher
-        .update_reader(open()?)
-        .map_err(|error| reject(format_args!("failed to read `{}`", path.display()), error))?;
-    let hash = Hash(*hasher.finalize().as_bytes());
-    if let blob::Response::Stat(Some(held)) = WORLD.send(&blob::Request::Stat(hash)).await? {
-        return Ok(held);
-    }
-    let mut file = open()?;
-    let mut upload = Upload::begin().await?;
-    loop {
-        let mut chunk = Vec::with_capacity(CHUNK as usize);
-        (&mut file)
-            .take(u64::from(CHUNK))
-            .read_to_end(&mut chunk)
-            .map_err(|error| reject(format_args!("failed to read `{}`", path.display()), error))?;
-        if chunk.is_empty() {
-            return upload.commit(media_type).await;
-        }
-        upload.append(chunk).await?;
-    }
-}
-
-/// An upload to `blob`, written at its end.
-struct Upload {
-    upload: u64,
-    size: u64,
-}
-
-impl Upload {
-    /// Begins an upload.
-    async fn begin() -> Result<Upload> {
-        match WORLD.send(&blob::Request::Begin).await? {
-            blob::Response::Upload(upload) => Ok(Upload { upload, size: 0 }),
-            _ => Err(unexpected()),
+    for (name, kind) in entries(directory).await? {
+        if is_wit(&name, &kind) {
+            let bytes = read(directory, &name).await?;
+            files.insert(name.clone(), text(bytes, || name.clone())?);
         }
     }
-
-    /// Writes `bytes`, at most [`CHUNK`], at the upload's end.
-    async fn append(&mut self, bytes: Vec<u8>) -> Result<()> {
-        let request = blob::Request::Append {
-            upload: self.upload,
-            offset: self.size,
-            bytes,
-        };
-        match WORLD.send(&request).await? {
-            blob::Response::Size(size) => {
-                self.size = size;
-                Ok(())
-            }
-            _ => Err(unexpected()),
-        }
-    }
-
-    /// Ends the upload: its content is a blob of `media_type`.
-    async fn commit(self, media_type: &str) -> Result<Blob> {
-        let request = blob::Request::Commit {
-            upload: self.upload,
-            media_type: media_type.into(),
-        };
-        match WORLD.send(&request).await? {
-            blob::Response::Blob(blob) => Ok(blob),
-            _ => Err(unexpected()),
-        }
-    }
-}
-
-/// Returns the error for a response of `blob` that does not answer the request sent.
-fn unexpected() -> Error {
-    Error::Reject("unexpected response of `blob`".into())
-}
-
-/// Adds the closure of the derivation at `path`, built on `platform`, to `blob`, as
-/// `nix-store --export` writes it.
-async fn export(path: &str, platform: Platform) -> Result<nix::Derivation> {
-    let requisites = run(
-        "nix-store",
-        ["--query", "--requisites", path].map(String::from).into(),
-    )
-    .await?;
-    let requisites = String::from_utf8(requisites)
-        .map_err(|error| reject(format_args!("invalid requisites of `{path}`"), error))?;
-    let arguments = std::iter::once("--export")
-        .chain(requisites.lines())
-        .map(String::from)
-        .collect();
-    let Child {
-        mut stdout,
-        stderr,
-        status,
-    } = spawn("nix-store", arguments).await?;
-    let mut upload = Upload::begin().await?;
-    let send = async {
-        let mut chunk = Vec::with_capacity(CHUNK as usize);
-        loop {
-            let (result, read) = stdout.read(chunk).await;
-            chunk = read;
-            let ended = !matches!(result, StreamResult::Complete(_));
-            if chunk.len() == CHUNK as usize || (ended && !chunk.is_empty()) {
-                upload
-                    .append(std::mem::replace(
-                        &mut chunk,
-                        Vec::with_capacity(CHUNK as usize),
-                    ))
-                    .await?;
-            }
-            if ended {
-                return Ok::<(), Error>(());
-            }
-        }
+    let Some(deps) = open(directory, DEPS).await? else {
+        return Ok(files);
     };
-    let (sent, error) = join!(send, read_all(stderr));
-    sent?;
-    exited("nix-store --export", status.await, &error)?;
-    let closure = upload.commit(nix::EXPORT).await?;
-    Ok(nix::Derivation {
-        path: path.into(),
-        platform,
-        closure,
-    })
+    for (name, kind) in entries(&deps).await? {
+        let path = format!("{DEPS}/{name}");
+        if is_wit(&name, &kind) {
+            let bytes = read(&deps, &name).await?;
+            files.insert(path.clone(), text(bytes, || path)?);
+        } else if matches!(kind, DescriptorType::Directory) {
+            let package = open(&deps, &name).await?.ok_or_else(|| Error::Missing(path.clone()))?;
+            for (file, kind) in entries(&package).await? {
+                if is_wit(&file, &kind) {
+                    let path = format!("{path}/{file}");
+                    let bytes = read(&package, &file).await?;
+                    files.insert(path.clone(), text(bytes, || path)?);
+                }
+            }
+        }
+    }
+    Ok(files)
 }
 
-/// Runs `program` with `arguments` to its end, and returns its standard output.
-async fn run(program: &str, arguments: Vec<String>) -> Result<Vec<u8>> {
-    let Child {
-        stdout,
-        stderr,
-        status,
-    } = spawn(program, arguments).await?;
-    let (output, error) = join!(read_all(stdout), read_all(stderr));
-    exited(program, status.await, &error)?;
-    Ok(output)
-}
-
-/// Returns why a program that exited with `status`, having written `stderr`, failed.
-fn exited(program: &str, status: i32, stderr: &[u8]) -> Result<()> {
-    if status == 0 {
+/// Copies the closure of each of `derivations` not yet published to the host's cache, then
+/// publishes each on `locket:derivation@1` where its path holds no event.
+async fn build(derivations: Vec<Derivation>) -> Result<(), Error> {
+    let cache: Cache = setting(PORT)?.parse()?;
+    let topic = Topic::<Derivation>::open().await?;
+    let mut unpublished = Vec::new();
+    for derivation in derivations {
+        let cas = topic.cas(&derivation.path).await?;
+        if cas.current().is_none() {
+            unpublished.push((derivation, cas));
+        }
+    }
+    if unpublished.is_empty() {
         return Ok(());
     }
-    let stderr = String::from_utf8_lossy(stderr);
-    Err(Error::Reject(format!(
-        "`{program}` exited with status {status}: {}",
-        stderr.trim()
-    )))
+    let paths = unpublished.iter().map(|(derivation, _)| &derivation.path);
+    proc::output(proc::nix(cache.publish(paths))).await?;
+    for (derivation, cas) in unpublished {
+        // A swap that fails finds the path published since it was read.
+        let _published = topic.swap(cas, &derivation).await?;
+    }
+    Ok(())
 }
 
-/// Starts `program` with `arguments` and no input, through `locket:proc`.
-async fn spawn(program: &str, arguments: Vec<String>) -> Result<Child> {
-    let (input, stdin) = proc::stdin();
-    drop(input);
-    let command = Command {
-        program: program.into(),
-        arguments,
-        environment: Vec::new(),
-        directory: None,
-    };
-    proc::run(command, stdin).await
+/// Returns the value of the setting `name`.
+fn setting(name: &str) -> Result<String, Error> {
+    let value = store::get(name).map_err(|error| match error {
+        store::Error::Upstream(message) | store::Error::Io(message) => locket::Error::Retry(message),
+    })?;
+    Ok(value.ok_or_else(|| locket::Error::Reject(format!("no setting `{name}`")))?)
 }
 
-/// Reads `stream` to its end.
-async fn read_all(mut stream: StreamReader<u8>) -> Vec<u8> {
-    let mut all = Vec::new();
-    loop {
-        let (result, chunk) = stream.read(Vec::with_capacity(CHUNK as usize)).await;
-        all.extend_from_slice(&chunk);
-        if !matches!(result, StreamResult::Complete(_)) {
-            return all;
+impl TryFrom<wit::Derivation> for Derivation {
+    type Error = locket::Error;
+
+    fn try_from(derivation: wit::Derivation) -> locket::Result<Derivation> {
+        Ok(Derivation { path: derivation.path.parse()?, platform: derivation.platform.into() })
+    }
+}
+
+impl From<Derivation> for wit::Derivation {
+    fn from(derivation: Derivation) -> wit::Derivation {
+        wit::Derivation { path: derivation.path.0, platform: derivation.platform.into() }
+    }
+}
+
+impl From<wit::Platform> for Platform {
+    fn from(platform: wit::Platform) -> Platform {
+        match platform {
+            wit::Platform::Aarch64Linux => Platform::Aarch64Linux,
+            wit::Platform::X8664Linux => Platform::X86_64Linux,
+            wit::Platform::Aarch64Darwin => Platform::Aarch64Darwin,
         }
     }
+}
+
+impl From<Platform> for wit::Platform {
+    fn from(platform: Platform) -> wit::Platform {
+        match platform {
+            Platform::Aarch64Linux => wit::Platform::Aarch64Linux,
+            Platform::X86_64Linux => wit::Platform::X8664Linux,
+            Platform::Aarch64Darwin => wit::Platform::Aarch64Darwin,
+        }
+    }
+}
+
+impl From<Kind> for wit::Kind {
+    fn from(kind: Kind) -> wit::Kind {
+        match kind {
+            Kind::A => wit::Kind::A,
+            Kind::Aaaa => wit::Kind::Aaaa,
+            Kind::Caa => wit::Kind::Caa,
+            Kind::Cname => wit::Kind::Cname,
+            Kind::Mx => wit::Kind::Mx,
+            Kind::Ns => wit::Kind::Ns,
+            Kind::Srv => wit::Kind::Srv,
+            Kind::Tlsa => wit::Kind::Tlsa,
+            Kind::Txt => wit::Kind::Txt,
+        }
+    }
+}
+
+impl From<Record> for wit::Record {
+    fn from(record: Record) -> wit::Record {
+        wit::Record { name: record.name, kind: record.kind.into(), value: record.value }
+    }
+}
+
+impl From<Bucket> for wit::Bucket {
+    fn from(bucket: Bucket) -> wit::Bucket {
+        wit::Bucket { name: bucket.name, settings: bucket.settings.into_iter().collect() }
+    }
+}
+
+impl From<Ports> for wit::Ports {
+    fn from(ports: Ports) -> wit::Ports {
+        wit::Ports { tcp: ports.tcp, udp: ports.udp }
+    }
+}
+
+impl From<Requirements> for wit::Requirements {
+    fn from(requirements: Requirements) -> wit::Requirements {
+        let buckets = requirements.buckets.into_iter();
+        wit::Requirements {
+            names: requirements.names,
+            records: requirements.records.into_iter().map(wit::Record::from).collect(),
+            buckets: buckets
+                .map(|(provider, buckets)| (provider, buckets.into_iter().map(wit::Bucket::from).collect()))
+                .collect(),
+            ports: requirements.ports.into(),
+        }
+    }
+}
+
+impl From<Host> for wit::Host {
+    fn from(host: Host) -> wit::Host {
+        wit::Host { system: host.system.into(), requirements: host.requirements.into() }
+    }
+}
+
+impl From<World> for wit::World {
+    fn from(world: World) -> wit::World {
+        wit::World { imports: world.imports, exports: world.exports }
+    }
+}
+
+impl From<Component> for wit::Component {
+    fn from(component: Component) -> wit::Component {
+        wit::Component {
+            derivation: component.derivation.into(),
+            world: component.world.into(),
+            requirements: component.requirements,
+        }
+    }
+}
+
+impl From<Evaluated> for wit::Evaluated {
+    fn from(evaluated: Evaluated) -> wit::Evaluated {
+        wit::Evaluated {
+            hosts: evaluated.hosts.into_iter().map(|(name, host)| (name, host.into())).collect(),
+            components: evaluated
+                .components
+                .into_iter()
+                .map(|(name, component)| (name, component.into()))
+                .collect(),
+        }
+    }
+}
+
+/// wit-bindgen's bindings of the world in `world.wit`, and the export of [`Deploy`].
+mod bindings {
+    #![allow(unsafe_code)]
+
+    use super::Deploy;
+
+    wit_bindgen::generate!({
+        path: ".",
+        world: "locket:deploy-component/deploy",
+        with: {
+            "locket:component/types@1.0.0": ::locket::guest::component::types,
+            "locket:keyvalue/store@0.1.0": ::locket::guest::keyvalue::store,
+            "locket:keyvalue/atomics@0.1.0": ::locket::guest::keyvalue::atomics,
+            "locket:proc/proc@1.0.0": ::locket::guest::proc::proc,
+            "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
+            "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
+            "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,
+            "wasi:filesystem/preopens@0.3.2": ::wasip3::filesystem::preopens,
+            "wasi:config/store@0.2.0-rc.1": generate,
+        },
+    });
+
+    export!(Deploy with_types_in self);
 }

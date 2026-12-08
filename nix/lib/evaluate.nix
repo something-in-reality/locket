@@ -1,4 +1,22 @@
-# The evaluation of a locket: the function `deploy` applies through `nix eval` to
+# The evaluation of a locket: the two functions `deploy` applies through `nix eval`.
+#
+# A WebAssembly component is provided by a flake: the input of the locket's flake that
+# `locket.toml` names as its `source`, or locket's own flake for a component of its release. The
+# flake that provides the component `<name>` exposes
+#
+#   components.<name>              the directory in the store that holds its `world.wit`, its
+#                                  `deps/` and its `component.toml`
+#   packages.<platform>.<name>     the derivation whose output holds its `component.wasm`
+#
+# `components` takes
+#
+#   { <component> = { source; }; }
+#
+# each component by the input that provides it, `null` for one of locket's release, and returns
+#
+#   { <component> = <directory>; }
+#
+# `derivations` takes
 #
 #   {
 #     hosts.<host> = { platform; modules; listen; };
@@ -6,24 +24,22 @@
 #   }
 #
 # each host locket switches, by its platform, the names of its modules and the TCP ports its
-# components' grants listen on; and each component with a source, by the input of the locket's
-# flake that builds it and the platform it is built on. It returns
+# components' grants listen on; and each component, by the input that provides it and the platform
+# it is built on. It returns
 #
 #   {
 #     hosts.<host> = { system; requirements; };
-#     components.<component> = { derivation; world; };
+#     components.<component> = <derivation>;
 #   }
 #
 # each host's system, the store path of its toplevel's derivation, and what it requires of the
-# accounts (requires.nix); and each component's derivation, its source's
-# `packages.<platform>.default`, and its world, the text of the source's `world.wit`.
+# accounts (requires.nix); and the store path of each component's derivation.
 #
 # A host's system is nixpkgs' `nixosSystem` or nix-darwin's `darwinSystem`, by its platform's
 # class, of locket's module of the class, `nixosModules.default` or `darwinModules.default`;
 # requires.nix; its name, its platform and, on NixOS, its listening ports as firewall rules; and the
 # parts of its modules. Every module takes `inputs`, the locket's flake's inputs.
 { self, inputs }:
-{ hosts, components }:
 let
   inherit (self.inputs.nixpkgs) lib;
 
@@ -103,19 +119,43 @@ let
       inherit (system.config.locket) requirements;
     };
 
-  component =
+  # The flake that provides the component `name`: the input `source` of the locket's flake, or
+  # locket's own where `source` is null.
+  provides =
+    name: source:
+    if source == null then
+      self
+    else
+      inputs.${source} or (throw "no input `${source}` in the locket's flake: the source of `${name}`");
+
+  # The directory of the component `name`, in the store.
+  directory =
     name: stated:
     let
-      source =
-        inputs.${stated.source}
-          or (throw "no input `${stated.source}` in the locket's flake: the source of `${name}`");
+      flake = provides name stated.source;
     in
-    {
-      derivation = source.packages.${stated.platform}.default.drvPath;
-      world = builtins.readFile "${source}/world.wit";
-    };
+    "${
+      flake.components.${name}
+        or (throw "the flake that provides `${name}` has no `components.${name}`")
+    }";
+
+  # The store path of the derivation of the component `name`, built on its platform.
+  derivation =
+    name: stated:
+    let
+      flake = provides name stated.source;
+    in
+    (flake.packages.${stated.platform}.${name}
+      or (throw "the flake that provides `${name}` has no `packages.${stated.platform}.${name}`")
+    ).drvPath;
 in
 {
-  hosts = lib.mapAttrs host hosts;
-  components = lib.mapAttrs component components;
+  components = lib.mapAttrs directory;
+
+  derivations =
+    { hosts, components }:
+    {
+      hosts = lib.mapAttrs host hosts;
+      components = lib.mapAttrs derivation components;
+    };
 }

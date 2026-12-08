@@ -1,6 +1,6 @@
 [package]
 name = "deploy"
-description = "Evaluates the files, derives the routes and publishes the declaration"
+description = "Evaluates the locket's files through nix, and publishes what they need built"
 version.workspace = true
 license.workspace = true
 edition.workspace = true
@@ -14,11 +14,15 @@ workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-blake3.workspace = true
-futures.workspace = true
-identity.workspace = true
 locket.workspace = true
 manifest.workspace = true
+nix-store.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-zeroize.workspace = true
+thiserror.workspace = true
+wasip3.workspace = true
+wit-bindgen.workspace = true
+wit-parser.workspace = true
+
+[dev-dependencies]
+expect-test.workspace = true

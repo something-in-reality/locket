@@ -1,11 +1,85 @@
 package locket:deploy@1.0.0;
 
-/// Evaluates the locket's files, and publishes what they need built.
+/// Evaluates the locket's files through nix, and publishes what they need built.
+///
+/// Its types are laid out as the providers' of the same names, `locket:machine/provider`'s
+/// `platform` and `ports`, `locket:dns/provider`'s `kind` and `record`, and
+/// `locket:bucket/provider`'s `bucket`, and stated here so a component that exports this
+/// interface imports no provider's.
 interface deploy {
     use locket:component/types@1.0.0.{error};
-    use locket:machine/provider@1.0.0.{platform, machine};
-    use locket:dns/provider@1.0.0.{%record};
-    use locket:bucket/provider@1.0.0.{bucket};
+
+    /// The platform of a host, in nix's names.
+    enum platform {
+        /// `aarch64-linux`.
+        aarch64-linux,
+
+        /// `x86_64-linux`.
+        x86-64-linux,
+
+        /// `aarch64-darwin`.
+        aarch64-darwin,
+    }
+
+    /// The ports a machine admits from anywhere, by protocol.
+    record ports {
+        /// The TCP ports.
+        tcp: list<u16>,
+
+        /// The UDP ports.
+        udp: list<u16>,
+    }
+
+    /// The type of a DNS record.
+    enum kind {
+        /// `A`.
+        a,
+
+        /// `AAAA`.
+        aaaa,
+
+        /// `CAA`.
+        caa,
+
+        /// `CNAME`.
+        cname,
+
+        /// `MX`.
+        mx,
+
+        /// `NS`.
+        ns,
+
+        /// `SRV`.
+        srv,
+
+        /// `TLSA`.
+        tlsa,
+
+        /// `TXT`.
+        txt,
+    }
+
+    /// A DNS record.
+    record %record {
+        /// The record's owner name, with no trailing dot: `mail.example.com`.
+        name: string,
+
+        /// Its type.
+        kind: kind,
+
+        /// Its data in the type's presentation format (RFC 1035 section 5.1).
+        value: string,
+    }
+
+    /// A bucket of object storage.
+    record bucket {
+        /// Its name in the account.
+        name: string,
+
+        /// The provider's settings for it, as its module states them, by name.
+        settings: list<tuple<string, string>>,
+    }
 
     /// A derivation to realise.
     record derivation {
@@ -26,32 +100,56 @@ interface deploy {
 
         /// The buckets it writes, by the component that provides each.
         buckets: list<tuple<string, list<bucket>>>,
+
+        /// The ports its firewall admits from anywhere: those its modules open, and each its
+        /// components' grants listen on.
+        ports: ports,
     }
 
-    /// What the locket's files evaluate to.
+    /// A host locket switches, as its modules evaluate.
+    record host {
+        /// The derivation of its system.
+        system: derivation,
+
+        /// What its modules require of the accounts.
+        requirements: requirements,
+    }
+
+    /// A component's world: the interfaces it imports and exports, each as WIT names it, with
+    /// its version: `wasi:http/handler@0.3.2`.
+    record %world {
+        /// The interfaces it imports.
+        imports: list<string>,
+
+        /// The interfaces it exports.
+        exports: list<string>,
+    }
+
+    /// A WebAssembly component, as the flake that provides it states it.
+    record component {
+        /// The derivation whose output holds its `component.wasm`.
+        derivation: derivation,
+
+        /// Its world, as its `world.wit` and `deps/` resolve.
+        %world: %world,
+
+        /// The text of its `component.toml`: what it requires.
+        requirements: string,
+    }
+
+    /// What nix states of the locket's files.
     record evaluated {
-        /// The declaration, with each host's system and each built component's source unset: the
-        /// postcard of the Rust type `locket::declaration::Declaration`. The declaration is the
-        /// value of an event of `locket:declaration`, defined once in Rust, and these bytes are
-        /// what its signature covers.
-        declaration: list<u8>,
+        /// Each host with modules, by name.
+        hosts: list<tuple<string, host>>,
 
-        /// The derivation of each host's system, by host.
-        systems: list<tuple<string, derivation>>,
-
-        /// The derivation of each built component's source, by component.
-        sources: list<tuple<string, derivation>>,
-
-        /// The machines stated, by the component that provides each.
-        machines: list<tuple<string, list<machine>>>,
-
-        /// What each host's modules require of the accounts, by host.
-        requirements: list<tuple<string, requirements>>,
+        /// Each WebAssembly component `locket.toml` places, by name.
+        components: list<tuple<string, component>>,
     }
 
     /// Evaluates the locket's files.
     evaluate: async func() -> result<evaluated, error>;
 
-    /// Copies each derivation's closure to the cache and publishes it on `locket:derivation`.
+    /// Copies each derivation's closure to the cache and publishes it on `locket:derivation`,
+    /// once each.
     build: async func(derivations: list<derivation>) -> result<_, error>;
 }

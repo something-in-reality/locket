@@ -1368,14 +1368,16 @@ dependencies = [
 name = "deploy"
 version = "1.0.0"
 dependencies = [
- "blake3",
- "futures",
- "identity",
+ "expect-test",
  "locket",
  "locket-manifest",
+ "nix-store",
  "serde",
  "serde_json",
- "zeroize",
+ "thiserror 2.0.21",
+ "wasip3",
+ "wit-bindgen",
+ "wit-parser 0.264.0",
 ]
 
 [[package]]
