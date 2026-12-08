@@ -129,9 +129,9 @@ impl Feed {
     }
 }
 
-/// Feeds `feed` each event of `topic` from the first, as `author` reads it, skipping those with
-/// no key where `keyed`. Returns where the log refuses the reading.
-async fn tail(log: Log, author: String, topic: Topic, feed: Arc<Feed>, keyed: bool) {
+/// Feeds `feed` each event of `topic` from the first, as `author` reads it. Returns where the
+/// log refuses the reading.
+async fn tail(log: Log, author: String, topic: Topic, feed: Arc<Feed>) {
     let mut from = Offset::default();
     let mut backoff = Backoff::new();
     loop {
@@ -140,9 +140,7 @@ async fn tail(log: Log, author: String, topic: Topic, feed: Arc<Feed>, keyed: bo
                 backoff.reset();
                 for event in events {
                     from = event.offset.next();
-                    if !keyed || event.key.is_some() {
-                        feed.push(event);
-                    }
+                    feed.push(event);
                 }
             }
             Err(error) if error.is_transient() => backoff.wait().await,
@@ -171,7 +169,7 @@ pub(super) fn stream(
     let fed = feed.clone();
     let author = author.to_owned();
     let tailing = Task(tokio::spawn(async move {
-        tail(log, author, topic, fed.clone(), false).await;
+        tail(log, author, topic, fed.clone()).await;
         fed.end();
     }));
     Box::pin(futures::stream::unfold(
@@ -181,26 +179,6 @@ pub(super) fn stream(
             Some(((event.key, event.value), (feed, tailing)))
         },
     ))
-}
-
-/// Returns the newest event of `topic` with no key, as `author` reads it.
-pub(super) async fn keyless(
-    log: &Log,
-    author: &str,
-    topic: &Topic,
-) -> crate::Result<Option<Event>> {
-    let (mut from, mut newest) = (Offset::default(), None);
-    loop {
-        let page = log.range(author, topic, from, PAGE).await?;
-        let Some(last) = page.last() else {
-            return Ok(newest);
-        };
-        from = last.offset.next();
-        newest = page
-            .into_iter()
-            .rfind(|event| event.key.is_none())
-            .or(newest);
-    }
 }
 
 /// A delivery this host makes.
@@ -293,7 +271,7 @@ async fn watcher(
         .filter_map(|(topic, _)| topic.parse().ok())
         .map(|topic| {
             let (log, author, feed) = (log.clone(), component.clone(), feed.clone());
-            Task(tokio::spawn(tail(log, author, topic, feed, true)))
+            Task(tokio::spawn(tail(log, author, topic, feed)))
         })
         .collect();
     let mut backoff = Backoff::new();
@@ -308,11 +286,9 @@ async fn watcher(
     }
 }
 
-/// Tells `component`'s watcher of `event`: a value set, or a removal.
+/// Tells `component`'s watcher of `event`: a value set, or a removal, of the empty key where it\n/// has no key.
 async fn tell(kernel: &Kernel, component: &str, event: Event) -> locket::Result<()> {
-    let Some(key) = event.key else {
-        return Ok(());
-    };
+    let key = event.key.unwrap_or_default();
     let (bucket, value) = (Bucket::new(event.topic), event.value);
     kernel
         .with(component, move |accessor, instance| {

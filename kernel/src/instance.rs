@@ -13,9 +13,10 @@ use std::pin::pin;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use futures::StreamExt as _;
 use futures::future::BoxFuture;
+use futures::future::FusedFuture as _;
 use futures::stream::FuturesUnordered;
+use futures::{FutureExt as _, StreamExt as _};
 use locket::declaration::{Component, Declaration, Source};
 use locket::{Error, Result, kernel};
 use tokio::sync::{Notify, mpsc, oneshot};
@@ -346,7 +347,9 @@ impl Task {
         let served = store
             .run_concurrent(async |accessor| serve(accessor, &exports, jobs).await)
             .await;
-        served.map_err(|error| format!("{error:#}"))
+        served
+            .and_then(|served| served)
+            .map_err(|error| format!("{error:#}"))
     }
 }
 
@@ -389,29 +392,44 @@ fn exports(
 
 /// Calls `wasi:cli/run` once where the instance exports it, and runs each job `jobs` hands over,
 /// concurrently; returns once `jobs` ends.
+///
+/// # Errors
+///
+/// Returns an error, which ends the instance, where `wasi:cli/run` returns an error. One that
+/// returns `ok` has finished, and the instance serves on.
 async fn serve(
     accessor: &Accessor<State>,
     exports: &Exports,
     jobs: &mut mpsc::UnboundedReceiver<Job>,
-) {
+) -> wasmtime::Result<()> {
     let mut calls: FuturesUnordered<Call<'_>> = FuturesUnordered::new();
     let run = exports.funcs.iter().find(|((interface, function), _)| {
         names::is(interface, "wasi:cli/run") && function == "run"
     });
-    if let Some((_, &run)) = run {
-        calls.push(Box::pin(async move {
+    let run = run.map(|(_, &run)| run);
+    let mut ran = pin!(
+        async move {
+            let Some(run) = run else {
+                return std::future::pending().await;
+            };
             let results = accessor.with(|store| run.ty(&store).results().len());
             let mut results = vec![Val::Bool(false); results];
-            drop(run.call_concurrent(accessor, &[], &mut results).await);
-        }));
-    }
+            run.call_concurrent(accessor, &[], &mut results).await?;
+            match results.first() {
+                Some(Val::Result(Ok(_))) => Ok(()),
+                _ => Err(format_err!("`wasi:cli/run` returned an error")),
+            }
+        }
+        .fuse()
+    );
     loop {
         tokio::select! {
             job = jobs.recv() => match job {
                 Some(job) => calls.push(job(accessor, exports)),
-                None => return,
+                None => return Ok(()),
             },
             Some(()) = calls.next() => {}
+            finished = &mut ran, if !ran.is_terminated() => finished?,
         }
     }
 }

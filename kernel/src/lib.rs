@@ -71,6 +71,7 @@
 //! [`Declaration::named`]: locket::declaration::Declaration::named
 //! [`Declaration::admits`]: locket::declaration::Declaration::admits
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
@@ -284,6 +285,8 @@ pub struct Builder {
     /// How often the store's collector sweeps.
     collect: Duration,
     stderr: bool,
+    /// The stand-ins for the internet's hosts; `None` for the internet.
+    vendors: Option<BTreeMap<String, web::Vendor>>,
 }
 
 impl Kernel {
@@ -306,6 +309,7 @@ impl Kernel {
             memory: None,
             collect: store::COLLECT,
             stderr: false,
+            vendors: None,
         }
     }
 
@@ -461,6 +465,17 @@ impl Builder {
     pub fn free(self, bytes: u64) -> Builder {
         Builder {
             memory: Some(bytes),
+            ..self
+        }
+    }
+
+    /// Answers each request of a component's `wasi:http/client` its grant allows in this process:
+    /// one to a host of `vendors` by its stand-in, and any other refused, in place of the
+    /// internet.
+    #[cfg(feature = "test-utils")]
+    pub fn vendors(self, vendors: BTreeMap<String, web::Vendor>) -> Builder {
+        Builder {
+            vendors: Some(vendors),
             ..self
         }
     }

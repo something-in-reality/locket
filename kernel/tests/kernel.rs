@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -20,7 +20,7 @@ use identity::paseto::{self, Claims};
 use iroh_blobs::api::proto::BlobStatus;
 use kernel::test::{EPOCH, Locket};
 use kernel::{Events, Kernel, Message, Native, State, Target};
-use locket::declaration::{Access, Declaration, Issuer, Signed, World};
+use locket::declaration::{Access, Declaration, Issuer, Mode, Setting, Signed, World};
 use locket::interface::{HTTP_HANDLER, KEYVALUE_STORE};
 use locket::kernel::{Declare, Diagnostic, State as Running, Status};
 use locket::native::{KERNEL, Request as _};
@@ -888,4 +888,47 @@ async fn a_store_host_keeps_through_a_sweep_what_its_keep_set_names_and_skips_it
         !holds(unnamed).await,
         "a blob the keep-set does not name is removed"
     );
+}
+
+/// Returns the lines of `file`; none where it does not read.
+fn lines(file: &Path) -> usize {
+    std::fs::read_to_string(file).map_or(0, |read| read.lines().count())
+}
+
+/// Waits until `file` has `count` lines.
+async fn grown(file: &Path, count: usize) {
+    while lines(file) < count {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_fails_is_restarted_and_one_that_returns_ok_is_not_until_it_changes() {
+    let locket = Locket::builder()
+        .host("one")
+        .component("run", guest("run"), &["one"])
+        .edit("run", |run| {
+            run.grants.filesystem.insert("/data".into(), Mode::Write);
+        })
+        .build()
+        .await;
+    let data = locket.directories("one").root.join("data");
+    let runs = data.join("runs");
+    within(30, grown(&runs, 1)).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(lines(&runs), 1, "a run that returns ok is not restarted");
+    let mut changed = locket.declaration().clone();
+    for exit in ["err", "trap"] {
+        std::fs::write(data.join("exit"), exit).expect("the exit is written");
+        let before = lines(&runs);
+        changed.serial += 1;
+        let run = changed
+            .components
+            .get_mut("run")
+            .expect("the declaration states `run`");
+        run.settings
+            .insert("exit".into(), Setting::Value(exit.into()));
+        locket.declare(&changed);
+        within(30, grown(&runs, before + 3)).await;
+    }
 }

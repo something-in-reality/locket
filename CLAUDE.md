@@ -247,7 +247,8 @@ host lost loses nothing, and its leader is replaced without a person.
   A key's newest event is its value, and a removal is an event.
 - A producer appends: `locket:keyvalue`'s `set` and `delete`, its `swap` where the append holds
   only while the key's newest event is the one read, and `locket:messaging`'s `send`.
-- A reader opens a topic as a bucket: `get`, `exists`, `list-keys`. One that exports `watcher`
+- A reader opens a topic as a bucket: `get`, `exists`, `list-keys`. An event with no key is
+  read as the event of the empty key. One that exports `watcher`
   is told each key's newest event, first as the topic stands and then as it changes, one at a
   time, and never an event a newer one has replaced.
 - A consumer exports `incoming-handler` and is handed each event of its topics once, in order,

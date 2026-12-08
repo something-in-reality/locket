@@ -87,15 +87,16 @@ impl Log {
     /// # Errors
     ///
     /// [`Error::Conflict`] if a put's condition does not hold; [`Error::Refused`] if `author`
-    /// does not append to a put's topic; [`Error::Unavailable`] if no store that leads answered,
-    /// where the puts may still be appended.
+    /// does not append to a put's topic, or a key is empty or too long; [`Error::Unavailable`]
+    /// if no store that leads answered, where the puts may still be appended.
     pub async fn append(&self, author: &str, puts: Vec<Put>) -> Result<Range<Offset>> {
         self.inner
             .call(author, Operation::Append(puts), false)
             .await
     }
 
-    /// Returns the newest event of `key` on `topic`, or `None` where the key holds none.
+    /// Returns the newest event of `key` on `topic`, or `None` where the key holds none. The
+    /// empty key's newest event is the topic's newest event with no key.
     ///
     /// # Errors
     ///
@@ -110,7 +111,7 @@ impl Log {
     }
 
     /// Returns up to `limit` of the keys of `topic` whose newest event holds a value, in order,
-    /// after `after` where given.
+    /// after `after` where given; the empty key first, where an event with no key holds one.
     ///
     /// # Errors
     ///

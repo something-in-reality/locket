@@ -106,6 +106,7 @@ impl State {
             http: WasiHttpCtx::new(),
             client: web::Client {
                 hosts: grants.http.clone(),
+                vendors: inner.vendors.clone(),
             },
             router: web::Router {
                 inner: Arc::downgrade(inner),

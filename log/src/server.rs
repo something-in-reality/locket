@@ -627,8 +627,8 @@ impl Inner {
                 let reason = format!("key of {length} bytes exceeds {MAX_KEY}");
                 return Err(Failure::Refused(reason));
             }
-            if put.key.is_none() && put.when.is_some() {
-                let reason = String::from("condition on an event of no key");
+            if put.key.as_deref() == Some("") {
+                let reason = String::from("empty key");
                 return Err(Failure::Refused(reason));
             }
         }

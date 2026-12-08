@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use bytes::Bytes;
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use identity::{Credential, EndpointId, Locket as Level, Names, Root, Seed};
@@ -38,6 +39,7 @@ use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 use crate::inner::lock;
 use crate::link::{Message, Pipe};
 use crate::proc::{Command, Process};
+pub use crate::web::Vendor;
 use crate::wire::{Inbound, Iroh, Request, Stream};
 use crate::{Clock, Directories, Kernel, Native, Proc, Wire, runtime};
 
@@ -509,6 +511,8 @@ pub struct Builder {
     collect: Option<Duration>,
     /// The topics the test states beside locket's own, and what each keeps.
     topics: BTreeMap<String, Keep>,
+    /// The stand-in for each vendor's host a component's `wasi:http/client` reaches.
+    vendors: BTreeMap<String, Vendor>,
 }
 
 impl fmt::Debug for Builder {
@@ -622,6 +626,19 @@ impl Builder {
         self
     }
 
+    /// Answers each request a component's `wasi:http/client` sends to `host`, which its grant
+    /// allows, with `handler`: from the request, its body read whole, the response. A request to
+    /// a host with no stand-in is refused, never sent to the network.
+    pub fn vendor<F, R>(mut self, host: &str, handler: F) -> Builder
+    where
+        F: Fn(http::Request<Bytes>) -> R + Send + Sync + 'static,
+        R: Future<Output = http::Response<Bytes>> + Send + 'static,
+    {
+        let vendor: Vendor = Arc::new(move |request| Box::pin(handler(request)));
+        self.vendors.insert(host.to_owned(), vendor);
+        self
+    }
+
     /// States the topic `name`, a container's included, beside locket's own, keeping `keep`.
     pub fn topic(mut self, name: &str, keep: Keep) -> Builder {
         self.topics.insert(name.to_owned(), keep);
@@ -714,6 +731,7 @@ impl Builder {
             };
             declaration.hosts.insert(name.clone(), host);
             let directories = directories(directory.path(), name);
+            granted(&declaration, name, &directories.root);
             let mut kernel = if self.iroh {
                 let key = credential.seed().endpoint_key();
                 Kernel::host(
@@ -739,6 +757,7 @@ impl Builder {
                 None => kernel,
             };
             let kernel = kernel
+                .vendors(self.vendors.clone())
                 .stderr()
                 .release(&release)
                 .proc(self.programs.clone())
@@ -784,6 +803,22 @@ async fn endpoint(key: identity::SecretKey, lookup: &MemoryLookup) -> iroh::Endp
         .expect("the endpoint binds");
     lookup.add_endpoint_info(endpoint.addr());
     endpoint
+}
+
+/// Makes each path the `filesystem` grant of a component on the host `host` names, under the
+/// host's `root`, as the kernel maps a granted path.
+///
+/// # Panics
+///
+/// Panics where a directory is not made.
+fn granted(declaration: &Declaration, host: &str, root: &Path) {
+    let placed = declaration.components.values();
+    let placed = placed.filter(|component| component.hosts.iter().any(|placed| placed == host));
+    for path in placed.flat_map(|component| component.grants.filesystem.keys()) {
+        let path = root.join(path.trim_start_matches('/'));
+        std::fs::create_dir_all(&path)
+            .unwrap_or_else(|error| panic!("`{}` is not made: {error}", path.display()));
+    }
 }
 
 /// Returns the root seed of the test locket of `seed`.
@@ -870,6 +905,7 @@ impl Locket {
             free: BTreeMap::new(),
             collect: None,
             topics: BTreeMap::new(),
+            vendors: BTreeMap::new(),
         }
     }
 
@@ -899,7 +935,8 @@ impl Locket {
         &self.declaration
     }
 
-    /// Returns the directories of the host `name`.
+    /// Returns the directories of the host `name`. A path a component's `filesystem` grant names
+    /// is under `root`, made before the host's components start: `/data` is `root.join("data")`.
     pub fn directories(&self, name: &str) -> Directories {
         directories(self.directory.path(), name)
     }

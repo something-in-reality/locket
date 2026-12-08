@@ -6,13 +6,15 @@
 //! `send_request` is where a request leaves the component. A request routed by name is a request
 //! like any other: its head is the values of a [`Message`], and its body the message's stream.
 
+use std::collections::BTreeMap;
 use std::future::Future;
-use std::sync::Weak;
+use std::sync::{Arc, Weak};
 
 use bytes::Bytes;
 use futures::StreamExt as _;
+use futures::future::BoxFuture;
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
-use http_body_util::{BodyExt as _, Full, StreamBody};
+use http_body_util::{BodyExt, Full, StreamBody};
 use locket::Principal;
 use serde::{Deserialize, Serialize};
 use wasmtime::component::{Accessor, Linker, Resource};
@@ -241,10 +243,17 @@ impl WasiHttpHooks for Router {
     }
 }
 
+/// A stand-in for a vendor's host in a test: from a request, whose body is read whole, the
+/// response.
+pub type Vendor =
+    Arc<dyn Fn(http::Request<Bytes>) -> BoxFuture<'static, http::Response<Bytes>> + Send + Sync>;
+
 /// The hooks of a component's `wasi:http/client`: a request goes to the internet where its grant
-/// names the request's host, and is denied otherwise.
+/// names the request's host, and is denied otherwise. Where the kernel stands in for the
+/// internet, it goes to the stand-in for its host, and is refused where there is none.
 pub(crate) struct Client {
     pub(crate) hosts: Vec<String>,
+    pub(crate) vendors: Option<Arc<BTreeMap<String, Vendor>>>,
 }
 
 impl WasiHttpHooks for Client {
@@ -254,13 +263,25 @@ impl WasiHttpHooks for Client {
         options: Option<RequestOptions>,
         _: Box<dyn Future<Output = Result<(), Error>> + Send>,
     ) -> Sent {
-        let granted = request
-            .uri()
-            .host()
+        let host = request.uri().host().map(str::to_owned);
+        let granted = host
+            .as_ref()
             .is_some_and(|host| self.hosts.iter().any(|granted| granted == host));
+        let vendors = self.vendors.clone();
         Box::new(async move {
             if !granted {
                 return Err(Error::HttpRequestDenied);
+            }
+            if let Some(vendors) = vendors {
+                let vendor = host.and_then(|host| vendors.get(&host).cloned());
+                let vendor = vendor.ok_or(Error::DestinationNotFound)?;
+                let (parts, body) = request.into_parts();
+                let body = body.collect().await?.to_bytes();
+                let response = vendor(http::Request::from_parts(parts, body)).await;
+                let response = response.map(|body| Full::new(body).map_err(|never| match never {}));
+                let io: Box<dyn Future<Output = Result<(), Error>> + Send> =
+                    Box::new(async { Ok(()) });
+                return Ok((response.map(BodyExt::boxed_unsync), io));
             }
             let (response, io) = wasmtime_wasi_http::default_send_request(request, options).await?;
             let io: Box<dyn Future<Output = Result<(), Error>> + Send> = Box::new(io);

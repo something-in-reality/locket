@@ -468,6 +468,40 @@ async fn with_the_store_host_cut_off_a_request_is_answered_an_error_and_delivery
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_component_reads_the_newest_event_of_a_topic_with_no_key_as_the_empty_key() {
+    let test = locket(&["a"], &["a"], &[("app", &["a"], &[(NOTES, READ_PRODUCE)])]).await;
+    for data in ["one", "two"] {
+        until(|| ask::<_, ()>(&test, "a", "app", "publish", (NOTES, bytes(data)))).await;
+    }
+    until(|| ask::<_, ()>(&test, "a", "app", "set", (NOTES, "k", bytes("keyed")))).await;
+    let read: Option<Vec<u8>> = until(|| ask(&test, "a", "app", "get", (NOTES, ""))).await;
+    assert_eq!(read, Some(bytes("two")));
+    let keys: Vec<String> = until(|| ask(&test, "a", "app", "keys", (NOTES,))).await;
+    assert_eq!(keys, ["", "k"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_watcher_is_told_an_event_with_no_key_as_a_value_set_at_the_empty_key() {
+    let apps: &[App<'_>] = &[
+        ("writer", &["a"], &[(NOTES, READ_PRODUCE)]),
+        ("board", &["a"], &[(NOTES, &[Use::Read, Use::Watch])]),
+    ];
+    let test = locket(&["a"], &["a"], apps).await;
+    until(|| ask::<_, ()>(&test, "a", "writer", "publish", (NOTES, bytes("one")))).await;
+    let watched = once(
+        || ask::<_, Vec<Change>>(&test, "a", "board", "watched", ()),
+        |watched| !watched.is_empty(),
+    )
+    .await;
+    let told = Change {
+        key: String::new(),
+        value: Some(bytes("one")),
+        read: Some(bytes("one")),
+    };
+    assert_eq!(watched, [told]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_value_set_through_kernel_events_is_read_by_a_component_and_the_reverse() {
     let test = locket(&["a"], &["a"], &[("app", &["a"], &[(NOTES, READ_PRODUCE)])]).await;
     let events = test.logs["a"].events().expect("`log` has events");

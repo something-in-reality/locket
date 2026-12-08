@@ -110,6 +110,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "guest-run"
+version = "0.0.0"
+dependencies = [
+ "wasip3",
+]
+
+[[package]]
 name = "guest-site"
 version = "0.0.0"
 dependencies = [

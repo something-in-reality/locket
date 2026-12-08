@@ -85,17 +85,17 @@ pub struct Event {
 pub struct Put {
     /// The topic to append to.
     pub topic: Topic,
-    /// The key the event is the value of, or `None` for an event of no key.
+    /// The key the event is the value of, or `None` for an event of no key, which is the event
+    /// of the empty key: no key is empty.
     pub key: Option<String>,
     /// The value; `None` removes the key.
     pub value: Option<Vec<u8>>,
-    /// What the key's newest event must be for the batch to be appended; only a keyed event
-    /// has a condition.
+    /// What the key's newest event must be for the batch to be appended.
     pub when: Option<When>,
 }
 
 /// What a conditional event requires of its key's newest event, as the log stood before its
-/// batch. An event of no key is never a key's newest.
+/// batch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum When {
     /// The key holds no event, or its newest removes it.

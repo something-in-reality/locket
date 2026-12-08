@@ -24,6 +24,7 @@ use wasmtime::component::{Accessor, Instance, Linker};
 use crate::instance::{Backoff, Jobs, Slot};
 use crate::link::{Message, Target};
 use crate::store::{Protect, Room, Store};
+use crate::web::Vendor;
 use crate::wire::{self, Inbound, Stream};
 use crate::{Builder, Clock, Directories, Events, Kernel, Native, Wire, proc, state, web};
 
@@ -51,6 +52,9 @@ pub(crate) struct Inner {
     slots: Mutex<BTreeMap<String, Slot>>,
     /// The native components, by name.
     pub(crate) natives: BTreeMap<String, Arc<dyn Native>>,
+    /// The stand-ins for the vendors' hosts `wasi:http/client` reaches, where the kernel stands
+    /// in for the internet.
+    pub(crate) vendors: Option<Arc<BTreeMap<String, Vendor>>>,
     /// Notified at each change of what the kernel runs.
     pub(crate) changed: Arc<Notify>,
     /// The lines its components write to standard error, and why their instances end.
@@ -87,6 +91,7 @@ impl Inner {
             memory,
             collect,
             stderr,
+            vendors,
         } = builder;
         let own = directories.state.join(native::KERNEL);
         std::fs::create_dir_all(&own)?;
@@ -121,6 +126,7 @@ impl Inner {
                 natives: natives
                     .map(|native| (native.name().to_owned(), native))
                     .collect(),
+                vendors: vendors.map(Arc::new),
                 changed: Arc::default(),
                 diagnostics,
                 tasks: Mutex::default(),

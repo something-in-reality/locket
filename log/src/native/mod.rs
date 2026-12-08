@@ -405,10 +405,9 @@ impl kernel::Events for Events {
         let (author, key) = (author.to_owned(), key.map(str::to_owned));
         Box::pin(async move {
             let topic = topic.map_err(failure)?;
-            let newest = match key {
-                Some(key) => log.get(&author, &topic, &key).await,
-                None => delivery::keyless(&log, &author, &topic).await,
-            };
+            let newest = log
+                .get(&author, &topic, key.as_deref().unwrap_or_default())
+                .await;
             Ok(newest.map_err(failure)?.and_then(|event| event.value))
         })
     }
