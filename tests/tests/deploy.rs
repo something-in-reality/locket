@@ -355,7 +355,7 @@ impl StandIn {
                 printed(serde_json::json!({
                     "hosts": { "exeter": {
                         "system": SYSTEM,
-                        "requirements": { "names": [], "records": [], "buckets": {}, "tcp": [22, 5000], "udp": [] },
+                        "requirements": { "names": [], "records": [], "buckets": {}, "tcp": [22], "udp": [] },
                     } },
                     "components": PLACED.iter().map(|&name| (name, derivation(name))).collect::<serde_json::Value>(),
                 }))
@@ -463,8 +463,8 @@ where
             .edit(name, move |component| {
                 component.memory = requirements.memory;
                 component.grants = grants;
-                if !component.grants.sockets.listen.is_empty() {
-                    component.grants.sockets.listen = vec![port];
+                if !component.grants.sockets.loopback.is_empty() {
+                    component.grants.sockets.loopback = vec![port];
                 }
                 component.settings = values
                     .into_iter()
@@ -574,7 +574,7 @@ async fn a_locket_s_files_evaluate_to_each_host_s_system_and_requirements_and_ea
     };
     let required = Requirements {
         ports: Ports {
-            tcp: vec![22, 5000],
+            tcp: vec![22],
             udp: Vec::new(),
         },
         ..Requirements::default()

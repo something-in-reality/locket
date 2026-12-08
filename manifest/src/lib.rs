@@ -820,6 +820,7 @@ fn grants<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Grants, D::Error
     #[serde(default, deny_unknown_fields)]
     struct SocketsTable {
         listen: Vec<u16>,
+        loopback: Vec<u16>,
         connect: Vec<String>,
     }
 
@@ -844,6 +845,7 @@ fn grants<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Grants, D::Error
         state,
         sockets: Sockets {
             listen: sockets.listen,
+            loopback: sockets.loopback,
             connect: sockets.connect,
         },
         http,
@@ -910,7 +912,7 @@ mod tests {
         [grants]
         filesystem = { "/var/lib/site" = "read" }
         state = true
-        sockets = { listen = [8080], connect = ["127.0.0.1:5432"] }
+        sockets = { listen = [8080], loopback = [5000], connect = ["127.0.0.1:5432"] }
         http = ["api.example.org"]
         proc = ["git"]
         key = true
@@ -1072,6 +1074,7 @@ mod tests {
             state: true,
             sockets: Sockets {
                 listen: vec![8080],
+                loopback: vec![5000],
                 connect: vec!["127.0.0.1:5432".into()],
             },
             http: vec!["api.example.org".into()],

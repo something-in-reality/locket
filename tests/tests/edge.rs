@@ -865,6 +865,7 @@ async fn built(first: First, build: impl FnOnce(Builder) -> Builder) -> Test {
                 proxy.grants = requirements.grants;
                 proxy.grants.sockets = Sockets {
                     listen: vec![ports.https, ports.http],
+                    loopback: Vec::new(),
                     connect: vec![format!("127.0.0.1:{port}")],
                 };
                 proxy.grants.http = vec![ACME.into()];

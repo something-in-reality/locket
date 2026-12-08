@@ -54,7 +54,7 @@
           exeter = {
             platform = "x86_64-linux";
             modules = [ "base" ];
-            listen = [ 5000 ];
+            listen = [ 443 ];
           };
           arm = {
             platform = "aarch64-linux";
@@ -103,7 +103,7 @@
             &&
               evaluated.hosts.exeter.requirements == requires [
                 22
-                5000
+                443
               ];
           got = evaluated.hosts.exeter;
         }
@@ -142,7 +142,7 @@
             ${lib.concatMapStrings (name: ''
               install -m 0444 ${components}/${name}/component.wasm ${workspace.built name}
             '') workspace.componentNames}
-            find ${components.examples} -name '*.wasm' -exec install -m 0444 -t target/wasm32-wasip3/release {} +
+            find ${workspace.examples} -name '*.wasm' -exec install -m 0444 -t target/wasm32-wasip3/release {} +
             cargo fmt --check
             cargo clippy --workspace --all-targets --locked -- --deny warnings
             cargo nextest run --workspace --locked --no-fail-fast

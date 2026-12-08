@@ -274,8 +274,8 @@ async fn built(caches: &[&str], builders: &[&str], build: impl FnOnce(Builder) -
             .edit(name, move |component| {
                 component.memory = requirements.memory;
                 component.grants = requirements.grants;
-                if !component.grants.sockets.listen.is_empty() {
-                    component.grants.sockets.listen = vec![port];
+                if !component.grants.sockets.loopback.is_empty() {
+                    component.grants.sockets.loopback = vec![port];
                 }
                 let port = Setting::Value(port.to_string());
                 component.settings = BTreeMap::from([(PORT.to_owned(), port)]);

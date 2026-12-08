@@ -241,8 +241,10 @@ pub enum Mode {
 /// What `wasi:sockets` reaches.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Sockets {
-    /// The TCP ports it listens on.
+    /// The TCP ports it listens on for any address: each derives a rule of its hosts' firewalls.
     pub listen: Vec<u16>,
+    /// The TCP ports it listens on for the loopback address alone: none derives a firewall rule.
+    pub loopback: Vec<u16>,
     /// The addresses it connects to, each `host:port`.
     pub connect: Vec<String>,
 }
@@ -909,19 +911,19 @@ mod tests {
     fn schemas() {
         expect![[r#"
             Signed f080ca28107b4521
-            Declaration 0b97e22846660259
+            Declaration 6ab34ddf30e4392a
             Issuer 6e2903299fa60fd6
             Host a075cb08dcc2dd09
             Platform 91d79741f9eda383
             Machine 0ecc51d4445973ab
-            Component 92346f7411fc0180
+            Component 2f4924d2a8fe9de3
             Source 096cf8ae1557bbd5
             World 8f906a1f47187c91
             Access bc5598ec4b149443
             Setting 7abaeaeaa71feb77
-            Grants 8ab35b850a30e17b
+            Grants 9d3c554baae8e0d0
             Mode 1d104b3630824737
-            Sockets d705485cb5b87d66
+            Sockets 56941f94583d8b23
             Use 256b50f9fb9645b3
             Keep a0948be72b67b819
         "#]]

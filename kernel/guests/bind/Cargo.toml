@@ -1,0 +1,13 @@
+# Exports `wasi:cli/run`: binds a TCP port on the loopback address and on any address, and writes
+# how each bind ended to `/data/bound`.
+[package]
+name = "guest-bind"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wasip3.workspace = true

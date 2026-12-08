@@ -9,7 +9,7 @@ use std::sync::{Arc, Weak};
 use std::task::{Context, Poll};
 
 use locket::Placement;
-use locket::declaration::{Component, Declaration, Grants, Mode, Source};
+use locket::declaration::{Component, Declaration, Grants, Mode, Sockets, Source};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use tokio::io::AsyncWrite;
@@ -219,23 +219,29 @@ pub(crate) fn linker(
     Ok(linker)
 }
 
-/// Grants `wasi:sockets` the TCP ports `grants` listens on and the addresses it connects to.
+/// Grants `wasi:sockets` the TCP ports `grants` listens on, for any address or for the loopback
+/// address alone, and the addresses it connects to.
 fn sockets(wasi: &mut WasiCtxBuilder, grants: &Grants) {
-    let (listen, connect) = (
-        grants.sockets.listen.clone(),
-        grants.sockets.connect.clone(),
-    );
-    if listen.is_empty() && connect.is_empty() {
+    let Sockets {
+        listen,
+        loopback,
+        connect,
+    } = grants.sockets.clone();
+    if listen.is_empty() && loopback.is_empty() && connect.is_empty() {
         return;
     }
     wasi.allow_tcp(true);
     wasi.allow_ip_name_lookup(!connect.is_empty());
     wasi.socket_addr_check(move |address, using| -> Check {
+        let listens = |address: SocketAddr| {
+            let port = address.port();
+            listen.contains(&port) || (address.ip().is_loopback() && loopback.contains(&port))
+        };
         let granted = match using {
             SocketAddrUse::TcpBind => {
-                listen.contains(&address.port()) || (address.port() == 0 && !connect.is_empty())
+                listens(address) || (address.port() == 0 && !connect.is_empty())
             }
-            SocketAddrUse::TcpListen => listen.contains(&address.port()),
+            SocketAddrUse::TcpListen => listens(address),
             SocketAddrUse::TcpAccept => true,
             SocketAddrUse::TcpConnect => return connects(connect.clone(), address),
             SocketAddrUse::UdpBind | SocketAddrUse::UdpSend | SocketAddrUse::UdpReceive => false,

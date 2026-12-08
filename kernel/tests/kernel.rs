@@ -959,3 +959,26 @@ async fn a_component_reads_the_locket_s_id_as_a_setting() {
         .expect("the locket's name is a name");
     assert_eq!(id, locket.root().child(&name).id());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_component_granted_a_loopback_port_is_refused_a_bind_of_it_on_another_address() {
+    let locket = Locket::builder()
+        .host("one")
+        .component("bind", guest("bind"), &["one"])
+        .edit("bind", |bind| {
+            bind.grants.filesystem.insert("/data".into(), Mode::Write);
+            bind.grants.sockets.loopback = vec![47391];
+        })
+        .build()
+        .await;
+    let written = locket.directories("one").root.join("data").join("bound");
+    within(30, grown(&written, 2)).await;
+    let bound = std::fs::read_to_string(&written).expect("the binds are written");
+    let ended = |name: &str| {
+        let line = bound.lines().find(|line| line.starts_with(name));
+        line.map(|line| line[name.len()..].trim().to_owned())
+    };
+    assert_eq!(ended("loopback").as_deref(), Some("bound"), "{bound}");
+    let any = ended("any").expect("the bind on any address is written");
+    assert!(any.contains("AccessDenied"), "{bound}");
+}

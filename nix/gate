@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The whole build and every test, run at the end of a batch: the components and the examples for
 # wasm32-wasip3 as a release builds them, into target/wasm32-wasip3/release where the tests load
-# them from, and each component as target/components/<name>/component.wasm beside its world.wit,
+# them from, and each component as target/components/<name>/component.wasm beside its world.wit, deps and component.toml,
 # where a `locket` built in the dev shell reads them; then the formatting, clippy with warnings
 # denied, and the workspace's tests, with the arguments given to `cargo nextest run`.
 set -euo pipefail
@@ -15,7 +15,9 @@ nix/cg build --release --target wasm32-wasip3 --locked "${components[@]}"
 for manifest in components/*/Cargo.toml; do
   name=$(basename "$(dirname "$manifest")")
   install -D -m 0644 "target/wasm32-wasip3/release/${name//-/_}.wasm" "target/components/$name/component.wasm"
-  install -m 0644 "components/$name/world.wit" "target/components/$name/world.wit"
+  install -m 0644 "components/$name/world.wit" "components/$name/component.toml" "target/components/$name/"
+  rm -rf "target/components/$name/deps"
+  cp -rL "components/$name/deps" "target/components/$name/deps"
 done
 nix/cg fmt --check
 nix/cg clippy --workspace --all-targets --locked -- --deny warnings

@@ -296,6 +296,12 @@ fn reached(grants: &Grants) -> String {
             listed(grants.sockets.listen.iter().map(u16::to_string).collect())
         ));
     }
+    if !grants.sockets.loopback.is_empty() {
+        parts.push(format!(
+            "loopback {}",
+            listed(grants.sockets.loopback.iter().map(u16::to_string).collect())
+        ));
+    }
     if !grants.sockets.connect.is_empty() {
         parts.push(format!("connect {}", grants.sockets.connect.join(", ")));
     }
