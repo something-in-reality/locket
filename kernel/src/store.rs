@@ -58,9 +58,10 @@ const RELEASE_FILE: &str = "component.wasm";
 /// `None` to skip the sweep.
 pub(crate) type Protect = oneshot::Sender<Option<HashSet<Hash>>>;
 
-/// A host's blob store.
+/// A host's blob store: iroh-blobs' own ([`Store::blobs`]), which pulls what it lacks from the
+/// stores of other hosts ([`Store::fetch`]).
 #[derive(Clone)]
-pub(crate) struct Store {
+pub struct Store {
     blobs: iroh_blobs::api::Store,
     /// The directory of an on-disk store, whose disk bounds what a fetch writes; `None` in
     /// memory.
@@ -151,6 +152,11 @@ impl Store {
         Ok(())
     }
 
+    /// Returns iroh-blobs' store: its blobs, their tags, and how a blob is added and read.
+    pub fn blobs(&self) -> &iroh_blobs::api::Store {
+        &self.blobs
+    }
+
     /// Returns the bytes of the blob `hash`, pulled first from `providers` in order where the
     /// store lacks it, and held for [`HELD`].
     ///
@@ -162,14 +168,13 @@ impl Store {
         hash: locket::Hash,
         providers: &[EndpointId],
     ) -> Result<Bytes> {
-        let hash = Hash::from_bytes(hash.0);
         self.fetch(hash, providers).await?;
-        let bytes = self.blobs.get_bytes(hash).await;
+        let bytes = self.blobs.get_bytes(Hash::from_bytes(hash.0)).await;
         bytes.map_err(|error| failed("reading failed", error))
     }
 
-    /// Brings the blob `hash` into the store, pulled from `providers` in order where it lacks
-    /// it, and holds it for [`HELD`].
+    /// Brings the blob `hash` into the store, pulled from the hosts of `providers` in order where
+    /// it lacks it, and holds it for a day.
     ///
     /// A pull first takes the blob's verified size, and writes nothing unless the disk has
     /// room for the rest of it whole. A pull resumes from what the store holds.
@@ -178,7 +183,8 @@ impl Store {
     ///
     /// Returns [`Error::Retry`] where no provider but this host is named, the disk lacks room,
     /// or no provider serves the blob.
-    pub(crate) async fn fetch(&self, hash: Hash, providers: &[EndpointId]) -> Result<()> {
+    pub async fn fetch(&self, hash: locket::Hash, providers: &[EndpointId]) -> Result<()> {
+        let hash = Hash::from_bytes(hash.0);
         let _held = self.temporary(hash).await?;
         let own = self.wire.id();
         let mut reasons = Vec::new();

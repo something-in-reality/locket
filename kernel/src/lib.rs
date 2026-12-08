@@ -73,7 +73,7 @@
 
 use std::io;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
@@ -105,6 +105,7 @@ pub use clock::Clock;
 pub use link::{Message, Pipe, Target};
 pub use proc::Proc;
 pub use state::State;
+pub use store::Store;
 pub use wire::Wire;
 
 use inner::Inner;
@@ -145,6 +146,11 @@ pub trait Native: Send + Sync + 'static {
     /// `locket:keyvalue/store`.
     fn events(&self) -> Option<Arc<dyn Events>> {
         None
+    }
+
+    /// Is given the kernel it runs in, once, before it links, handles or applies anything.
+    fn start(&self, kernel: Kernel) {
+        drop(kernel);
     }
 }
 
@@ -218,12 +224,24 @@ impl<N: Native + ?Sized> Native for Arc<N> {
     fn events(&self) -> Option<Arc<dyn Events>> {
         (**self).events()
     }
+
+    fn start(&self, kernel: Kernel) {
+        (**self).start(kernel);
+    }
 }
 
-/// A host's kernel. Clones share the kernel, which stops each component it runs once the last
-/// is dropped.
+/// A host's kernel. Clones share the kernel. The kernel [`Builder::start`] returns, and its
+/// clones, keep it running: it stops each component it runs once the last is dropped. The kernel
+/// a native component is given ([`Native::start`]) does not: a call on it once the kernel has
+/// stopped is answered [`Error::Retry`].
 #[derive(Debug, Clone)]
-pub struct Kernel(Arc<Running>);
+pub struct Kernel {
+    inner: Weak<Inner>,
+    /// Held while the kernel is to keep running; `None` in the kernel a native component is given.
+    _running: Option<Arc<Running>>,
+    id: EndpointId,
+    host: String,
+}
 
 /// A started kernel, stopped when dropped.
 #[derive(Debug)]
@@ -282,14 +300,32 @@ impl Kernel {
         }
     }
 
-    /// Returns the kernel's endpoint id on the wire.
-    pub fn id(&self) -> EndpointId {
-        self.0.0.id()
+    /// Returns the kernel that `inner` is, which does not keep it running.
+    fn given(inner: &Arc<Inner>) -> Kernel {
+        Kernel {
+            inner: Arc::downgrade(inner),
+            _running: None,
+            id: inner.id(),
+            host: inner.host.clone(),
+        }
     }
 
-    /// Returns the declaration the kernel applies, or `None` before it has one.
+    /// Returns the kernel's state, while it runs.
+    fn inner(&self) -> Result<Arc<Inner>, Error> {
+        self.inner
+            .upgrade()
+            .ok_or_else(|| Error::Retry("kernel stopped".into()))
+    }
+
+    /// Returns the kernel's endpoint id on the wire.
+    pub fn id(&self) -> EndpointId {
+        self.id
+    }
+
+    /// Returns the declaration the kernel applies, or `None` before it has one or once it has
+    /// stopped.
     pub fn declaration(&self) -> Option<Arc<Declaration>> {
-        self.0.0.declaration()
+        self.inner().ok()?.declaration()
     }
 
     /// Applies `signed` where the locket's key signed it and its serial is above the one the
@@ -300,12 +336,29 @@ impl Kernel {
     /// Returns [`Error::Reject`] where the signature is not the locket key's, or the serial is
     /// not above the one applied.
     pub fn declare(&self, signed: Signed) -> Result<(), Error> {
-        self.0.0.declare(signed)
+        self.inner()?.declare(signed)
     }
 
-    /// Returns what the kernel runs.
+    /// Returns what the kernel runs: nothing once it has stopped.
     pub fn status(&self) -> Status {
-        self.0.0.status()
+        match self.inner() {
+            Ok(inner) => inner.status(),
+            Err(_) => Status {
+                host: self.host.clone(),
+                version: identity::VERSION.to_owned(),
+                serial: None,
+                components: Default::default(),
+            },
+        }
+    }
+
+    /// Returns the host's blob store.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Retry`] once the kernel has stopped.
+    pub fn store(&self) -> Result<Store, Error> {
+        Ok(self.inner()?.store.clone())
     }
 
     /// Returns the export `interface` of the component `component`, as the native component
@@ -324,7 +377,7 @@ impl Kernel {
         interface: &str,
         host: Option<&str>,
     ) -> Result<Arc<dyn Target>, Error> {
-        self.0.0.export(sender, component, interface, host)
+        self.inner()?.export(sender, component, interface, host)
     }
 
     /// Runs `f` in the store of this host's instance of `component`, to call an export through
@@ -341,7 +394,7 @@ impl Kernel {
             + Send
             + 'static,
     {
-        self.0.0.with(component, f).await
+        self.inner()?.with(component, f).await
     }
 }
 
@@ -416,7 +469,11 @@ impl Builder {
     ///
     /// Panics outside a tokio runtime.
     pub async fn start(self) -> io::Result<Kernel> {
-        Ok(Kernel(Arc::new(Running(Inner::start(self).await?))))
+        let inner = Inner::start(self).await?;
+        Ok(Kernel {
+            _running: Some(Arc::new(Running(inner.clone()))),
+            ..Kernel::given(&inner)
+        })
     }
 }
 

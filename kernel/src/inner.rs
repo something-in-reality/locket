@@ -25,7 +25,7 @@ use crate::instance::{Backoff, Jobs, Slot};
 use crate::link::{Message, Target};
 use crate::store::{Protect, Store};
 use crate::wire::{self, Inbound, Stream};
-use crate::{Builder, Clock, Directories, Events, Native, Wire, proc, state, web};
+use crate::{Builder, Clock, Directories, Events, Kernel, Native, Wire, proc, state, web};
 
 /// How often the kernel publishes its status while nothing changes.
 const STATUS: Duration = Duration::from_secs(60);
@@ -125,6 +125,9 @@ impl Inner {
                 tasks: Mutex::default(),
             }
         });
+        for native in inner.natives.values() {
+            native.start(Kernel::given(&inner));
+        }
         inner.wire.listen(Inbound(Arc::downgrade(&inner)));
         if let Ok(bytes) = std::fs::read(inner.kept())
             && let Ok(signed) = locket::decode::<Signed>(&bytes)

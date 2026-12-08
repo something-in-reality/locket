@@ -18,7 +18,7 @@ use http_body_util::{BodyExt as _, Empty};
 use identity::SecretKey;
 use identity::paseto::{self, Claims};
 use kernel::test::{EPOCH, Locket};
-use kernel::{Events, Message, Native, State, Target};
+use kernel::{Events, Kernel, Message, Native, State, Target};
 use locket::declaration::{Access, Declaration, Issuer, Signed, World};
 use locket::interface::{HTTP_HANDLER, KEYVALUE_STORE};
 use locket::kernel::{Declare, Diagnostic, State as Running, Status};
@@ -26,7 +26,7 @@ use locket::native::{KERNEL, Request as _};
 use locket::{Error, Event as _, Placement, Principal};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, oneshot};
 use wasmtime::component::{
     Accessor, ComponentType, FutureReader, Lift, Linker, Lower, StreamReader,
 };
@@ -778,4 +778,71 @@ async fn a_guest_standard_error_line_is_published_as_a_diagnostic() {
         })
     };
     within(10, log.published(Diagnostic::TOPIC, panicked)).await;
+}
+
+/// What the site's `check` answers, through `with`.
+type Checked = locket::Result<Result<bool, Fail>>;
+
+/// A native component that, once given its kernel, asks the site's `check` through `with` from a
+/// task of its own until the site runs, and sends what it answers.
+struct Asker(Arc<Mutex<Option<oneshot::Sender<Checked>>>>);
+
+impl Native for Asker {
+    fn name(&self) -> &str {
+        "asker"
+    }
+
+    fn link(&self, _: &mut Linker<State>, _: &Placement, _: &Declaration) -> wasmtime::Result<()> {
+        Ok(())
+    }
+
+    fn handle(&self, _: Principal, _: Message) -> BoxFuture<'static, locket::Result<Message>> {
+        Box::pin(async { Err(Error::Reject("the asker exports nothing".into())) })
+    }
+
+    fn apply(&self, _: Arc<Declaration>) {}
+
+    fn start(&self, kernel: Kernel) {
+        let Some(answer) = self.0.lock().expect("the asker's lock").take() else {
+            return;
+        };
+        tokio::spawn(async move {
+            loop {
+                let checked = kernel.with("site", |accessor, instance| {
+                    Box::pin(async move {
+                        let check = accessor.with(|mut store| {
+                            let run = instance.get_export_index(&mut store, None, RUN);
+                            let run = run.ok_or_else(|| wasmtime::format_err!("no `{RUN}`"))?;
+                            let check = instance.get_export_index(&mut store, Some(&run), "check");
+                            let check = check.ok_or_else(|| wasmtime::format_err!("no `check`"))?;
+                            instance.get_typed_func::<(Proof,), (Result<bool, Fail>,)>(
+                                &mut store, &check,
+                            )
+                        })?;
+                        let (checked,) = check.call_concurrent(accessor, (proof(b"x"),)).await?;
+                        Ok(checked)
+                    })
+                });
+                match checked.await {
+                    Err(Error::Retry(_)) => tokio::time::sleep(Duration::from_millis(50)).await,
+                    checked => return drop(answer.send(checked)),
+                }
+            }
+        });
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_native_component_given_its_kernel_calls_a_guests_export_through_with() {
+    let (answer, answered) = oneshot::channel();
+    let answer = Arc::new(Mutex::new(Some(answer)));
+    let _locket = Locket::builder()
+        .host("one")
+        .component("site", guest("site"), &["one"])
+        .component("prover", guest("prover"), &["one"])
+        .native(&["one"], World::default(), move || Asker(answer.clone()))
+        .build()
+        .await;
+    let checked = within(60, answered).await.expect("the asker answers");
+    assert!(matches!(checked, Ok(Ok(true))), "{checked:?}");
 }

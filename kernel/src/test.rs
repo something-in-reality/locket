@@ -877,7 +877,7 @@ impl Locket {
         host: &str,
         request: http::Request<wasmtime_wasi_http::WasiBody>,
     ) -> http::Response<wasmtime_wasi_http::WasiBody> {
-        let kernel = &self.host(host).0.0;
+        let kernel = self.host(host).inner().expect("a started kernel runs");
         let edge = self.declaration.components.iter().find(|(_, component)| {
             let imports = &component.world.imports;
             component.hosts.iter().any(|placed| placed == host)
