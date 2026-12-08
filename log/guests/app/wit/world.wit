@@ -1,0 +1,89 @@
+package log:app;
+
+/// What a test asks of the app, each through the log.
+interface app {
+    use locket:component/types@1.0.0.{error};
+
+    /// The outcome of a swap raced by a change to its key.
+    record contention {
+        /// Whether the swap failed with `cas-failed`.
+        failed: bool,
+        /// The value the CAS handle that `cas-failed` carries holds.
+        current: option<list<u8>>,
+        /// Whether a swap with that handle succeeded.
+        retried: bool,
+    }
+
+    /// A message the handler handled.
+    record delivery {
+        /// The topic it was received on.
+        topic: string,
+        /// Its data.
+        data: list<u8>,
+        /// The attempt that handled it, counted from 1.
+        attempt: u32,
+        /// Its metadata.
+        metadata: list<tuple<string, string>>,
+    }
+
+    /// What the watcher was told.
+    record change {
+        /// The key.
+        key: string,
+        /// The value set, or `none` for a removal.
+        value: option<list<u8>>,
+        /// The key's value, read from the bucket the watcher was handed.
+        read: option<list<u8>>,
+    }
+
+    /// How a use of a topic was refused.
+    variant refusal {
+        /// `locket:keyvalue`'s `no-such-store`.
+        no-such-store,
+        /// `locket:keyvalue`'s `access-denied`.
+        access-denied,
+        /// `locket:messaging`'s `permission-denied`.
+        permission-denied,
+        /// Any other failure.
+        other(string),
+    }
+
+    /// Uses `topic` as `how` names it (`get`, `exists`, `keys`, `set`, `delete`, `increment`,
+    /// `swap` or `publish`), and returns how the use was refused, where it was.
+    probe: async func(how: string, topic: string) -> result<option<refusal>, error>;
+
+    /// Returns the value of `key` in the bucket `bucket`.
+    get: async func(bucket: string, key: string) -> result<option<list<u8>>, error>;
+    /// Returns whether `key` holds a value in the bucket `bucket`.
+    exists: async func(bucket: string, key: string) -> result<bool, error>;
+    /// Returns every key of the bucket `bucket` that holds a value, page by page.
+    keys: async func(bucket: string) -> result<list<string>, error>;
+    /// Sets `key` to `value` in the bucket `bucket`.
+    set: async func(bucket: string, key: string, value: list<u8>) -> result<_, error>;
+    /// Deletes `key` from the bucket `bucket`.
+    delete: async func(bucket: string, key: string) -> result<_, error>;
+    /// Adds `delta` to the value of `key` in the bucket `bucket`, and returns the sum.
+    increment: async func(bucket: string, key: string, delta: s64) -> result<s64, error>;
+    /// Opens a CAS on `key` in the bucket `bucket`, and swaps `value` in through it.
+    swap: async func(bucket: string, key: string, value: list<u8>) -> result<_, error>;
+    /// Opens a CAS on `key` in the bucket `bucket`, sets `key` to `change`, then swaps `value` in
+    /// through the CAS, and again through the handle its failure carries.
+    contend: async func(bucket: string, key: string, change: list<u8>, value: list<u8>) -> result<contention, error>;
+    /// Publishes `data` on `topic`.
+    publish: async func(topic: string, data: list<u8>) -> result<_, error>;
+    /// Returns the messages handled, in order.
+    handled: async func() -> result<list<delivery>, error>;
+    /// Returns what the watcher was told, in order.
+    watched: async func() -> result<list<change>, error>;
+}
+
+/// A component that reaches the log, watches and consumes its topics, and exports `app`.
+world guest {
+    import locket:keyvalue/store@0.1.0;
+    import locket:keyvalue/atomics@0.1.0;
+    import locket:keyvalue/batch@0.1.0;
+    import locket:messaging/producer@0.1.0;
+    export locket:keyvalue/watcher@0.1.0;
+    export locket:messaging/incoming-handler@0.1.0;
+    export app;
+}

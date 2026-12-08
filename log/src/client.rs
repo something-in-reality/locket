@@ -30,8 +30,8 @@ struct Client {
     host: String,
     stores: watch::Receiver<Configuration>,
     peers: Arc<dyn Transport>,
-    /// The server on this host, which is reached without `peers`.
-    local: Weak<Inner>,
+    /// The server on this host, which is reached without `peers`, while it is open.
+    local: watch::Receiver<Weak<Inner>>,
     /// The store that last answered as leader, or the one to ask first.
     leader: Mutex<Option<String>>,
 }
@@ -45,26 +45,29 @@ impl Log {
             members: stores,
             ..Configuration::default()
         };
-        Log::with(
+        let local = watch::channel(Weak::new()).1;
+        Log::following(
             host,
             watch::channel(configuration).1,
             Arc::new(peers),
-            Weak::new(),
+            local,
         )
     }
 
     /// Returns the client of the server `inner`, whose store hosts are its members.
     pub(crate) fn local(inner: &Arc<Inner>) -> Log {
         let stores = inner.configuration();
-        Log::with(inner.host(), stores, inner.peers(), Arc::downgrade(inner))
+        let local = watch::channel(Arc::downgrade(inner)).1;
+        Log::following(inner.host(), stores, inner.peers(), local)
     }
 
-    /// Returns the log of `host`.
-    fn with(
+    /// Returns the log of `host`, whose store hosts are the members `stores` holds, and whose own
+    /// server is the one `local` holds, as each changes.
+    pub(crate) fn following(
         host: &str,
         stores: watch::Receiver<Configuration>,
         peers: Arc<dyn Transport>,
-        local: Weak<Inner>,
+        local: watch::Receiver<Weak<Inner>>,
     ) -> Log {
         Log {
             inner: Arc::new(Client {
@@ -230,8 +233,9 @@ impl Client {
     /// Sends `request` to the log on `host`: the server on this host directly, any other
     /// through the peers.
     async fn send(&self, host: &str, request: Vec<u8>) -> io::Result<Vec<u8>> {
+        let local = self.local.borrow().upgrade();
         if host == self.host
-            && let Some(server) = self.local.upgrade()
+            && let Some(server) = local
         {
             return Ok(server.handle(&self.host, request).await);
         }

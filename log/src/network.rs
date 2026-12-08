@@ -49,16 +49,16 @@ impl Connection {
     ///
     /// # Errors
     ///
-    /// [`RPCError::Unreachable`] if the target does not answer within `ttl`, or answers with a
-    /// failure or other than a `T`.
+    /// [`Unreachable`] if the target does not answer within `ttl`, or answers with a failure or
+    /// other than a `T`.
     async fn call<T: DeserializeOwned>(
         &self,
         rpc: Rpc,
         ttl: Duration,
-    ) -> Result<T, RPCError<Types>> {
+    ) -> Result<T, Unreachable<Types>> {
         let request = encode(&Request::Raft {
             to: self.target.clone(),
-            rpc,
+            rpc: Box::new(rpc),
         });
         let answer = tokio::time::timeout(ttl, self.peers.send(&self.target.host, request))
             .await
@@ -77,7 +77,7 @@ impl Connection {
         snapshot: Snapshot,
         transfer: u128,
         ttl: Duration,
-    ) -> Result<SnapshotResponse<Types>, RPCError<Types>> {
+    ) -> Result<SnapshotResponse<Types>, Unreachable<Types>> {
         let Snapshot {
             meta,
             snapshot: SnapshotFile { mut file, .. },
@@ -132,7 +132,7 @@ impl RaftNetworkV2<Types> for Connection {
         rpc: VoteRequest<Types>,
         option: RPCOption,
     ) -> Result<VoteResponse<Types>, RPCError<Types>> {
-        self.call(Rpc::Vote(rpc), option.soft_ttl()).await
+        Ok(self.call(Rpc::Vote(rpc), option.soft_ttl()).await?)
     }
 
     async fn pre_vote(
@@ -140,7 +140,7 @@ impl RaftNetworkV2<Types> for Connection {
         rpc: VoteRequest<Types>,
         option: RPCOption,
     ) -> Result<VoteResponse<Types>, RPCError<Types>> {
-        self.call(Rpc::PreVote(rpc), option.soft_ttl()).await
+        Ok(self.call(Rpc::PreVote(rpc), option.soft_ttl()).await?)
     }
 
     async fn full_snapshot(
@@ -153,12 +153,12 @@ impl RaftNetworkV2<Types> for Connection {
         let sent = self.send_snapshot(vote, snapshot, minted(), option.soft_ttl());
         tokio::select! {
             closed = cancel => Err(StreamingError::Closed(closed)),
-            answer = sent => Ok(answer?),
+            answer = sent => answer.map_err(StreamingError::Unreachable),
         }
     }
 }
 
 /// Returns the error of a store that did not answer, or answered with `error`.
-fn unreachable(error: &(dyn std::error::Error + 'static)) -> RPCError<Types> {
-    RPCError::Unreachable(Unreachable::from_string(error))
+fn unreachable(error: &(dyn std::error::Error + 'static)) -> Unreachable<Types> {
+    Unreachable::from_string(error)
 }

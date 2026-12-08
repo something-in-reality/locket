@@ -13,6 +13,8 @@ workspace = true
 [features]
 # `Server::open_snapshotting`: a server that snapshots and purges its log every few entries.
 test-utils = []
+# `native::Component`: `log` as the kernel's native component.
+native = ["dep:kernel", "dep:locket", "dep:wasmtime"]
 
 [dependencies]
 fjall.workspace = true
@@ -25,8 +27,14 @@ futures.workspace = true
 getrandom.workspace = true
 tracing.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+kernel = { workspace = true, optional = true }
+locket = { workspace = true, optional = true }
+wasmtime = { workspace = true, optional = true }
 
 [dev-dependencies]
-log = { path = ".", features = ["test-utils"] }
+log = { path = ".", features = ["test-utils", "native"] }
+kernel = { workspace = true, features = ["test-utils"] }
+locket.workspace = true
+serde.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }

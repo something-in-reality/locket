@@ -22,7 +22,7 @@ pub(crate) enum Request {
         /// The store the RPC is for.
         to: Member,
         /// The RPC.
-        rpc: Rpc,
+        rpc: Box<Rpc>,
     },
     /// Answered with the `u128` id of the store on the host.
     Identify,

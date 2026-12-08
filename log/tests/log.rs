@@ -27,10 +27,13 @@ impl Admit for Authors {
     }
 }
 
+/// A server, and the runtime it runs on.
+type Running = (Arc<Server>, Handle);
+
 /// The servers of one process, each with its runtime, and the hosts cut off.
 #[derive(Clone, Default)]
 struct Network {
-    hosts: Arc<Mutex<HashMap<String, (Arc<Server>, Handle)>>>,
+    hosts: Arc<Mutex<HashMap<String, Running>>>,
     cut: Arc<Mutex<HashSet<String>>>,
 }
 
@@ -434,6 +437,21 @@ fn offsets(events: &[Event]) -> Vec<u64> {
 
 /// The three hosts of a log.
 const HOSTS: [&str; 3] = ["a", "b", "c"];
+
+#[test]
+fn an_append_sent_to_a_store_host_the_moment_it_is_configured_is_acknowledged() {
+    let cluster = Cluster::new(&["a"], &["a"], true);
+    let notes = topic("test:notes");
+    let appended = cluster.run(
+        cluster
+            .log()
+            .append("writer", vec![put(&notes, "k", "1", None)]),
+    );
+    let appended = appended.expect("the store waits for its leader");
+    let log = cluster.local("a");
+    let events = cluster.events(&log, &notes);
+    assert_eq!(offsets(&events), [u64::from(appended.start)]);
+}
 
 #[test]
 fn events_of_every_topic_share_one_order_and_a_batch_is_stored_whole() {

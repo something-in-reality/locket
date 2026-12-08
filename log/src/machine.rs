@@ -333,10 +333,7 @@ impl Machine {
 
     /// Applies `entries` in order, syncs the journal, and returns each responder with its
     /// entry's outcome.
-    fn apply_all(
-        &self,
-        entries: Vec<EntryResponder<Types>>,
-    ) -> io::Result<Vec<(ApplyResponder<Types>, Outcome)>> {
+    fn apply_all(&self, entries: Vec<EntryResponder<Types>>) -> io::Result<Answers> {
         let mut counters = counters_in(&self.db.snapshot(), &self.state)?;
         let mut answers = Vec::new();
         for (entry, responder) in entries {
@@ -807,12 +804,18 @@ impl RaftSnapshotBuilder<Types> for Builder {
     }
 }
 
+/// Each entry's responder, and the outcome it answers.
+type Answers = Vec<(ApplyResponder<Types>, Outcome)>;
+
+/// The last value a pass writes at each key of a keyspace, by the keyspace's name and the key.
+type Latest = BTreeMap<(String, Vec<u8>), (Keyspace, Vec<u8>)>;
+
 /// Writes to the store in batches of at most [`BATCH`] bytes. A key written by [`Pass::set`]
 /// takes its last value of the batch.
 struct Pass<'a> {
     db: &'a Database,
     batch: OwnedWriteBatch,
-    latest: BTreeMap<(String, Vec<u8>), (Keyspace, Vec<u8>)>,
+    latest: Latest,
     bytes: usize,
 }
 

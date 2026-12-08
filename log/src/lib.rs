@@ -17,6 +17,8 @@ mod entries;
 mod error;
 mod event;
 mod machine;
+#[cfg(feature = "native")]
+pub mod native;
 mod network;
 mod server;
 mod topic;

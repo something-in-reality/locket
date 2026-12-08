@@ -264,19 +264,20 @@ host lost loses nothing, and its leader is replaced without a person.
 
 ### `blob`
 
-Promises: bytes are verified against their name as they move; a blob is kept exactly while the
-log names it; a transfer resumes; a store never fills its disk.
+Promises: bytes are verified against their name as they move; a blob is kept while the log
+names it, and for a day after it was last written or read; a transfer resumes; a store never
+fills its disk.
 
 - Every host holds a store (iroh-blobs), and `blob` serves `locket:blobstore` on it. A container
   is a topic, and an object an event of it that names a blob and its size. Writing an object
   adds its content to the host's store and publishes the event; reading one streams the blob,
   pulled from the host of the event's author or a store host where this host lacks it.
 - An object's name carries its media type, as a file's does.
-- A store host keeps what the log names: the objects of every container the declaration grants,
-  and the components of the newest declaration. It follows those containers and fetches each
-  named blob from the host of the event's author as the event arrives. Before each sweep it
-  reads what is named from `log`, and iroh-blobs' collector deletes the rest. Any other host
-  keeps what it wrote or read for a day.
+- Every host keeps what it wrote or read for a day. A store host keeps, beside that, what the
+  log names: the objects of every container the declaration grants, and the components of the
+  newest declaration. It follows those containers and fetches each named blob from the host of
+  the event's author as the event arrives. Before each sweep it reads what is named from `log`,
+  and iroh-blobs' collector deletes the rest.
 - Blobs move by pull, on iroh-blobs' own protocol.
 
 ### `nix`, `nix-cache`, `nixos`, `nix-darwin`

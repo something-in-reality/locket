@@ -12,7 +12,7 @@ use std::time::Duration;
 use fjall::Database;
 use openraft::errors::{ClientWriteError, InitializeError, LinearizableReadError, RaftError};
 use openraft::raft::SnapshotResponse;
-use openraft::{ChangeMembers, Config, EmptyNode, ReadPolicy, SnapshotPolicy};
+use openraft::{ChangeMembers, Config, EmptyNode, RaftMetrics, ReadPolicy, SnapshotPolicy};
 use tokio::sync::watch;
 
 use crate::client::Log;
@@ -40,8 +40,9 @@ const SNAPSHOT_TRANSFER: u64 = 60_000;
 /// How many entries a store applies before it builds a snapshot and purges the entries before it.
 const SNAPSHOT_AFTER: u64 = 10_000;
 
-/// The most a store waits for a quorum to commit an entry or confirm a read.
-const DEADLINE: Duration = Duration::from_secs(5);
+/// The most a store waits for a leader, for a quorum to commit an entry or confirm a read, and
+/// a store host's `log` for its store to open.
+pub(crate) const DEADLINE: Duration = Duration::from_secs(5);
 
 /// The most a store holds a request for the next event before it answers none.
 const WAIT: Duration = Duration::from_secs(10);
@@ -65,6 +66,9 @@ pub struct Server {
     inner: Arc<Inner>,
 }
 
+/// What a server stamps events with: the time in milliseconds since the Unix epoch.
+type Now = Box<dyn Fn() -> u64 + Send + Sync>;
+
 /// What a [`Server`] holds, and its clients reach where they are on its host.
 pub(crate) struct Inner {
     member: Member,
@@ -72,7 +76,7 @@ pub(crate) struct Inner {
     machine: Machine,
     peers: Arc<dyn Transport>,
     admit: Box<dyn Admit>,
-    now: Box<dyn Fn() -> u64 + Send + Sync>,
+    now: Now,
     configuration: watch::Sender<Configuration>,
 }
 
@@ -194,6 +198,11 @@ impl Server {
     /// Answers `request`, which the log on `host` sent.
     pub async fn handle(&self, host: &str, request: Vec<u8>) -> Vec<u8> {
         self.inner.handle(host, request).await
+    }
+
+    /// Returns what the server holds, which its host's clients reach it by.
+    pub(crate) fn downgrade(&self) -> Weak<Inner> {
+        Arc::downgrade(&self.inner)
     }
 
     /// Returns this host's own client, which reaches this server without `Peers`.
@@ -448,7 +457,7 @@ impl Inner {
                 let refused = Failure::Refused(format!("malformed request: {error}"));
                 encode(&Err::<(), _>(refused))
             }
-            Ok(Request::Raft { to, rpc }) => self.rpc(host, &to, rpc).await,
+            Ok(Request::Raft { to, rpc }) => self.rpc(host, &to, *rpc).await,
             Ok(Request::Identify) => {
                 let identified = self.store_host(host).map(|()| self.member.store);
                 encode(&identified)
@@ -537,7 +546,11 @@ impl Inner {
     }
 
     /// Answers `operation`, which `author` on `host` asked.
+    ///
+    /// A store that knows no leader first waits for one, for at most [`DEADLINE`]: a store
+    /// configured a moment before has not yet elected one, and one not yet configured may be.
     async fn operate(&self, host: &str, author: &str, operation: Operation) -> Vec<u8> {
+        self.elected().await;
         match operation {
             Operation::Append(puts) => encode(&self.append(host, author, puts).await),
             Operation::Get { topic, key } => {
@@ -647,6 +660,17 @@ impl Inner {
                 Ok(Ok(())) => {}
             }
         }
+    }
+
+    /// Returns once this store knows a leader, itself or another, or once [`DEADLINE`] has
+    /// passed without one.
+    async fn elected(&self) {
+        if self.raft.current_leader().await.is_some() {
+            return;
+        }
+        let wait = self.raft.wait(Some(DEADLINE));
+        let known = |metrics: &RaftMetrics<Types>| metrics.current_leader.is_some();
+        drop(wait.metrics(known, "a leader").await);
     }
 
     /// Returns whether `author` on `host` reads `topic`.
