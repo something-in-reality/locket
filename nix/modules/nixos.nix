@@ -1,7 +1,8 @@
 # A NixOS host's kernel: `locket kernel`, the host's one locket process, a systemd service started
-# at boot and restarted whenever it exits, on the disk disk.nix lays out. Its state directory holds
-# the kernel's declaration and store and each component's state, and persists, so a host starts
-# without the log.
+# at boot and restarted whenever it exits, on the disk disk.nix lays out, keeping what
+# persistence.nix states, with the users users.nix states. Its state directory holds the kernel's
+# declaration and store and each component's state, and persists as cache, so a host starts without
+# the log. Each file it creates is root's alone.
 #
 # It runs as root: the `nixos` component switches the host's system through `proc`, by `nix`,
 # `nix-env`, `readlink`, `systemctl`, `systemd-run` and `journalctl`, each from the service's PATH.
@@ -13,9 +14,9 @@
 # mounted, its type and its options. The `nixos` component compares the running system's with the
 # next one's to decide whether a switch reboots.
 #
-# /run/secrets, on the memory filesystem /run and readable by root alone, is the directory the
-# `secrets` component writes the host's opened settings into; a service reads one as a credential
-# (`LoadCredential=`).
+# /run/secrets, on the memory filesystem /run, root's and listed by root alone, is the directory
+# the `secrets` component writes the host's opened settings into; a service reads one as a
+# credential (`LoadCredential=`), and a user reads their copy below it (secrets.nix).
 { self }:
 {
   config,
@@ -41,7 +42,12 @@ let
   };
 in
 {
-  imports = [ (import ./disk.nix { inherit self; }) ];
+  imports = [
+    (import ./disk.nix { inherit self; })
+    (import ./users.nix { class = "nixos"; })
+    ./persistence.nix
+    ./secrets.nix
+  ];
 
   systemd.services.locket = {
     description = "locket kernel";
@@ -64,6 +70,7 @@ in
       LoadCredential = "locket:/boot/locket";
       StateDirectory = "locket";
       StateDirectoryMode = "0700";
+      UMask = "0077";
       # The files `log` and `blob` hold open are the kernel's; this is systemd's own hard limit.
       LimitNOFILE = 524288;
       # Its diagnostics reach the machine's console beside the journal, where a host that never
@@ -75,10 +82,10 @@ in
     };
   };
 
-  environment.persistence."/pool".directories = [ "/var/lib/locket" ];
+  locket.persistence.cache = [ "/var/lib/locket" ];
 
   systemd.tmpfiles.settings.locket."/run/secrets".d = {
-    mode = "0700";
+    mode = "0711";
     user = "root";
     group = "root";
   };

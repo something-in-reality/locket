@@ -1,7 +1,7 @@
 # A NixOS host's disk and boot. The root is tmpfs, so each boot starts it empty. The disk holds two
 # partitions, found by label: the ESP, mounted at /boot, which holds the host's credential, and the
 # pool, mounted at /pool, which holds what persists. /nix and /etc/machine-id bind from the same
-# paths under /pool, and impermanence binds each path of `environment.persistence."/pool"`.
+# paths under /pool, and impermanence binds each path persistence.nix keeps.
 #
 # The disk is image.nix's image, written to a disk of any size: at boot the initrd's systemd-repart
 # grows the pool's partition into the space after it, and the pool's filesystem grows to fill it.
@@ -50,16 +50,6 @@
   # systemd writes the machine id straight into the bound pool file; systemd-machine-id-commit
   # would start on every boot for the bind's mount point.
   systemd.suppressedSystemUnits = [ "systemd-machine-id-commit.service" ];
-
-  # The host's own state: users' and groups' ids, systemd's timers and random seed, the journal.
-  environment.persistence."/pool" = {
-    hideMounts = true;
-    directories = [
-      "/var/lib/nixos"
-      "/var/lib/systemd"
-      "/var/log"
-    ];
-  };
 
   # repart resolves the ESP's partition to the disk holding it, and grows the pool's partition
   # beneath the mounted pool, as it grows a mounted root.

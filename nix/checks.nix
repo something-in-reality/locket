@@ -8,7 +8,12 @@
 #   release is its directory of locket's source, holding its `world.wit` and `component.toml`; a
 #   host of each platform evaluates to its system's derivation, a NixOS host's firewall admitting
 #   its module's port and its components' listening ports; and `site` evaluates to its derivation.
-#   It holds once it evaluates, and builds nothing but an empty file.
+# - `modules`: locket's modules of a NixOS host and a Mac with the user `alice`. Each host's users
+#   are its accounts; a NixOS host keeps each path its modules state from the pool, a unit's state
+#   directory among them, its own state and the kernel's as cache; and a user's copy of a secret is
+#   placed each time `secrets` writes it.
+#
+# Each holds once it evaluates, and builds nothing but an empty file.
 { self, ... }:
 {
   perSystem =
@@ -85,6 +90,96 @@
       # Whether `path` is the derivation of a system named by `pattern`.
       system = pattern: path: builtins.match "/nix/store/[0-9a-z]{32}-${pattern}\\.drv" path != null;
 
+      # locket's modules of each class, with the user `alice`; on NixOS, what she keeps, a secret
+      # she reads, and a unit with a state directory.
+      nixos =
+        (self.inputs.nixpkgs.lib.nixosSystem {
+          modules = [
+            self.nixosModules.default
+            {
+              nixpkgs.hostPlatform = "x86_64-linux";
+              system.stateVersion = lib.trivial.release;
+              locket.users = [ "alice" ];
+              locket.persistence.users.alice = {
+                directories = [
+                  "notes"
+                  "notes/drafts"
+                ];
+                cache = [ "notes/drafts" ];
+              };
+              locket.secrets.token.path = ".config/token";
+              systemd.services.site.serviceConfig.StateDirectory = "site";
+            }
+          ];
+        }).config;
+      darwin =
+        (self.inputs.nix-darwin.lib.darwinSystem {
+          modules = [
+            self.darwinModules.default
+            {
+              nixpkgs.hostPlatform = "aarch64-darwin";
+              system.stateVersion = 6;
+              locket.users = [ "alice" ];
+            }
+          ];
+        }).config;
+      copy = nixos.systemd.services.locket-secret-alice-token;
+
+      # The check that holds where each of `holds` does, and otherwise names each that does not.
+      verdict =
+        holds:
+        let
+          failed = lib.filter (check: !check.held) holds;
+        in
+        if failed == [ ] then
+          pkgs.emptyFile
+        else
+          throw (
+            lib.concatMapStringsSep "\n" (check: "not held: ${check.rule}: ${builtins.toJSON check.got}") failed
+          );
+
+      modules = [
+        {
+          rule = "a host's users are its accounts, a Mac's with their homes below /Users";
+          held = nixos.users.users.alice.isNormalUser && darwin.users.users.alice.home == "/Users/alice";
+          got = {
+            nixos = nixos.users.users.alice.isNormalUser;
+            darwin = darwin.users.users.alice.home;
+          };
+        }
+        {
+          rule = "a NixOS host keeps each path stated, a unit's state directory among them, once";
+          held =
+            lib.all (path: lib.elem path nixos.locket.persistence.kept) [
+              "/var/lib/site"
+              "/var/lib/locket"
+              "/var/log"
+              "/home/alice/notes"
+            ]
+            && !lib.elem "/home/alice/notes/drafts" nixos.locket.persistence.kept;
+          got = nixos.locket.persistence.kept;
+        }
+        {
+          rule = "the host's own state and the kernel's are cache";
+          held = lib.all (path: lib.elem path nixos.locket.persistence.cache) [
+            "/var/lib/nixos"
+            "/var/lib/systemd"
+            "/var/log"
+            "/var/lib/locket"
+          ];
+          got = nixos.locket.persistence.cache;
+        }
+        {
+          rule = "a user's copy of a secret is placed, and linked, each time `secrets` writes it";
+          held =
+            copy.unitConfig.ConditionPathExists == "/run/secrets/token"
+            && nixos.systemd.paths.locket-secret-alice-token.pathConfig.PathChanged == "/run/secrets/token"
+            && lib.hasInfix "/run/secrets/token /run/secrets/alice/token" copy.script
+            && lib.hasInfix "ln -sfn /run/secrets/alice/token /home/alice/.config/token" copy.script;
+          got = copy.script;
+        }
+      ];
+
       holds = [
         {
           rule = "each component of the release is its directory of locket's source";
@@ -124,7 +219,6 @@
           got = evaluated.components;
         }
       ];
-      failed = lib.filter (check: !check.held) holds;
     in
     {
       checks.gate = workspace.craneLib.mkCargoDerivation (
@@ -151,12 +245,7 @@
         }
       );
 
-      checks.evaluation =
-        if failed == [ ] then
-          pkgs.emptyFile
-        else
-          throw (
-            lib.concatMapStringsSep "\n" (check: "not held: ${check.rule}: ${builtins.toJSON check.got}") failed
-          );
+      checks.evaluation = verdict holds;
+      checks.modules = verdict modules;
     };
 }

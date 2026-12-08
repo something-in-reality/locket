@@ -1,5 +1,5 @@
 # A Mac's kernel: `locket kernel`, the host's one locket process, the launchd daemon `locket`
-# running as root, started at boot and again whenever it exits. Its credential is `locket` in
+# running as root, started at boot and again whenever it exits, with the users users.nix states. Its credential is `locket` in
 # /Library/Application Support/locket, its state directory `state` beside it; each activation
 # creates both, readable by root alone. Its standard error is /Library/Logs/locket.log.
 #
@@ -30,6 +30,8 @@ let
   output = "/var/log/locket";
 in
 {
+  imports = [ (import ./users.nix { class = "darwin"; }) ];
+
   system.activationScripts.preActivation.text = ''
     install -d -m 0700 "${support}" "${support}/state" "${output}"
   '';
