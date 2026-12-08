@@ -1,0 +1,34 @@
+@nix {"action":"start","id":222019744432128,"level":6,"parent":0,"text":"querying info about missing paths","type":0}
+@nix {"action":"start","fields":["/nix/store/hsl911bqqlwgw4y9b8wlaqhd2rq12srw-locket-capture","https://cache.nixos.org"],"id":222019744432129,"level":4,"parent":0,"text":"querying info about '/nix/store/hsl911bqqlwgw4y9b8wlaqhd2rq12srw-locket-capture' on 'https://cache.nixos.org'","type":109}
+@nix {"action":"start","fields":["https://cache.nixos.org/hsl911bqqlwgw4y9b8wlaqhd2rq12srw.narinfo"],"id":222019744432130,"level":4,"parent":222019744432129,"text":"downloading 'https://cache.nixos.org/hsl911bqqlwgw4y9b8wlaqhd2rq12srw.narinfo'","type":101}
+@nix {"action":"result","fields":[0,0,0,0],"id":222019744432130,"type":105}
+@nix {"action":"result","fields":[3,3,0,0],"id":222019744432130,"type":105}
+@nix {"action":"stop","id":222019744432129}
+@nix {"action":"stop","id":222019744432130}
+@nix {"action":"stop","id":222019744432128}
+@nix {"action":"msg","level":3,"msg":"this derivation will be built:"}
+@nix {"action":"msg","level":3,"msg":"  /nix/store/7ivs6pay5p8878wmv7m9y1qxlap9jxxx-locket-capture.drv"}
+@nix {"action":"start","id":222019744432131,"level":0,"parent":0,"text":"","type":102}
+@nix {"action":"start","id":222019744432132,"level":0,"parent":0,"text":"","type":104}
+@nix {"action":"result","fields":[0,0,0,0],"id":222019744432132,"type":105}
+@nix {"action":"result","fields":[101,0],"id":222019744432131,"type":106}
+@nix {"action":"result","fields":[100,0],"id":222019744432131,"type":106}
+@nix {"action":"start","id":222019744432134,"level":6,"parent":0,"text":"querying info about missing paths","type":0}
+@nix {"action":"stop","id":222019744432134}
+@nix {"action":"result","fields":[0,1,0,0],"id":222019744432132,"type":105}
+@nix {"action":"result","fields":[101,0],"id":222019744432131,"type":106}
+@nix {"action":"result","fields":[100,0],"id":222019744432131,"type":106}
+@nix {"action":"start","fields":["/nix/store/7ivs6pay5p8878wmv7m9y1qxlap9jxxx-locket-capture.drv","",1,1],"id":222019744432135,"level":3,"parent":0,"text":"building '/nix/store/7ivs6pay5p8878wmv7m9y1qxlap9jxxx-locket-capture.drv'","type":105}
+@nix {"action":"result","fields":[0,1,1,0],"id":222019744432132,"type":105}
+@nix {"action":"result","fields":[101,0],"id":222019744432131,"type":106}
+@nix {"action":"result","fields":[100,0],"id":222019744432131,"type":106}
+@nix {"action":"result","fields":["building 1790850874597165000"],"id":222019744432135,"type":101}
+@nix {"action":"result","fields":[0,1,0,1],"id":222019744432132,"type":105}
+@nix {"action":"result","fields":[101,0],"id":222019744432131,"type":106}
+@nix {"action":"result","fields":[100,0],"id":222019744432131,"type":106}
+@nix {"action":"stop","id":222019744432135}
+@nix {"action":"stop","id":222019744432132}
+@nix {"action":"stop","id":222019744432131}
+remote: Enumerating objects: 3, done.
+@nix {"action":"setPhase","phase":"buildPhase"}
+@nix {"action":"msg","column":null,"file":null,"level":0,"line":null,"msg":"\u001b[31;1merror:\u001b[0m Cannot build '\u001b[35;1m/nix/store/7ivs6pay5p8878wmv7m9y1qxlap9jxxx-locket-capture.drv\u001b[0m'.\n       Reason: \u001b[31;1mbuilder failed with exit code 1\u001b[0m.\n       Output paths:\n         \u001b[35;1m/nix/store/hsl911bqqlwgw4y9b8wlaqhd2rq12srw-locket-capture\u001b[0m\n       Last 1 log lines:\n       > building 1790850874597165000\n       For full logs, run:\n         \u001b[1mnix log /nix/store/7ivs6pay5p8878wmv7m9y1qxlap9jxxx-locket-capture.drv\u001b[0m","raw_msg":"Cannot build '\u001b[35;1m/nix/store/7ivs6pay5p8878wmv7m9y1qxlap9jxxx-locket-capture.drv\u001b[0m'.\nReason: \u001b[31;1mbuilder failed with exit code 1\u001b[0m.\nOutput paths:\n  \u001b[35;1m/nix/store/hsl911bqqlwgw4y9b8wlaqhd2rq12srw-locket-capture\u001b[0m\nLast 1 log lines:\n> building 1790850874597165000\nFor full logs, run:\n  \u001b[1mnix log /nix/store/7ivs6pay5p8878wmv7m9y1qxlap9jxxx-locket-capture.drv\u001b[0m"}

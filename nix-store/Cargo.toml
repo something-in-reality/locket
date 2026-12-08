@@ -1,6 +1,6 @@
 [package]
 name = "nix-store"
-description = "The nix daemon's worker protocol, NARs and closures, over any pair of byte streams"
+description = "What the nix components share: nix run through locket:proc, against the host's binary cache"
 version.workspace = true
 license.workspace = true
 edition.workspace = true
@@ -12,23 +12,16 @@ workspace = true
 
 [dependencies]
 locket.workspace = true
-# The worker protocol's streams, which `proc` adapts the component model's streams to.
-futures.workspace = true
-# `proc`'s task that reads the daemon's standard error.
+# The streams of a program `locket:proc` runs, and the task that collects its standard output.
 wit-bindgen.workspace = true
-# The SHA-256 of a NAR, which nix checks a path by.
-sha2.workspace = true
-# The BLAKE3 of a NAR, which names its blob.
-blake3.workspace = true
-# The daemon's spelling of a NAR hash.
-hex.workspace = true
+# `reconcile`'s wait, on `wasi:clocks`.
+wasip3.workspace = true
+# nix's log under `--log-format internal-json`.
+serde.workspace = true
+serde_json.workspace = true
 # Strips the ANSI styling nix writes into its messages.
 anstream.workspace = true
 thiserror.workspace = true
 
-# `reconcile`'s clocks.
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-wasip3.workspace = true
-
 [dev-dependencies]
-futures = { workspace = true, features = ["executor"] }
+expect-test.workspace = true

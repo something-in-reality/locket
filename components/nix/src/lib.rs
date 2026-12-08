@@ -1,77 +1,115 @@
-//! `nix`: realises the derivations the declaration states, on the builders it is placed on.
+//! `nix`: realises each derivation of its host's platform once among the builders.
 //!
-//! It watches `locket:declaration@1` and `locket:run@1`. Each round reads the newest declaration
-//! and the newest run of each derivation it states, claims the next derivation of the host's
-//! platform (`claim`), realises it through `nix-daemon --stdio` (`build`), and publishes the
-//! outcome conditional on its claim, so a claim taken over publishes nothing. It builds one
-//! derivation at a time, and once none is left to claim it waits for the next event of either
-//! topic. A failure that may pass leaves the claim, which the next round, after a backoff, takes
-//! over.
-//!
-//! Its grant `proc` names `nix-daemon`, which it runs as root.
+//! Told each derivation of `locket:derivation@1`, it reads the newest declaration and the
+//! derivation's run on `locket:run@1`, and where it claims the derivation ([`claim::claims`])
+//! publishes [`State::Building`] conditional on the run it read, so of builders that race one
+//! claims it. It realises the derivation through `proc` against the host's cache, its setting
+//! [`PORT`], publishing its progress ([`build`]), and publishes the outcome conditional on its
+//! claim. A failure is the outcome; a failure that may pass is tried again, and its own claim
+//! taken over.
 
-mod build;
-mod claim;
+pub mod build;
+pub mod claim;
 
-use std::collections::BTreeMap;
+use bindings::exports::locket::keyvalue::watcher;
+use bindings::wasi::config::store;
+use build::Held;
+use locket::declaration::{Declaration, Signed};
+use locket::guest::Topic;
+use locket::guest::keyvalue::store::Bucket;
+use locket::nix::{Derivation, Run, State};
+use nix_store::cache::PORT;
+use nix_store::reconcile::{report, retry};
+use nix_store::{Cache, Result};
 
-use locket::Client;
-use locket::declaration::Declaration;
-use locket::log::Expected;
-use locket::nix::{Run, State};
-use nix_store::reconcile::{self, Cursor};
+/// The component: it exports `locket:keyvalue/watcher`.
+struct Nix;
 
-locket::component! {
-    "wasi:cli/run" => run,
-}
-
-/// Realises the derivations the newest declaration states, for as long as the component runs.
-async fn run() -> Result<(), ()> {
-    match reconcile::run("nix", async |cursor: &mut Cursor| {
-        round(&WORLD, cursor).await
-    })
-    .await {}
-}
-
-/// Claims and realises the next derivation, or waits for the log to change where there is none.
-async fn round(client: &impl Client, cursor: &mut Cursor) -> nix_store::Result<()> {
-    let host = reconcile::host()?;
-    let Some(declaration) = cursor.read(client.get::<Declaration>(&()).await?) else {
-        return cursor.changed(client).await;
-    };
-    let mut runs = BTreeMap::new();
-    for derivation in claim::derivations(&declaration) {
-        if let Some(record) = client.get::<Run>(&derivation.path).await? {
-            cursor.seen(record.offset);
-            runs.insert(derivation.path.clone(), record);
+impl watcher::Guest for Nix {
+    async fn on_set(_: Bucket, _: String, value: Vec<u8>) {
+        if let Err(error) = retry("realising a derivation", async || told(&value).await).await {
+            eprintln!("derivation not realised: {}", report(&error));
         }
     }
-    let Some(claim) = claim::next(&declaration, &host, &runs, reconcile::now()) else {
-        return cursor.changed(client).await;
-    };
-    let path = claim.derivation.path.clone();
-    let building = Run {
-        derivation: path.clone(),
-        state: State::Building { host: host.clone() },
-    };
-    let Ok(claimed) = client.publish_if(&building, claim.expected).await? else {
+
+    async fn on_delete(_: Bucket, _: String) {}
+}
+
+/// Claims and realises the derivation `value` encodes, where this builder claims it.
+async fn told(value: &[u8]) -> Result<()> {
+    let derivation: Derivation = locket::decode(value)?;
+    let host = setting(locket::setting::HOST)?;
+    let cache: Cache = setting(PORT)?.parse()?;
+    let declaration = declaration().await?;
+    let runs = Topic::<Run>::open().await?;
+    let cas = runs.cas(&derivation.path).await?;
+    if !claim::claims(&declaration, &host, &derivation, cas.current()) {
         return Ok(());
+    }
+    let claimed = Run {
+        derivation: derivation.path.clone(),
+        state: State::Building {
+            host: host.clone(),
+            built: 0,
+            line: String::new(),
+        },
     };
-    let mut daemon = nix_store::proc::daemon().await?;
-    let state = build::realise(client, &mut daemon, &host, &claim.derivation).await?;
-    let outcome = Run {
-        derivation: path,
-        state,
-    };
-    if client
-        .publish_if(&outcome, Expected::At(claimed))
-        .await?
-        .is_err()
-    {
-        eprintln!(
-            "nix: outcome of `{}` not published: its claim was taken over",
-            outcome.derivation
-        );
+    if runs.swap(cas, &claimed).await?.is_err() {
+        return Ok(());
+    }
+    let mut held = Held::new(runs, claimed);
+    let outcome = build::realise(cache, &host, &derivation.path, &mut held).await?;
+    if !held.publish(outcome).await? {
+        eprintln!("outcome of `{}` not published: its claim was taken over", derivation.path);
     }
     Ok(())
+}
+
+/// Returns the newest declaration.
+///
+/// # Errors
+///
+/// Returns [`locket::Error::Retry`] where none is published yet.
+async fn declaration() -> Result<Declaration> {
+    let signed = Topic::<Signed>::open().await?.newest().await?;
+    let signed = signed.ok_or_else(|| locket::Error::Retry("no declaration is published".into()))?;
+    Ok(locket::decode(&signed.declaration)?)
+}
+
+/// Returns the value of the setting `name`.
+fn setting(name: &str) -> Result<String> {
+    let value = store::get(name).map_err(|error| match error {
+        store::Error::Upstream(message) | store::Error::Io(message) => {
+            locket::Error::Retry(message)
+        }
+    })?;
+    Ok(value.ok_or_else(|| locket::Error::Reject(format!("no setting `{name}`")))?)
+}
+
+/// wit-bindgen's bindings of the world in `world.wit`, and the export of [`Nix`].
+mod bindings {
+    #![allow(unsafe_code)]
+
+    use super::Nix;
+
+    wit_bindgen::generate!({
+        path: ".",
+        world: "locket:nix-component/nix",
+        with: {
+            "locket:component/types@1.0.0": ::locket::guest::component::types,
+            "locket:keyvalue/store@0.1.0": ::locket::guest::keyvalue::store,
+            "locket:keyvalue/atomics@0.1.0": ::locket::guest::keyvalue::atomics,
+            "locket:blobstore/types@0.1.0": ::locket::guest::blobstore::types,
+            "locket:blobstore/container@0.1.0": ::locket::guest::blobstore::container,
+            "locket:blobstore/blobstore@0.1.0": ::locket::guest::blobstore::blobstore,
+            "locket:proc/proc@1.0.0": ::locket::guest::proc::proc,
+            "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
+            "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
+            "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,
+            "wasi:filesystem/preopens@0.3.2": ::wasip3::filesystem::preopens,
+            "wasi:config/store@0.2.0-rc.1": generate,
+        },
+    });
+
+    export!(Nix with_types_in self);
 }

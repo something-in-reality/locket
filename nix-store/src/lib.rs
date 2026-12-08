@@ -1,47 +1,36 @@
-//! nix's store, as locket's components reach it: the daemon's worker protocol, NARs, exports and
-//! closures, and store paths carried through `blob`.
+//! What the nix components share: nix run through `locket:proc` against the host's binary cache.
 //!
-//! Everything but [`proc`] is generic over the streams it reads and writes, and does no I/O of
-//! its own. [`Daemon`] speaks the worker protocol over any reader and writer of the daemon's
-//! streams; [`proc::daemon`] runs `nix-daemon --stdio` through `locket:proc` and hands it the
-//! program's standard output and input. [`blob`] carries store paths between the daemon and
-//! `blob` through any [`locket::Client`].
-//!
-//! - [`Daemon`]: which paths the store holds, what it records of one, a path added from its NAR,
-//!   a path's NAR read, a derivation realised and its outputs.
-//! - [`nar`]: a NAR read as it streams.
-//! - [`export`]: the stream `nix-store --export` writes, read as it streams.
-//! - [`closure`]: a closure, each path after the paths it refers to.
-//! - [`blob`]: an export or a built closure added to the store from `blob`, and a closure or a
-//!   file added to `blob` from the store.
-//! - [`proc`]: the daemon and other programs of the host, through `locket:proc`.
-//! - [`reconcile`]: the loop of rounds the components run, and the wait between them.
+//! - [`proc`]: a program of the host run through `locket:proc`, its standard error read as it
+//!   runs, and nix's command line.
+//! - [`log`]: nix's standard error under `--log-format internal-json`: what a build reports, and
+//!   what a failure reports.
+//! - [`cache`]: the cache `nix-cache` serves on a host, and the arguments under which nix
+//!   publishes to it and substitutes from it.
+//! - [`narinfo`]: a narinfo as nix writes it.
+//! - [`reconcile`]: a round of a component's work run again, with a backoff, until it is done.
 //!
 //! # Examples
 //!
-//! Install the closure of a built system:
+//! Publish a store path and its closure to the host's cache:
 //!
 //! ```no_run
-//! use locket::{Blob, Client};
+//! use locket::nix::StorePath;
+//! use nix_store::{Cache, proc};
 //!
-//! # async fn install(client: &impl Client, closure: Blob) -> nix_store::Result<()> {
-//! let mut daemon = nix_store::proc::daemon().await?;
-//! nix_store::blob::install(client, &mut daemon, &closure).await?;
+//! # async fn publish(path: StorePath) -> nix_store::Result<()> {
+//! let cache: Cache = "5000".parse()?;
+//! proc::output(proc::nix(cache.publish([&path]))).await?;
 //! # Ok(())
 //! # }
 //! ```
 
-pub mod blob;
-pub mod closure;
-mod daemon;
+pub mod cache;
 mod error;
-pub mod export;
-pub mod nar;
-mod path_info;
+pub mod log;
+pub mod narinfo;
 pub mod proc;
 pub mod reconcile;
-mod wire;
 
-pub use daemon::{Daemon, Nar};
+pub use cache::Cache;
 pub use error::{Error, Result};
-pub use path_info::PathInfo;
+pub use narinfo::Narinfo;

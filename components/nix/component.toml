@@ -1,0 +1,7 @@
+memory = "64 MiB"
+
+[grants]
+filesystem = { "/nix/store" = "read" }
+proc = ["nix"]
+topics = { "locket:derivation@1" = ["watch"], "locket:run@1" = ["read", "produce"], "locket:declaration@1" = ["read"] }
+containers = { "locket:component@1" = "write" }

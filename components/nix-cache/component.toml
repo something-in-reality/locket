@@ -1,0 +1,6 @@
+memory = "64 MiB"
+
+[grants]
+sockets = { listen = [5000] }
+topics = { "locket:declaration@1" = ["watch"], "locket:narinfo@1" = ["read", "produce"] }
+containers = { "locket:nar@1" = "write" }

@@ -1,0 +1,14 @@
+package locket:nix-cache-component;
+
+/// nix's binary cache on a port of loopback, its setting `port`: serves the NARs of the container
+/// `locket:nar@1` and the narinfos of the topic `locket:narinfo@1`, and is told each declaration
+/// of `locket:declaration@1` to remove what no system of it reaches.
+world nix-cache {
+    import wasi:sockets/types@0.3.2;
+    import wasi:config/store@0.2.0-rc.1;
+    import locket:keyvalue/store@0.1.0;
+    import locket:blobstore/blobstore@0.1.0;
+
+    export wasi:cli/run@0.3.2;
+    export locket:keyvalue/watcher@0.1.0;
+}
