@@ -74,6 +74,7 @@ impl State {
             sender: inner.diagnostics.clone(),
             host: inner.host.clone(),
             component: name.to_owned(),
+            echo: inner.stderr,
         });
         wasi.wall_clock(Wall(inner.clock.clone()));
         wasi.monotonic_clock(Monotonic(inner.clock.clone()));
@@ -304,6 +305,8 @@ struct Diagnostics {
     sender: mpsc::UnboundedSender<Diagnostic>,
     host: String,
     component: String,
+    /// Whether each line is also written to this process's standard error.
+    echo: bool,
 }
 
 impl IsTerminal for Diagnostics {
@@ -318,6 +321,7 @@ impl StdoutStream for Diagnostics {
             sender: self.sender.clone(),
             host: self.host.clone(),
             component: self.component.clone(),
+            echo: self.echo,
             line: Vec::new(),
         })
     }
@@ -331,6 +335,8 @@ struct Lines {
     sender: mpsc::UnboundedSender<Diagnostic>,
     host: String,
     component: String,
+    /// Whether each line is also written to this process's standard error.
+    echo: bool,
     /// The line written so far.
     line: Vec<u8>,
 }
@@ -345,6 +351,9 @@ impl Lines {
             component: self.component.clone(),
             line: line.trim_end_matches('\r').to_owned(),
         };
+        if self.echo {
+            eprintln!("{}/{}: {}", self.host, self.component, diagnostic.line);
+        }
         drop(self.sender.send(diagnostic));
     }
 }

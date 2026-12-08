@@ -42,9 +42,16 @@ One loop runs the system: the locket's files are evaluated, what they need is bu
 declaration is signed and published, every kernel and controller converges on it, and what
 happened is published back.
 
-Three kinds of traffic cross a component's boundary: a request (to a handler), an event (on a
-topic), and content (a blob). `wasi:http` appears only where HTTP itself is: a website exports
-it, a vendor's API is reached through it, and a browser's request crosses hosts as it.
+There is one way to reach anything: a request from a principal to a named export, where a route
+allows it. A request carries a typed value each way, and may carry a body each way: live bytes,
+in order, with backpressure. An event is a request to `log`; content is a request to the blob
+store, with a body; a shell is a request to `ssh`, with a body each way. What differs is what
+is kept: a request is answered and forgotten, an event is a fact the log keeps, a blob is
+content a store keeps while an event names it.
+
+HTTP is at the system's edge with the world and nowhere else: a browser's request in, a vendor's
+API out, nix's cache on loopback. A website exports `wasi:http/handler` because that is what a
+web component is in every WASI toolchain.
 
 ## Vocabulary
 
@@ -102,13 +109,15 @@ endpoint's relays), port that code. Take its mechanisms; take no crate layout fr
 Two shapes carry every request.
 
 ```wit
-interface client  { send:   async func(request: list<u8>) -> result<list<u8>, error>; }
-interface handler { handle: async func(principal: principal, import: import, request: list<u8>) -> result<list<u8>, error>; }
+type body = tuple<stream<u8>, future<result<_, error>>>;
+interface client  { send:   async func(host: option<string>, request: list<u8>, body: option<body>) -> result<tuple<list<u8>, option<body>>, error>; }
+interface handler { handle: async func(principal: principal, import: import, request: list<u8>, body: option<body>) -> result<tuple<list<u8>, option<body>>, error>; }
 ```
 
 `principal` is `component(placement)`, `person(string)` or `anonymous`. `import` is the package
 and interface the request was sent on, which the kernel admitted. `error` is `retry(string)` or
-`reject(string)`.
+`reject(string)`. A `body` is live bytes and how they ended, the pair `wasi:http` gives a body.
+`host` names the host whose replica is asked; without it, the nearest is.
 
 | A world's line | Means |
 |---|---|
@@ -122,13 +131,14 @@ and interface the request was sent on, which the kernel admitted. `error` is `re
 | A WASI import or export | What WASI defines, within its grant |
 
 - The bytes are postcard of a Rust type. Each operation is a type of its own with one response
-  type (`Request::Response`); a package's wire enum holds its operations.
+  type (`Request::Response`); a package's wire enum holds its operations. Whether an operation
+  carries a body is stated in its type.
 - A type's identity is its package name with a major version. A test beside each type pins its
   structural hash.
 - A topic's three imports are routed to `log`, which is an ordinary handler: it reads the topic
   and the interface from the import it is handed.
-- A package several components handle (a resource's, the kernel's) is sent to by component and
-  host name. Only native components do so.
+- A package several components handle (a resource's) is sent to by the component's name. Only
+  native components do so.
 - There is no authorization step. A component sends only on an import of its world, and the
   kernel links each import to one export. A request from another host is admitted where the
   declaration derives that same link (`Declaration::admits`). A person reaches a component only
@@ -157,10 +167,11 @@ newest signed declaration states.
 - A component runs as one long-lived instance per host, serving requests concurrently, with its
   memory bounded. One that exports `wasi:cli/run` is run once loaded. A trapped instance is
   restarted with backoff, and its requests in flight get `Error::Retry`.
-- Between kernels, on one iroh endpoint whose key is the host's: irpc carries a request
-  (principal, target, package, interface, bytes) and a `wasi:http` request with its bodies;
-  iroh-blobs carries content; `ssh` carries a shell. Each connection is admitted from the
-  declaration.
+- Between kernels, on one iroh endpoint whose key is the host's, there are two protocols: the
+  request (irpc: sender, target, import, bytes, then its bodies on the same QUIC stream), and
+  iroh-blobs for content between stores. A browser's request for a component on another host
+  is a request whose value is the HTTP head. Each is admitted from the declaration. A
+  partition, a trap or a stopped kernel ends a body with an error.
 - WIT is the boundary between a component and its kernel. irpc is the boundary between two
   kernels. Neither appears in the other.
 
@@ -242,8 +253,8 @@ name; an app never sees a credential; a secret reaches the one host that needs i
 - `reverse-proxy` holds ports 80 and 443. It terminates TLS, obtains certificates by ACME
   (events on `locket:certificate`), and hands each request to its imported
   `wasi:http/handler`, which the kernel routes by name. A name ordinary software serves is
-  passed through by its ClientHello's name: to a loopback port on its own host, or as an HTTP
-  `CONNECT` to the `reverse-proxy` on the software's host.
+  passed through by its ClientHello's name: to a loopback port on its own host, or as a request
+  with a body each way to the `reverse-proxy` on the software's host.
 - `authentication` mails a one-time code derived from its key, the address and the time, and
   on the code signs a token. The kernel verifies it, admits by the component's `access`, and
   sets the header `locket-principal`.
@@ -271,7 +282,8 @@ command makes the first host and changes the hundredth setting.
   `locket:status` until every host runs it. A failed build changes no host.
 - The commands: `deploy`, `diff`, `status`, `logs`, `ssh`, `new`, `seal`, `key`, `update`,
   `cost`. `status` and `logs` read the log. `ssh` is russh in the command speaking to one
-  OpenSSH `sshd -i` per stream, with keys the host's seed derives and no client file.
+  OpenSSH `sshd -i` per request, whose bodies are its standard streams, with keys the host's
+  seed derives and no client file.
 
 ## The declaration
 

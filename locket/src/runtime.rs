@@ -299,6 +299,7 @@ pub fn unimported(package: &str, interface: Interface) -> Error {
 /// Runs a component's consumers beside `routed`, the function routed to `wasi:cli/run`.
 ///
 /// Returns where `routed` fails, or where it succeeds and the component has no consumer.
+#[expect(clippy::result_unit_err, reason = "the result of `wasi:cli/run`")]
 pub async fn run(
     consumers: Vec<Pin<Box<dyn Future<Output = Infallible>>>>,
     routed: impl Future<Output = Result<(), ()>>,

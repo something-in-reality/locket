@@ -274,6 +274,7 @@ impl Task {
                 Ok(loaded) => loaded,
                 Err(reason) => {
                     tracing::warn!(component = %self.name, "loading failed: {reason}");
+                    self.echo(&format!("loading failed: {reason}"));
                     self.shown.set(kernel::State::Restarting(reason));
                     self.refusing(tokio::time::sleep(backoff.next())).await;
                     continue;
@@ -287,12 +288,21 @@ impl Task {
                     Err(reason) => reason,
                 };
                 tracing::warn!(component = %self.name, "instance ended: {reason}");
+                self.echo(&format!("instance ended: {reason}"));
                 if started.elapsed() > LONGEST {
                     backoff.reset();
                 }
                 self.shown.set(kernel::State::Restarting(reason));
                 self.refusing(tokio::time::sleep(backoff.next())).await;
             }
+        }
+    }
+
+    /// Writes `line` of the component to this process's standard error, where the kernel is
+    /// built to.
+    fn echo(&self, line: &str) {
+        if let Some(inner) = self.inner.upgrade() {
+            inner.echo(&self.name, line);
         }
     }
 

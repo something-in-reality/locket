@@ -114,12 +114,12 @@ pub fn verify(workload: &str, steps: u32, transcript: &[u8]) -> bool {
     }
     let mut state = Hash::of(workload.as_bytes());
     let mut left = steps;
-    for checkpoint in transcript.chunks_exact(32) {
+    for checkpoint in transcript.as_chunks::<32>().0 {
         let segment = left.min(INTERVAL);
-        if chain(state, segment).0 != checkpoint {
+        if chain(state, segment).0 != *checkpoint {
             return false;
         }
-        state.0.copy_from_slice(checkpoint);
+        state.0 = *checkpoint;
         left -= segment;
     }
     true

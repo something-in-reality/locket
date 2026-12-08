@@ -720,6 +720,7 @@ impl Builder {
             }
             let kernel = kernel
                 .memory()
+                .stderr()
                 .release(&release)
                 .proc(self.programs.clone())
                 .clock(Paused::new(EPOCH))

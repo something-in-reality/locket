@@ -114,8 +114,16 @@ pub struct Requirements {
     pub buckets: BTreeMap<String, Vec<Bucket>>,
 }
 
-/// Returns what `declaration` needs of the accounts: the DNS records, and the buckets by the
-/// component that provides each.
+/// What a declaration needs of the accounts.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Resources {
+    /// The DNS records.
+    pub records: Vec<Record>,
+    /// The buckets, by the component that provides each.
+    pub buckets: BTreeMap<String, Vec<Bucket>>,
+}
+
+/// Returns what `declaration` needs of the accounts.
 ///
 /// The records are an address record of each component's name on each address of each host of
 /// the [`edge`](Declaration::edge), of each host's own names on its addresses, and each record
@@ -129,7 +137,7 @@ pub fn resources(
     declaration: &Declaration,
     requirements: &BTreeMap<String, Requirements>,
     machines: &[Machine],
-) -> Result<(Vec<Record>, BTreeMap<String, Vec<Bucket>>)> {
+) -> Result<Resources> {
     let addresses = |host: &str| -> Result<Vec<(Kind, String)>> {
         let machine = machines.iter().filter(|machine| machine.host == host);
         machine
@@ -174,7 +182,7 @@ pub fn resources(
             buckets.entry(provider.clone()).or_default().extend(stated.iter().cloned());
         }
     }
-    Ok((records, buckets))
+    Ok(Resources { records, buckets })
 }
 
 #[cfg(test)]
@@ -253,7 +261,7 @@ mod tests {
         let requirements = [("vm".to_owned(), required)].into();
         let machines =
             [machine("exeter", &["192.0.2.1", "2001:db8::1"]), machine("vm", &["192.0.2.2"])];
-        let (records, buckets) =
+        let Resources { records, buckets } =
             resources(&declaration(), &requirements, &machines).expect("resources");
         assert_eq!(
             records,

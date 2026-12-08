@@ -140,6 +140,21 @@ async fn a_declaration_applies_only_signed_and_newer() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_declaration_held_is_taken_again_and_another_of_its_serial_refused() {
+    let locket = locket().await;
+    let two = locket.host("two");
+    let held = locket.sign(locket.declaration());
+    assert_eq!(two.declare(held), Ok(()));
+    assert_eq!(two.declaration().as_deref(), Some(locket.declaration()));
+    let mut other = locket.declaration().clone();
+    other.locket = "other".into();
+    let refused = two.declare(locket.sign(&other));
+    let reason = "the declaration's serial is not above the one held";
+    assert_eq!(refused, Err(Error::Reject(reason.into())));
+    assert_eq!(two.declaration().as_deref(), Some(locket.declaration()));
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_undeclared_host_waits_for_a_declaration_from_a_peer() {
     let locket = locket().await;
     let three = locket.host("three");

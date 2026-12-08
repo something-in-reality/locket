@@ -96,7 +96,7 @@ pasetors = { version = "0.8.1", default-features = false, features = ["v4"] }
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pem", "std"] }
 
 # A component's side of the component model: its bindings, and WASI 0.3.
-wit-bindgen = { version = "0.64", default-features = false, features = ["async", "async-spawn", "macros", "realloc", "std"] }
+wit-bindgen = { version = "0.64", default-features = false, features = ["async", "async-spawn", "inter-task-wakeup", "macros", "realloc", "std"] }
 wasip3 = { version = "0.11", features = ["http-compat"] }
 # What `component!` reads a world with and generates its bindings by.
 wit-parser = "0.264"

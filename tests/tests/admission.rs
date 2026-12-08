@@ -151,11 +151,15 @@ async fn a_handed_declaration_is_applied_where_the_lockets_key_signed_it_with_a_
     let next = with_serial(&first, 3);
     assert_eq!(hand(locket.sign(&next)).await, Ok(()));
     assert_eq!(two.declaration().as_deref(), Some(&next));
-    let again = hand(locket.sign(&next)).await;
+    assert_eq!(hand(locket.sign(&next)).await, Ok(()), "the one held");
+    let mut other = next.clone();
+    other.components.remove("stranger");
+    let handed = hand(locket.sign(&other)).await;
     assert!(
-        matches!(again, Err(Error::Reject(_))),
-        "the same serial: {again:?}"
+        matches!(handed, Err(Error::Reject(_))),
+        "another of the same serial: {handed:?}"
     );
+    assert_eq!(two.declaration().as_deref(), Some(&next));
 }
 
 #[tokio::test(start_paused = true)]

@@ -42,6 +42,9 @@ pub(crate) struct Inner {
     pub(crate) proc: Arc<dyn Proc>,
     pub(crate) clock: Arc<dyn Clock>,
     pub(crate) seed: Option<u64>,
+    /// Whether each line of a component's standard error, and each end of an instance, is also
+    /// written to this process's standard error.
+    pub(crate) stderr: bool,
     pub(crate) directories: Directories,
     /// The declaration applied.
     applied: watch::Sender<Option<Arc<Declaration>>>,
@@ -94,6 +97,7 @@ impl Inner {
             seed,
             release,
             memory,
+            stderr,
             protocols,
         } = builder;
         let own = directories.state.join(native::KERNEL);
@@ -118,6 +122,7 @@ impl Inner {
             proc,
             clock,
             seed,
+            stderr,
             directories,
             applied: watch::Sender::new(None),
             declaring: Mutex::default(),
@@ -162,6 +167,14 @@ impl Inner {
         }
     }
 
+    /// Writes `line` of the component `component` to this process's standard error as
+    /// `<host>/<component>: <line>`, where the kernel is built to.
+    pub(crate) fn echo(&self, component: &str, line: &str) {
+        if self.stderr {
+            eprintln!("{}/{component}: {line}", self.host);
+        }
+    }
+
     pub(crate) fn id(&self) -> EndpointId {
         self.wire.id()
     }
@@ -197,14 +210,13 @@ impl Inner {
         let declaration: Declaration = locket::decode(&signed.declaration)?;
         let _declaring = lock(&self.declaring);
         if let Some(held) = self.declaration() {
-            if declaration.serial == held.serial {
+            if *held == declaration {
                 return Ok(());
             }
-            if declaration.serial < held.serial {
-                return Err(Error::Reject(format!(
-                    "declaration {} is older than {}",
-                    declaration.serial, held.serial
-                )));
+            if declaration.serial <= held.serial {
+                return Err(Error::Reject(
+                    "the declaration's serial is not above the one held".into(),
+                ));
             }
         }
         let bytes = locket::encode(&signed);

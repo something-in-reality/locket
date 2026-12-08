@@ -166,6 +166,7 @@ pub struct Builder {
     seed: Option<u64>,
     release: Option<PathBuf>,
     memory: bool,
+    stderr: bool,
     protocols: BTreeMap<Vec<u8>, protocol::Served>,
 }
 
@@ -182,6 +183,7 @@ impl Kernel {
             seed: None,
             release: None,
             memory: false,
+            stderr: false,
             protocols: BTreeMap::new(),
         }
     }
@@ -335,6 +337,16 @@ impl Builder {
     pub fn memory(self) -> Builder {
         Builder {
             memory: true,
+            ..self
+        }
+    }
+
+    /// Writes each line a component writes to standard error, and the reason each instance
+    /// ends, to this process's standard error at once, as `<host>/<component>: <line>`.
+    #[cfg(feature = "test-utils")]
+    pub fn stderr(self) -> Builder {
+        Builder {
+            stderr: true,
             ..self
         }
     }
