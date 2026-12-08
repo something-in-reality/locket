@@ -1,0 +1,16 @@
+# Imports `verify:prover/prover`, and exports what a test asks of it.
+[package]
+name = "guest-site"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+futures.workspace = true
+wit-bindgen.workspace = true
+
+# The bindings wit-bindgen generates are not held to the host's lints.
+[lints]

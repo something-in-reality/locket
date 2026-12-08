@@ -1,0 +1,36 @@
+package link:site;
+
+/// What a test asks of the site, each answered through the imported `verify:prover/prover`.
+interface run {
+    use locket:component/types@1.0.0.{error};
+    use verify:prover/prover@1.0.0.{workload, proof};
+
+    /// What a proof over a stream sent and received.
+    record tally {
+        proof: proof,
+        /// The bytes of the input written before it ended.
+        sent: u64,
+        /// The bytes of the transcript read before it ended.
+        received: u64,
+        /// Whether each byte of the transcript is its input's byte plus one.
+        intact: bool,
+        /// How the transcript ended, as its future resolved.
+        ended: result<_, error>,
+    }
+
+    /// Proves `workload` over `size` bytes of the pattern, writing the input while reading the
+    /// transcript. The input ends `ok`, or `err(reject(..))` where the workload is tagged
+    /// `reject-input`.
+    prove: async func(workload: workload, size: u64) -> result<tally, error>;
+    /// Checks `proof`.
+    check: async func(proof: proof) -> result<bool, error>;
+    /// Reads `input`, a stream with no future of its end, until it ends: the bytes read.
+    count: async func(input: stream<u8>) -> result<u64, error>;
+    /// Checks `proof` `count` times, one after another: the nanoseconds of each.
+    time-checks: async func(proof: proof, count: u32) -> result<list<u64>, error>;
+}
+
+world site {
+    import verify:prover/prover@1.0.0;
+    export run;
+}

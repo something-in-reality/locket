@@ -1,0 +1,30 @@
+# The proof of the link on wasmtime 51: a package's import linked to the component that exports
+# it from the two components' types alone, on one host and across two. A workspace of its own,
+# outside the root's members.
+[workspace]
+resolver = "3"
+members = ["kernel", "guests/*"]
+# `cargo test` runs the host's tests; a guest builds with `-p <guest> --target wasm32-wasip3`.
+default-members = ["kernel"]
+
+[workspace.package]
+edition = "2024"
+version = "0.0.0"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+
+[workspace.dependencies]
+futures = { version = "0.3", default-features = false, features = ["async-await", "std"] }
+wit-bindgen = { version = "0.64", default-features = false, features = ["async", "async-spawn", "inter-task-wakeup", "macros", "realloc", "std"] }
+
+# The tests measure: everything is optimised as a release is, the host's own crates too, where
+# wasmtime's generic code (a store's lifting and lowering) is instantiated.
+[profile.dev]
+opt-level = 3
+debug-assertions = false
+overflow-checks = false

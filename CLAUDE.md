@@ -257,7 +257,9 @@ host lost loses nothing, and its leader is replaced without a person.
 - A topic keeps every event, the newest of each key, or the events of a period, as the
   declaration states.
 - The store is fjall on each store host. openraft replicates it among the store hosts the
-  declaration lists, and every other host's `log` is their client.
+  declaration lists, and every other host's `log` is their client. A new log is begun only by
+  a locket's first declaration; a store host that returns with an empty store joins as a new
+  member.
 
 ### `blob`
 

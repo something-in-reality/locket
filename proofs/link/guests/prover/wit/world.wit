@@ -1,0 +1,6 @@
+package link:prover;
+
+/// Exports `verify:prover/prover`.
+world prover {
+    export verify:prover/prover@1.0.0;
+}
