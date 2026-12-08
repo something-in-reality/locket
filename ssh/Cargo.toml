@@ -1,6 +1,6 @@
 [package]
 name = "ssh"
-description = "The remote shell: a session to a host's sshd, and the protocol that serves it"
+description = "The remote shell: a session with a host's sshd, and the native component that serves it"
 version.workspace = true
 license.workspace = true
 edition.workspace = true
@@ -12,11 +12,14 @@ workspace = true
 
 [dependencies]
 fs-err.workspace = true
+# A session's streams as `Pipe`s.
+futures.workspace = true
 # The SSH keys a host's seed derives.
 identity.workspace = true
-# The protocol a host's kernel serves, the stream a session dials, and `sshd` run through `proc`.
+# The native component a host's kernel runs, the request a session sends, and `sshd` run
+# through `proc`.
 kernel.workspace = true
-# The package and ALPN of the remote shell.
+# The request of the remote shell, and the names of `ssh` and the command.
 locket.workspace = true
 # The SSH client: a session over a stream to a host's sshd.
 russh.workspace = true
@@ -36,7 +39,10 @@ tokio = { workspace = true, features = [
   "signal",
   "sync",
 ] }
+# A `Pipe` as a reader, and a reader as a `Pipe`.
+tokio-util.workspace = true
 tracing.workspace = true
+# The linker in `kernel::Native`'s signature.
 zeroize.workspace = true
 
 [dev-dependencies]

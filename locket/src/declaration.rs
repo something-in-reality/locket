@@ -131,7 +131,8 @@ pub struct Component {
     pub settings: BTreeMap<String, Setting>,
     /// What its imports reach.
     pub grants: Grants,
-    /// The most memory an instance of it holds, in bytes.
+    /// The most memory an instance of it holds, in bytes. A native component holds the kernel's,
+    /// and states 0.
     pub memory: u64,
 }
 
@@ -198,9 +199,15 @@ pub struct Grants {
 }
 
 impl Grants {
-    /// Returns whether the grants let the component use `topic` so.
+    /// Returns whether the grants let the component use `topic` so. A container is a topic: one
+    /// it reads it may read, and one it writes it may read and produce.
     fn uses(&self, topic: &str, how: Use) -> bool {
-        self.topics.get(topic).is_some_and(|uses| uses.contains(&how))
+        let stated = self.topics.get(topic).is_some_and(|uses| uses.contains(&how));
+        let contained = match (self.containers.get(topic), how) {
+            (Some(_), Use::Read) | (Some(Mode::Write), Use::Produce) => true,
+            _ => false,
+        };
+        stated || contained
     }
 }
 

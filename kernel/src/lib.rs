@@ -116,7 +116,8 @@ pub trait Native: Send + Sync + 'static {
     fn name(&self) -> &str;
 
     /// Defines in `linker` each interface of its world that the component at `importer` imports,
-    /// within that component's grants in `declaration`.
+    /// within that component's grants in `declaration`. Defines nothing unless implemented: the
+    /// kernel links every other import to [`Native::handle`].
     ///
     /// # Errors
     ///
@@ -126,7 +127,10 @@ pub trait Native: Send + Sync + 'static {
         linker: &mut Linker<State>,
         importer: &Placement,
         declaration: &Declaration,
-    ) -> wasmtime::Result<()>;
+    ) -> wasmtime::Result<()> {
+        let _ = (linker, importer, declaration);
+        Ok(())
+    }
 
     /// Answers `request`, which `principal` sent to one of its exports and the kernel admitted.
     ///

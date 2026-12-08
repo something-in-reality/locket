@@ -1,16 +1,20 @@
-//! [`Server`]: the protocol of the native component `ssh`, one `sshd -i` per stream.
+//! [`Server`]: the native component `ssh`, one `sshd -i` per session.
 
 use std::fs::Permissions;
+use std::io;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 use std::sync::Arc;
 
-use kernel::proc::Command;
-use kernel::{Proc, Protocol, Stream};
-use locket::Principal;
-use tokio::io::AsyncWriteExt as _;
-use tracing::{debug, warn};
+use futures::future::BoxFuture;
+use futures::{StreamExt as _, TryStreamExt as _, stream};
+use kernel::proc::{Command, Process};
+use kernel::{Message, Native, Pipe, Proc};
+use locket::declaration::Declaration;
+use locket::{Principal, native};
+use tokio::io::{AsyncBufReadExt as _, BufReader};
+use tokio_util::io::{ReaderStream, StreamReader};
+use tracing::debug;
 
 use crate::error::Result;
 use crate::keys::Keys;
@@ -25,15 +29,16 @@ const AUTHORIZED_KEYS: &str = "authorized_keys";
 /// sshd's configuration file in the server's directory.
 const CONFIG: &str = "sshd_config";
 
-/// The protocol of the native component `ssh`: one `sshd -i` per stream, run through the
-/// kernel's [`Proc`].
+/// The native component `ssh`: it answers each [`locket::ssh::Session`] with one `sshd -i`, run
+/// through a [`Proc`], whose standard input is the request's stream and whose standard output is
+/// the response's.
 ///
 /// [`Server::new`] writes the host key, the authorized user key and `sshd_config` into one
 /// directory; sshd reads nothing under `/etc/ssh` and authenticates by the user key alone.
 ///
 /// Run as root, as on NixOS, sshd logs in root and the host's users, each session a login shell
 /// through PAM; the host's system declares the `sshd` PAM service with a logind session. Run as a
-/// user, as on a Mac, it logs in that user alone, without PAM. The kernel admits a stream before
+/// user, as on a Mac, it logs in that user alone, without PAM. The kernel admits a session before
 /// it reaches the server.
 ///
 /// # Examples
@@ -49,7 +54,7 @@ const CONFIG: &str = "sshd_config";
 /// let keys = ssh::Keys::from(credential.seed());
 /// let server = ssh::Server::new("/var/lib/locket/ssh", &keys, kernel::proc::System)?;
 /// let kernel = Kernel::host(credential, wire, directories)
-///     .serve(locket::ssh::NAME, locket::ssh::PACKAGE, locket::ssh::ALPN, server)
+///     .native(server)
 ///     .start()
 ///     .await?;
 /// # Ok(())
@@ -121,48 +126,79 @@ impl Server {
         }
     }
 
-    /// Runs `sshd -i` on `stream`, which `principal` opened, until sshd exits and its output is
-    /// written.
-    async fn run(self, principal: Principal, stream: Stream) {
-        let mut sshd = match self.proc.spawn(self.sshd()) {
-            Ok(sshd) => sshd,
-            Err(error) => {
-                warn!(%principal, %error, "sshd failed to start");
-                return;
+    /// Starts `sshd -i` for `request`, which `principal` sent, and returns the response whose
+    /// stream is sshd's standard output, ended with an error where sshd exits other than with
+    /// status 0.
+    ///
+    /// # Errors
+    ///
+    /// [`locket::Error::Reject`] where `request` is no session with a stream, and
+    /// [`locket::Error::Retry`] where sshd does not start.
+    fn serve(&self, principal: Principal, request: Message) -> locket::Result<Message> {
+        locket::decode::<locket::ssh::Session>(&request.bytes)?;
+        let Some(input) = request.streams.into_iter().next() else {
+            return Err(locket::Error::Reject("a session carries a stream".into()));
+        };
+        let Process {
+            mut stdin,
+            stdout,
+            stderr,
+            status,
+        } = (self.proc.spawn(self.sshd()))
+            .map_err(|error| locket::Error::Retry(format!("sshd failed to start: {error}")))?;
+        tokio::spawn(async move {
+            // An input that ends with an error closes sshd's standard input as its end does.
+            let mut input = StreamReader::new(input.map_err(io::Error::other));
+            if let Err(error) = tokio::io::copy(&mut input, &mut stdin).await {
+                debug!(%error, "session input ended");
             }
-        };
-        let Stream {
-            mut send,
-            mut recv,
-        } = stream;
-        let mut stdin = sshd.stdin;
-        let upstream = async move {
-            if let Err(error) = tokio::io::copy(&mut recv, &mut stdin).await {
-                debug!(%error, "client stream ended");
+        });
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(stderr).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                debug!(%principal, "sshd: {line}");
             }
-        };
-        let downstream = async {
-            tokio::io::copy(&mut sshd.stdout, &mut send).await?;
-            send.shutdown().await
-        };
-        let ((), sent) = tokio::join!(upstream, downstream);
-        match sshd.status.await {
-            Ok(status) => debug!(%principal, status, "sshd exited"),
-            Err(error) => debug!(%principal, %error, "sshd's status failed to read"),
-        }
-        if let Err(error) = sent {
-            warn!(%principal, %error, "failed to relay sshd output");
-        }
+        });
+        let output = ReaderStream::new(stdout).map_err(|error| {
+            locket::Error::Retry(format!("sshd's output failed to read: {error}"))
+        });
+        let end = stream::once(async move { exited(status.await).map(Err) });
+        let pipe: Pipe = Box::pin(output.chain(end.filter_map(std::future::ready)));
+        Ok(Message {
+            bytes: locket::encode(&()),
+            streams: vec![pipe],
+        })
     }
 }
 
-impl Protocol for Server {
-    fn serve(
+impl Native for Server {
+    fn name(&self) -> &str {
+        native::SSH
+    }
+
+    fn handle(
         &self,
         principal: Principal,
-        stream: Stream,
-    ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
-        Box::pin(self.clone().run(principal, stream))
+        request: Message,
+    ) -> BoxFuture<'static, locket::Result<Message>> {
+        let server = self.clone();
+        Box::pin(async move { server.serve(principal, request) })
+    }
+
+    fn apply(&self, _: Arc<Declaration>) {}
+}
+
+/// Returns the error a session's stream ends with after sshd's output, from sshd's exit status:
+/// none for status 0.
+fn exited(status: io::Result<i32>) -> Option<locket::Error> {
+    match status {
+        Ok(0) => None,
+        Ok(status) => Some(locket::Error::Reject(format!(
+            "sshd exited with status {status}"
+        ))),
+        Err(error) => Some(locket::Error::Retry(format!(
+            "sshd's status failed to read: {error}"
+        ))),
     }
 }
 
@@ -199,116 +235,4 @@ fn sshd_config(directory: &Path, root: bool) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use identity::{Root, Seed};
-    use kernel::test::{Output, Programs};
-    use tokio::io::AsyncReadExt as _;
-
-    use super::*;
-
-    // The configuration names the server's own files, root, publickey alone, and the client's
-    // `COLORTERM`.
-    #[test]
-    fn config_names_its_files() {
-        let config = sshd_config(Path::new("/var/lib/locket/ssh"), true);
-        for expected in [
-            "HostKey \"/var/lib/locket/ssh/ssh_host_ed25519_key\"\n",
-            "AuthorizedKeysFile \"/var/lib/locket/ssh/authorized_keys\"\n",
-            "AuthenticationMethods publickey\n",
-            "PermitRootLogin prohibit-password\n",
-            "Subsystem sftp internal-sftp\n",
-            "AcceptEnv COLORTERM\n",
-            "UsePAM yes\n",
-        ] {
-            assert!(config.contains(expected), "{expected}: {config}");
-        }
-        assert!(!config.contains(" /etc/ssh"), "{config}");
-    }
-
-    // Run as a user, as on a Mac, sshd admits no root, without PAM, and quotes paths that hold a
-    // space.
-    #[test]
-    fn config_of_a_user_admits_no_root() {
-        let directory = Path::new("/Users/dyl/Library/Application Support/locket/dev/ssh");
-        let config = sshd_config(directory, false);
-        for expected in [
-            "HostKey \"/Users/dyl/Library/Application Support/locket/dev/ssh/ssh_host_ed25519_key\"\n",
-            "PermitRootLogin no\n",
-            "AuthenticationMethods publickey\n",
-        ] {
-            assert!(config.contains(expected), "{expected}: {config}");
-        }
-        assert!(!config.contains("UsePAM"), "{config}");
-    }
-
-    fn keys() -> Keys {
-        let seed = Seed::<Root>::generate()
-            .child(&"dev".parse().expect("a name"))
-            .child(&"dev-3".parse().expect("a name"));
-        Keys::from(&seed)
-    }
-
-    // The server writes the host key for root alone, and the authorized key and the
-    // configuration for every user to read.
-    #[test]
-    fn new_writes_the_files_sshd_reads() {
-        let keys = keys();
-        let state = tempfile::tempdir().expect("a directory");
-        let directory = state.path().join("ssh");
-        Server::new(&directory, &keys, Programs::default()).expect("a server");
-        let mode = |name: &str| {
-            let metadata = std::fs::metadata(directory.join(name)).expect("a file");
-            metadata.permissions().mode() & 0o777
-        };
-        assert_eq!(
-            (mode(HOST_KEY), mode(AUTHORIZED_KEYS), mode(CONFIG)),
-            (0o600, 0o644, 0o644)
-        );
-        let authorized = std::fs::read_to_string(directory.join(AUTHORIZED_KEYS)).expect("a file");
-        assert_eq!(
-            authorized,
-            format!("{}\n", keys.user_public().expect("a line"))
-        );
-        Server::new(&directory, &keys, Programs::default()).expect("the same files again");
-    }
-
-    // A server runs locket's sshd by its path in inetd mode on the directory's `sshd_config`.
-    #[test]
-    fn sshd_reads_the_directorys_config() {
-        let state = tempfile::tempdir().expect("a directory");
-        let directory = state.path().join("ssh");
-        let server = Server::new(&directory, &keys(), Programs::default()).expect("a server");
-        let sshd = server.sshd();
-        assert_eq!(Path::new(&sshd.program), program("sshd"));
-        let config = directory.join(CONFIG).display().to_string();
-        assert_eq!(sshd.arguments, ["-i", "-e", "-f", config.as_str()]);
-    }
-
-    // A stream is the standard input and output of one `sshd -i` on the directory's
-    // `sshd_config`.
-    #[tokio::test]
-    async fn a_stream_is_sshds_standard_streams() {
-        let state = tempfile::tempdir().expect("a directory");
-        let directory = state.path().join("ssh");
-        let programs = Programs::default();
-        programs.insert(&program("sshd").display().to_string(), |command: Command, input: Vec<u8>| async move {
-            let mut stdout = command.arguments.join(" ").into_bytes();
-            stdout.extend(input);
-            Output {
-                stdout,
-                ..Output::default()
-            }
-        });
-        let server = Server::new(&directory, &keys(), programs).expect("a server");
-        let (client, served) = Stream::pair(1 << 10);
-        let serving = tokio::spawn(server.serve(Principal::Anonymous, served));
-        let Stream { mut send, mut recv } = client;
-        send.write_all(b" hello").await.expect("the stream is written");
-        drop(send);
-        let mut read = String::new();
-        recv.read_to_string(&mut read).await.expect("the stream is read");
-        serving.await.expect("the server ends");
-        let config = directory.join(CONFIG);
-        assert_eq!(read, format!("-i -e -f {} hello", config.display()));
-    }
-}
+mod tests;

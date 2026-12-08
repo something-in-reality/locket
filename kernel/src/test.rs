@@ -499,6 +499,8 @@ pub struct Builder {
     edits: Vec<(String, Edit)>,
     programs: Programs,
     iroh: bool,
+    /// The store hosts, in order.
+    stores: Vec<String>,
 }
 
 impl fmt::Debug for Builder {
@@ -541,7 +543,8 @@ impl Builder {
         self
     }
 
-    /// Adds the native component `make` makes on each of `hosts`, whose world is `world`.
+    /// Adds the native component `make` makes on each of `hosts`, whose world is `world`. One the
+    /// contract names holds the grants the contract states for it.
     pub fn native<N: Native>(
         mut self,
         hosts: &[&str],
@@ -585,6 +588,12 @@ impl Builder {
         self
     }
 
+    /// Makes `hosts`, in order, the store hosts; none where unset.
+    pub fn stores(mut self, hosts: &[&str]) -> Builder {
+        self.stores = hosts.iter().map(|&host| host.to_owned()).collect();
+        self
+    }
+
     /// Starts the hosts, each with the components of WebAssembly as its release, and hands
     /// each but the undeclared ones the declaration, signed.
     ///
@@ -600,6 +609,7 @@ impl Builder {
             locket: NAME.to_owned(),
             serial: 1,
             hosts: BTreeMap::new(),
+            stores: self.stores.clone(),
             components: BTreeMap::new(),
             topics: locket::keep()
                 .iter()
@@ -642,6 +652,16 @@ impl Builder {
         for (name, edit) in self.edits {
             let component = declaration.components.get_mut(&name);
             edit(component.unwrap_or_else(|| panic!("no component `{name}` to edit")));
+        }
+        let containers: Vec<String> = declaration
+            .containers()
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        for (name, _, grants) in native::components(containers.iter().map(String::as_str)) {
+            if let Some(native) = declaration.components.get_mut(name) {
+                native.grants = grants;
+            }
         }
         let lookup = MemoryLookup::new();
         let mut kernels = BTreeMap::new();
@@ -804,6 +824,7 @@ impl Locket {
             edits: Vec::new(),
             programs: Programs::default(),
             iroh: false,
+            stores: Vec::new(),
         }
     }
 

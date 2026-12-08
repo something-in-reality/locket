@@ -12,9 +12,9 @@ pub enum Error {
     /// A key failed to encode in OpenSSH's format.
     #[error("failed to encode an SSH key")]
     Key(#[from] ssh_key::Error),
-    /// The stream to the host's sshd failed to open: the host was unreachable, or its kernel
+    /// The session with the host's sshd failed to open: the host was unreachable, or its kernel
     /// refused it.
-    #[error("failed to open a stream to `{host}`")]
+    #[error("failed to open a session on `{host}`")]
     Open {
         /// The host.
         host: String,

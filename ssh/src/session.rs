@@ -1,9 +1,12 @@
-//! [`Session`], an SSH connection to a host's sshd, and [`open`], the stream it runs over.
+//! [`Session`], an SSH connection to a host's sshd, and [`open`], the request it runs over.
 
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures::TryStreamExt as _;
+use kernel::{Kernel, Message, Pipe};
+use locket::native::{self, Request as _};
 use russh::client::{self, Handle, Msg};
 use russh::keys::{PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
 use russh::{Channel, ChannelMsg, Disconnect, Pty, Sig};
@@ -14,6 +17,7 @@ use tokio::net::UnixStream;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
+use tokio_util::io::{ReaderStream, StreamReader};
 
 use crate::error::{Error, Result};
 use crate::keys::Keys;
@@ -34,31 +38,48 @@ const VDISABLE: u8 = if cfg!(target_os = "macos") { 0xff } else { 0 };
 /// The value of a disabled control character in SSH's terminal modes (RFC 4254, section 8).
 const SSH_VDISABLE: u32 = 255;
 
-/// Opens a stream to the sshd of the host `host` on [`locket::ssh::ALPN`], from the native
-/// component `native` sends as, once the host's kernel admits it.
+/// The bytes a session's input holds before a write waits for the host to take them.
+const BUFFER: usize = 64 * 1024;
+
+/// Opens a session with the sshd of the host `host`: sends [`locket::ssh::Session`] through
+/// `kernel` as the command's component, and returns the request's stream and the response's as
+/// one stream.
 ///
 /// # Errors
 ///
 /// [`Error::Open`].
 pub async fn open(
-    native: &kernel::Native,
+    kernel: &Kernel,
     host: &str,
 ) -> Result<impl AsyncRead + AsyncWrite + Unpin + Send + 'static + use<>> {
-    let stream = native
-        .open(host, locket::ssh::ALPN)
-        .await
-        .map_err(|source| Error::Open {
-            host: host.to_owned(),
-            source,
-        })?;
-    Ok(stream.joined())
+    let refused = |source: locket::Error| Error::Open {
+        host: host.to_owned(),
+        source,
+    };
+    let interface = locket::ssh::Session::INTERFACE;
+    let ssh = kernel.export(native::LOCKET, native::SSH, interface, Some(host));
+    let ssh = ssh.map_err(refused)?;
+    let (input, writer) = tokio::io::simplex(BUFFER);
+    let input: Pipe = Box::pin(ReaderStream::new(input).map_err(|error| {
+        locket::Error::Retry(format!("session input failed to read: {error}"))
+    }));
+    let request = Message {
+        bytes: locket::encode(&locket::ssh::Session),
+        streams: vec![input],
+    };
+    let response = ssh.call("", request).await.map_err(refused)?;
+    locket::decode::<()>(&response.bytes).map_err(refused)?;
+    let output = response.streams.into_iter().next();
+    let output = output.ok_or_else(|| refused(locket::Error::Reject("no session stream".into())))?;
+    let reader = StreamReader::new(output.map_err(io::Error::other));
+    Ok(tokio::io::join(reader, writer))
 }
 
 /// An SSH connection to a host's sshd, as one of its users.
 ///
 /// [`Session::connect`] speaks SSH over any stream to the host's sshd: [`open`]'s through the
-/// kernels, or a guest's channel from its hypervisor. It accepts the host key the host's seed derives and no
-/// other, and authenticates with the user key the seed derives, which the host's sshd authorizes
+/// kernels, or a guest's channel from its hypervisor. It accepts the host key the host's seed
+/// derives and no other, and authenticates with the user key the seed derives, which the host's sshd authorizes
 /// for each user, so it reads no `known_hosts`, agent or key file.
 ///
 /// # Examples
@@ -68,7 +89,7 @@ pub async fn open(
 ///
 /// # async fn run(kernel: kernel::Kernel, locket: Seed<Locket>) -> ssh::Result<()> {
 /// let host = locket.child(&"dev-3".parse().expect("a name"));
-/// let stream = ssh::open(&kernel.native(locket::native::LOCKET), "dev-3").await?;
+/// let stream = ssh::open(&kernel, "dev-3").await?;
 /// let session = ssh::Session::connect(stream, &ssh::Keys::from(&host), "root").await?;
 /// let argv = ["uname".to_owned(), "-a".to_owned()];
 /// let exit = session.attach(&argv).await?;

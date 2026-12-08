@@ -520,6 +520,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "blob"
+version = "1.0.0"
+dependencies = [
+ "bytes",
+ "futures",
+ "identity",
+ "iroh-blobs",
+ "kernel",
+ "locket",
+ "log 1.0.0",
+ "postcard",
+ "serde",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "wasmtime",
+]
+
+[[package]]
 name = "block-buffer"
 version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3357,6 +3377,8 @@ dependencies = [
  "fjall",
  "futures",
  "getrandom 0.4.4",
+ "kernel",
+ "locket",
  "log 1.0.0",
  "openraft",
  "postcard",
@@ -3366,6 +3388,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "wasmtime",
 ]
 
 [[package]]
@@ -5753,6 +5776,7 @@ name = "ssh"
 version = "1.0.0"
 dependencies = [
  "fs-err",
+ "futures",
  "identity",
  "kernel",
  "locket",
@@ -5763,6 +5787,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-util",
  "tracing",
  "zeroize",
 ]
