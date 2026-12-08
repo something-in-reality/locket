@@ -1,0 +1,32 @@
+[package]
+name = "log"
+description = "The ordered record of events, replicated across the store hosts"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# `Server::open_snapshotting`: a server that snapshots and purges its log every few entries.
+test-utils = []
+
+[dependencies]
+fjall.workspace = true
+openraft.workspace = true
+serde.workspace = true
+serde_with.workspace = true
+postcard.workspace = true
+thiserror.workspace = true
+futures.workspace = true
+getrandom.workspace = true
+tracing.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+
+[dev-dependencies]
+log = { path = ".", features = ["test-utils"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }

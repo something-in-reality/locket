@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["identity", "locket", "macros", "world", "manifest", "kernel", "ssh", "nix-store", "provider", "components/*", "bin/locket", "tests", "examples/*"]
+members = ["identity", "locket", "manifest", "kernel", "log", "ssh", "nix-store", "provider", "components/*", "bin/locket", "tests", "examples/*"]
 # What `cargo check` and `cargo test` build with no target named: the native crates. A component
 # builds with `--target wasm32-wasip3`.
-default-members = ["identity", "locket", "macros", "world", "manifest", "kernel", "ssh", "nix-store", "provider", "bin/locket", "tests"]
+default-members = ["identity", "locket", "manifest", "kernel", "log", "ssh", "nix-store", "provider", "bin/locket", "tests"]
 
 [workspace.package]
 edition = "2024"
@@ -37,10 +37,9 @@ all = { level = "warn", priority = -1 }
 [workspace.dependencies]
 identity = { path = "identity" }
 locket = { path = "locket" }
-macros = { path = "macros", package = "locket-macros" }
-world = { path = "world", package = "locket-world" }
 manifest = { path = "manifest", package = "locket-manifest" }
 kernel = { path = "kernel" }
+log = { path = "log" }
 ssh = { path = "ssh" }
 nix-store = { path = "nix-store" }
 provider = { path = "provider", package = "locket-provider" }
@@ -98,13 +97,6 @@ p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pem",
 # A component's side of the component model: its bindings, and WASI 0.3.
 wit-bindgen = { version = "0.64", default-features = false, features = ["async", "async-spawn", "inter-task-wakeup", "macros", "realloc", "std"] }
 wasip3 = { version = "0.11", features = ["http-compat"] }
-# What `component!` reads a world with and generates its bindings by.
-wit-parser = "0.264"
-wit-bindgen-core = "0.64"
-wit-bindgen-rust = "0.64"
-proc-macro2 = "1"
-quote = "1"
-syn = { version = "2", features = ["full"] }
 
 # The kernel's runtime.
 wasmtime = { version = "=51.0.0", default-features = false, features = [
@@ -173,8 +165,10 @@ fscommon = "0.1.1"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 tar = { version = "0.4", default-features = false }
 
-# The log's store.
-redb = "4.6"
+# The log's store on a store host: a keyspace per topic, and openraft's log and state machine.
+fjall = "3.1.13"
+# The log's replication between store hosts: Raft, on tokio.
+openraft = { version = "0.10.2", default-features = false, features = ["serde", "tokio-rt"] }
 
 # The command.
 clap = { version = "4", features = ["derive", "env"] }

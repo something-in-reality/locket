@@ -1,0 +1,57 @@
+package locket:deploy@1.0.0;
+
+/// Evaluates the locket's files, and publishes what they need built.
+interface deploy {
+    use locket:component/types@1.0.0.{error};
+    use locket:machine/provider@1.0.0.{platform, machine};
+    use locket:dns/provider@1.0.0.{%record};
+    use locket:bucket/provider@1.0.0.{bucket};
+
+    /// A derivation to realise.
+    record derivation {
+        /// Its store path: `/nix/store/<digest>-<name>.drv`.
+        path: string,
+
+        /// The platform it builds on, its `system`: a builder of that platform realises it.
+        platform: platform,
+    }
+
+    /// What a host's modules require of the accounts, beside its machine.
+    record requirements {
+        /// The DNS names that resolve to the host's addresses.
+        names: list<string>,
+
+        /// The DNS records it needs beside those.
+        records: list<%record>,
+
+        /// The buckets it writes, by the component that provides each.
+        buckets: list<tuple<string, list<bucket>>>,
+    }
+
+    /// What the locket's files evaluate to.
+    record evaluated {
+        /// The declaration, with each host's system and each built component's source unset: the
+        /// postcard of the Rust type `locket::declaration::Declaration`. The declaration is the
+        /// value of an event of `locket:declaration`, defined once in Rust, and these bytes are
+        /// what its signature covers.
+        declaration: list<u8>,
+
+        /// The derivation of each host's system, by host.
+        systems: list<tuple<string, derivation>>,
+
+        /// The derivation of each built component's source, by component.
+        sources: list<tuple<string, derivation>>,
+
+        /// The machines stated, by the component that provides each.
+        machines: list<tuple<string, list<machine>>>,
+
+        /// What each host's modules require of the accounts, by host.
+        requirements: list<tuple<string, requirements>>,
+    }
+
+    /// Evaluates the locket's files.
+    evaluate: async func() -> result<evaluated, error>;
+
+    /// Copies each derivation's closure to the cache and publishes it on `locket:derivation`.
+    build: async func(derivations: list<derivation>) -> result<_, error>;
+}

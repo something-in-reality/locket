@@ -21,5 +21,4 @@ locket.workspace = true
 manifest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-world = { workspace = true, features = ["parse"] }
 zeroize.workspace = true

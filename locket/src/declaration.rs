@@ -1,24 +1,27 @@
 //! `locket:declaration@1`: the whole system as stated, signed by the locket's key.
 //!
 //! A [`Declaration`] is `locket.toml` and the worlds, evaluated and built: every host, every
-//! component, and what each may reach. `deploy` publishes it as [`Signed`]; every kernel applies
-//! the newest whose signature the locket's key made and whose serial is above the one it holds.
-//! Signing and verifying are `identity`'s.
+//! component, every topic, and what each component may reach. The `locket` command publishes it
+//! as [`Signed`]; every kernel applies the newest whose signature the locket's key made and whose
+//! serial is above the one it holds. Signing and verifying are `identity`'s.
 //!
-//! The routes are a pure function of it. A component's world lists its lines; [`route`] binds an
-//! import to the component whose export serves it, and [`admits`] says whether a principal may
-//! send to a component. Every kernel decides by these and nothing else.
+//! The routes are a pure function of it. A component's [`World`] lists the interfaces it imports
+//! and exports; [`route`] binds an import to the one component that exports it, and [`admits`]
+//! says whether a principal may send a request of an interface to a component. Every kernel
+//! decides by these and nothing else.
 //!
 //! [`route`]: Declaration::route
 //! [`admits`]: Declaration::admits
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
-pub use world::{Line, Wasi, World};
 
-use crate::{Blob, Event, Import, Interface, Placement, Principal, Request as _, decode, log, nix};
+use crate::blob::Object;
+use crate::interface::{HTTP_HANDLER, KEYVALUE_STORE, KEYVALUE_WATCHER, MESSAGING_INCOMING_HANDLER};
+use crate::{Event, Placement, Principal, nix};
 
 /// The declaration as published: its encoding, and the locket's key's signature of it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
@@ -34,17 +37,10 @@ impl Event for Signed {
     type Key = ();
 
     fn key(&self) {}
-
-    /// Returns the blobs of the components the declaration names; none where it does not
-    /// decode.
-    fn blobs(&self) -> Vec<Blob> {
-        decode::<Declaration>(&self.declaration)
-            .map(|declaration| declaration.blobs())
-            .unwrap_or_default()
-    }
 }
 
-/// The whole system as stated: hosts, components, and through their worlds the routes.
+/// The whole system as stated: hosts, components, topics, and through the components' worlds the
+/// routes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Declaration {
     /// The locket's name.
@@ -55,6 +51,8 @@ pub struct Declaration {
     pub hosts: BTreeMap<String, Host>,
     /// Each component, by name.
     pub components: BTreeMap<String, Component>,
+    /// Each topic, by name, and what it keeps. A container is a topic.
+    pub topics: BTreeMap<String, Keep>,
     /// The component whose tokens name people, and the keys it signs with.
     pub issuer: Option<Issuer>,
 }
@@ -104,7 +102,7 @@ impl Platform {
     }
 }
 
-/// What makes a host's machine: a component that handles [`machine`](crate::machine), and the
+/// What makes a host's machine: a component that exports `locket:machine/provider`, and the
 /// settings it makes the machine by.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Machine {
@@ -119,9 +117,9 @@ pub struct Machine {
 pub struct Component {
     /// What it runs as.
     pub source: Source,
-    /// Every line of its world: its packages', WASI's, and the native interfaces'.
+    /// The interfaces it imports and exports.
     pub world: World,
-    /// The hosts it runs on, one replica each.
+    /// The hosts it runs on, one instance each.
     pub hosts: Vec<String>,
     /// The DNS names it serves through `reverse-proxy`.
     pub names: Vec<String>,
@@ -129,7 +127,7 @@ pub struct Component {
     pub access: Vec<Access>,
     /// Its settings, which it reads through `wasi:config`.
     pub settings: BTreeMap<String, Setting>,
-    /// What its WASI imports and `proc` reach.
+    /// What its imports reach.
     pub grants: Grants,
     /// The most memory an instance of it holds, in bytes.
     pub memory: u64,
@@ -138,10 +136,20 @@ pub struct Component {
 /// What a component runs as.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub enum Source {
-    /// WebAssembly, as a blob.
-    Blob(Blob),
+    /// WebAssembly, as the blob named.
+    Blob(Object),
     /// Native code linked into the kernel, named in [`native`](crate::native).
     Native,
+}
+
+/// A component's world: the interfaces it imports and exports, each as WIT names it, with its
+/// version: `wasi:http/handler@0.3.2`, `locket:keyvalue/store@0.1.0`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct World {
+    /// The interfaces it imports.
+    pub imports: Vec<String>,
+    /// The interfaces it exports.
+    pub exports: Vec<String>,
 }
 
 /// Who may open a component's names.
@@ -166,7 +174,7 @@ pub enum Setting {
     Sealed(BTreeMap<String, Vec<u8>>),
 }
 
-/// What a component's WASI imports and `proc` reach. An import with no grant reaches nothing.
+/// What a component's imports reach. An import with no grant reaches nothing.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Grants {
     /// `wasi:filesystem`: paths of the host, each read or written.
@@ -181,9 +189,20 @@ pub struct Grants {
     pub proc: Vec<String>,
     /// The key its host derives for it, which it reads as the setting `key`.
     pub key: bool,
+    /// `locket:keyvalue` and `locket:messaging`: the topics it uses, and how.
+    pub topics: BTreeMap<String, BTreeSet<Use>>,
+    /// `locket:blobstore`: the containers it reads or writes.
+    pub containers: BTreeMap<String, Mode>,
 }
 
-/// How a component reaches a path of its host.
+impl Grants {
+    /// Returns whether the grants let the component use `topic` so.
+    fn uses(&self, topic: &str, how: Use) -> bool {
+        self.topics.get(topic).is_some_and(|uses| uses.contains(&how))
+    }
+}
+
+/// How a component reaches a path or a container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub enum Mode {
     /// It reads.
@@ -201,58 +220,141 @@ pub struct Sockets {
     pub connect: Vec<String>,
 }
 
+/// How a component uses a topic.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema,
+)]
+pub enum Use {
+    /// It publishes the topic's events.
+    Produce,
+    /// It reads the topic as a bucket of `locket:keyvalue`.
+    Read,
+    /// It is told each key's newest event, through its export `locket:keyvalue/watcher`.
+    Watch,
+    /// It is handed each event once, through its export `locket:messaging/incoming-handler`.
+    Consume,
+}
+
+impl Use {
+    /// Returns the export a component that uses a topic so is told its events through, where it
+    /// is told them.
+    const fn handler(self) -> Option<&'static str> {
+        match self {
+            Use::Produce | Use::Read => None,
+            Use::Watch => Some(KEYVALUE_WATCHER),
+            Use::Consume => Some(MESSAGING_INCOMING_HANDLER),
+        }
+    }
+}
+
+impl fmt::Display for Use {
+    /// Writes the use as a verb: `produce`, `read`, `watch`, `consume`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Use::Produce => "produce",
+            Use::Read => "read",
+            Use::Watch => "watch",
+            Use::Consume => "consume",
+        })
+    }
+}
+
+/// What a topic keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub enum Keep {
+    /// Every event.
+    Every,
+    /// The newest event of each key.
+    Newest,
+    /// The events of the period, in seconds.
+    Period(u64),
+}
+
+/// What keeps a declaration from being applied.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, thiserror::Error)]
+pub enum Problem {
+    /// A WebAssembly component imports an interface of a package that no component, or several,
+    /// export.
+    #[error("`{component}` imports `{interface}`, which no one component exports")]
+    Unrouted {
+        /// The component.
+        component: String,
+        /// The interface it imports.
+        interface: String,
+    },
+    /// A component runs on a host the declaration does not state.
+    #[error("`{component}` runs on `{host}`, which is no host")]
+    UnknownHost {
+        /// The component.
+        component: String,
+        /// The host.
+        host: String,
+    },
+    /// Two components serve one name.
+    #[error("two components serve `{0}`")]
+    NamedTwice(String),
+    /// A component is granted a topic or a container the declaration does not state.
+    #[error("`{component}` is granted `{topic}`, which is no topic")]
+    UnknownTopic {
+        /// The component.
+        component: String,
+        /// The topic.
+        topic: String,
+    },
+    /// A component is granted to watch or consume a topic, and does not export the handler it
+    /// would be told the topic's events through.
+    #[error("`{component}` is granted to {how} `{topic}`, and does not export its handler")]
+    Unhandled {
+        /// The component.
+        component: String,
+        /// The topic.
+        topic: String,
+        /// How it is granted the topic.
+        how: Use,
+    },
+    /// Two components consume one topic.
+    #[error("two components consume `{0}`")]
+    ConsumedTwice(String),
+}
+
 impl Declaration {
     /// Returns the blobs of its components' WebAssembly.
-    pub fn blobs(&self) -> Vec<Blob> {
-        let blob = |component: &Component| match &component.source {
-            Source::Blob(blob) => Some(blob.clone()),
+    pub fn blobs(&self) -> Vec<Object> {
+        let blob = |component: &Component| match component.source {
+            Source::Blob(object) => Some(object),
             Source::Native => None,
         };
         self.components.values().filter_map(blob).collect()
     }
 
-    /// Returns the components that export `package`'s `handler`.
-    pub fn handlers(&self, package: &str) -> Vec<&str> {
+    /// Returns the components whose world exports `interface`.
+    pub fn exporters(&self, interface: &str) -> Vec<&str> {
         self.components
             .iter()
-            .filter(|(_, component)| component.world.states(package, Interface::Handler))
+            .filter(|(_, component)| lists(&component.world.exports, interface))
             .map(|(name, _)| name.as_str())
             .collect()
     }
 
-    /// Returns the one component that exports `package`'s `handler`, or `None` where none or
-    /// several do.
-    pub fn handler(&self, package: &str) -> Option<&str> {
-        match self.handlers(package)[..] {
-            [handler] => Some(handler),
-            _ => None,
+    /// Returns the components a route may bind `component`'s import of `interface` to: those that
+    /// export it, where `component`'s world imports it.
+    fn routes(&self, component: &str, interface: &str) -> Vec<&str> {
+        let imports = |component: &Component| lists(&component.world.imports, interface);
+        if self.components.get(component).is_some_and(imports) {
+            self.exporters(interface)
+        } else {
+            Vec::new()
         }
     }
 
-    /// Returns the components that serve `import` of `component`'s world: for a `client`, the
-    /// package's handlers; for a topic's three, `log`'s.
+    /// Returns the one component that serves `interface` to `component`, whose world imports it.
     ///
-    /// Returns none where the world has no such import.
-    pub fn routes(&self, component: &str, import: &Import) -> Vec<&str> {
-        let states = |component: &Component| component.world.states(&import.package, import.interface);
-        if !self.components.get(component).is_some_and(states) {
-            return Vec::new();
-        }
-        match import.interface {
-            Interface::Handler => Vec::new(),
-            Interface::Client => self.handlers(&import.package),
-            Interface::Producer | Interface::Reader | Interface::Consumer => {
-                self.handlers(log::Named::PACKAGE)
-            }
-        }
-    }
-
-    /// Returns the one component `import` in `component`'s world is routed to.
-    ///
-    /// Returns `None` where the world has no such import, or no one component serves it.
-    pub fn route(&self, component: &str, import: &Import) -> Option<&str> {
-        match self.routes(component, import)[..] {
-            [route] => Some(route),
+    /// Returns `None` where the world does not import it, or where no component or several
+    /// export it: several are chosen among by a request's name, an event's topic or a
+    /// provider's resource.
+    pub fn route(&self, component: &str, interface: &str) -> Option<&str> {
+        match self.routes(component, interface)[..] {
+            [exporter] => Some(exporter),
             _ => None,
         }
     }
@@ -276,16 +378,52 @@ impl Declaration {
             .is_some_and(|component| component.hosts.contains(&placement.host))
     }
 
-    /// Returns whether `principal` may send a request on `import` to the component `target`.
+    /// Returns whether `principal` may send a request of `interface` to the component `target`.
     ///
-    /// A component may, where the declaration places it and `target` is among the
-    /// [`routes`](Declaration::routes) of that import. Nobody else may: a person reaches a
-    /// component only through its names.
-    pub fn admits(&self, principal: &Principal, target: &str, import: &Import) -> bool {
+    /// A component may, where the declaration places it, its world imports `interface`, and
+    /// `target` exports it: where a route binds its import to `target`. Nobody else may: a
+    /// person reaches a component only through its names.
+    pub fn admits(&self, principal: &Principal, target: &str, interface: &str) -> bool {
         let Principal::Component(placement) = principal else {
             return false;
         };
-        self.places(placement) && self.routes(&placement.component, import).contains(&target)
+        self.places(placement) && self.routes(&placement.component, interface).contains(&target)
+    }
+
+    /// Returns whether the component placed at `placement` is granted to use `topic` so.
+    pub fn uses(&self, placement: &Placement, topic: &str, how: Use) -> bool {
+        self.places(placement)
+            && self
+                .components
+                .get(&placement.component)
+                .is_some_and(|component| component.grants.uses(topic, how))
+    }
+
+    /// Returns the components that consume `topic`.
+    pub fn consumers(&self, topic: &str) -> Vec<&str> {
+        self.using(topic, Use::Consume)
+    }
+
+    /// Returns the components that watch `topic`.
+    pub fn watchers(&self, topic: &str) -> Vec<&str> {
+        self.using(topic, Use::Watch)
+    }
+
+    /// Returns the components granted to use `topic` so.
+    fn using(&self, topic: &str, how: Use) -> Vec<&str> {
+        self.components
+            .iter()
+            .filter(|(_, component)| component.grants.uses(topic, how))
+            .map(|(name, _)| name.as_str())
+            .collect()
+    }
+
+    /// Returns every container a component is granted.
+    pub fn containers(&self) -> BTreeSet<&str> {
+        self.components
+            .values()
+            .flat_map(|component| component.grants.containers.keys().map(String::as_str))
+            .collect()
     }
 
     /// Returns the component that serves the DNS name `name`.
@@ -318,7 +456,7 @@ impl Declaration {
         let mut hosts: Vec<&str> = self
             .components
             .values()
-            .filter(|component| component.world.wasi.contains(&Wasi::HttpHandlerImport))
+            .filter(|component| lists(&component.world.imports, HTTP_HANDLER))
             .flat_map(|component| component.hosts.iter().map(String::as_str))
             .collect();
         hosts.sort_unstable();
@@ -326,43 +464,60 @@ impl Declaration {
         hosts
     }
 
-    /// Returns the store hosts: the hosts of `log`'s handler, the first leading.
+    /// Returns the store hosts: the hosts of the component that exports
+    /// `locket:keyvalue/store`, the first leading. Returns none where no one component does.
     pub fn stores(&self) -> Vec<&str> {
-        self.handler(log::Named::PACKAGE)
-            .and_then(|log| self.components.get(log))
-            .map(|log| log.hosts.iter().map(String::as_str).collect())
-            .unwrap_or_default()
+        match self.exporters(KEYVALUE_STORE)[..] {
+            [log] => self.components[log].hosts.iter().map(String::as_str).collect(),
+            _ => Vec::new(),
+        }
     }
 
-    /// Returns what keeps the declaration from being applied: an import no component serves, a
-    /// host a component names that the declaration does not state, a name two components serve.
+    /// Returns what keeps the declaration from being applied, in order.
     ///
-    /// An import of a package's `client` that several components handle is served where the
-    /// importing component is native, which sends to each by name.
-    pub fn problems(&self) -> Vec<String> {
+    /// A WebAssembly component's import of a package's interface is routed to the one component
+    /// that exports it. The kernel serves every other `wasi:` interface, and links
+    /// `wasi:http/handler` by each request's name. A native component sends to the exporters of
+    /// its imports by name, topic or resource, and may have none to send to.
+    pub fn problems(&self) -> Vec<Problem> {
         let mut problems = Vec::new();
         for (name, component) in &self.components {
-            for line in &component.world.lines {
-                if line.interface == Interface::Handler {
-                    continue;
-                }
-                let import = Import { package: line.package.clone(), interface: line.interface };
-                let by_name = line.interface == Interface::Client
-                    && component.source == Source::Native
-                    && self.handlers(&line.package).len() > 1;
-                if self.route(name, &import).is_none() && !by_name {
-                    problems.push(format!(
-                        "no one component serves `{}/{}`, which `{name}` imports",
-                        line.package, line.interface
-                    ));
+            let routed = |interface: &&String| {
+                interface.starts_with("wasi:") || self.route(name, interface).is_some()
+            };
+            if component.source != Source::Native {
+                for interface in component.world.imports.iter().filter(|i| !routed(i)) {
+                    problems.push(Problem::Unrouted {
+                        component: name.clone(),
+                        interface: interface.clone(),
+                    });
                 }
             }
             for host in component.hosts.iter().filter(|host| !self.hosts.contains_key(*host)) {
-                problems.push(format!("`{name}` runs on `{host}`, which is no host"));
+                problems.push(Problem::UnknownHost { component: name.clone(), host: host.clone() });
             }
             for served in &component.names {
                 if self.named(served) != Some(name) {
-                    problems.push(format!("two components serve `{served}`"));
+                    problems.push(Problem::NamedTwice(served.clone()));
+                }
+            }
+            let grants = &component.grants;
+            let granted = grants.topics.keys().chain(grants.containers.keys());
+            for topic in granted.filter(|topic| !self.topics.contains_key(*topic)) {
+                problems.push(Problem::UnknownTopic { component: name.clone(), topic: topic.clone() });
+            }
+            for (topic, uses) in &grants.topics {
+                for &how in uses {
+                    if how.handler().is_some_and(|handler| !lists(&component.world.exports, handler)) {
+                        problems.push(Problem::Unhandled {
+                            component: name.clone(),
+                            topic: topic.clone(),
+                            how,
+                        });
+                    }
+                }
+                if self.consumers(topic).len() > 1 {
+                    problems.push(Problem::ConsumedTwice(topic.clone()));
                 }
             }
         }
@@ -372,22 +527,27 @@ impl Declaration {
     }
 }
 
+/// Returns whether `interfaces` lists `interface`.
+fn lists(interfaces: &[String], interface: &str) -> bool {
+    interfaces.iter().any(|listed| listed == interface)
+}
+
 #[cfg(test)]
 mod tests {
     use expect_test::expect;
 
     use super::*;
     use crate::Hash;
+    use crate::interface::{DNS, MACHINE, MESSAGING_PRODUCER};
 
-    fn component(source: Source, hosts: &[&str], lines: &[(&str, Interface)]) -> Component {
-        let lines = lines
-            .iter()
-            .map(|&(package, interface)| Line { package: package.into(), interface })
-            .collect();
+    const NOTES: &str = "app:notes@1";
+
+    fn component(hosts: &[&str], imports: &[&str], exports: &[&str]) -> Component {
+        let names = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect();
         Component {
-            source,
-            world: World { lines, ..World::default() },
-            hosts: hosts.iter().map(|&host| host.into()).collect(),
+            source: Source::Blob(Object { hash: Hash([0; 32]), size: 0 }),
+            world: World { imports: names(imports), exports: names(exports) },
+            hosts: names(hosts),
             names: Vec::new(),
             access: Vec::new(),
             settings: BTreeMap::new(),
@@ -396,85 +556,217 @@ mod tests {
         }
     }
 
-    fn wasm() -> Source {
-        Source::Blob(Blob { hash: Hash([0; 32]), size: 0, media_type: "application/wasm".into() })
-    }
-
     fn host() -> Host {
         Host { id: [0; 32], platform: Platform::Aarch64Linux, system: None, machine: None }
     }
 
+    fn grant(component: &mut Component, topic: &str, uses: &[Use]) {
+        component.grants.topics.insert(topic.into(), uses.iter().copied().collect());
+    }
+
+    fn native(hosts: &[&str], imports: &[&str], exports: &[&str]) -> Component {
+        Component { source: Source::Native, ..component(hosts, imports, exports) }
+    }
+
+    /// A log on two store hosts, a component that publishes and consumes a topic, one that
+    /// watches it, and two providers of DNS beside the command.
     fn declaration() -> Declaration {
+        let log = native(
+            &["exeter", "york"],
+            &[KEYVALUE_WATCHER, MESSAGING_INCOMING_HANDLER],
+            &[KEYVALUE_STORE, MESSAGING_PRODUCER],
+        );
+        let mut notes = component(
+            &["exeter"],
+            &[KEYVALUE_STORE, MESSAGING_PRODUCER, "wasi:clocks/monotonic-clock@0.3.2"],
+            &[MESSAGING_INCOMING_HANDLER],
+        );
+        grant(&mut notes, NOTES, &[Use::Produce, Use::Consume]);
+        let mut board = component(&["york"], &[KEYVALUE_STORE], &[KEYVALUE_WATCHER]);
+        grant(&mut board, NOTES, &[Use::Read, Use::Watch]);
         let components = [
-            ("log", component(wasm(), &["exeter", "york"], &[("locket:log@1", Interface::Handler)])),
-            (
-                "nix",
-                component(
-                    wasm(),
-                    &["exeter"],
-                    &[("locket:run@1", Interface::Producer), ("locket:mail@1", Interface::Client)],
-                ),
-            ),
-            ("resend", component(wasm(), &["york"], &[("locket:mail@1", Interface::Handler)])),
-            ("cloudflare", component(wasm(), &["exeter"], &[("locket:dns@1", Interface::Handler)])),
-            ("porkbun", component(wasm(), &["exeter"], &[("locket:dns@1", Interface::Handler)])),
-            ("locket", component(Source::Native, &["exeter"], &[("locket:dns@1", Interface::Client)])),
+            ("log", log),
+            ("notes", notes),
+            ("board", board),
+            ("cloudflare", component(&["exeter"], &[], &[DNS])),
+            ("porkbun", component(&["exeter"], &[], &[DNS])),
+            ("locket", native(&["exeter"], &[DNS], &[])),
         ];
         Declaration {
             locket: "home".into(),
             serial: 1,
             hosts: [("exeter".into(), host()), ("york".into(), host())].into(),
             components: components.into_iter().map(|(name, c)| (name.into(), c)).collect(),
+            topics: [(NOTES.into(), Keep::Every)].into(),
             issuer: None,
         }
     }
 
-    fn at(component: &str, host: &str) -> Principal {
-        Principal::Component(Placement { component: component.into(), host: host.into() })
-    }
-
-    fn import(package: &str, interface: Interface) -> Import {
-        Import { package: package.into(), interface }
+    fn at(component: &str, host: &str) -> Placement {
+        Placement { component: component.into(), host: host.into() }
     }
 
     #[test]
-    fn a_component_is_admitted_where_its_import_is_routed() {
+    fn the_declaration_of_the_tests_has_no_problem() {
+        assert_eq!(declaration().problems(), Vec::new());
+        assert_eq!(declaration().stores(), ["exeter", "york"]);
+    }
+
+    #[test]
+    fn a_route_binds_an_import_to_the_one_component_that_exports_it() {
         let declaration = declaration();
-        let run = import("locket:run@1", Interface::Producer);
-        let mail = import("locket:mail@1", Interface::Client);
-        assert_eq!(declaration.route("nix", &run), Some("log"));
-        assert!(declaration.admits(&at("nix", "exeter"), "log", &run));
-        assert!(declaration.admits(&at("nix", "exeter"), "resend", &mail));
-        assert!(!declaration.admits(&at("nix", "york"), "log", &run));
-        assert!(!declaration.admits(&at("nix", "exeter"), "resend", &run));
-        assert!(!declaration.admits(&Principal::Anonymous, "log", &run));
-        let dns = import("locket:dns@1", Interface::Client);
-        assert_eq!(declaration.route("locket", &dns), None);
-        assert!(declaration.admits(&at("locket", "exeter"), "porkbun", &dns));
-        assert!(!declaration.admits(&at("nix", "exeter"), "porkbun", &dns));
-        assert_eq!(declaration.stores(), ["exeter", "york"]);
-        assert_eq!(declaration.problems(), Vec::<String>::new());
+        assert_eq!(declaration.route("notes", KEYVALUE_STORE), Some("log"));
+        assert_eq!(declaration.route("log", MESSAGING_INCOMING_HANDLER), Some("notes"));
+        assert_eq!(declaration.route("locket", DNS), None, "two components export it");
+        assert_eq!(declaration.route("board", MESSAGING_PRODUCER), None, "not imported");
+    }
+
+    #[test]
+    fn a_request_from_another_host_is_admitted_exactly_where_the_route_exists() {
+        let declaration = declaration();
+        let component = |placement: Placement| Principal::Component(placement);
+        assert!(declaration.admits(&component(at("notes", "exeter")), "log", KEYVALUE_STORE));
+        assert!(declaration.admits(&component(at("board", "york")), "log", KEYVALUE_STORE));
+        assert!(declaration.admits(&component(at("locket", "exeter")), "porkbun", DNS));
+        assert!(!declaration.admits(&component(at("notes", "york")), "log", KEYVALUE_STORE));
+        assert!(!declaration.admits(&component(at("notes", "exeter")), "board", KEYVALUE_STORE));
+        assert!(!declaration.admits(&component(at("board", "york")), "log", MESSAGING_PRODUCER));
+        assert!(!declaration.admits(&component(at("notes", "exeter")), "porkbun", DNS));
+        let person = Principal::Person("alice@example.org".into());
+        assert!(!declaration.admits(&person, "log", KEYVALUE_STORE));
+        assert!(!declaration.admits(&Principal::Anonymous, "log", KEYVALUE_STORE));
+    }
+
+    #[test]
+    fn a_component_uses_a_topic_only_as_its_grant_states() {
+        let declaration = declaration();
+        assert!(declaration.uses(&at("notes", "exeter"), NOTES, Use::Produce));
+        assert!(declaration.uses(&at("notes", "exeter"), NOTES, Use::Consume));
+        assert!(!declaration.uses(&at("notes", "exeter"), NOTES, Use::Read));
+        assert!(!declaration.uses(&at("notes", "york"), NOTES, Use::Produce));
+        assert!(declaration.uses(&at("board", "york"), NOTES, Use::Watch));
+        assert!(!declaration.uses(&at("board", "york"), NOTES, Use::Produce));
+        assert!(!declaration.uses(&at("board", "york"), "app:other@1", Use::Read));
+        assert_eq!(declaration.consumers(NOTES), ["notes"]);
+        assert_eq!(declaration.watchers(NOTES), ["board"]);
+    }
+
+    #[test]
+    fn an_import_of_a_webassembly_component_no_one_component_exports_is_a_problem() {
+        let mut declaration = declaration();
+        let imports = &mut declaration.components.get_mut("board").expect("board").world.imports;
+        imports.extend([MACHINE.into(), DNS.into(), "wasi:sockets/types@0.3.2".into()]);
+        let unrouted = |interface: &str| Problem::Unrouted {
+            component: "board".into(),
+            interface: interface.into(),
+        };
+        assert_eq!(declaration.problems(), [unrouted(DNS), unrouted(MACHINE)]);
+    }
+
+    #[test]
+    fn an_import_of_a_native_component_is_no_problem_without_an_exporter() {
+        let mut declaration = declaration();
+        let locket = declaration.components.get_mut("locket").expect("locket");
+        locket.world.imports.push(MACHINE.into());
+        declaration.components.remove("notes");
+        declaration.topics.clear();
+        let board = declaration.components.get_mut("board").expect("board");
+        board.grants.topics.clear();
+        assert_eq!(declaration.route("log", MESSAGING_INCOMING_HANDLER), None);
+        assert_eq!(declaration.problems(), Vec::new());
+    }
+
+    #[test]
+    fn wasi_http_handler_is_no_problem_without_an_exporter() {
+        let mut declaration = declaration();
+        let board = declaration.components.get_mut("board").expect("board");
+        board.world.imports.push(HTTP_HANDLER.into());
+        assert_eq!(declaration.exporters(HTTP_HANDLER), Vec::<&str>::new());
+        assert_eq!(declaration.problems(), Vec::new());
+    }
+
+    #[test]
+    fn a_host_the_declaration_does_not_state_is_a_problem() {
+        let mut declaration = declaration();
+        declaration.components.get_mut("board").expect("board").hosts.push("bath".into());
+        assert_eq!(
+            declaration.problems(),
+            [Problem::UnknownHost { component: "board".into(), host: "bath".into() }]
+        );
+    }
+
+    #[test]
+    fn a_name_two_components_serve_is_a_problem() {
+        let mut declaration = declaration();
+        for component in ["notes", "board"] {
+            let component = declaration.components.get_mut(component).expect("component");
+            component.names.push("example.org".into());
+        }
+        assert_eq!(declaration.problems(), [Problem::NamedTwice("example.org".into())]);
+    }
+
+    #[test]
+    fn a_grant_on_a_topic_the_declaration_does_not_state_is_a_problem() {
+        let mut declaration = declaration();
+        let board = declaration.components.get_mut("board").expect("board");
+        board.grants.containers.insert("app:files@1".into(), Mode::Read);
+        assert_eq!(
+            declaration.problems(),
+            [Problem::UnknownTopic { component: "board".into(), topic: "app:files@1".into() }]
+        );
+    }
+
+    #[test]
+    fn watching_or_consuming_without_exporting_the_handler_is_a_problem() {
+        const OTHER: &str = "app:other@1";
+        let mut declaration = declaration();
+        declaration.topics.insert(OTHER.into(), Keep::Newest);
+        let notes = declaration.components.get_mut("notes").expect("notes");
+        grant(notes, NOTES, &[Use::Produce, Use::Consume, Use::Watch]);
+        let board = declaration.components.get_mut("board").expect("board");
+        grant(board, OTHER, &[Use::Consume]);
+        let unhandled = |component: &str, topic: &str, how| Problem::Unhandled {
+            component: component.into(),
+            topic: topic.into(),
+            how,
+        };
+        assert_eq!(
+            declaration.problems(),
+            [unhandled("board", OTHER, Use::Consume), unhandled("notes", NOTES, Use::Watch)]
+        );
+    }
+
+    #[test]
+    fn a_topic_two_components_consume_is_a_problem() {
+        let mut declaration = declaration();
+        let board = declaration.components.get_mut("board").expect("board");
+        board.world.exports.push(MESSAGING_INCOMING_HANDLER.into());
+        grant(board, NOTES, &[Use::Read, Use::Watch, Use::Consume]);
+        assert_eq!(declaration.problems(), [Problem::ConsumedTwice(NOTES.into())]);
     }
 
     #[test]
     fn schemas() {
         expect![[r#"
             Signed f080ca28107b4521
-            Declaration ab8a3a02b708e4aa
+            Declaration 0911b34032432ce6
             Issuer 6e2903299fa60fd6
             Host a075cb08dcc2dd09
             Platform 91d79741f9eda383
             Machine 0ecc51d4445973ab
-            Component 171209dc763e7616
-            Source 73c0ac20976f0c0e
+            Component 92346f7411fc0180
+            Source 096cf8ae1557bbd5
+            World 8f906a1f47187c91
             Access bc5598ec4b149443
             Setting 7abaeaeaa71feb77
-            Grants c58c8423e8567c3e
+            Grants 8ab35b850a30e17b
             Mode 1d104b3630824737
             Sockets d705485cb5b87d66
+            Use 256b50f9fb9645b3
+            Keep a0948be72b67b819
         "#]].assert_eq(&schemas!(
-            Signed, Declaration, Issuer, Host, Platform, Machine, Component, Source, Access,
-            Setting, Grants, Mode, Sockets,
+            Signed, Declaration, Issuer, Host, Platform, Machine, Component, Source, World, Access,
+            Setting, Grants, Mode, Sockets, Use, Keep,
         ));
     }
 }

@@ -1,14 +1,33 @@
-//! `locket:ssh@1`: the remote shell.
+//! The remote shell.
 //!
-//! The native component [`NAME`] runs on every host and exports `locket:ssh/handler`; the
-//! `locket` command imports `locket:ssh/client`. The package has no operation: the route of its
-//! `client` to its `handler` admits a connection on [`ALPN`], which carries one OpenSSH session.
+//! The native component [`native::SSH`](crate::native::SSH) runs on every host and handles
+//! [`Session`]; the `locket` command sends it.
 
-/// The native component that serves the remote shell.
-pub const NAME: &str = crate::native::SSH;
+use postcard_schema::Schema;
+use serde::{Deserialize, Serialize};
 
-/// The package, by name and major version.
-pub const PACKAGE: &str = "locket:ssh@1";
+use crate::native::Request;
 
-/// The ALPN of a connection that carries a remote shell.
-pub const ALPN: &[u8] = b"locket/ssh/1";
+/// Opens a shell session on the handler's host: one OpenSSH `sshd -i`, whose standard input is
+/// the request's stream and whose standard output is the response's. Gets `()`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct Session;
+
+impl Request for Session {
+    const INTERFACE: &'static str = "locket:ssh/ssh@1.0.0";
+    type Response = ();
+}
+
+#[cfg(test)]
+mod tests {
+    use expect_test::expect;
+
+    use super::*;
+
+    #[test]
+    fn schemas() {
+        expect![[r#"
+            Session ae7e02864c3264af
+        "#]].assert_eq(&schemas!(Session));
+    }
+}

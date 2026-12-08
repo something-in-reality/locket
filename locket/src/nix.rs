@@ -2,19 +2,47 @@
 //!
 //! `deploy` publishes each [`Derivation`] the declaration needs. `nix`, on a builder of its
 //! platform, claims it with a conditional [`Run`], realises it, copies the outputs to the cache,
-//! and publishes the outcome. The cache is `nix-cache`'s: a NAR is a blob ([`Nar`]) and a
-//! narinfo an event ([`Narinfo`]). `nixos` and `nix-darwin` switch their host to the system the
-//! declaration names and publish each stage ([`Switch`]).
+//! and publishes the outcome. The cache is `nix-cache`'s: a NAR is an object of the container
+//! [`NAR`], and a narinfo an event ([`Narinfo`]). `nixos` and `nix-darwin` switch their host to
+//! the system the declaration names and publish each stage ([`Switch`]).
+
+use std::fmt;
+use std::str::FromStr;
 
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 
+use crate::blob::Object;
 use crate::declaration::Platform;
-use crate::{Blob, Event};
+use crate::{Error, Event, Result};
+
+/// The container of nix's binary cache's NARs, by file name, as a narinfo's `URL` names each.
+/// `nix-cache` writes it.
+pub const NAR: &str = "locket:nar@1";
 
 /// A store path: `/nix/store/<digest>-<name>`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
 pub struct StorePath(pub String);
+
+impl fmt::Display for StorePath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl FromStr for StorePath {
+    type Err = Error;
+
+    /// Parses a path of a store object: `/nix/store/` and one name.
+    fn from_str(s: &str) -> Result<StorePath> {
+        let named = |name: &str| !name.is_empty() && !name.contains('/');
+        if s.strip_prefix("/nix/store/").is_some_and(named) {
+            Ok(StorePath(s.into()))
+        } else {
+            Err(Error::Reject(format!("invalid store path `{s}`")))
+        }
+    }
+}
 
 /// A derivation to realise. `deploy` publishes it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
@@ -59,9 +87,10 @@ pub enum State {
     Built {
         /// Its outputs' store paths.
         outputs: Vec<StorePath>,
-        /// The file `component.wasm` of the output `out`, where it holds one: the WebAssembly
-        /// of a component the declaration names by this derivation.
-        component: Option<Blob>,
+        /// The file `component.wasm` of the output `out`, where it holds one, as `nix` wrote it
+        /// to the container [`COMPONENT`](crate::blob::COMPONENT): the WebAssembly of a component
+        /// the declaration names by this derivation.
+        component: Option<Object>,
     },
     /// Its build failed.
     Failed {
@@ -78,35 +107,6 @@ impl Event for Run {
 
     fn key(&self) -> StorePath {
         self.derivation.clone()
-    }
-
-    fn blobs(&self) -> Vec<Blob> {
-        match &self.state {
-            State::Built { component, .. } => component.iter().cloned().collect(),
-            State::Building { .. } | State::Failed { .. } => Vec::new(),
-        }
-    }
-}
-
-/// A NAR of nix's binary cache. `nix-cache` publishes it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-pub struct Nar {
-    /// Its file name in the cache, as a narinfo's `URL` names it.
-    pub name: String,
-    /// Its content.
-    pub blob: Blob,
-}
-
-impl Event for Nar {
-    const TOPIC: &'static str = "locket:nar@1";
-    type Key = String;
-
-    fn key(&self) -> String {
-        self.name.clone()
-    }
-
-    fn blobs(&self) -> Vec<Blob> {
-        vec![self.blob.clone()]
     }
 }
 
@@ -168,18 +168,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_store_path_is_written_and_parsed() {
+        let path = "/nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-hello-2.12.drv";
+        assert_eq!(path.parse::<StorePath>().map(|path| path.to_string()), Ok(path.into()));
+        for invalid in ["hello", "/nix/store/", "/nix/store/a/b"] {
+            assert!(invalid.parse::<StorePath>().is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
     fn schemas() {
         expect![[r#"
             StorePath 97b293b607ff250a
             Derivation 607eac3b48d015f2
-            Run 8a9607be6afe9304
-            State 15e760241c05ba56
-            Nar fe39b52245aa5973
+            Run eedec146de8e2252
+            State 73a19891813bcf3f
             Narinfo b17366327f980d9a
             Switch f46592dd59dbae14
             Stage a32c72b94a686b1d
-        "#]].assert_eq(&schemas!(
-            StorePath, Derivation, Run, State, Nar, Narinfo, Switch, Stage,
-        ));
+        "#]].assert_eq(&schemas!(StorePath, Derivation, Run, State, Narinfo, Switch, Stage));
     }
 }

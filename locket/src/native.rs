@@ -1,28 +1,34 @@
-//! The native components: their names, their worlds, and how they send to a component by name.
+//! The native components: their names, their worlds, and the requests they send each other across
+//! hosts.
 //!
 //! A native component is code linked into the kernel, stated in the declaration like any other
-//! with [`Source::Native`](crate::declaration::Source::Native). `deploy` adds each of
-//! [`components`] to the declaration it evaluates.
+//! with [`Source::Native`](crate::declaration::Source::Native). The `locket` command adds each of
+//! [`components`] to the declaration it signs.
 
-use std::future::Future;
+use postcard_schema::Schema;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
-use world::{Interface, Line, World};
-
-use crate::bucket::Bucket;
-use crate::declaration::Signed;
-use crate::deploy::Deploy;
-use crate::dns::Record;
-use crate::kernel::{Declare, Diagnostic, Status};
-use crate::machine::Machine;
-use crate::nix::{Run, Switch};
-use crate::provider::Resource;
-use crate::{Event, Package, Request, Result, decode, encode, imports, ssh};
+use crate::declaration::World;
+use crate::interface::{
+    BLOBSTORE, BLOBSTORE_CONTAINER, BLOBSTORE_TYPES, BUCKET, COMPONENT_TYPES, DEPLOY, DNS,
+    KEYVALUE_ATOMICS, KEYVALUE_BATCH, KEYVALUE_STORE, KEYVALUE_WATCHER, MACHINE,
+    MESSAGING_INCOMING_HANDLER, MESSAGING_PRODUCER, MESSAGING_TYPES,
+};
+use crate::kernel::Declare;
+use crate::ssh::Session;
 
 /// The kernel, on every host.
 pub const KERNEL: &str = "kernel";
 
-/// The store of blobs the log names, on the store hosts.
+/// The ordered record of events, on the store hosts.
+pub const LOG: &str = "log";
+
+/// The store of blobs, on every host.
 pub const BLOB: &str = "blob";
+
+/// The programs of the host, on every host.
+pub const PROC: &str = "proc";
 
 /// The remote shell, on every host.
 pub const SSH: &str = "ssh";
@@ -30,149 +36,135 @@ pub const SSH: &str = "ssh";
 /// The command's own requests, on the host it runs on.
 pub const LOCKET: &str = "locket";
 
+/// A request a native component sends another across hosts, and the type of its response.
+///
+/// Its value crosses as postcard; a stream it carries each way is the wire's.
+pub trait Request: Serialize + DeserializeOwned + Schema {
+    /// The interface whose handler takes the request, as a world names it:
+    /// `locket:kernel/kernel@1.0.0`.
+    const INTERFACE: &'static str;
+    /// What the handler answers.
+    type Response: Serialize + DeserializeOwned + Schema;
+}
+
 /// Returns each native component's name and world.
-pub fn components() -> [(&'static str, World); 4] {
-    [(KERNEL, kernel()), (BLOB, blob()), (SSH, ssh()), (LOCKET, locket())]
+pub fn components() -> [(&'static str, World); 6] {
+    [
+        (KERNEL, kernel()),
+        (LOG, log()),
+        (BLOB, blob()),
+        (PROC, proc()),
+        (SSH, ssh()),
+        (LOCKET, locket()),
+    ]
 }
 
-/// Returns the kernel's world: it reads `locket:declaration`, publishes `locket:status` and
-/// `locket:diagnostic`, and handles and sends `locket:kernel`.
+/// Returns the kernel's world: it reads and watches `locket:declaration`, publishes
+/// `locket:status` and `locket:diagnostic`, handles and sends [`Declare`], and serves the types
+/// every interface between components shares.
 pub fn kernel() -> World {
-    world(&[
-        (Signed::TOPIC, Interface::Reader),
-        (Status::TOPIC, Interface::Producer),
-        (Diagnostic::TOPIC, Interface::Producer),
-        (Declare::PACKAGE, Interface::Handler),
-        (Declare::PACKAGE, Interface::Client),
-    ])
+    world(
+        &[KEYVALUE_STORE, MESSAGING_PRODUCER, Declare::INTERFACE],
+        &[KEYVALUE_WATCHER, COMPONENT_TYPES, Declare::INTERFACE],
+    )
 }
 
-/// Returns `blob`'s world: it asks `log` which blobs its events name.
+/// Returns `log`'s world: it serves the topics as buckets and as messages, and tells each
+/// watcher and consumer their events.
+pub fn log() -> World {
+    world(
+        &[KEYVALUE_WATCHER, MESSAGING_INCOMING_HANDLER],
+        &[KEYVALUE_STORE, KEYVALUE_ATOMICS, KEYVALUE_BATCH, MESSAGING_TYPES, MESSAGING_PRODUCER],
+    )
+}
+
+/// Returns `blob`'s world: it serves containers, whose objects are events of their topics.
 pub fn blob() -> World {
-    world(&[(crate::log::Named::PACKAGE, Interface::Client)])
+    world(&[KEYVALUE_STORE], &[BLOBSTORE_TYPES, BLOBSTORE_CONTAINER, BLOBSTORE])
 }
 
-/// Returns `ssh`'s world: it handles `locket:ssh`.
+/// Returns `proc`'s world: it runs the programs of the host.
+pub fn proc() -> World {
+    world(&[], &[crate::interface::PROC])
+}
+
+/// Returns `ssh`'s world: it handles [`Session`].
 pub fn ssh() -> World {
-    world(&[(ssh::PACKAGE, Interface::Handler)])
+    world(&[], &[Session::INTERFACE])
 }
 
-/// Returns the command's world: it sends to `deploy`, the providers, `ssh` and the kernels, and
-/// reads the topics it renders.
+/// Returns the command's world: it sends to `deploy`, the providers, `ssh` and the kernels,
+/// publishes the declaration, and reads and watches the topics it renders.
 pub fn locket() -> World {
-    world(&[
-        (Deploy::NAME, Interface::Client),
-        (Record::PACKAGE, Interface::Client),
-        (Bucket::PACKAGE, Interface::Client),
-        (Machine::PACKAGE, Interface::Client),
-        (ssh::PACKAGE, Interface::Client),
-        (Declare::PACKAGE, Interface::Client),
-        (Signed::TOPIC, Interface::Reader),
-        (Run::TOPIC, Interface::Reader),
-        (Switch::TOPIC, Interface::Reader),
-        (Status::TOPIC, Interface::Reader),
-        (Diagnostic::TOPIC, Interface::Reader),
-    ])
+    world(
+        &[
+            DEPLOY,
+            MACHINE,
+            DNS,
+            BUCKET,
+            Session::INTERFACE,
+            Declare::INTERFACE,
+            KEYVALUE_STORE,
+            MESSAGING_PRODUCER,
+        ],
+        &[KEYVALUE_WATCHER],
+    )
 }
 
-/// Returns the world of `lines`.
-fn world(lines: &[(&str, Interface)]) -> World {
-    let lines = lines
-        .iter()
-        .map(|&(package, interface)| Line { package: package.into(), interface })
-        .collect();
-    World { lines, ..World::default() }
-}
-
-/// The imports of a native component, which also sends a package's requests to a component by
-/// name: to one of several that handle the package, as the command sends to each provider.
-#[allow(async_fn_in_trait, reason = "a native component's futures stay on its kernel's runtime")]
-pub trait Client: crate::Client {
-    /// Sends `request` on the `client` of `package` to the component `component`, on `host` or
-    /// on the host [`Declaration::host`](crate::declaration::Declaration::host) chooses, and
-    /// returns the response's bytes.
-    fn send_bytes_to(
-        &self,
-        component: &str,
-        host: Option<&str>,
-        package: &str,
-        request: Vec<u8>,
-    ) -> impl Future<Output = Result<Vec<u8>>>;
-
-    /// Sends `request` to the component `component` that handles its package, on `host` or on
-    /// the host [`Declaration::host`](crate::declaration::Declaration::host) chooses, and returns
-    /// its response.
-    async fn send_to<R: Request>(
-        &self,
-        component: &str,
-        host: Option<&str>,
-        request: R,
-    ) -> Result<R::Response> {
-        const {
-            assert!(
-                imports(Self::IMPORTS, R::PACKAGE, Interface::Client),
-                "the world does not import the `client` of the request's package"
-            )
-        };
-        let request = encode(&R::Package::from(request));
-        decode(&self.send_bytes_to(component, host, R::PACKAGE, request).await?)
-    }
+/// Returns the world that imports `imports` and exports `exports`.
+fn world(imports: &[&str], exports: &[&str]) -> World {
+    let names = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect();
+    World { imports: names(imports), exports: names(exports) }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::declaration::{Component, Declaration, Grants, Source};
+    use std::collections::BTreeMap;
 
-    // The native components' imports are served once `log`, `deploy` and the providers are
-    // stated beside them.
-    #[test]
-    fn native_imports_are_served() {
-        let component = |source: Source, world: World| Component {
+    use super::*;
+    use crate::Hash;
+    use crate::blob::Object;
+    use crate::declaration::{Component, Declaration, Grants, Host, Platform, Source};
+
+    fn component(source: Source, world: World) -> Component {
+        Component {
             source,
             world,
             hosts: vec!["exeter".into()],
             names: Vec::new(),
             access: Vec::new(),
-            settings: Default::default(),
+            settings: BTreeMap::new(),
             grants: Grants::default(),
             memory: 1 << 20,
-        };
-        let handles = |packages: &[&str]| {
-            world(&packages.iter().map(|&package| (package, Interface::Handler)).collect::<Vec<_>>())
-        };
-        let mut components: std::collections::BTreeMap<String, Component> = components()
+        }
+    }
+
+    #[test]
+    fn native_imports_are_served_beside_deploy_the_providers_and_a_consumer() {
+        let mut components: BTreeMap<String, Component> = components()
             .into_iter()
             .map(|(name, world)| (name.into(), component(Source::Native, world)))
             .collect();
-        let wasm = || {
-            Source::Blob(crate::Blob {
-                hash: crate::Hash([0; 32]),
-                size: 0,
-                media_type: "application/wasm".into(),
-            })
-        };
-        for (name, packages) in [
-            ("log", &[crate::log::Named::PACKAGE][..]),
-            ("deploy", &[Deploy::NAME]),
-            ("cloudflare", &[Record::PACKAGE, Bucket::PACKAGE]),
-            ("google-cloud", &[Machine::PACKAGE, Bucket::PACKAGE]),
-        ] {
-            components.insert(name.into(), component(wasm(), handles(packages)));
+        let wasm = Source::Blob(Object { hash: Hash([0; 32]), size: 0 });
+        let wasm_components: [(&str, &[&str], &[&str]); 4] = [
+            ("deploy", &[COMPONENT_TYPES, crate::interface::PROC], &[DEPLOY]),
+            ("cloudflare", &[COMPONENT_TYPES], &[DNS, BUCKET]),
+            ("google-cloud", &[COMPONENT_TYPES], &[MACHINE, BUCKET]),
+            ("resend", &[], &[MESSAGING_INCOMING_HANDLER]),
+        ];
+        for (name, imports, exports) in wasm_components {
+            components.insert(name.into(), component(wasm.clone(), world(imports, exports)));
         }
-        let host = crate::declaration::Host {
-            id: [0; 32],
-            platform: crate::declaration::Platform::Aarch64Linux,
-            system: None,
-            machine: None,
-        };
+        let host = Host { id: [0; 32], platform: Platform::Aarch64Linux, system: None, machine: None };
         let declaration = Declaration {
             locket: "home".into(),
             serial: 1,
             hosts: [("exeter".into(), host)].into(),
             components,
+            topics: crate::keep().iter().map(|&(topic, keep)| (topic.into(), keep)).collect(),
             issuer: None,
         };
-        assert_eq!(declaration.problems(), Vec::<String>::new());
+        assert_eq!(declaration.problems(), Vec::new());
+        assert_eq!(declaration.stores(), ["exeter"]);
     }
 }

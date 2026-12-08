@@ -1,0 +1,13 @@
+package locket:component@1.0.0;
+
+/// The types every interface one component exports to another shares.
+interface types {
+    /// Why a request has no response.
+    variant error {
+        /// The request may be sent again later: its handler is restarting, unreachable or busy.
+        retry(string),
+
+        /// The request is refused for good: its handler refuses it.
+        reject(string),
+    }
+}

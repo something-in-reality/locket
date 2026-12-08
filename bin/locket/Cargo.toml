@@ -19,7 +19,6 @@ identity.workspace = true
 locket.workspace = true
 kernel.workspace = true
 manifest.workspace = true
-world = { workspace = true, features = ["parse"] }
 anyhow.workspace = true
 clap.workspace = true
 anstream = { workspace = true, features = ["auto"] }

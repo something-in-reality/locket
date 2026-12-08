@@ -2,13 +2,19 @@ package locket:proc@1.0.0;
 
 /// Runs a program of the host. Native in every kernel, and scoped by the grant `proc`.
 interface proc {
-    use locket:plug/types@1.0.0.{error};
+    use locket:component/types@1.0.0.{error};
 
+    /// A program to run, and how.
     record command {
         /// A program the grant names, found on the host's path.
         program: string,
+
+        /// Its arguments, after its name.
         arguments: list<string>,
+
+        /// Its environment, each a variable's name and value.
         environment: list<tuple<string, string>>,
+
         /// The directory it runs in; the kernel's own where none.
         directory: option<string>,
     }

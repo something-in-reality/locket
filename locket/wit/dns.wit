@@ -1,0 +1,93 @@
+package locket:dns@1.0.0;
+
+/// The DNS records of the locket's names, which a provider publishes in its account: plan, then
+/// apply.
+///
+/// A provider changes only what it made for this locket.
+interface provider {
+    use locket:component/types@1.0.0.{error};
+
+    /// The type of a DNS record.
+    enum kind {
+        /// `A`.
+        a,
+
+        /// `AAAA`.
+        aaaa,
+
+        /// `CAA`.
+        caa,
+
+        /// `CNAME`.
+        cname,
+
+        /// `MX`.
+        mx,
+
+        /// `NS`.
+        ns,
+
+        /// `SRV`.
+        srv,
+
+        /// `TLSA`.
+        tlsa,
+
+        /// `TXT`.
+        txt,
+    }
+
+    /// A DNS record.
+    record %record {
+        /// The record's owner name, with no trailing dot: `mail.example.com`.
+        name: string,
+
+        /// Its type.
+        kind: kind,
+
+        /// Its data in the type's presentation format (RFC 1035 section 5.1): an `MX` record's
+        /// is `10 mail.example.com`, a `TXT` record's its text.
+        value: string,
+    }
+
+    /// A record as the account holds it, and as it is stated.
+    record update {
+        /// The record as the account holds it.
+        %from: %record,
+
+        /// The record as stated.
+        to: %record,
+    }
+
+    /// One change to an account.
+    variant change {
+        /// Makes a record the account lacks.
+        create(%record),
+
+        /// Changes a record the account holds.
+        update(update),
+
+        /// Removes a record the provider made that is not stated.
+        delete(%record),
+    }
+
+    /// The outcome of one change.
+    variant outcome {
+        /// The record as the account now holds it.
+        made(%record),
+
+        /// The record is removed.
+        deleted,
+
+        /// The change failed, and why.
+        failed(string),
+    }
+
+    /// Reads what the account holds and returns the changes that make it hold `records`: every
+    /// record stated, and none the provider made for this locket that is not. Returns none where
+    /// it holds what is stated.
+    plan: async func(records: list<%record>) -> result<list<change>, error>;
+
+    /// Makes `changes`, which a plan returned, and returns the outcome of each, in order.
+    apply: async func(changes: list<change>) -> result<list<outcome>, error>;
+}

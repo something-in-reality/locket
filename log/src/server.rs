@@ -1,0 +1,668 @@
+//! [`Server`], the log on a store host: a Raft node over the host's store, which answers the
+//! log on every host.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::io;
+use std::ops::Range;
+use std::path::Path;
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+
+use fjall::Database;
+use openraft::errors::{ClientWriteError, InitializeError, LinearizableReadError, RaftError};
+use openraft::raft::SnapshotResponse;
+use openraft::{ChangeMembers, Config, EmptyNode, ReadPolicy, SnapshotPolicy};
+use tokio::sync::watch;
+
+use crate::client::Log;
+use crate::consensus::{
+    Command, Member, Outcome, Raft, Snapshot, SnapshotMeta, Types, Vote, decode, encode,
+};
+use crate::entries::Entries;
+use crate::error::{Error, Failure, Result};
+use crate::event::{Configuration, Event, Keep, Offset, Put};
+use crate::machine::{MAX_KEY, Machine, blocking};
+use crate::network::Network;
+use crate::topic::Topic;
+use crate::wire::{AppendReply, Operation, Request, Rpc, Transport};
+use crate::{Admit, Peers};
+
+/// The interval of the leader's heartbeats, in milliseconds.
+const HEARTBEAT: u64 = 250;
+
+/// The least and most a follower waits for the leader before it stands, in milliseconds.
+const ELECTION: (u64, u64) = (1_000, 2_000);
+
+/// The most a request of a snapshot's transfer takes, in milliseconds.
+const SNAPSHOT_TRANSFER: u64 = 60_000;
+
+/// How many entries a store applies before it builds a snapshot and purges the entries before it.
+const SNAPSHOT_AFTER: u64 = 10_000;
+
+/// The most a store waits for a quorum to commit an entry or confirm a read.
+const DEADLINE: Duration = Duration::from_secs(5);
+
+/// The most a store holds a request for the next event before it answers none.
+const WAIT: Duration = Duration::from_secs(10);
+
+/// How often the leader brings the members and what the topics keep to the configuration's.
+const MEMBERSHIP: Duration = Duration::from_secs(1);
+
+/// How often the leader expires the events older than their topic's period.
+const EXPIRY: Duration = Duration::from_secs(60);
+
+/// The longest encoding of an entry's command: fjall's longest value, less the room of the
+/// entry's id.
+const MAX_ENTRY: usize = u32::MAX as usize - 1_024;
+
+/// The log on a store host.
+///
+/// It is one node of the log's Raft, whose members are the stores of the store hosts. Every
+/// request goes to the leader, which proposes each append as one entry and confirms each read
+/// with a quorum.
+pub struct Server {
+    inner: Arc<Inner>,
+}
+
+/// What a [`Server`] holds, and its clients reach where they are on its host.
+pub(crate) struct Inner {
+    member: Member,
+    raft: Raft,
+    machine: Machine,
+    peers: Arc<dyn Transport>,
+    admit: Box<dyn Admit>,
+    now: Box<dyn Fn() -> u64 + Send + Sync>,
+    configuration: watch::Sender<Configuration>,
+}
+
+impl Server {
+    /// Opens the log of `host` in `dir`, created where absent, reaching the other store hosts
+    /// through `peers`, admitting each request by `admit`, and stamping events with the time
+    /// `now` returns, in milliseconds since the Unix epoch.
+    ///
+    /// A store created in `dir` takes a new id, so a store whose directory is lost returns as
+    /// another member. The server takes part in the log once [`Server::configure`] names its
+    /// members.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Store`] if the store cannot be opened, or Raft cannot recover from it.
+    pub async fn open(
+        dir: &Path,
+        host: &str,
+        peers: impl Peers,
+        admit: impl Admit,
+        now: impl Fn() -> u64 + Send + Sync + 'static,
+    ) -> Result<Server> {
+        Server::start(dir, host, peers, admit, now, config()).await
+    }
+
+    /// Opens the log of `host` as [`Server::open`] does, building a snapshot every `entries`
+    /// entries and purging every entry it covers.
+    ///
+    /// # Errors
+    ///
+    /// As [`Server::open`].
+    #[cfg(feature = "test-utils")]
+    pub async fn open_snapshotting(
+        dir: &Path,
+        host: &str,
+        peers: impl Peers,
+        admit: impl Admit,
+        now: impl Fn() -> u64 + Send + Sync + 'static,
+        entries: u64,
+    ) -> Result<Server> {
+        let config = Config {
+            snapshot_policy: SnapshotPolicy::LogsSinceLast(entries),
+            max_in_snapshot_log_to_keep: 0,
+            ..config()
+        };
+        Server::start(dir, host, peers, admit, now, config).await
+    }
+
+    /// Opens the log of `host` in `dir` with Raft's `config`.
+    async fn start(
+        dir: &Path,
+        host: &str,
+        peers: impl Peers,
+        admit: impl Admit,
+        now: impl Fn() -> u64 + Send + Sync + 'static,
+        config: Config,
+    ) -> Result<Server> {
+        let path = dir.join("store");
+        let db = blocking(move || Database::builder(path).open().map_err(io::Error::other))
+            .await
+            .map_err(Error::Store)?;
+        let entries = Entries::new(db.clone())?;
+        let member = Member {
+            host: host.to_owned(),
+            store: entries.store().map_err(Error::Store)?,
+        };
+        let dir = dir.to_owned();
+        let machine = blocking(move || Machine::open(db, &dir))
+            .await
+            .map_err(Error::Store)?;
+        let peers: Arc<dyn Transport> = Arc::new(peers);
+        let config = config
+            .validate()
+            .expect("the log's timings are a valid Raft configuration");
+        let network = Network {
+            peers: peers.clone(),
+        };
+        let raft = Raft::new(
+            member.clone(),
+            Arc::new(config),
+            network,
+            entries,
+            machine.clone(),
+        )
+        .await
+        .map_err(|error| Error::Store(io::Error::other(error)))?;
+        let inner = Arc::new(Inner {
+            member,
+            raft,
+            machine,
+            peers,
+            admit: Box::new(admit),
+            now: Box::new(now),
+            configuration: watch::channel(Configuration::default()).0,
+        });
+        tokio::spawn(converge(Arc::downgrade(&inner)));
+        Ok(Server { inner })
+    }
+
+    /// Applies the declaration's members and topics.
+    ///
+    /// Where `initialise` is set, the first member initialises a new log of the members once
+    /// each answers with its store's id. The leader brings the members to `members`, a member
+    /// that answers with a new id becoming a new node, and brings the topics to what they keep.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unavailable`] if a member did not answer, is not yet configured, or the leader
+    /// could not change the log in time; it tries again. [`Error::Refused`] if a member's own
+    /// configuration excludes this host. [`Error::Store`] if the store failed.
+    pub async fn configure(&self, configuration: Configuration) -> Result<()> {
+        self.inner.configuration.send_replace(configuration.clone());
+        self.inner
+            .converge(&configuration, true)
+            .await
+            .map_err(Error::from)
+    }
+
+    /// Answers `request`, which the log on `host` sent.
+    pub async fn handle(&self, host: &str, request: Vec<u8>) -> Vec<u8> {
+        self.inner.handle(host, request).await
+    }
+
+    /// Returns this host's own client, which reaches this server without `Peers`.
+    #[must_use]
+    pub fn log(&self) -> Log {
+        Log::local(&self.inner)
+    }
+}
+
+impl fmt::Debug for Server {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Server")
+            .field("member", &self.inner.member)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Returns the configuration of the log's Raft.
+fn config() -> Config {
+    Config {
+        cluster_name: String::from("locket-log"),
+        heartbeat_interval: HEARTBEAT,
+        election_timeout_min: ELECTION.0,
+        election_timeout_max: ELECTION.1,
+        install_snapshot_timeout: SNAPSHOT_TRANSFER,
+        snapshot_policy: SnapshotPolicy::LogsSinceLast(SNAPSHOT_AFTER),
+        enable_pre_vote: Some(true),
+        ..Config::default()
+    }
+}
+
+/// Brings the log toward its configuration while the server is open: every [`MEMBERSHIP`],
+/// expiring events every [`EXPIRY`].
+async fn converge(inner: Weak<Inner>) {
+    let mut membership = tokio::time::interval(MEMBERSHIP);
+    let mut expiry = tokio::time::interval(EXPIRY);
+    loop {
+        let expire = tokio::select! {
+            _ = membership.tick() => false,
+            _ = expiry.tick() => true,
+        };
+        let Some(inner) = inner.upgrade() else {
+            return;
+        };
+        let configuration = inner.configuration.borrow().clone();
+        if let Err(failure) = inner.converge(&configuration, expire).await {
+            let error = Error::from(failure);
+            tracing::warn!(member = %inner.member, error = %error, "failed to converge log");
+        }
+    }
+}
+
+impl Inner {
+    /// Returns the host's name.
+    pub(crate) fn host(&self) -> &str {
+        &self.member.host
+    }
+
+    /// Returns how the host reaches the other store hosts.
+    pub(crate) fn peers(&self) -> Arc<dyn Transport> {
+        self.peers.clone()
+    }
+
+    /// Returns the configuration, as each [`Server::configure`] replaces it.
+    pub(crate) fn configuration(&self) -> watch::Receiver<Configuration> {
+        self.configuration.subscribe()
+    }
+
+    /// Initialises the log where `configuration` asks this store to, then, where this store
+    /// leads, brings the members and what the topics keep to `configuration`, and expires
+    /// events where `expire`.
+    async fn converge(&self, configuration: &Configuration, expire: bool) -> Result<(), Failure> {
+        self.initialize(configuration).await?;
+        self.reconcile(&configuration.members).await?;
+        self.retain(&configuration.topics, expire).await
+    }
+
+    /// Initialises a new log of the members, each by the id its store answers, where
+    /// `configuration` asks it, this host is the first member, and its store is new.
+    async fn initialize(&self, configuration: &Configuration) -> Result<(), Failure> {
+        let first = configuration.members.first() == Some(&self.member.host);
+        if !configuration.initialise || !first {
+            return Ok(());
+        }
+        if self
+            .raft
+            .is_initialized()
+            .await
+            .map_err(|error| Failure::store(&error))?
+        {
+            return Ok(());
+        }
+        let mut members = BTreeSet::new();
+        for host in &configuration.members {
+            members.insert(self.identify(host).await?);
+        }
+        match self.raft.initialize(members).await {
+            Ok(()) | Err(RaftError::APIError(InitializeError::NotAllowed(_))) => Ok(()),
+            Err(error) => Err(Failure::store(&error)),
+        }
+    }
+
+    /// Returns the store on `host`, by the id it answers.
+    async fn identify(&self, host: &str) -> Result<Member, Failure> {
+        if host == self.member.host {
+            return Ok(self.member.clone());
+        }
+        let unreachable = |error: &dyn fmt::Display| {
+            Failure::Unavailable(format!("failed to identify store of `{host}`: {error}"))
+        };
+        let answer = within(self.peers.send(host, encode(&Request::Identify)))
+            .await?
+            .map_err(|error| unreachable(&error))?;
+        let store =
+            decode::<Result<u128, Failure>>(&answer).map_err(|error| unreachable(&error))??;
+        Ok(Member {
+            host: host.to_owned(),
+            store,
+        })
+    }
+
+    /// Brings the members to the stores of `members` where this store leads: adds each new store
+    /// as a learner, makes the set the voters once each has caught up, and removes the rest. A
+    /// host that does not answer keeps the stores it has.
+    async fn reconcile(&self, members: &[String]) -> Result<(), Failure> {
+        if members.is_empty() || self.raft.as_leader().is_err() {
+            return Ok(());
+        }
+        let unavailable = |error: &dyn fmt::Display| Failure::Unavailable(error.to_string());
+        let voters: BTreeSet<Member> = self.raft.voter_ids().collect();
+        let learners: BTreeSet<Member> = self.raft.learner_ids().collect();
+        let mut target = BTreeSet::new();
+        for host in members {
+            match self.identify(host).await {
+                Ok(member) => {
+                    target.insert(member);
+                }
+                Err(_) => target.extend(
+                    voters
+                        .iter()
+                        .chain(&learners)
+                        .filter(|member| member.host == *host)
+                        .cloned(),
+                ),
+            }
+        }
+        let lag = self.raft.config().replication_lag_threshold;
+        for member in target.difference(&voters) {
+            if !learners.contains(member) {
+                let added = self
+                    .raft
+                    .add_learner(member.clone(), EmptyNode::new(), false);
+                within(added).await?.map_err(|error| unavailable(&error))?;
+            }
+            let wait = self.raft.wait(Some(DEADLINE));
+            let caught_up = wait.replication(member.clone(), None, lag).await;
+            caught_up.map_err(|error| unavailable(&error))?;
+        }
+        if voters != target {
+            let changed = self
+                .raft
+                .change_membership(ChangeMembers::ReplaceAllVoters(target.clone()), false);
+            within(changed)
+                .await?
+                .map_err(|error| unavailable(&error))?;
+        }
+        let strays: BTreeSet<Member> = self
+            .raft
+            .learner_ids()
+            .filter(|member| !target.contains(member))
+            .collect();
+        if !strays.is_empty() {
+            let removed = self
+                .raft
+                .change_membership(ChangeMembers::RemoveNodes(strays), false);
+            within(removed)
+                .await?
+                .map_err(|error| unavailable(&error))?;
+        }
+        Ok(())
+    }
+
+    /// Proposes, where this store leads, what each topic keeps where the log holds otherwise, and
+    /// where `expire`, the expiry of each topic of a period that holds older events.
+    async fn retain(&self, topics: &BTreeMap<Topic, Keep>, expire: bool) -> Result<(), Failure> {
+        if self.raft.as_leader().is_err() {
+            return Ok(());
+        }
+        let machine = self.machine.clone();
+        let kept = blocking(move || machine.keeps()).await?;
+        let named: BTreeSet<&Topic> = topics.keys().chain(kept.keys()).collect();
+        for topic in named {
+            let keep = topics.get(topic).copied().unwrap_or(Keep::Every);
+            if kept.get(topic).copied().unwrap_or(Keep::Every) != keep {
+                let topic = topic.clone();
+                self.propose(Command::Keep { topic, keep }).await?;
+            }
+            let Keep::Period(period) = keep else { continue };
+            if !expire {
+                continue;
+            }
+            let period = u64::try_from(period.as_millis()).unwrap_or(u64::MAX);
+            let before = (self.now)().saturating_sub(period);
+            let (machine, held) = (self.machine.clone(), topic.clone());
+            let oldest = blocking(move || machine.oldest(&held)).await?;
+            if oldest.is_some_and(|oldest| oldest < before) {
+                let topic = topic.clone();
+                self.propose(Command::Expire { topic, before }).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Proposes `command` as one entry, and returns its outcome once this store applied it.
+    ///
+    /// # Errors
+    ///
+    /// [`Failure::NotLeader`] if this store does not lead; [`Failure::Unavailable`] if the entry
+    /// was not committed in time, which it may still be.
+    async fn propose(&self, command: Command) -> Result<Outcome, Failure> {
+        match within(self.raft.client_write(command)).await? {
+            Ok(response) => Ok(response.data),
+            Err(RaftError::APIError(ClientWriteError::ForwardToLeader(forward))) => Err(
+                Failure::NotLeader(forward.leader_id.map(|leader| leader.host)),
+            ),
+            Err(RaftError::APIError(ClientWriteError::LogEntryDiscarded(_))) => Err(
+                Failure::Unavailable(String::from("leader changed before entry was committed")),
+            ),
+            Err(error) => Err(Failure::store(&error)),
+        }
+    }
+
+    /// Returns once a quorum confirms this store leads and it has applied every entry committed
+    /// before.
+    async fn linearize(&self) -> Result<(), Failure> {
+        match within(self.raft.ensure_linearizable(ReadPolicy::ReadIndex)).await? {
+            Ok(_) => Ok(()),
+            Err(RaftError::APIError(LinearizableReadError::ForwardToLeader(forward))) => Err(
+                Failure::NotLeader(forward.leader_id.map(|leader| leader.host)),
+            ),
+            Err(RaftError::APIError(LinearizableReadError::QuorumNotEnough(error))) => {
+                Err(Failure::Unavailable(error.to_string()))
+            }
+            Err(error) => Err(Failure::store(&error)),
+        }
+    }
+
+    /// Answers `request`, which the log on `host` sent.
+    pub(crate) async fn handle(&self, host: &str, request: Vec<u8>) -> Vec<u8> {
+        match decode::<Request>(&request) {
+            Err(error) => {
+                let refused = Failure::Refused(format!("malformed request: {error}"));
+                encode(&Err::<(), _>(refused))
+            }
+            Ok(Request::Raft { to, rpc }) => self.rpc(host, &to, rpc).await,
+            Ok(Request::Identify) => {
+                let identified = self.store_host(host).map(|()| self.member.store);
+                encode(&identified)
+            }
+            Ok(Request::Log { author, operation }) => self.operate(host, &author, operation).await,
+        }
+    }
+
+    /// Returns whether `host` is a store host: a member configured, or the host of a store Raft
+    /// holds.
+    ///
+    /// # Errors
+    ///
+    /// [`Failure::Unavailable`] while this store has no members configured, as `host` may yet be
+    /// one; [`Failure::Refused`] if the members configured and those Raft holds exclude `host`.
+    fn store_host(&self, host: &str) -> Result<(), Failure> {
+        let held = self
+            .raft
+            .voter_ids()
+            .chain(self.raft.learner_ids())
+            .any(|member| member.host == host);
+        let configuration = self.configuration.borrow();
+        if held || configuration.members.iter().any(|member| member == host) {
+            return Ok(());
+        }
+        if configuration.members.is_empty() {
+            let reason = format!("store of `{}` is not configured", self.member.host);
+            return Err(Failure::Unavailable(reason));
+        }
+        Err(Failure::Refused(format!("`{host}` is not a store host")))
+    }
+
+    /// Answers a Raft RPC to the store `to` from the store host `host`.
+    async fn rpc(&self, host: &str, to: &Member, rpc: Rpc) -> Vec<u8> {
+        if let Err(refused) = self.store_host(host) {
+            return encode(&Err::<(), _>(refused));
+        }
+        if *to != self.member {
+            let refused = Failure::Refused(format!("store {} is not {to}", self.member));
+            return encode(&Err::<(), _>(refused));
+        }
+        let failed = |error: RaftError<_>| Failure::store(&error);
+        match rpc {
+            Rpc::Append(request) => {
+                let appended = self.raft.append_entries(request).await;
+                encode(&appended.map(AppendReply::from).map_err(failed))
+            }
+            Rpc::Vote(request) => encode(&self.raft.vote(request).await.map_err(failed)),
+            Rpc::PreVote(request) => encode(&self.raft.pre_vote(request).await.map_err(failed)),
+            Rpc::Chunk {
+                transfer,
+                offset,
+                bytes,
+            } => {
+                let machine = self.machine.clone();
+                let received = blocking(move || machine.receive(transfer, offset, &bytes)).await;
+                encode(&received.map_err(Failure::from))
+            }
+            Rpc::Snapshot {
+                vote,
+                meta,
+                transfer,
+                length,
+            } => encode(&self.install(vote, meta, transfer, length).await),
+        }
+    }
+
+    /// Installs the snapshot received as `transfer`, of `length` bytes, which covers `meta`.
+    async fn install(
+        &self,
+        vote: Vote,
+        meta: SnapshotMeta,
+        transfer: u128,
+        length: u64,
+    ) -> Result<SnapshotResponse<Types>, Failure> {
+        let machine = self.machine.clone();
+        let file = blocking(move || machine.received(transfer, length)).await?;
+        let snapshot = Snapshot {
+            meta,
+            snapshot: file,
+        };
+        let installed = self.raft.install_full_snapshot(vote, snapshot).await;
+        let machine = self.machine.clone();
+        blocking(move || machine.discard(transfer)).await?;
+        installed.map_err(|error| Failure::store(&error))
+    }
+
+    /// Answers `operation`, which `author` on `host` asked.
+    async fn operate(&self, host: &str, author: &str, operation: Operation) -> Vec<u8> {
+        match operation {
+            Operation::Append(puts) => encode(&self.append(host, author, puts).await),
+            Operation::Get { topic, key } => {
+                let read = move |machine: &Machine, topic: &Topic| machine.get(topic, &key);
+                encode(&self.read(host, author, topic, read).await)
+            }
+            Operation::Keys {
+                topic,
+                after,
+                limit,
+            } => {
+                let read = move |machine: &Machine, topic: &Topic| {
+                    machine.keys(topic, after.as_deref(), limit)
+                };
+                encode(&self.read(host, author, topic, read).await)
+            }
+            Operation::Range { topic, from, limit } => {
+                let read =
+                    move |machine: &Machine, topic: &Topic| machine.range(topic, from, limit);
+                encode(&self.read(host, author, topic, read).await)
+            }
+            Operation::Next { topic, from } => encode(&self.next(host, author, topic, from).await),
+        }
+    }
+
+    /// Appends `puts` as `author`'s on `host`, stamped with this leader's time.
+    async fn append(
+        &self,
+        host: &str,
+        author: &str,
+        puts: Vec<Put>,
+    ) -> Result<Range<Offset>, Failure> {
+        for put in &puts {
+            if !self.admit.appends(host, author, &put.topic) {
+                let topic = &put.topic;
+                let reason = format!("`{author}` on `{host}` does not append to `{topic}`");
+                return Err(Failure::Refused(reason));
+            }
+            let length = put.key.as_ref().map_or(0, String::len);
+            if length > MAX_KEY {
+                let reason = format!("key of {length} bytes exceeds {MAX_KEY}");
+                return Err(Failure::Refused(reason));
+            }
+            if put.key.is_none() && put.when.is_some() {
+                let reason = String::from("condition on an event of no key");
+                return Err(Failure::Refused(reason));
+            }
+        }
+        let command = Command::Append {
+            host: host.to_owned(),
+            author: author.to_owned(),
+            time: (self.now)(),
+            puts,
+        };
+        let size = encode(&command).len();
+        if size > MAX_ENTRY {
+            let reason = format!("batch of {size} bytes exceeds {MAX_ENTRY}");
+            return Err(Failure::Refused(reason));
+        }
+        match self.propose(command).await? {
+            Outcome::Appended(offsets) => Ok(offsets),
+            Outcome::Conflict { index, newest } => Err(Failure::Conflict { index, newest }),
+            Outcome::Applied => Err(Failure::Store(String::from(
+                "append was applied as another entry",
+            ))),
+        }
+    }
+
+    /// Returns what `read` reads of `topic` once the read is linearizable, where `author` on
+    /// `host` reads it.
+    async fn read<T: Send + 'static>(
+        &self,
+        host: &str,
+        author: &str,
+        topic: Topic,
+        read: impl FnOnce(&Machine, &Topic) -> io::Result<T> + Send + 'static,
+    ) -> Result<T, Failure> {
+        self.reads(host, author, &topic)?;
+        self.linearize().await?;
+        let machine = self.machine.clone();
+        Ok(blocking(move || read(&machine, &topic)).await?)
+    }
+
+    /// Returns the first event of `topic` at or after `from`, waiting for it for at most
+    /// [`WAIT`], where `author` on `host` reads it.
+    async fn next(
+        &self,
+        host: &str,
+        author: &str,
+        topic: Topic,
+        from: Offset,
+    ) -> Result<Option<Event>, Failure> {
+        self.reads(host, author, &topic)?;
+        self.linearize().await?;
+        let deadline = tokio::time::Instant::now() + WAIT;
+        let mut end = self.machine.end();
+        loop {
+            end.mark_unchanged();
+            let (machine, topic) = (self.machine.clone(), topic.clone());
+            let found = blocking(move || machine.range(&topic, from, 1)).await?;
+            if let Some(event) = found.into_iter().next() {
+                return Ok(Some(event));
+            }
+            match tokio::time::timeout_at(deadline, end.changed()).await {
+                Err(_) => return Ok(None),
+                Ok(Err(_)) => return Err(Failure::Unavailable(String::from("store closed"))),
+                Ok(Ok(())) => {}
+            }
+        }
+    }
+
+    /// Returns whether `author` on `host` reads `topic`.
+    fn reads(&self, host: &str, author: &str, topic: &Topic) -> Result<(), Failure> {
+        if self.admit.reads(host, author, topic) {
+            return Ok(());
+        }
+        let reason = format!("`{author}` on `{host}` does not read `{topic}`");
+        Err(Failure::Refused(reason))
+    }
+}
+
+/// Returns what `future` returns, or [`Failure::Unavailable`] where it takes longer than
+/// [`DEADLINE`].
+async fn within<T>(future: impl Future<Output = T>) -> Result<T, Failure> {
+    tokio::time::timeout(DEADLINE, future)
+        .await
+        .map_err(|_| Failure::Unavailable(format!("no quorum answered within {DEADLINE:?}")))
+}

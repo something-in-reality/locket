@@ -1,0 +1,58 @@
+package locket:bucket@1.0.0;
+
+/// The buckets of object storage a provider makes in its account: plan, then apply.
+///
+/// A provider changes only what it made for this locket.
+interface provider {
+    use locket:component/types@1.0.0.{error};
+
+    /// A bucket of object storage.
+    record bucket {
+        /// Its name in the account.
+        name: string,
+
+        /// The provider's settings for it, as its module states them, by name.
+        settings: list<tuple<string, string>>,
+    }
+
+    /// A bucket as the account holds it, and as it is stated.
+    record update {
+        /// The bucket as the account holds it.
+        %from: bucket,
+
+        /// The bucket as stated.
+        to: bucket,
+    }
+
+    /// One change to an account.
+    variant change {
+        /// Makes a bucket the account lacks.
+        create(bucket),
+
+        /// Changes a bucket the account holds.
+        update(update),
+
+        /// Removes a bucket the provider made that is not stated.
+        delete(bucket),
+    }
+
+    /// The outcome of one change.
+    variant outcome {
+        /// The bucket as the account now holds it.
+        made(bucket),
+
+        /// The bucket is removed.
+        deleted,
+
+        /// The change failed, and why.
+        failed(string),
+    }
+
+    /// Reads what the account holds and returns the changes that make it hold `buckets`: every
+    /// bucket stated, and none the provider made for this locket that is not. Returns none where
+    /// it holds what is stated.
+    plan: async func(buckets: list<bucket>) -> result<list<change>, error>;
+
+    /// Makes `changes`, which a plan returned, and returns the outcome of each, in order.
+    apply: async func(changes: list<change>) -> result<list<outcome>, error>;
+}

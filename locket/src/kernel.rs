@@ -1,8 +1,7 @@
-//! `locket:kernel@1`, `locket:status@1` and `locket:diagnostic@1`: a kernel's own package, and
-//! what it publishes.
+//! What a kernel handles and publishes.
 //!
-//! The kernel is the native component [`native::KERNEL`](crate::native::KERNEL), on every host.
-//! It handles [`Declare`], which hands it a signed declaration; it publishes [`Status`], what it
+//! The kernel is the native component [`native::KERNEL`](crate::native::KERNEL), on every host. It
+//! handles [`Declare`], which hands it a signed declaration; it publishes [`Status`], what it
 //! runs, at each change and on a timer, and [`Diagnostic`], each line its components write to
 //! standard error.
 
@@ -11,21 +10,18 @@ use std::collections::BTreeMap;
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 
+use crate::Event;
 use crate::declaration::Signed;
-use crate::{Event, Package, Request};
+use crate::native::Request;
 
 /// Hands the kernel a signed declaration, which it applies where the locket's key signed it and
 /// its serial is above the one the kernel holds. Gets `()`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Declare(pub Signed);
 
-impl Package for Declare {
-    const NAME: &'static str = "locket:kernel@1";
-}
-
 impl Request for Declare {
+    const INTERFACE: &'static str = "locket:kernel/kernel@1.0.0";
     type Response = ();
-    type Package = Self;
 }
 
 /// What a host's kernel runs.

@@ -1,0 +1,100 @@
+package locket:machine@1.0.0;
+
+/// The machines hosts run on, which a provider makes in its account: plan, then apply.
+///
+/// A provider changes only what it made for this locket.
+interface provider {
+    use locket:component/types@1.0.0.{error};
+
+    /// The platform of a host, in nix's names.
+    enum platform {
+        /// `aarch64-linux`.
+        aarch64-linux,
+
+        /// `x86_64-linux`.
+        x86-64-linux,
+
+        /// `aarch64-darwin`.
+        aarch64-darwin,
+    }
+
+    /// The ports a machine admits from anywhere, by protocol.
+    record ports {
+        /// The TCP ports.
+        tcp: list<u16>,
+
+        /// The UDP ports.
+        udp: list<u16>,
+    }
+
+    /// A host's machine.
+    ///
+    /// A provider makes it from the image, with the credential where the image's kernel reads it:
+    /// the machine boots as the host.
+    record machine {
+        /// The host's name.
+        host: string,
+
+        /// The host's platform.
+        platform: platform,
+
+        /// The provider's settings for it, as `locket.toml` states them, by name.
+        settings: list<tuple<string, string>>,
+
+        /// The file name of the image its disk is made from, in the provider's `images`
+        /// directory: NixOS, the kernel and the components of its release.
+        image: string,
+
+        /// The host's credential: it leaves the process of the host that makes the machine only
+        /// inside the machine.
+        credential: list<u8>,
+
+        /// The addresses the account assigned it. Empty in what is stated.
+        addresses: list<string>,
+
+        /// The ports its firewall admits from anywhere: those its modules open, and each its
+        /// components' grants listen on.
+        ports: ports,
+    }
+
+    /// A machine as the account holds it, and as it is stated.
+    record update {
+        /// The machine as the account holds it.
+        %from: machine,
+
+        /// The machine as stated.
+        to: machine,
+    }
+
+    /// One change to an account.
+    variant change {
+        /// Makes a machine the account lacks.
+        create(machine),
+
+        /// Changes a machine the account holds.
+        update(update),
+
+        /// Removes a machine the provider made that is not stated.
+        delete(machine),
+    }
+
+    /// The outcome of one change.
+    variant outcome {
+        /// The machine as the account now holds it, with what the account assigned it.
+        made(machine),
+
+        /// The machine is removed.
+        deleted,
+
+        /// The change failed, and why.
+        failed(string),
+    }
+
+    /// Reads what the account holds and returns the changes that make it hold `machines`: every
+    /// machine stated, and none the provider made for this locket that is not. Returns none where
+    /// it holds what is stated.
+    plan: async func(machines: list<machine>) -> result<list<change>, error>;
+
+    /// Makes `changes`, which a plan returned, and returns the outcome of each, in order.
+    apply: async func(changes: list<change>) -> result<list<outcome>, error>;
+}

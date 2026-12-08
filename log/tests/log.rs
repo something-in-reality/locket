@@ -1,0 +1,822 @@
+//! The log's rules, each over servers in one process: each server on a runtime of its own, which
+//! is dropped to lose the server, and a network in memory that can cut and heal a host.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use log::{Admit, Configuration, Error, Event, Keep, Log, Offset, Peers, Put, Server, Topic, When};
+use tokio::runtime::{Handle, Runtime};
+
+/// The author every [`Authors`] refuses.
+const STRANGER: &str = "stranger";
+
+/// Admits every author but [`STRANGER`].
+struct Authors;
+
+impl Admit for Authors {
+    fn appends(&self, _host: &str, author: &str, _topic: &Topic) -> bool {
+        author != STRANGER
+    }
+
+    fn reads(&self, _host: &str, author: &str, _topic: &Topic) -> bool {
+        author != STRANGER
+    }
+}
+
+/// The servers of one process, each with its runtime, and the hosts cut off.
+#[derive(Clone, Default)]
+struct Network {
+    hosts: Arc<Mutex<HashMap<String, (Arc<Server>, Handle)>>>,
+    cut: Arc<Mutex<HashSet<String>>>,
+}
+
+impl Network {
+    /// Returns the server of `to` and its runtime, where `from` reaches it.
+    fn route(&self, from: &str, to: &str) -> io::Result<(Arc<Server>, Handle)> {
+        let refused = |reason| io::Error::new(io::ErrorKind::ConnectionRefused, reason);
+        if self.is_cut(from) || self.is_cut(to) {
+            return Err(refused("host cut off"));
+        }
+        let hosts = self.hosts.lock().expect("the hosts");
+        hosts.get(to).cloned().ok_or_else(|| refused("host down"))
+    }
+
+    /// Returns whether `host` is cut off.
+    fn is_cut(&self, host: &str) -> bool {
+        self.cut.lock().expect("the cuts").contains(host)
+    }
+}
+
+/// The network as one host reaches it.
+struct Link {
+    network: Network,
+    from: String,
+}
+
+impl Peers for Link {
+    fn request(
+        &self,
+        host: &str,
+        request: Vec<u8>,
+    ) -> impl Future<Output = io::Result<Vec<u8>>> + Send {
+        let route = self.network.route(&self.from, host);
+        let (network, from, to) = (self.network.clone(), self.from.clone(), host.to_owned());
+        async move {
+            let (server, runtime) = route?;
+            let sender = from.clone();
+            let answer = runtime
+                .spawn(async move { server.handle(&sender, request).await })
+                .await
+                .map_err(io::Error::other)?;
+            // An answer sent as either end is cut off is lost.
+            network.route(&from, &to)?;
+            Ok(answer)
+        }
+    }
+}
+
+/// What a store holds on disk: the generation of its events, which each snapshot it installs
+/// moves, the id of the last entry it applied, and the contents of each keyspace of events and
+/// of keys that holds any.
+#[derive(Debug, PartialEq, Eq)]
+struct Held {
+    generation: u64,
+    applied: Option<Vec<u8>>,
+    keyspaces: BTreeMap<String, Vec<(Vec<u8>, Vec<u8>)>>,
+}
+
+impl Held {
+    /// Returns the offsets of the events of `topic` the store holds.
+    fn offsets(&self, topic: &Topic) -> Vec<u64> {
+        let keyspace = format!("topic.{topic}");
+        let events = self.keyspaces.get(&keyspace).map_or(&[][..], Vec::as_slice);
+        events
+            .iter()
+            .map(|(key, _)| u64::from_be_bytes(key.as_slice().try_into().expect("an offset")))
+            .collect()
+    }
+}
+
+/// Servers in one process, the runtime the test drives them from, and the clock they share.
+struct Cluster {
+    hosts: Vec<String>,
+    network: Network,
+    root: tempfile::TempDir,
+    clock: Arc<AtomicU64>,
+    runtimes: Mutex<HashMap<String, Runtime>>,
+    client: Runtime,
+    configuration: Mutex<Configuration>,
+    /// How many entries each server applies between snapshots, where not the log's own.
+    snapshots: Option<u64>,
+}
+
+impl Cluster {
+    /// Starts a server of each of `hosts`, and configures them with `members`, as the locket's
+    /// first declaration where `initialise`; later configurations do not initialise.
+    fn new(hosts: &[&str], members: &[&str], initialise: bool) -> Cluster {
+        Cluster::with(hosts, members, initialise, None)
+    }
+
+    /// Starts and configures servers as [`Cluster::new`] does, each of which snapshots and
+    /// purges its log every `entries` entries.
+    fn snapshotting(hosts: &[&str], members: &[&str], entries: u64) -> Cluster {
+        Cluster::with(hosts, members, true, Some(entries))
+    }
+
+    /// Starts and configures servers as [`Cluster::new`] does, snapshotting as `snapshots`
+    /// says.
+    fn with(hosts: &[&str], members: &[&str], initialise: bool, snapshots: Option<u64>) -> Cluster {
+        let cluster = Cluster {
+            hosts: hosts.iter().map(|&host| host.to_owned()).collect(),
+            network: Network::default(),
+            root: tempfile::tempdir().expect("a directory"),
+            clock: Arc::new(AtomicU64::new(1_000_000)),
+            runtimes: Mutex::default(),
+            client: runtime(),
+            configuration: Mutex::default(),
+            snapshots,
+        };
+        for host in hosts {
+            cluster.start(host);
+        }
+        cluster.configure(Configuration {
+            members: members.iter().map(|&member| member.to_owned()).collect(),
+            topics: BTreeMap::new(),
+            initialise,
+        });
+        cluster
+            .configuration
+            .lock()
+            .expect("the configuration")
+            .initialise = false;
+        cluster
+    }
+
+    /// Opens the server of `host` from its directory, on a runtime of its own.
+    fn start(&self, host: &str) {
+        let runtime = runtime();
+        let link = Link {
+            network: self.network.clone(),
+            from: host.to_owned(),
+        };
+        let clock = self.clock.clone();
+        let now = move || clock.load(Ordering::SeqCst);
+        let dir = self.root.path().join(host);
+        let opened = runtime.block_on(async {
+            match self.snapshots {
+                None => Server::open(&dir, host, link, Authors, now).await,
+                Some(entries) => {
+                    Server::open_snapshotting(&dir, host, link, Authors, now, entries).await
+                }
+            }
+        });
+        let server = Arc::new(opened.expect("the server opens"));
+        let entry = (server, runtime.handle().clone());
+        self.network
+            .hosts
+            .lock()
+            .expect("the hosts")
+            .insert(host.to_owned(), entry);
+        self.runtimes
+            .lock()
+            .expect("the runtimes")
+            .insert(host.to_owned(), runtime);
+    }
+
+    /// Loses the server of `host`: drops it and every task of its runtime.
+    fn stop(&self, host: &str) {
+        let server = self.network.hosts.lock().expect("the hosts").remove(host);
+        drop(server);
+        let runtime = self.runtimes.lock().expect("the runtimes").remove(host);
+        drop(runtime);
+    }
+
+    /// Loses the server of `host` and its directory, then opens it again from an empty one.
+    fn wipe(&self, host: &str) {
+        self.stop(host);
+        let dir = self.root.path().join(host);
+        std::fs::remove_dir_all(dir).expect("the directory is removed");
+        self.restart(host);
+    }
+
+    /// Opens the server of `host` again, and configures it as the others are.
+    fn restart(&self, host: &str) {
+        self.start(host);
+        let configuration = self
+            .configuration
+            .lock()
+            .expect("the configuration")
+            .clone();
+        self.configure_hosts(&[host.to_owned()], &configuration);
+    }
+
+    /// Configures every server with `configuration` at once, as each host's kernel does.
+    fn configure(&self, configuration: Configuration) {
+        *self.configuration.lock().expect("the configuration") = configuration.clone();
+        let hosts: Vec<String> = self
+            .network
+            .hosts
+            .lock()
+            .expect("the hosts")
+            .keys()
+            .cloned()
+            .collect();
+        self.configure_hosts(&hosts, &configuration);
+    }
+
+    /// Configures the servers of `hosts` with `configuration` at once.
+    fn configure_hosts(&self, hosts: &[String], configuration: &Configuration) {
+        let tasks: Vec<_> = hosts
+            .iter()
+            .map(|host| {
+                let (server, runtime) = self.server(host);
+                let configuration = configuration.clone();
+                runtime.spawn(async move { server.configure(configuration).await })
+            })
+            .collect();
+        for task in tasks {
+            match self.run(task).expect("the configuration ran") {
+                Ok(()) => {}
+                Err(error) if error.is_transient() => {}
+                Err(error) => panic!("failed to configure: {error}"),
+            }
+        }
+    }
+
+    /// Returns the server of `host` and its runtime.
+    fn server(&self, host: &str) -> (Arc<Server>, Handle) {
+        let hosts = self.network.hosts.lock().expect("the hosts");
+        hosts.get(host).cloned().expect("a server of the host")
+    }
+
+    /// Returns the client of the server of `host`.
+    fn local(&self, host: &str) -> Log {
+        self.server(host).0.log()
+    }
+
+    /// Returns the log of a host that runs no store.
+    fn log(&self) -> Log {
+        let link = Link {
+            network: self.network.clone(),
+            from: String::from("client"),
+        };
+        Log::new("client", self.hosts.clone(), link)
+    }
+
+    /// Runs `future` on the test's runtime.
+    fn run<F: Future>(&self, future: F) -> F::Output {
+        self.client.block_on(future)
+    }
+
+    /// Returns what `attempt` returns once it returns other than a transient error.
+    ///
+    /// # Panics
+    ///
+    /// Panics if it returns another error, or a transient one for 30 seconds.
+    fn until<T>(&self, mut attempt: impl FnMut() -> log::Result<T>) -> T {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            match attempt() {
+                Ok(value) => return value,
+                Err(error) if error.is_transient() && Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                Err(error) => panic!("failed: {error}"),
+            }
+        }
+    }
+
+    /// Appends `puts` through `log` once a store leads, and returns their offsets.
+    fn append(&self, log: &Log, puts: Vec<Put>) -> std::ops::Range<Offset> {
+        self.until(|| self.run(log.append("writer", puts.clone())))
+    }
+
+    /// Returns every event of `topic` through `log` once a store leads.
+    fn events(&self, log: &Log, topic: &Topic) -> Vec<Event> {
+        self.until(|| self.run(log.range("reader", topic, Offset::default(), usize::MAX)))
+    }
+
+    /// Stops every server, returns what each holds on disk, and starts them again.
+    fn held(&self) -> BTreeMap<String, Held> {
+        let hosts: Vec<String> = self
+            .network
+            .hosts
+            .lock()
+            .expect("the hosts")
+            .keys()
+            .cloned()
+            .collect();
+        for host in &hosts {
+            self.stop(host);
+        }
+        let held = hosts
+            .iter()
+            .map(|host| (host.clone(), inspect(&self.root.path().join(host))))
+            .collect();
+        for host in &hosts {
+            self.start(host);
+        }
+        let configuration = self
+            .configuration
+            .lock()
+            .expect("the configuration")
+            .clone();
+        self.configure_hosts(&hosts, &configuration);
+        held
+    }
+
+    /// Returns what `holds` finds true of every store, waiting for each to apply what it is sent.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `holds` is not true of every store within 30 seconds.
+    fn eventually(
+        &self,
+        holds: impl Fn(&BTreeMap<String, Held>) -> bool,
+    ) -> BTreeMap<String, Held> {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+            let held = self.held();
+            if holds(&held) {
+                return held;
+            }
+            assert!(Instant::now() < deadline, "stores never held it: {held:#?}");
+        }
+    }
+}
+
+/// Returns a runtime for one server or for the test.
+fn runtime() -> Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("a runtime")
+}
+
+/// Returns what the store in `dir`, which no server holds open, holds: the keyspaces of events
+/// and keys of its current generation, by their names without it.
+fn inspect(dir: &Path) -> Held {
+    let db = fjall::Database::builder(dir.join("store"))
+        .open()
+        .expect("the store opens");
+    let state = db
+        .keyspace("state", fjall::KeyspaceCreateOptions::default)
+        .expect("the state");
+    let generation = state.get("generation").expect("the generation");
+    let generation = generation.map_or(0, |bytes| {
+        u64::from_be_bytes((&*bytes).try_into().expect("eight bytes"))
+    });
+    let prefix = format!("{generation}.");
+    let mut keyspaces = BTreeMap::new();
+    for name in db.list_keyspace_names() {
+        let Some(kind) = name.strip_prefix(&prefix) else {
+            continue;
+        };
+        let kind = kind.to_owned();
+        let keyspace = db
+            .keyspace(&name, fjall::KeyspaceCreateOptions::default)
+            .expect("a keyspace");
+        let items: Vec<_> = keyspace
+            .iter()
+            .map(|item| {
+                let (key, value) = item.into_inner().expect("an item");
+                (key.to_vec(), value.to_vec())
+            })
+            .collect();
+        // A keyspace emptied by retention holds what a missing one does.
+        if !items.is_empty() {
+            keyspaces.insert(kind, items);
+        }
+    }
+    let applied = state.get("applied").expect("the applied entry");
+    Held {
+        generation,
+        applied: applied.map(|applied| applied.to_vec()),
+        keyspaces,
+    }
+}
+
+/// Returns the topic `text`.
+fn topic(text: &str) -> Topic {
+    text.parse().expect("a topic")
+}
+
+/// Returns a put of `value` at `key` of `topic`, on condition `when`.
+fn put(topic: &Topic, key: &str, value: &str, when: Option<When>) -> Put {
+    Put {
+        topic: topic.clone(),
+        key: Some(key.to_owned()),
+        value: Some(value.as_bytes().to_vec()),
+        when,
+    }
+}
+
+/// Returns a put of `value`, of no key, to `topic`.
+fn keyless(topic: &Topic, value: &str) -> Put {
+    Put {
+        topic: topic.clone(),
+        key: None,
+        value: Some(value.as_bytes().to_vec()),
+        when: None,
+    }
+}
+
+/// Returns the offsets of `events`.
+fn offsets(events: &[Event]) -> Vec<u64> {
+    events.iter().map(|event| u64::from(event.offset)).collect()
+}
+
+/// The three hosts of a log.
+const HOSTS: [&str; 3] = ["a", "b", "c"];
+
+#[test]
+fn events_of_every_topic_share_one_order_and_a_batch_is_stored_whole() {
+    let cluster = Cluster::new(&HOSTS, &HOSTS, true);
+    let log = cluster.log();
+    let (notes, marks) = (topic("test:notes"), topic("test:marks"));
+    let first = cluster.append(&log, vec![put(&notes, "n", "1", None)]);
+    let batch = vec![
+        put(&marks, "m", "1", None),
+        put(&notes, "n", "2", None),
+        put(&marks, "m", "2", None),
+    ];
+    let second = cluster.append(&log, batch);
+    assert_eq!(u64::from(second.start), u64::from(first.end));
+    assert_eq!(u64::from(second.end) - u64::from(second.start), 3);
+    let start = u64::from(first.start);
+    assert_eq!(offsets(&cluster.events(&log, &notes)), [start, start + 2]);
+    assert_eq!(
+        offsets(&cluster.events(&log, &marks)),
+        [start + 1, start + 3]
+    );
+    let stale = vec![
+        put(&marks, "m", "3", None),
+        put(&notes, "n", "3", Some(When::Absent)),
+    ];
+    let refused = cluster.run(log.append("writer", stale));
+    assert!(
+        matches!(refused, Err(Error::Conflict { index: 1, .. })),
+        "{refused:?}"
+    );
+    assert_eq!(
+        offsets(&cluster.events(&log, &marks)),
+        [start + 1, start + 3]
+    );
+}
+
+#[test]
+fn an_append_conditional_on_absent_or_at_holds_only_while_the_key_s_newest_event_is_that() {
+    let cluster = Cluster::new(&HOSTS, &HOSTS, true);
+    let log = cluster.log();
+    let runs = topic("test:runs");
+    let claimed = cluster.append(&log, vec![put(&runs, "job", "a", Some(When::Absent))]);
+    let again = cluster.run(log.append("writer", vec![put(&runs, "job", "b", Some(When::Absent))]));
+    let newest = Some(claimed.start);
+    assert!(matches!(again, Err(Error::Conflict { index: 0, newest: found }) if found == newest));
+    let at = |offset| Some(When::At(offset));
+    let moved = cluster.append(&log, vec![put(&runs, "job", "c", at(claimed.start))]);
+    let stale = cluster.run(log.append("writer", vec![put(&runs, "job", "d", at(claimed.start))]));
+    assert!(
+        matches!(stale, Err(Error::Conflict { index: 0, .. })),
+        "{stale:?}"
+    );
+    let removal = Put {
+        value: None,
+        ..put(&runs, "job", "", at(moved.start))
+    };
+    cluster.append(&log, vec![removal]);
+    cluster.append(&log, vec![put(&runs, "job", "e", Some(When::Absent))]);
+    let newest = cluster.until(|| cluster.run(log.get("reader", &runs, "job")));
+    assert_eq!(newest.and_then(|event| event.value), Some(b"e".to_vec()));
+}
+
+#[test]
+fn an_acknowledged_event_survives_the_leader_s_loss_and_a_new_leader_is_chosen_without_help() {
+    let cluster = Cluster::new(&HOSTS, &HOSTS, true);
+    let log = cluster.log();
+    let notes = topic("test:notes");
+    let mut acknowledged = Vec::new();
+    // Each store is lost in turn, so the store that leads is lost at least once.
+    for host in HOSTS {
+        let offsets = cluster.append(&log, vec![put(&notes, host, "before", None)]);
+        acknowledged.push(u64::from(offsets.start));
+        cluster.stop(host);
+        let offsets = cluster.append(&log, vec![put(&notes, host, "after", None)]);
+        acknowledged.push(u64::from(offsets.start));
+        assert_eq!(offsets_of(&cluster, &log, &notes), acknowledged);
+        cluster.restart(host);
+    }
+}
+
+/// Returns the offsets of the events of `topic` through `log`.
+fn offsets_of(cluster: &Cluster, log: &Log, topic: &Topic) -> Vec<u64> {
+    offsets(&cluster.events(log, topic))
+}
+
+#[test]
+fn a_store_cut_off_answers_a_transient_error_and_holds_every_event_once_healed() {
+    let cluster = Cluster::new(&HOSTS, &HOSTS, true);
+    let log = cluster.log();
+    let notes = topic("test:notes");
+    let mut acknowledged = vec![u64::from(
+        cluster
+            .append(&log, vec![put(&notes, "k", "1", None)])
+            .start,
+    )];
+    cluster
+        .network
+        .cut
+        .lock()
+        .expect("the cuts")
+        .insert(String::from("c"));
+    let cut = cluster.local("c");
+    let answer = cluster.run(cut.append("writer", vec![put(&notes, "k", "2", None)]));
+    assert!(
+        answer.as_ref().is_err_and(Error::is_transient),
+        "{answer:?}"
+    );
+    let read = cluster.run(cut.range("reader", &notes, Offset::default(), 10));
+    assert!(read.as_ref().is_err_and(Error::is_transient), "{read:?}");
+    for value in ["3", "4"] {
+        acknowledged.push(u64::from(
+            cluster
+                .append(&log, vec![put(&notes, "k", value, None)])
+                .start,
+        ));
+    }
+    cluster.network.cut.lock().expect("the cuts").remove("c");
+    cluster.eventually(|held| {
+        let offsets = held["c"].offsets(&notes);
+        acknowledged.iter().all(|offset| offsets.contains(offset))
+    });
+}
+
+#[test]
+fn a_log_of_one_store_grows_to_three_by_configure_and_each_holds_every_event() {
+    let cluster = Cluster::new(&HOSTS, &["a"], true);
+    let log = cluster.local("a");
+    let notes = topic("test:notes");
+    let mut acknowledged = Vec::new();
+    for value in ["1", "2", "3"] {
+        acknowledged.push(u64::from(
+            cluster
+                .append(&log, vec![put(&notes, "k", value, None)])
+                .start,
+        ));
+    }
+    cluster.configure(Configuration {
+        members: HOSTS.map(String::from).to_vec(),
+        topics: BTreeMap::new(),
+        initialise: false,
+    });
+    acknowledged.push(u64::from(
+        cluster
+            .append(&log, vec![put(&notes, "k", "4", None)])
+            .start,
+    ));
+    cluster.eventually(|held| {
+        HOSTS.iter().all(|host| {
+            held.get(*host)
+                .is_some_and(|held| held.offsets(&notes) == acknowledged)
+        })
+    });
+}
+
+#[test]
+fn a_store_reopened_from_its_directory_holds_what_it_acknowledged() {
+    let cluster = Cluster::new(&["a"], &["a"], true);
+    let notes = topic("test:notes");
+    let mut acknowledged = Vec::new();
+    for value in ["1", "2", "3"] {
+        let log = cluster.local("a");
+        acknowledged.push(u64::from(
+            cluster
+                .append(&log, vec![put(&notes, "k", value, None)])
+                .start,
+        ));
+    }
+    cluster.stop("a");
+    cluster.restart("a");
+    let log = cluster.local("a");
+    let events = cluster.events(&log, &notes);
+    assert_eq!(offsets(&events), acknowledged);
+    assert_eq!(
+        events.last().and_then(|event| event.value.clone()),
+        Some(b"3".to_vec())
+    );
+}
+
+#[test]
+fn keep_newest_leaves_each_key_s_newest_event_and_keep_period_leaves_the_events_of_the_period() {
+    let cluster = Cluster::new(&HOSTS, &HOSTS, true);
+    let log = cluster.log();
+    let (states, lines) = (topic("test:states"), topic("test:lines"));
+    let x1 = cluster.append(
+        &log,
+        vec![put(&states, "x", "1", None), put(&states, "y", "1", None)],
+    );
+    let x2 = cluster.append(&log, vec![put(&states, "x", "2", None)]);
+    let old = cluster.append(&log, vec![keyless(&lines, "old")]);
+    cluster.clock.fetch_add(10_000, Ordering::SeqCst);
+    let new = cluster.append(&log, vec![keyless(&lines, "new")]);
+    let mut configuration = cluster
+        .configuration
+        .lock()
+        .expect("the configuration")
+        .clone();
+    configuration.topics = BTreeMap::from([
+        (states.clone(), Keep::Newest),
+        (lines.clone(), Keep::Period(Duration::from_secs(5))),
+    ]);
+    cluster.configure(configuration);
+    let y = u64::from(x1.start) + 1;
+    assert_eq!(
+        offsets_of(&cluster, &log, &states),
+        [y, u64::from(x2.start)]
+    );
+    assert_eq!(offsets_of(&cluster, &log, &lines), [u64::from(new.start)]);
+    assert!(old.start < new.start);
+    let x3 = cluster.append(
+        &log,
+        vec![put(&states, "x", "3", None), keyless(&states, "line")],
+    );
+    let x3 = u64::from(x3.start);
+    assert_eq!(offsets_of(&cluster, &log, &states), [y, x3, x3 + 1]);
+}
+
+#[test]
+fn a_wiped_store_that_returns_under_its_name_rejoins_and_holds_every_event() {
+    let cluster = Cluster::new(&HOSTS, &HOSTS, true);
+    let log = cluster.log();
+    let notes = topic("test:notes");
+    let mut acknowledged = Vec::new();
+    // The first member is wiped: with no declaration to initialise, it waits to be added.
+    for (host, value) in [("a", "1"), ("c", "2")] {
+        let offsets = cluster.append(&log, vec![put(&notes, value, value, None)]);
+        acknowledged.push(u64::from(offsets.start));
+        cluster.wipe(host);
+        let offsets = cluster.append(&log, vec![put(&notes, host, value, None)]);
+        acknowledged.push(u64::from(offsets.start));
+        assert_eq!(offsets_of(&cluster, &log, &notes), acknowledged);
+        cluster.eventually(|held| {
+            HOSTS.iter().all(|host| {
+                held.get(*host)
+                    .is_some_and(|held| held.offsets(&notes) == acknowledged)
+            })
+        });
+    }
+}
+
+#[test]
+fn a_store_that_joins_after_the_log_is_snapshotted_and_purged_holds_every_event_the_topics_keep() {
+    let cluster = Cluster::snapshotting(&HOSTS, &["a", "b"], 10);
+    let log = cluster.log();
+    let (states, notes) = (topic("test:states"), topic("test:notes"));
+    let append = |rounds: std::ops::Range<u32>| {
+        for round in rounds {
+            let (key, value) = ((round % 5).to_string(), round.to_string());
+            let puts = vec![
+                put(&states, &key, &value, None),
+                put(&notes, &value, &value, None),
+            ];
+            cluster.append(&log, puts);
+        }
+    };
+    append(0..30);
+    let mut configuration = cluster
+        .configuration
+        .lock()
+        .expect("the configuration")
+        .clone();
+    configuration.topics = BTreeMap::from([(states.clone(), Keep::Newest)]);
+    cluster.configure(configuration.clone());
+    // The leader proposes what a topic keeps in its own round, within a second of `configure`.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while offsets_of(&cluster, &log, &states).len() != 5 {
+        assert!(Instant::now() < deadline, "the topic never kept the newest");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    append(30..60);
+    let kept_states = offsets_of(&cluster, &log, &states);
+    let kept_notes = offsets_of(&cluster, &log, &notes);
+    assert_eq!((kept_states.len(), kept_notes.len()), (5, 60));
+    configuration.members = HOSTS.map(String::from).to_vec();
+    cluster.configure(configuration);
+    // A store that installed a snapshot holds its events in a later generation.
+    cluster.eventually(|held| {
+        let joined = held.get("c").is_some_and(|joined| joined.generation > 0);
+        joined
+            && HOSTS.iter().all(|host| {
+                held.get(*host).is_some_and(|held| {
+                    held.offsets(&states) == kept_states && held.offsets(&notes) == kept_notes
+                })
+            })
+    });
+}
+
+#[test]
+fn a_store_with_an_empty_directory_and_no_initialise_waits_to_be_added() {
+    let cluster = Cluster::new(&HOSTS, &HOSTS, false);
+    let log = cluster.log();
+    let notes = topic("test:notes");
+    for _ in 0..3 {
+        let waiting = cluster.run(log.append("writer", vec![put(&notes, "k", "1", None)]));
+        assert!(
+            waiting.as_ref().is_err_and(Error::is_transient),
+            "{waiting:?}"
+        );
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    let mut configuration = cluster
+        .configuration
+        .lock()
+        .expect("the configuration")
+        .clone();
+    configuration.initialise = true;
+    cluster.configure(configuration);
+    let appended = cluster.append(&log, vec![put(&notes, "k", "1", None)]);
+    assert_eq!(
+        offsets_of(&cluster, &log, &notes),
+        [u64::from(appended.start)]
+    );
+}
+
+#[test]
+fn next_returns_an_event_appended_after_it_was_called() {
+    let cluster = Cluster::new(&HOSTS, &HOSTS, true);
+    let log = cluster.log();
+    let notes = topic("test:notes");
+    let first = cluster.append(&log, vec![put(&notes, "k", "1", None)]);
+    let waiting = {
+        let (log, notes) = (log.clone(), notes.clone());
+        cluster
+            .client
+            .spawn(async move { log.next("reader", &notes, first.end).await })
+    };
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!waiting.is_finished());
+    let second = cluster.append(&log, vec![put(&notes, "k", "2", None)]);
+    let next = cluster.run(async { tokio::time::timeout(Duration::from_secs(30), waiting).await });
+    let event = next
+        .expect("an event in time")
+        .expect("the task")
+        .expect("the event");
+    assert_eq!(event.offset, second.start);
+    assert_eq!(event.value, Some(b"2".to_vec()));
+}
+
+#[test]
+fn an_author_the_admit_refuses_is_answered_refused() {
+    let cluster = Cluster::new(&HOSTS, &HOSTS, true);
+    let log = cluster.log();
+    let notes = topic("test:notes");
+    cluster.append(&log, vec![put(&notes, "k", "1", None)]);
+    let append = cluster.run(log.append(STRANGER, vec![put(&notes, "k", "2", None)]));
+    assert!(matches!(append, Err(Error::Refused { .. })), "{append:?}");
+    let read = cluster.run(log.get(STRANGER, &notes, "k"));
+    assert!(matches!(read, Err(Error::Refused { .. })), "{read:?}");
+}
+
+#[test]
+fn two_stores_that_applied_the_same_entries_hold_the_same_events() {
+    let cluster = Cluster::new(&HOSTS, &HOSTS, true);
+    let log = cluster.log();
+    let (notes, marks) = (topic("test:notes"), topic("test:marks"));
+    for round in 0..20 {
+        let value = round.to_string();
+        let batch = vec![
+            put(&notes, "k", &value, None),
+            put(&marks, &value, &value, None),
+        ];
+        cluster.append(&log, batch);
+        let conflicting = vec![put(&notes, "k", &value, Some(When::Absent))];
+        let conflict = cluster.run(log.append("writer", conflicting));
+        assert!(
+            matches!(conflict, Err(Error::Conflict { .. })),
+            "{conflict:?}"
+        );
+        cluster.clock.fetch_add(100, Ordering::SeqCst);
+    }
+    let mut configuration = cluster
+        .configuration
+        .lock()
+        .expect("the configuration")
+        .clone();
+    configuration.topics = BTreeMap::from([(notes.clone(), Keep::Newest)]);
+    cluster.configure(configuration);
+    let held = cluster.eventually(|held| {
+        let applied: HashSet<_> = held.values().map(|held| &held.applied).collect();
+        applied.len() == 1
+    });
+    let first = &held["a"];
+    assert_eq!(first.offsets(&marks).len(), 20);
+    for host in ["b", "c"] {
+        assert_eq!(&held[host], first, "{host}");
+    }
+}

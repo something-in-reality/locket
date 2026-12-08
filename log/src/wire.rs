@@ -1,0 +1,162 @@
+//! What the log on one host sends the log on a store host: a [`Request`], answered with the
+//! postcard of `Result<T, Failure>`, where `T` is the answer each variant names.
+//!
+//! [`Failure`]: crate::error::Failure
+
+use std::io;
+
+use futures::future::BoxFuture;
+use openraft::raft::{AppendEntriesRequest, AppendError, AppendResult, ConflictHint, VoteRequest};
+use serde::{Deserialize, Serialize};
+
+use crate::Peers;
+use crate::consensus::{LogId, Member, SnapshotMeta, Types, Vote};
+use crate::event::{Offset, Put};
+use crate::topic::Topic;
+
+/// A request to the log on a store host.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) enum Request {
+    /// A Raft RPC from another store host to the store `to`, which no other store answers.
+    Raft {
+        /// The store the RPC is for.
+        to: Member,
+        /// The RPC.
+        rpc: Rpc,
+    },
+    /// Answered with the `u128` id of the store on the host.
+    Identify,
+    /// An operation of the log, from any host, on behalf of `author`.
+    Log {
+        /// Who asks, as the kernel names them.
+        author: String,
+        /// What they ask.
+        operation: Operation,
+    },
+}
+
+/// A Raft RPC.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) enum Rpc {
+    /// Answered with an [`AppendReply`].
+    Append(AppendEntriesRequest<Types>),
+    /// Answered with a `VoteResponse`.
+    Vote(VoteRequest<Types>),
+    /// Answered with a `VoteResponse`.
+    PreVote(VoteRequest<Types>),
+    /// Bytes of a snapshot's file, answered with `()`.
+    Chunk {
+        /// The transfer the bytes are of.
+        transfer: u128,
+        /// Where in the file they begin.
+        offset: u64,
+        /// The bytes.
+        bytes: Vec<u8>,
+    },
+    /// The snapshot whose file the chunks of `transfer` sent, answered with a
+    /// `SnapshotResponse`.
+    Snapshot {
+        /// The leader's vote.
+        vote: Vote,
+        /// What the snapshot covers.
+        meta: SnapshotMeta,
+        /// The transfer of its file.
+        transfer: u128,
+        /// The file's length.
+        length: u64,
+    },
+}
+
+/// An operation of the log.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) enum Operation {
+    /// Answered with a `Range<Offset>`.
+    Append(Vec<Put>),
+    /// Answered with an `Option<Event>`.
+    Get {
+        /// The topic.
+        topic: Topic,
+        /// The key.
+        key: String,
+    },
+    /// Answered with a `Vec<String>`.
+    Keys {
+        /// The topic.
+        topic: Topic,
+        /// The key the first key answered is after.
+        after: Option<String>,
+        /// The most keys to answer.
+        limit: usize,
+    },
+    /// Answered with a `Vec<Event>`.
+    Range {
+        /// The topic.
+        topic: Topic,
+        /// The offset the first event answered is at or after.
+        from: Offset,
+        /// The most events to answer.
+        limit: usize,
+    },
+    /// Answered with an `Option<Event>`: the topic's first event at or after `from`, or `None`
+    /// where none came within the store's wait.
+    Next {
+        /// The topic.
+        topic: Topic,
+        /// The offset the event answered is at or after.
+        from: Offset,
+    },
+}
+
+/// An [`AppendResult`] on the wire: openraft leaves its encoding to the transport.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum AppendReply {
+    /// The follower accepted the entries up to this id.
+    Accepted(Option<LogId>),
+    /// The follower's log does not hold the request's previous entry.
+    Conflict {
+        /// The previous entry's id.
+        log_id: LogId,
+        /// The ids of the follower's conflict hint, if it sent one.
+        hint: Option<Vec<LogId>>,
+    },
+    /// The follower holds a higher vote.
+    HigherVote(Vote),
+}
+
+impl From<AppendResult<Types>> for AppendReply {
+    fn from(result: AppendResult<Types>) -> Self {
+        match result {
+            Ok(log_id) => AppendReply::Accepted(log_id),
+            Err(AppendError::Conflict { log_id, hint }) => AppendReply::Conflict {
+                log_id,
+                hint: hint.map(|hint| hint.log_ids),
+            },
+            Err(AppendError::HigherVote(vote)) => AppendReply::HigherVote(vote),
+        }
+    }
+}
+
+impl From<AppendReply> for AppendResult<Types> {
+    fn from(reply: AppendReply) -> Self {
+        match reply {
+            AppendReply::Accepted(log_id) => Ok(log_id),
+            AppendReply::Conflict { log_id, hint } => Err(AppendError::Conflict {
+                log_id,
+                hint: hint.map(ConflictHint::new),
+            }),
+            AppendReply::HigherVote(vote) => Err(AppendError::HigherVote(vote)),
+        }
+    }
+}
+
+/// [`Peers`] behind a pointer: one transport whatever the kernel's type of it.
+pub(crate) trait Transport: Send + Sync + 'static {
+    /// Sends `request` to the log on `host`, and returns its answer.
+    fn send<'a>(&'a self, host: &'a str, request: Vec<u8>) -> BoxFuture<'a, io::Result<Vec<u8>>>;
+}
+
+impl<P: Peers> Transport for P {
+    fn send<'a>(&'a self, host: &'a str, request: Vec<u8>) -> BoxFuture<'a, io::Result<Vec<u8>>> {
+        Box::pin(self.request(host, request))
+    }
+}

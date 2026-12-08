@@ -1,9 +1,12 @@
-//! `locket:mail@1`: sends a message. `resend` handles it.
+//! `locket:mail@1`: the messages to send. `authentication` publishes them, and `resend` consumes
+//! them and sends each.
 
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 
-/// A message to send. Gets `()` once the account has accepted it.
+use crate::Event;
+
+/// A message to send.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Message {
     /// The sender's address.
@@ -18,13 +21,11 @@ pub struct Message {
     pub html: Option<String>,
 }
 
-impl crate::Package for Message {
-    const NAME: &'static str = "locket:mail@1";
-}
+impl Event for Message {
+    const TOPIC: &'static str = "locket:mail@1";
+    type Key = ();
 
-impl crate::Request for Message {
-    type Response = ();
-    type Package = Self;
+    fn key(&self) {}
 }
 
 #[cfg(test)]
