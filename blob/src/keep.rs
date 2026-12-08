@@ -1,20 +1,22 @@
 //! What a store host keeps: the blobs the newest objects of every container the declaration
-//! grants name, each pulled as its event arrives from the host of the event's author.
+//! grants name, each pulled as its event arrives from the host of the event's author, and the
+//! components of the newest declaration.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::convert::Infallible;
+use std::sync::Weak;
 use std::time::Duration;
 
-use kernel::Kernel;
 use locket::blob::Object;
 use locket::declaration::Declaration;
-use locket::{Error, Hash, Result, Topic, native};
+use locket::{Hash, Topic, native};
 use log::{Event, Log, Offset};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
-use crate::Shared;
-use crate::objects::{PAGE, held, providers};
+use crate::objects::PAGE;
+use crate::store::Protect;
+use crate::{Error, Shared};
 
 /// The wait after a follower's pass first fails.
 const FIRST: Duration = Duration::from_secs(1);
@@ -31,37 +33,63 @@ pub(crate) fn followed(declaration: &Declaration, host: &str) -> BTreeSet<Topic>
     declaration.containers().into_iter().cloned().collect()
 }
 
-/// Returns the blobs this host keeps beside the tags of its store: on a store host, those the
-/// newest objects of every container the declaration grants name; elsewhere, none.
+/// Returns the blobs this host keeps beside the tags of its store: none on a host that is no
+/// store host; on a store host, those the newest objects of every container the declaration
+/// grants name, and the newest declaration's components.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Retry`] where the kernel holds no declaration or the log does not answer,
-/// and [`Error::Reject`] where the log refuses `blob` a container.
-pub(crate) async fn kept(shared: &Shared) -> Result<HashSet<Hash>> {
-    let declaration = shared.kernel().declaration();
-    let declaration = declaration.ok_or_else(|| Error::Retry("no declaration".into()))?;
-    let mut kept = HashSet::new();
-    for topic in followed(&declaration, &shared.host) {
+/// Returns [`Error::Undeclared`] where the kernel holds no declaration, and the log's error
+/// where it does not answer or refuses `blob` a container.
+async fn kept(shared: &Shared) -> Result<HashSet<Hash>, Error> {
+    let declaration = shared.kernel.declaration().ok_or(Error::Undeclared)?;
+    if !declaration
+        .stores()
+        .contains(&shared.kernel.host_name().as_str())
+    {
+        return Ok(HashSet::new());
+    }
+    let mut kept: HashSet<Hash> = declaration
+        .blobs()
+        .into_iter()
+        .map(|object| object.hash)
+        .collect();
+    for topic in followed(&declaration, shared.kernel.host_name()) {
         let events = history(&shared.log, &topic).await?;
         kept.extend(bound(events).into_values().map(|object| object.hash));
     }
     Ok(kept)
 }
 
+/// Answers each question the store's collector asks before a sweep: removes the holds whose time
+/// has passed, and protects what this host keeps; skips the sweep where either fails. Ends once
+/// the component is dropped.
+pub(crate) async fn protect(shared: Weak<Shared>, mut asked: mpsc::Receiver<Protect>) {
+    while let Some(answer) = asked.recv().await {
+        let Some(shared) = shared.upgrade() else {
+            return;
+        };
+        let protected = async {
+            shared.store.expire().await?;
+            kept(&shared).await
+        };
+        let protected = protected.await;
+        if let Err(error) = &protected {
+            tracing::debug!("the collector skips its sweep: {}", error.chain());
+        }
+        drop(answer.send(protected.ok()));
+    }
+}
+
 /// Follows each container `followed` holds, from the start of its topic, and pulls each blob an
 /// event names that the store lacks; starts again as `followed` changes, and ends once its
 /// sender is dropped.
-pub(crate) async fn follow(
-    log: Log,
-    kernel: Kernel,
-    mut followed: watch::Receiver<BTreeSet<Topic>>,
-) {
+pub(crate) async fn follow(shared: Weak<Shared>, mut followed: watch::Receiver<BTreeSet<Topic>>) {
     loop {
         let containers = followed.borrow_and_update().clone();
         let mut followers = JoinSet::new();
         for topic in containers {
-            followers.spawn(pull(log.clone(), kernel.clone(), topic));
+            followers.spawn(pull(shared.clone(), topic));
         }
         if followed.changed().await.is_err() {
             return;
@@ -71,12 +99,17 @@ pub(crate) async fn follow(
 
 /// Follows `topic` in passes, each from its first event: a pass that fails is followed by
 /// another after a wait that doubles from [`FIRST`] to [`LAST`], and the wait begins again at
-/// [`FIRST`] once a pass has pulled every event the topic held when it began.
-async fn pull(log: Log, kernel: Kernel, topic: Topic) {
+/// [`FIRST`] once a pass has pulled every event the topic held when it began. Ends once the
+/// component is dropped.
+async fn pull(shared: Weak<Shared>, topic: Topic) {
     let mut backoff = Backoff::default();
     loop {
-        let Err(error) = pass(&log, &kernel, &topic, &mut backoff).await;
-        tracing::debug!(%topic, "following a container failed: {error}");
+        let Some(held) = shared.upgrade() else {
+            return;
+        };
+        let Err(error) = pass(&held, &topic, &mut backoff).await;
+        drop(held);
+        tracing::debug!(%topic, "following a container failed: {}", error.chain());
         tokio::time::sleep(backoff.next()).await;
     }
 }
@@ -87,24 +120,16 @@ async fn pull(log: Log, kernel: Kernel, topic: Topic) {
 /// # Errors
 ///
 /// Returns the first error of the log or of a pull.
-async fn pass(
-    log: &Log,
-    kernel: &Kernel,
-    topic: &Topic,
-    backoff: &mut Backoff,
-) -> Result<Infallible> {
+async fn pass(shared: &Shared, topic: &Topic, backoff: &mut Backoff) -> Result<Infallible, Error> {
     let mut from = Offset::default();
-    for event in history(log, topic).await? {
-        hold(kernel, &event).await?;
+    for event in history(&shared.log, topic).await? {
+        hold(shared, &event).await?;
         from = event.offset.next();
     }
     backoff.reset();
     loop {
-        let event = log
-            .next(native::BLOB, topic, from)
-            .await
-            .map_err(|error| failure(&error))?;
-        hold(kernel, &event).await?;
+        let event = shared.log.next(native::BLOB, topic, from).await?;
+        hold(shared, &event).await?;
         from = event.offset.next();
     }
 }
@@ -136,29 +161,28 @@ impl Backoff {
 /// Brings the blob `event` names into the store, pulled from the host of its author and then the
 /// store hosts, where the store lacks it. An event that removes its object, or whose value is no
 /// object, names no blob.
-async fn hold(kernel: &Kernel, event: &Event) -> Result<()> {
+async fn hold(shared: &Shared, event: &Event) -> Result<(), Error> {
     let Some(Ok(object)) = event.value.as_deref().map(locket::decode::<Object>) else {
         return Ok(());
     };
-    let store = kernel.store()?;
-    if held(&store, object.hash).await {
+    if shared.store.holds(object.hash).await? {
         return Ok(());
     }
-    let declaration = kernel.declaration();
-    let declaration = declaration.ok_or_else(|| Error::Retry("no declaration".into()))?;
-    let providers = providers(&declaration, Some(&event.host));
-    store.fetch(object.hash, &providers).await
+    if shared.kernel.declaration().is_none() {
+        return Err(Error::Undeclared);
+    }
+    let providers = shared.providers(Some(&event.host));
+    shared.store.fetch(object.hash, &providers).await
 }
 
 /// Returns every event `topic` keeps, read as `blob`.
-async fn history(log: &Log, topic: &Topic) -> Result<Vec<Event>> {
+async fn history(log: &Log, topic: &Topic) -> Result<Vec<Event>, Error> {
     let mut events: Vec<Event> = Vec::new();
     loop {
         let from = events
             .last()
             .map_or_else(Offset::default, |event| event.offset.next());
-        let page = log.range(native::BLOB, topic, from, PAGE).await;
-        let page = page.map_err(|error| failure(&error))?;
+        let page = log.range(native::BLOB, topic, from, PAGE).await?;
         let done = page.len() < PAGE;
         events.extend(page);
         if done {
@@ -179,15 +203,6 @@ fn bound(events: impl IntoIterator<Item = Event>) -> BTreeMap<String, Object> {
         };
     }
     bound
-}
-
-/// Returns `error` as the contract's: a transient one may be retried.
-fn failure(error: &log::Error) -> Error {
-    if error.is_transient() {
-        Error::Retry(error.to_string())
-    } else {
-        Error::Reject(error.to_string())
-    }
 }
 
 #[cfg(test)]

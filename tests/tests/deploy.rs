@@ -10,6 +10,8 @@
 //! states; the components are built first, by `nix/gate`, and read from
 //! `target/wasm32-wasip3/release`.
 
+mod common;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 use std::future::Future;
@@ -17,19 +19,20 @@ use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
+use common::Natives;
 use futures::future::BoxFuture;
 use kernel::proc::Command;
 use kernel::test::{Locket, Output};
-use kernel::{Message, Native};
-use locket::declaration::{Declaration, Platform, Setting, Use, World};
+use kernel::{Function, Native};
+use locket::declaration::{Platform, Setting, Use, World};
 use locket::deploy::{Component, Evaluated, Host, Requirements};
 use locket::interface::DEPLOY;
 use locket::nix::{Derivation, Narinfo, StorePath};
 use locket::provider::Ports;
 use locket::setting::DIRECTORY;
-use locket::{Error, Event as _, Principal, native};
+use locket::{Error, Event as _};
 use locket::{Name, Topic};
 use log::Offset;
 use nix_store::cache::PORT;
@@ -101,15 +104,7 @@ in rec {
 struct Probe;
 
 impl Native for Probe {
-    fn name(&self) -> &str {
-        TEST
-    }
-
-    fn handle(&self, _: Principal, _: Message) -> BoxFuture<'static, locket::Result<Message>> {
-        Box::pin(async { Err(Error::Reject("the test exports nothing".into())) })
-    }
-
-    fn apply(&self, _: Arc<Declaration>) {}
+    const NAME: &'static str = TEST;
 }
 
 /// Returns the directory of the component `name`.
@@ -144,14 +139,6 @@ fn requirements(name: &str) -> manifest::Requirements {
 fn free() -> u16 {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a free port");
     listener.local_addr().expect("a bound address").port()
-}
-
-/// Returns the milliseconds since the Unix epoch.
-fn now() -> u64 {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    since.map_or(0, |since| {
-        u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
-    })
 }
 
 /// Returns `name` as a topic.
@@ -422,8 +409,7 @@ where
     F: Fn(Command, Vec<u8>) -> BoxFuture<'static, Output> + Send + Sync + 'static,
 {
     let temporary = tempfile::tempdir().expect("a temporary directory");
-    let log = log::native::Component::new(HOST, temporary.path().join(HOST), now);
-    let (made, held) = (log.clone(), log.clone());
+    let natives = Natives::default();
     let world = World {
         imports: vec![DEPLOY.into()],
         exports: Vec::new(),
@@ -433,15 +419,10 @@ where
         .map(|topic| (topic, BTreeSet::from([Use::Read])))
         .collect();
     let port = free();
-    let mut builder = Locket::builder()
-        .seed(17)
-        .host(HOST)
-        .stores(&[HOST])
-        .native(&[HOST], native::log(), move |_: &str| made.clone())
-        .native(&[HOST], native::blob(), move |host: &str| {
-            blob::Component::new(host, held.log())
-        })
-        .native(&[HOST], world, |_: &str| Probe)
+    let builder = Locket::builder().seed(17).host(HOST).stores(&[HOST]);
+    let mut builder = natives
+        .add(builder, &[HOST], temporary.path())
+        .native(&[HOST], world, |_, _| Probe)
         .edit(TEST, |test| test.grants.topics = granted)
         .program("nix", program);
     let mut names = vec![DEPLOY_COMPONENT];
@@ -491,7 +472,7 @@ where
     within(120, locket.running()).await;
     Test {
         locket,
-        log,
+        log: natives.logs()[HOST].clone(),
         _directory: temporary,
     }
 }
@@ -503,14 +484,18 @@ impl Test {
         function: &str,
         params: &P,
     ) -> Result<R, Error> {
-        let target = self
+        let function = Function {
+            component: DEPLOY_COMPONENT,
+            interface: DEPLOY,
+            name: function,
+        };
+        let response = self
             .locket
             .host(HOST)
-            .export(TEST, DEPLOY_COMPONENT, DEPLOY, None);
-        let target = target.expect("the declaration states `deploy`");
-        let response = within(600, target.call(function, Message::of(params))).await;
+            .call::<_, Result<R, Error>>(TEST, function, None, params);
+        let response = within(600, response).await;
         let response = response.unwrap_or_else(|error| panic!("`deploy` does not answer: {error}"));
-        locket::decode::<Result<R, Error>>(&response.bytes).expect("the answer decodes")
+        response.value
     }
 
     /// Returns what the locket's files evaluate to.

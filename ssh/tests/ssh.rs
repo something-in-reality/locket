@@ -2,30 +2,19 @@
 //! `ssh` on `two`, and nothing on `three`; sshd is a program that echoes its standard input, and
 //! exits with status 255 where the input ends with `fail`.
 
-use std::sync::Arc;
 use std::time::Duration;
 
-use futures::future::BoxFuture;
 use identity::{Root, Seed};
+use kernel::Native;
 use kernel::test::{Locket, Output, Programs};
-use kernel::{Message, Native};
-use locket::declaration::Declaration;
-use locket::{Error, Principal, native};
+use locket::{Error, native};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 /// The command's component, which sends sessions and handles nothing.
 struct Command;
 
 impl Native for Command {
-    fn name(&self) -> &str {
-        native::LOCKET
-    }
-
-    fn handle(&self, _: Principal, _: Message) -> BoxFuture<'static, locket::Result<Message>> {
-        Box::pin(async { Err(Error::Reject("the command handles nothing".into())) })
-    }
-
-    fn apply(&self, _: Arc<Declaration>) {}
+    const NAME: &'static str = native::LOCKET;
 }
 
 /// Returns the locket, and the directory of `ssh`'s files, which it holds while it runs.
@@ -49,8 +38,8 @@ async fn built() -> (Locket, tempfile::TempDir) {
         .host("one")
         .host("two")
         .host("three")
-        .native(&["one"], native::locket(), |_| Command)
-        .native(&["two"], native::ssh(), move |_| server.clone())
+        .native(&["one"], native::locket(), |_, _| Command)
+        .handler(&["two"], native::ssh(), move |_, _| server.clone())
         .build()
         .await;
     (locket, directory)

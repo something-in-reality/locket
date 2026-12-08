@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use futures::TryStreamExt as _;
 use kernel::{Kernel, Message, Pipe};
-use locket::native::{self, Request as _};
+use locket::{Name, native};
 use russh::client::{self, Handle, Msg};
 use russh::keys::{PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
 use russh::{Channel, ChannelMsg, Disconnect, Pty, Sig};
@@ -56,21 +56,20 @@ pub async fn open(
         host: host.to_owned(),
         source,
     };
-    let interface = locket::ssh::Session::INTERFACE;
-    let ssh = kernel.export(native::LOCKET, native::SSH, interface, Some(host));
-    let ssh = ssh.map_err(refused)?;
+    let name: Name = host.parse().map_err(refused)?;
     let (input, writer) = tokio::io::simplex(BUFFER);
     let input: Pipe =
         Box::pin(ReaderStream::new(input).map_err(|error| {
             locket::Error::Retry(format!("session input failed to read: {error}"))
         }));
     let request = Message {
-        bytes: locket::encode(&locket::ssh::Session),
+        value: locket::ssh::Session,
         streams: vec![input],
     };
-    let response = ssh.call("", request).await.map_err(refused)?;
-    locket::decode::<()>(&response.bytes).map_err(refused)?;
-    let output = response.streams.into_iter().next();
+    let response = kernel
+        .request::<locket::ssh::Session>(native::LOCKET, Some(&name), request)
+        .await;
+    let output = response.map_err(refused)?.streams.into_iter().next();
     let output =
         output.ok_or_else(|| refused(locket::Error::Reject("no session stream".into())))?;
     let reader = StreamReader::new(output.map_err(io::Error::other));

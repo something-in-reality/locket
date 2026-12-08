@@ -13,16 +13,15 @@ use std::sync::Arc;
 
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
-use locket::declaration::Declaration;
-use locket::interface::PROC;
-use locket::{Error, Placement, Principal, native};
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _};
+use locket::{Error, native};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_util::io::ReaderStream;
 use wasmtime::AsContextMut;
-use wasmtime::component::{Accessor, FutureReader, Linker, StreamReader};
+use wasmtime::component::{Accessor, FutureReader, HasData, StreamReader};
 
-use crate::link::Message;
-use crate::state::State;
+use crate::bindings::component::types::Error as Failed;
+use crate::pipe::WriteConsumer;
+use crate::state::{Importer, State};
 use crate::{bindings, pipe};
 
 /// Runs the host's programs.
@@ -113,64 +112,71 @@ fn exit_code(status: std::process::ExitStatus) -> i32 {
 }
 
 /// What `run` returns.
-type Ran = Result<(StreamReader<u8>, StreamReader<u8>, FutureReader<i32>), bindings::Error>;
+type Ran = Result<(StreamReader<u8>, StreamReader<u8>, FutureReader<i32>), Failed>;
 
 /// The native component `proc`: `locket:proc/proc` through a [`Proc`].
 pub(crate) struct Runner(pub(crate) Arc<dyn Proc>);
 
 impl crate::Native for Runner {
-    fn name(&self) -> &str {
-        native::PROC
-    }
+    const NAME: &'static str = native::PROC;
 
-    fn link(
-        &self,
-        linker: &mut Linker<State>,
-        importer: &Placement,
-        declaration: &Declaration,
-    ) -> wasmtime::Result<()> {
-        let component = declaration.components.get(importer.component.as_str());
-        let granted: Arc<[String]> = component
-            .map_or_else(Vec::new, |c| c.grants.proc.clone())
-            .into();
-        let proc = self.0.clone();
-        linker.instance(PROC)?.func_wrap_concurrent(
-            "run",
-            move |accessor: &Accessor<State>,
-                  (command, stdin): (bindings::Command, StreamReader<u8>)| {
-                let (granted, proc) = (granted.clone(), proc.clone());
-                Box::pin(async move { Ok((run(accessor, &granted, &*proc, command, stdin)?,)) })
-            },
-        )
+    fn link(&self, importer: &mut Importer<'_>) -> wasmtime::Result<()> {
+        importer.slot(Granted {
+            programs: importer.component.grants.proc.clone().into(),
+            proc: self.0.clone(),
+        });
+        bindings::proc::proc::add_to_linker::<State, Programs>(importer.linker, granted)
     }
-
-    fn handle(&self, _: Principal, _: Message) -> BoxFuture<'static, locket::Result<Message>> {
-        Box::pin(async {
-            Err(Error::Reject(
-                "`proc` is reached through its interface".into(),
-            ))
-        })
-    }
-
-    fn apply(&self, _: Arc<Declaration>) {}
 }
 
-/// Runs `command` through `proc` where `granted` names its program, fed `stdin`.
+/// What `proc` holds for one importer: the programs its grant names, and the host's programs.
+#[derive(Clone)]
+struct Granted {
+    programs: Arc<[String]>,
+    proc: Arc<dyn Proc>,
+}
+
+/// Returns what `proc` holds for the importer whose state is `state`.
+fn granted(state: &mut State) -> &Granted {
+    state.slot::<Granted>().1
+}
+
+/// `locket:proc/proc` as bindgen links it: over what `proc` holds for the importer.
+struct Programs;
+
+impl HasData for Programs {
+    type Data<'a> = &'a Granted;
+}
+
+impl bindings::proc::proc::Host for &Granted {}
+
+impl<T> bindings::proc::proc::HostWithStore<T> for Programs {
+    async fn run(
+        accessor: &Accessor<T, Self>,
+        command: bindings::proc::proc::Command,
+        stdin: StreamReader<u8>,
+    ) -> wasmtime::Result<Ran> {
+        let granted = accessor.with(|mut access| access.get().clone());
+        run(accessor, &granted, command, stdin)
+    }
+}
+
+/// Runs `command` through `proc` where `granted` names its program, its standard input written
+/// from `stdin` as the guest writes it.
 ///
 /// # Errors
 ///
 /// Returns an error where the streams cannot be made in the store.
-fn run(
-    accessor: &Accessor<State>,
-    granted: &[String],
-    proc: &dyn Proc,
-    command: bindings::Command,
+fn run<T>(
+    accessor: &Accessor<T, Programs>,
+    granted: &Granted,
+    command: bindings::proc::proc::Command,
     mut stdin: StreamReader<u8>,
 ) -> wasmtime::Result<Ran> {
-    if !granted.contains(&command.program) {
+    if !granted.programs.contains(&command.program) {
         stdin.close_with(accessor)?;
         let refused = format!("program `{}` is not granted", command.program);
-        return Ok(Err(bindings::Error::Reject(refused)));
+        return Ok(Err(Failed::Reject(refused)));
     }
     let program = command.program.clone();
     let command = Command {
@@ -179,26 +185,15 @@ fn run(
         environment: command.environment,
         directory: command.directory,
     };
-    let process = match proc.spawn(command) {
+    let process = match granted.proc.spawn(command) {
         Ok(process) => process,
         Err(error) => {
             stdin.close_with(accessor)?;
-            return Ok(Err(bindings::Error::Reject(format!(
-                "`{program}`: {error}"
-            ))));
+            return Ok(Err(Failed::Reject(format!("`{program}`: {error}"))));
         }
     };
     accessor.with(|mut store| {
-        let stdin = stdin.try_into_stream_any(&mut store)?;
-        let mut input = pipe::out_of(&mut store, stdin, None)?;
-        let mut writer = process.stdin;
-        tokio::spawn(async move {
-            while let Some(Ok(chunk)) = input.next().await {
-                if writer.write_all(&chunk).await.is_err() {
-                    break;
-                }
-            }
-        });
+        stdin.pipe(&mut store, WriteConsumer::new(process.stdin))?;
         let stdout = reader(&mut store, process.stdout)?;
         let stderr = reader(&mut store, process.stderr)?;
         let status = FutureReader::new(&mut store, process.status)?;

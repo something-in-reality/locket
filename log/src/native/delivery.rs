@@ -18,12 +18,9 @@ use locket::log::{DeadLetter, Position, PositionKey};
 use locket::native::LOG;
 use locket::{Event as _, Name, Topic};
 use tokio::sync::Notify;
-use tokio::task::JoinHandle;
+use tokio_util::task::AbortOnDropHandle;
 
-use super::bindings::exports::locket::keyvalue::watcher;
-use super::bindings::exports::locket::messaging::incoming_handler;
-use super::keyvalue::Bucket;
-use super::messaging::Message;
+use super::messaging::received;
 use super::{PAGE, lock};
 use crate::{Error, Event, Log, Offset, Put, When};
 
@@ -37,13 +34,7 @@ const FIRST: Duration = Duration::from_millis(100);
 const LONGEST: Duration = Duration::from_secs(10);
 
 /// A task, aborted when this is dropped.
-struct Task(JoinHandle<()>);
-
-impl Drop for Task {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
+type Task = AbortOnDropHandle<()>;
 
 /// A wait that doubles with each consecutive failure, from [`FIRST`] up to [`LONGEST`].
 struct Backoff(Duration);
@@ -168,7 +159,7 @@ pub(super) fn stream(
     let feed = Arc::new(Feed::default());
     let fed = feed.clone();
     let author = author.to_owned();
-    let tailing = Task(tokio::spawn(async move {
+    let tailing = Task::new(tokio::spawn(async move {
         tail(log, author, topic, fed.clone()).await;
         fed.end();
     }));
@@ -221,7 +212,7 @@ impl Deliveries {
                     tokio::spawn(consumer(kernel, log, component, topic))
                 }
             };
-            self.0.insert(delivery, Task(task));
+            self.0.insert(delivery, Task::new(task));
         }
     }
 }
@@ -271,7 +262,7 @@ async fn watcher(
     let _tails: Vec<Task> = watched
         .map(|(topic, _)| {
             let (log, author, feed) = (log.clone(), component.to_string(), feed.clone());
-            Task(tokio::spawn(tail(log, author, topic, feed)))
+            Task::new(tokio::spawn(tail(log, author, topic, feed)))
         })
         .collect();
     let mut backoff = Backoff::new();
@@ -287,22 +278,9 @@ async fn watcher(
 }
 
 /// Tells `component`'s watcher of `event`: a value set, or a removal.
-async fn tell(kernel: &Kernel, component: &str, event: Event) -> locket::Result<()> {
-    let (bucket, key, value) = (Bucket::new(event.topic), event.key, event.value);
+async fn tell(kernel: &Kernel, component: &Name, event: Event) -> locket::Result<()> {
     kernel
-        .with(component, move |accessor, instance| {
-            Box::pin(async move {
-                let watcher = accessor.with(|mut store| {
-                    let indices = watcher::GuestIndices::new(&instance.instance_pre(&store))?;
-                    indices.load(&mut store, instance)
-                })?;
-                let bucket = accessor.with(|mut store| store.get().table().push(bucket))?;
-                match value {
-                    Some(value) => watcher.call_on_set(accessor, bucket, key, value).await,
-                    None => watcher.call_on_delete(accessor, bucket, key).await,
-                }
-            })
-        })
+        .tell(LOG, component, event.topic, event.key, event.value)
         .await
 }
 
@@ -401,22 +379,9 @@ async fn consume(
 /// failed it.
 async fn hand(
     kernel: &Kernel,
-    component: &str,
+    component: &Name,
     event: &Event,
     data: Vec<u8>,
 ) -> locket::Result<Result<(), String>> {
-    let message = Message::received(event, data);
-    kernel
-        .with(component, move |accessor, instance| {
-            Box::pin(async move {
-                let handler = accessor.with(|mut store| {
-                    let pre = instance.instance_pre(&store);
-                    incoming_handler::GuestIndices::new(&pre)?.load(&mut store, instance)
-                })?;
-                let message = accessor.with(|mut store| store.get().table().push(message))?;
-                let handled = handler.call_handle(accessor, message).await?;
-                Ok(handled.map_err(|error| format!("{error:?}")))
-            })
-        })
-        .await
+    kernel.hand(LOG, component, received(event, data)).await
 }

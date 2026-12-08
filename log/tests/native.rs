@@ -8,19 +8,23 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kernel::test::Locket;
-use kernel::{Message, Native as _};
-use locket::declaration::Use;
+use kernel::{Function, Native};
+use locket::declaration::{Use, World};
 use locket::log::Position;
-use locket::{Error, Topic};
+use locket::{Error, Name, Topic};
 use log::native::Component;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// What the guest exports to the tests.
 const APP: &str = "log:app/app";
+
+/// The native component the tests send as.
+const TEST: &str = "test";
 
 /// The topic most tests use.
 const NOTES: &str = "test:notes@1";
@@ -91,28 +95,35 @@ async fn locket(hosts: &[&str], stores: &[&str], apps: &[App<'_>]) -> Test {
     test
 }
 
+/// The native component the tests send as, which imports the app's export.
+struct Sender;
+
+impl Native for Sender {
+    const NAME: &'static str = TEST;
+}
+
 /// Returns the locket [`locket`] returns, the moment it is built.
 async fn built(hosts: &[&str], stores: &[&str], apps: &[App<'_>]) -> Test {
     let directory = tempfile::tempdir().expect("a directory");
-    let logs: BTreeMap<String, Component> = hosts
-        .iter()
-        .map(|&host| {
-            (
-                host.to_owned(),
-                Component::new(host, directory.path().join(host), now),
-            )
-        })
-        .collect();
+    let logs: Arc<Mutex<BTreeMap<String, Component>>> = Arc::default();
     let mut builder = Locket::builder().seed(7);
     for host in hosts {
         builder = builder.host(host);
     }
-    let made = logs.clone();
+    let (made, root) = (logs.clone(), directory.path().to_owned());
+    let sender = World {
+        imports: vec![APP.to_owned()],
+        exports: Vec::new(),
+    };
     builder = builder
         .stores(stores)
-        .native(hosts, locket::native::log(), move |host: &str| {
-            made[host].clone()
-        });
+        .handler(hosts, locket::native::log(), move |host, kernel| {
+            let log = Component::new(kernel, root.join(host), now);
+            let mut made = made.lock().expect("the logs' lock");
+            made.insert(host.to_owned(), log.clone());
+            log
+        })
+        .native(hosts, sender, |_, _| Sender);
     for &(name, placed, grants) in apps {
         let grants: BTreeMap<Topic, BTreeSet<Use>> = grants
             .iter()
@@ -127,6 +138,7 @@ async fn built(hosts: &[&str], stores: &[&str], apps: &[App<'_>]) -> Test {
         builder = builder.edit(name, move |component| component.grants.topics = grants);
     }
     let locket = builder.build().await;
+    let logs = std::mem::take(&mut *logs.lock().expect("the logs' lock"));
     Test {
         locket,
         logs,
@@ -136,21 +148,29 @@ async fn built(hosts: &[&str], stores: &[&str], apps: &[App<'_>]) -> Test {
 
 /// Asks `function` of `log:app/app` of `component` on `host` with `params`, and returns its
 /// result, a `result<R, error>`.
-fn ask<P: Serialize, R: DeserializeOwned>(
+fn ask<P: Serialize + Send + 'static, R: DeserializeOwned + Send + 'static>(
     test: &Test,
     host: &str,
     component: &str,
     function: &str,
     params: P,
 ) -> impl Future<Output = Result<R, Error>> + use<P, R> {
-    let app = test
-        .locket
-        .host(host)
-        .export("test", component, APP, Some(host));
-    let (function, request) = (function.to_owned(), Message::of(&params));
+    let kernel = test.locket.host(host).clone();
+    let (host, component, function) = (
+        host.parse::<Name>().expect("a host's name"),
+        component.to_owned(),
+        function.to_owned(),
+    );
     async move {
-        let response = app?.call(&function, request).await?;
-        postcard::from_bytes::<Result<R, Error>>(&response.bytes).expect("the response decodes")
+        let function = Function {
+            component: &component,
+            interface: APP,
+            name: &function,
+        };
+        let response = kernel
+            .call::<P, Result<R, Error>>(TEST, function, Some(&host), params)
+            .await?;
+        response.value
     }
 }
 
@@ -321,7 +341,7 @@ async fn a_watcher_is_told_the_topic_as_it_stands_when_it_starts_then_each_chang
     // The board starts once the topic holds events.
     redeclare(&test, |declaration| {
         let board = declaration.components.get_mut("board").expect("the board");
-        board.hosts = vec![locket::Name::from_static("a")];
+        board.hosts = vec![Name::from_static("a")];
     });
     let watched = || ask::<_, Vec<Change>>(&test, "a", "board", "watched", ());
     let told = |key: &str, value: Option<&str>| Change {
@@ -437,10 +457,7 @@ async fn a_consumer_restarted_is_handed_events_from_its_position() {
     // The consumer runs on the first host its declaration lists: it moves to `b`.
     redeclare(&test, |declaration| {
         let app = declaration.components.get_mut("app").expect("the app");
-        app.hosts = vec![
-            locket::Name::from_static("b"),
-            locket::Name::from_static("a"),
-        ];
+        app.hosts = vec![Name::from_static("b"), Name::from_static("a")];
     });
     until(|| ask::<_, ()>(&test, "b", "app", "publish", (NOTES, bytes("three")))).await;
     let handled = once(

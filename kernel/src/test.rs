@@ -1,11 +1,12 @@
 //! The test locket: kernels in one process, joined by a wire in memory or by iroh on loopback,
-//! running fake programs, each with a store in memory.
+//! running fake programs.
 //!
 //! [`Locket`] builds hosts from one seed: their keys, the locket's key that signs the
 //! declaration, and the randomness of the wire and of each component all derive from it. Each
-//! host's store holds the locket's components of WebAssembly as a release, and each host but an
-//! undeclared one is handed the signed declaration. [`Network`] states what the wire in memory
-//! models.
+//! host reads the locket's components of WebAssembly from a release: from its blob store where
+//! the test gives one ([`Builder::blob`]), and from the release in memory otherwise. Each host
+//! but an undeclared one is handed the signed declaration. [`Network`] states what the wire in
+//! memory models.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
@@ -35,11 +36,15 @@ use tokio::sync::watch;
 use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 
 use crate::inner::lock;
-use crate::link::{Message, Pipe};
 use crate::proc::{Command, Process};
 pub use crate::web::Vendor;
 use crate::wire::{Inbound, Iroh, Request, Stream};
-use crate::{Clock, Directories, Kernel, Native, Proc, Wire, runtime};
+use crate::{
+    Clock, Directories, Handler, Kernel, Message, Native, Pipe, Proc, Running, Store, Wire, runtime,
+};
+
+/// A message whose value is the postcard of its values' tuple.
+type Raw = Message<Vec<u8>>;
 
 /// The time the test locket's clocks begin at: 2026-01-01T00:00:00Z.
 pub const EPOCH: Duration = Duration::from_secs(1_767_225_600);
@@ -244,7 +249,7 @@ impl Network {
     /// Returns `message`, each of whose streams ends with [`Error::Retry`] once `cut` is
     /// cancelled and counts what it carries on the side `side`: 0 for a request, 1 for a
     /// response.
-    fn carry(&self, message: Message, cut: &CancellationToken, side: usize) -> Message {
+    fn carry(&self, message: Raw, cut: &CancellationToken, side: usize) -> Raw {
         let streams = message.streams.into_iter().map(|pipe| {
             let (shared, cut) = (self.0.clone(), cut.clone());
             let counted = pipe.inspect(move |chunk| {
@@ -269,7 +274,7 @@ impl Network {
             pipe
         });
         Message {
-            bytes: message.bytes,
+            value: message.value,
             streams: streams.collect(),
         }
     }
@@ -295,8 +300,8 @@ impl Wire for Memory {
         &self,
         peer: EndpointId,
         request: Request,
-        message: Message,
-    ) -> BoxFuture<'static, Result<Message>> {
+        message: Raw,
+    ) -> BoxFuture<'static, Result<Raw>> {
         let (network, from) = (self.network.clone(), self.id);
         Box::pin(async move {
             let (inbound, cut) = network.reach(from, peer).await?;
@@ -481,8 +486,14 @@ impl Proc for Programs {
     }
 }
 
-/// Makes a host's instance of a native component the test supplies.
-type Make = Arc<dyn Fn(&str) -> Arc<dyn Native> + Send + Sync>;
+/// Adds a host's instance of a native component the test supplies to the host's kernel, given
+/// the host and the kernel.
+type Make = Arc<dyn Fn(&str, crate::Builder) -> crate::Builder + Send + Sync>;
+
+/// Adds a host's blob store the test supplies to the host's kernel, given the host, the kernel
+/// and the directory of the release.
+type Blob =
+    Arc<dyn Fn(&str, crate::Builder, PathBuf) -> BoxFuture<'static, crate::Builder> + Send + Sync>;
 
 /// An edit of a component's declaration.
 type Edit = Box<dyn FnOnce(&mut Component) + Send>;
@@ -496,21 +507,39 @@ pub struct Builder {
     undeclared: HashSet<Name>,
     /// Each component, and the file of its WebAssembly; `None` for a native one.
     components: BTreeMap<Name, (Component, Option<PathBuf>)>,
-    /// What makes each native component the test supplies, by name.
-    natives: BTreeMap<Name, Make>,
+    /// What makes each native component the test supplies, in the order the test adds them.
+    natives: Vec<(Name, Make)>,
+    /// The native component that is each host's blob store, and what makes it, where the test
+    /// supplies one.
+    blob: Option<(Name, Blob)>,
     edits: Vec<(Name, Edit)>,
     programs: Programs,
     iroh: bool,
     /// The store hosts, in order.
     stores: Vec<Name>,
-    /// The bytes free on each host's store that states them.
-    free: BTreeMap<Name, u64>,
-    /// How often each host's collector sweeps, where stated.
-    collect: Option<Duration>,
     /// The topics the test states beside locket's own, and what each keeps.
     topics: BTreeMap<Topic, Keep>,
     /// The stand-in for each vendor's host a component's `wasi:http/client` reaches.
     vendors: BTreeMap<String, Vendor>,
+}
+
+/// The components of WebAssembly of a release, in memory: the blob store of a host of a test
+/// that supplies none. It serves no other host.
+#[derive(Debug, Clone, Default)]
+struct Release(Arc<HashMap<Hash, Bytes>>);
+
+impl Store for Release {
+    fn read(&self, hash: Hash) -> BoxFuture<'static, Result<Bytes>> {
+        let read = self.0.get(&hash).cloned();
+        Box::pin(async move {
+            read.ok_or_else(|| Error::Retry(format!("blob {hash} is not in the release")))
+        })
+    }
+
+    fn serve(&self, stream: Stream) -> BoxFuture<'static, ()> {
+        drop(stream);
+        Box::pin(async {})
+    }
 }
 
 impl fmt::Debug for Builder {
@@ -565,29 +594,82 @@ impl Builder {
         self
     }
 
-    /// Adds the native component `make` makes for each of `hosts`, given the host, whose world is
-    /// `world`; its name is that of the one made for the first of `hosts`. One the contract names
-    /// holds the grants the contract states for it.
+    /// Adds the native component `make` makes for each of `hosts`, given the host and its
+    /// kernel, whose world is `world`. One the contract names holds the grants the contract
+    /// states for it.
     ///
     /// # Panics
     ///
-    /// Panics where `hosts` is empty, or a host or the component's name is no [`Name`].
+    /// Panics where a host or the component's name is no [`Name`].
     pub fn native<N: Native>(
-        mut self,
+        self,
         hosts: &[&str],
         world: World,
-        make: impl Fn(&str) -> N + Send + Sync + 'static,
+        make: impl Fn(&str, Kernel) -> N + Send + Sync + 'static,
     ) -> Builder {
-        let first = hosts
-            .first()
-            .expect("a native component is placed on a host");
-        let name = name(make(first).name());
-        let make: Make = Arc::new(move |host| Arc::new(make(host)) as Arc<dyn Native>);
+        let make: Make = Arc::new(move |host, kernel| {
+            let native = make(host, kernel.kernel());
+            kernel.native(native)
+        });
+        self.placed(N::NAME, hosts, world, make)
+    }
+
+    /// Adds the native component `make` makes for each of `hosts`, given the host and its
+    /// kernel, which handles its requests, as [`Builder::native`] does.
+    ///
+    /// # Panics
+    ///
+    /// As [`Builder::native`].
+    pub fn handler<H: Handler>(
+        self,
+        hosts: &[&str],
+        world: World,
+        make: impl Fn(&str, Kernel) -> H + Send + Sync + 'static,
+    ) -> Builder {
+        let make: Make = Arc::new(move |host, kernel| {
+            let handler = make(host, kernel.kernel());
+            kernel.handler(handler)
+        });
+        self.placed(H::NAME, hosts, world, make)
+    }
+
+    /// Places the native component `native`, whose world is `world`, on `hosts`, each made by
+    /// `make`.
+    fn placed(mut self, native: &str, hosts: &[&str], world: World, make: Make) -> Builder {
+        let native = name(native);
         self.components.insert(
-            name.clone(),
+            native.clone(),
             (component(Source::Native, world, hosts), None),
         );
-        self.natives.insert(name, make);
+        self.natives.push((native, make));
+        self
+    }
+
+    /// Adds the native component `make` makes for every host, given the host, its kernel and the
+    /// directory of the release, as each host's blob store: the host reads its components from
+    /// it, and serves it to the others. Its world and grants are the contract's. It is made after
+    /// each native component of [`Builder::native`] and [`Builder::handler`].
+    ///
+    /// # Panics
+    ///
+    /// Panics where the component's name is no [`Name`].
+    pub fn blob<B, F>(
+        mut self,
+        make: impl Fn(&str, Kernel, PathBuf) -> F + Send + Sync + 'static,
+    ) -> Builder
+    where
+        B: Native + Store + Clone,
+        F: Future<Output = B> + Send + 'static,
+    {
+        let make = Arc::new(make);
+        let blob: Blob = Arc::new(move |host, kernel, release| {
+            let made = make(host, kernel.kernel(), release);
+            Box::pin(async move {
+                let blob = made.await;
+                kernel.native(blob.clone()).store(blob)
+            })
+        });
+        self.blob = Some((name(B::NAME), blob));
         self
     }
 
@@ -629,22 +711,6 @@ impl Builder {
     /// Panics where a host is no [`Name`].
     pub fn stores(mut self, hosts: &[&str]) -> Builder {
         self.stores = hosts.iter().map(|&host| name(host)).collect();
-        self
-    }
-
-    /// States `bytes` free on the store of the host `host`: a pull that needs more is refused.
-    ///
-    /// # Panics
-    ///
-    /// Panics where `host` is no [`Name`].
-    pub fn free(mut self, host: &str, bytes: u64) -> Builder {
-        self.free.insert(name(host), bytes);
-        self
-    }
-
-    /// Sweeps each host's collector each `every`, in place of each hour.
-    pub fn collect(mut self, every: Duration) -> Builder {
-        self.collect = Some(every);
         self
     }
 
@@ -692,16 +758,23 @@ impl Builder {
             issuer: None,
         };
         let hosts: Vec<&str> = self.hosts.iter().map(Name::as_str).collect();
-        for (native, world) in [
-            (native::KERNEL, native::kernel()),
-            (native::PROC, native::proc()),
-        ] {
+        let mut own = vec![
+            (name(native::KERNEL), native::kernel()),
+            (name(native::PROC), native::proc()),
+        ];
+        own.extend(
+            self.blob
+                .iter()
+                .map(|(blob, _)| (blob.clone(), native::blob())),
+        );
+        for (native, world) in own {
             let component = component(Source::Native, world, &hosts);
-            declaration.components.insert(name(native), component);
+            declaration.components.insert(native, component);
         }
         let release = directory.path().join("release");
         std::fs::create_dir_all(&release).expect("the release directory is created");
         let mut compiled = Vec::new();
+        let mut released = HashMap::new();
         for (name, (mut component, wasm)) in self.components {
             if let Some(path) = wasm {
                 let bytes = std::fs::read(&path)
@@ -718,11 +791,14 @@ impl Builder {
                 });
                 let file = release.join(name.as_str());
                 std::fs::create_dir_all(&file).expect("the release directory is created");
-                std::fs::write(file.join("component.wasm"), bytes).expect("the release is written");
+                std::fs::write(file.join("component.wasm"), &bytes)
+                    .expect("the release is written");
+                released.insert(hash, Bytes::from(bytes));
                 compiled.push(wasm);
             }
             declaration.components.insert(name, component);
         }
+        let released = Release(Arc::new(released));
         for (name, edit) in self.edits {
             let component = declaration.components.get_mut(&name);
             edit(component.unwrap_or_else(|| panic!("no component `{name}` to edit")));
@@ -763,26 +839,20 @@ impl Builder {
             };
             for (native, make) in &self.natives {
                 if declaration.components[native].runs_on(name) {
-                    kernel = kernel.native(make(name));
+                    kernel = make(name, kernel);
                 }
             }
-            let kernel = match self.free.get(name) {
-                Some(&bytes) => kernel.free(bytes),
-                None => kernel.memory(),
-            };
-            let kernel = match self.collect {
-                Some(every) => kernel.collect(every),
-                None => kernel,
+            let kernel = match &self.blob {
+                Some((_, blob)) => blob(name, kernel, release.clone()).await,
+                None => kernel.store(released.clone()),
             };
             let kernel = kernel
                 .vendors(self.vendors.clone())
                 .stderr()
-                .release(&release)
                 .proc(self.programs.clone())
                 .clock(Paused::new(EPOCH))
                 .seed(self.seed)
                 .start()
-                .await
                 .unwrap_or_else(|error| panic!("`{name}` does not start: {error}"));
             kernels.insert(name.clone(), kernel);
         }
@@ -899,7 +969,7 @@ fn world(component: &wasmtime::component::Component) -> World {
 pub struct Locket {
     network: Network,
     root: Seed<Root>,
-    hosts: BTreeMap<Name, Kernel>,
+    hosts: BTreeMap<Name, Running>,
     declaration: Declaration,
     /// The components compiled, held while the locket runs them.
     compiled: Vec<Arc<wasmtime::component::Component>>,
@@ -924,13 +994,12 @@ impl Locket {
             hosts: Vec::new(),
             undeclared: HashSet::new(),
             components: BTreeMap::new(),
-            natives: BTreeMap::new(),
+            natives: Vec::new(),
+            blob: None,
             edits: Vec::new(),
             programs: Programs::default(),
             iroh: false,
             stores: Vec::new(),
-            free: BTreeMap::new(),
-            collect: None,
             topics: BTreeMap::new(),
             vendors: BTreeMap::new(),
         }
@@ -1025,7 +1094,7 @@ impl Locket {
     pub async fn running(&self) {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
         loop {
-            let statuses: Vec<_> = self.hosts.values().map(Kernel::status).collect();
+            let statuses: Vec<_> = self.hosts.values().map(|kernel| kernel.status()).collect();
             let waiting: Vec<_> = statuses
                 .iter()
                 .flat_map(|status| {

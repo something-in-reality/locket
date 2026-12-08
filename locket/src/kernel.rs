@@ -21,6 +21,7 @@ pub struct Declare(pub Signed);
 
 impl Request for Declare {
     const INTERFACE: &'static str = "locket:kernel/kernel@1.0.0";
+    const FUNCTION: &'static str = "declare";
     type Response = ();
 }
 

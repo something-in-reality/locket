@@ -1,13 +1,15 @@
 //! What an instance of a component reaches: its store's [`State`], built from its grants, and the
-//! linker of its imports.
+//! linker of its imports, each native component's linked by the native through an [`Importer`].
 
 use std::collections::BTreeSet;
 use std::fmt;
+use std::io;
 use std::net::{SocketAddr, ToSocketAddrs as _};
 use std::pin::Pin;
 use std::sync::{Arc, Weak};
 use std::task::{Context, Poll};
 
+use http::Extensions;
 use locket::declaration::{Component, Declaration, Grants, Mode, Sockets, Source};
 use locket::{Name, Placement};
 use rand::SeedableRng as _;
@@ -25,18 +27,66 @@ use crate::clock::{Monotonic, Wall};
 use crate::inner::Inner;
 use crate::{link, names, runtime, web};
 
-/// What an instance's store holds: its WASI context within its grants, and the table its
-/// resources live in, a native component's among them.
+/// What an instance's store holds: its WASI context within its grants, the table its resources
+/// live in, a native component's among them, and each native component's slot: what its host
+/// functions reach for this component.
 pub struct State {
     wasi: WasiCtx,
-    table: ResourceTable,
+    pub(crate) table: ResourceTable,
     http: WasiHttpCtx,
     /// The hooks of `wasi:http/client`: the hosts its grant names.
     client: web::Client,
     /// The hooks of an imported `wasi:http/handler`: the kernel, which routes by name.
     router: web::Router,
     config: WasiConfigVariables,
+    slots: Extensions,
     pub(crate) memory: Memory,
+}
+
+/// Why an instance's state is not made.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum Error {
+    /// A directory of a `filesystem` grant does not open.
+    #[error("grant `{path}` does not open")]
+    Grant {
+        path: String,
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
+    /// The component's state directory is not made, or does not open.
+    #[error("the state directory does not open")]
+    State(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// A sealed setting does not open.
+    #[error(transparent)]
+    Setting(#[from] crate::setting::Error),
+}
+
+/// A component that imports an interface of a native component, as the native links it: the
+/// component, its linker, and the slots of its instances' state.
+pub struct Importer<'a> {
+    /// The component, on this host.
+    pub placement: &'a Placement,
+    /// The component as the declaration states it: its world and its grants.
+    pub component: &'a Component,
+    /// The linker of its imports.
+    pub linker: &'a mut Linker<State>,
+    slots: &'a mut Extensions,
+}
+
+impl fmt::Debug for Importer<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Importer")
+            .field("placement", &self.placement)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Importer<'_> {
+    /// Puts `value` in the slot of its type in the state of each instance of the component,
+    /// where [`State::slot`] returns it: what the native's host functions reach.
+    pub fn slot<X: Clone + Send + Sync + 'static>(&mut self, value: X) {
+        self.slots.insert(value);
+    }
 }
 
 impl fmt::Debug for State {
@@ -48,13 +98,24 @@ impl fmt::Debug for State {
 }
 
 impl State {
-    /// Returns the table the instance's resources live in.
-    pub fn table(&mut self) -> &mut ResourceTable {
-        &mut self.table
+    /// Returns the instance's resource table, and the value of type `X` a native component put in
+    /// its slot as it linked the instance's component ([`Importer::slot`]): the projection a
+    /// native's bindings' `add_to_linker` is given.
+    ///
+    /// # Panics
+    ///
+    /// Panics where no native put a value of type `X`: a native's host function runs only where
+    /// the native linked it, and the native puts its slot as it links.
+    pub fn slot<X: Send + Sync + 'static>(&mut self) -> (&mut ResourceTable, &X) {
+        let slot = self
+            .slots
+            .get::<X>()
+            .expect("a native puts its slot as it links its host functions");
+        (&mut self.table, slot)
     }
 
     /// Returns the state of the `generation`th instance of the component `name`, which
-    /// `component` states in `declaration`, on `inner`'s host.
+    /// `component` states in `declaration`, on `inner`'s host, with the slots its natives put.
     ///
     /// # Errors
     ///
@@ -65,7 +126,8 @@ impl State {
         name: &Name,
         component: &Component,
         generation: u64,
-    ) -> Result<State, String> {
+        slots: Extensions,
+    ) -> Result<State, Error> {
         let grants = &component.grants;
         let mut wasi = WasiCtx::builder();
         wasi.inherit_stdout();
@@ -90,14 +152,17 @@ impl State {
                 Mode::Write => FsPerms::ReadWrite,
             };
             wasi.preopened_dir(&host, path, perms)
-                .map_err(|error| format!("grant `{path}` does not open: {error:#}"))?;
+                .map_err(|error| Error::Grant {
+                    path: path.clone(),
+                    source: error.into(),
+                })?;
         }
         if grants.state {
             let directory = inner.directories.state.join(name.as_str());
             std::fs::create_dir_all(&directory)
-                .map_err(|error| format!("state directory does not open: {error}"))?;
+                .map_err(|error: io::Error| Error::State(error.into()))?;
             wasi.preopened_dir(&directory, "/state", FsPerms::ReadWrite)
-                .map_err(|error| format!("state directory does not open: {error:#}"))?;
+                .map_err(|error| Error::State(error.into()))?;
         }
         sockets(&mut wasi, grants);
         Ok(State {
@@ -110,9 +175,10 @@ impl State {
             },
             router: web::Router {
                 inner: Arc::downgrade(inner),
-                component: name.to_string(),
+                component: name.clone(),
             },
             config: crate::setting::variables(&inner.credential, declaration, name, component)?,
+            slots,
             memory: Memory {
                 limit: usize::try_from(component.memory).unwrap_or(usize::MAX),
                 used: 0,
@@ -156,8 +222,9 @@ impl WasiHttpView for State {
 }
 
 /// Returns the linker of the imports of `component`, the component `name` of `declaration` on
-/// `inner`'s host: each in its world or of a package served with no grant, a `wasi:` interface but `wasi:http/handler` the kernel's,
-/// one a native component exports that component's, and any other linked to its route.
+/// `inner`'s host, and the slots its natives put: each import in its world or of a package served
+/// with no grant, a `wasi:` interface but `wasi:http/handler` the kernel's, one a native component
+/// exports linked by that component, and any other linked to its route.
 ///
 /// # Errors
 ///
@@ -168,20 +235,20 @@ pub(crate) fn linker(
     declaration: &Declaration,
     name: &Name,
     component: &wasmtime::component::Component,
-) -> wasmtime::Result<Linker<State>> {
+) -> wasmtime::Result<(Linker<State>, Extensions)> {
     let engine = runtime::engine();
     let mut linker = Linker::new(engine);
     wasmtime_wasi::p3::add_to_linker(&mut linker)?;
     wasmtime_wasi_http::p3::add_to_linker(&mut linker)?;
     wasmtime_wasi_config::add_to_linker(&mut linker, State::config)?;
-    let world = &declaration
+    let stated = declaration
         .components
         .get(name)
-        .ok_or_else(|| format_err!("no component `{name}`"))?
-        .world;
+        .ok_or_else(|| format_err!("no component `{name}`"))?;
     let mut natives = BTreeSet::new();
     for (import, _) in component.component_type().imports(engine) {
-        if !(names::ungranted(import) || world.imports.iter().any(|listed| listed == import)) {
+        let listed = stated.world.imports.iter().any(|listed| listed == import);
+        if !(names::ungranted(import) || listed) {
             bail!("`{import}` is not in its world");
         }
         if names::is(import, "wasi:http/handler") {
@@ -205,18 +272,24 @@ pub(crate) fn linker(
             _ => link::link(&mut linker, component, import, inner.route(name, import))?,
         }
     }
-    let importer = Placement {
-        component: name.to_string(),
-        host: inner.host.to_string(),
+    let placement = Placement {
+        component: name.clone(),
+        host: inner.host.clone(),
     };
+    let mut slots = Extensions::new();
     for native in natives {
         let native = inner
             .natives
             .get(native)
             .ok_or_else(|| format_err!("the native component `{native}` is not in this kernel"))?;
-        native.link(&mut linker, &importer, declaration)?;
+        native.link(&mut Importer {
+            placement: &placement,
+            component: stated,
+            linker: &mut linker,
+            slots: &mut slots,
+        })?;
     }
-    Ok(linker)
+    Ok((linker, slots))
 }
 
 /// Grants `wasi:sockets` the TCP ports `grants` listens on, for any address or for the loopback
@@ -356,7 +429,7 @@ impl AsyncWrite for Lines {
         mut self: Pin<&mut Self>,
         _: &mut Context<'_>,
         bytes: &[u8],
-    ) -> Poll<std::io::Result<usize>> {
+    ) -> Poll<io::Result<usize>> {
         for &byte in bytes {
             if byte == b'\n' {
                 self.send();
@@ -370,11 +443,11 @@ impl AsyncWrite for Lines {
         Poll::Ready(Ok(bytes.len()))
     }
 
-    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
         Poll::Ready(Ok(()))
     }
 
-    fn poll_shutdown(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+    fn poll_shutdown(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
         if !self.line.is_empty() {
             self.send();
         }

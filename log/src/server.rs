@@ -16,6 +16,7 @@ use openraft::{
     ChangeMembers, Config, EmptyNode, RaftMetrics, ReadPolicy, ServerState, SnapshotPolicy,
 };
 use tokio::sync::watch;
+use tokio_util::task::AbortOnDropHandle;
 
 use crate::client::Log;
 use crate::consensus::{
@@ -66,6 +67,9 @@ const MAX_ENTRY: usize = u32::MAX as usize - 1_024;
 /// with a quorum.
 pub struct Server {
     inner: Arc<Inner>,
+    /// The task that brings the log toward its configuration, aborted once the server is
+    /// dropped.
+    _converging: AbortOnDropHandle<()>,
 }
 
 /// What a server stamps events with: the time in milliseconds since the Unix epoch.
@@ -174,8 +178,11 @@ impl Server {
             now: Box::new(now),
             configuration: watch::channel(Configuration::default()).0,
         });
-        tokio::spawn(converge(Arc::downgrade(&inner)));
-        Ok(Server { inner })
+        let converging = tokio::spawn(converge(Arc::downgrade(&inner)));
+        Ok(Server {
+            inner,
+            _converging: AbortOnDropHandle::new(converging),
+        })
     }
 
     /// Applies the declaration's members and topics.

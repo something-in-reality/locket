@@ -9,8 +9,8 @@ use std::sync::Arc;
 use futures::future::BoxFuture;
 use futures::{StreamExt as _, TryStreamExt as _, stream};
 use kernel::proc::{Command, Process};
-use kernel::{Message, Native, Pipe, Proc};
-use locket::declaration::Declaration;
+use kernel::{Handler, Message, Native, Pipe, Proc};
+use locket::ssh::Session;
 use locket::{Principal, native};
 use tokio::io::{AsyncBufReadExt as _, BufReader};
 use tokio_util::io::{ReaderStream, StreamReader};
@@ -53,10 +53,9 @@ const CONFIG: &str = "sshd_config";
 /// # -> Result<(), Box<dyn std::error::Error>> {
 /// let keys = ssh::Keys::from(credential.seed());
 /// let server = ssh::Server::new("/var/lib/locket/ssh", &keys, kernel::proc::System)?;
-/// let kernel = Kernel::host(credential, wire, directories)
-///     .native(server)
-///     .start()
-///     .await?;
+/// let running = Kernel::host(credential, wire, directories)
+///     .handler(server)
+///     .start()?;
 /// # Ok(())
 /// # }
 /// ```
@@ -132,10 +131,13 @@ impl Server {
     ///
     /// # Errors
     ///
-    /// [`locket::Error::Reject`] where `request` is no session with a stream, and
+    /// [`locket::Error::Reject`] where `request` carries no stream, and
     /// [`locket::Error::Retry`] where sshd does not start.
-    fn serve(&self, principal: Principal, request: Message) -> locket::Result<Message> {
-        locket::decode::<locket::ssh::Session>(&request.bytes)?;
+    fn serve(
+        &self,
+        principal: Principal,
+        request: Message<Session>,
+    ) -> locket::Result<Message<()>> {
         let Some(input) = request.streams.into_iter().next() else {
             return Err(locket::Error::Reject("a session carries a stream".into()));
         };
@@ -165,27 +167,27 @@ impl Server {
         let end = stream::once(async move { exited(status.await).map(Err) });
         let pipe: Pipe = Box::pin(output.chain(end.filter_map(std::future::ready)));
         Ok(Message {
-            bytes: locket::encode(&()),
+            value: (),
             streams: vec![pipe],
         })
     }
 }
 
 impl Native for Server {
-    fn name(&self) -> &str {
-        native::SSH
-    }
+    const NAME: &'static str = native::SSH;
+}
+
+impl Handler for Server {
+    type Request = Session;
 
     fn handle(
         &self,
         principal: Principal,
-        request: Message,
-    ) -> BoxFuture<'static, locket::Result<Message>> {
+        request: Message<Session>,
+    ) -> BoxFuture<'static, locket::Result<Message<()>>> {
         let server = self.clone();
         Box::pin(async move { server.serve(principal, request) })
     }
-
-    fn apply(&self, _: Arc<Declaration>) {}
 }
 
 /// Returns the error a session's stream ends with after sshd's output, from sshd's exit status:

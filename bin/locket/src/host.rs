@@ -3,8 +3,8 @@
 //!
 //! A host runs its kernel as a service (`locket kernel`) or in the command, never both. Either is
 //! the same kernel: `kernel` and `proc`, which are the kernel's own, beside `log`, `blob` and
-//! `ssh`. The command's adds `locket`, the native component its requests are sent as, and the
-//! release it is installed with.
+//! `ssh`. The command's adds `locket`, the native component its requests are sent as. Each holds
+//! the components of the release it is installed with in its store.
 
 use std::fmt;
 use std::io;
@@ -16,9 +16,8 @@ use anyhow::{Context as _, Result};
 use futures::future::BoxFuture;
 use identity::{Credential, Host};
 use kernel::proc::{Command, Process};
-use kernel::{Builder, Directories, Kernel, Message, Native, Proc};
-use locket::declaration::Declaration;
-use locket::{Error, Principal, native};
+use kernel::{Builder, Directories, Native, Proc, Running};
+use locket::native;
 
 /// The machine the command runs on: what its host's kernel is made of.
 pub struct Machine {
@@ -26,6 +25,8 @@ pub struct Machine {
     pub directories: Directories,
     /// Its programs, which `proc` and `ssh` run.
     pub proc: Arc<dyn Proc>,
+    /// Where `blob` keeps its store.
+    pub room: blob::Room,
     /// Returns the builder of its kernel, of the host whose credential it is given, with its
     /// wire and the directories given, before the command adds its components.
     #[allow(
@@ -55,33 +56,44 @@ impl Proc for Programs {
     }
 }
 
-/// Returns `builder` with the native components every host runs beside the kernel's own:
-/// `log`, its store under `directories`; `blob`; and `ssh`, whose sshd `proc` runs with the
-/// host's `keys`. Returns `log` beside it, through which a native component of the host reads
-/// and appends.
+/// Returns `builder` with the native components every host runs beside the kernel's own: `log`,
+/// its store under `directories`; `blob`, the kernel's store, in `room`, holding the components
+/// of the release in `release`; and `ssh`, whose sshd `proc` runs with the host's `keys`. Returns
+/// `log` beside it, through which a native component of the host reads and appends.
 ///
 /// # Errors
 ///
-/// Returns the error of `ssh`'s files that do not write.
-pub fn natives(
+/// Returns the error of `ssh`'s files that do not write, of `blob`'s store that does not open,
+/// or of the release that does not read.
+pub async fn natives(
     builder: Builder,
-    host: &str,
     keys: &ssh::Keys,
     directories: &Directories,
+    room: blob::Room,
     proc: Arc<dyn Proc>,
-) -> Result<(Builder, log::native::Component), ssh::Error> {
-    let log = log::native::Component::new(host, directories.state.join(native::LOG), now);
-    let blob = blob::Component::new(host, log.log());
+    release: &Path,
+) -> Result<(Builder, log::native::Component)> {
+    let kernel = builder.kernel();
+    let log = log::native::Component::new(kernel.clone(), directories.state.join(native::LOG), now);
+    let clock = kernel::clock::System::new();
+    let blob = blob::Component::open(kernel, log.log(), room, clock, blob::COLLECT)
+        .await
+        .context("failed to open `blob`'s store")?;
+    blob.release(release)
+        .await
+        .context("failed to add the release to `blob`'s store")?;
     let ssh = ssh::Server::new(
         directories.state.join(native::SSH),
         keys,
         Programs(proc.clone()),
-    )?;
+    )
+    .context("failed to write `ssh`'s files")?;
     let builder = builder
         .proc(Programs(proc))
-        .native(log.clone())
-        .native(blob)
-        .native(ssh);
+        .handler(log.clone())
+        .native(blob.clone())
+        .store(blob)
+        .handler(ssh);
     Ok((builder, log))
 }
 
@@ -97,21 +109,13 @@ fn now() -> u64 {
 struct Own;
 
 impl Native for Own {
-    fn name(&self) -> &str {
-        native::LOCKET
-    }
-
-    fn handle(&self, _: Principal, _: Message) -> BoxFuture<'static, locket::Result<Message>> {
-        Box::pin(async { Err(Error::Reject("`locket` exports nothing".into())) })
-    }
-
-    fn apply(&self, _: Arc<Declaration>) {}
+    const NAME: &'static str = native::LOCKET;
 }
 
 /// The kernel the command runs on its machine, and its `log`.
 pub(crate) struct Started {
     /// The kernel.
-    pub(crate) kernel: Kernel,
+    pub(crate) kernel: Running,
     /// Its `log`.
     pub(crate) log: log::Log,
 }
@@ -128,23 +132,20 @@ pub(crate) async fn start(
     credential: Credential<Host>,
     release: &Path,
 ) -> Result<Started> {
-    let host = credential.names().host.clone();
     let keys = ssh::Keys::from(credential.seed());
     let Machine {
         directories,
         proc,
+        room,
         kernel,
     } = machine;
     let builder = kernel(credential, directories.clone())
         .await
         .context("failed to make the kernel")?;
-    let (builder, log) = natives(builder, &host, &keys, &directories, proc)
-        .context("failed to write `ssh`'s files")?;
+    let (builder, log) = natives(builder, &keys, &directories, room, proc, release).await?;
     let kernel = builder
         .native(Own)
-        .release(release)
         .start()
-        .await
         .context("failed to start the kernel")?;
     Ok(Started {
         kernel,

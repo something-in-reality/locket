@@ -5,27 +5,27 @@
 //! topics its `component.toml` states. The examples are built first, by `nix/gate`, and read
 //! from `target/wasm32-wasip3/release`.
 
+mod common;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 use std::future::Future;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use bytes::Bytes;
-use futures::future::BoxFuture;
+use common::Natives;
 use http::header::{AUTHORIZATION, CONTENT_TYPE, LOCATION};
 use http::{HeaderMap, StatusCode};
 use http_body_util::{BodyExt as _, Full};
 use identity::SecretKey;
 use identity::paseto::{self, Claims};
-use iroh_blobs::api::proto::BlobStatus;
 use kernel::Native;
 use kernel::test::{EPOCH, Locket};
-use locket::declaration::{Access, Declaration, Issuer, Setting, Use, World};
+use locket::declaration::{Access, Issuer, Setting, Use, World};
 use locket::interface::HTTP_HANDLER;
 use locket::mail::Message;
-use locket::{Error, Event as _, Hash, Principal, native};
+use locket::{Event as _, Hash, Principal};
 use log::{Offset, Put};
 use manifest::Requirements;
 use verify::Proof;
@@ -59,6 +59,7 @@ type Answer = (StatusCode, HeaderMap, Bytes);
 struct Test {
     locket: Locket,
     logs: BTreeMap<String, log::native::Component>,
+    blobs: BTreeMap<String, blob::Component>,
     _directory: tempfile::TempDir,
 }
 
@@ -67,19 +68,7 @@ struct Test {
 struct Edge;
 
 impl Native for Edge {
-    fn name(&self) -> &str {
-        TEST
-    }
-
-    fn handle(
-        &self,
-        _: Principal,
-        _: kernel::Message,
-    ) -> BoxFuture<'static, locket::Result<kernel::Message>> {
-        Box::pin(async { Err(Error::Reject("the test exports nothing".into())) })
-    }
-
-    fn apply(&self, _: Arc<Declaration>) {}
+    const NAME: &'static str = TEST;
 }
 
 /// Returns the directory of the example `name`.
@@ -126,14 +115,6 @@ fn settings() -> notifier::Settings {
     }
 }
 
-/// Returns the milliseconds since the Unix epoch.
-fn now() -> u64 {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    since.map_or(0, |since| {
-        u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
-    })
-}
-
 /// Returns the proof of `steps` steps of `workload`, asked for by `requester`.
 fn proved(workload: &str, steps: u32, requester: &Principal) -> Proof {
     Proof {
@@ -148,18 +129,11 @@ fn proved(workload: &str, steps: u32, requester: &Principal) -> Proof {
 /// stated.
 async fn built(collect: Option<Duration>) -> Test {
     let directory = tempfile::tempdir().expect("a temporary directory");
-    let logs: BTreeMap<String, log::native::Component> = HOSTS
-        .iter()
-        .map(|&host| {
-            let log = log::native::Component::new(host, directory.path().join(host), now);
-            (host.to_owned(), log)
-        })
-        .collect();
+    let natives = collect.map_or_else(Natives::default, Natives::sweeping);
     let mut builder = Locket::builder().seed(10);
     for host in HOSTS {
         builder = builder.host(host);
     }
-    let (made, held) = (logs.clone(), logs.clone());
     let edge = World {
         imports: vec![HTTP_HANDLER.into()],
         exports: Vec::new(),
@@ -169,13 +143,9 @@ async fn built(collect: Option<Duration>) -> Test {
         (Proof::TOPIC.to_owned(), read()),
         (Message::TOPIC.to_owned(), read()),
     ]);
-    builder = builder
-        .stores(&[STORE])
-        .native(&HOSTS, native::log(), move |host: &str| made[host].clone())
-        .native(&HOSTS, native::blob(), move |host: &str| {
-            blob::Component::new(host, held[host].log())
-        })
-        .native(&[EDGE], edge, |_: &str| Edge)
+    builder = natives
+        .add(builder.stores(&[STORE]), &HOSTS, directory.path())
+        .native(&[EDGE], edge, |_, _| Edge)
         .edit(TEST, move |test| test.grants.topics = reads);
     for (name, host) in [("site", EDGE), ("prover", WORKER), ("notifier", WORKER)] {
         let requirements = requirements(name);
@@ -204,14 +174,12 @@ async fn built(collect: Option<Duration>) -> Test {
                 ),
             ]);
         });
-    if let Some(every) = collect {
-        builder = builder.collect(every);
-    }
     let locket = builder.build().await;
     within(60, locket.running()).await;
     Test {
         locket,
-        logs,
+        logs: natives.logs(),
+        blobs: natives.blobs(),
         _directory: directory,
     }
 }
@@ -358,12 +326,8 @@ impl Test {
 
     /// Returns whether the store of `host` holds the blob `hash` whole.
     async fn holds(&self, host: &str, hash: Hash) -> bool {
-        let store = self.locket.host(host).store().expect("the kernel runs");
-        let status = store
-            .blobs()
-            .status(iroh_blobs::Hash::from_bytes(hash.0))
-            .await;
-        matches!(status, Ok(BlobStatus::Complete { .. }))
+        let holds = self.blobs[host].holds(hash).await;
+        holds.expect("the store answers")
     }
 
     /// Waits until the store of `host` holds the blob `hash` whole.
@@ -376,9 +340,8 @@ impl Test {
     /// second deletes what they held.
     async fn lapsed(&self, host: &str) {
         tokio::time::advance(Duration::from_secs(24 * 60 * 60 + 1)).await;
-        let store = self.locket.host(host).store().expect("the kernel runs");
-        within(60, store.swept()).await;
-        within(60, store.swept()).await;
+        within(60, self.blobs[host].swept()).await;
+        within(60, self.blobs[host].swept()).await;
     }
 }
 

@@ -1,37 +1,17 @@
-//! `locket:keyvalue` over the log, defined for one importer: a bucket is a topic, read as each
-//! key's newest event. `set` and `delete` append an event, `swap` appends one only while the
-//! key's newest event is the one its CAS read, and `increment` holds postcard of an `s64`.
+//! `locket:keyvalue` over the log, as bindgen links it for one importer: a bucket is a topic,
+//! read as each key's newest event. `set` and `delete` append an event, `swap` appends one only
+//! while the key's newest event is the one its CAS read, and `increment` holds postcard of an
+//! `s64`.
 
-use std::sync::Arc;
-
-use kernel::State;
-use locket::declaration::Use;
-use locket::interface::{KEYVALUE_ATOMICS, KEYVALUE_BATCH, KEYVALUE_STORE};
-use wasmtime::component::{
-    Accessor, ComponentNamedList, Lift, Linker, LinkerInstance, Lower, Resource, ResourceType,
-};
-
-use super::bindings::locket::keyvalue::{atomics, store};
+use kernel::bindings::Bucket;
+use kernel::bindings::keyvalue::store::{self, KeyResponse};
 use locket::Topic;
+use locket::declaration::Use;
+use wasmtime::component::{Accessor, Resource};
 
-use super::{Access, PAGE, drop_held};
+use super::bindings::locket::keyvalue::{atomics, batch};
+use super::{Access, PAGE, Served, View};
 use crate::{Error, Event, Put, When};
-
-/// A bucket: the topic it is.
-#[allow(
-    unreachable_pub,
-    reason = "bindgen re-exports the resource types it is given"
-)]
-pub struct Bucket {
-    topic: Topic,
-}
-
-impl Bucket {
-    /// Returns the bucket of `topic`.
-    pub(crate) fn new(topic: Topic) -> Bucket {
-        Bucket { topic }
-    }
-}
 
 /// A CAS: its key, the key's topic, and the key's newest event as it was read.
 #[allow(
@@ -45,260 +25,235 @@ pub struct Cas {
 }
 
 /// What a function of `locket:keyvalue` answers: a value, or the package's `error`.
-type Answer<T> = wasmtime::Result<(Result<T, store::Error>,)>;
+type Answer<T> = wasmtime::Result<Result<T, store::Error>>;
 
-/// Defines `store`, `atomics` and `batch` in `linker`, each use of a bucket held to `access`'s
-/// grant and every event appended the importer's.
-///
-/// # Errors
-///
-/// Returns wasmtime's error where an interface is defined already.
-pub(crate) fn define(linker: &mut Linker<State>, access: &Access) -> wasmtime::Result<()> {
-    store(linker, access)?;
-    atomics(linker, access)?;
-    batch(linker, access)
+impl store::Host for View<'_> {}
+
+impl store::HostBucket for View<'_> {
+    fn drop(&mut self, bucket: Resource<Bucket>) -> wasmtime::Result<()> {
+        self.table.delete(bucket)?;
+        Ok(())
+    }
 }
 
-/// Defines `store`: `open`, and the bucket's methods.
-fn store(linker: &mut Linker<State>, access: &Access) -> wasmtime::Result<()> {
-    let mut instance = linker.instance(KEYVALUE_STORE)?;
-    instance.resource(
-        "bucket",
-        ResourceType::host::<Bucket>(),
-        drop_held::<Bucket>,
-    )?;
-    instance.func_wrap_concurrent(
-        "open",
-        |accessor: &Accessor<State>, (identifier,): (String,)| {
-            Box::pin(async move {
-                let Ok(topic) = identifier.parse::<Topic>() else {
-                    return Ok((Err(store::Error::NoSuchStore),));
-                };
-                let bucket = accessor.with(|mut store| store.get().table().push(Bucket { topic }));
-                Ok((Ok(bucket?),))
-            })
-        },
-    )?;
-    on_bucket(
-        &mut instance,
-        "[method]bucket.get",
-        access,
-        Use::Read,
-        |access, topic, key: String| async move { value(&access, &topic, &key).await.map_err(refused) },
-    )?;
-    let held = access.clone();
-    instance.func_wrap_concurrent(
-        "[method]bucket.set",
-        move |accessor: &Accessor<State>,
-              (bucket, key, value): (Resource<Bucket>, String, Vec<u8>)| {
-            let access = held.clone();
-            Box::pin(async move {
-                let topic = match reach(accessor, &bucket, &access, Use::Produce)? {
-                    Ok(topic) => topic,
-                    Err(error) => return Ok((Err(error),)),
-                };
-                let puts = vec![put(&topic, key, Some(value), None)];
-                Ok((access.append(puts).await.map(drop).map_err(refused),))
-            })
-        },
-    )?;
-    on_bucket(
-        &mut instance,
-        "[method]bucket.delete",
-        access,
-        Use::Produce,
-        |access, topic, key: String| async move {
-            remove(&access, &topic, vec![key]).await.map_err(refused)
-        },
-    )?;
-    on_bucket(
-        &mut instance,
-        "[method]bucket.exists",
-        access,
-        Use::Read,
-        |access, topic, key: String| async move {
-            let value = value(&access, &topic, &key).await;
-            value.map(|value| value.is_some()).map_err(refused)
-        },
-    )?;
-    // A page of the keys that hold a value, after the cursor: the last key of a full page is the
-    // next page's cursor.
-    on_bucket(
-        &mut instance,
-        "[method]bucket.list-keys",
-        access,
-        Use::Read,
-        |access, topic, cursor: Option<String>| async move {
-            let keys = access
-                .log
-                .keys(&access.author, &topic, cursor.as_deref(), PAGE);
-            keys.await.map_err(refused).map(|keys| store::KeyResponse {
-                cursor: keys.last().filter(|_| keys.len() == PAGE).cloned(),
-                keys,
-            })
-        },
-    )
+impl<T> store::HostWithStore<T> for Served {
+    async fn open(accessor: &Accessor<T, Self>, identifier: String) -> Answer<Resource<Bucket>> {
+        let Ok(topic) = identifier.parse::<Topic>() else {
+            return Ok(Err(store::Error::NoSuchStore));
+        };
+        let bucket = accessor.with(|mut access| access.get().table.push(Bucket { topic }))?;
+        Ok(Ok(bucket))
+    }
 }
 
-/// Defines `atomics`: the CAS, `increment` and `swap`.
-fn atomics(linker: &mut Linker<State>, access: &Access) -> wasmtime::Result<()> {
-    let mut instance = linker.instance(KEYVALUE_ATOMICS)?;
-    instance.resource("cas", ResourceType::host::<Cas>(), drop_held::<Cas>)?;
-    let held = access.clone();
-    instance.func_wrap_concurrent(
-        "[static]cas.new",
-        move |accessor: &Accessor<State>, (bucket, key): (Resource<Bucket>, String)| {
-            let access = held.clone();
-            Box::pin(async move {
-                let topic = match reach(accessor, &bucket, &access, Use::Read)? {
-                    Ok(topic) => topic,
-                    Err(error) => return Ok((Err(error),)),
-                };
-                let read = match access.newest(&topic, &key).await {
-                    Ok(read) => read,
-                    Err(error) => return Ok((Err(refused(error)),)),
-                };
-                let cas = Cas { topic, key, read };
-                let cas = accessor.with(|mut store| store.get().table().push(cas))?;
-                Ok((Ok(cas),))
-            })
-        },
-    )?;
-    instance.func_wrap_concurrent(
-        "[method]cas.current",
-        |accessor: &Accessor<State>, (cas,): (Resource<Cas>,)| {
-            Box::pin(async move {
-                accessor.with(|mut store| -> Answer<Option<Vec<u8>>> {
-                    let cas = store.get().table().get(&cas)?;
-                    Ok((Ok(cas.read.as_ref().and_then(|event| event.value.clone())),))
-                })
-            })
-        },
-    )?;
-    let held = access.clone();
-    instance.func_wrap_concurrent(
-        "increment",
-        move |accessor: &Accessor<State>, (bucket, key, delta): (Resource<Bucket>, String, i64)| {
-            let access = held.clone();
-            Box::pin(async move {
-                let topic = match reach(accessor, &bucket, &access, Use::Produce)? {
-                    Ok(topic) => topic,
-                    Err(error) => return Ok((Err(error),)),
-                };
-                Ok((increment(&access, &topic, key, delta).await,))
-            })
-        },
-    )?;
-    let held = access.clone();
-    instance.func_wrap_concurrent(
-        "swap",
-        move |accessor: &Accessor<State>, (cas, value): (Resource<Cas>, Vec<u8>)| {
-            let access = held.clone();
-            Box::pin(async move {
-                let cas = accessor.with(|mut store| store.get().table().delete(cas))?;
-                let swapped = swap(&access, cas, value).await;
-                let swapped = match swapped {
-                    Ok(()) => Ok(()),
-                    Err(Swapped::Store(error)) => Err(atomics::CasError::StoreError(error)),
-                    Err(Swapped::Changed(cas)) => {
-                        let cas = accessor.with(|mut store| store.get().table().push(*cas))?;
-                        Err(atomics::CasError::CasFailed(cas))
-                    }
-                };
-                Ok((swapped,))
-            })
-        },
-    )
+impl<T> store::HostBucketWithStore<T> for Served {
+    async fn get(
+        accessor: &Accessor<T, Self>,
+        bucket: Resource<Bucket>,
+        key: String,
+    ) -> Answer<Option<Vec<u8>>> {
+        let (access, topic) = match reach(accessor, &bucket, Use::Read)? {
+            Ok(reached) => reached,
+            Err(error) => return Ok(Err(error)),
+        };
+        Ok(value(&access, &topic, &key).await.map_err(refused))
+    }
+
+    async fn set(
+        accessor: &Accessor<T, Self>,
+        bucket: Resource<Bucket>,
+        key: String,
+        value: Vec<u8>,
+    ) -> Answer<()> {
+        let (access, topic) = match reach(accessor, &bucket, Use::Produce)? {
+            Ok(reached) => reached,
+            Err(error) => return Ok(Err(error)),
+        };
+        let puts = vec![put(&topic, key, Some(value), None)];
+        Ok(access.append(puts).await.map(drop).map_err(refused))
+    }
+
+    async fn delete(
+        accessor: &Accessor<T, Self>,
+        bucket: Resource<Bucket>,
+        key: String,
+    ) -> Answer<()> {
+        let (access, topic) = match reach(accessor, &bucket, Use::Produce)? {
+            Ok(reached) => reached,
+            Err(error) => return Ok(Err(error)),
+        };
+        Ok(remove(&access, &topic, vec![key]).await.map_err(refused))
+    }
+
+    async fn exists(
+        accessor: &Accessor<T, Self>,
+        bucket: Resource<Bucket>,
+        key: String,
+    ) -> Answer<bool> {
+        let (access, topic) = match reach(accessor, &bucket, Use::Read)? {
+            Ok(reached) => reached,
+            Err(error) => return Ok(Err(error)),
+        };
+        let value = value(&access, &topic, &key).await;
+        Ok(value.map(|value| value.is_some()).map_err(refused))
+    }
+
+    /// A page of the keys that hold a value, after the cursor: the last key of a full page is
+    /// the next page's cursor.
+    async fn list_keys(
+        accessor: &Accessor<T, Self>,
+        bucket: Resource<Bucket>,
+        cursor: Option<String>,
+    ) -> Answer<KeyResponse> {
+        let (access, topic) = match reach(accessor, &bucket, Use::Read)? {
+            Ok(reached) => reached,
+            Err(error) => return Ok(Err(error)),
+        };
+        let keys = access
+            .log
+            .keys(&access.author, &topic, cursor.as_deref(), PAGE)
+            .await;
+        Ok(keys.map_err(refused).map(|keys| KeyResponse {
+            cursor: keys.last().filter(|_| keys.len() == PAGE).cloned(),
+            keys,
+        }))
+    }
 }
 
-/// Defines `batch`: many keys of a bucket at once.
-fn batch(linker: &mut Linker<State>, access: &Access) -> wasmtime::Result<()> {
-    let mut instance = linker.instance(KEYVALUE_BATCH)?;
-    on_bucket(
-        &mut instance,
-        "get-many",
-        access,
-        Use::Read,
-        |access, topic, keys: Vec<String>| async move {
-            let mut values = Vec::with_capacity(keys.len());
-            for key in keys {
-                let value = value(&access, &topic, &key).await.map_err(refused)?;
-                values.push((key, value));
+impl atomics::Host for View<'_> {}
+
+impl atomics::HostCas for View<'_> {
+    fn drop(&mut self, cas: Resource<Cas>) -> wasmtime::Result<()> {
+        self.table.delete(cas)?;
+        Ok(())
+    }
+}
+
+impl<T> atomics::HostCasWithStore<T> for Served {
+    async fn new(
+        accessor: &Accessor<T, Self>,
+        bucket: Resource<Bucket>,
+        key: String,
+    ) -> Answer<Resource<Cas>> {
+        let (access, topic) = match reach(accessor, &bucket, Use::Read)? {
+            Ok(reached) => reached,
+            Err(error) => return Ok(Err(error)),
+        };
+        let read = match access.newest(&topic, &key).await {
+            Ok(read) => read,
+            Err(error) => return Ok(Err(refused(error))),
+        };
+        let cas = Cas { topic, key, read };
+        let cas = accessor.with(|mut access| access.get().table.push(cas))?;
+        Ok(Ok(cas))
+    }
+
+    async fn current(accessor: &Accessor<T, Self>, cas: Resource<Cas>) -> Answer<Option<Vec<u8>>> {
+        accessor.with(|mut access| {
+            let cas = access.get().table.get(&cas)?;
+            Ok(Ok(cas.read.as_ref().and_then(|event| event.value.clone())))
+        })
+    }
+}
+
+impl<T> atomics::HostWithStore<T> for Served {
+    async fn increment(
+        accessor: &Accessor<T, Self>,
+        bucket: Resource<Bucket>,
+        key: String,
+        delta: i64,
+    ) -> Answer<i64> {
+        let (access, topic) = match reach(accessor, &bucket, Use::Produce)? {
+            Ok(reached) => reached,
+            Err(error) => return Ok(Err(error)),
+        };
+        Ok(increment(&access, &topic, key, delta).await)
+    }
+
+    async fn swap(
+        accessor: &Accessor<T, Self>,
+        cas: Resource<Cas>,
+        value: Vec<u8>,
+    ) -> wasmtime::Result<Result<(), atomics::CasError>> {
+        let (access, cas) = accessor.with(|mut access| -> wasmtime::Result<_> {
+            let view = access.get();
+            Ok((view.access.clone(), view.table.delete(cas)?))
+        })?;
+        match swap(&access, cas, value).await {
+            Ok(()) => Ok(Ok(())),
+            Err(Swapped::Store(error)) => Ok(Err(atomics::CasError::StoreError(error))),
+            Err(Swapped::Changed(cas)) => {
+                let cas = accessor.with(|mut access| access.get().table.push(*cas))?;
+                Ok(Err(atomics::CasError::CasFailed(cas)))
             }
-            Ok(values)
-        },
-    )?;
-    // Every value is appended in one batch.
-    on_bucket(
-        &mut instance,
-        "set-many",
-        access,
-        Use::Produce,
-        |access, topic, key_values: Vec<(String, Vec<u8>)>| async move {
-            let puts = key_values.into_iter();
-            let puts = puts.map(|(key, value)| put(&topic, key, Some(value), None));
-            access
-                .append(puts.collect())
-                .await
-                .map(drop)
-                .map_err(refused)
-        },
-    )?;
-    on_bucket(
-        &mut instance,
-        "delete-many",
-        access,
-        Use::Produce,
-        |access, topic, keys: Vec<String>| async move {
-            remove(&access, &topic, keys).await.map_err(refused)
-        },
-    )
+        }
+    }
 }
 
-/// Defines `name`, a function of a bucket and one parameter, as `run` of the bucket's topic,
-/// where `access`'s grant lets the importer use the topic as `how`.
-fn on_bucket<A, R, F, Run>(
-    instance: &mut LinkerInstance<'_, State>,
-    name: &str,
-    access: &Access,
-    how: Use,
-    run: F,
-) -> wasmtime::Result<()>
-where
-    A: Send + 'static,
-    (Resource<Bucket>, A): ComponentNamedList + Lift + 'static,
-    (Result<R, store::Error>,): ComponentNamedList + Lower + 'static,
-    F: Fn(Access, Topic, A) -> Run + Send + Sync + 'static,
-    Run: Future<Output = Result<R, store::Error>> + Send + 'static,
-{
-    let (access, run) = (access.clone(), Arc::new(run));
-    instance.func_wrap_concurrent(
-        name,
-        move |accessor: &Accessor<State>, (bucket, argument): (Resource<Bucket>, A)| {
-            let (access, run) = (access.clone(), run.clone());
-            Box::pin(async move {
-                let topic = match reach(accessor, &bucket, &access, how)? {
-                    Ok(topic) => topic,
-                    Err(error) => return Ok((Err(error),)),
-                };
-                Ok((run(access, topic, argument).await,))
-            })
-        },
-    )
+impl batch::Host for View<'_> {}
+
+impl<T> batch::HostWithStore<T> for Served {
+    async fn get_many(
+        accessor: &Accessor<T, Self>,
+        bucket: Resource<Bucket>,
+        keys: Vec<String>,
+    ) -> Answer<Vec<(String, Option<Vec<u8>>)>> {
+        let (access, topic) = match reach(accessor, &bucket, Use::Read)? {
+            Ok(reached) => reached,
+            Err(error) => return Ok(Err(error)),
+        };
+        let mut values = Vec::with_capacity(keys.len());
+        for key in keys {
+            match value(&access, &topic, &key).await {
+                Ok(value) => values.push((key, value)),
+                Err(error) => return Ok(Err(refused(error))),
+            }
+        }
+        Ok(Ok(values))
+    }
+
+    /// Appends every value in one batch.
+    async fn set_many(
+        accessor: &Accessor<T, Self>,
+        bucket: Resource<Bucket>,
+        key_values: Vec<(String, Vec<u8>)>,
+    ) -> Answer<()> {
+        let (access, topic) = match reach(accessor, &bucket, Use::Produce)? {
+            Ok(reached) => reached,
+            Err(error) => return Ok(Err(error)),
+        };
+        let puts = key_values.into_iter();
+        let puts = puts.map(|(key, value)| put(&topic, key, Some(value), None));
+        let appended = access.append(puts.collect()).await;
+        Ok(appended.map(drop).map_err(refused))
+    }
+
+    async fn delete_many(
+        accessor: &Accessor<T, Self>,
+        bucket: Resource<Bucket>,
+        keys: Vec<String>,
+    ) -> Answer<()> {
+        let (access, topic) = match reach(accessor, &bucket, Use::Produce)? {
+            Ok(reached) => reached,
+            Err(error) => return Ok(Err(error)),
+        };
+        Ok(remove(&access, &topic, keys).await.map_err(refused))
+    }
 }
 
-/// Returns the topic of `bucket`, where `access`'s grant lets the importer use it as `how`.
-fn reach(
-    accessor: &Accessor<State>,
+/// Returns what the importer reaches and the topic of `bucket`, where the importer's grant lets
+/// it use the topic as `how`.
+fn reach<T>(
+    accessor: &Accessor<T, Served>,
     bucket: &Resource<Bucket>,
-    access: &Access,
     how: Use,
-) -> wasmtime::Result<Result<Topic, store::Error>> {
-    let topic = accessor.with(|mut store| -> wasmtime::Result<Topic> {
-        Ok(store.get().table().get(bucket)?.topic.clone())
+) -> wasmtime::Result<Result<(Access, Topic), store::Error>> {
+    let (access, topic) = accessor.with(|mut access| -> wasmtime::Result<_> {
+        let view = access.get();
+        Ok((view.access.clone(), view.table.get(bucket)?.topic.clone()))
     })?;
     if access.uses(&topic, how) {
-        Ok(Ok(topic))
+        Ok(Ok((access, topic)))
     } else {
         Ok(Err(store::Error::AccessDenied))
     }

@@ -1,44 +1,97 @@
-//! The types of `locket:component` and `locket:proc` as wasmtime's bindgen generates them, and
-//! the conversions between the `error` of `locket:component/types` and [`locket::Error`].
+//! The interfaces the kernel and its native components share, as wasmtime's bindgen generates
+//! them: `locket:component`'s `error`, `locket:proc`, and the resources of `locket:keyvalue/store`
+//! and `locket:messaging/types`, which the kernel mints where it tells a watcher or hands a
+//! consumer ([`Kernel::tell`](crate::Kernel::tell), [`Kernel::hand`](crate::Kernel::hand)), and
+//! `log` serves.
+//!
+//! A native component's bindgen of an interface that uses these names them in its `with`:
+//! `"locket:keyvalue/store": kernel::bindings::keyvalue::store`.
+
+use locket::Topic;
 
 #[allow(
     unreachable_pub,
     missing_docs,
     missing_debug_implementations,
     dead_code,
-    clippy::all
+    clippy::all,
+    reason = "bindgen generates the items and documents what the WIT documents"
 )]
 mod generated {
     wasmtime::component::bindgen!({
-        path: ["../locket/wit/component.wit", "../locket/wit/proc.wit"],
+        path: [
+            "../locket/wit/component.wit",
+            "../locket/wit/proc.wit",
+            "../locket/wit/keyvalue",
+            "../locket/wit/messaging",
+        ],
         inline: "
             package local:kernel;
 
             world kernel {
                 import locket:proc/proc@1.0.0;
+                import locket:keyvalue/store@0.1.0;
+                import locket:messaging/types@0.1.0;
+                export locket:keyvalue/watcher@0.1.0;
+                export locket:messaging/incoming-handler@0.1.0;
             }
         ",
-        imports: { default: store | trappable },
+        imports: { default: trappable },
+        with: {
+            "locket:keyvalue/store.bucket": crate::bindings::Bucket,
+            "locket:messaging/types.client": crate::bindings::Client,
+            "locket:messaging/types.message": crate::bindings::Message,
+        },
     });
 }
 
-pub(crate) use generated::locket::component::types::Error;
-pub(crate) use generated::locket::proc::proc::Command;
+pub use generated::exports::locket::keyvalue::watcher;
+pub use generated::exports::locket::messaging::incoming_handler;
+pub use generated::locket::component;
+pub use generated::locket::keyvalue;
+pub use generated::locket::messaging;
+pub use generated::locket::proc;
 
-impl From<locket::Error> for Error {
-    fn from(error: locket::Error) -> Error {
+/// `locket:keyvalue/store`'s `bucket`: the topic it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bucket {
+    /// The topic.
+    pub topic: Topic,
+}
+
+/// `locket:messaging/types`'s `client`: a connection to the log, the one service a client
+/// connects to whatever its name.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Client;
+
+/// `locket:messaging/types`'s `message`: the topic it was received on, its data, and what
+/// describes it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Message {
+    /// The topic it was received on.
+    pub topic: Option<String>,
+    /// Its data.
+    pub data: Vec<u8>,
+    /// Its media type.
+    pub content_type: Option<String>,
+    /// What describes it, each a key and a value.
+    pub metadata: Option<Vec<(String, String)>>,
+}
+
+impl From<locket::Error> for component::types::Error {
+    fn from(error: locket::Error) -> component::types::Error {
         match error {
-            locket::Error::Retry(reason) => Error::Retry(reason),
-            locket::Error::Reject(reason) => Error::Reject(reason),
+            locket::Error::Retry(reason) => component::types::Error::Retry(reason),
+            locket::Error::Reject(reason) => component::types::Error::Reject(reason),
         }
     }
 }
 
-impl From<Error> for locket::Error {
-    fn from(error: Error) -> locket::Error {
+impl From<component::types::Error> for locket::Error {
+    fn from(error: component::types::Error) -> locket::Error {
         match error {
-            Error::Retry(reason) => locket::Error::Retry(reason),
-            Error::Reject(reason) => locket::Error::Reject(reason),
+            component::types::Error::Retry(reason) => locket::Error::Retry(reason),
+            component::types::Error::Reject(reason) => locket::Error::Reject(reason),
         }
     }
 }

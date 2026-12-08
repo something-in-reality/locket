@@ -16,14 +16,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use expect_test::expect;
-use futures::future::BoxFuture;
 use http::{Method, StatusCode};
 use kernel::test::Locket;
-use kernel::{Message, Native};
-use locket::declaration::{Declaration, Platform, Setting, World};
+use kernel::{Function, Native};
+use locket::Error;
+use locket::declaration::{Platform, Setting, World};
 use locket::interface::{BUCKET, DNS, MACHINE};
 use locket::provider::{Change, Kind, Machine, Outcome, Ports, Record};
-use locket::{Error, Principal};
 use manifest::Requirements;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -67,15 +66,7 @@ const IMAGE: &str = "aarch64-linux.raw.zst";
 struct Command;
 
 impl Native for Command {
-    fn name(&self) -> &str {
-        TEST
-    }
-
-    fn handle(&self, _: Principal, _: Message) -> BoxFuture<'static, locket::Result<Message>> {
-        Box::pin(async { Err(Error::Reject("the test exports nothing".into())) })
-    }
-
-    fn apply(&self, _: Arc<Declaration>) {}
+    const NAME: &'static str = TEST;
 }
 
 /// Returns the directory of the component `name`.
@@ -128,7 +119,7 @@ async fn built(names: &[&str]) -> Test {
         Locket::builder()
             .seed(16)
             .host(OPERATOR)
-            .native(&[OPERATOR], world, |_: &str| Command);
+            .native(&[OPERATOR], world, |_, _| Command);
     for host in requirements(CLOUDFLARE).grants.http {
         let account = cloudflare.clone();
         builder = builder.vendor(&host, move |request| {
@@ -211,15 +202,19 @@ impl Test {
         function: &str,
         params: &P,
     ) -> Result<R, Error> {
-        let target = self
+        let function = Function {
+            component,
+            interface,
+            name: function,
+        };
+        let response = self
             .locket
             .host(OPERATOR)
-            .export(TEST, component, interface, None);
-        let target = target.expect("the declaration states the provider");
-        let response = within(600, target.call(function, Message::of(params))).await;
+            .call::<_, Result<R, Error>>(TEST, function, None, params);
+        let response = within(600, response).await;
         let response =
             response.unwrap_or_else(|error| panic!("`{component}` does not answer: {error}"));
-        locket::decode::<Result<R, Error>>(&response.bytes).expect("the answer decodes")
+        response.value
     }
 
     /// Returns `component`'s plan of `stated`, of `interface`.

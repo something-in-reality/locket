@@ -18,7 +18,7 @@ use identity::{Credential, Host, Report};
 use kernel::proc::System;
 use kernel::wire::Iroh;
 use kernel::{Directories, Kernel};
-use locket::Name;
+use locket::{Name, native};
 use locket_cli::files::{self, Files};
 use locket_cli::{Command, Exit, Machine, Options, Release, host, key, new, update};
 use tokio::signal::unix::{SignalKind, signal};
@@ -265,6 +265,7 @@ fn release() -> Result<Release> {
 fn command(locket: &Locket) -> Result<Command> {
     let state = state()?;
     let machine = Machine {
+        room: blob::Room::Disk(state.join(native::BLOB)),
         directories: Directories {
             root: "/".into(),
             state,
@@ -323,7 +324,6 @@ async fn kernel(credential: &Path, state: PathBuf, components: &Path) -> Result<
         .init();
     let credential = Credential::<Host>::read(credential)
         .with_context(|| format!("failed to read the credential `{}`", credential.display()))?;
-    let host = credential.names().host.clone();
     let keys = ssh::Keys::from(credential.seed());
     let wire = Iroh::bind(credential.seed().endpoint_key())
         .await
@@ -333,13 +333,17 @@ async fn kernel(credential: &Path, state: PathBuf, components: &Path) -> Result<
         state,
     };
     let builder = Kernel::host(credential, wire, directories.clone());
-    let (builder, _) = host::natives(builder, &host, &keys, &directories, Arc::new(System))
-        .context("failed to write `ssh`'s files")?;
-    let kernel = builder
-        .release(components)
-        .start()
-        .await
-        .context("failed to start the kernel")?;
+    let room = blob::Room::Disk(directories.state.join(native::BLOB));
+    let (builder, _) = host::natives(
+        builder,
+        &keys,
+        &directories,
+        room,
+        Arc::new(System),
+        components,
+    )
+    .await?;
+    let kernel = builder.start().context("failed to start the kernel")?;
     let mut terminate = signal(SignalKind::terminate()).context("failed to watch for SIGTERM")?;
     tokio::select! {
         interrupted = tokio::signal::ctrl_c() => interrupted.context("failed to watch for SIGINT")?,

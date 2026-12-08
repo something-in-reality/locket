@@ -15,6 +15,7 @@ pub struct Session;
 
 impl Request for Session {
     const INTERFACE: &'static str = "locket:ssh/ssh@1.0.0";
+    const FUNCTION: &'static str = "open";
     type Response = ();
 }
 

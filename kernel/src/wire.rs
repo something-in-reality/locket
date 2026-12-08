@@ -11,18 +11,18 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use bytes::Bytes;
-use futures::future::BoxFuture;
-use futures::{StreamExt as _, stream};
+use futures::future::{BoxFuture, Shared};
+use futures::{FutureExt as _, StreamExt as _, stream};
 use identity::{EndpointId, SecretKey};
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
-use locket::{Error, Result};
+use locket::{Error, Name, Result};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::oneshot;
 
 use crate::inner::Inner;
-use crate::link::{Message, Pipe};
+use crate::{Message, Pipe};
 
 /// Joins a kernel to the others.
 pub trait Wire: Send + Sync + 'static {
@@ -43,8 +43,8 @@ pub trait Wire: Send + Sync + 'static {
         &self,
         peer: EndpointId,
         request: Request,
-        message: Message,
-    ) -> BoxFuture<'static, Result<Message>>;
+        message: Message<Vec<u8>>,
+    ) -> BoxFuture<'static, Result<Message<Vec<u8>>>>;
 
     /// Opens a stream of iroh-blobs' protocol to the kernel `peer`.
     ///
@@ -58,9 +58,9 @@ pub trait Wire: Send + Sync + 'static {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
     /// The component that sends it, on the sending kernel's host.
-    pub sender: String,
+    pub sender: Name,
     /// The component it is for.
-    pub target: String,
+    pub target: Name,
     /// The interface of the target's it calls, as a world names it.
     pub interface: String,
     /// The function of the interface it calls.
@@ -120,8 +120,8 @@ impl Inbound {
         &self,
         peer: EndpointId,
         request: Request,
-        message: Message,
-    ) -> Result<Message> {
+        message: Message<Vec<u8>>,
+    ) -> Result<Message<Vec<u8>>> {
         match self.0.upgrade() {
             Some(inner) => inner.inbound(peer, request, message).await,
             None => Err(Error::Retry("kernel stopped".into())),
@@ -158,7 +158,8 @@ const NAME: usize = 12;
 pub struct Iroh {
     endpoint: iroh::Endpoint,
     router: Mutex<Option<Router>>,
-    peers: Arc<tokio::sync::Mutex<HashMap<EndpointId, Arc<Peer>>>>,
+    /// The connection to each peer, or its connecting, which the requests to the peer share.
+    peers: Mutex<HashMap<EndpointId, Connecting>>,
     blobs: Arc<Mutex<HashMap<EndpointId, Connection>>>,
     next: Arc<AtomicU64>,
 }
@@ -188,7 +189,7 @@ impl Iroh {
         Iroh {
             endpoint,
             router: Mutex::default(),
-            peers: Arc::default(),
+            peers: Mutex::default(),
             blobs: Arc::default(),
             next: Arc::default(),
         }
@@ -217,8 +218,8 @@ impl Wire for Iroh {
         &self,
         peer: EndpointId,
         request: Request,
-        message: Message,
-    ) -> BoxFuture<'static, Result<Message>> {
+        message: Message<Vec<u8>>,
+    ) -> BoxFuture<'static, Result<Message<Vec<u8>>>> {
         let connecting = self.peer(peer);
         let next = self.next.clone();
         Box::pin(async move {
@@ -230,7 +231,7 @@ impl Wire for Iroh {
             let head = Head {
                 id,
                 request,
-                bytes: message.bytes,
+                bytes: message.value,
                 streams: count(&message.streams)?,
             };
             send.write_all(&locket::encode(&head))
@@ -247,7 +248,7 @@ impl Wire for Iroh {
                 .map(|index| connection.streams.expect(id, index))
                 .collect();
             Ok(Message {
-                bytes: answer.bytes,
+                value: answer.bytes,
                 streams,
             })
         })
@@ -272,27 +273,38 @@ impl Wire for Iroh {
     }
 }
 
+/// A connection to a peer, as the requests to it share it: connecting, connected, or failed.
+type Connecting = Shared<BoxFuture<'static, Result<Arc<Peer>>>>;
+
 impl Iroh {
-    /// Returns the connection to `id`, connecting where none is open.
-    fn peer(&self, id: EndpointId) -> impl Future<Output = Result<Arc<Peer>>> + Send + use<> {
-        let (endpoint, peers) = (self.endpoint.clone(), self.peers.clone());
-        async move {
-            let mut peers = peers.lock().await;
-            if let Some(peer) = peers.get(&id)
-                && peer.connection.close_reason().is_none()
-            {
-                return Ok(peer.clone());
+    /// Returns the connection to `id`: the one open or connecting, or a new one where none is
+    /// open and the last failed.
+    fn peer(&self, id: EndpointId) -> Connecting {
+        let mut peers = lock(&self.peers);
+        if let Some(connecting) = peers.get(&id) {
+            let open = match connecting.peek() {
+                None => true,
+                Some(Ok(peer)) => peer.connection.close_reason().is_none(),
+                Some(Err(_)) => false,
+            };
+            if open {
+                return connecting.clone();
             }
+        }
+        let endpoint = self.endpoint.clone();
+        let connecting = async move {
             let connection = endpoint.connect(id, ALPN).await;
             let connection = connection.map_err(|error| unreachable(id, &error))?;
             let streams = Streams::accept(connection.clone());
-            let peer = Arc::new(Peer {
+            Ok(Arc::new(Peer {
                 connection,
                 streams,
-            });
-            peers.insert(id, peer.clone());
-            Ok(peer)
+            }))
         }
+        .boxed()
+        .shared();
+        peers.insert(id, connecting.clone());
+        connecting
     }
 }
 
@@ -373,7 +385,7 @@ async fn answer(
                 .map(|index| streams.expect(id, index))
                 .collect();
             let message = Message {
-                bytes: head.bytes,
+                value: head.bytes,
                 streams: pipes,
             };
             let answered = inbound
@@ -382,7 +394,7 @@ async fn answer(
             match answered.and_then(|message| Ok((count(&message.streams)?, message))) {
                 Ok((count, message)) => {
                     let answer = Answer {
-                        bytes: message.bytes,
+                        bytes: message.value,
                         streams: count,
                     };
                     (Ok(answer), Some((id, message.streams)))

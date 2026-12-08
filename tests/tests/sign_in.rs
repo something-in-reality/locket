@@ -9,30 +9,33 @@
 //! `component.toml` states; the components are built first, by `nix/gate`, and read from
 //! `target/wasm32-wasip3/release`.
 
+mod common;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use bytes::Bytes;
-use futures::future::BoxFuture;
 use http::header::{AUTHORIZATION, CONTENT_TYPE, SET_COOKIE};
 use http::{HeaderMap, StatusCode};
 use http_body_util::{BodyExt as _, Full};
 use identity::{Locket as Level, Seed};
 use kernel::Native;
 use kernel::test::Locket;
+use locket::Event as _;
 use locket::Name;
 use locket::Topic;
 use locket::declaration::{Access, Declaration, Issuer, Setting, Signed, Use, World};
 use locket::interface::HTTP_HANDLER;
 use locket::log::DeadLetter;
 use locket::mail::Message;
-use locket::{Error, Event as _, Principal, native};
 use log::{Offset, Put};
 use manifest::Requirements;
+
+use common::Natives;
 
 /// A host at the edge.
 const EDGE: &str = "edge";
@@ -92,19 +95,7 @@ struct Test {
 struct Edge;
 
 impl Native for Edge {
-    fn name(&self) -> &str {
-        TEST
-    }
-
-    fn handle(
-        &self,
-        _: Principal,
-        _: kernel::Message,
-    ) -> BoxFuture<'static, locket::Result<kernel::Message>> {
-        Box::pin(async { Err(Error::Reject("the test exports nothing".into())) })
-    }
-
-    fn apply(&self, _: Arc<Declaration>) {}
+    const NAME: &'static str = TEST;
 }
 
 /// Returns the file of the built component `name`.
@@ -124,14 +115,6 @@ fn requirements(directory: &str) -> Requirements {
         .unwrap_or_else(|error| panic!("`{}` does not read: {error}", path.display()));
     text.parse::<Requirements>()
         .unwrap_or_else(|error| panic!("`{directory}`: {error}"))
-}
-
-/// Returns the milliseconds since the Unix epoch.
-fn now() -> u64 {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    since.map_or(0, |since| {
-        u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
-    })
 }
 
 /// Returns `text` as a name of the key's derivations.
@@ -178,14 +161,7 @@ fn vendor(sent: &Mutex<Vec<Sent>>, request: &http::Request<Bytes>) -> http::Resp
 /// Returns the running locket, `authentication` its issuer.
 async fn built() -> Test {
     let directory = tempfile::tempdir().expect("a temporary directory");
-    let logs: BTreeMap<String, log::native::Component> = HOSTS
-        .iter()
-        .map(|&host| {
-            let log = log::native::Component::new(host, directory.path().join(host), now);
-            (host.to_owned(), log)
-        })
-        .collect();
-    let (made, held) = (logs.clone(), logs.clone());
+    let natives = Natives::default();
     let edge = World {
         imports: vec![HTTP_HANDLER.into()],
         exports: Vec::new(),
@@ -198,17 +174,15 @@ async fn built() -> Test {
     ]);
     let sent = Arc::new(Mutex::new(Vec::new()));
     let recorded = sent.clone();
-    let mut builder = Locket::builder()
+    let builder = Locket::builder()
         .seed(12)
         .host(EDGE)
         .host(WEST)
         .host(STORE)
-        .stores(&[STORE])
-        .native(&HOSTS, native::log(), move |host: &str| made[host].clone())
-        .native(&HOSTS, native::blob(), move |host: &str| {
-            blob::Component::new(host, held[host].log())
-        })
-        .native(&[EDGE, WEST], edge, |_: &str| Edge)
+        .stores(&[STORE]);
+    let mut builder = natives
+        .add(builder, &HOSTS, directory.path())
+        .native(&[EDGE, WEST], edge, |_, _| Edge)
         .edit(TEST, move |test| test.grants.topics = topics)
         .vendor(resend::HOST, move |request| {
             let answer = vendor(&recorded, &request);
@@ -256,6 +230,7 @@ async fn built() -> Test {
             site.access = vec![Access::Address(ALICE.into())];
         });
     let locket = builder.build().await;
+    let logs = natives.logs();
     let mut test = Test {
         declaration: locket.declaration().clone(),
         locket,

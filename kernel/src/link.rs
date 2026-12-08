@@ -2,18 +2,14 @@
 //! type alone as a host function that hands the request to a [`Target`]; and its export's side,
 //! which calls the function the target names in the exporter's store.
 //!
-//! A request crosses as a [`Message`]: its values as postcard ([`codec`]), and a [`Pipe`] for
+//! A request crosses as a [`Message`](crate::Message): its values as postcard ([`codec`]), and a [`Pipe`](crate::Pipe) for
 //! each `stream<u8>` among them, which carries the stream's end where the value pairs the stream
 //! with its `future<result<_, error>>`. The same message carries the response back. A function of
 //! a linked interface answers `result<_, error>`, where `error` is `locket:component/types`'s: a
 //! request the target does not answer is answered with its [`Error`].
 
-use std::fmt;
-use std::pin::Pin;
 use std::sync::Arc;
 
-use bytes::Bytes;
-use futures::Stream;
 use futures::future::BoxFuture;
 use locket::Error;
 use wasmtime::component::types::{ComponentFunc, ComponentItem, Type};
@@ -22,42 +18,12 @@ use wasmtime::{Engine, bail, format_err};
 
 use crate::{codec, pipe};
 
-/// The bytes of a `stream<u8>`, in order, and how it ended: cleanly where it yields no more, and
-/// with the error it yields last otherwise.
-pub type Pipe = Pin<Box<dyn Stream<Item = Result<Bytes, Error>> + Send>>;
+/// A message whose value is the postcard of its values' tuple.
+type Message = crate::Message<Vec<u8>>;
 
-/// A request's or a response's values: their postcard, and the bytes of each stream among them,
-/// in the order the values lay them out.
-#[derive(Default)]
-pub struct Message {
-    /// The postcard of the values' tuple.
-    pub bytes: Vec<u8>,
-    /// The bytes of each stream.
-    pub streams: Vec<Pipe>,
-}
-
-impl fmt::Debug for Message {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Message")
-            .field("bytes", &self.bytes.len())
-            .field("streams", &self.streams.len())
-            .finish()
-    }
-}
-
-impl Message {
-    /// Returns the message of `value`'s postcard, with no stream.
-    pub fn of<T: serde::Serialize>(value: &T) -> Message {
-        Message {
-            bytes: locket::encode(value),
-            streams: Vec::new(),
-        }
-    }
-}
-
-/// What answers the requests of one interface: an export on this host or on another, or a native
-/// component.
-pub trait Target: Send + Sync + 'static {
+/// What answers the requests of one interface a component imports: an export on this host or on
+/// another, or a native component.
+pub(crate) trait Target: Send + Sync + 'static {
     /// Answers `request` to the function `function`.
     ///
     /// # Errors
@@ -164,9 +130,9 @@ async fn request<T: Send + 'static>(
     results: &mut [Val],
 ) -> wasmtime::Result<()> {
     let types: Vec<Type> = ty.params().map(|(_, ty)| ty).collect();
-    let mut request = Message::default();
+    let mut request = Message::from(Vec::new());
     accessor.with(|mut store| {
-        codec::encode(params, &types, &mut request.bytes, &mut |stream, end| {
+        codec::encode(params, &types, &mut request.value, &mut |stream, end| {
             request.streams.push(pipe::out_of(&mut store, stream, end)?);
             Ok(())
         })
@@ -176,7 +142,7 @@ async fn request<T: Send + 'static>(
         Ok(response) => {
             let mut pipes = response.streams.into_iter();
             let decoded = accessor.with(|mut store| {
-                codec::decode(&response.bytes, &types, &mut |ended| {
+                codec::decode(&response.value, &types, &mut |ended| {
                     let pipe = pipes
                         .next()
                         .ok_or_else(|| format_err!("a stream lacks its bytes"))?;
@@ -225,7 +191,7 @@ pub(crate) async fn serve<T: Send + 'static>(
     let types: Vec<Type> = ty.params().map(|(_, ty)| ty).collect();
     let mut pipes = request.streams.into_iter();
     let params = accessor.with(|mut store| {
-        codec::decode(&request.bytes, &types, &mut |ended| {
+        codec::decode(&request.value, &types, &mut |ended| {
             let pipe = pipes
                 .next()
                 .ok_or_else(|| format_err!("a stream lacks its bytes"))?;
@@ -243,9 +209,9 @@ pub(crate) async fn serve<T: Send + 'static>(
     func.call_concurrent(accessor, &params, &mut results)
         .await?;
     let types: Vec<Type> = ty.results().collect();
-    let mut response = Message::default();
+    let mut response = Message::from(Vec::new());
     accessor.with(|mut store| {
-        codec::encode(&results, &types, &mut response.bytes, &mut |stream, end| {
+        codec::encode(&results, &types, &mut response.value, &mut |stream, end| {
             response
                 .streams
                 .push(pipe::out_of(&mut store, stream, end)?);

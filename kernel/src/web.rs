@@ -15,16 +15,16 @@ use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use http_body_util::{BodyExt, Full, StreamBody};
-use locket::Principal;
+use locket::{Name, Principal};
 use serde::{Deserialize, Serialize};
 use wasmtime::component::{Accessor, Linker, Resource};
 use wasmtime_wasi_http::p3::bindings::http::client::HostWithStore as _;
 use wasmtime_wasi_http::p3::bindings::http::types::{ErrorCode, Request, Response};
 use wasmtime_wasi_http::{Error, RequestOptions, WasiBody, WasiHttp, WasiHttpHooks};
 
+use crate::Message;
 use crate::inner::Inner;
 use crate::instance::Jobs;
-use crate::link::Message;
 use crate::state::State;
 
 /// A `wasi:http` request as the kernel hands it on.
@@ -62,7 +62,7 @@ struct Status {
 }
 
 /// Returns `request` as a message: its head as the values, its body as the stream.
-pub(crate) fn message_of(request: HttpRequest) -> Message {
+pub(crate) fn message_of(request: HttpRequest) -> Message<Vec<u8>> {
     let (parts, body) = request.into_parts();
     let head = Head {
         method: parts.method.to_string(),
@@ -70,7 +70,7 @@ pub(crate) fn message_of(request: HttpRequest) -> Message {
         headers: fields(&parts.headers),
     };
     Message {
-        bytes: locket::encode(&head),
+        value: locket::encode(&head),
         streams: vec![pipe(body)],
     }
 }
@@ -80,9 +80,9 @@ pub(crate) fn message_of(request: HttpRequest) -> Message {
 /// # Errors
 ///
 /// Returns [`Error::InternalError`] where it carries none.
-pub(crate) fn response_of(message: Message) -> Result<HttpResponse, Error> {
+pub(crate) fn response_of(message: Message<Vec<u8>>) -> Result<HttpResponse, Error> {
     let invalid = |error: locket::Error| Error::InternalError(Some(error.to_string()));
-    let status: Status = locket::decode(&message.bytes).map_err(invalid)?;
+    let status: Status = locket::decode(&message.value).map_err(invalid)?;
     let mut response = http::Response::new(body(message.streams));
     *response.status_mut() = StatusCode::from_u16(status.status).unwrap_or(StatusCode::BAD_GATEWAY);
     *response.headers_mut() = header_map(status.headers);
@@ -95,8 +95,11 @@ pub(crate) fn response_of(message: Message) -> Result<HttpResponse, Error> {
 /// # Errors
 ///
 /// Returns [`locket::Error::Reject`] where `message` carries no request.
-pub(crate) async fn serve(jobs: &Jobs, message: Message) -> locket::Result<Message> {
-    let head: Head = locket::decode(&message.bytes)?;
+pub(crate) async fn serve(
+    jobs: &Jobs,
+    message: Message<Vec<u8>>,
+) -> locket::Result<Message<Vec<u8>>> {
+    let head: Head = locket::decode(&message.value)?;
     let mut request = http::Request::new(body(message.streams));
     *request.method_mut() = head
         .method
@@ -124,7 +127,7 @@ pub(crate) async fn serve(jobs: &Jobs, message: Message) -> locket::Result<Messa
         headers: fields(&parts.headers),
     };
     Ok(Message {
-        bytes: locket::encode(&status),
+        value: locket::encode(&status),
         streams: vec![pipe(body)],
     })
 }
@@ -223,7 +226,7 @@ pub(crate) fn unreachable(error: locket::Error) -> Error {
 pub(crate) struct Router {
     pub(crate) inner: Weak<Inner>,
     /// The component that sends.
-    pub(crate) component: String,
+    pub(crate) component: Name,
 }
 
 impl WasiHttpHooks for Router {

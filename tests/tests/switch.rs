@@ -7,21 +7,23 @@
 //! memory and grants its `component.toml` states; the components are built first, by `nix/gate`,
 //! and read from `target/wasm32-wasip3/release`.
 
+mod common;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
-use futures::future::BoxFuture;
+use common::Natives;
 use kernel::Native;
 use kernel::proc::Command;
 use kernel::test::{Locket, Output};
+use locket::Event as _;
 use locket::Topic;
 use locket::declaration::{Declaration, Setting, Signed, Use, World};
 use locket::nix::{Stage, StorePath, Switch};
-use locket::{Error, Event as _, Principal, native};
 use log::{Offset, Put};
 use manifest::Requirements;
 use nix_store::cache::PORT;
@@ -321,19 +323,7 @@ impl State {
 struct Probe;
 
 impl Native for Probe {
-    fn name(&self) -> &str {
-        TEST
-    }
-
-    fn handle(
-        &self,
-        _: Principal,
-        _: kernel::Message,
-    ) -> BoxFuture<'static, locket::Result<kernel::Message>> {
-        Box::pin(async { Err(Error::Reject("the test exports nothing".into())) })
-    }
-
-    fn apply(&self, _: Arc<Declaration>) {}
+    const NAME: &'static str = TEST;
 }
 
 /// Returns the topics the test's own component uses, and how.
@@ -368,14 +358,6 @@ fn requirements(name: &str) -> Requirements {
         .unwrap_or_else(|error| panic!("`{}` does not read: {error}", path.display()));
     text.parse::<Requirements>()
         .unwrap_or_else(|error| panic!("`{name}`: {error}"))
-}
-
-/// Returns the milliseconds since the Unix epoch.
-fn now() -> u64 {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    since.map_or(0, |since| {
-        u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
-    })
 }
 
 /// Awaits `future`, failing past `seconds`.
@@ -435,13 +417,7 @@ struct Test {
 /// `component.toml` states it, whose programs are `machine`'s.
 async fn built(name: &str, machine: &Machine) -> Test {
     let directory = tempfile::tempdir().expect("a temporary directory");
-    let logs: BTreeMap<String, log::native::Component> = HOSTS
-        .iter()
-        .map(|&host| {
-            let log = log::native::Component::new(host, directory.path().join(host), now);
-            (host.to_owned(), log)
-        })
-        .collect();
+    let natives = Natives::default();
     let mut builder = Locket::builder().seed(14);
     for host in HOSTS {
         builder = builder.host(host);
@@ -452,15 +428,10 @@ async fn built(name: &str, machine: &Machine) -> Test {
             std::future::ready(machine.run(command))
         });
     }
-    let (made, held) = (logs.clone(), logs.clone());
     let requirements = requirements(name);
-    let locket = builder
-        .stores(&[STORE])
-        .native(&HOSTS, native::log(), move |host: &str| made[host].clone())
-        .native(&HOSTS, native::blob(), move |host: &str| {
-            blob::Component::new(host, held[host].log())
-        })
-        .native(&HOSTS, World::default(), |_: &str| Probe)
+    let locket = natives
+        .add(builder.stores(&[STORE]), &HOSTS, directory.path())
+        .native(&HOSTS, World::default(), |_, _| Probe)
         .edit(TEST, |test| test.grants.topics = granted())
         .component(name, wasm(name), &[OTHER])
         .edit(name, move |component| {
@@ -477,7 +448,7 @@ async fn built(name: &str, machine: &Machine) -> Test {
     let declaration = locket.declaration().clone();
     let test = Test {
         locket,
-        logs,
+        logs: natives.logs(),
         declaration,
         _directory: directory,
     };

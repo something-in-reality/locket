@@ -6,8 +6,9 @@
 //! applies the declaration's members and topics to it. The host's one [`Log`] follows the
 //! declaration: its store hosts, and its own server where it has one. Every request between
 //! hosts, a client's and Raft's alike, is a [`locket::log::Request`] from `log` to `log`, through
-//! the kernel. A store host admits an append or a read by the author's grant, where the author is
-//! the component the requesting host's `log` names and the host the request came from.
+//! the kernel, which admits it from a host's `log` alone. A store host admits an append or a read
+//! by the author's grant, where the author is the component the requesting host's `log` names
+//! and the host the request came from.
 //!
 //! A bucket is a topic. An import is linked with what its importer's grant states, and every use
 //! of a topic outside it is `access-denied`, or `permission-denied` for a message; every event an
@@ -23,17 +24,17 @@ use std::fmt;
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
-use kernel::{Kernel, Message, Native, State};
+use kernel::{Handler, Importer, Kernel, Message, Native, State};
 use locket::declaration::{Declaration, Use};
-use locket::native::{LOG, Request as _};
-use locket::{Placement, Principal, Topic};
+use locket::native::LOG;
+use locket::{Name, Placement, Principal, Topic};
 use tokio::sync::watch;
-use wasmtime::StoreContextMut;
-use wasmtime::component::{Linker, Resource};
+use tokio_util::task::AbortOnDropHandle;
+use wasmtime::component::{HasData, ResourceTable};
 
 use crate::server::{DEADLINE, Inner};
 use crate::{Admit, Configuration, Error, Log, Peers, Put, Server};
@@ -45,6 +46,9 @@ const PAGE: usize = 256;
 #[derive(Clone)]
 pub struct Component {
     shared: Arc<Shared>,
+    /// The task that brings the component to each declaration it is told, aborted once the
+    /// last clone is dropped.
+    _converging: Arc<AbortOnDropHandle<()>>,
 }
 
 /// What the component holds, and its tasks reach.
@@ -52,7 +56,7 @@ struct Shared {
     host: String,
     dir: PathBuf,
     now: Arc<dyn Fn() -> u64 + Send + Sync>,
-    kernel: Arc<OnceLock<Kernel>>,
+    kernel: Kernel,
     declaration: watch::Sender<Option<Arc<Declaration>>>,
     /// The store hosts, as the newest declaration lists them.
     stores: watch::Sender<Configuration>,
@@ -64,39 +68,42 @@ struct Shared {
     log: Log,
     server: Mutex<Option<Arc<Server>>>,
     deliveries: Mutex<delivery::Deliveries>,
-    /// Held while a declaration is applied.
-    applying: tokio::sync::Mutex<()>,
 }
 
 impl Component {
-    /// Opens the store under `dir` where this host is a store host of the declaration it is
-    /// told, and the client everywhere; stamps events with the time `now` returns, in
-    /// milliseconds since the Unix epoch.
+    /// Returns `log` on the host of `kernel`, which opens the store under `dir` where this host
+    /// is a store host of the declaration it is told, and is the client everywhere; stamps events
+    /// with the time `now` returns, in milliseconds since the Unix epoch.
     pub fn new(
-        host: &str,
+        kernel: Kernel,
         dir: PathBuf,
         now: impl Fn() -> u64 + Send + Sync + 'static,
     ) -> Component {
-        let kernel = Arc::new(OnceLock::new());
+        let host = kernel.host_name().to_string();
         let stores = watch::Sender::new(Configuration::default());
         let local = watch::Sender::new(Weak::new());
         let wire = Arc::new(Wire(kernel.clone()));
-        let log = Log::following(host, stores.subscribe(), wire, local.subscribe());
+        let log = Log::following(&host, stores.subscribe(), wire, local.subscribe());
+        let shared = Arc::new(Shared {
+            host,
+            dir,
+            now: Arc::new(now),
+            kernel,
+            declaration: watch::Sender::new(None),
+            stores,
+            first: AtomicBool::new(false),
+            local,
+            log,
+            server: Mutex::default(),
+            deliveries: Mutex::default(),
+        });
+        let converging = tokio::spawn(converging(
+            Arc::downgrade(&shared),
+            shared.declaration.subscribe(),
+        ));
         Component {
-            shared: Arc::new(Shared {
-                host: host.to_owned(),
-                dir,
-                now: Arc::new(now),
-                kernel,
-                declaration: watch::Sender::new(None),
-                stores,
-                first: AtomicBool::new(false),
-                local,
-                log,
-                server: Mutex::default(),
-                deliveries: Mutex::default(),
-                applying: tokio::sync::Mutex::default(),
-            }),
+            shared,
+            _converging: Arc::new(AbortOnDropHandle::new(converging)),
         }
     }
 
@@ -118,49 +125,23 @@ impl fmt::Debug for Component {
 }
 
 impl Native for Component {
-    fn name(&self) -> &str {
-        LOG
-    }
+    const NAME: &'static str = LOG;
 
-    fn start(&self, kernel: Kernel) {
-        drop(self.shared.kernel.set(kernel));
-    }
-
-    fn link(
-        &self,
-        linker: &mut Linker<State>,
-        importer: &Placement,
-        declaration: &Declaration,
-    ) -> wasmtime::Result<()> {
-        let grants = declaration.components.get(importer.component.as_str());
-        let grants = grants.map(|component| component.grants.topics.clone());
-        let access = Access {
-            author: importer.component.clone(),
-            grants: Arc::new(grants.unwrap_or_default()),
+    fn link(&self, importer: &mut Importer<'_>) -> wasmtime::Result<()> {
+        importer.slot(Access {
+            author: importer.placement.component.to_string(),
+            grants: Arc::new(importer.component.grants.topics.clone()),
             log: self.shared.log.clone(),
-        };
-        keyvalue::define(linker, &access)?;
-        messaging::define(linker, &access)
+        });
+        let linker = &mut *importer.linker;
+        kernel::bindings::keyvalue::store::add_to_linker::<State, Served>(linker, view)?;
+        bindings::locket::keyvalue::atomics::add_to_linker::<State, Served>(linker, view)?;
+        bindings::locket::keyvalue::batch::add_to_linker::<State, Served>(linker, view)?;
+        kernel::bindings::messaging::types::add_to_linker::<State, Served>(linker, view)?;
+        bindings::locket::messaging::producer::add_to_linker::<State, Served>(linker, view)
     }
 
-    fn handle(
-        &self,
-        principal: Principal,
-        request: Message,
-    ) -> BoxFuture<'static, locket::Result<Message>> {
-        let shared = self.shared.clone();
-        Box::pin(async move {
-            let placement = principal.placement();
-            let placement = placement
-                .ok_or_else(|| locket::Error::Reject("`log` answers a host's `log`".into()))?;
-            let locket::log::Request(request) = locket::decode(&request.bytes)?;
-            let store = shared.store().await;
-            let store = store.ok_or_else(|| locket::Error::Retry("no store here".into()))?;
-            Ok(Message::of(&store.handle(&placement.host, request).await))
-        })
-    }
-
-    fn apply(&self, declaration: Arc<Declaration>) {
+    fn apply(&self, declaration: &Arc<Declaration>) {
         if declaration.serial == 1 {
             self.shared.first.store(true, Ordering::Relaxed);
         }
@@ -172,8 +153,9 @@ impl Native for Component {
                 .collect(),
             ..Configuration::default()
         });
-        self.shared.declaration.send_replace(Some(declaration));
-        tokio::spawn(self.shared.clone().converge());
+        self.shared
+            .declaration
+            .send_replace(Some(declaration.clone()));
     }
 
     fn events(&self) -> Option<Arc<dyn kernel::Events>> {
@@ -183,15 +165,49 @@ impl Native for Component {
     }
 }
 
-impl Shared {
-    /// Brings the component to the newest declaration: the store where this host is a store
-    /// host, the store hosts the client asks, and delivery.
-    async fn converge(self: Arc<Self>) {
-        let _applying = self.applying.lock().await;
-        let declaration = self.declaration.borrow().clone();
-        let (Some(declaration), Some(kernel)) = (declaration, self.kernel.get().cloned()) else {
+impl Handler for Component {
+    type Request = locket::log::Request;
+
+    /// Answers a request of the `log` of another host, or of this one, with this host's store.
+    fn handle(
+        &self,
+        principal: Principal,
+        request: Message<locket::log::Request>,
+    ) -> BoxFuture<'static, locket::Result<Message<Vec<u8>>>> {
+        let shared = self.shared.clone();
+        Box::pin(async move {
+            let placement = principal
+                .placement()
+                .expect("the kernel admits a request from a component alone");
+            let locket::log::Request(request) = request.value;
+            let store = shared.store().await;
+            let store = store.ok_or_else(|| locket::Error::Retry("no store here".into()))?;
+            Ok(Message::from(store.handle(&placement.host, request).await))
+        })
+    }
+}
+
+/// Brings the component to each declaration `declaration` holds, one at a time, while it is
+/// held.
+async fn converging(
+    shared: Weak<Shared>,
+    mut declaration: watch::Receiver<Option<Arc<Declaration>>>,
+) {
+    while declaration.changed().await.is_ok() {
+        let Some(shared) = shared.upgrade() else {
             return;
         };
+        let applied = declaration.borrow_and_update().clone();
+        if let Some(applied) = applied {
+            shared.converge(&applied).await;
+        }
+    }
+}
+
+impl Shared {
+    /// Brings the component to `declaration`: the store where this host is a store host, the
+    /// store hosts the client asks, and delivery.
+    async fn converge(&self, declaration: &Declaration) {
         let stores: Vec<String> = declaration
             .stores()
             .into_iter()
@@ -208,7 +224,7 @@ impl Shared {
                 .as_ref()
                 .map_or_else(Weak::new, |server| server.downgrade()),
         );
-        lock(&self.deliveries).bring(&declaration, &self.host, &kernel, &self.log);
+        lock(&self.deliveries).bring(declaration, &self.host, &self.kernel, &self.log);
         let Some(server) = server else { return };
         let configuration = Configuration {
             members: stores,
@@ -260,9 +276,8 @@ impl Shared {
     }
 }
 
-/// The kernel, once the component is given it, as the log on one host reaches the log on
-/// another.
-struct Wire(Arc<OnceLock<Kernel>>);
+/// The kernel, as the log on one host reaches the log on another.
+struct Wire(Kernel);
 
 impl Peers for Wire {
     fn request(
@@ -270,18 +285,12 @@ impl Peers for Wire {
         host: &str,
         request: Vec<u8>,
     ) -> impl Future<Output = io::Result<Vec<u8>>> + Send {
-        let interface = locket::log::Request::INTERFACE;
-        let target = self
-            .0
-            .get()
-            .map(|kernel| kernel.export(LOG, LOG, interface, Some(host)));
+        let (kernel, host) = (self.0.clone(), host.parse::<Name>());
         async move {
-            let target = target.ok_or_else(|| io::Error::other("no kernel yet"))?;
-            let target = target.map_err(io::Error::other)?;
-            let request = Message::of(&locket::log::Request(request));
-            let answer = target.call("request", request).await;
-            let answer = answer.map_err(io::Error::other)?;
-            locket::decode::<Vec<u8>>(&answer.bytes).map_err(io::Error::other)
+            let host = host.map_err(io::Error::other)?;
+            let request = locket::log::Request(request);
+            let answer = kernel.request(LOG, Some(&host), request).await;
+            Ok(answer.map_err(io::Error::other)?.value)
         }
     }
 }
@@ -296,10 +305,10 @@ impl Admitted {
         let Some(declaration) = declaration.as_ref() else {
             return false;
         };
-        let placement = Placement {
-            component: author.to_owned(),
-            host: host.to_owned(),
+        let (Ok(component), Ok(host)) = (author.parse(), host.parse()) else {
+            return false;
         };
+        let placement = Placement { component, host };
         uses.iter()
             .any(|&how| declaration.uses(&placement, topic, how))
     }
@@ -318,7 +327,8 @@ impl Admit for Admitted {
     }
 }
 
-/// What an importer's resources reach: the importer, its grant, and the log.
+/// What an importer's host functions reach: the importer, its grant, and the log. `log` puts it
+/// in the importer's slot as it links.
 #[derive(Clone)]
 pub(crate) struct Access {
     author: String,
@@ -344,13 +354,25 @@ impl Access {
     }
 }
 
-/// Deletes the resource `held` from the instance's table, as the instance drops its handle.
-fn drop_held<T: 'static>(mut store: StoreContextMut<'_, State>, held: u32) -> wasmtime::Result<()> {
-    store
-        .data_mut()
-        .table()
-        .delete(Resource::<T>::new_own(held))?;
-    Ok(())
+/// `locket:keyvalue` and `locket:messaging` as bindgen links them: over an importer's
+/// [`View`].
+pub(crate) struct Served;
+
+impl HasData for Served {
+    type Data<'a> = View<'a>;
+}
+
+/// What a host function of `log` reaches in an importer's state: its resources, and what `log`
+/// holds for it.
+pub(crate) struct View<'a> {
+    table: &'a mut ResourceTable,
+    access: &'a Access,
+}
+
+/// Returns the view of `state`, an importer's.
+fn view(state: &mut State) -> View<'_> {
+    let (table, access) = state.slot::<Access>();
+    View { table, access }
 }
 
 /// The topics as the kernel and the other native components of this host use them.

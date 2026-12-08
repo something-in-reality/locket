@@ -44,6 +44,21 @@ fn open<L: Level>(
     String::from_utf8(value.to_vec()).map_err(|_| identity::Error::Open)
 }
 
+/// Why a component's settings are not given.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum Error {
+    /// A sealed setting holds no value for this host.
+    #[error("setting `{0}` is not sealed to this host")]
+    Unsealed(String),
+    /// A sealed setting does not open under this host's seed.
+    #[error("setting `{setting}` does not open")]
+    Open {
+        setting: String,
+        #[source]
+        source: identity::Error,
+    },
+}
+
 /// Returns the settings of the component `name`, as `component` states them, on the host of
 /// `credential`.
 ///
@@ -55,16 +70,21 @@ pub(crate) fn variables(
     declaration: &Declaration,
     name: &Name,
     component: &Component,
-) -> Result<WasiConfigVariables, String> {
+) -> Result<WasiConfigVariables, Error> {
     let host = &credential.names().host;
     let mut variables = WasiConfigVariables::new();
     for (setting, value) in &component.settings {
         let value = match value {
             Setting::Value(value) => value.clone(),
-            Setting::Sealed(sealed) => sealed
-                .get(host)
-                .and_then(|bytes| open(credential.seed(), name, setting, bytes).ok())
-                .ok_or_else(|| format!("setting `{setting}` does not open"))?,
+            Setting::Sealed(sealed) => {
+                let sealed = sealed
+                    .get(host)
+                    .ok_or_else(|| Error::Unsealed(setting.clone()))?;
+                open(credential.seed(), name, setting, sealed).map_err(|source| Error::Open {
+                    setting: setting.clone(),
+                    source,
+                })?
+            }
         };
         variables.insert(setting.as_str(), value);
     }

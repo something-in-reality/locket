@@ -42,15 +42,18 @@ pub const SSH: &str = "ssh";
 /// The command's own requests, on the host it runs on.
 pub const LOCKET: &str = "locket";
 
-/// A request a native component sends another across hosts, and the type of its response.
+/// A request a native component sends another, and the type of its response: the call of one
+/// function of an interface.
 ///
 /// Its value crosses as postcard; a stream it carries each way is the wire's.
-pub trait Request: Serialize + DeserializeOwned + Schema {
+pub trait Request: Serialize + DeserializeOwned + Schema + Send + 'static {
     /// The interface whose handler takes the request, as a world names it:
     /// `locket:kernel/kernel@1.0.0`.
     const INTERFACE: &'static str;
+    /// The function of the interface it calls.
+    const FUNCTION: &'static str;
     /// What the handler answers.
-    type Response: Serialize + DeserializeOwned + Schema;
+    type Response: Serialize + DeserializeOwned + Schema + Send + 'static;
 }
 
 /// Returns each native component's name, its world, and what its imports reach.
@@ -279,8 +282,8 @@ mod tests {
         assert_eq!(declaration.problems(), Vec::new());
         assert_eq!(declaration.stores(), ["exeter"]);
         let placed = |component: &str, host: &str| Placement {
-            component: component.into(),
-            host: host.into(),
+            component: name(component),
+            host: name(host),
         };
         let log = |host: &str| Principal::Component(placed(LOG, host));
         let between = crate::log::Request::INTERFACE;

@@ -26,6 +26,8 @@ futures.workspace = true
 getrandom.workspace = true
 tracing.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+# Tasks aborted when dropped.
+tokio-util = { workspace = true, features = ["rt"] }
 kernel = { workspace = true, optional = true }
 # The topics and what each keeps.
 locket.workspace = true

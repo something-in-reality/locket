@@ -11,13 +11,16 @@
 //! test sets it; `nix` on `exeter` runs against a stand-in whose every build fails. The vendors
 //! `cloudflare` and `google-cloud` reach from `laptop` are the stand-ins of [`vendors`].
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
+use common::Natives;
 use expect_test::expect;
 use futures::FutureExt as _;
 use identity::{Credential, EndpointId, Format as _, Host, Names, Root, Sealed, Seed};
@@ -163,14 +166,6 @@ fn wasm(name: &str) -> PathBuf {
         .join(format!("{}.wasm", name.replace('-', "_")))
 }
 
-/// Returns the milliseconds since the Unix epoch.
-fn now() -> u64 {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    since.map_or(0, |since| {
-        u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
-    })
-}
-
 /// Returns `text` as a name.
 fn name(text: &str) -> Name {
     text.parse().expect("a name")
@@ -290,27 +285,15 @@ struct Test {
 async fn built(files: &str) -> Test {
     let directory = tempfile::tempdir().expect("a temporary directory");
     let hosts = [EXETER, GUEST];
-    let logs: BTreeMap<String, log::native::Component> = hosts
-        .iter()
-        .map(|&host| {
-            (
-                host.to_owned(),
-                log::native::Component::new(host, directory.path().join("logs").join(host), now),
-            )
-        })
-        .collect();
-    let (made, held) = (logs.clone(), logs.clone());
+    let natives = Natives::default();
     let keys = directory.path().join("ssh");
     let mut builder = Locket::builder().seed(18);
     for host in hosts {
         builder = builder.undeclared(host);
     }
-    builder = builder
-        .native(&hosts, native::log(), move |host: &str| made[host].clone())
-        .native(&hosts, native::blob(), move |host: &str| {
-            blob::Component::new(host, held[host].log())
-        })
-        .native(&hosts, native::ssh(), move |host: &str| {
+    builder = natives
+        .add(builder, &hosts, &directory.path().join("logs"))
+        .handler(&hosts, native::ssh(), move |host, _| {
             let seed = Seed::<Root>::generate()
                 .child(&name("test"))
                 .child(&name(host));
@@ -333,7 +316,7 @@ async fn built(files: &str) -> Test {
     programs.insert("nix", evaluating(evaluation.clone()));
     let test = Test {
         locket,
-        logs,
+        logs: natives.logs(),
         evaluation,
         programs,
         cloudflare: Arc::default(),
@@ -441,7 +424,6 @@ impl Test {
             async move {
                 let wire = network.wire(EndpointId::from(credential.seed().id()));
                 Ok(Kernel::host(credential, wire, directories)
-                    .memory()
                     .vendors(vendors)
                     .stderr())
             }
@@ -454,6 +436,7 @@ impl Test {
             machine: Machine {
                 directories,
                 proc: Arc::new(self.programs.clone()),
+                room: blob::Room::Memory(u64::MAX),
                 kernel: Box::new(kernel),
             },
         }

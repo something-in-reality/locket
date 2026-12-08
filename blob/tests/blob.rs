@@ -6,20 +6,23 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::ops::Deref;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use iroh_blobs::api::proto::BlobStatus;
-use kernel::Message;
-use kernel::test::{Builder, Locket};
-use locket::declaration::{Mode, Source};
-use locket::{Error, Hash, Keep, Topic, native};
+use kernel::test::{Builder, EPOCH, Locket, Paused};
+use kernel::{Function, Native};
+use locket::declaration::{Mode, Source, World};
+use locket::{Error, Hash, Keep, Name, Topic, native};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 /// What the app exports to the tests.
 const APP: &str = "blob:app/app";
+
+/// The native component the tests send as.
+const TEST: &str = "test";
 
 /// The container the app is granted to write.
 const FILES: &str = "app:files@1";
@@ -61,50 +64,158 @@ fn written(size: u64) -> Hash {
     Hash::of(&(0..size).map(byte_at).collect::<Vec<_>>())
 }
 
-/// Returns the builder of a locket of `hosts` whose store host is [`STORE`], `log`, `blob` and
-/// the app on every host, the app granted [`FILES`] to write and bounded to `memory`.
-fn builder(hosts: &[&str], memory: u64) -> Builder {
-    let directory = tempfile::tempdir().expect("a temporary directory");
-    let logs: BTreeMap<String, Arc<log::native::Component>> = hosts
-        .iter()
-        .map(|&host| {
-            let log = log::native::Component::new(host, directory.path().join(host), now);
-            (host.to_owned(), Arc::new(log))
-        })
-        .collect();
-    let logs = Arc::new((logs, directory));
-    let blobs = logs.clone();
-    let mut builder = Locket::builder().seed(8);
-    for host in hosts {
-        builder = builder.host(host);
+/// The native component the tests send as, which imports the app's export.
+struct Sender;
+
+impl Native for Sender {
+    const NAME: &'static str = TEST;
+}
+
+/// A locket of the tests, before it is built: its builder, and how each host's store opens.
+struct Setup {
+    builder: Builder,
+    hosts: Vec<String>,
+    /// How often each host's collector sweeps.
+    collect: Duration,
+    /// The bytes free on each host's store that states them; any other's are unbounded.
+    free: BTreeMap<String, u64>,
+    /// Whether the hosts start without the declaration.
+    undeclared: bool,
+}
+
+impl Setup {
+    /// Sweeps each host's collector each `every`.
+    fn collect(self, every: Duration) -> Setup {
+        Setup {
+            collect: every,
+            ..self
+        }
     }
-    builder
+
+    /// States `bytes` free on the store of `host`: a pull that needs more is refused.
+    fn free(mut self, host: &str, bytes: u64) -> Setup {
+        self.free.insert(host.to_owned(), bytes);
+        self
+    }
+
+    /// Makes `hosts`, in order, the store hosts.
+    fn stores(self, hosts: &[&str]) -> Setup {
+        Setup {
+            builder: self.builder.stores(hosts),
+            ..self
+        }
+    }
+}
+
+/// A locket of the tests: the test locket, and each host's `blob`.
+struct Test {
+    locket: Locket,
+    blobs: BTreeMap<String, blob::Component>,
+    _directory: tempfile::TempDir,
+}
+
+impl Deref for Test {
+    type Target = Locket;
+
+    fn deref(&self) -> &Locket {
+        &self.locket
+    }
+}
+
+/// Returns the setup of a locket of `hosts` whose store host is [`STORE`], `log`, `blob` and the
+/// app on every host, the app granted [`FILES`] to write and bounded to `memory`.
+fn builder(hosts: &[&str], memory: u64) -> Setup {
+    setup(hosts, memory, false)
+}
+
+/// Returns the setup [`builder`] returns, its hosts started without the declaration where
+/// `undeclared`.
+fn setup(hosts: &[&str], memory: u64, undeclared: bool) -> Setup {
+    let mut builder = Locket::builder().seed(8);
+    for &host in hosts {
+        builder = if undeclared {
+            builder.undeclared(host)
+        } else {
+            builder.host(host)
+        };
+    }
+    let sender = World {
+        imports: vec![APP.to_owned()],
+        exports: Vec::new(),
+    };
+    let builder = builder
         .stores(&[STORE])
-        .native(hosts, native::log(), move |host: &str| logs.0[host].clone())
-        .native(hosts, native::blob(), move |host: &str| {
-            blob::Component::new(host, blobs.0[host].log())
-        })
+        .native(hosts, sender, |_, _| Sender)
         .component("app", guest("app"), hosts)
         .edit("app", move |app| {
             app.memory = memory;
             app.grants
                 .containers
                 .insert(Topic::from_static(FILES), Mode::Write);
-        })
+        });
+    Setup {
+        builder,
+        hosts: hosts.iter().map(|&host| host.to_owned()).collect(),
+        collect: blob::COLLECT,
+        free: BTreeMap::new(),
+        undeclared,
+    }
 }
 
-/// Builds the locket of `builder`, states [`FILES`] among its topics, and waits until every
-/// component runs.
-async fn built(builder: Builder) -> Locket {
+/// Builds the locket of `setup`, with `log` and `blob` on every host; where it hands the hosts
+/// the declaration, states [`FILES`] among its topics and waits until every component runs.
+async fn built(setup: Setup) -> Test {
+    let Setup {
+        builder,
+        hosts,
+        collect,
+        free,
+        undeclared,
+    } = setup;
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let root = directory.path().to_owned();
+    let logs: Arc<Mutex<BTreeMap<String, log::Log>>> = Arc::default();
+    let blobs: Arc<Mutex<BTreeMap<String, blob::Component>>> = Arc::default();
+    let (made, held, kept) = (logs.clone(), logs, blobs.clone());
+    let hosts: Vec<&str> = hosts.iter().map(String::as_str).collect();
+    let builder = builder
+        .handler(&hosts, native::log(), move |host, kernel| {
+            let log = log::native::Component::new(kernel, root.join(host), now);
+            let mut made = made.lock().expect("the logs' lock");
+            made.insert(host.to_owned(), log.log());
+            log
+        })
+        .blob(move |host, kernel, release| {
+            let log = held.lock().expect("the logs' lock")[host].clone();
+            let room = blob::Room::Memory(free.get(host).copied().unwrap_or(u64::MAX));
+            let (kept, host) = (kept.clone(), host.to_owned());
+            async move {
+                let clock = Paused::new(EPOCH);
+                let blob = blob::Component::open(kernel, log, room, clock, collect).await;
+                let blob = blob.expect("the store opens");
+                let released = blob.release(&release).await;
+                released.expect("the release is added");
+                let mut kept = kept.lock().expect("the blobs' lock");
+                kept.insert(host, blob.clone());
+                blob
+            }
+        });
     let locket = builder.build().await;
-    let mut declaration = locket.declaration().clone();
-    declaration.serial = 2;
-    declaration
-        .topics
-        .insert(Topic::from_static(FILES), Keep::Newest);
-    locket.declare(&declaration);
-    within(60, locket.running()).await;
-    locket
+    if !undeclared {
+        let mut declaration = locket.declaration().clone();
+        declaration.serial = 2;
+        declaration
+            .topics
+            .insert(Topic::from_static(FILES), Keep::Newest);
+        locket.declare(&declaration);
+        within(60, locket.running()).await;
+    }
+    let blobs = std::mem::take(&mut *blobs.lock().expect("the blobs' lock"));
+    Test {
+        locket,
+        blobs,
+        _directory: directory,
+    }
 }
 
 /// Awaits `future`, failing past `seconds`.
@@ -114,24 +225,31 @@ async fn within<T>(seconds: u64, future: impl Future<Output = T>) -> T {
         .expect("in time")
 }
 
-/// Asks the app on `host` its `function` with `params`, the postcard of its parameters' tuple.
+/// Asks the app on `host` its `function` with `params`, its parameters' tuple.
 async fn ask<P: Serialize, R: DeserializeOwned>(
     locket: &Locket,
     host: &str,
     function: &str,
-    params: &P,
+    params: P,
 ) -> Result<R, Error> {
-    let app = locket.host(host).export("test", "app", APP, Some(host));
-    let app = app.expect("the declaration states the app");
-    let response = within(120, app.call(function, Message::of(params))).await;
+    let app = Function {
+        component: "app",
+        interface: APP,
+        name: function,
+    };
+    let host: Name = host.parse().expect("a host's name");
+    let response = locket
+        .host(&host)
+        .call::<P, Result<R, Error>>(TEST, app, Some(&host), params);
+    let response = within(120, response).await;
     let response = response.unwrap_or_else(|error| panic!("`{function}` answers: {error}"));
-    postcard::from_bytes(&response.bytes).expect("the response decodes")
+    response.value
 }
 
 /// Writes `size` bytes of the pattern as `object`, a container and a name, from the app on
 /// `host`.
 async fn write(locket: &Locket, host: &str, object: (&str, &str), size: u64) -> Result<(), Error> {
-    ask(locket, host, "write", &(object.0, object.1, size, true)).await
+    ask(locket, host, "write", (object.0, object.1, size, true)).await
 }
 
 /// Reads the bytes of `object`, a container and a name, from the first of `range` to its last
@@ -142,44 +260,35 @@ async fn read(
     object: (&str, &str),
     range: (u64, u64),
 ) -> Result<u64, Error> {
-    ask(
-        locket,
-        host,
-        "read",
-        &(object.0, object.1, range.0, range.1),
-    )
-    .await
+    ask(locket, host, "read", (object.0, object.1, range.0, range.1)).await
 }
 
 /// Returns whether the store of `host` holds the blob `hash` whole.
-async fn holds(locket: &Locket, host: &str, hash: Hash) -> bool {
-    let store = locket.host(host).store().expect("the kernel runs");
-    let status = store
-        .blobs()
-        .status(iroh_blobs::Hash::from_bytes(hash.0))
-        .await;
-    matches!(status, Ok(BlobStatus::Complete { .. }))
+async fn holds(test: &Test, host: &str, hash: Hash) -> bool {
+    test.blobs[host]
+        .holds(hash)
+        .await
+        .expect("the store answers")
 }
 
 /// Waits until the collector of `host` has swept once from now.
-async fn swept(locket: &Locket, host: &str) {
-    let store = locket.host(host).store().expect("the kernel runs");
-    within(60, store.swept()).await;
+async fn swept(test: &Test, host: &str) {
+    within(60, test.blobs[host].swept()).await;
 }
 
 /// Advances the paused clock past a day, so every hold lapses, and waits for two sweeps of the
 /// collector of `host`: the first removes the lapsed holds once it has marked, the second deletes
 /// what they held.
-async fn lapsed(locket: &Locket, host: &str) {
+async fn lapsed(test: &Test, host: &str) {
     tokio::time::advance(Duration::from_secs(24 * 60 * 60 + 1)).await;
-    swept(locket, host).await;
-    swept(locket, host).await;
+    swept(test, host).await;
+    swept(test, host).await;
 }
 
 /// Waits until the store of `host` holds the blob `hash` whole.
-async fn pulled(locket: &Locket, host: &str, hash: Hash) {
+async fn pulled(test: &Test, host: &str, hash: Hash) {
     let pulled = async {
-        while !holds(locket, host, hash).await {
+        while !holds(test, host, hash).await {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };
@@ -244,13 +353,8 @@ async fn a_store_host_keeps_what_the_log_names_and_a_sweep_removes_a_blob_no_eve
         Ok(())
     );
     pulled(&locket, STORE, written(SIZE + 1)).await;
-    let store = locket.host(STORE).store().expect("the kernel runs");
-    let unnamed = store
-        .blobs()
-        .add_slice(b"named by no event")
-        .temp_tag()
-        .await;
-    let unnamed = Hash(*unnamed.expect("the blob is added").hash().as_bytes());
+    let unnamed = locket.blobs[STORE].add(*b"named by no event").await;
+    let unnamed = unnamed.expect("the blob is added");
     lapsed(&locket, STORE).await;
     assert!(
         holds(&locket, STORE, written(SIZE)).await,
@@ -271,6 +375,27 @@ async fn a_store_host_keeps_what_the_log_names_and_a_sweep_removes_a_blob_no_eve
         !holds(&locket, STORE, unnamed).await,
         "a blob no event names"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_host_skips_its_sweep_until_it_holds_a_declaration() {
+    let every = Duration::from_millis(200);
+    let test = built(setup(&[STORE], MEMORY, true).collect(every)).await;
+    let unnamed = test.blobs[STORE].add(*b"named by no event").await;
+    let unnamed = unnamed.expect("the blob is added");
+    lapsed(&test, STORE).await;
+    assert!(holds(&test, STORE, unnamed).await, "the sweep is skipped");
+    let mut declaration = test.declaration().clone();
+    declaration
+        .topics
+        .insert(Topic::from_static(FILES), Keep::Newest);
+    test.declare(&declaration);
+    let removed = async {
+        while holds(&test, STORE, unnamed).await {
+            swept(&test, STORE).await;
+        }
+    };
+    within(60, removed).await;
 }
 
 #[tokio::test(start_paused = true)]

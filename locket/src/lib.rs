@@ -153,8 +153,8 @@ impl FromStr for Principal {
             Some(("component", placement)) => {
                 let (component, host) = placement.split_once('@').ok_or_else(invalid)?;
                 Principal::Component(Placement {
-                    component: component.into(),
-                    host: host.into(),
+                    component: component.parse()?,
+                    host: host.parse()?,
                 })
             }
             _ => return Err(invalid()),
@@ -205,9 +205,9 @@ pub mod setting {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
 pub struct Placement {
     /// The component's name in the declaration.
-    pub component: String,
+    pub component: Name,
     /// The host's name in the declaration.
-    pub host: String,
+    pub host: Name,
 }
 
 /// Why a request has no response: `locket:component/types`'s `error`.
@@ -305,8 +305,8 @@ mod tests {
     fn a_principal_is_written_and_parsed() {
         let principals = [
             Principal::Component(Placement {
-                component: "log".into(),
-                host: "exeter".into(),
+                component: Name::from_static("log"),
+                host: Name::from_static("exeter"),
             }),
             Principal::Person("alice@example.org".into()),
             Principal::Anonymous,
@@ -316,8 +316,8 @@ mod tests {
         }
         assert_eq!(
             Principal::Component(Placement {
-                component: "log".into(),
-                host: "exeter".into()
+                component: Name::from_static("log"),
+                host: Name::from_static("exeter"),
             })
             .to_string(),
             "component:log@exeter"

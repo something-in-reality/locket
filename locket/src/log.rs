@@ -24,6 +24,7 @@ pub struct Request(pub Vec<u8>);
 
 impl native::Request for Request {
     const INTERFACE: &'static str = LOG;
+    const FUNCTION: &'static str = "request";
     type Response = Vec<u8>;
 }
 

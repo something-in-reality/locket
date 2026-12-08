@@ -16,7 +16,7 @@ locket.workspace = true
 manifest.workspace = true
 kernel = { workspace = true, features = ["test-utils"] }
 log = { workspace = true, features = ["native"] }
-blob.workspace = true
+blob = { workspace = true, features = ["test-utils"] }
 verify.workspace = true
 notifier.workspace = true
 authentication.workspace = true

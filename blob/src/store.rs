@@ -1,26 +1,25 @@
 //! [`Store`]: the host's blob store, iroh-blobs' own, served pull only on iroh-blobs' protocol
-//! and pulling what it lacks from other hosts.
+//! and pulling what it lacks from other hosts through the kernel.
 //!
 //! A blob is kept while a tag holds it:
 //!
-//! - one tag per component of the kernel's release, `release/<name>`, set at start;
-//! - one per blob read, `held/<until>/<hash>`, which the collector's sweep removes once `until`,
-//!   a time in seconds since the Unix epoch, has passed: [`HELD`] after the read.
+//! - one tag per component of the kernel's release, `release/<name>`, set as the store opens;
+//! - one per blob written or read, `held/<until>/<hash>`, which is removed before a sweep once
+//!   `until`, a time in seconds since the Unix epoch, has passed: [`HELD`] after the write or the
+//!   read.
 //!
-//! Before each sweep the store asks for the hashes to protect beside the tags, or whether to skip
-//! the sweep ([`Protect`]): on a store host, those the keep-set the component that knows what the
-//! log names states ([`Store::keep`]). iroh-blobs' collector deletes every blob nothing protects.
+//! Before each sweep the collector asks for the hashes to protect beside the tags, or whether to
+//! skip the sweep ([`Protect`]). iroh-blobs' collector deletes every blob nothing protects.
 
 use std::collections::HashSet;
-use std::io;
+use std::io::{self, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use futures::future::BoxFuture;
-use identity::EndpointId;
+use futures::Stream;
 use iroh::endpoint::VarInt;
 use iroh_blobs::api::TempTag;
 use iroh_blobs::api::proto::BlobStatus;
@@ -34,19 +33,18 @@ use iroh_blobs::util::{
     AsyncReadRecvStream, AsyncReadRecvStreamExtra, AsyncWriteSendStream, AsyncWriteSendStreamExtra,
 };
 use iroh_blobs::{Hash, HashAndFormat};
-use locket::{Error, Result};
-use tokio::io::{AsyncRead, AsyncWrite};
+use kernel::{Clock, Kernel, Stream as Wired};
+use locket::Name;
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncSeekExt as _, AsyncWrite};
 use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::inner::lock;
-use crate::wire::Stream;
-use crate::{Clock, Wire};
+use crate::Error;
 
-/// How long a blob read is held: a day.
+/// How long a blob written or read is held: a day.
 const HELD: Duration = Duration::from_hours(24);
 
-/// How often the collector sweeps, unless a test sets it.
-pub(crate) const COLLECT: Duration = Duration::from_hours(1);
+/// How often the collector sweeps on a host.
+pub const COLLECT: Duration = Duration::from_hours(1);
 
 /// The prefix of a tag that holds a blob read until a time.
 const HELD_TAGS: &str = "held/";
@@ -59,32 +57,25 @@ const RELEASE_FILE: &str = "component.wasm";
 
 /// A question the collector asks before each sweep: the hashes to protect beside the tags, or
 /// `None` to skip the sweep.
-pub(crate) type Protect = oneshot::Sender<Option<HashSet<Hash>>>;
-
-/// The hashes a store host keeps beside its tags, as the component that knows what the log names
-/// states them.
-pub(crate) type Kept =
-    Arc<dyn Fn() -> BoxFuture<'static, Result<HashSet<locket::Hash>>> + Send + Sync>;
+pub(crate) type Protect = oneshot::Sender<Option<HashSet<locket::Hash>>>;
 
 /// Where a store keeps its blobs, and what bounds a pull.
-#[derive(Debug, Clone)]
-pub(crate) enum Room {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Room {
     /// On disk in the directory, bounded by its disk's free space.
     Disk(PathBuf),
     /// In memory, bounded by the bytes stated free.
     Memory(u64),
 }
 
-/// A host's blob store: iroh-blobs' own ([`Store::blobs`]), which pulls what it lacks from the
-/// stores of other hosts ([`Store::fetch`]).
+/// A host's blob store: iroh-blobs' own, which pulls what it lacks from the stores of other
+/// hosts through `kernel`.
 #[derive(Clone)]
-pub struct Store {
+pub(crate) struct Store {
     blobs: iroh_blobs::api::Store,
     room: Room,
-    wire: Arc<dyn Wire>,
+    kernel: Kernel,
     clock: Arc<dyn Clock>,
-    /// The keep-set stated, on a store host.
-    kept: Arc<Mutex<Option<Kept>>>,
     /// The collector's runs begun.
     runs: Arc<watch::Sender<u64>>,
 }
@@ -98,19 +89,19 @@ impl std::fmt::Debug for Store {
 }
 
 impl Store {
-    /// Opens or creates the store in `room`, which pulls through `wire`, sweeps each `every`, and
-    /// asks each question of its collector on `protect`.
+    /// Opens or creates the store in `room`, which pulls through `kernel`, holds by `clock`'s
+    /// time, and sweeps each `every`; returns it, and the questions its collector asks.
     ///
     /// # Errors
     ///
     /// Returns iroh-blobs' error where the store on disk does not open.
     pub(crate) async fn open(
         room: Room,
-        wire: Arc<dyn Wire>,
+        kernel: Kernel,
         clock: Arc<dyn Clock>,
-        protect: mpsc::Sender<Protect>,
         every: Duration,
-    ) -> io::Result<Store> {
+    ) -> io::Result<(Store, mpsc::Receiver<Protect>)> {
+        let (protect, asked) = mpsc::channel(1);
         let runs = Arc::new(watch::Sender::new(0));
         let gc = collector(protect, runs.clone(), every);
         let blobs = match &room {
@@ -127,35 +118,19 @@ impl Store {
                 (*MemStore::new_with_opts(options)).clone()
             }
         };
-        Ok(Store {
+        let store = Store {
             blobs,
             room,
-            wire,
+            kernel,
             clock,
-            kept: Arc::default(),
             runs,
-        })
-    }
-
-    /// States the keep-set of a store host: before each sweep the collector protects the hashes
-    /// `kept` answers, beside the newest declaration's components. A store host with none stated,
-    /// or whose `kept` fails, skips the sweep. Any other host keeps what it wrote or read for a
-    /// day, and asks no keep-set.
-    pub fn keep(
-        &self,
-        kept: impl Fn() -> BoxFuture<'static, Result<HashSet<locket::Hash>>> + Send + Sync + 'static,
-    ) {
-        *lock(&self.kept) = Some(Arc::new(kept));
-    }
-
-    /// Returns the keep-set stated.
-    pub(crate) fn kept(&self) -> Option<Kept> {
-        lock(&self.kept).clone()
+        };
+        Ok((store, asked))
     }
 
     /// Waits until a sweep the collector begins after this call has ended, or been skipped.
     #[cfg(feature = "test-utils")]
-    pub async fn swept(&self) {
+    pub(crate) async fn swept(&self) {
         let mut runs = self.runs.subscribe();
         let begun = *runs.borrow_and_update();
         drop(runs.wait_for(|runs| *runs >= begun + 2).await);
@@ -190,97 +165,133 @@ impl Store {
         Ok(())
     }
 
-    /// Returns iroh-blobs' store: its blobs, their tags, and how a blob is added and read.
-    pub fn blobs(&self) -> &iroh_blobs::api::Store {
-        &self.blobs
-    }
-
     /// Returns the bytes of the blob `hash`, pulled first from `providers` in order where the
     /// store lacks it, and held for [`HELD`].
     ///
     /// # Errors
     ///
-    /// As [`Store::fetch`], and [`Error::Retry`] where the store fails to read it.
+    /// As [`Store::fetch`], and [`Error::Store`] where the store fails to read it.
     pub(crate) async fn bytes(
         &self,
         hash: locket::Hash,
-        providers: &[EndpointId],
-    ) -> Result<Bytes> {
+        providers: &[Name],
+    ) -> Result<Bytes, Error> {
         self.fetch(hash, providers).await?;
-        let bytes = self.blobs.get_bytes(Hash::from_bytes(hash.0)).await;
-        bytes.map_err(|error| failed("reading failed", error))
+        let bytes = self.blobs.get_bytes(iroh(hash)).await;
+        bytes.map_err(|error| Error::Store(error.into()))
+    }
+
+    /// Returns a reader of the `length` bytes of the blob `hash` from `start`, pulled first from
+    /// `providers` in order where the store lacks it, and held for [`HELD`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::fetch`], and [`Error::Store`] where the store fails to seek.
+    pub(crate) async fn reader(
+        &self,
+        hash: locket::Hash,
+        providers: &[Name],
+        (start, length): (u64, u64),
+    ) -> Result<impl AsyncRead + Send + 'static + use<>, Error> {
+        self.fetch(hash, providers).await?;
+        let mut reader = self.blobs.reader(iroh(hash));
+        let seeked = reader.seek(SeekFrom::Start(start)).await;
+        seeked.map_err(|error| Error::Store(error.into()))?;
+        Ok(reader.take(length))
+    }
+
+    /// Adds `content` to the store as it arrives and holds it for [`HELD`]; returns its hash and
+    /// size. Where `incomplete` receives why the content is incomplete first, the add is dropped,
+    /// which aborts the store's import.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Incomplete`] with what `incomplete` receives, and [`Error::Store`] where
+    /// the store fails.
+    pub(crate) async fn add(
+        &self,
+        content: impl Stream<Item = io::Result<Bytes>> + Send + 'static,
+        incomplete: oneshot::Receiver<String>,
+    ) -> Result<locket::blob::Object, Error> {
+        let add = async { self.blobs.add_stream(content).await.temp_tag().await };
+        let added = tokio::select! {
+            added = add => added.map_err(|error| Error::Store(error.into()))?,
+            Ok(reason) = incomplete => return Err(Error::Incomplete(reason)),
+        };
+        let hash = added.hash();
+        let size = self.size(hash).await?.ok_or(Error::Partial)?;
+        self.hold_for(hash).await?;
+        Ok(locket::blob::Object {
+            hash: locket::Hash(*hash.as_bytes()),
+            size,
+        })
     }
 
     /// Brings the blob `hash` into the store, pulled from the hosts of `providers` in order where
     /// it lacks it, and holds it for a day.
     ///
-    /// A pull first takes the blob's verified size, and writes nothing unless the disk has
-    /// room for the rest of it whole. A pull resumes from what the store holds.
+    /// A pull first takes the blob's verified size, and writes nothing unless the disk has room
+    /// for the rest of it whole. A pull resumes from what the store holds.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Retry`] where no provider but this host is named, the disk lacks room,
-    /// or no provider serves the blob.
-    pub async fn fetch(&self, hash: locket::Hash, providers: &[EndpointId]) -> Result<()> {
-        let hash = Hash::from_bytes(hash.0);
+    /// Returns [`Error::Unheld`] where no provider but this host is named, the disk lacks room,
+    /// or no provider serves the blob, and [`Error::Store`] where the store fails.
+    pub(crate) async fn fetch(&self, hash: locket::Hash, providers: &[Name]) -> Result<(), Error> {
+        let hash = iroh(hash);
         let _held = self.temporary(hash).await?;
-        let own = self.wire.id();
+        let own = self.kernel.host_name();
         let mut reasons = Vec::new();
-        for &provider in providers.iter().filter(|provider| **provider != own) {
+        for provider in providers.iter().filter(|provider| *provider != own) {
             if self.complete(hash).await? {
                 break;
             }
             match self.pull(hash, provider).await {
                 Ok(()) => break,
-                Err(error) => reasons.push(format!("{provider}: {error}")),
+                Err(error) => reasons.push(format!("{provider}: {}", error.chain())),
             }
         }
         if !self.complete(hash).await? {
-            let reasons = if reasons.is_empty() {
-                "no provider".to_owned()
-            } else {
-                reasons.join("; ")
-            };
-            return Err(Error::Retry(format!(
-                "blob {} is not held: {reasons}",
-                hash.to_hex()
-            )));
+            return Err(Error::Unheld {
+                hash: locket::Hash(*hash.as_bytes()),
+                reasons: if reasons.is_empty() {
+                    "no provider".to_owned()
+                } else {
+                    reasons.join("; ")
+                },
+            });
         }
         self.hold_for(hash).await
     }
 
     /// Pulls what the store lacks of the blob `hash` from `provider`, once its verified size
     /// fits on the disk.
-    async fn pull(&self, hash: Hash, provider: EndpointId) -> Result<()> {
+    async fn pull(&self, hash: Hash, provider: &Name) -> Result<(), Error> {
         let sizes = GetRequest::new(
             hash,
             ChunkRangesSeq::from_ranges([ChunkRanges::last_chunk()]),
         );
-        let stream = self.wire.blobs(provider).await?;
+        let stream = self.kernel.blobs(provider).await?;
         let got = self
             .blobs
             .remote()
             .execute_get(pair(stream), sizes)
             .complete();
-        got.await
-            .map_err(|error| failed("its size was not served", error))?;
+        got.await.map_err(|error| Error::Pull(error.into()))?;
         let size = self.blobs.observe(hash).await;
-        let size = size
-            .map_err(|error| failed("its size was not held", error))?
-            .size();
+        let size = size.map_err(|error| Error::Store(error.into()))?.size();
         let local = self.blobs.remote().local(hash).await;
-        let local = local.map_err(|error| failed("the store failed", error))?;
+        let local = local.map_err(|error| Error::Store(error.into()))?;
         fits(size.saturating_sub(local.local_bytes()), self.available()?)?;
-        let stream = self.wire.blobs(provider).await?;
+        let stream = self.kernel.blobs(provider).await?;
         let got = self.blobs.remote().fetch(pair(stream), hash).complete();
-        got.await
-            .map_err(|error| failed("it was not served", error))?;
+        got.await.map_err(|error| Error::Pull(error.into()))?;
         Ok(())
     }
 
     /// Serves the store's blobs on `stream`, one request of iroh-blobs' protocol, refusing a
     /// push.
-    pub(crate) async fn serve(&self, stream: Stream) {
+    pub(crate) async fn serve(&self, stream: Wired) {
         let (reader, writer) = halves(stream);
         let pair = iroh_blobs::provider::StreamPair::new(0, reader, writer, EventSender::DEFAULT);
         if let Err(error) = iroh_blobs::provider::handle_stream(pair, self.blobs.clone()).await {
@@ -288,52 +299,67 @@ impl Store {
         }
     }
 
-    /// Removes the tags of blobs read whose time has passed.
+    /// Removes the tags of blobs written or read whose time has passed.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Retry`] where the store fails.
-    pub(crate) async fn expire(&self) -> Result<()> {
+    /// Returns [`Error::Store`] where the store fails.
+    pub(crate) async fn expire(&self) -> Result<(), Error> {
         let now = format!("{HELD_TAGS}{:020}", self.clock.now().as_secs());
         let expired = self
             .blobs
             .tags()
             .delete_range(HELD_TAGS.to_owned()..now)
             .await;
-        expired.map_err(|error| failed("expiring failed", error))?;
+        expired.map_err(|error| Error::Store(error.into()))?;
         Ok(())
     }
 
-    /// Flushes the store to its disk and closes it.
-    pub(crate) async fn shutdown(&self) {
-        if let Err(error) = self.blobs.shutdown().await {
-            tracing::debug!("closing the store failed: {error}");
-        }
+    /// Returns whether the store holds the blob `hash` whole.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Store`] where the store fails.
+    pub(crate) async fn holds(&self, hash: locket::Hash) -> Result<bool, Error> {
+        self.complete(iroh(hash)).await
+    }
+
+    /// Adds `bytes`, held for [`HELD`] as a write is, and returns its hash.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Store`] where the store fails.
+    #[cfg(feature = "test-utils")]
+    pub(crate) async fn add_bytes(&self, bytes: Vec<u8>) -> Result<locket::Hash, Error> {
+        let added = self.blobs.add_bytes(bytes).temp_tag().await;
+        let added = added.map_err(|error| Error::Store(error.into()))?;
+        self.hold_for(added.hash()).await?;
+        Ok(locket::Hash(*added.hash().as_bytes()))
     }
 
     /// Holds the blob `hash` for [`HELD`] from now.
-    async fn hold_for(&self, hash: Hash) -> Result<()> {
+    async fn hold_for(&self, hash: Hash) -> Result<(), Error> {
         let until = (self.clock.now() + HELD).as_secs();
         let tag = format!("{HELD_TAGS}{until:020}/{}", hash.to_hex());
         let set = self.blobs.tags().set(tag, HashAndFormat::raw(hash)).await;
-        set.map_err(|error| failed("holding failed", error))
+        set.map_err(|error| Error::Store(error.into()))
     }
 
     /// Returns a temporary tag of the blob `hash`, which holds it while a pull runs.
-    async fn temporary(&self, hash: Hash) -> Result<TempTag> {
+    async fn temporary(&self, hash: Hash) -> Result<TempTag, Error> {
         let tag = self.blobs.tags().temp_tag(HashAndFormat::raw(hash)).await;
-        tag.map_err(|error| failed("holding failed", error))
+        tag.map_err(|error| Error::Store(error.into()))
     }
 
     /// Returns whether the store holds the blob `hash` whole.
-    async fn complete(&self, hash: Hash) -> Result<bool> {
+    async fn complete(&self, hash: Hash) -> Result<bool, Error> {
         Ok(self.size(hash).await?.is_some())
     }
 
     /// Returns the size of the blob `hash` where the store holds it whole.
-    async fn size(&self, hash: Hash) -> Result<Option<u64>> {
+    async fn size(&self, hash: Hash) -> Result<Option<u64>, Error> {
         let status = self.blobs.status(hash).await;
-        match status.map_err(|error| failed("the store failed", error))? {
+        match status.map_err(|error| Error::Store(error.into()))? {
             BlobStatus::Complete { size } => Ok(Some(size)),
             BlobStatus::Partial { .. } | BlobStatus::NotFound => Ok(None),
         }
@@ -341,34 +367,31 @@ impl Store {
 
     /// Returns the bytes available to this process on the store's disk, or those stated free in
     /// memory.
-    fn available(&self) -> Result<u64> {
+    fn available(&self) -> Result<u64, Error> {
         let dir = match &self.room {
             Room::Disk(dir) => dir,
             Room::Memory(free) => return Ok(*free),
         };
-        let disk = rustix::fs::statvfs(dir);
-        let disk = disk.map_err(|error| failed("the disk's free space does not read", error))?;
+        let disk = rustix::fs::statvfs(dir).map_err(|error| Error::Store(error.into()))?;
         Ok(disk.f_bavail.saturating_mul(disk.f_frsize))
     }
+}
+
+/// Returns iroh-blobs' hash of `hash`.
+fn iroh(hash: locket::Hash) -> Hash {
+    Hash::from_bytes(hash.0)
 }
 
 /// Refuses a pull of `needed` bytes unless the disk's `available` bytes hold them.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Retry`] where they do not.
-fn fits(needed: u64, available: u64) -> Result<()> {
+/// Returns [`Error::Room`] where they do not.
+fn fits(needed: u64, available: u64) -> Result<(), Error> {
     if needed > available {
-        return Err(Error::Retry(format!(
-            "the disk lacks room: {needed} bytes needed, {available} available"
-        )));
+        return Err(Error::Room { needed, available });
     }
     Ok(())
-}
-
-/// Returns the error of a store operation that failed with `error`.
-fn failed(what: &str, error: impl std::fmt::Display) -> Error {
-    Error::Retry(format!("{what}: {error}"))
 }
 
 /// Returns the collector's configuration: a sweep each `every`, after a question on `protect`
@@ -389,7 +412,7 @@ fn collector(
             }
             match answered.await {
                 Ok(Some(hashes)) => {
-                    live.extend(hashes);
+                    live.extend(hashes.into_iter().map(iroh));
                     ProtectOutcome::Continue
                 }
                 Ok(None) | Err(_) => ProtectOutcome::Abort,
@@ -441,7 +464,7 @@ impl AsyncWriteSendStreamExtra for Writer {
 }
 
 /// Returns the halves of `stream` as iroh-blobs reads and writes them.
-fn halves(stream: Stream) -> (AsyncReadRecvStream<Reader>, AsyncWriteSendStream<Writer>) {
+fn halves(stream: Wired) -> (AsyncReadRecvStream<Reader>, AsyncWriteSendStream<Writer>) {
     (
         AsyncReadRecvStream::new(Reader(stream.recv)),
         AsyncWriteSendStream::new(Writer(stream.send)),
@@ -450,7 +473,7 @@ fn halves(stream: Stream) -> (AsyncReadRecvStream<Reader>, AsyncWriteSendStream<
 
 /// Returns `stream` as the stream pair of one get request.
 fn pair(
-    stream: Stream,
+    stream: Wired,
 ) -> iroh_blobs::get::StreamPair<AsyncReadRecvStream<Reader>, AsyncWriteSendStream<Writer>> {
     let (reader, writer) = halves(stream);
     iroh_blobs::get::StreamPair::new(0, reader, writer)
@@ -466,7 +489,7 @@ mod tests {
     fn a_pull_fits_the_disk_or_is_refused() {
         assert!(fits(10, 10).is_ok());
         assert!(fits(0, 0).is_ok());
-        assert!(matches!(fits(11, 10), Err(Error::Retry(_))));
+        assert!(matches!(fits(11, 10), Err(Error::Room { .. })));
     }
 
     // A held tag's name orders by its time, so the tags whose time has passed are one range.

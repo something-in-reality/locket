@@ -837,8 +837,8 @@ mod tests {
 
     fn at(component: &str, host: &str) -> Placement {
         Placement {
-            component: component.into(),
-            host: host.into(),
+            component: name(component),
+            host: name(host),
         }
     }
 

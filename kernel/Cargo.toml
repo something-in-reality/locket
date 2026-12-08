@@ -12,7 +12,7 @@ workspace = true
 
 [features]
 # The test locket: kernels in one process joined by a wire in memory or by iroh on loopback, a
-# fake `proc` and stores in memory; compilations kept in wasmtime's cache on disk.
+# fake `proc` and releases in memory; compilations kept in wasmtime's cache on disk.
 test-utils = ["dep:tempfile", "wasmtime/cache"]
 
 [dependencies]
@@ -35,13 +35,13 @@ wasmtime-wasi.workspace = true
 wasmtime-wasi-http.workspace = true
 wasmtime-wasi-config.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "process", "rt", "sync", "time"] }
-# A reader as a stream of chunks, and the partitions of the test locket's network.
-tokio-util.workspace = true
+# A reader as a stream of chunks, the partitions of the test locket's network, and tasks aborted
+# when dropped.
+tokio-util = { workspace = true, features = ["rt"] }
+thiserror.workspace = true
 iroh.workspace = true
-# The host's store of blobs, and its protocol.
+# The ALPN of the protocol of the host's blob store.
 iroh-blobs.workspace = true
-# The free space of the store's disk.
-rustix.workspace = true
 # The directories of the test locket.
 tempfile = { workspace = true, optional = true }
 

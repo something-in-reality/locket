@@ -14,6 +14,8 @@
 //! trust at the test locket's time. Each component is declared with the memory and grants its `component.toml` states; the
 //! components are built first, by `nix/gate`, and read from `target/wasm32-wasip3/release`.
 
+mod common;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 use std::future::Future;
@@ -21,12 +23,12 @@ use std::io;
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
-use futures::future::BoxFuture;
+use common::Natives;
 use http::header::{COOKIE, HOST, LOCATION};
 use http::{HeaderMap, Method, StatusCode};
 use http_body_util::{BodyExt as _, Full};
@@ -39,7 +41,7 @@ use locket::Topic;
 use locket::blob::Object;
 use locket::certificate::{self, Certificate};
 use locket::declaration::{Access, Declaration, Issuer, Setting, Signed, Sockets, Use, World};
-use locket::{Error, Event as _, Hash, Principal, native};
+use locket::{Event as _, Principal};
 use log::Put;
 use manifest::Requirements;
 use rcgen::{
@@ -114,19 +116,7 @@ type Answer = (StatusCode, HeaderMap, Bytes);
 struct Probe;
 
 impl Native for Probe {
-    fn name(&self) -> &str {
-        TEST
-    }
-
-    fn handle(
-        &self,
-        _: Principal,
-        _: kernel::Message,
-    ) -> BoxFuture<'static, locket::Result<kernel::Message>> {
-        Box::pin(async { Err(Error::Reject("the test exports nothing".into())) })
-    }
-
-    fn apply(&self, _: Arc<Declaration>) {}
+    const NAME: &'static str = TEST;
 }
 
 /// Returns the topics the test's own component uses, and how.
@@ -169,14 +159,6 @@ fn requirements(directory: &str) -> Requirements {
 fn free() -> u16 {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a free port");
     listener.local_addr().expect("a bound address").port()
-}
-
-/// Returns the milliseconds since the Unix epoch.
-fn now() -> u64 {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    since.map_or(0, |since| {
-        u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
-    })
 }
 
 /// Returns `name` as a topic.
@@ -800,6 +782,7 @@ impl Ports {
 struct Test {
     locket: Locket,
     logs: BTreeMap<String, log::native::Component>,
+    blobs: BTreeMap<String, blob::Component>,
     /// The declaration the hosts were last handed.
     declaration: Declaration,
     acme: Arc<Directory>,
@@ -814,29 +797,21 @@ struct Test {
 /// applied to its builder.
 async fn built(first: First, build: impl FnOnce(Builder) -> Builder) -> Test {
     let directory = tempfile::tempdir().expect("a temporary directory");
-    let logs: BTreeMap<String, log::native::Component> = HOSTS
-        .iter()
-        .map(|&host| {
-            let log = log::native::Component::new(host, directory.path().join(host), now);
-            (host.to_owned(), log)
-        })
-        .collect();
+    let natives = Natives::default();
     let (edge, west) = (Ports::free(), Ports::free());
     let upstream = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a listener");
     let port = upstream.local_addr().expect("a bound address").port();
     let acme = Arc::new(Directory::new(first, vec![edge.https, west.https]));
-    let (made, held, answering) = (logs.clone(), logs.clone(), Arc::clone(&acme));
-    let mut builder = Locket::builder()
+    let answering = Arc::clone(&acme);
+    let builder = Locket::builder()
         .seed(14)
         .host(EDGE)
         .host(WEST)
         .host(STORE)
-        .stores(&[STORE])
-        .native(&HOSTS, native::log(), move |host: &str| made[host].clone())
-        .native(&HOSTS, native::blob(), move |host: &str| {
-            blob::Component::new(host, held[host].log())
-        })
-        .native(&HOSTS, World::default(), |_: &str| Probe)
+        .stores(&[STORE]);
+    let mut builder = natives
+        .add(builder, &HOSTS, directory.path())
+        .native(&HOSTS, World::default(), |_, _| Probe)
         .edit(TEST, |test| test.grants.topics = granted())
         .vendor(ACME, move |request| {
             std::future::ready(Arc::clone(&answering).answer(&request))
@@ -878,7 +853,8 @@ async fn built(first: First, build: impl FnOnce(Builder) -> Builder) -> Test {
     let mut test = Test {
         declaration: locket.declaration().clone(),
         locket,
-        logs,
+        logs: natives.logs(),
+        blobs: natives.blobs(),
         acme,
         edge,
         west,
@@ -1165,15 +1141,9 @@ async fn a_response_s_stream_of_50_mib_passes_through_the_proxy_bounded_to_its_m
     })
     .await;
     let bytes: Vec<u8> = (0..LARGE).map(|index| (index % 251) as u8).collect();
-    let store = test.locket.host(EDGE).store().expect("the kernel runs");
-    let added = store
-        .blobs()
-        .add_bytes(bytes.clone())
-        .with_tag()
-        .await
-        .expect("the store adds");
+    let added = test.blobs[EDGE].add(bytes.clone()).await;
     let object = Object {
-        hash: Hash(*added.hash.as_bytes()),
+        hash: added.expect("the store adds"),
         size: LARGE as u64,
     };
     test.put(&TRANSCRIPTS, "large.bin", locket::encode(&object))

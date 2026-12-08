@@ -6,10 +6,10 @@
 
 use std::time::Duration;
 
-use kernel::{Kernel, Message};
+use kernel::{Function, Kernel};
 use locket::kernel::Declare;
-use locket::native::{self, Request as _};
-use locket::{Error, Event, Result};
+use locket::native;
+use locket::{Error, Event, Name, Result};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -52,10 +52,16 @@ where
     P: Serialize,
     R: DeserializeOwned,
 {
+    let function = Function {
+        component,
+        interface,
+        name: function,
+    };
     retried(ASK, || async move {
-        let target = kernel.export(native::LOCKET, component, interface, None)?;
-        let response = target.call(function, Message::of(params)).await?;
-        locket::decode::<Result<R>>(&response.bytes)?
+        let answer = kernel
+            .call::<&P, Result<R>>(native::LOCKET, function, None, params)
+            .await?;
+        answer.value
     })
     .await
 }
@@ -68,17 +74,11 @@ pub(crate) async fn declare(
     signed: &locket::declaration::Signed,
     within: Duration,
 ) -> Result<()> {
-    retried(within, || async move {
-        let target = kernel.export(
-            native::LOCKET,
-            native::KERNEL,
-            Declare::INTERFACE,
-            Some(host),
-        )?;
-        let response = target
-            .call("declare", Message::of(&Declare(signed.clone())))
-            .await?;
-        locket::decode::<()>(&response.bytes)
+    let host: Name = host.parse()?;
+    retried(within, || async {
+        let declare = Declare(signed.clone());
+        let answer = kernel.request(native::LOCKET, Some(&host), declare).await;
+        answer.map(drop)
     })
     .await
 }

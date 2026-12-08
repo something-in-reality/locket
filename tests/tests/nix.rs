@@ -8,6 +8,8 @@
 //! declared with the memory and grants its `component.toml` states; the components are built
 //! first, by `nix/gate`, and read from `target/wasm32-wasip3/release`.
 
+mod common;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 use std::future::Future;
@@ -15,10 +17,9 @@ use std::net::{Ipv4Addr, TcpListener};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
-use futures::future::BoxFuture;
-use iroh_blobs::api::proto::BlobStatus;
+use common::Natives;
 use kernel::Native;
 use kernel::proc::Command;
 use kernel::test::{Builder, Locket, Output};
@@ -26,7 +27,7 @@ use locket::Topic;
 use locket::blob::{COMPONENT, Object};
 use locket::declaration::{Declaration, Platform, Setting, Signed, Use, World};
 use locket::nix::{Derivation, NAR, Narinfo as Published, Run, State, StorePath};
-use locket::{Error, Event as _, Hash, Principal, native};
+use locket::{Event as _, Hash};
 use log::{Offset, Put};
 use manifest::Requirements;
 use nix_store::Cache;
@@ -86,19 +87,7 @@ in rec {
 struct Probe;
 
 impl Native for Probe {
-    fn name(&self) -> &str {
-        TEST
-    }
-
-    fn handle(
-        &self,
-        _: Principal,
-        _: kernel::Message,
-    ) -> BoxFuture<'static, locket::Result<kernel::Message>> {
-        Box::pin(async { Err(Error::Reject("the test exports nothing".into())) })
-    }
-
-    fn apply(&self, _: Arc<Declaration>) {}
+    const NAME: &'static str = TEST;
 }
 
 /// Returns the topics the test's own component uses, and how.
@@ -143,14 +132,6 @@ fn requirements(name: &str) -> Requirements {
 fn free() -> u16 {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a free port");
     listener.local_addr().expect("a bound address").port()
-}
-
-/// Returns the milliseconds since the Unix epoch.
-fn now() -> u64 {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    since.map_or(0, |since| {
-        u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
-    })
 }
 
 /// Returns `name` as a topic.
@@ -231,6 +212,7 @@ async fn asked(cache: Cache, path: &str) -> std::io::Result<u16> {
 struct Test {
     locket: Locket,
     logs: BTreeMap<String, log::native::Component>,
+    blobs: BTreeMap<String, blob::Component>,
     /// The declaration the hosts hold.
     declaration: Declaration,
     cache: Cache,
@@ -242,25 +224,14 @@ struct Test {
 /// builder.
 async fn built(caches: &[&str], builders: &[&str], build: impl FnOnce(Builder) -> Builder) -> Test {
     let directory = tempfile::tempdir().expect("a temporary directory");
-    let logs: BTreeMap<String, log::native::Component> = HOSTS
-        .iter()
-        .map(|&host| {
-            let log = log::native::Component::new(host, directory.path().join(host), now);
-            (host.to_owned(), log)
-        })
-        .collect();
+    let natives = Natives::default();
     let mut builder = Locket::builder().seed(13);
     for host in HOSTS {
         builder = builder.host(host);
     }
-    let (made, held) = (logs.clone(), logs.clone());
-    builder = builder
-        .stores(&[STORE])
-        .native(&HOSTS, native::log(), move |host: &str| made[host].clone())
-        .native(&HOSTS, native::blob(), move |host: &str| {
-            blob::Component::new(host, held[host].log())
-        })
-        .native(&HOSTS, World::default(), |_: &str| Probe)
+    builder = natives
+        .add(builder.stores(&[STORE]), &HOSTS, directory.path())
+        .native(&HOSTS, World::default(), |_, _| Probe)
         .edit(TEST, |test| test.grants.topics = granted());
     let port = free();
     for (name, hosts) in [(CACHE, caches), (NIX, builders)] {
@@ -292,7 +263,8 @@ async fn built(caches: &[&str], builders: &[&str], build: impl FnOnce(Builder) -
     let declaration = locket.declaration().clone();
     Test {
         locket,
-        logs,
+        logs: natives.logs(),
+        blobs: natives.blobs(),
         declaration,
         cache: Cache::new(port),
         _directory: directory,
@@ -401,12 +373,8 @@ impl Test {
 
     /// Returns whether the store of `host` holds the blob `hash` whole.
     async fn holds(&self, host: &str, hash: Hash) -> bool {
-        let store = self.locket.host(host).store().expect("the kernel runs");
-        let status = store
-            .blobs()
-            .status(iroh_blobs::Hash::from_bytes(hash.0))
-            .await;
-        matches!(status, Ok(BlobStatus::Complete { .. }))
+        let holds = self.blobs[host].holds(hash).await;
+        holds.expect("the store answers")
     }
 }
 

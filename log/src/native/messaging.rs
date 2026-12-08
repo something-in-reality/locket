@@ -1,196 +1,148 @@
-//! `locket:messaging` over the log, defined for one importer: a message sent on a topic is an
-//! event appended to it with the empty key, and a message handed to a consumer is an event, its
-//! key, offset, author, host and time its metadata.
+//! `locket:messaging` over the log, as bindgen links it for one importer: a message sent on a
+//! topic is an event appended to it with the empty key, and a message handed to a consumer is an
+//! event, its key, offset, author, host and time its metadata ([`received`]).
 
-use kernel::State;
-use locket::declaration::Use;
-use locket::interface::{MESSAGING_PRODUCER, MESSAGING_TYPES};
-use wasmtime::StoreContextMut;
-use wasmtime::component::{Accessor, Linker, Resource, ResourceTable, ResourceType};
-
-use super::bindings::locket::messaging::types;
+use kernel::bindings::messaging::types::{self, Metadata};
+use kernel::bindings::{Client, Message};
 use locket::Topic;
+use locket::declaration::Use;
+use wasmtime::component::{Accessor, Resource};
 
-use super::{Access, drop_held};
+use super::bindings::locket::messaging::producer;
+use super::{Access, Served, View};
 use crate::{Error, Event, Put};
 
-/// A connection to the log, the one service a client connects to whatever its name.
-#[allow(
-    unreachable_pub,
-    reason = "bindgen re-exports the resource types it is given"
-)]
-pub struct Client;
+/// What a function of `locket:messaging` answers: a value, or the package's `error`.
+type Answer<T> = wasmtime::Result<Result<T, types::Error>>;
 
-/// A message: the topic it was received on, its data, and what describes it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-#[allow(
-    unreachable_pub,
-    reason = "bindgen re-exports the resource types it is given"
-)]
-pub struct Message {
-    topic: Option<String>,
-    data: Vec<u8>,
-    content_type: Option<String>,
-    metadata: Option<Vec<(String, String)>>,
-}
-
-impl Message {
-    /// Returns `event`, whose value is `data`, as a message received on its topic.
-    pub(crate) fn received(event: &Event, data: Vec<u8>) -> Message {
-        let metadata = vec![
-            ("key".to_owned(), event.key.clone()),
-            ("offset".to_owned(), event.offset.to_string()),
-            ("author".to_owned(), event.author.clone()),
-            ("host".to_owned(), event.host.clone()),
-            ("time".to_owned(), event.time.to_string()),
-        ];
-        Message {
-            topic: Some(event.topic.to_string()),
-            data,
-            content_type: None,
-            metadata: Some(metadata),
-        }
+/// Returns `event`, whose value is `data`, as a message received on its topic.
+pub(crate) fn received(event: &Event, data: Vec<u8>) -> Message {
+    let metadata = vec![
+        ("key".to_owned(), event.key.clone()),
+        ("offset".to_owned(), event.offset.to_string()),
+        ("author".to_owned(), event.author.clone()),
+        ("host".to_owned(), event.host.clone()),
+        ("time".to_owned(), event.time.to_string()),
+    ];
+    Message {
+        topic: Some(event.topic.to_string()),
+        data,
+        content_type: None,
+        metadata: Some(metadata),
     }
 }
 
-/// What a function of `locket:messaging` answers: a value, or the package's `error`.
-type Answer<T> = wasmtime::Result<(Result<T, types::Error>,)>;
+impl types::Host for View<'_> {}
 
-/// Defines `types` and `producer` in `linker`, every message sent appended as the importer's
-/// where `access`'s grant lets it produce the topic.
-///
-/// # Errors
-///
-/// Returns wasmtime's error where an interface is defined already.
-pub(crate) fn define(linker: &mut Linker<State>, access: &Access) -> wasmtime::Result<()> {
-    types(linker)?;
-    let access = access.clone();
-    linker.instance(MESSAGING_PRODUCER)?.func_wrap_concurrent(
-        "send",
-        move |accessor: &Accessor<State>,
-              (_, topic, message): (Resource<Client>, String, Resource<Message>)| {
-            let access = access.clone();
-            Box::pin(async move {
-                let message = accessor.with(|mut store| store.get().table().delete(message))?;
-                Ok((publish(&access, &topic, message.data).await,))
-            })
-        },
-    )
+impl types::HostClient for View<'_> {
+    fn drop(&mut self, client: Resource<Client>) -> wasmtime::Result<()> {
+        self.table.delete(client)?;
+        Ok(())
+    }
 }
 
-/// Defines `types`: the client, and the message as a value the instance holds.
-fn types(linker: &mut Linker<State>) -> wasmtime::Result<()> {
-    let mut instance = linker.instance(MESSAGING_TYPES)?;
-    instance.resource(
-        "client",
-        ResourceType::host::<Client>(),
-        drop_held::<Client>,
-    )?;
-    instance.resource(
-        "message",
-        ResourceType::host::<Message>(),
-        drop_held::<Message>,
-    )?;
-    instance.func_wrap_concurrent(
-        "[static]client.connect",
-        |accessor: &Accessor<State>, (_,): (String,)| {
-            Box::pin(async move {
-                let client = accessor.with(|mut store| store.get().table().push(Client))?;
-                Ok((Ok(client),)) as Answer<Resource<Client>>
-            })
-        },
-    )?;
-    instance.func_wrap_concurrent(
-        "[method]client.disconnect",
-        |_: &Accessor<State>, (_,): (Resource<Client>,)| {
-            Box::pin(async { Ok((Ok(()),)) as Answer<()> })
-        },
-    )?;
-    instance.func_wrap(
-        "[constructor]message",
-        |mut store: StoreContextMut<'_, State>, (data,): (Vec<u8>,)| {
-            let message = Message {
-                data,
-                ..Message::default()
-            };
-            Ok((store.data_mut().table().push(message)?,))
-        },
-    )?;
-    instance.func_wrap(
-        "[method]message.topic",
-        |mut store: StoreContextMut<'_, State>, (this,): (Resource<Message>,)| {
-            Ok((held(store.data_mut().table(), &this)?.topic.clone(),))
-        },
-    )?;
-    instance.func_wrap(
-        "[method]message.content-type",
-        |mut store: StoreContextMut<'_, State>, (this,): (Resource<Message>,)| {
-            Ok((held(store.data_mut().table(), &this)?.content_type.clone(),))
-        },
-    )?;
-    instance.func_wrap(
-        "[method]message.set-content-type",
-        |mut store: StoreContextMut<'_, State>,
-         (this, content_type): (Resource<Message>, String)| {
-            held(store.data_mut().table(), &this)?.content_type = Some(content_type);
-            Ok(())
-        },
-    )?;
-    instance.func_wrap(
-        "[method]message.data",
-        |mut store: StoreContextMut<'_, State>, (this,): (Resource<Message>,)| {
-            Ok((held(store.data_mut().table(), &this)?.data.clone(),))
-        },
-    )?;
-    instance.func_wrap(
-        "[method]message.set-data",
-        |mut store: StoreContextMut<'_, State>, (this, data): (Resource<Message>, Vec<u8>)| {
-            held(store.data_mut().table(), &this)?.data = data;
-            Ok(())
-        },
-    )?;
-    instance.func_wrap(
-        "[method]message.metadata",
-        |mut store: StoreContextMut<'_, State>, (this,): (Resource<Message>,)| {
-            Ok((held(store.data_mut().table(), &this)?.metadata.clone(),))
-        },
-    )?;
-    instance.func_wrap(
-        "[method]message.add-metadata",
-        |mut store: StoreContextMut<'_, State>,
-         (this, key, value): (Resource<Message>, String, String)| {
-            let metadata = &mut held(store.data_mut().table(), &this)?.metadata;
-            let metadata = metadata.get_or_insert_default();
+impl<T> types::HostClientWithStore<T> for Served {
+    async fn connect(accessor: &Accessor<T, Self>, _: String) -> Answer<Resource<Client>> {
+        let client = accessor.with(|mut access| access.get().table.push(Client))?;
+        Ok(Ok(client))
+    }
+
+    async fn disconnect(_: &Accessor<T, Self>, _: Resource<Client>) -> Answer<()> {
+        Ok(Ok(()))
+    }
+}
+
+impl types::HostMessage for View<'_> {
+    fn new(&mut self, data: Vec<u8>) -> wasmtime::Result<Resource<Message>> {
+        let message = Message {
+            data,
+            ..Message::default()
+        };
+        Ok(self.table.push(message)?)
+    }
+
+    fn topic(&mut self, this: Resource<Message>) -> wasmtime::Result<Option<String>> {
+        Ok(self.table.get(&this)?.topic.clone())
+    }
+
+    fn content_type(&mut self, this: Resource<Message>) -> wasmtime::Result<Option<String>> {
+        Ok(self.table.get(&this)?.content_type.clone())
+    }
+
+    fn set_content_type(
+        &mut self,
+        this: Resource<Message>,
+        content_type: String,
+    ) -> wasmtime::Result<()> {
+        self.table.get_mut(&this)?.content_type = Some(content_type);
+        Ok(())
+    }
+
+    fn data(&mut self, this: Resource<Message>) -> wasmtime::Result<Vec<u8>> {
+        Ok(self.table.get(&this)?.data.clone())
+    }
+
+    fn set_data(&mut self, this: Resource<Message>, data: Vec<u8>) -> wasmtime::Result<()> {
+        self.table.get_mut(&this)?.data = data;
+        Ok(())
+    }
+
+    fn metadata(&mut self, this: Resource<Message>) -> wasmtime::Result<Option<Metadata>> {
+        Ok(self.table.get(&this)?.metadata.clone())
+    }
+
+    fn add_metadata(
+        &mut self,
+        this: Resource<Message>,
+        key: String,
+        value: String,
+    ) -> wasmtime::Result<()> {
+        let metadata = &mut self.table.get_mut(&this)?.metadata;
+        let metadata = metadata.get_or_insert_default();
+        metadata.retain(|(other, _)| *other != key);
+        metadata.push((key, value));
+        Ok(())
+    }
+
+    fn set_metadata(
+        &mut self,
+        this: Resource<Message>,
+        metadata: Metadata,
+    ) -> wasmtime::Result<()> {
+        self.table.get_mut(&this)?.metadata = Some(metadata);
+        Ok(())
+    }
+
+    fn remove_metadata(&mut self, this: Resource<Message>, key: String) -> wasmtime::Result<()> {
+        if let Some(metadata) = &mut self.table.get_mut(&this)?.metadata {
             metadata.retain(|(other, _)| *other != key);
-            metadata.push((key, value));
-            Ok(())
-        },
-    )?;
-    instance.func_wrap(
-        "[method]message.set-metadata",
-        |mut store: StoreContextMut<'_, State>,
-         (this, metadata): (Resource<Message>, Vec<(String, String)>)| {
-            held(store.data_mut().table(), &this)?.metadata = Some(metadata);
-            Ok(())
-        },
-    )?;
-    instance.func_wrap(
-        "[method]message.remove-metadata",
-        |mut store: StoreContextMut<'_, State>, (this, key): (Resource<Message>, String)| {
-            if let Some(metadata) = &mut held(store.data_mut().table(), &this)?.metadata {
-                metadata.retain(|(other, _)| *other != key);
-            }
-            Ok(())
-        },
-    )
+        }
+        Ok(())
+    }
+
+    fn drop(&mut self, message: Resource<Message>) -> wasmtime::Result<()> {
+        self.table.delete(message)?;
+        Ok(())
+    }
 }
 
-/// Returns the message `this` the instance holds.
-fn held<'a>(
-    table: &'a mut ResourceTable,
-    this: &Resource<Message>,
-) -> wasmtime::Result<&'a mut Message> {
-    Ok(table.get_mut(this)?)
+impl producer::Host for View<'_> {}
+
+impl<T> producer::HostWithStore<T> for Served {
+    /// Appends the message's data to `topic` as the importer's, where its grant lets it produce
+    /// the topic.
+    async fn send(
+        accessor: &Accessor<T, Self>,
+        _: Resource<Client>,
+        topic: String,
+        message: Resource<Message>,
+    ) -> Answer<()> {
+        let (access, message) = accessor.with(|mut access| -> wasmtime::Result<_> {
+            let view = access.get();
+            Ok((view.access.clone(), view.table.delete(message)?))
+        })?;
+        Ok(publish(&access, &topic, message.data).await)
+    }
 }
 
 /// Appends `data` to `topic` as the importer's.
