@@ -1,0 +1,15 @@
+[package]
+name = "locket"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+macros.workspace = true
+serde.workspace = true
+postcard.workspace = true
+postcard-schema.workspace = true
+wit-bindgen.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasip3.workspace = true

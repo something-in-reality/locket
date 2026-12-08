@@ -1,0 +1,5 @@
+package component:greedy;
+
+world greedy {
+    export proof:notes/handle@1.0.0;
+}

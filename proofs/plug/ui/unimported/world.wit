@@ -1,0 +1,6 @@
+package component:unimported;
+
+world unimported {
+    import proof:echo/ask@1.0.0;
+    export proof:asker/answer@1.0.0;
+}

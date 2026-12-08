@@ -1,0 +1,16 @@
+[package]
+name = "macros"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", features = ["full"] }
+world.workspace = true
+wit-bindgen-core = "0.64"
+wit-bindgen-rust = "0.64"

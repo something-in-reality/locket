@@ -1,0 +1,10 @@
+[package]
+name = "types"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+locket.workspace = true
+serde.workspace = true
+postcard-schema.workspace = true

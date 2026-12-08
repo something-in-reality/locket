@@ -1,0 +1,46 @@
+# Proofs of the plug's mechanics: `component!`, a host that links asks to answers, schema hashes,
+# a component checked against its world, and asks between two kernels.
+[workspace]
+resolver = "3"
+members = ["world", "locket", "macros", "types", "host", "guests/*", "ui/*"]
+# The guests build for `wasm32-wasip3` alone: `-p echo -p asker -p greedy --target wasm32-wasip3`.
+# Each crate of `ui/` fails to build, which `host/tests/ui.rs` asserts.
+default-members = ["world", "locket", "macros", "types", "host"]
+
+[workspace.package]
+edition = "2024"
+version = "0.0.0"
+publish = false
+
+[workspace.dependencies]
+world = { path = "world" }
+locket = { path = "locket" }
+macros = { path = "macros" }
+types = { path = "types" }
+identity = { path = "../../core/identity" }
+net = { path = "../../core/net", features = ["test-utils"] }
+serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
+postcard = { version = "1", default-features = false, features = ["alloc"] }
+postcard-schema = { version = "0.2.6", features = ["derive", "use-std"] }
+wit-bindgen = { version = "0.64", default-features = false, features = ["macros", "realloc", "std", "async"] }
+wasip3 = "0.11"
+wit-parser = "0.264"
+wasmparser = "0.264"
+wasmtime = { version = "=51.0.0", default-features = false, features = [
+  "async",
+  "component-model",
+  "component-model-async",
+  "cranelift",
+  "parallel-compilation",
+  "runtime",
+  "std",
+] }
+wasmtime-wasi = { version = "=51.0.0", default-features = false, features = ["p3"] }
+tokio = { version = "1", default-features = false }
+iroh = "1.4.1"
+irpc = "1.0"
+futures = "0.3"
+
+[profile.release]
+lto = true
+opt-level = "s"
