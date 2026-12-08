@@ -11,8 +11,14 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-identity.workspace = true
 locket.workspace = true
 kernel = { workspace = true, features = ["test-utils"] }
 tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }
-tempfile.workspace = true
+verify.workspace = true
+notifier.workspace = true
+
+[dev-dependencies]
+identity.workspace = true
+http.workspace = true
+bytes.workspace = true
+echo.workspace = true

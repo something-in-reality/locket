@@ -1295,6 +1295,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "echo"
+version = "1.0.0"
+dependencies = [
+ "locket",
+ "postcard-schema",
+ "serde",
+ "wasip3",
+]
+
+[[package]]
 name = "ed25519"
 version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2746,12 +2756,24 @@ dependencies = [
 name = "locket-cli"
 version = "1.0.0"
 dependencies = [
+ "anstream",
+ "anstyle",
  "anyhow",
  "clap",
+ "expect-test",
+ "futures",
+ "getrandom 0.4.4",
  "identity",
  "kernel",
  "locket",
+ "locket-manifest",
+ "locket-world",
+ "rpassword",
+ "tempfile",
  "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "zeroize",
 ]
 
 [[package]]
@@ -3241,6 +3263,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "notifier"
+version = "1.0.0"
+dependencies = [
+ "locket",
+ "verify",
+]
+
+[[package]]
 name = "nu-ansi-term"
 version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3707,6 +3737,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "prover"
+version = "1.0.0"
+dependencies = [
+ "locket",
+ "verify",
+]
+
+[[package]]
 name = "pulley-interpreter"
 version = "51.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4012,6 +4050,27 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "rpassword"
+version = "7.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1fa2c5d9304b618df61ff17f3d3485c6e1854a3d94902a49abbb8d43dfbe0464"
+dependencies = [
+ "libc",
+ "rtoolbox",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rtoolbox"
+version = "0.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9a1efe12a1469752d0e6ff5ebec0b6ef4924cc5c4c71046b0ec730040535819d"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4511,6 +4570,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "site"
+version = "1.0.0"
+dependencies = [
+ "bytes",
+ "http",
+ "http-body-util",
+ "locket",
+ "url",
+ "verify",
+ "wasip3",
+]
+
+[[package]]
 name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4732,11 +4804,15 @@ dependencies = [
 name = "tests"
 version = "1.0.0"
 dependencies = [
+ "bytes",
+ "echo",
+ "http",
  "identity",
  "kernel",
  "locket",
- "tempfile",
+ "notifier",
  "tokio",
+ "verify",
 ]
 
 [[package]]
@@ -5212,6 +5288,16 @@ name = "valuable"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
+
+[[package]]
+name = "verify"
+version = "1.0.0"
+dependencies = [
+ "blake3",
+ "locket",
+ "postcard-schema",
+ "serde",
+]
 
 [[package]]
 name = "version_check"

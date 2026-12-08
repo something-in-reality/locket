@@ -44,7 +44,7 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # The base image of each Linux platform the release of a tag `image-<n>` holds,
-    # `packages.<system>.image`, as `image-<system>`: the output `images`.
+    # `packages.<system>.image`, as `image-<system>`: the `locket` package's `LOCKET_IMAGES`.
     image-aarch64-linux = {
       url = "file+https://github.com/something-in-reality/locket/releases/download/image-2/base-aarch64-linux.raw.zst";
       flake = false;

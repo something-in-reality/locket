@@ -125,6 +125,11 @@ One operation: deliver a request from a principal to a named export, where a rou
   rather than handling it. Derive rather than store.
 - Use the ecosystem's current, idiomatic crate as its maintainers intend. Do not hand-roll what
   exists.
+- Where the design does not cover a case, stop and report the case. Do not write the branch
+  that handles it.
+- A component is found by what its world exports or imports, or by what the declaration states
+  of it. No code names another component. A `match` on a `Principal` decides nothing outside
+  `Declaration` and the kernel's admission.
 - A component's logic is plain functions over the contract's types, with unit tests beside
   them; its `lib.rs` holds `component!` and the glue to WASI.
 - Rustdoc in the standard library's register: a summary line in the third person present

@@ -1,0 +1,17 @@
+[package]
+name = "verify"
+description = "The packages of a verification tool: `verify:prover@1` and `verify:proofs@1`"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+locket.workspace = true
+serde.workspace = true
+postcard-schema.workspace = true
+blake3.workspace = true

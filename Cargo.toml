@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["identity", "locket", "macros", "world", "manifest", "kernel", "nix-store", "provider", "components/*", "bin/locket", "tests"]
+members = ["identity", "locket", "macros", "world", "manifest", "kernel", "nix-store", "provider", "components/*", "bin/locket", "tests", "examples/*"]
 # What `cargo check` and `cargo test` build with no target named: the native crates. A component
 # builds with `--target wasm32-wasip3`.
 default-members = ["identity", "locket", "macros", "world", "manifest", "kernel", "nix-store", "provider", "bin/locket", "tests"]
@@ -43,6 +43,10 @@ manifest = { path = "manifest", package = "locket-manifest" }
 kernel = { path = "kernel" }
 nix-store = { path = "nix-store" }
 provider = { path = "provider", package = "locket-provider" }
+# The example components, whose types and messages the tests share.
+verify = { path = "examples/verify" }
+notifier = { path = "examples/notifier" }
+echo = { path = "examples/echo" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -164,6 +168,10 @@ clap = { version = "4", features = ["derive", "env"] }
 clap_complete = { version = "4.6", features = ["unstable-dynamic"] }
 anstream = { version = "1", default-features = false }
 anstyle = "1"
+# A secret typed at the terminal without echo.
+rpassword = "7.5"
+# A host kernel's diagnostics on standard error.
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std", "ansi"] }
 
 # ring 0.17's getrandom 0.2 reads randomness through `wasi` 0.11, WASI 0.1; the shim answers it
 # with WASI 0.3. Only wasm32 targets build `wasi`.

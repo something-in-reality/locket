@@ -1,0 +1,7 @@
+package verify:prover-component;
+
+world prover {
+    export verify:prover/handler@1.0.0;
+    import verify:proofs/producer@1.0.0;
+    import locket:blob/client@1.0.0;
+}

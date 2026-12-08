@@ -1,0 +1,7 @@
+package verify:site-component;
+
+world site {
+    export wasi:http/handler@0.3.2;
+    import verify:prover/client@1.0.0;
+    import verify:proofs/reader@1.0.0;
+}
