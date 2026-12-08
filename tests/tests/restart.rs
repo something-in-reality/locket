@@ -15,7 +15,13 @@ const BACKOFF: Duration = Duration::from_secs(1);
 #[tokio::test(start_paused = true)]
 async fn a_trap_retries_the_requests_in_flight_and_the_instance_restarts_after_a_backoff() {
     let builder = locket(7, &["one"]).component("echo", wasm("echo"), &["one"]);
-    let locket = start(client(builder, "caller", &["one"], &[(Echo::NAME, Interface::Client)])).await;
+    let locket = start(client(
+        builder,
+        "caller",
+        &["one"],
+        &[(Echo::NAME, Interface::Client)],
+    ))
+    .await;
     let caller = &locket.host("one").native("caller");
 
     let waiting = caller.send(Wait(60_000_000_000));
@@ -33,7 +39,17 @@ async fn a_trap_retries_the_requests_in_flight_and_the_instance_restarts_after_a
     eventually("`echo` restarts", restarting).await;
 
     let answered = retried("a text", move || caller.send(Say("again".into()))).await;
-    assert!(ended.elapsed() >= BACKOFF, "served again after {:?}", ended.elapsed());
-    assert_eq!(answered, Said { text: "again".into(), principal: at("caller", "one") });
+    assert!(
+        ended.elapsed() >= BACKOFF,
+        "served again after {:?}",
+        ended.elapsed()
+    );
+    assert_eq!(
+        answered,
+        Said {
+            text: "again".into(),
+            principal: at("caller", "one")
+        }
+    );
     assert_eq!(state(one, "echo"), Some(State::Running));
 }

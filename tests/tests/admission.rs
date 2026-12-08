@@ -20,7 +20,12 @@ const SEED: u64 = 2;
 /// `stranger`, which imports nothing; and of `two`, which runs `echo`.
 async fn echoed() -> Locket {
     let builder = locket(SEED, &["one", "two"]).component("echo", wasm("echo"), &["two"]);
-    let builder = client(builder, "caller", &["one"], &[(Echo::NAME, Interface::Client)]);
+    let builder = client(
+        builder,
+        "caller",
+        &["one"],
+        &[(Echo::NAME, Interface::Client)],
+    );
     start(client(builder, "stranger", &["one"], &[])).await
 }
 
@@ -50,7 +55,13 @@ async fn a_component_sends_only_on_the_imports_of_its_world() {
     let locket = echoed().await;
     let one = locket.host("one");
     let said = one.native("caller").send(Say("hi".into())).await;
-    assert_eq!(said, Ok(Said { text: "hi".into(), principal: at("caller", "one") }));
+    assert_eq!(
+        said,
+        Ok(Said {
+            text: "hi".into(),
+            principal: at("caller", "one")
+        })
+    );
     let refused = one.native("stranger").send(Say("hi".into())).await;
     assert!(matches!(refused, Err(Error::Reject(_))), "{refused:?}");
     let reader = one.native("caller").get::<Signed>(&()).await;
@@ -65,19 +76,43 @@ async fn a_request_on_the_wire_is_admitted_exactly_where_the_declaration_routes_
 
     let said = from(one).send(two, say("caller", Interface::Client)).await;
     let said = said.and_then(|bytes| decode::<Said>(&bytes));
-    assert_eq!(said, Ok(Said { text: "hi".into(), principal: at("caller", "one") }));
+    assert_eq!(
+        said,
+        Ok(Said {
+            text: "hi".into(),
+            principal: at("caller", "one")
+        })
+    );
 
     let unlisted: EndpointId = SecretKey::from_bytes(&[5; 32]).public();
     let refusals = [
-        ("a component with no such import", from(one).send(two, say("stranger", Interface::Client))),
-        ("a component the sending host does not run", from(two).send(two, say("caller", Interface::Client))),
-        ("a component that does not import the package", from(two).send(two, say("echo", Interface::Client))),
-        ("an import of another interface", from(one).send(two, say("caller", Interface::Reader))),
-        ("a peer the declaration does not list", from(unlisted).send(two, say("caller", Interface::Client))),
+        (
+            "a component with no such import",
+            from(one).send(two, say("stranger", Interface::Client)),
+        ),
+        (
+            "a component the sending host does not run",
+            from(two).send(two, say("caller", Interface::Client)),
+        ),
+        (
+            "a component that does not import the package",
+            from(two).send(two, say("echo", Interface::Client)),
+        ),
+        (
+            "an import of another interface",
+            from(one).send(two, say("caller", Interface::Reader)),
+        ),
+        (
+            "a peer the declaration does not list",
+            from(unlisted).send(two, say("caller", Interface::Client)),
+        ),
     ];
     for (what, refused) in refusals {
         let refused = refused.await;
-        assert!(matches!(refused, Err(Error::Reject(_))), "{what}: {refused:?}");
+        assert!(
+            matches!(refused, Err(Error::Reject(_))),
+            "{what}: {refused:?}"
+        );
     }
 }
 
@@ -87,26 +122,40 @@ async fn a_handed_declaration_is_applied_where_the_lockets_key_signed_it_with_a_
     let other = Locket::builder().seed(SEED + 1).host("one").build().await;
     let (one, two) = (locket.host("one"), locket.host("two"));
     let kernel = &one.native(native::KERNEL);
-    let hand = move |signed: Signed| kernel.send_to::<Declare>(native::KERNEL, Some("two"), Declare(signed));
+    let hand = move |signed: Signed| {
+        kernel.send_to::<Declare>(native::KERNEL, Some("two"), Declare(signed))
+    };
     let first = locket.declaration().clone();
 
     let forged = other.sign(&with_serial(&first, 2));
     assert!(matches!(two.declare(forged.clone()), Err(Error::Reject(_))));
     let handed = hand(forged).await;
-    assert!(matches!(handed, Err(Error::Reject(_))), "another key's: {handed:?}");
+    assert!(
+        matches!(handed, Err(Error::Reject(_))),
+        "another key's: {handed:?}"
+    );
     for serial in [0, 1] {
         let mut stale = with_serial(&first, serial);
         stale.components.remove("stranger");
         let handed = hand(locket.sign(&stale)).await;
-        assert!(matches!(handed, Err(Error::Reject(_))), "serial {serial}: {handed:?}");
+        assert!(
+            matches!(handed, Err(Error::Reject(_))),
+            "serial {serial}: {handed:?}"
+        );
     }
-    assert_eq!(two.declaration().map(|declaration| declaration.serial), Some(1));
+    assert_eq!(
+        two.declaration().map(|declaration| declaration.serial),
+        Some(1)
+    );
 
     let next = with_serial(&first, 3);
     assert_eq!(hand(locket.sign(&next)).await, Ok(()));
     assert_eq!(two.declaration().as_deref(), Some(&next));
     let again = hand(locket.sign(&next)).await;
-    assert!(matches!(again, Err(Error::Reject(_))), "the same serial: {again:?}");
+    assert!(
+        matches!(again, Err(Error::Reject(_))),
+        "the same serial: {again:?}"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -116,7 +165,11 @@ async fn a_kernel_with_no_declaration_refuses_requests_and_applies_one_handed_to
     assert_eq!(four.declaration(), None);
 
     let one = locket.host("one").id();
-    let refused = locket.network().wire(one).send(four.id(), say("caller", Interface::Client)).await;
+    let refused = locket
+        .network()
+        .wire(one)
+        .send(four.id(), say("caller", Interface::Client))
+        .await;
     assert!(refused.is_err(), "{refused:?}");
 
     let mut next = with_serial(locket.declaration(), 2);
@@ -128,20 +181,33 @@ async fn a_kernel_with_no_declaration_refuses_requests_and_applies_one_handed_to
     };
     next.hosts.insert("four".into(), host);
     for name in [native::KERNEL, native::BLOB] {
-        let component = next.components.get_mut(name).expect("every host runs the kernel and `blob`");
+        let component = next
+            .components
+            .get_mut(name)
+            .expect("every host runs the kernel and `blob`");
         component.hosts.push("four".into());
     }
     locket.declare(&next);
     applied(&locket, &["one", "two"], 2).await;
     let kernel = locket.host("one").native(native::KERNEL);
-    let handed = kernel.send_to::<Declare>(native::KERNEL, Some("four"), Declare(locket.sign(&next))).await;
+    let handed = kernel
+        .send_to::<Declare>(native::KERNEL, Some("four"), Declare(locket.sign(&next)))
+        .await;
     assert_eq!(handed, Ok(()));
-    assert_eq!(four.declaration().map(|declaration| declaration.serial), Some(2));
+    assert_eq!(
+        four.declaration().map(|declaration| declaration.serial),
+        Some(2)
+    );
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_kernel_applies_a_declaration_published_on_the_log() {
-    let builder = client(locket(SEED, &["one", "two"]), "deploy", &["one"], &[(Signed::TOPIC, Interface::Producer)]);
+    let builder = client(
+        locket(SEED, &["one", "two"]),
+        "deploy",
+        &["one"],
+        &[(Signed::TOPIC, Interface::Producer)],
+    );
     let locket = start(builder).await;
     let next = with_serial(locket.declaration(), 2);
     let deploy = locket.host("one").native("deploy");
@@ -161,7 +227,9 @@ async fn start_host(locket: &Locket, name: &str) -> Kernel {
         host: name.parse().expect("a host's name is a name"),
     };
     let credential = Credential::new(locket.root(), names, None);
-    let wire = locket.network().wire(EndpointId::from(credential.seed().id()));
+    let wire = locket
+        .network()
+        .wire(EndpointId::from(credential.seed().id()));
     Kernel::host(credential, wire, locket.directories(name))
         .memory()
         .clock(Paused::new(EPOCH))

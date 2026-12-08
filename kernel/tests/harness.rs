@@ -25,7 +25,7 @@ const PIPE_ALPN: &[u8] = b"acme/pipe/1";
 /// Returns a locket of hosts `one` and `two`, with `echo` on `two`, which answers the principal,
 /// the import and the request, and serves [`PIPE`], which writes back what it reads after the
 /// principal; and `caller` on `one`, which imports both, and `stranger` on `one`, which imports
-/// neither.
+/// neither. Its host `three` is started without the declaration.
 async fn locket() -> Locket {
     let echo = |principal: Principal, import: Import, request: Vec<u8>| async move {
         let mut response = format!("{principal} {}/{} ", import.package, import.interface);
@@ -39,7 +39,6 @@ async fn locket() -> Locket {
             drop(tokio::io::copy(&mut recv, &mut send).await);
         }
     };
-    let refuse = |_: Principal, _: Import, _: Vec<u8>| async { locket::Result::Ok(Vec::new()) };
     let client = |package: &str| Line {
         package: package.into(),
         interface: Interface::Client,
@@ -48,12 +47,11 @@ async fn locket() -> Locket {
         .seed(1)
         .host("one")
         .host("two")
+        .undeclared("three")
         .native("echo", &["two"], ECHO, echo)
         .serve("echo", &["two"], PIPE, PIPE_ALPN, pipe)
-        .native("caller", &["one"], "acme:caller@1", refuse)
-        .imports("caller", client(ECHO))
-        .imports("caller", client(PIPE))
-        .native("stranger", &["one"], "acme:stranger@1", refuse)
+        .client("caller", &["one"], &[client(ECHO), client(PIPE)])
+        .client("stranger", &["one"], &[])
         .build()
         .await
 }
@@ -70,7 +68,6 @@ async fn each_host_runs_what_the_declaration_places_on_it() {
     assert_eq!(
         components,
         [
-            (&"blob".to_owned(), &running),
             (&"echo".to_owned(), &running),
             (&"kernel".to_owned(), &running),
         ]
@@ -140,6 +137,38 @@ async fn a_declaration_applies_only_signed_and_newer() {
     assert_eq!(two.status().serial, Some(2));
     let older = locket.sign(locket.declaration());
     assert!(matches!(two.declare(older), Err(Error::Reject(_))));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_undeclared_host_waits_for_a_declaration_from_a_peer() {
+    let locket = locket().await;
+    let three = locket.host("three");
+    assert_eq!(three.declaration(), None);
+    assert_eq!(three.status().serial, None);
+    let kernel = locket.host("one").native(native::KERNEL);
+    let signed = locket.sign(locket.declaration());
+    let declared = kernel
+        .send_to(native::KERNEL, Some("three"), Declare(signed))
+        .await;
+    assert_eq!(declared, Ok(()));
+    assert_eq!(three.status().serial, Some(1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_partition_ends_a_stream_in_flight() {
+    let locket = locket().await;
+    let (one, two) = (locket.host("one").id(), locket.host("two").id());
+    let caller = locket.host("one").native("caller");
+    let stream = caller.open("two", PIPE_ALPN).await;
+    let kernel::Stream { mut send, mut recv } = stream.expect("the stream is admitted");
+    let mut principal = vec![0; "component:caller@one".len()];
+    recv.read_exact(&mut principal)
+        .await
+        .expect("the principal is read");
+    locket.network().partition(one, two);
+    let mut rest = Vec::new();
+    assert!(recv.read_to_end(&mut rest).await.is_err());
+    assert!(send.write_all(b"more").await.is_err());
 }
 
 #[tokio::test(start_paused = true)]

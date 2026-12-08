@@ -7,8 +7,9 @@
 //! written. [`Server`] is the host's side, the protocol of the native component
 //! [`locket::ssh::NAME`]: each stream is the standard input and output of one `sshd -i`, run
 //! through the kernel's [`Proc`](kernel::Proc), so sshd listens on no port. The kernel admits a
-//! stream as a request on [`locket::ssh::PACKAGE`]; sshd reads its configuration from the
-//! server's directory alone, nothing under `/etc/ssh`.
+//! stream as a request on [`locket::ssh::PACKAGE`]. `sshd` is the OpenSSH in locket's closure
+//! (`LOCKET_OPENSSH` at build time), run by its path there; it reads its configuration from the
+//! server's directory and the closure, nothing under `/etc/ssh`.
 //!
 //! # Authentication
 //!
@@ -30,12 +31,20 @@ mod keys;
 mod server;
 mod session;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub use error::{Error, Result};
 pub use keys::Keys;
 pub use server::Server;
 pub use session::{Exit, Session, open};
+
+/// The store path of the OpenSSH in locket's closure.
+const OPENSSH: &str = env!("LOCKET_OPENSSH");
+
+/// Returns the path of the OpenSSH program `name`.
+fn program(name: &str) -> PathBuf {
+    Path::new(OPENSSH).join("bin").join(name)
+}
 
 /// Writes `contents` to `path` with `mode` atomically, unless the file already holds them with
 /// that mode.

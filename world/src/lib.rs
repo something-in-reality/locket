@@ -549,6 +549,11 @@ mod tests {
         ];
         let hashes: String =
             hashes.iter().map(|(name, hash)| format!("{name} {hash}\n")).collect();
-        expect_test::expect![[r#""#]].assert_eq(&hashes);
+        expect_test::expect![[r#"
+            Interface d5289c5e3a16140f
+            Line 9680552c4c0e515d
+            Wasi 6d40acb85767de87
+            World 4d5137a6982f3bd8
+        "#]].assert_eq(&hashes);
     }
 }

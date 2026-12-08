@@ -229,21 +229,31 @@ impl Declaration {
         }
     }
 
-    /// Returns the component `import` in `component`'s world is routed to: for a `client`, the
-    /// package's one handler; for a topic's three, `log`'s.
+    /// Returns the components that serve `import` of `component`'s world: for a `client`, the
+    /// package's handlers; for a topic's three, `log`'s.
+    ///
+    /// Returns none where the world has no such import.
+    pub fn routes(&self, component: &str, import: &Import) -> Vec<&str> {
+        let states = |component: &Component| component.world.states(&import.package, import.interface);
+        if !self.components.get(component).is_some_and(states) {
+            return Vec::new();
+        }
+        match import.interface {
+            Interface::Handler => Vec::new(),
+            Interface::Client => self.handlers(&import.package),
+            Interface::Producer | Interface::Reader | Interface::Consumer => {
+                self.handlers(log::Named::PACKAGE)
+            }
+        }
+    }
+
+    /// Returns the one component `import` in `component`'s world is routed to.
     ///
     /// Returns `None` where the world has no such import, or no one component serves it.
     pub fn route(&self, component: &str, import: &Import) -> Option<&str> {
-        let world = &self.components.get(component)?.world;
-        if !world.states(&import.package, import.interface) {
-            return None;
-        }
-        match import.interface {
-            Interface::Handler => None,
-            Interface::Client => self.handler(&import.package),
-            Interface::Producer | Interface::Reader | Interface::Consumer => {
-                self.handler(log::Named::PACKAGE)
-            }
+        match self.routes(component, import)[..] {
+            [route] => Some(route),
+            _ => None,
         }
     }
 
@@ -268,26 +278,14 @@ impl Declaration {
 
     /// Returns whether `principal` may send a request on `import` to the component `target`.
     ///
-    /// A component may, where the declaration places it and [`route`](Declaration::route) binds
-    /// that import to `target`. A request of a package several components handle is admitted to
-    /// any of them, from a component whose world imports the package's `client`. Nobody else
-    /// may: a person reaches a component only through its names.
+    /// A component may, where the declaration places it and `target` is among the
+    /// [`routes`](Declaration::routes) of that import. Nobody else may: a person reaches a
+    /// component only through its names.
     pub fn admits(&self, principal: &Principal, target: &str, import: &Import) -> bool {
         let Principal::Component(placement) = principal else {
             return false;
         };
-        if !self.places(placement) {
-            return false;
-        }
-        if self.route(&placement.component, import) == Some(target) {
-            return true;
-        }
-        let imports = |component: &Component| component.world.states(&import.package, import.interface);
-        let handlers = self.handlers(&import.package);
-        import.interface == Interface::Client
-            && handlers.len() > 1
-            && handlers.contains(&target)
-            && self.components.get(&placement.component).is_some_and(imports)
+        self.places(placement) && self.routes(&placement.component, import).contains(&target)
     }
 
     /// Returns the component that serves the DNS name `name`.
@@ -460,7 +458,21 @@ mod tests {
 
     #[test]
     fn schemas() {
-        expect![[r#""#]].assert_eq(&schemas!(
+        expect![[r#"
+            Signed f080ca28107b4521
+            Declaration ab8a3a02b708e4aa
+            Issuer 6e2903299fa60fd6
+            Host a075cb08dcc2dd09
+            Platform 91d79741f9eda383
+            Machine 0ecc51d4445973ab
+            Component 171209dc763e7616
+            Source 73c0ac20976f0c0e
+            Access bc5598ec4b149443
+            Setting 7abaeaeaa71feb77
+            Grants c58c8423e8567c3e
+            Mode 1d104b3630824737
+            Sockets d705485cb5b87d66
+        "#]].assert_eq(&schemas!(
             Signed, Declaration, Issuer, Host, Platform, Machine, Component, Source, Access,
             Setting, Grants, Mode, Sockets,
         ));

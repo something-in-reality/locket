@@ -60,7 +60,9 @@ async fn handle(principal: Principal, import: Import, request: Vec<u8>) -> Resul
         },
         Interface::Consumer => match decode(&request)? {
             Consumer::Poll(poll) => {
-                let polled = waited(|| store.poll(&principal, topic, &poll, now())).await?;
+                let began = now();
+                let polled =
+                    waited(|| store.poll(&principal, topic, &poll, began, now())).await?;
                 respond::<Poll>(&polled)
             }
             Consumer::Commit(commit) => {

@@ -90,7 +90,13 @@ mod tests {
 
     #[test]
     fn schemas() {
-        expect![[r#""#]].assert_eq(&schemas!(
+        expect![[r#"
+            Provider<Record> 3ed5ff8640d3179b
+            Plan<Record> 2546cc3b86cb6af0
+            Apply<Record> 08cff10888967992
+            Change<Record> e49a916b2be420f2
+            Outcome<Record> 29d3f9e8c49def28
+        "#]].assert_eq(&schemas!(
             Provider<Record>, Plan<Record>, Apply<Record>, Change<Record>, Outcome<Record>,
         ));
     }

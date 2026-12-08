@@ -14,10 +14,7 @@ use tracing::{debug, warn};
 
 use crate::error::Result;
 use crate::keys::Keys;
-use crate::write;
-
-/// The program the server runs, found on the kernel's `PATH`.
-const SSHD: &str = "sshd";
+use crate::{OPENSSH, program, write};
 
 /// The host key's file in the server's directory.
 const HOST_KEY: &str = "ssh_host_ed25519_key";
@@ -112,7 +109,7 @@ impl Server {
     /// server's configuration, logging to standard error.
     pub fn sshd(&self) -> Command {
         Command {
-            program: SSHD.to_owned(),
+            program: program("sshd").display().to_string(),
             arguments: vec![
                 "-i".to_owned(),
                 "-e".to_owned(),
@@ -187,6 +184,7 @@ fn sshd_config(directory: &Path, root: bool) -> String {
         Some("PasswordAuthentication no".to_owned()),
         Some("KbdInteractiveAuthentication no".to_owned()),
         Some(format!("PermitRootLogin {root_login}")),
+        Some(format!("ModuliFile {OPENSSH}/etc/ssh/moduli")),
         Some("Subsystem sftp internal-sftp".to_owned()),
         Some("AcceptEnv COLORTERM".to_owned()),
         Some("PrintMotd no".to_owned()),
@@ -274,6 +272,18 @@ mod tests {
         Server::new(&directory, &keys, Programs::default()).expect("the same files again");
     }
 
+    // A server runs locket's sshd by its path in inetd mode on the directory's `sshd_config`.
+    #[test]
+    fn sshd_reads_the_directorys_config() {
+        let state = tempfile::tempdir().expect("a directory");
+        let directory = state.path().join("ssh");
+        let server = Server::new(&directory, &keys(), Programs::default()).expect("a server");
+        let sshd = server.sshd();
+        assert_eq!(Path::new(&sshd.program), program("sshd"));
+        let config = directory.join(CONFIG).display().to_string();
+        assert_eq!(sshd.arguments, ["-i", "-e", "-f", config.as_str()]);
+    }
+
     // A stream is the standard input and output of one `sshd -i` on the directory's
     // `sshd_config`.
     #[tokio::test]
@@ -281,7 +291,7 @@ mod tests {
         let state = tempfile::tempdir().expect("a directory");
         let directory = state.path().join("ssh");
         let programs = Programs::default();
-        programs.insert(SSHD, |command: Command, input: Vec<u8>| async move {
+        programs.insert(&program("sshd").display().to_string(), |command: Command, input: Vec<u8>| async move {
             let mut stdout = command.arguments.join(" ").into_bytes();
             stdout.extend(input);
             Output {

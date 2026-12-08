@@ -45,10 +45,14 @@ async fn prove(principal: Principal, request: Prove) -> Result<Proved> {
 /// [`STEPS`].
 pub fn check(request: &Prove) -> Result<()> {
     if request.workload.is_empty() || request.workload.len() > NAME {
-        return Err(Error::Reject(format!("a workload's name is 1 to {NAME} bytes")));
+        return Err(Error::Reject(format!(
+            "a workload's name is 1 to {NAME} bytes"
+        )));
     }
     if !(1..=STEPS).contains(&request.steps) {
-        return Err(Error::Reject(format!("a workload takes 1 to {STEPS} steps")));
+        return Err(Error::Reject(format!(
+            "a workload takes 1 to {STEPS} steps"
+        )));
     }
     Ok(())
 }
@@ -81,9 +85,15 @@ mod tests {
         assert_eq!(check(&request("w", 1)), Ok(()));
         assert_eq!(check(&request("w", STEPS)), Ok(()));
         assert!(matches!(check(&request("", 1)), Err(Error::Reject(_))));
-        assert!(matches!(check(&request(&"w".repeat(NAME + 1), 1)), Err(Error::Reject(_))));
+        assert!(matches!(
+            check(&request(&"w".repeat(NAME + 1), 1)),
+            Err(Error::Reject(_))
+        ));
         assert!(matches!(check(&request("w", 0)), Err(Error::Reject(_))));
-        assert!(matches!(check(&request("w", STEPS + 1)), Err(Error::Reject(_))));
+        assert!(matches!(
+            check(&request("w", STEPS + 1)),
+            Err(Error::Reject(_))
+        ));
     }
 
     #[test]

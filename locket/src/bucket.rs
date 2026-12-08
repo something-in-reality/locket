@@ -28,6 +28,8 @@ mod tests {
 
     #[test]
     fn schemas() {
-        expect![[r#""#]].assert_eq(&schemas!(Bucket));
+        expect![[r#"
+            Bucket 0ca272f1051a0f13
+        "#]].assert_eq(&schemas!(Bucket));
     }
 }

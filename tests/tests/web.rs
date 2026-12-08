@@ -35,11 +35,16 @@ async fn web() -> Locket {
             site.access = vec![Access::Address(ALICE.into())];
         })
         .component("prover", wasm("prover"), &["two"]);
-    let builder = client(builder, "edge", &["two"], &[])
-        .edit("edge", |edge| {
-            edge.world.wasi.insert(Wasi::HttpHandlerImport);
-        });
-    let locket = start(client(builder, "reader", &["one"], &[(Proof::TOPIC, Interface::Reader)])).await;
+    let builder = client(builder, "edge", &["two"], &[]).edit("edge", |edge| {
+        edge.world.wasi.insert(Wasi::HttpHandlerImport);
+    });
+    let locket = start(client(
+        builder,
+        "reader",
+        &["one"],
+        &[(Proof::TOPIC, Interface::Reader)],
+    ))
+    .await;
     let mut declaration = locket.declaration().clone();
     declaration.serial = 2;
     declaration.issuer = Some(Issuer {
@@ -82,11 +87,24 @@ fn request(method: Method, path: &str, token: Option<&str>, body: &'static str) 
 
 /// Returns the status, the `Location` and the text of the response to `request`, sent through
 /// the host `host`.
-async fn send(locket: &Locket, host: &str, request: HttpRequest) -> (StatusCode, Option<String>, String) {
+async fn send(
+    locket: &Locket,
+    host: &str,
+    request: HttpRequest,
+) -> (StatusCode, Option<String>, String) {
     let response = locket.http(host, request).await;
     let status = response.status();
-    let location = response.headers().get(LOCATION).and_then(|value| value.to_str().ok()).map(str::to_owned);
-    let body = response.into_body().collect().await.expect("the body reads").to_bytes();
+    let location = response
+        .headers()
+        .get(LOCATION)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let body = response
+        .into_body()
+        .collect()
+        .await
+        .expect("the body reads")
+        .to_bytes();
     let text = String::from_utf8(body.to_vec()).expect("a page is text");
     (status, location, text)
 }
@@ -102,7 +120,10 @@ async fn a_name_open_to_an_address_refuses_a_request_with_no_token_of_the_issuer
     let locket = web().await;
     assert_eq!(index(&locket, None).await.0, StatusCode::UNAUTHORIZED);
     let forged = token([3; 32], ALICE);
-    assert_eq!(index(&locket, Some(&forged)).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        index(&locket, Some(&forged)).await.0,
+        StatusCode::UNAUTHORIZED
+    );
     let bob = token(ISSUER, "bob@example.org");
     assert_eq!(index(&locket, Some(&bob)).await.0, StatusCode::FORBIDDEN);
 }
@@ -113,7 +134,10 @@ async fn a_token_of_the_issuer_opens_the_name_and_the_component_sees_its_person(
     let alice = token(ISSUER, ALICE);
     let (status, text) = index(&locket, Some(&alice)).await;
     assert_eq!(status, StatusCode::OK, "{text}");
-    assert!(text.contains("<code>person:alice@example.org</code>"), "{text}");
+    assert!(
+        text.contains("<code>person:alice@example.org</code>"),
+        "{text}"
+    );
     assert!(!text.contains("component:prover@two"), "{text}");
     assert!(text.contains("Nothing has been proved yet."), "{text}");
 }
@@ -122,7 +146,12 @@ async fn a_token_of_the_issuer_opens_the_name_and_the_component_sees_its_person(
 async fn a_request_through_a_host_off_the_edge_is_refused() {
     let locket = web().await;
     let alice = token(ISSUER, ALICE);
-    let (status, _, text) = send(&locket, "three", request(Method::GET, "/", Some(&alice), "")).await;
+    let (status, _, text) = send(
+        &locket,
+        "three",
+        request(Method::GET, "/", Some(&alice), ""),
+    )
+    .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
 }
 
@@ -130,7 +159,12 @@ async fn a_request_through_a_host_off_the_edge_is_refused() {
 async fn the_form_asks_for_a_proof_and_the_page_lists_it() {
     let locket = web().await;
     let alice = token(ISSUER, ALICE);
-    let form = request(Method::POST, "/prove", Some(&alice), "workload=sha-chain&steps=200");
+    let form = request(
+        Method::POST,
+        "/prove",
+        Some(&alice),
+        "workload=sha-chain&steps=200",
+    );
     let (status, location, text) = send(&locket, "two", form).await;
     assert_eq!(status, StatusCode::SEE_OTHER, "{text}");
     assert_eq!(location.as_deref(), Some("/"));
@@ -141,10 +175,16 @@ async fn the_form_asks_for_a_proof_and_the_page_lists_it() {
     assert!(text.contains(&format!("<code>{site}</code>")), "{text}");
 
     let reader = locket.host("one").native("reader");
-    let record = reader.get::<Proof>(&"sha-chain".into()).await.expect("the proofs read");
+    let record = reader
+        .get::<Proof>(&"sha-chain".into())
+        .await
+        .expect("the proofs read");
     let record = record.expect("a proof of `sha-chain`");
     assert_eq!(record.author, at("prover", "two"));
     let proof = record.value.expect("a proof, not a removal");
     assert_eq!(proof.requester, site);
-    assert_eq!(proof.transcript.hash, Hash::of(&verify::transcript("sha-chain", 200)));
+    assert_eq!(
+        proof.transcript.hash,
+        Hash::of(&verify::transcript("sha-chain", 200))
+    );
 }

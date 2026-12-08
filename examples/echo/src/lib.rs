@@ -206,7 +206,8 @@ mod tests {
 
     #[test]
     fn schemas() {
-        let hex = |hash: [u8; 8]| -> String { hash.iter().map(|byte| format!("{byte:02x}")).collect() };
+        let hex =
+            |hash: [u8; 8]| -> String { hash.iter().map(|byte| format!("{byte:02x}")).collect() };
         let schemas = [
             ("Echo", hex(locket::schema_hash::<Echo>())),
             ("Said", hex(locket::schema_hash::<Said>())),
@@ -214,6 +215,10 @@ mod tests {
         ]
         .map(|(name, hash)| format!("{name} {hash}\n"))
         .concat();
-        expect![[r#""#]].assert_eq(&schemas);
+        expect![[r#"
+            Echo e44f31aa30db8010
+            Said 0454573d518de523
+            Digest 64f242e4ebc4da02
+        "#]].assert_eq(&schemas);
     }
 }

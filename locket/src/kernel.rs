@@ -87,6 +87,11 @@ mod tests {
 
     #[test]
     fn schemas() {
-        expect![[r#""#]].assert_eq(&schemas!(Declare, Status, State, Diagnostic));
+        expect![[r#"
+            Declare 8fd021b5b77504b6
+            Status 19631431df8dbee9
+            State 3c56316c0d52db97
+            Diagnostic 468167a47749db33
+        "#]].assert_eq(&schemas!(Declare, Status, State, Diagnostic));
     }
 }

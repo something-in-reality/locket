@@ -426,7 +426,8 @@ pub trait Client {
 
     /// Takes the next events of `E`'s topic for the sender's consumer, at most `limit`.
     ///
-    /// Returns none while another replica of the consumer holds its position.
+    /// Waits for an event, and returns none where none came or another replica of the consumer
+    /// holds its position.
     /// [`component!`] calls it for each topic a world consumes, and hands each event to the
     /// function the topic is routed to.
     async fn poll<E: Event>(&self, limit: u32) -> Result<Vec<Record<E>>> {
@@ -560,6 +561,11 @@ mod tests {
 
     #[test]
     fn schemas() {
-        expect![[r#""#]].assert_eq(&schemas!(Principal, Placement, Import, Error));
+        expect![[r#"
+            Principal 25a80edab43b88ae
+            Placement 2db939e9575e3023
+            Import 9680552c4c0e515d
+            Error 85f31568386043f4
+        "#]].assert_eq(&schemas!(Principal, Placement, Import, Error));
     }
 }

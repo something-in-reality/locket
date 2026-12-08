@@ -169,7 +169,16 @@ mod tests {
 
     #[test]
     fn schemas() {
-        expect![[r#""#]].assert_eq(&schemas!(
+        expect![[r#"
+            StorePath 97b293b607ff250a
+            Derivation 607eac3b48d015f2
+            Run 8a9607be6afe9304
+            State 15e760241c05ba56
+            Nar fe39b52245aa5973
+            Narinfo b17366327f980d9a
+            Switch f46592dd59dbae14
+            Stage a32c72b94a686b1d
+        "#]].assert_eq(&schemas!(
             StorePath, Derivation, Run, State, Nar, Narinfo, Switch, Stage,
         ));
     }

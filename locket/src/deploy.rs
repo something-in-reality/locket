@@ -287,7 +287,15 @@ mod tests {
 
     #[test]
     fn schemas() {
-        expect![[r#""#]].assert_eq(&schemas!(
+        expect![[r#"
+            Deploy 444506126489ac42
+            Evaluate ae7e02864c3264af
+            Evaluated a3070eed8f8a96ca
+            Build 9ca9e7a6cef0cfd3
+            Sign 40ca3507687fd869
+            Publish 8fd021b5b77504b6
+            Requirements c8377626f3e14b27
+        "#]].assert_eq(&schemas!(
             Deploy, Evaluate, Evaluated, Build, Sign, Publish, Requirements,
         ));
     }

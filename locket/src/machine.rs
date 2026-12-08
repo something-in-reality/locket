@@ -54,6 +54,9 @@ mod tests {
 
     #[test]
     fn schemas() {
-        expect![[r#""#]].assert_eq(&schemas!(Machine, Ports));
+        expect![[r#"
+            Machine 087acbf815e864db
+            Ports 74f31a34ee88ce01
+        "#]].assert_eq(&schemas!(Machine, Ports));
     }
 }

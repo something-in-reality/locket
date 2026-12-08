@@ -40,6 +40,8 @@ mod tests {
 
     #[test]
     fn schemas() {
-        expect![[r#""#]].assert_eq(&schemas!(Certificate));
+        expect![[r#"
+            Certificate ccb477f775acaa58
+        "#]].assert_eq(&schemas!(Certificate));
     }
 }

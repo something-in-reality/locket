@@ -4,7 +4,8 @@
 //! [`Locket`] builds hosts from one seed: their keys, the locket's key that signs the
 //! declaration, and the randomness of the wire and of each component all derive from it, so a
 //! test that runs on tokio's paused clock runs the same way each time. Each host's store holds
-//! the components of the locket as a release, and each host is handed the signed declaration.
+//! the components of the locket as a release, and each host but an undeclared one is handed the
+//! signed declaration. [`Network`] states what the wire models.
 //!
 //! # Examples
 //!
@@ -22,8 +23,7 @@
 //!     .host("one")
 //!     .host("two")
 //!     .native("echo", &["two"], "acme:echo@1", echo)
-//!     .native("caller", &["one"], "acme:caller@1", echo)
-//!     .imports("caller", client)
+//!     .client("caller", &["one"], &[client])
 //!     .build()
 //!     .await;
 //! locket.running().await;
@@ -40,10 +40,13 @@ use std::fmt;
 use std::io;
 use std::ops::Range;
 use std::path::Path;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
+use http_body_util::BodyExt as _;
 use identity::{Credential, EndpointId, Locket as Level, Names, Root, Seed};
 use locket::declaration::{
     Component, Declaration, Grants, Host, Line, Platform, Signed, Source, Wasi, World,
@@ -52,7 +55,8 @@ use locket::kernel::State;
 use locket::{Blob, Error, Hash, Interface, Result, native};
 use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, ReadBuf};
+use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 
 use crate::inner::lock;
 use crate::proc::{Command, Process};
@@ -71,10 +75,21 @@ pub const NAME: &str = "test";
 /// The bytes a stream of the network holds in flight each way.
 const STREAM: usize = 1 << 16;
 
-/// The wire in memory between the kernels of one process: each request, and each stream,
-/// delivered to the kernel of its endpoint, unless the network drops it.
+/// The wire in memory between the kernels of one process.
 ///
-/// Which are dropped, and how long each takes to arrive, derive from the network's seed.
+/// It models what a test of a locket depends on, and nothing else:
+///
+/// - Each request, `wasi:http` request and stream is delivered to the kernel of its endpoint,
+///   after a delay drawn from [`Network::delay`], unless it is dropped: with probability
+///   [`Network::loss`], or where the two endpoints are partitioned.
+/// - A partition ([`Network::partition`]) ends what is in flight between the two endpoints, as a
+///   real partition does once the connection's idle timeout passes: a request awaiting its
+///   response gets [`Error::Retry`] while the handler that took it runs on; a response is not
+///   delivered; a stream's reads and writes fail; a body's next frame is an error.
+/// - The randomness of the drops and the delays derives from the network's seed, so a test on
+///   tokio's paused clock runs the same way each time.
+///
+/// It models no bandwidth, no reordering within a stream, and no connection set-up.
 #[derive(Clone)]
 pub struct Network(Arc<Mutex<Links>>);
 
@@ -84,6 +99,9 @@ struct Links {
     kernels: HashMap<EndpointId, Inbound>,
     /// The pairs of endpoints that reach each other not, in both orders.
     partitions: HashSet<(EndpointId, EndpointId)>,
+    /// The token of each pair of endpoints, lower first, that a partition cancels: what is in
+    /// flight between them holds it.
+    cuts: HashMap<(EndpointId, EndpointId), CancellationToken>,
     /// The probability that a request is dropped.
     loss: f64,
     /// The range a request's delay is drawn from.
@@ -101,6 +119,16 @@ impl fmt::Debug for Network {
     }
 }
 
+/// Returns the pair of `a` and `b`, lower first.
+fn pair(a: EndpointId, b: EndpointId) -> (EndpointId, EndpointId) {
+    if a <= b { (a, b) } else { (b, a) }
+}
+
+/// Returns the error of a peer the network does not reach.
+fn unreachable(peer: EndpointId) -> Error {
+    Error::Retry(format!("`{peer}` is unreachable"))
+}
+
 impl Network {
     /// Returns a network that delivers everything at once, its randomness from `seed`.
     pub fn new(seed: u64) -> Network {
@@ -108,6 +136,7 @@ impl Network {
             random: StdRng::seed_from_u64(seed),
             kernels: HashMap::new(),
             partitions: HashSet::new(),
+            cuts: HashMap::new(),
             loss: 0.0,
             delay: Duration::ZERO..Duration::ZERO,
         })))
@@ -121,11 +150,15 @@ impl Network {
         }
     }
 
-    /// Partitions `a` from `b`: each request and stream between them is dropped.
+    /// Partitions `a` from `b`: each request and stream between them is dropped, and what is in
+    /// flight between them ends.
     pub fn partition(&self, a: EndpointId, b: EndpointId) {
         let mut links = lock(&self.0);
         links.partitions.insert((a, b));
         links.partitions.insert((b, a));
+        if let Some(cut) = links.cuts.remove(&pair(a, b)) {
+            cut.cancel();
+        }
     }
 
     /// Heals the partition between `a` and `b`.
@@ -145,18 +178,23 @@ impl Network {
         lock(&self.0).delay = delay;
     }
 
-    /// Returns the kernel of `to` once what `from` sends it arrives.
+    /// Returns whether `a` and `b` are partitioned.
+    fn partitioned(&self, a: EndpointId, b: EndpointId) -> bool {
+        lock(&self.0).partitions.contains(&(a, b))
+    }
+
+    /// Returns the kernel of `to` once what `from` sends it arrives, and the token a partition
+    /// between them cancels.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Retry`] where the network drops it.
-    async fn reach(&self, from: EndpointId, to: EndpointId) -> Result<Inbound> {
-        let (inbound, delay) = {
+    async fn reach(&self, from: EndpointId, to: EndpointId) -> Result<(Inbound, CancellationToken)> {
+        let (inbound, cut, delay) = {
             let mut links = lock(&self.0);
-            let unreachable = || Error::Retry(format!("`{to}` is unreachable"));
             let loss = links.loss;
             if links.partitions.contains(&(from, to)) || links.random.random_bool(loss) {
-                return Err(unreachable());
+                return Err(unreachable(to));
             }
             let delay = if links.delay.is_empty() {
                 links.delay.start
@@ -164,11 +202,35 @@ impl Network {
                 let range = links.delay.clone();
                 links.random.random_range(range)
             };
-            let inbound = links.kernels.get(&to).cloned().ok_or_else(unreachable)?;
-            (inbound, delay)
+            let inbound = links.kernels.get(&to).cloned();
+            let inbound = inbound.ok_or_else(|| unreachable(to))?;
+            let cut = links.cuts.entry(pair(from, to)).or_default().clone();
+            (inbound, cut, delay)
         };
-        tokio::time::sleep(delay).await;
-        Ok(inbound)
+        tokio::select! {
+            () = tokio::time::sleep(delay) => Ok((inbound, cut)),
+            () = cut.cancelled() => Err(unreachable(to)),
+        }
+    }
+
+    /// Returns what `answer` answers, where `from` and `to` are not partitioned before it does
+    /// or when it is delivered. `answer` runs on while the partition holds.
+    async fn answer<T: Send + 'static>(
+        &self,
+        from: EndpointId,
+        to: EndpointId,
+        cut: CancellationToken,
+        answer: impl Future<Output = T> + Send + 'static,
+    ) -> Result<T> {
+        let answer = tokio::spawn(answer);
+        let answered = tokio::select! {
+            answered = answer => answered.map_err(|_| unreachable(to))?,
+            () = cut.cancelled() => return Err(unreachable(to)),
+        };
+        if self.partitioned(from, to) {
+            return Err(unreachable(to));
+        }
+        Ok(answered)
     }
 }
 
@@ -191,27 +253,120 @@ impl Wire for Memory {
     fn send(&self, peer: EndpointId, request: Request) -> BoxFuture<'static, Result<Vec<u8>>> {
         let (network, from) = (self.network.clone(), self.id);
         Box::pin(async move {
-            let inbound = network.reach(from, peer).await?;
-            inbound.request(from, request).await
+            let (inbound, cut) = network.reach(from, peer).await?;
+            let answer = async move { inbound.request(from, request).await };
+            network.answer(from, peer, cut, answer).await?
         })
     }
 
     fn http(&self, peer: EndpointId, request: Http) -> BoxFuture<'static, Result<HttpResponse>> {
         let (network, from) = (self.network.clone(), self.id);
         Box::pin(async move {
-            let inbound = network.reach(from, peer).await?;
-            Ok(inbound.http(from, request).await)
+            let (inbound, cut) = network.reach(from, peer).await?;
+            let request = Http {
+                request: request.request.map(|body| cut_body(body, cut.clone())),
+                ..request
+            };
+            let answer = async move { inbound.http(from, request).await };
+            let response = network.answer(from, peer, cut.clone(), answer).await?;
+            Ok(response.map(|body| cut_body(body, cut)))
         })
     }
 
     fn open(&self, peer: EndpointId, alpn: &[u8]) -> BoxFuture<'static, Result<Stream>> {
         let (network, from, alpn) = (self.network.clone(), self.id, alpn.to_vec());
         Box::pin(async move {
-            let inbound = network.reach(from, peer).await?;
+            let (inbound, cut) = network.reach(from, peer).await?;
             let (opened, accepted) = Stream::pair(STREAM);
+            let accepted = cut_stream(accepted, &cut);
             tokio::spawn(async move { inbound.stream(from, &alpn, accepted).await });
-            Ok(opened)
+            Ok(cut_stream(opened, &cut))
         })
+    }
+}
+
+/// Returns `body`, whose next frame is an error once `cut` is cancelled.
+fn cut_body(body: crate::wire::Body, cut: CancellationToken) -> crate::wire::Body {
+    let frames = futures::stream::unfold(Some((body, cut)), |state| async move {
+        let (mut body, cut) = state?;
+        tokio::select! {
+            () = cut.cancelled() => {
+                let error = wasmtime_wasi_http::Error::InternalError(Some("partitioned".into()));
+                Some((Err(error), None))
+            }
+            frame = body.frame() => frame.map(|frame| (frame, Some((body, cut)))),
+        }
+    });
+    http_body_util::StreamBody::new(frames).boxed_unsync()
+}
+
+/// Returns `stream`, whose reads and writes fail once `cut` is cancelled.
+fn cut_stream(stream: Stream, cut: &CancellationToken) -> Stream {
+    Stream {
+        send: Box::pin(Cut::new(stream.send, cut)),
+        recv: Box::pin(Cut::new(stream.recv, cut)),
+    }
+}
+
+/// A half of a stream that fails once its token is cancelled.
+struct Cut<T: ?Sized> {
+    inner: Pin<Box<T>>,
+    cut: Pin<Box<WaitForCancellationFutureOwned>>,
+}
+
+impl<T: ?Sized> Cut<T> {
+    fn new(inner: Pin<Box<T>>, cut: &CancellationToken) -> Cut<T> {
+        Cut {
+            inner,
+            cut: Box::pin(cut.clone().cancelled_owned()),
+        }
+    }
+
+    /// Returns the error of a stream cut, once it is.
+    fn poll_cut(&mut self, cx: &mut Context<'_>) -> Option<io::Error> {
+        self.cut.as_mut().poll(cx).is_ready().then(|| {
+            io::Error::new(io::ErrorKind::ConnectionAborted, "partitioned")
+        })
+    }
+}
+
+impl<T: AsyncRead + ?Sized> AsyncRead for Cut<T> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        if let Some(error) = self.poll_cut(cx) {
+            return Poll::Ready(Err(error));
+        }
+        self.inner.as_mut().poll_read(cx, buffer)
+    }
+}
+
+impl<T: AsyncWrite + ?Sized> AsyncWrite for Cut<T> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        if let Some(error) = self.poll_cut(cx) {
+            return Poll::Ready(Err(error));
+        }
+        self.inner.as_mut().poll_write(cx, bytes)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if let Some(error) = self.poll_cut(cx) {
+            return Poll::Ready(Err(error));
+        }
+        self.inner.as_mut().poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if let Some(error) = self.poll_cut(cx) {
+            return Poll::Ready(Err(error));
+        }
+        self.inner.as_mut().poll_shutdown(cx)
     }
 }
 
@@ -328,6 +483,8 @@ type Edit = Box<dyn FnOnce(&mut Component) + Send>;
 pub struct Builder {
     seed: u64,
     hosts: Vec<String>,
+    /// The hosts started without the declaration.
+    undeclared: HashSet<String>,
     /// Each component, and the file of its WebAssembly; `None` for a native one.
     components: BTreeMap<String, (Component, Option<std::path::PathBuf>)>,
     handlers: Vec<Registered>,
@@ -354,10 +511,18 @@ impl Builder {
         self
     }
 
-    /// Adds the host `name`, which runs the native components `kernel` and `blob`.
+    /// Adds the host `name`, which runs the native component `kernel`, and `blob` where it is a
+    /// store host.
     pub fn host(mut self, name: &str) -> Builder {
         self.hosts.push(name.to_owned());
         self
+    }
+
+    /// Adds the host `name` as [`Builder::host`] does, which [`Builder::build`] starts but does
+    /// not hand the declaration: a host that waits for one.
+    pub fn undeclared(mut self, name: &str) -> Builder {
+        self.undeclared.insert(name.to_owned());
+        self.host(name)
     }
 
     /// Adds the component `name`, whose WebAssembly is the file at `wasm`, on `hosts`.
@@ -429,6 +594,18 @@ impl Builder {
         component.world.lines.push(line);
     }
 
+    /// Adds the native component `name` on `hosts`, whose world is `lines` and which handles
+    /// nothing: a component that only sends.
+    pub fn client(mut self, name: &str, hosts: &[&str], lines: &[Line]) -> Builder {
+        let world = World {
+            lines: lines.to_vec(),
+            ..World::default()
+        };
+        let component = component(Source::Native, world, hosts);
+        self.components.insert(name.to_owned(), (component, None));
+        self
+    }
+
     /// Adds `line` to the world of the component `name`.
     pub fn imports(self, name: &str, line: Line) -> Builder {
         self.edit(name, move |component| component.world.lines.push(line))
@@ -456,7 +633,7 @@ impl Builder {
     }
 
     /// Starts the hosts, each with the components of WebAssembly as its release, and hands
-    /// each the declaration, signed.
+    /// each but the undeclared ones the declaration, signed.
     ///
     /// # Panics
     ///
@@ -475,10 +652,10 @@ impl Builder {
             issuer: None,
         };
         let hosts: Vec<&str> = self.hosts.iter().map(String::as_str).collect();
-        for (name, world) in [(native::KERNEL, native::kernel()), (native::BLOB, native::blob())] {
-            let component = component(Source::Native, world, &hosts);
-            declaration.components.insert(name.to_owned(), component);
-        }
+        let kernel = component(Source::Native, native::kernel(), &hosts);
+        declaration
+            .components
+            .insert(native::KERNEL.to_owned(), kernel);
         let release = directory.path().join("release");
         let mut compiled = Vec::new();
         for (name, (mut component, wasm)) in self.components {
@@ -508,6 +685,10 @@ impl Builder {
             let component = declaration.components.get_mut(&name);
             edit(component.unwrap_or_else(|| panic!("no component `{name}` to edit")));
         }
+        let stores: Vec<String> = declaration.stores().into_iter().map(str::to_owned).collect();
+        let stores: Vec<&str> = stores.iter().map(String::as_str).collect();
+        let blob = component(Source::Native, native::blob(), &stores);
+        declaration.components.insert(native::BLOB.to_owned(), blob);
         let mut credentials = Vec::new();
         for name in &self.hosts {
             let host: identity::Name = name.parse().expect("a host's name is a name");
@@ -566,7 +747,15 @@ impl Builder {
             compiled,
             directory,
         };
-        locket.declare(&locket.declaration);
+        let signed = locket.sign(&locket.declaration);
+        for (name, kernel) in &locket.hosts {
+            if self.undeclared.contains(name) {
+                continue;
+            }
+            if let Err(error) = kernel.declare(signed.clone()) {
+                panic!("`{name}` refused the declaration: {error}");
+            }
+        }
         locket
     }
 }
@@ -665,6 +854,7 @@ impl Locket {
         Builder {
             seed: 0,
             hosts: Vec::new(),
+            undeclared: HashSet::new(),
             components: BTreeMap::new(),
             handlers: Vec::new(),
             protocols: Vec::new(),

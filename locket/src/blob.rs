@@ -142,7 +142,11 @@ fn blob(blob: store::Blob) -> Result<Blob> {
         .hash
         .try_into()
         .map_err(|_| Error::Reject(format!("a blob's hash of {size} bytes")))?;
-    Ok(Blob { hash: Hash(hash), size: blob.size, media_type: blob.media_type })
+    Ok(Blob {
+        hash: Hash(hash),
+        size: blob.size,
+        media_type: blob.media_type,
+    })
 }
 
 #[cfg(test)]
@@ -160,6 +164,9 @@ mod tests {
 
     #[test]
     fn schemas() {
-        expect![[r#""#]].assert_eq(&schemas!(Hash, Blob));
+        expect![[r#"
+            Hash dd4363a16c5b5741
+            Blob 98229ff3d9175c6c
+        "#]].assert_eq(&schemas!(Hash, Blob));
     }
 }

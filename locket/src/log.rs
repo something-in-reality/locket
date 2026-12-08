@@ -130,7 +130,8 @@ impl Request for Range {
 }
 
 /// Takes the next events of the topic after the sender's consumer's position, and takes or
-/// renews its lease on that position. Returns none while another replica holds the lease.
+/// renews its lease on that position. Waits for an event for at most half the lease, and
+/// returns none where none came or another replica holds the lease.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Poll {
     /// The most events to return.
@@ -251,7 +252,22 @@ mod tests {
 
     #[test]
     fn schemas() {
-        expect![[r#""#]].assert_eq(&schemas!(
+        expect![[r#"
+            Producer d64b454de94618cc
+            Reader 8b13b68da4051bd8
+            Consumer 7051d134b10d2672
+            Append 8a4a9a8981da6f77
+            Get ad1a10cdcec58e94
+            List fba06076f07eb288
+            Range 281e538447bd3a9d
+            Poll ea02e5c33e516a38
+            Commit b2f9af396e318a7b
+            Named 3902bcb2d9622d70
+            Expected d062318e338f1825
+            Conflict 44079a3d1b2e01d3
+            Record b2a87735980535a4
+            DeadLetter 4c36653779489c8b
+        "#]].assert_eq(&schemas!(
             Producer, Reader, Consumer, Append, Get, List, Range, Poll, Commit, Named, Expected,
             Conflict, Record, DeadLetter,
         ));

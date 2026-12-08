@@ -1,0 +1,3 @@
+# The workspace's root, which `expect-test` resolves `file!()` against.
+[env]
+CARGO_WORKSPACE_DIR = { value = "", relative = true }

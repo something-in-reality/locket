@@ -180,7 +180,8 @@ fn expand(routes: &Routes) -> syn::Result<TokenStream> {
         }
     }
 
-    let mut items = bindings(&world);
+    let name = std::env::var("CARGO_PKG_NAME").map_err(error)?;
+    let mut items = bindings(&world, &name);
     items.extend(client(&world));
     let mut handlers = false;
     let mut consumers = Vec::new();
@@ -255,8 +256,12 @@ fn target<'a>(world: &'a World, line: &LitStr) -> syn::Result<Target<'a>> {
     }
 }
 
-/// Returns the bindings of the world's lines, which wit-bindgen generates in `__bindings`.
-fn bindings(world: &World) -> TokenStream {
+/// Returns the bindings of the world's lines, which wit-bindgen generates in `__bindings`, as a
+/// world named for the crate `name`. Natively, each export's symbol also carries the crate's name
+/// as its prefix. wit-bindgen names the world's symbol by the world, and an export's by its
+/// interface, so these keep the symbols of two components that export one package's `handler`
+/// apart in one native binary.
+fn bindings(world: &World, name: &str) -> TokenStream {
     if world.lines.is_empty() {
         return TokenStream::new();
     }
@@ -267,12 +272,14 @@ fn bindings(world: &World) -> TokenStream {
         let package = world::wit_package(package).expect("`World::parse` names a package `<name>@<major>`");
         wit.push_str(&nested(PACKAGE_WIT, &package));
     }
-    wit.push_str("world component {\n");
+    wit.push_str(&format!("world %{} {{\n", name.replace('_', "-")));
     for line in &world.lines {
         wit.push_str(&format!("    {line};\n"));
     }
     wit.push_str("}\n");
+    let prefix = format!("{}_", name.replace('-', "_"));
     quote! {
+        #[cfg(target_arch = "wasm32")]
         #[doc(hidden)]
         #[allow(dead_code, unused_imports, unreachable_pub, missing_docs, clippy::all)]
         mod __bindings {
@@ -282,6 +289,20 @@ fn bindings(world: &World) -> TokenStream {
                 runtime_path: "::locket::__private::wit_bindgen::rt",
                 with: { "locket:plug/types@1.0.0": ::locket::__private::types },
                 generate_all,
+            });
+        }
+
+        #[cfg(not(target_arch = "wasm32"))]
+        #[doc(hidden)]
+        #[allow(dead_code, unused_imports, unreachable_pub, missing_docs, clippy::all)]
+        mod __bindings {
+            ::locket::__private::generate!({
+                inline: #wit,
+                path: [],
+                runtime_path: "::locket::__private::wit_bindgen::rt",
+                with: { "locket:plug/types@1.0.0": ::locket::__private::types },
+                generate_all,
+                export_prefix: #prefix,
             });
         }
     }

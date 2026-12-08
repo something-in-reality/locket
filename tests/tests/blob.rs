@@ -26,7 +26,13 @@ async fn five_mebibytes_are_added_and_read_as_streams_under_a_smaller_memory_bou
     let builder = locket(11, &["one"])
         .component("echo", wasm("echo"), &["one"])
         .edit("echo", |echo| echo.memory = BOUND);
-    let locket = start(client(builder, "caller", &["one"], &[(Echo::NAME, Interface::Client)])).await;
+    let locket = start(client(
+        builder,
+        "caller",
+        &["one"],
+        &[(Echo::NAME, Interface::Client)],
+    ))
+    .await;
     let caller = locket.host("one").native("caller");
 
     let blob = caller.send(Add(SIZE)).await.expect("the content is added");
@@ -43,7 +49,10 @@ async fn five_mebibytes_are_added_and_read_as_streams_under_a_smaller_memory_bou
 
 #[tokio::test(start_paused = true)]
 async fn a_blob_the_log_names_is_read_on_another_host_from_the_store_host() {
-    let imports = [(Prove::PACKAGE, Interface::Client), (Echo::NAME, Interface::Client)];
+    let imports = [
+        (Prove::PACKAGE, Interface::Client),
+        (Echo::NAME, Interface::Client),
+    ];
     let builder = locket(12, &["one", "two", "three"])
         .component("prover", wasm("prover"), &["two"])
         .component("echo", wasm("echo"), &["three"]);
@@ -56,7 +65,13 @@ async fn a_blob_the_log_names_is_read_on_another_host_from_the_store_host() {
     let asker = &locket.host("three").native("asker");
     let hash = proved.transcript.hash;
     let read = retried("the transcript's read", move || asker.send(Read(hash))).await;
-    assert_eq!(read, Digest { size: proved.transcript.size, hash });
+    assert_eq!(
+        read,
+        Digest {
+            size: proved.transcript.size,
+            hash
+        }
+    );
     assert_eq!(hash, Hash::of(&verify::transcript("sha-chain", 1000)));
 }
 
@@ -74,30 +89,66 @@ async fn an_event_that_names_a_blob_is_appended_only_once_the_store_host_holds_i
     let unheld = tests::proof("unheld", 1, at("asker", "two"));
     let refused = asker.publish(&unheld).await;
     assert!(refused.is_err(), "{refused:?}");
-    assert_eq!(asker.get::<Proof>(&"unheld".into()).await.expect("the proofs read"), None);
+    assert_eq!(
+        asker
+            .get::<Proof>(&"unheld".into())
+            .await
+            .expect("the proofs read"),
+        None
+    );
 
     let proved = prove(&asker, "unheld", 1).await;
     assert_eq!(proved.transcript, unheld.transcript);
-    let published = asker.publish(&unheld).await.expect("the transcript is held");
-    let newest = asker.get::<Proof>(&"unheld".into()).await.expect("the proofs read");
-    assert_eq!(newest.map(|record| (record.offset, record.value)), Some((published, Some(unheld))));
+    let published = asker
+        .publish(&unheld)
+        .await
+        .expect("the transcript is held");
+    let newest = asker
+        .get::<Proof>(&"unheld".into())
+        .await
+        .expect("the proofs read");
+    assert_eq!(
+        newest.map(|record| (record.offset, record.value)),
+        Some((published, Some(unheld)))
+    );
 }
 
 #[tokio::test(start_paused = true)]
 async fn the_collector_keeps_a_blob_the_log_names_and_lets_an_unnamed_one_go_after_a_day() {
-    let imports = [(Prove::PACKAGE, Interface::Client), (Echo::NAME, Interface::Client)];
+    let imports = [
+        (Prove::PACKAGE, Interface::Client),
+        (Echo::NAME, Interface::Client),
+    ];
     let builder = locket(14, &["one", "two"])
         .component("prover", wasm("prover"), &["two"])
         .component("echo", wasm("echo"), &["two"]);
     let locket = start(client(builder, "asker", &["two"], &imports)).await;
     let asker = locket.host("two").native("asker");
     let named = prove(&asker, "kept", 100).await.transcript;
-    let unnamed = asker.send(Add(1 << 10)).await.expect("the content is added");
-    assert!(asker.send(Read(unnamed.hash)).await.is_ok(), "a blob added is held");
+    let unnamed = asker
+        .send(Add(1 << 10))
+        .await
+        .expect("the content is added");
+    assert!(
+        asker.send(Read(unnamed.hash)).await.is_ok(),
+        "a blob added is held"
+    );
 
     tokio::time::sleep(DAY).await;
     let gone = asker.send(Read(unnamed.hash)).await;
-    assert!(gone.is_err(), "an unnamed blob is held after a day: {gone:?}");
-    let kept = asker.send(Read(named.hash)).await.expect("a named blob is held");
-    assert_eq!(kept, Digest { size: named.size, hash: named.hash });
+    assert!(
+        gone.is_err(),
+        "an unnamed blob is held after a day: {gone:?}"
+    );
+    let kept = asker
+        .send(Read(named.hash))
+        .await
+        .expect("a named blob is held");
+    assert_eq!(
+        kept,
+        Digest {
+            size: named.size,
+            hash: named.hash
+        }
+    );
 }

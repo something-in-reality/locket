@@ -276,9 +276,12 @@ impl Store {
     }
 
     /// Returns the events of `topic` after the position of `principal`'s consumer, at most
-    /// `limit`, and takes or renews the lease on the position for its host until `now` and
-    /// [`LEASE`]. Waits while another host holds the lease, while the first uncommitted event
-    /// is held for a retry, and while there are none.
+    /// `limit`, for a poll that began at `began`, answered at `now`.
+    ///
+    /// Where no other host holds the consumer's lease, the poll takes or renews it for its host
+    /// until `now` and [`LEASE`]. It waits while another host holds the lease, while the first
+    /// uncommitted event is held for a retry, and while there are none; a wait ends at half a
+    /// lease after `began`, answered with no events.
     ///
     /// # Errors
     ///
@@ -289,16 +292,19 @@ impl Store {
         principal: &Principal,
         topic: &str,
         poll: &Poll,
+        began: u64,
         now: u64,
     ) -> Result<Outcome<Vec<Record>>, Error> {
         let Placement { component, host } = placement(principal)?;
+        let deadline = began.saturating_add(LEASE / 2);
         let mut transaction = self.0.begin_write()?;
         transaction.set_durability(Durability::None)?;
         let outcome = {
             let mut tables = Tables::open(&transaction)?;
             let mut position = position(&tables.consumers, component, topic)?;
             if position.holder != *host && position.expires > now {
-                return Ok(Outcome::Wait { topics: Vec::new(), until: Some(position.expires) });
+                let held = Outcome::Wait { topics: Vec::new(), until: Some(position.expires) };
+                return Ok(bounded(held, now, deadline));
             }
             position.holder.clone_from(host);
             position.expires = now.saturating_add(LEASE);
@@ -317,7 +323,7 @@ impl Store {
             }
         };
         transaction.commit()?;
-        Ok(outcome)
+        Ok(bounded(outcome, now, deadline))
     }
 
     /// Commits the event at `offset` of `topic` for `principal`'s consumer with `result`, where
@@ -327,10 +333,13 @@ impl Store {
     /// that doubles with each retry. Rejected, a [`DeadLetter`] is appended and the position
     /// moves past the event.
     ///
+    /// A commit is taken only from the host that holds the consumer's lease.
+    ///
     /// # Errors
     ///
-    /// Returns [`Error::Request`] where `principal` is not a component or `topic` holds no
-    /// event at the offset, and [`Error::Store`] where the database fails.
+    /// Returns [`Error::Request`] where `principal` is not a component, `topic` holds no event at
+    /// the offset, or another host holds the lease; and [`Error::Store`] where the database
+    /// fails.
     pub(crate) fn commit(
         &self,
         principal: &Principal,
@@ -338,7 +347,8 @@ impl Store {
         commit: &Commit,
         now: u64,
     ) -> Result<(), Error> {
-        let consumer = placement(principal)?.component.as_str();
+        let Placement { component, host } = placement(principal)?;
+        let consumer = component.as_str();
         let offset = commit.offset;
         let transaction = self.0.begin_write()?;
         {
@@ -348,6 +358,10 @@ impl Store {
                 return Err(locket::Error::Reject(reason).into());
             }
             let position = position(&tables.consumers, consumer, topic)?;
+            if position.holder != *host {
+                let reason = "the consumer's lease is held by another host".to_owned();
+                return Err(locket::Error::Reject(reason).into());
+            }
             let first = tables
                 .topics
                 .range((topic, position.next)..=(topic, u64::MAX))?
@@ -447,6 +461,19 @@ impl<'t> Tables<'t> {
         self.events.insert(offset, encode(entry).as_slice())?;
         self.topics.insert((topic, offset), ())?;
         Ok(offset)
+    }
+}
+
+/// Returns `outcome`, a poll's, bounded by `deadline`: a wait ends there, answered with no
+/// events.
+fn bounded(outcome: Outcome<Vec<Record>>, now: u64, deadline: u64) -> Outcome<Vec<Record>> {
+    match outcome {
+        Outcome::Wait { .. } if now >= deadline => Outcome::Done(Vec::new()),
+        Outcome::Wait { topics, until } => {
+            let until = until.map_or(deadline, |until| until.min(deadline));
+            Outcome::Wait { topics, until: Some(until) }
+        }
+        done @ Outcome::Done(_) => done,
     }
 }
 
@@ -570,17 +597,34 @@ mod tests {
         Outcome::Wait { topics: topics.iter().map(|topic| (*topic).to_owned()).collect(), until }
     }
 
-    /// Returns what `worker` on `host` takes of [`NOTES`] at `now`.
-    fn poll(store: &Store, host: &str, now: u64) -> Outcome<Vec<Record>> {
+    /// Returns what `worker` on `host` takes of [`NOTES`] in a poll that began at `began`,
+    /// answered at `now`.
+    fn poll_at(store: &Store, host: &str, began: u64, now: u64) -> Outcome<Vec<Record>> {
         let worker = component("worker", host);
-        store.poll(&worker, NOTES, &Poll { limit: 10 }, now).expect("the poll is answered")
+        let poll = Poll { limit: 10 };
+        store.poll(&worker, NOTES, &poll, began, now).expect("the poll is answered")
+    }
+
+    /// Returns what `worker` on `host` takes of [`NOTES`] in a poll that begins at `now`.
+    fn poll(store: &Store, host: &str, now: u64) -> Outcome<Vec<Record>> {
+        poll_at(store, host, now, now)
+    }
+
+    /// Commits `offset` of [`NOTES`] for `worker` on `host` with `result` at `now`.
+    fn commit_from(
+        store: &Store,
+        host: &str,
+        offset: u64,
+        result: locket::Result<()>,
+        now: u64,
+    ) -> Result<(), Error> {
+        let worker = component("worker", host);
+        store.commit(&worker, NOTES, &Commit { offset, result }, now)
     }
 
     /// Commits `offset` of [`NOTES`] for `worker` on `a` with `result` at `now`.
     fn commit(store: &Store, offset: u64, result: locket::Result<()>, now: u64) {
-        let worker = component("worker", "a");
-        let commit = Commit { offset, result };
-        store.commit(&worker, NOTES, &commit, now).expect("the commit is stored");
+        commit_from(store, "a", offset, result, now).expect("the commit is stored");
     }
 
     // Offsets are one sequence across topics; each event is stamped with its author and time.
@@ -739,17 +783,53 @@ mod tests {
         assert_eq!(store.named(&Named(Vec::new())).expect("answered"), Vec::<bool>::new());
     }
 
-    // One replica takes a consumer's events at a time: another host's poll waits for its lease.
+    /// Half a lease: the longest a poll waits.
+    const HALF: u64 = LEASE / 2;
+
+    /// Returns whether `outcome` waits for the lease: on no topic.
+    fn waits_for_the_lease(outcome: &Outcome<Vec<Record>>) -> bool {
+        matches!(outcome, Outcome::Wait { topics, .. } if topics.is_empty())
+    }
+
+    // One replica takes a consumer's events at a time: another host's poll waits for the lease
+    // for at most half a lease.
     #[test]
     fn a_second_replica_waits_for_the_lease() {
         let (_directory, store) = store();
         let offset = put(&store, NOTES, "k", "1");
         assert_eq!(done(poll(&store, "a", NOW)), [offset]);
-        assert_eq!(poll(&store, "b", NOW), wait(&[], Some(NOW + LEASE)));
+        assert_eq!(poll(&store, "b", NOW), wait(&[], Some(NOW + HALF)));
 
         let renewed = NOW + 10;
         assert_eq!(done(poll(&store, "a", renewed)), [offset]);
-        assert_eq!(poll(&store, "b", NOW + LEASE), wait(&[], Some(renewed + LEASE)));
+        assert_eq!(poll(&store, "b", NOW + LEASE - 5), wait(&[], Some(renewed + LEASE)));
+    }
+
+    // A standby's poll answers with no events at half a lease, and leaves the lease where it is.
+    #[test]
+    fn a_standby_poll_answers_empty_at_half_a_lease() {
+        let (_directory, store) = store();
+        let offset = put(&store, NOTES, "k", "1");
+        assert_eq!(done(poll(&store, "a", NOW)), [offset]);
+        assert_eq!(poll_at(&store, "b", NOW, NOW + HALF - 1), wait(&[], Some(NOW + HALF)));
+        assert_eq!(done(poll_at(&store, "b", NOW, NOW + HALF)), Vec::<u64>::new());
+        assert_eq!(done(poll(&store, "a", NOW + HALF)), [offset]);
+    }
+
+    // A holder that polls in a loop keeps its lease through ten leases with no events.
+    #[test]
+    fn a_holder_idle_for_ten_leases_keeps_its_lease() {
+        let (_directory, store) = store();
+        for half in 0..20 {
+            let began = NOW + half * HALF;
+            assert_eq!(poll_at(&store, "a", began, began), wait(&[NOTES], Some(began + HALF)));
+            assert_eq!(done(poll_at(&store, "a", began, began + HALF)), Vec::<u64>::new());
+            assert!(waits_for_the_lease(&poll(&store, "b", began + HALF)));
+        }
+        let offset = put(&store, NOTES, "k", "1");
+        let later = NOW + 20 * HALF;
+        assert_eq!(done(poll(&store, "a", later)), [offset]);
+        assert_eq!(done(poll_at(&store, "b", later, later + HALF)), Vec::<u64>::new());
     }
 
     // A lease that lapses passes to the next host that polls, at the same position.
@@ -763,7 +843,24 @@ mod tests {
 
         let lapsed = NOW + LEASE;
         assert_eq!(done(poll(&store, "b", lapsed)), [second]);
-        assert_eq!(poll(&store, "a", lapsed), wait(&[], Some(lapsed + LEASE)));
+        assert_eq!(poll(&store, "a", lapsed), wait(&[], Some(lapsed + HALF)));
+    }
+
+    // A commit is taken only from the host that holds the lease; from another it changes nothing.
+    #[test]
+    fn a_commit_without_the_lease_is_rejected() {
+        let (_directory, store) = store();
+        let offset = put(&store, NOTES, "k", "1");
+        let refused = |host| match commit_from(&store, host, offset, Ok(()), NOW) {
+            Err(Error::Request(locket::Error::Reject(reason))) => reason,
+            other => panic!("the commit is taken: {other:?}"),
+        };
+        assert_eq!(refused("a"), "the consumer's lease is held by another host");
+        assert_eq!(done(poll(&store, "a", NOW)), [offset]);
+        assert_eq!(refused("b"), "the consumer's lease is held by another host");
+        assert_eq!(done(poll(&store, "a", NOW)), [offset]);
+        commit(&store, offset, Ok(()), NOW);
+        assert_eq!(poll(&store, "a", NOW), wait(&[NOTES], Some(NOW + HALF)));
     }
 
     // A commit of the first uncommitted event advances the position; any other changes nothing.
@@ -774,12 +871,13 @@ mod tests {
         put(&store, "test:other@1", "k", "1");
         let second = put(&store, NOTES, "j", "1");
 
+        assert_eq!(done(poll(&store, "a", NOW)), [first, second]);
         commit(&store, second, Ok(()), NOW);
         assert_eq!(done(poll(&store, "a", NOW)), [first, second]);
         commit(&store, first, Ok(()), NOW);
         assert_eq!(done(poll(&store, "a", NOW)), [second]);
         commit(&store, second, Ok(()), NOW);
-        assert_eq!(poll(&store, "a", NOW), wait(&[NOTES], None));
+        assert_eq!(poll(&store, "a", NOW), wait(&[NOTES], Some(NOW + HALF)));
 
         let worker = component("worker", "a");
         let unknown = Commit { offset: 1, result: Ok(()) };
@@ -797,6 +895,7 @@ mod tests {
         let offset = put(&store, NOTES, "k", "1");
         let retry = || Err(locket::Error::Retry("busy".into()));
 
+        assert_eq!(done(poll(&store, "a", NOW)), [offset]);
         commit(&store, offset, retry(), NOW);
         assert_eq!(poll(&store, "a", NOW), wait(&[], Some(NOW + BACKOFF)));
         let later = NOW + BACKOFF;
@@ -804,7 +903,7 @@ mod tests {
         commit(&store, offset, retry(), later);
         assert_eq!(poll(&store, "a", later), wait(&[], Some(later + 2 * BACKOFF)));
         commit(&store, offset, Ok(()), later);
-        assert_eq!(poll(&store, "a", later), wait(&[NOTES], None));
+        assert_eq!(poll(&store, "a", later), wait(&[NOTES], Some(later + HALF)));
 
         assert_eq!(backoff(1), BACKOFF);
         assert_eq!(backoff(3), 4 * BACKOFF);
@@ -817,6 +916,7 @@ mod tests {
     fn rejections_append_a_dead_letter() {
         let (_directory, store) = store();
         let offset = put(&store, NOTES, "k", "1");
+        assert_eq!(done(poll(&store, "a", NOW)), [offset]);
         commit(&store, offset, Err(locket::Error::Reject("malformed".into())), NOW);
 
         let range = Range { after: None, limit: 10, wait: false };
@@ -835,6 +935,6 @@ mod tests {
                 reason: "malformed".into(),
             })
         );
-        assert_eq!(poll(&store, "a", NOW), wait(&[NOTES], None));
+        assert_eq!(poll(&store, "a", NOW), wait(&[NOTES], Some(NOW + HALF)));
     }
 }

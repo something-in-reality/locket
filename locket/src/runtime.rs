@@ -91,7 +91,11 @@ pub mod proc {
     /// program, or the host has none of its name.
     pub async fn run(command: Command, stdin: StreamReader<u8>) -> Result<Child> {
         let (stdout, stderr, status) = proc::run(command, stdin).await?;
-        Ok(Child { stdout, stderr, status })
+        Ok(Child {
+            stdout,
+            stderr,
+            status,
+        })
     }
 }
 
@@ -148,7 +152,10 @@ impl From<types::Import> for Import {
             types::Interface::Reader => Interface::Reader,
             types::Interface::Consumer => Interface::Consumer,
         };
-        Import { package: import.package, interface }
+        Import {
+            package: import.package,
+            interface,
+        }
     }
 }
 
@@ -279,7 +286,9 @@ pub async fn handle<T, F: Handler<T>>(
     request: Vec<u8>,
     f: F,
 ) -> Result<Vec<u8>, types::Error> {
-    f.call(principal.into(), import.into(), request).await.map_err(types::Error::from)
+    f.call(principal.into(), import.into(), request)
+        .await
+        .map_err(types::Error::from)
 }
 
 /// Returns the error of a send on an import the world does not have.
@@ -298,7 +307,9 @@ pub async fn run(
         futures::future::join_all(consumers).await;
         Ok(())
     };
-    futures::future::try_join(consumers, routed).await.map(|((), ())| ())
+    futures::future::try_join(consumers, routed)
+        .await
+        .map(|((), ())| ())
 }
 
 /// Returns the consumer of `E`'s topic that hands each event to `f`, as [`consume`] does.
@@ -315,20 +326,18 @@ where
 /// The most events a consumer takes in one poll.
 const POLL: u32 = 64;
 
-/// The wait after a first poll that returned nothing or failed, or a failed commit, in
-/// nanoseconds; it doubles with each such poll or commit after.
+/// The wait after a first poll or commit that failed, in nanoseconds; it doubles with each
+/// failure after.
 const BACKOFF: u64 = 100_000_000;
 
-/// The longest wait after a poll that returned nothing or failed, or a failed commit, in
-/// nanoseconds.
+/// The longest wait after a poll or commit that failed, in nanoseconds.
 const BACKOFF_CAP: u64 = 10_000_000_000;
 
 /// Takes the events of `E`'s topic for the component's consumer, hands each to `f` in the order
 /// of their offsets, and commits each with `f`'s result; an event that does not decode as `E` is
 /// committed rejected. An event retried ends the poll's events, so the next poll takes it again
-/// before any after it. A poll that returned nothing or failed, and a failed commit, is sent
-/// again after a backoff: a replica that does not hold the consumer's position polls at the
-/// longest.
+/// before any after it, and so does a commit `log` rejects, which another replica's lease
+/// causes. A poll or commit that failed to reach `log` is sent again after a backoff.
 async fn consume<E, C, F, Fut>(client: &C, f: F) -> Infallible
 where
     E: Event,
@@ -342,18 +351,18 @@ where
             "the world does not import the `consumer` of the event's topic"
         )
     };
-    let mut idle = 0;
+    let mut failed = 0;
     loop {
         let poll = log::Poll { limit: POLL };
         let records = match crate::exchange(client, E::TOPIC, Interface::Consumer, poll).await {
-            Ok(records) if !records.is_empty() => records,
-            Ok(_) | Err(_) => {
-                idle += 1;
-                sleep(backoff(idle)).await;
+            Ok(records) => records,
+            Err(_) => {
+                failed += 1;
+                sleep(backoff(failed)).await;
                 continue;
             }
         };
-        idle = 0;
+        failed = 0;
         for record in records {
             let offset = record.offset;
             let result = match record.decode::<E>() {
@@ -361,12 +370,18 @@ where
                 Err(error) => Err(error),
             };
             let retried = matches!(result, Err(Error::Retry(_)));
-            let mut failed = 0;
-            while client.commit::<E>(offset, result.clone()).await.is_err() {
-                failed += 1;
-                sleep(backoff(failed)).await;
-            }
-            if retried {
+            let committed = loop {
+                match client.commit::<E>(offset, result.clone()).await {
+                    Ok(()) => break true,
+                    Err(Error::Reject(_)) => break false,
+                    Err(Error::Retry(_)) => {
+                        failed += 1;
+                        sleep(backoff(failed)).await;
+                    }
+                }
+            };
+            failed = 0;
+            if retried || !committed {
                 break;
             }
         }
@@ -469,7 +484,10 @@ mod tests {
         log.polls.borrow_mut().extend([
             Err(Error::Retry("restarting".into())),
             Ok(Vec::new()),
-            Ok(vec![record(3, encode(&Note("a".into()))), record(5, vec![0xff])]),
+            Ok(vec![
+                record(3, encode(&Note("a".into()))),
+                record(5, vec![0xff]),
+            ]),
         ]);
         let handled = RefCell::new(Vec::new());
         let consume = consume(&log, |record: Record<Note>| {
@@ -481,24 +499,42 @@ mod tests {
         let commits = log.commits.borrow();
         assert_eq!(commits[0], (3, Err(Error::Reject("refused".into()))));
         assert_eq!(commits[1].0, 5);
-        assert!(matches!(&commits[1].1, Err(Error::Reject(reason)) if reason.starts_with("undecodable")));
+        assert!(
+            matches!(&commits[1].1, Err(Error::Reject(reason)) if reason.starts_with("undecodable"))
+        );
     }
 
     // An event retried ends its poll's events: the next poll takes it again before the rest.
     #[test]
     fn a_retried_event_is_taken_again_before_the_next() {
         let log = Log::default();
-        let batch = || vec![record(3, encode(&Note("a".into()))), record(4, encode(&Note("b".into())))];
+        let batch = || {
+            vec![
+                record(3, encode(&Note("a".into()))),
+                record(4, encode(&Note("b".into()))),
+            ]
+        };
         log.polls.borrow_mut().extend([Ok(batch()), Ok(batch())]);
         let handled = RefCell::new(Vec::new());
         let consume = consume(&log, |record: Record<Note>| {
             handled.borrow_mut().push(record.offset);
             let first = handled.borrow().len() == 1;
-            async move { if first { Err(Error::Retry("busy".into())) } else { Ok(()) } }
+            async move {
+                if first {
+                    Err(Error::Retry("busy".into()))
+                } else {
+                    Ok(())
+                }
+            }
         });
         assert!(consume.now_or_never().is_none());
         assert_eq!(*handled.borrow(), [3, 3, 4]);
-        let committed: Vec<u64> = log.commits.borrow().iter().map(|(offset, _)| *offset).collect();
+        let committed: Vec<u64> = log
+            .commits
+            .borrow()
+            .iter()
+            .map(|(offset, _)| *offset)
+            .collect();
         assert_eq!(committed, [3, 3, 4]);
     }
 
@@ -518,7 +554,10 @@ mod tests {
         const _: () = handled(&typed, "locket:mail@1");
         const _: () = handled(&bytes, "test:notes@1");
 
-        let import = |interface| types::Import { package: "locket:mail@1".into(), interface };
+        let import = |interface| types::Import {
+            package: "locket:mail@1".into(),
+            interface,
+        };
         let message = Message {
             from: "a@example.org".into(),
             to: vec!["b@example.org".into()],
@@ -533,12 +572,23 @@ mod tests {
             typed,
         );
         assert!(matches!(handled.now_or_never(), Some(Ok(response)) if response == encode(&())));
-        let handled =
-            handle(types::Principal::Anonymous, import(types::Interface::Reader), vec![1], bytes);
+        let handled = handle(
+            types::Principal::Anonymous,
+            import(types::Interface::Reader),
+            vec![1],
+            bytes,
+        );
         assert!(matches!(handled.now_or_never(), Some(Ok(response)) if response == [1]));
-        let handled =
-            handle(types::Principal::Anonymous, import(types::Interface::Client), vec![], typed);
-        assert!(matches!(handled.now_or_never(), Some(Err(types::Error::Reject(_)))));
+        let handled = handle(
+            types::Principal::Anonymous,
+            import(types::Interface::Client),
+            vec![],
+            typed,
+        );
+        assert!(matches!(
+            handled.now_or_never(),
+            Some(Err(types::Error::Reject(_)))
+        ));
     }
 
     #[test]

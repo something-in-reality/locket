@@ -65,7 +65,12 @@ pub fn locket(seed: u64, hosts: &[&str]) -> Builder {
 
 /// Adds to `builder` the native component `name` on `hosts`, which sends on `imports`, each a
 /// package and an interface, and refuses whatever is sent to it.
-pub fn client(builder: Builder, name: &str, hosts: &[&str], imports: &[(&str, Interface)]) -> Builder {
+pub fn client(
+    builder: Builder,
+    name: &str,
+    hosts: &[&str],
+    imports: &[(&str, Interface)],
+) -> Builder {
     let refuse = |_: Principal, _: Import, _: Vec<u8>| async {
         Result::<Vec<u8>>::Err(Error::Reject("a test's client handles nothing".into()))
     };
@@ -149,7 +154,10 @@ pub async fn prove(client: &Native, workload: &str, steps: u32) -> Proved {
         workload: workload.to_owned(),
         steps,
     };
-    retried(&format!("the proof of `{workload}`"), move || client.send(request.clone())).await
+    retried(&format!("the proof of `{workload}`"), move || {
+        client.send(request.clone())
+    })
+    .await
 }
 
 /// Returns the state of the component `name` on `kernel`, where the kernel's declaration places
@@ -226,7 +234,10 @@ where
             Ok(response) => return response,
             Err(Error::Reject(reason)) => panic!("{what}: rejected: {reason}"),
             Err(Error::Retry(reason)) => {
-                assert!(Instant::now() < deadline, "{what}: still retried after an hour: {reason}");
+                assert!(
+                    Instant::now() < deadline,
+                    "{what}: still retried after an hour: {reason}"
+                );
                 tokio::time::sleep(RETRY).await;
             }
         }
@@ -310,13 +321,18 @@ impl Mailbox {
 
     /// Returns each message sent, in the order they arrived.
     pub fn sent(&self) -> Vec<Sent> {
-        self.sent.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        self.sent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Returns each message accepted, in the order they arrived.
     pub fn accepted(&self) -> Vec<Message> {
         let sent = self.sent().into_iter();
-        sent.filter(|sent| sent.result.is_ok()).map(|sent| sent.message).collect()
+        sent.filter(|sent| sent.result.is_ok())
+            .map(|sent| sent.message)
+            .collect()
     }
 
     /// Returns the mailbox as the handler of `locket:mail@1`.

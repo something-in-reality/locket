@@ -44,6 +44,9 @@ mod tests {
 
     #[test]
     fn schemas() {
-        expect![[r#""#]].assert_eq(&schemas!(Record, Kind));
+        expect![[r#"
+            Record c92ef3174b59e63d
+            Kind c02b4de06b3d0988
+        "#]].assert_eq(&schemas!(Record, Kind));
     }
 }

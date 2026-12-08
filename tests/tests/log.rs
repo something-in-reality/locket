@@ -15,8 +15,19 @@ use tokio::time::Instant;
 async fn one_host(seed: u64) -> Locket {
     let topic = Note::TOPIC;
     let builder = locket(seed, &["one"]);
-    let builder = client(builder, "writer", &["one"], &[(topic, Interface::Producer), (topic, Interface::Reader)]);
-    start(client(builder, "reader", &["one"], &[(topic, Interface::Reader)])).await
+    let builder = client(
+        builder,
+        "writer",
+        &["one"],
+        &[(topic, Interface::Producer), (topic, Interface::Reader)],
+    );
+    start(client(
+        builder,
+        "reader",
+        &["one"],
+        &[(topic, Interface::Reader)],
+    ))
+    .await
 }
 
 /// Returns the native component `name` of `locket`'s host `one`.
@@ -33,15 +44,25 @@ fn values(records: Vec<Record<Note>>) -> Vec<Option<Note>> {
 async fn log_returns_each_keys_newest_event_and_the_topics_history_in_order() -> Result<()> {
     let locket = one_host(3).await;
     let writer = native(&locket, "writer");
-    let notes = [Note::new("a", "1"), Note::new("b", "1"), Note::new("a", "2")];
+    let notes = [
+        Note::new("a", "1"),
+        Note::new("b", "1"),
+        Note::new("a", "2"),
+    ];
     let mut offsets = Vec::new();
     for note in &notes {
         offsets.push(writer.publish(note).await?);
     }
-    assert!(offsets.windows(2).all(|pair| pair[0] < pair[1]), "{offsets:?}");
+    assert!(
+        offsets.windows(2).all(|pair| pair[0] < pair[1]),
+        "{offsets:?}"
+    );
 
     let reader = native(&locket, "reader");
-    let newest = reader.get::<Note>(&"a".into()).await?.expect("`a` holds an event");
+    let newest = reader
+        .get::<Note>(&"a".into())
+        .await?
+        .expect("`a` holds an event");
     assert_eq!(newest.offset, offsets[2]);
     assert_eq!(newest.author, at("writer", "one"));
     assert_eq!(newest.key, "a");
@@ -49,7 +70,10 @@ async fn log_returns_each_keys_newest_event_and_the_topics_history_in_order() ->
     assert_eq!(reader.get::<Note>(&"c".into()).await?, None);
 
     let listed = reader.list::<Note>(None, 10).await?;
-    assert_eq!(values(listed), [Some(notes[2].clone()), Some(notes[1].clone())]);
+    assert_eq!(
+        values(listed),
+        [Some(notes[2].clone()), Some(notes[1].clone())]
+    );
     let after = reader.list::<Note>(Some(&"a".into()), 10).await?;
     assert_eq!(values(after), [Some(notes[1].clone())]);
     let limited = reader.list::<Note>(None, 1).await?;
@@ -86,22 +110,39 @@ async fn a_watch_waits_for_the_next_publish() -> Result<()> {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_conditional_publish_happens_only_where_the_keys_newest_event_is_as_expected() -> Result<()> {
+async fn a_conditional_publish_happens_only_where_the_keys_newest_event_is_as_expected()
+-> Result<()> {
     let locket = one_host(3).await;
     let writer = native(&locket, "writer");
-    let first = writer.publish_if(&Note::new("a", "1"), Expected::Absent).await?;
+    let first = writer
+        .publish_if(&Note::new("a", "1"), Expected::Absent)
+        .await?;
     let first = first.expect("`a` holds no event");
-    let again = writer.publish_if(&Note::new("a", "2"), Expected::Absent).await?;
+    let again = writer
+        .publish_if(&Note::new("a", "2"), Expected::Absent)
+        .await?;
     assert_eq!(again, Err(Conflict(Some(first))));
-    let stale = writer.publish_if(&Note::new("a", "2"), Expected::At(first + 100)).await?;
+    let stale = writer
+        .publish_if(&Note::new("a", "2"), Expected::At(first + 100))
+        .await?;
     assert_eq!(stale, Err(Conflict(Some(first))));
-    let none = writer.publish_if(&Note::new("b", "1"), Expected::At(first)).await?;
+    let none = writer
+        .publish_if(&Note::new("b", "1"), Expected::At(first))
+        .await?;
     assert_eq!(none, Err(Conflict(None)));
 
-    let second = writer.publish_if(&Note::new("a", "2"), Expected::At(first)).await?;
+    let second = writer
+        .publish_if(&Note::new("a", "2"), Expected::At(first))
+        .await?;
     let second = second.expect("`a`'s newest event is at `first`");
-    let newest = writer.get::<Note>(&"a".into()).await?.expect("`a` holds an event");
-    assert_eq!((newest.offset, newest.value), (second, Some(Note::new("a", "2"))));
+    let newest = writer
+        .get::<Note>(&"a".into())
+        .await?
+        .expect("`a` holds an event");
+    assert_eq!(
+        (newest.offset, newest.value),
+        (second, Some(Note::new("a", "2")))
+    );
     assert_eq!(writer.get::<Note>(&"b".into()).await?, None);
     Ok(())
 }
@@ -115,17 +156,28 @@ async fn a_removal_is_its_keys_newest_event_and_leaves_the_key_out_of_the_list()
     let removed = writer.remove::<Note>(&"a".into()).await?;
     assert!(removed > kept);
 
-    let newest = writer.get::<Note>(&"a".into()).await?.expect("`a` holds its removal");
+    let newest = writer
+        .get::<Note>(&"a".into())
+        .await?
+        .expect("`a` holds its removal");
     assert_eq!((newest.offset, newest.value), (removed, None));
     let listed = writer.list::<Note>(None, 10).await?;
     let keys: Vec<String> = listed.into_iter().map(|record| record.key).collect();
     assert_eq!(keys, ["b"]);
     let history = writer.range::<Note>(Some(kept), 10).await?;
-    let tail: Vec<(u64, Option<Note>)> = history.into_iter().map(|record| (record.offset, record.value)).collect();
+    let tail: Vec<(u64, Option<Note>)> = history
+        .into_iter()
+        .map(|record| (record.offset, record.value))
+        .collect();
     assert_eq!(tail, [(removed, None)]);
 
-    let republished = writer.publish_if(&Note::new("a", "3"), Expected::Absent).await?;
-    assert!(republished.is_ok(), "a removed key is absent: {republished:?}");
+    let republished = writer
+        .publish_if(&Note::new("a", "3"), Expected::Absent)
+        .await?;
+    assert!(
+        republished.is_ok(),
+        "a removed key is absent: {republished:?}"
+    );
     Ok(())
 }
 
@@ -144,10 +196,18 @@ fn append(name: &str) -> Vec<u8> {
 async fn a_request_reaches_only_the_topic_of_the_import_it_is_sent_on() -> Result<()> {
     let locket = one_host(3).await;
     let writer = native(&locket, "writer");
-    let other = writer.send_bytes("test:other@1", Interface::Producer, append("a")).await;
+    let other = writer
+        .send_bytes("test:other@1", Interface::Producer, append("a"))
+        .await;
     assert!(matches!(other, Err(Error::Reject(_))), "{other:?}");
-    let read = encode(&Reader::from(Range { after: None, limit: 10, wait: false }));
-    let other = writer.send_bytes("test:other@1", Interface::Reader, read).await;
+    let read = encode(&Reader::from(Range {
+        after: None,
+        limit: 10,
+        wait: false,
+    }));
+    let other = writer
+        .send_bytes("test:other@1", Interface::Reader, read)
+        .await;
     assert!(matches!(other, Err(Error::Reject(_))), "{other:?}");
     assert!(writer.range::<Note>(None, 10).await?.is_empty());
     Ok(())
@@ -157,10 +217,20 @@ async fn a_request_reaches_only_the_topic_of_the_import_it_is_sent_on() -> Resul
 async fn a_component_that_only_reads_a_topic_cannot_append_to_it() -> Result<()> {
     let locket = one_host(3).await;
     let reader = native(&locket, "reader");
-    let produced = reader.send_bytes(Note::TOPIC, Interface::Producer, append("a")).await;
-    assert!(matches!(produced, Err(Error::Reject(_))), "on a producer it lacks: {produced:?}");
-    let read = reader.send_bytes(Note::TOPIC, Interface::Reader, append("a")).await;
-    assert!(matches!(read, Err(Error::Reject(_))), "on its reader: {read:?}");
+    let produced = reader
+        .send_bytes(Note::TOPIC, Interface::Producer, append("a"))
+        .await;
+    assert!(
+        matches!(produced, Err(Error::Reject(_))),
+        "on a producer it lacks: {produced:?}"
+    );
+    let read = reader
+        .send_bytes(Note::TOPIC, Interface::Reader, append("a"))
+        .await;
+    assert!(
+        matches!(read, Err(Error::Reject(_))),
+        "on its reader: {read:?}"
+    );
     assert!(reader.range::<Note>(None, 10).await?.is_empty());
     Ok(())
 }
