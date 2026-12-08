@@ -369,7 +369,7 @@ grants are the contract's.
 | `locket:switch` | A host | A switch's stage, then the system the host runs or why it reverted | A period | `nixos`, `nix-darwin` |
 | `locket:status` | A host | What its kernel runs | The newest of each key | `kernel` |
 | `locket:diagnostic` | none | A line a component wrote to standard error | A period | `kernel` |
-| `locket:certificate` | A name | A certificate chain | The newest of each key | `reverse-proxy` |
+| `locket:certificate` | A host and a name | A certificate chain | The newest of each key | `reverse-proxy` |
 | `locket:mail` | none | A message to send | A period | `authentication` |
 | `locket:position` | Consumer, topic | The offset a consumer has handled | The newest of each key | `log` |
 | `locket:dead-letter` | Consumer, topic, offset | Why an event was passed over | A period | `log` |

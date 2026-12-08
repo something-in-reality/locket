@@ -1,24 +1,29 @@
 //! ACME (RFC 8555) by instant-acme, its requests sent through `wasi:http/client`, its
 //! authorizations answered by TLS-ALPN-01 (RFC 8737).
+//!
+//! An order is begun ([`Acme::order`]), its challenge's digest published for every edge to
+//! answer, and then finished ([`Pending::finish`]).
 
+use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
-use anyhow::{Context as _, anyhow, bail};
 use bytes::Bytes;
 use futures::channel::oneshot;
 use http_body_util::{BodyExt as _, Full};
 use instant_acme::{
     Account, AuthorizationStatus, BodyWrapper, BytesResponse, ChallengeType, HttpClient,
-    Identifier, Key, NewOrder, OrderStatus,
+    Identifier, NewOrder, Order, OrderStatus,
 };
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use wasip3::clocks::monotonic_clock;
+use wasip3::http::client;
 use wasip3::http_compat::{http_from_wasi_response, http_into_wasi_request};
 
-use crate::reconcile::LEASE;
+use crate::Error;
+use crate::plan::LEASE;
 
-/// How long to wait between two polls of an order.
+/// How long to wait between two polls of an order, in nanoseconds.
 const POLL: u64 = 1_000_000_000;
 
 /// instant-acme's transport: `wasi:http/client`.
@@ -38,7 +43,7 @@ impl HttpClient for Transport {
             let _ = sender.send(send(request).await);
         });
         Box::pin(async move {
-            let ended = || instant_acme::Error::Other("request ended without a response".into());
+            let ended = || instant_acme::Error::Str("request ended without a response");
             receiver.await.map_err(|_| ended())?
         })
     }
@@ -52,15 +57,10 @@ async fn send(
         instant_acme::Error::Other(format!("request failed: {code:?}").into())
     };
     let request = http_into_wasi_request(request).map_err(failed)?;
-    let response = wasip3::http::client::send(request).await.map_err(failed)?;
-    let (parts, body) = http_from_wasi_response(response)
-        .map_err(failed)?
-        .into_parts();
+    let response = client::send(request).await.map_err(failed)?;
+    let (parts, body) = http_from_wasi_response(response).map_err(failed)?.into_parts();
     let body = body.collect().await.map_err(failed)?.to_bytes();
-    Ok(BytesResponse::from(http::Response::from_parts(
-        parts,
-        Full::new(body),
-    )))
+    Ok(BytesResponse::from(http::Response::from_parts(parts, Full::new(body))))
 }
 
 /// An account at an ACME directory.
@@ -68,8 +68,8 @@ pub(crate) struct Acme {
     account: Account,
 }
 
-impl std::fmt::Debug for Acme {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for Acme {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Acme").finish_non_exhaustive()
     }
 }
@@ -79,78 +79,107 @@ impl Acme {
     ///
     /// # Errors
     ///
-    /// Returns an error where the directory cannot be reached or refuses the account.
+    /// Returns [`Error::Acme`] where the directory cannot be reached or refuses the account.
     pub(crate) async fn new(
         directory: &str,
         key: PrivatePkcs8KeyDer<'static>,
-    ) -> anyhow::Result<Acme> {
-        let signing = Key::from_pkcs8_der(key.clone_key()).context("invalid account key")?;
+    ) -> Result<Acme, Error> {
+        let refused = |source| Error::Acme { step: "account refused", source };
+        let signing = instant_acme::Key::from_pkcs8_der(key.clone_key()).map_err(refused)?;
         let (account, _) = Account::builder_with_http(Box::new(Transport))
             .create_from_key((signing, PrivateKeyDer::Pkcs8(key)), directory.into())
             .await
-            .context("account refused")?;
+            .map_err(refused)?;
         Ok(Acme { account })
     }
 
-    /// Orders the certificate of `name` for its private `key`, answering each authorization's
-    /// TLS-ALPN-01 challenge by `answer`, which is called with the SHA-256 digest of its key
-    /// authorization before the challenge is set ready. Returns the certificate's chain, as PEM.
+    /// Begins the order of the certificate of `name`: returns it with the SHA-256 digest of its
+    /// TLS-ALPN-01 challenge's key authorization.
     ///
     /// # Errors
     ///
-    /// Returns an error where the order fails, `answer` does, or it takes longer than [`LEASE`].
-    pub(crate) async fn order(
-        &self,
-        name: &str,
-        key: &PrivatePkcs8KeyDer<'static>,
-        mut answer: impl AsyncFnMut([u8; 32]) -> anyhow::Result<()>,
-    ) -> anyhow::Result<String> {
-        let deadline = monotonic_clock::now() + LEASE.as_nanos() as u64;
+    /// Returns [`Error::Acme`] where the directory refuses the order, and [`Error::Unoffered`]
+    /// where it offers no TLS-ALPN-01 challenge.
+    pub(crate) async fn order(&self, name: &str) -> Result<Pending, Error> {
         let identifiers = [Identifier::Dns(name.into())];
         let mut order = self
             .account
             .new_order(&NewOrder::new(&identifiers))
             .await
-            .context("order refused")?;
+            .map_err(|source| Error::Acme { step: "order refused", source })?;
+        let digest = {
+            let mut authorizations = order.authorizations();
+            let authorization = authorizations.next().await.ok_or(Error::Unoffered)?;
+            let mut authorization = authorization
+                .map_err(|source| Error::Acme { step: "authorization unreadable", source })?;
+            let challenge = authorization.challenge(ChallengeType::TlsAlpn01);
+            let authorized = challenge.ok_or(Error::Unoffered)?.key_authorization();
+            let digest = authorized.digest();
+            <[u8; 32]>::try_from(digest.as_ref()).expect("a SHA-256 digest is 32 bytes")
+        };
+        Ok(Pending { order, digest })
+    }
+}
 
-        let mut authorizations = order.authorizations();
+/// An order begun, and the digest its challenge is answered with.
+pub(crate) struct Pending {
+    order: Order,
+    digest: [u8; 32],
+}
+
+impl fmt::Debug for Pending {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Pending").field("order", &self.order.url()).finish_non_exhaustive()
+    }
+}
+
+impl Pending {
+    /// Returns the SHA-256 digest of the key authorization of the order's TLS-ALPN-01 challenge.
+    pub(crate) fn digest(&self) -> [u8; 32] {
+        self.digest
+    }
+
+    /// Sets the order's challenge ready, which the answer must be served by then, and returns the
+    /// chain of the certificate of `name` for its private `key`, as PEM, once issued.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Acme`] where a request of the order fails, [`Error::Invalid`] where the
+    /// directory finds the order invalid, and [`Error::Timeout`] where it takes longer than
+    /// [`LEASE`].
+    pub(crate) async fn finish(
+        mut self,
+        name: &str,
+        key: &PrivatePkcs8KeyDer<'static>,
+    ) -> Result<String, Error> {
+        let deadline = monotonic_clock::now() + LEASE * 1_000_000_000;
+        let failed = |step| move |source| Error::Acme { step, source };
+        let mut authorizations = self.order.authorizations();
         while let Some(authorization) = authorizations.next().await {
-            let mut authorization = authorization.context("authorization unreadable")?;
-            if authorization.status == AuthorizationStatus::Valid {
+            let mut authorization = authorization.map_err(failed("authorization unreadable"))?;
+            if authorization.status != AuthorizationStatus::Pending {
                 continue;
             }
-            let mut challenge = authorization
-                .challenge(ChallengeType::TlsAlpn01)
-                .ok_or_else(|| anyhow!("no TLS-ALPN-01 challenge offered"))?;
-            let digest = challenge.key_authorization().digest();
-            let digest = <[u8; 32]>::try_from(digest.as_ref()).context("digest not SHA-256")?;
-            answer(digest).await?;
-            challenge.set_ready().await.context("challenge refused")?;
+            let mut challenge =
+                authorization.challenge(ChallengeType::TlsAlpn01).ok_or(Error::Unoffered)?;
+            challenge.set_ready().await.map_err(failed("challenge refused"))?;
         }
-
         loop {
-            match order.refresh().await.context("order unreadable")?.status {
+            match self.order.refresh().await.map_err(failed("order unreadable"))?.status {
                 OrderStatus::Ready => break,
-                OrderStatus::Invalid => bail!("order invalid"),
+                OrderStatus::Invalid => return Err(Error::Invalid),
                 _ => pause(deadline).await?,
             }
         }
-        let pair = rcgen::KeyPair::try_from(key).context("invalid certificate key")?;
-        let mut params = rcgen::CertificateParams::new(vec![name.to_owned()])?;
+        let pair = rcgen::KeyPair::try_from(key).map_err(Error::Request)?;
+        let mut params =
+            rcgen::CertificateParams::new(vec![name.to_owned()]).map_err(Error::Request)?;
         params.distinguished_name = rcgen::DistinguishedName::new();
-        let request = params
-            .serialize_request(&pair)
-            .context("request unsigned")?;
-        order
-            .finalize_csr(request.der())
-            .await
-            .context("finalization refused")?;
+        let request = params.serialize_request(&pair).map_err(Error::Request)?;
+        let finalized = self.order.finalize_csr(request.der()).await;
+        finalized.map_err(failed("finalization refused"))?;
         loop {
-            match order
-                .certificate()
-                .await
-                .context("certificate unreadable")?
-            {
+            match self.order.certificate().await.map_err(failed("certificate unreadable"))? {
                 Some(chain) => return Ok(chain),
                 None => pause(deadline).await?,
             }
@@ -162,10 +191,10 @@ impl Acme {
 ///
 /// # Errors
 ///
-/// Returns an error where `deadline`, a mark of the monotonic clock, has passed.
-async fn pause(deadline: u64) -> anyhow::Result<()> {
+/// Returns [`Error::Timeout`] where `deadline`, a mark of the monotonic clock, has passed.
+async fn pause(deadline: u64) -> Result<(), Error> {
     if monotonic_clock::now() >= deadline {
-        bail!("order timed out");
+        return Err(Error::Timeout);
     }
     monotonic_clock::wait_for(POLL).await;
     Ok(())

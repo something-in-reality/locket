@@ -1832,15 +1832,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "42703706b716c37f96a77aea830392ad231f44c9e9a67872fa5548707e11b11c"
 
 [[package]]
-name = "fscommon"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "315ce685aca5ddcc5a3e7e436ef47d4a5d0064462849b6f0f628c28140103531"
-dependencies = [
- "log 0.4.35",
-]
-
-[[package]]
 name = "futures"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3337,9 +3328,9 @@ dependencies = [
 name = "locket-provider"
 version = "1.0.0"
 dependencies = [
+ "blake3",
  "bytes",
  "fatfs",
- "fscommon",
  "gpt",
  "http",
  "http-body-util",
@@ -3347,8 +3338,6 @@ dependencies = [
  "ruzstd",
  "serde",
  "serde_json",
- "tempfile",
- "thiserror 2.0.21",
  "wasip3",
 ]
 
@@ -3808,6 +3797,8 @@ version = "1.0.0"
 dependencies = [
  "locket",
  "nix-store",
+ "wasip3",
+ "wit-bindgen",
 ]
 
 [[package]]
@@ -3828,8 +3819,13 @@ dependencies = [
 name = "nixos"
 version = "1.0.0"
 dependencies = [
+ "expect-test",
  "locket",
  "nix-store",
+ "serde",
+ "serde_json",
+ "wasip3",
+ "wit-bindgen",
 ]
 
 [[package]]
@@ -4976,7 +4972,6 @@ dependencies = [
 name = "reverse-proxy"
 version = "1.0.0"
 dependencies = [
- "anyhow",
  "blake3",
  "bytes",
  "futures",
@@ -6061,11 +6056,14 @@ name = "tests"
 version = "1.0.0"
 dependencies = [
  "authentication",
+ "base64 0.23.1",
  "blob",
  "bytes",
  "futures",
  "http",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "identity",
  "iroh-blobs",
  "kernel",
@@ -6074,13 +6072,19 @@ dependencies = [
  "log 1.0.0",
  "nix-store",
  "notifier",
+ "rcgen",
  "resend",
+ "reverse-proxy",
+ "ring",
+ "rustls",
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "url",
  "verify",
  "wit-parser 0.264.0",
+ "x509-parser",
 ]
 
 [[package]]

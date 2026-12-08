@@ -1,15 +1,16 @@
 package locket:reverse-proxy-component;
 
+/// TLS, certificates and routing by name: listens on the ports of its settings `https` and `http`,
+/// hands each request to the component its name belongs to through `wasi:http/handler`, orders
+/// certificates from an ACME directory through `wasi:http/client`, and is told each change of
+/// `locket:declaration@1` and `locket:certificate@1`.
 world reverse-proxy {
+    import wasi:sockets/types@0.3.2;
     import wasi:http/handler@0.3.2;
     import wasi:http/client@0.3.2;
-    import wasi:sockets/types@0.3.2;
-    import wasi:clocks/monotonic-clock@0.3.2;
-    import wasi:clocks/system-clock@0.3.2;
-    import wasi:random/random@0.3.2;
     import wasi:config/store@0.2.0-rc.1;
-    import locket:declaration/reader@1.0.0;
-    import locket:certificate/reader@1.0.0;
-    import locket:certificate/producer@1.0.0;
+    import locket:keyvalue/store@0.1.0;
+
     export wasi:cli/run@0.3.2;
+    export locket:keyvalue/watcher@0.1.0;
 }

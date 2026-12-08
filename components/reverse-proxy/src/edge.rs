@@ -1,16 +1,17 @@
-//! The listeners. Port 443 reads each connection's ClientHello, and either splices the connection
-//! to the address its name is passed through to, or terminates TLS and serves HTTP/1.1 or HTTP/2
-//! by the ALPN negotiated, forwarding each request through the imported `wasi:http/handler`. Port
-//! 80 redirects each request to `https`.
+//! The listeners, on every address of both families. A connection to the HTTPS port is read as
+//! far as its ClientHello's name: a name passed through is spliced, bytes untouched, to its
+//! address; any other is terminated, refused in the handshake where no certificate is served for
+//! it, and served as HTTP/1.1 or HTTP/2 by the ALPN negotiated, each request handed to the
+//! imported `wasi:http/handler`. The HTTP port redirects each request to HTTPS.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
-use std::net::SocketAddr;
+use std::io;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use anyhow::{Context as _, anyhow, bail};
 use bytes::Bytes;
 use http::{Response, StatusCode, header};
 use http_body_util::combinators::UnsyncBoxBody;
@@ -19,178 +20,187 @@ use hyper::body::Incoming;
 use hyper::server::conn::{http1, http2};
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
+use locket::guest::tcp::{Listener, Tcp};
 use rustls::ServerConfig;
 use rustls::server::Acceptor;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio_rustls::TlsAcceptor;
-use wasip3::http_compat::{http_from_wasi_response, http_into_wasi_request};
-use wasip3::sockets::types::TcpSocket;
-use wit_bindgen::StreamReader;
+use wasip3::http::types::ErrorCode;
+use wasip3::http_compat::{IncomingResponseBody, http_from_wasi_response, http_into_wasi_request};
 
+use crate::Error;
+use crate::bindings::wasi::http::handler;
 use crate::forward;
-use crate::tcp::{self, Replayed, Tcp};
 use crate::tls::ACME_TLS;
-
-/// The port of HTTPS.
-const HTTPS: u16 = 443;
-
-/// The port of HTTP, which redirects to HTTPS.
-const HTTP: u16 = 80;
 
 /// The body of a response `reverse-proxy` sends.
 type Body = UnsyncBoxBody<Bytes, String>;
 
+/// The ports the edge listens on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Ports {
+    /// The port of HTTPS.
+    pub(crate) https: u16,
+    /// The port of HTTP, which redirects to HTTPS.
+    pub(crate) http: u16,
+}
+
 /// What every connection is served by.
 #[derive(Debug)]
 pub(crate) struct Edge {
-    /// The TLS of port 443.
-    pub(crate) config: Arc<ServerConfig>,
-    /// The names passed through, with the address of each.
-    pub(crate) passed: BTreeMap<String, SocketAddr>,
-    /// The name a person signs in at, where the declaration has one.
-    pub(crate) sign_in: RefCell<Option<String>>,
+    config: Arc<ServerConfig>,
+    passed: BTreeMap<String, SocketAddr>,
+    sign_in: RefCell<Option<String>>,
 }
 
-/// Serves ports 443 and 80 on every address until a listener fails.
+impl Edge {
+    /// Returns the edge that terminates TLS by `config` and passes through the names `passed`
+    /// lists to their addresses.
+    pub(crate) fn new(config: Arc<ServerConfig>, passed: BTreeMap<String, SocketAddr>) -> Edge {
+        Edge { config, passed, sign_in: RefCell::new(None) }
+    }
+
+    /// Sets the name a `401` to a browser is redirected to; none where `None`.
+    pub(crate) fn sign_in(&self, name: Option<String>) {
+        *self.sign_in.borrow_mut() = name;
+    }
+
+    /// Serves `ports` on every address of both families until a listener ends, and returns why
+    /// it stopped: [`Error::Listen`] where a port cannot be listened on, and [`Error::Ended`]
+    /// where a listener ends.
+    pub(crate) async fn serve(self: Rc<Self>, ports: Ports) -> Error {
+        let mut listening = Vec::new();
+        for port in [ports.https, ports.http] {
+            for ip in [Ipv4Addr::UNSPECIFIED.into(), Ipv6Addr::UNSPECIFIED.into()] {
+                match Listener::bind(SocketAddr::new(ip, port)) {
+                    Ok(listener) => listening.push(Rc::clone(&self).accept(listener, port, ports)),
+                    Err(source) => return Error::Listen { port, source },
+                }
+            }
+        }
+        futures::future::select_all(listening.into_iter().map(Box::pin)).await.0
+    }
+
+    /// Serves each connection `listener` accepts on `port`, each as a task of its own, until the
+    /// listener ends.
+    async fn accept(self: Rc<Self>, mut listener: Listener, port: u16, ports: Ports) -> Error {
+        while let Some(tcp) = listener.accept().await {
+            let edge = Rc::clone(&self);
+            wit_bindgen::spawn_local(async move {
+                let served = if port == ports.https { edge.https(tcp).await } else { http(tcp).await };
+                if let Err(error) = served {
+                    eprintln!("connection on port {port} ended: {}", crate::report(&error));
+                }
+            });
+        }
+        Error::Ended(port)
+    }
+
+    /// Serves a connection to the HTTPS port.
+    async fn https(self: Rc<Self>, mut tcp: Tcp) -> Result<(), Error> {
+        let name = hello(&mut tcp).await?;
+        if let Some(&address) = name.and_then(|name| self.passed.get(&name)) {
+            return splice(tcp, address).await;
+        }
+        let accept = TlsAcceptor::from(Arc::clone(&self.config)).accept(tcp).into_fallible();
+        let mut tls = match accept.await {
+            Ok(tls) => tls,
+            Err((refused, mut tcp)) => {
+                // Sends the handshake's alert, which `tcp` holds as a write in flight.
+                tcp.shutdown().await?;
+                return Err(refused.into());
+            }
+        };
+        let alpn = tls.get_ref().1.alpn_protocol().map(<[u8]>::to_vec);
+        let service = service_fn(move |request: http::Request<Incoming>| {
+            let edge = Rc::clone(&self);
+            async move { Ok::<_, Infallible>(edge.forward(request).await) }
+        });
+        match alpn.as_deref() {
+            // The handshake is the challenge's answer.
+            Some(ACME_TLS) => Ok(tls.shutdown().await?),
+            Some(b"h2") => {
+                let builder = http2::Builder::new(Spawn);
+                Ok(builder.serve_connection(TokioIo::new(tls), service).await?)
+            }
+            _ => Ok(http1::Builder::new().serve_connection(TokioIo::new(tls), service).await?),
+        }
+    }
+
+    /// Hands `request` to the imported `wasi:http/handler`, its body streamed both ways, and
+    /// returns its response, or the redirect to sign in that a `401` to a browser becomes.
+    async fn forward(&self, request: http::Request<Incoming>) -> Response<Body> {
+        let Some(request) = forward::forwarded(request) else {
+            return answer(StatusCode::BAD_REQUEST);
+        };
+        let (url, page) = (request.uri().clone(), forward::page(request.headers()));
+        let response = match handle(request).await {
+            Ok(response) => response,
+            Err(code) => {
+                eprintln!("request to {url} failed: {code:?}");
+                return answer(StatusCode::BAD_GATEWAY);
+            }
+        };
+        let sign_in = self.sign_in.borrow().clone();
+        if let Some(location) = forward::redirect(response.status(), page, &url, sign_in.as_deref())
+        {
+            let mut response = answer(StatusCode::SEE_OTHER);
+            response.headers_mut().insert(header::LOCATION, location);
+            return response;
+        }
+        response.map(|body| body.map_err(|code| format!("{code:?}")).boxed_unsync())
+    }
+}
+
+/// Sends `request` through the imported `wasi:http/handler`.
+async fn handle(
+    request: http::Request<Incoming>,
+) -> Result<Response<IncomingResponseBody>, ErrorCode> {
+    let request = http_into_wasi_request(request)?;
+    http_from_wasi_response(handler::handle(request).await?)
+}
+
+/// Reads `tcp` as far as its ClientHello, puts the bytes read back, and returns the name the
+/// ClientHello states, in lowercase.
 ///
 /// # Errors
 ///
-/// Returns an error where a port cannot be listened on, or its listener ends.
-pub(crate) async fn serve(edge: Rc<Edge>) -> anyhow::Result<()> {
-    let [https4, https6] = tcp::listen(HTTPS).context("port 443 unavailable")?;
-    let [http4, http6] = tcp::listen(HTTP).context("port 80 unavailable")?;
-    futures::future::try_join_all([
-        accept(https4, Rc::clone(&edge), HTTPS),
-        accept(https6, Rc::clone(&edge), HTTPS),
-        accept(http4, Rc::clone(&edge), HTTP),
-        accept(http6, edge, HTTP),
-    ])
-    .await?;
-    Ok(())
-}
-
-/// Serves each connection `listener` accepts on `port`, each as a task of its own.
-async fn accept(
-    mut listener: StreamReader<TcpSocket>,
-    edge: Rc<Edge>,
-    port: u16,
-) -> anyhow::Result<()> {
-    while let Some(socket) = listener.next().await {
-        let edge = Rc::clone(&edge);
-        wit_bindgen::spawn_local(async move {
-            let served = match port {
-                HTTPS => https(Tcp::new(socket), edge).await,
-                _ => http(Tcp::new(socket)).await,
-            };
-            if let Err(error) = served {
-                eprintln!("connection on port {port} ended: {error:#}");
-            }
-        });
-    }
-    bail!("listener on port {port} ended")
-}
-
-/// Serves a connection to port 443.
-async fn https(mut tcp: Tcp, edge: Rc<Edge>) -> anyhow::Result<()> {
-    // The ClientHello, read without terminating: its bytes are kept to be replayed.
-    let mut acceptor = Acceptor::default();
-    let mut read = Vec::new();
-    let hello = loop {
-        let mut chunk = [0; 4096];
+/// Returns [`Error::Io`] where the connection fails or ends first, and [`Error::Hello`] or
+/// [`Error::TooLarge`] where what it sends is no ClientHello rustls takes.
+async fn hello(tcp: &mut Tcp) -> Result<Option<String>, Error> {
+    let (mut acceptor, mut read, mut chunk) = (Acceptor::default(), Vec::new(), [0; 4096]);
+    let accepted = loop {
         let length = tcp.read(&mut chunk).await?;
         if length == 0 {
-            return Ok(());
+            return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
         }
         read.extend_from_slice(&chunk[..length]);
         let mut rest = &chunk[..length];
         while !rest.is_empty() {
             if acceptor.read_tls(&mut rest)? == 0 {
-                bail!("ClientHello too large");
+                return Err(Error::TooLarge);
             }
         }
         match acceptor.accept() {
             Ok(Some(accepted)) => break accepted,
             Ok(None) => {}
-            Err((refused, _)) => return Err(refused).context("invalid ClientHello"),
+            Err((refused, _)) => return Err(Error::Hello(refused)),
         }
     };
-    let name = hello
-        .client_hello()
-        .server_name()
-        .map(str::to_ascii_lowercase);
-    if let Some(&address) = name.and_then(|name| edge.passed.get(&name)) {
-        return splice(tcp, read, address).await;
-    }
-
-    let replayed = Replayed {
-        read,
-        position: 0,
-        inner: tcp,
-    };
-    let mut tls = TlsAcceptor::from(Arc::clone(&edge.config))
-        .accept(replayed)
-        .await
-        .context("handshake failed")?;
-    let alpn = tls.get_ref().1.alpn_protocol().map(<[u8]>::to_vec);
-    let service = service_fn(move |request: http::Request<Incoming>| {
-        let edge = Rc::clone(&edge);
-        async move { Ok::<_, Infallible>(send(request, &edge).await) }
-    });
-    match alpn.as_deref() {
-        // The handshake is the challenge's answer.
-        Some(ACME_TLS) => Ok(tls.shutdown().await?),
-        Some(b"h2") => Ok(http2::Builder::new(Spawn)
-            .serve_connection(TokioIo::new(tls), service)
-            .await?),
-        _ => Ok(http1::Builder::new()
-            .serve_connection(TokioIo::new(tls), service)
-            .await?),
-    }
+    tcp.unread(&read);
+    Ok(accepted.client_hello().server_name().map(str::to_ascii_lowercase))
 }
 
-/// Splices `client`, whose first bytes were `read`, to `address`, both ways.
-async fn splice(mut client: Tcp, read: Vec<u8>, address: SocketAddr) -> anyhow::Result<()> {
-    let mut upstream = tcp::connect(address)
-        .await
-        .with_context(|| format!("{address} unreachable"))?;
-    upstream.write_all(&read).await?;
-    upstream.flush().await?;
+/// Splices `client` to `address`, both ways, untouched.
+async fn splice(mut client: Tcp, address: SocketAddr) -> Result<(), Error> {
+    let mut upstream =
+        Tcp::connect(address).await.map_err(|source| Error::Unreachable { address, source })?;
     tokio::io::copy_bidirectional(&mut client, &mut upstream).await?;
     Ok(())
 }
 
-/// Sends `request` through the imported `wasi:http/handler`, its body streamed both ways, and
-/// returns its response, or the redirect to sign in that a `401` to a browser becomes.
-async fn send(request: http::Request<Incoming>, edge: &Edge) -> Response<Body> {
-    let Some(request) = forward::forwarded(request) else {
-        return answer(StatusCode::BAD_REQUEST);
-    };
-    let url = request.uri().clone();
-    let page = forward::page(request.headers());
-    let response = async {
-        let failed = |code| anyhow!("{code:?}");
-        let request = http_into_wasi_request(request).map_err(failed)?;
-        let response = crate::handler::handle(request).await.map_err(failed)?;
-        http_from_wasi_response(response).map_err(failed)
-    };
-    let response = match response.await {
-        Ok(response) => response,
-        Err(error) => {
-            eprintln!("request to {url} failed: {error:#}");
-            return answer(StatusCode::BAD_GATEWAY);
-        }
-    };
-    let sign_in = edge.sign_in.borrow().clone();
-    if let Some(location) = forward::redirect(response.status(), page, &url, sign_in.as_deref()) {
-        let mut response = answer(StatusCode::SEE_OTHER);
-        response.headers_mut().insert(header::LOCATION, location);
-        return response;
-    }
-    response.map(|body| body.map_err(|code| format!("{code:?}")).boxed_unsync())
-}
-
-/// Serves a connection to port 80: redirects each request to its `https` URL.
-async fn http(tcp: Tcp) -> anyhow::Result<()> {
+/// Serves a connection to the HTTP port: redirects each request to its `https` URL.
+async fn http(tcp: Tcp) -> Result<(), Error> {
     let service = service_fn(|request: http::Request<Incoming>| {
         let response = match forward::secure(&request) {
             Some(url) => {
@@ -204,9 +214,7 @@ async fn http(tcp: Tcp) -> anyhow::Result<()> {
         };
         std::future::ready(Ok::<_, Infallible>(response))
     });
-    Ok(http1::Builder::new()
-        .serve_connection(TokioIo::new(tcp), service)
-        .await?)
+    Ok(http1::Builder::new().serve_connection(TokioIo::new(tcp), service).await?)
 }
 
 /// Returns an empty response of `status`.

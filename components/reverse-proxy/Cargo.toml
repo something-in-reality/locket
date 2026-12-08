@@ -14,8 +14,7 @@ workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-locket.workspace = true
-anyhow.workspace = true
+locket = { workspace = true, features = ["sockets"] }
 thiserror.workspace = true
 blake3.workspace = true
 hex.workspace = true
