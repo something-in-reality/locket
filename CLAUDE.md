@@ -257,7 +257,6 @@ host lost loses nothing, and its leader is replaced without a person.
   declaration states.
 - The store is fjall on each store host. openraft replicates it among the store hosts the
   declaration lists, and every other host's `log` is their client.
-- `log` answers `blob` which hashes its newest events name.
 
 ### `blob`
 
@@ -269,8 +268,8 @@ log names it; a transfer resumes; a store never fills its disk.
   adds its content to the host's store and publishes the event; reading one streams the blob,
   pulled from a store host where this host lacks it.
 - An object's name carries its media type, as a file's does.
-- A store host keeps what the log names: the objects of every container, and the components of
-  the newest declaration. Before each sweep it asks `log` which hashes are named, and
+- A store host keeps what the log names: the objects of every container the declaration grants,
+  and the components of the newest declaration. Before each sweep it reads those from `log`, and
   iroh-blobs' collector deletes the rest. It fetches each named blob from the host of the
   event's author. Any other host keeps what it wrote or read for a day.
 - Blobs move by pull, on iroh-blobs' own protocol.
