@@ -215,7 +215,11 @@ An import with no route and no grant fails the load. A component runs as one ins
 which answers its requests concurrently and lives until it traps, its hash changes or the
 declaration drops it. The kernel bounds its memory, yields it at each epoch, and starts a trapped
 one again after a wait that doubles to five minutes. Requests in flight when an instance ends are
-answered `retry`.
+answered `retry`. A component's synchronous call of WASI holds its whole instance, so `log`
+commits a batch at a time.
+
+The kernel checks a component against its world by interface name and semver-compatible version:
+a guest's `wasi:*@0.3.2` is the kernel's `0.3.0`.
 
 ### The kernel's own components
 
@@ -246,7 +250,8 @@ interface programs {
         environment: list<tuple<string, string>>,
         directory: option<string>,
     }
-    /// Runs `command`, fed `stdin`: its standard output, its standard error, and its exit status.
+    /// Runs `command`, fed `stdin`: its standard output, its standard error, and its exit status,
+    /// 128 and the signal's number for a program a signal ended.
     run: async func(command: command, stdin: stream<u8>)
         -> result<tuple<stream<u8>, stream<u8>, future<s32>>, refusal>;
 }
@@ -268,7 +273,7 @@ state      = true                                  # a directory of its own at `
 cache      = true                                  # a directory of its own at `/cache`
 filesystem = { "/run/current-system" = "read" }    # a host path: "read" or "write"
 sockets    = { listen = [5353], connect = ["192.0.2.1:53"] }
-http       = { listen = [80, 443], hosts = ["api.resend.com"] }
+http       = { listen = [80, 443], hosts = ["api.resend.com"] }   # hosts by name, any port
 proc       = ["nix", "systemd-run"]                # programs of the host's system, by name
 key        = true                                  # the key its host derives by its name, in `wasi:config`
 ```
@@ -315,7 +320,7 @@ ClientHello's name to the loopback port the module states (`locket.passthrough.<
 
 A request carries its caller as `Authorization: Bearer <statement>`. The kernel verifies the
 statement, admits the request by the component's `access`, and hands the handler the caller in the
-header `locket-caller`, which it strips from every request it takes: `401` with no statement where
+header `locket-caller`, which it sets on every request it delivers, a component's own included: `401` with no statement where
 one is needed, `403` for a caller `access` does not list.
 
 ## Callers and admission
