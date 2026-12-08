@@ -4,7 +4,7 @@
 //! `kernel/guests/target/wasm32-wasip3/release`: `site` imports `verify:prover/prover`, which
 //! `prover` exports, and `web` exports `wasi:http/handler`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -17,6 +17,7 @@ use futures::stream::BoxStream;
 use http_body_util::{BodyExt as _, Empty};
 use identity::SecretKey;
 use identity::paseto::{self, Claims};
+use iroh_blobs::api::proto::BlobStatus;
 use kernel::test::{EPOCH, Locket};
 use kernel::{Events, Kernel, Message, Native, State, Target};
 use locket::declaration::{Access, Declaration, Issuer, Signed, World};
@@ -389,7 +390,7 @@ async fn a_person_is_admitted_to_a_name_by_access_and_the_handler_reads_them_fro
     let locket = Locket::builder()
         .host("one")
         .host("two")
-        .native(&["one"], edge, || Edge)
+        .native(&["one"], edge, |_| Edge)
         .component("web", guest("web"), &["two"])
         .edit("web", |web| {
             web.names = vec!["web.test".into()];
@@ -541,7 +542,7 @@ async fn a_native_components_interface_is_linked_like_any_other_and_a_caller_can
     let native = Locket::builder()
         .host("one")
         .component("site", guest("site"), &["one"])
-        .native(&["one"], world, || NativeProver)
+        .native(&["one"], world, |_| NativeProver)
         .build()
         .await;
     within(60, native.running()).await;
@@ -727,7 +728,7 @@ fn logged(log: &Log) -> kernel::test::Builder {
     let log = log.clone();
     Locket::builder()
         .host("one")
-        .native(&["one"], world, move || Store(log.clone()))
+        .native(&["one"], world, move |_| Store(log.clone()))
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -840,9 +841,51 @@ async fn a_native_component_given_its_kernel_calls_a_guests_export_through_with(
         .host("one")
         .component("site", guest("site"), &["one"])
         .component("prover", guest("prover"), &["one"])
-        .native(&["one"], World::default(), move || Asker(answer.clone()))
+        .native(&["one"], World::default(), move |_| Asker(answer.clone()))
         .build()
         .await;
     let checked = within(60, answered).await.expect("the asker answers");
     assert!(matches!(checked, Ok(Ok(true))), "{checked:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_store_host_keeps_through_a_sweep_what_its_keep_set_names_and_skips_it_with_none() {
+    let locket = Locket::builder()
+        .host("one")
+        .stores(&["one"])
+        .collect(Duration::from_millis(50))
+        .build()
+        .await;
+    let store = locket.host("one").store().expect("the kernel runs");
+    let add = |bytes: &'static [u8]| {
+        let store = store.clone();
+        async move {
+            let added = store.blobs().add_bytes(bytes).temp_tag().await;
+            added.expect("the blob is added").hash()
+        }
+    };
+    let holds = |hash: iroh_blobs::Hash| {
+        let store = store.clone();
+        async move {
+            let status = store.blobs().status(hash).await;
+            matches!(status, Ok(BlobStatus::Complete { .. }))
+        }
+    };
+    let (named, unnamed) = (add(b"named").await, add(b"unnamed").await);
+    within(10, store.swept()).await;
+    assert!(
+        holds(named).await && holds(unnamed).await,
+        "the sweep is skipped"
+    );
+    let kept = HashSet::from([locket::Hash(*named.as_bytes())]);
+    store.keep(move || {
+        let kept = kept.clone();
+        Box::pin(async move { Ok(kept) })
+    });
+    within(10, store.swept()).await;
+    assert!(holds(named).await, "a blob the keep-set names is kept");
+    assert!(
+        !holds(unnamed).await,
+        "a blob the keep-set does not name is removed"
+    );
 }

@@ -74,6 +74,7 @@
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
@@ -278,7 +279,10 @@ pub struct Builder {
     natives: Vec<Arc<dyn Native>>,
     seed: Option<u64>,
     release: Option<PathBuf>,
-    memory: bool,
+    /// The bytes free in a store in memory; `None` for a store on disk.
+    memory: Option<u64>,
+    /// How often the store's collector sweeps.
+    collect: Duration,
     stderr: bool,
 }
 
@@ -299,7 +303,8 @@ impl Kernel {
             natives: Vec::new(),
             seed: None,
             release: None,
-            memory: false,
+            memory: None,
+            collect: store::COLLECT,
             stderr: false,
         }
     }
@@ -443,11 +448,28 @@ impl Builder {
         }
     }
 
-    /// Keeps the store in memory in place of the state directory.
+    /// Keeps the store in memory in place of the state directory, with no bound on what it
+    /// pulls.
     #[cfg(feature = "test-utils")]
     pub fn memory(self) -> Builder {
+        self.free(u64::MAX)
+    }
+
+    /// Keeps the store in memory in place of the state directory, with `bytes` free: a pull that
+    /// needs more is refused.
+    #[cfg(feature = "test-utils")]
+    pub fn free(self, bytes: u64) -> Builder {
         Builder {
-            memory: true,
+            memory: Some(bytes),
+            ..self
+        }
+    }
+
+    /// Sweeps the store's collector each `every`, in place of each hour.
+    #[cfg(feature = "test-utils")]
+    pub fn collect(self, every: Duration) -> Builder {
+        Builder {
+            collect: every,
             ..self
         }
     }

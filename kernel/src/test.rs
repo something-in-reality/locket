@@ -480,7 +480,7 @@ impl Proc for Programs {
 }
 
 /// Makes a host's instance of a native component the test supplies.
-type Make = Arc<dyn Fn() -> Arc<dyn Native> + Send + Sync>;
+type Make = Arc<dyn Fn(&str) -> Arc<dyn Native> + Send + Sync>;
 
 /// An edit of a component's declaration.
 type Edit = Box<dyn FnOnce(&mut Component) + Send>;
@@ -501,6 +501,10 @@ pub struct Builder {
     iroh: bool,
     /// The store hosts, in order.
     stores: Vec<String>,
+    /// The bytes free on each host's store that states them.
+    free: BTreeMap<String, u64>,
+    /// How often each host's collector sweeps, where stated.
+    collect: Option<Duration>,
 }
 
 impl fmt::Debug for Builder {
@@ -543,16 +547,24 @@ impl Builder {
         self
     }
 
-    /// Adds the native component `make` makes on each of `hosts`, whose world is `world`. One the
-    /// contract names holds the grants the contract states for it.
+    /// Adds the native component `make` makes for each of `hosts`, given the host, whose world is
+    /// `world`; its name is that of the one made for the first of `hosts`. One the contract names
+    /// holds the grants the contract states for it.
+    ///
+    /// # Panics
+    ///
+    /// Panics where `hosts` is empty.
     pub fn native<N: Native>(
         mut self,
         hosts: &[&str],
         world: World,
-        make: impl Fn() -> N + Send + Sync + 'static,
+        make: impl Fn(&str) -> N + Send + Sync + 'static,
     ) -> Builder {
-        let name = make().name().to_owned();
-        let make: Make = Arc::new(move || Arc::new(make()) as Arc<dyn Native>);
+        let first = hosts
+            .first()
+            .expect("a native component is placed on a host");
+        let name = make(first).name().to_owned();
+        let make: Make = Arc::new(move |host| Arc::new(make(host)) as Arc<dyn Native>);
         self.components.insert(
             name.clone(),
             (component(Source::Native, world, hosts), None),
@@ -591,6 +603,18 @@ impl Builder {
     /// Makes `hosts`, in order, the store hosts; none where unset.
     pub fn stores(mut self, hosts: &[&str]) -> Builder {
         self.stores = hosts.iter().map(|&host| host.to_owned()).collect();
+        self
+    }
+
+    /// States `bytes` free on the store of the host `host`: a pull that needs more is refused.
+    pub fn free(mut self, host: &str, bytes: u64) -> Builder {
+        self.free.insert(host.to_owned(), bytes);
+        self
+    }
+
+    /// Sweeps each host's collector each `every`, in place of each hour.
+    pub fn collect(mut self, every: Duration) -> Builder {
+        self.collect = Some(every);
         self
     }
 
@@ -692,11 +716,18 @@ impl Builder {
             };
             for (native, make) in &self.natives {
                 if declaration.components[native].hosts.contains(name) {
-                    kernel = kernel.native(make());
+                    kernel = kernel.native(make(name.as_str()));
                 }
             }
+            let kernel = match self.free.get(name) {
+                Some(&bytes) => kernel.free(bytes),
+                None => kernel.memory(),
+            };
+            let kernel = match self.collect {
+                Some(every) => kernel.collect(every),
+                None => kernel,
+            };
             let kernel = kernel
-                .memory()
                 .stderr()
                 .release(&release)
                 .proc(self.programs.clone())
@@ -825,6 +856,8 @@ impl Locket {
             programs: Programs::default(),
             iroh: false,
             stores: Vec::new(),
+            free: BTreeMap::new(),
+            collect: None,
         }
     }
 

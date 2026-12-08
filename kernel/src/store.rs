@@ -8,16 +8,18 @@
 //!   a time in seconds since the Unix epoch, has passed: [`HELD`] after the read.
 //!
 //! Before each sweep the store asks for the hashes to protect beside the tags, or whether to skip
-//! the sweep ([`Protect`]). iroh-blobs' collector deletes every blob nothing protects.
+//! the sweep ([`Protect`]): on a store host, those the keep-set the component that knows what the
+//! log names states ([`Store::keep`]). iroh-blobs' collector deletes every blob nothing protects.
 
 use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
+use futures::future::BoxFuture;
 use identity::EndpointId;
 use iroh::endpoint::VarInt;
 use iroh_blobs::api::TempTag;
@@ -34,16 +36,17 @@ use iroh_blobs::util::{
 use iroh_blobs::{Hash, HashAndFormat};
 use locket::{Error, Result};
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
+use crate::inner::lock;
 use crate::wire::Stream;
 use crate::{Clock, Wire};
 
 /// How long a blob read is held: a day.
 const HELD: Duration = Duration::from_hours(24);
 
-/// How often the collector sweeps.
-const COLLECT: Duration = Duration::from_hours(1);
+/// How often the collector sweeps, unless a test sets it.
+pub(crate) const COLLECT: Duration = Duration::from_hours(1);
 
 /// The prefix of a tag that holds a blob read until a time.
 const HELD_TAGS: &str = "held/";
@@ -58,69 +61,104 @@ const RELEASE_FILE: &str = "component.wasm";
 /// `None` to skip the sweep.
 pub(crate) type Protect = oneshot::Sender<Option<HashSet<Hash>>>;
 
+/// The hashes a store host keeps beside its tags, as the component that knows what the log names
+/// states them.
+pub(crate) type Kept =
+    Arc<dyn Fn() -> BoxFuture<'static, Result<HashSet<locket::Hash>>> + Send + Sync>;
+
+/// Where a store keeps its blobs, and what bounds a pull.
+#[derive(Debug, Clone)]
+pub(crate) enum Room {
+    /// On disk in the directory, bounded by its disk's free space.
+    Disk(PathBuf),
+    /// In memory, bounded by the bytes stated free.
+    Memory(u64),
+}
+
 /// A host's blob store: iroh-blobs' own ([`Store::blobs`]), which pulls what it lacks from the
 /// stores of other hosts ([`Store::fetch`]).
 #[derive(Clone)]
 pub struct Store {
     blobs: iroh_blobs::api::Store,
-    /// The directory of an on-disk store, whose disk bounds what a fetch writes; `None` in
-    /// memory.
-    dir: Option<PathBuf>,
+    room: Room,
     wire: Arc<dyn Wire>,
     clock: Arc<dyn Clock>,
+    /// The keep-set stated, on a store host.
+    kept: Arc<Mutex<Option<Kept>>>,
+    /// The collector's runs begun.
+    runs: Arc<watch::Sender<u64>>,
 }
 
 impl std::fmt::Debug for Store {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Store")
-            .field("dir", &self.dir)
+            .field("room", &self.room)
             .finish_non_exhaustive()
     }
 }
 
 impl Store {
-    /// Opens or creates the store in `dir`, which pulls through `wire` and asks each question
-    /// of its collector on `protect`.
+    /// Opens or creates the store in `room`, which pulls through `wire`, sweeps each `every`, and
+    /// asks each question of its collector on `protect`.
     ///
     /// # Errors
     ///
-    /// Returns iroh-blobs' error where the store does not open.
+    /// Returns iroh-blobs' error where the store on disk does not open.
     pub(crate) async fn open(
-        dir: &Path,
+        room: Room,
         wire: Arc<dyn Wire>,
         clock: Arc<dyn Clock>,
         protect: mpsc::Sender<Protect>,
+        every: Duration,
     ) -> io::Result<Store> {
-        let mut options = Options::new(dir);
-        options.gc = Some(collector(protect));
-        let blobs = FsStore::load_with_opts(dir.join("blobs.db"), options)
-            .await
-            .map_err(io::Error::other)?;
+        let runs = Arc::new(watch::Sender::new(0));
+        let gc = collector(protect, runs.clone(), every);
+        let blobs = match &room {
+            Room::Disk(dir) => {
+                let mut options = Options::new(dir);
+                options.gc = Some(gc);
+                let blobs = FsStore::load_with_opts(dir.join("blobs.db"), options).await;
+                (*blobs.map_err(io::Error::other)?).clone()
+            }
+            Room::Memory(_) => {
+                let options = iroh_blobs::store::mem::Options {
+                    gc_config: Some(gc),
+                };
+                (*MemStore::new_with_opts(options)).clone()
+            }
+        };
         Ok(Store {
-            blobs: (*blobs).clone(),
-            dir: Some(dir.to_owned()),
+            blobs,
+            room,
             wire,
             clock,
+            kept: Arc::default(),
+            runs,
         })
     }
 
-    /// Returns a store in memory, which pulls through `wire` and asks each question of its
-    /// collector on `protect`.
-    pub(crate) fn memory(
-        wire: Arc<dyn Wire>,
-        clock: Arc<dyn Clock>,
-        protect: mpsc::Sender<Protect>,
-    ) -> Store {
-        let options = iroh_blobs::store::mem::Options {
-            gc_config: Some(collector(protect)),
-        };
-        let blobs = MemStore::new_with_opts(options);
-        Store {
-            blobs: (*blobs).clone(),
-            dir: None,
-            wire,
-            clock,
-        }
+    /// States the keep-set of a store host: before each sweep the collector protects the hashes
+    /// `kept` answers, beside the newest declaration's components. A store host with none stated,
+    /// or whose `kept` fails, skips the sweep. Any other host keeps what it wrote or read for a
+    /// day, and asks no keep-set.
+    pub fn keep(
+        &self,
+        kept: impl Fn() -> BoxFuture<'static, Result<HashSet<locket::Hash>>> + Send + Sync + 'static,
+    ) {
+        *lock(&self.kept) = Some(Arc::new(kept));
+    }
+
+    /// Returns the keep-set stated.
+    pub(crate) fn kept(&self) -> Option<Kept> {
+        lock(&self.kept).clone()
+    }
+
+    /// Waits until a sweep the collector begins after this call has ended, or been skipped.
+    #[cfg(feature = "test-utils")]
+    pub async fn swept(&self) {
+        let mut runs = self.runs.subscribe();
+        let begun = *runs.borrow_and_update();
+        drop(runs.wait_for(|runs| *runs >= begun + 2).await);
     }
 
     /// Adds each component of the release in `dir`, `<name>/component.wasm`, and holds it by
@@ -301,10 +339,12 @@ impl Store {
         }
     }
 
-    /// Returns the bytes available to this process on the store's disk, `u64::MAX` in memory.
+    /// Returns the bytes available to this process on the store's disk, or those stated free in
+    /// memory.
     fn available(&self) -> Result<u64> {
-        let Some(dir) = &self.dir else {
-            return Ok(u64::MAX);
+        let dir = match &self.room {
+            Room::Disk(dir) => dir,
+            Room::Memory(free) => return Ok(*free),
         };
         let disk = rustix::fs::statvfs(dir);
         let disk = disk.map_err(|error| failed("the disk's free space does not read", error))?;
@@ -331,11 +371,17 @@ fn failed(what: &str, error: impl std::fmt::Display) -> Error {
     Error::Retry(format!("{what}: {error}"))
 }
 
-/// Returns the collector's configuration: a sweep each [`COLLECT`], after a question on
-/// `protect` whose answer adds the hashes to protect, or skips the sweep.
-fn collector(protect: mpsc::Sender<Protect>) -> GcConfig {
+/// Returns the collector's configuration: a sweep each `every`, after a question on `protect`
+/// whose answer adds the hashes to protect, or skips the sweep. Each question counts a run on
+/// `runs`.
+fn collector(
+    protect: mpsc::Sender<Protect>,
+    runs: Arc<watch::Sender<u64>>,
+    every: Duration,
+) -> GcConfig {
     let add_protected: ProtectCb = Arc::new(move |live: &mut HashSet<Hash>| {
         let protect = protect.clone();
+        runs.send_modify(|runs| *runs += 1);
         Box::pin(async move {
             let (answer, answered) = oneshot::channel();
             if protect.send(answer).await.is_err() {
@@ -351,7 +397,7 @@ fn collector(protect: mpsc::Sender<Protect>) -> GcConfig {
         })
     });
     GcConfig {
-        interval: COLLECT,
+        interval: every,
         add_protected: Some(add_protected),
     }
 }

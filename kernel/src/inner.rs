@@ -23,7 +23,7 @@ use wasmtime::component::{Accessor, Instance, Linker};
 
 use crate::instance::{Backoff, Jobs, Slot};
 use crate::link::{Message, Target};
-use crate::store::{Protect, Store};
+use crate::store::{Protect, Room, Store};
 use crate::wire::{self, Inbound, Stream};
 use crate::{Builder, Clock, Directories, Events, Kernel, Native, Wire, proc, state, web};
 
@@ -85,16 +85,17 @@ impl Inner {
             seed,
             release,
             memory,
+            collect,
             stderr,
         } = builder;
         let own = directories.state.join(native::KERNEL);
         std::fs::create_dir_all(&own)?;
         let (questions, asked) = mpsc::channel(1);
-        let store = if memory {
-            Store::memory(wire.clone(), clock.clone(), questions)
-        } else {
-            Store::open(&own.join("blobs"), wire.clone(), clock.clone(), questions).await?
+        let room = match memory {
+            Some(free) => Room::Memory(free),
+            None => Room::Disk(own.join("blobs")),
         };
+        let store = Store::open(room, wire.clone(), clock.clone(), questions, collect).await?;
         if let Some(release) = &release {
             store.release(release).await?;
         }
@@ -674,22 +675,43 @@ async fn publish_diagnostics(inner: Weak<Inner>, mut lines: mpsc::UnboundedRecei
     }
 }
 
-/// Answers each question the store's collector asks before a sweep: removes the tags whose time
-/// has passed, and skips the sweep on a store host, whose blobs the log names.
+/// Answers each question the store's collector asks before a sweep.
 async fn protect(inner: Weak<Inner>, mut asked: mpsc::Receiver<Protect>) {
     while let Some(answer) = asked.recv().await {
         let Some(kernel) = inner.upgrade() else {
             return;
         };
-        let expired = kernel.store.expire().await;
-        if let Err(error) = &expired {
+        let protected = protected(&kernel).await;
+        if let Err(error) = &protected {
             tracing::debug!("the collector skips its sweep: {error}");
         }
-        let stores = kernel.declaration();
-        let store_host =
-            stores.is_some_and(|declaration| declaration.stores().contains(&kernel.host.as_str()));
-        drop(answer.send((expired.is_ok() && !store_host).then(HashSet::new)));
+        drop(answer.send(protected.ok()));
     }
+}
+
+/// Removes the tags whose time has passed, and returns the hashes the collector protects beside
+/// the tags: none on a host that is no store host; on a store host, the keep-set stated and the
+/// newest declaration's components.
+///
+/// # Errors
+///
+/// Returns why the sweep is skipped: the store fails, or a store host has no keep-set stated or
+/// its keep-set fails.
+async fn protected(kernel: &Inner) -> Result<HashSet<iroh_blobs::Hash>> {
+    kernel.store.expire().await?;
+    let Some(declaration) = kernel.declaration() else {
+        return Ok(HashSet::new());
+    };
+    if !declaration.stores().contains(&kernel.host.as_str()) {
+        return Ok(HashSet::new());
+    }
+    let kept = kernel.store.kept();
+    let kept = kept.ok_or_else(|| Error::Retry("no keep-set is stated".into()))?;
+    let components = declaration.blobs().into_iter().map(|object| object.hash);
+    let hashes = kept().await?.into_iter().chain(components);
+    Ok(hashes
+        .map(|hash| iroh_blobs::Hash::from_bytes(hash.0))
+        .collect())
 }
 
 /// Returns the error of a request a kernel cannot route before it holds a declaration.

@@ -49,8 +49,8 @@ async fn built() -> (Locket, tempfile::TempDir) {
         .host("one")
         .host("two")
         .host("three")
-        .native(&["one"], native::locket(), || Command)
-        .native(&["two"], native::ssh(), move || server.clone())
+        .native(&["one"], native::locket(), |_| Command)
+        .native(&["two"], native::ssh(), move |_| server.clone())
         .build()
         .await;
     (locket, directory)
@@ -67,7 +67,9 @@ async fn within<T>(future: impl Future<Output = T>) -> T {
 async fn echoed(locket: &Locket, sent: &[u8]) -> (Vec<u8>, std::io::Result<usize>) {
     let session = within(ssh::open(locket.host("one"), "two")).await;
     let mut session = session.expect("a session");
-    within(session.write_all(sent)).await.expect("the input is written");
+    within(session.write_all(sent))
+        .await
+        .expect("the input is written");
     within(session.shutdown()).await.expect("the input ends");
     let mut read = Vec::new();
     let ended = within(session.read_to_end(&mut read)).await;
@@ -107,7 +109,9 @@ async fn a_cut_connection_ends_the_session_with_an_error() {
     let (locket, _directory) = built().await;
     let (one, two) = (locket.host("one"), locket.host("two"));
     let mut session = within(ssh::open(one, "two")).await.expect("a session");
-    within(session.write_all(b"before the cut")).await.expect("the input is written");
+    within(session.write_all(b"before the cut"))
+        .await
+        .expect("the input is written");
     within(locket.network().carried(14, 0)).await;
     locket.network().partition(one.id(), two.id());
     let mut read = Vec::new();
