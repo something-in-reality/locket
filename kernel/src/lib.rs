@@ -1,78 +1,51 @@
 //! The kernel: the one native program on a host.
 //!
-//! A kernel does one thing: it delivers a request from a principal to a named export, where the
-//! newest [`Declaration`] admits it ([`Declaration::admits`]). It is itself the native component
-//! [`native::KERNEL`](locket::native::KERNEL): it reads the declaration, and publishes its
-//! [`Status`] and each line a component writes to standard error as a
-//! [`Diagnostic`](locket::kernel::Diagnostic), as any component does, through the routes of its
-//! world.
-//!
-//! # The floor
-//!
-//! A kernel reaches outside itself through three traits, so a whole locket runs in one process
-//! under fakes (the module `test`, behind the feature `test-utils`):
-//!
-//! | Trait | Reaches | Real | Test |
-//! |---|---|---|---|
-//! | [`Wire`] | The other kernels | [`wire::Iroh`]: irpc and streams over iroh | `test::Network` |
-//! | [`Proc`] | The host's programs | [`proc::System`]: `tokio::process` | `test::Programs` |
-//! | [`Clock`] | The time | [`clock::System`] | `test::Paused`: tokio's paused clock |
-//!
-//! Its files are under the [`Directories`] it is built with: its own under the state directory
-//! of the component `kernel`.
-//!
-//! # Applying a declaration
-//!
-//! A kernel applies a [`Signed`] declaration that the locket's key signed, whose serial is above
-//! the one it applies. It reads the newest from `locket:declaration` as a reader, takes one from
-//! any peer that sends [`Declare`](locket::kernel::Declare), and keeps the newest on disk, so a
-//! host starts without the log. Before it holds one it admits nothing but a declaration.
-//!
-//! For each component of WebAssembly the declaration places on its host, the kernel reads the
-//! component's blob from the host's store, pulled from a store host where the store lacks it;
-//! links it; and runs it. It stops a component the declaration drops, and replaces one whose
-//! statement changes.
-//!
-//! # The store
-//!
-//! Every kernel holds a store of blobs, iroh-blobs' own, which it serves to its components as
-//! `locket:blob/store` and to the declaration's hosts as iroh-blobs' protocol, pull only. On a
-//! store host ([`Declaration::stores`]) it keeps each blob `log` names; elsewhere it keeps what
-//! it added or read for a day, and the components of its release.
+//! A kernel does one thing: it delivers a request from a principal to the export a route binds.
+//! A request is the call of one function of an interface: its values as postcard, and a [`Pipe`]
+//! for each stream among them ([`Message`]). Whatever answers it is a [`Target`]: an instance's
+//! export on this host, a native component, or the wire to another host's kernel.
 //!
 //! # Linking a component
 //!
-//! An import `<ns>:<pkg>/<client|producer|reader|consumer>@<version>` is linked to `send`, which
-//! resolves [`Declaration::route`] and [`Declaration::host`] and delivers on this host or over
-//! the wire, with the import. The receiving kernel names the principal and checks
-//! [`Declaration::admits`], and nothing else. WASI reaches what the component's
-//! [`Grants`](locket::declaration::Grants) name; `wasi:config/store` carries its settings and
-//! [`locket::setting`]'s; `locket:proc/proc` runs the programs its grant names through [`Proc`].
-//! An imported `wasi:http/handler` is routed by name ([`Declaration::named`]), after the kernel
-//! verifies the person's token against the declaration's issuer and checks
-//! [`Declaration::opens`].
-//!
-//! # Native components
-//!
-//! A native component is code linked into the kernel. It handles a package with a [`Handler`]
-//! ([`Kernel::register`]), sends as itself with a [`Native`] ([`Kernel::native`]), and serves a
-//! protocol of its own on the kernel's endpoint ([`Builder::serve`]), whose each stream the kernel
-//! admits as a request on the protocol's package.
+//! A component of WebAssembly is read from the host's blob store by its hash, pulled from a store
+//! host where the store lacks it, and linked import by import. An import its world in the
+//! declaration does not list is refused. A `wasi:` interface but `wasi:http/handler` is the
+//! kernel's own, within the component's grants. An interface a native component exports is linked
+//! by that component ([`Native::link`]). Any other is linked to the target of its route
+//! ([`Declaration::route`]), on the host [`Declaration::host`] chooses, from the component's
+//! types alone. An imported `wasi:http/handler` reaches the component a request's name belongs to
+//! ([`Declaration::named`]), from the person the request's token names, where the component's
+//! `access` lists them; the kernel sets the header [`locket::PRINCIPAL`].
 //!
 //! # Instances
 //!
 //! A component runs as one long-lived instance, which serves its requests concurrently, its
 //! memory bounded by the declaration. An export of `wasi:cli/run` is called once the instance
-//! starts. A trap ends the instance: its requests in flight get
+//! starts. A trap ends the instance: its requests in flight are answered
 //! [`Error::Retry`](locket::Error::Retry), and a new instance starts after a wait that doubles
 //! with each consecutive trap, up to a minute.
 //!
-//! # Principals
+//! # Between kernels
 //!
-//! The wire names the peer; the declaration's [`Host::id`](locket::declaration::Host::id) names
-//! its host, and the sender names its component: [`Principal::Component`]. A peer the
-//! declaration does not list is [`Principal::Anonymous`]. A person is named by a token of the
-//! declaration's issuer.
+//! A [`Wire`] carries a request to another host's kernel, which names its principal: the sending
+//! component on the host the declaration lists with the peer's key. It delivers the request where
+//! the declaration admits it ([`Declaration::admits`]). A declaration handed to the kernel is
+//! delivered from anyone: its signature is its authority.
+//!
+//! # Applying a declaration
+//!
+//! A kernel applies a [`Signed`] declaration that the locket's key signed, whose serial is above
+//! the one it applies, and keeps it on disk, so a host starts without the log. It starts each
+//! component of WebAssembly the declaration places on its host, stops each it no longer places,
+//! replaces each whose statement changes, and tells each native component.
+//!
+//! # Its own component
+//!
+//! The kernel is the native component `kernel`. Where the declaration routes its import of
+//! `locket:keyvalue/store` to a native component with [`Events`], it applies each newer
+//! declaration published on `locket:declaration`, publishes its [`Status`] on `locket:status` at
+//! each change and every minute, and publishes each line a component writes to standard error,
+//! and each reason an instance ends, on `locket:diagnostic`.
 //!
 //! # Examples
 //!
@@ -92,43 +65,160 @@
 //! # Ok(())
 //! # }
 //! ```
+//!
+//! [`Declaration::route`]: locket::declaration::Declaration::route
+//! [`Declaration::host`]: locket::declaration::Declaration::host
+//! [`Declaration::named`]: locket::declaration::Declaration::named
+//! [`Declaration::admits`]: locket::declaration::Declaration::admits
 
-use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
+use futures::future::BoxFuture;
+use futures::stream::BoxStream;
 use identity::{Credential, EndpointId, Host};
 use locket::declaration::{Declaration, Signed};
 use locket::kernel::Status;
-use locket::{Error, Import, Interface, Result};
+use locket::{Error, Placement, Principal, Result};
+use wasmtime::component::{Accessor, Instance, Linker};
 
-mod blob;
 mod bindings;
 pub mod clock;
-mod handler;
+mod codec;
 mod inner;
 mod instance;
+mod link;
 mod names;
+mod pipe;
 pub mod proc;
-mod protocol;
 mod runtime;
 pub mod setting;
 mod state;
 mod store;
-mod streams;
 #[cfg(feature = "test-utils")]
 pub mod test;
 mod web;
 pub mod wire;
 
 pub use clock::Clock;
-pub use handler::Handler;
+pub use link::{Message, Pipe, Target};
 pub use proc::Proc;
-pub use protocol::Protocol;
-pub use wire::{Stream, Wire};
+pub use state::State;
+pub use wire::Wire;
 
-use inner::{As, Inner};
+use inner::Inner;
+
+/// A component implemented in native code, linked into the kernel.
+pub trait Native: Send + Sync + 'static {
+    /// Returns its name in the declaration.
+    fn name(&self) -> &str;
+
+    /// Defines in `linker` each interface of its world that the component at `importer` imports,
+    /// within that component's grants in `declaration`.
+    ///
+    /// # Errors
+    ///
+    /// Returns wasmtime's error where an interface cannot be defined.
+    fn link(
+        &self,
+        linker: &mut Linker<State>,
+        importer: &Placement,
+        declaration: &Declaration,
+    ) -> wasmtime::Result<()>;
+
+    /// Answers `request`, which `principal` sent to one of its exports and the kernel admitted.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Retry`] where it may be sent again, and [`Error::Reject`] otherwise.
+    fn handle(
+        &self,
+        principal: Principal,
+        request: Message,
+    ) -> BoxFuture<'static, Result<Message, Error>>;
+
+    /// Is told each declaration the kernel applies.
+    fn apply(&self, declaration: Arc<Declaration>);
+
+    /// Returns its topics as a native component of the same host uses them, where it exports
+    /// `locket:keyvalue/store`.
+    fn events(&self) -> Option<Arc<dyn Events>> {
+        None
+    }
+}
+
+/// The log as a native component on the same host uses it: `locket:keyvalue`'s functions in
+/// Rust. A key of `None` is a topic's events that have no key.
+pub trait Events: Send + Sync + 'static {
+    /// Appends an event of `topic` with `key`, which `author` publishes; a value of `None`
+    /// removes the key.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Retry`] where the log cannot take it now, and [`Error::Reject`] where
+    /// `author` is not granted to produce the topic.
+    fn set(
+        &self,
+        author: &str,
+        topic: &str,
+        key: Option<&str>,
+        value: Option<Vec<u8>>,
+    ) -> BoxFuture<'static, Result<(), Error>>;
+
+    /// Returns the newest value of `key`, which `author` reads.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Retry`] where the log cannot answer now, and [`Error::Reject`] where
+    /// `author` is not granted to read the topic.
+    fn get(
+        &self,
+        author: &str,
+        topic: &str,
+        key: Option<&str>,
+    ) -> BoxFuture<'static, Result<Option<Vec<u8>>, Error>>;
+
+    /// Yields each key's newest value, first as the topic stands and then as it changes, which
+    /// `author` watches. It ends where the log cannot go on, or `author` is not granted to watch
+    /// the topic.
+    fn watch(
+        &self,
+        author: &str,
+        topic: &str,
+    ) -> BoxStream<'static, (Option<String>, Option<Vec<u8>>)>;
+}
+
+impl<N: Native + ?Sized> Native for Arc<N> {
+    fn name(&self) -> &str {
+        (**self).name()
+    }
+
+    fn link(
+        &self,
+        linker: &mut Linker<State>,
+        importer: &Placement,
+        declaration: &Declaration,
+    ) -> wasmtime::Result<()> {
+        (**self).link(linker, importer, declaration)
+    }
+
+    fn handle(
+        &self,
+        principal: Principal,
+        request: Message,
+    ) -> BoxFuture<'static, Result<Message, Error>> {
+        (**self).handle(principal, request)
+    }
+
+    fn apply(&self, declaration: Arc<Declaration>) {
+        (**self).apply(declaration);
+    }
+
+    fn events(&self) -> Option<Arc<dyn Events>> {
+        (**self).events()
+    }
+}
 
 /// A host's kernel. Clones share the kernel, which stops each component it runs once the last
 /// is dropped.
@@ -163,28 +253,32 @@ pub struct Builder {
     directories: Directories,
     proc: Arc<dyn Proc>,
     clock: Arc<dyn Clock>,
+    natives: Vec<Arc<dyn Native>>,
     seed: Option<u64>,
     release: Option<PathBuf>,
     memory: bool,
     stderr: bool,
-    protocols: BTreeMap<Vec<u8>, protocol::Served>,
 }
 
 impl Kernel {
     /// Returns the builder of the kernel of the host `credential` is of, which reaches the other
     /// kernels through `wire` and keeps its files in `directories`.
-    pub fn host(credential: Credential<Host>, wire: impl Wire, directories: Directories) -> Builder {
+    pub fn host(
+        credential: Credential<Host>,
+        wire: impl Wire,
+        directories: Directories,
+    ) -> Builder {
         Builder {
             credential,
             wire: Arc::new(wire),
             directories,
             proc: Arc::new(proc::System),
             clock: Arc::new(clock::System::new()),
+            natives: Vec::new(),
             seed: None,
             release: None,
             memory: false,
             stderr: false,
-            protocols: BTreeMap::new(),
         }
     }
 
@@ -199,13 +293,13 @@ impl Kernel {
     }
 
     /// Applies `signed` where the locket's key signed it and its serial is above the one the
-    /// kernel applies.
+    /// kernel applies. The declaration applied, handed again, changes nothing.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Reject`] where the signature is not the locket key's, or the serial is
-    /// below the one applied.
-    pub fn declare(&self, signed: Signed) -> Result<()> {
+    /// not above the one applied.
+    pub fn declare(&self, signed: Signed) -> Result<(), Error> {
         self.0.0.declare(signed)
     }
 
@@ -214,91 +308,45 @@ impl Kernel {
         self.0.0.status()
     }
 
-    /// Makes `handler` the handler of `package`, by name and major version, for the native
-    /// component `component` on this kernel.
-    pub fn register(&self, component: &str, package: &str, handler: impl Handler) {
-        self.0.0.register(component, package, Arc::new(handler));
-    }
-
-    /// Returns the client of the native component `component` of this host: what it sends is
-    /// from `component@<host>`.
-    pub fn native(&self, component: &str) -> Native {
-        Native {
-            inner: Arc::downgrade(&self.0.0),
-            component: component.to_owned(),
-        }
-    }
-}
-
-/// A native component of a kernel's host, as a client: its imports, the components it sends to
-/// by name, and the protocols it dials.
-#[derive(Debug, Clone)]
-pub struct Native {
-    inner: Weak<Inner>,
-    component: String,
-}
-
-impl Native {
-    /// Returns the component it sends as.
-    pub fn component(&self) -> &str {
-        &self.component
-    }
-
-    /// Opens a stream on the protocol `alpn` to the native component that serves it on `host`,
-    /// and returns it once that host's kernel admits it.
+    /// Returns the export `interface` of the component `component`, as the native component
+    /// `sender` of this host reaches it: on `host`, or on the host the declaration chooses for a
+    /// request from this one. A native component's export is answered by its
+    /// [`handle`](Native::handle), whatever the function.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Reject`] where the declaration names no such host or the kernel does not
-    /// admit the stream, and [`Error::Retry`] where the host is unreachable.
-    pub async fn open(&self, host: &str, alpn: &[u8]) -> Result<Stream> {
-        self.kernel()?.open(&self.component, host, alpn).await
-    }
-
-    /// Returns the kernel, while it runs.
-    fn kernel(&self) -> Result<Arc<Inner>> {
-        self.inner
-            .upgrade()
-            .ok_or_else(|| Error::Retry("kernel stopped".into()))
-    }
-}
-
-impl locket::Client for Native {
-    async fn send_bytes(
+    /// Returns [`Error::Retry`] where the kernel holds no declaration, and [`Error::Reject`] where
+    /// it states no such component.
+    pub fn export(
         &self,
-        package: &str,
-        interface: Interface,
-        request: Vec<u8>,
-    ) -> Result<Vec<u8>> {
-        let kernel = self.kernel()?;
-        As(&kernel, &self.component)
-            .send_bytes(package, interface, request)
-            .await
-    }
-}
-
-impl locket::native::Client for Native {
-    async fn send_bytes_to(
-        &self,
+        sender: &str,
         component: &str,
+        interface: &str,
         host: Option<&str>,
-        package: &str,
-        request: Vec<u8>,
-    ) -> Result<Vec<u8>> {
-        let kernel = self.kernel()?;
-        let place = kernel.place(component, host)?;
-        let import = Import {
-            package: package.to_owned(),
-            interface: Interface::Client,
-        };
-        kernel
-            .send(place, &self.component, component, import, request)
-            .await
+    ) -> Result<Arc<dyn Target>, Error> {
+        self.0.0.export(sender, component, interface, host)
+    }
+
+    /// Runs `f` in the store of this host's instance of `component`, to call an export through
+    /// generated bindings, and returns what it returns.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Retry`] where the instance is not running or ends before `f` does, and
+    /// [`Error::Reject`] with `f`'s error.
+    pub async fn with<R, F>(&self, component: &str, f: F) -> Result<R, Error>
+    where
+        R: Send + 'static,
+        F: for<'a> FnOnce(&'a Accessor<State>, &'a Instance) -> BoxFuture<'a, wasmtime::Result<R>>
+            + Send
+            + 'static,
+    {
+        self.0.0.with(component, f).await
     }
 }
 
 impl Builder {
-    /// Runs the host's programs through `proc`.
+    /// Runs the host's programs through `proc`, as the native component `proc`.
     pub fn proc(self, proc: impl Proc) -> Builder {
         Builder {
             proc: Arc::new(proc),
@@ -312,6 +360,12 @@ impl Builder {
             clock: Arc::new(clock),
             ..self
         }
+    }
+
+    /// Runs `native` as the native component it names.
+    pub fn native(mut self, native: impl Native) -> Builder {
+        self.natives.push(Arc::new(native));
+        self
     }
 
     /// Seeds each component's WASI randomness from `seed`, its host and its name, in place of
@@ -351,26 +405,8 @@ impl Builder {
         }
     }
 
-    /// Serves `protocol`, of the native component `component`, on the ALPN `alpn`: each stream
-    /// is admitted as a request on the `client` of `package` from the component that opens it.
-    pub fn serve(
-        mut self,
-        component: &str,
-        package: &str,
-        alpn: &[u8],
-        protocol: impl Protocol,
-    ) -> Builder {
-        let served = protocol::Served {
-            component: component.to_owned(),
-            package: package.to_owned(),
-            protocol: Arc::new(protocol),
-        };
-        self.protocols.insert(alpn.to_vec(), served);
-        self
-    }
-
-    /// Starts the kernel: opens its store, answers its wire, applies the declaration it keeps,
-    /// and reads the newest from `log`.
+    /// Starts the kernel: opens its store, answers its wire, and applies the declaration it
+    /// keeps.
     ///
     /// # Errors
     ///

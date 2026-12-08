@@ -250,8 +250,8 @@ host lost loses nothing, and its leader is replaced without a person.
   is told each key's newest event, first as the topic stands and then as it changes, one at a
   time, and never an event a newer one has replaced.
 - A consumer exports `incoming-handler` and is handed each event of its topics once, in order,
-  on one of its hosts at a time, with the event's key, offset, author and time as the message's
-  metadata. Its position is an event. An event whose handler fails is handed over again with
+  on the first host the declaration lists for it, with the event's key, offset, author and time
+  as the message's metadata. Its position is an event. An event whose handler fails is handed over again with
   backoff; one that keeps failing is recorded on `locket:dead-letter` and passed over. Delivery
   is at least once. A removal is told to watchers and is not handed to consumers.
 - A topic keeps every event, the newest of each key, or the events of a period, as the

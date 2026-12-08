@@ -3,23 +3,33 @@
 //! only to the hosts its grant names ([`Client`]).
 //!
 //! Both imports are `wasmtime-wasi-http`'s own `send`, each through its own [`WasiHttpHooks`]:
-//! `send_request` is where a request leaves the component.
+//! `send_request` is where a request leaves the component. A request routed by name is a request
+//! like any other: its head is the values of a [`Message`], and its body the message's stream.
 
 use std::future::Future;
 use std::sync::Weak;
 
 use bytes::Bytes;
-use http::{HeaderMap, HeaderValue, StatusCode};
-use http_body_util::{BodyExt as _, Full};
+use futures::StreamExt as _;
+use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
+use http_body_util::{BodyExt as _, Full, StreamBody};
 use locket::Principal;
+use serde::{Deserialize, Serialize};
 use wasmtime::component::{Accessor, Linker, Resource};
 use wasmtime_wasi_http::p3::bindings::http::client::HostWithStore as _;
 use wasmtime_wasi_http::p3::bindings::http::types::{ErrorCode, Request, Response};
-use wasmtime_wasi_http::{Error, RequestOptions, WasiHttp, WasiHttpHooks};
+use wasmtime_wasi_http::{Error, RequestOptions, WasiBody, WasiHttp, WasiHttpHooks};
 
 use crate::inner::Inner;
+use crate::instance::Jobs;
+use crate::link::Message;
 use crate::state::State;
-use crate::wire::{HttpRequest, HttpResponse};
+
+/// A `wasi:http` request as the kernel hands it on.
+pub(crate) type HttpRequest = http::Request<WasiBody>;
+
+/// A `wasi:http` response as the kernel hands it back.
+pub(crate) type HttpResponse = http::Response<WasiBody>;
 
 /// What `send_request` answers: the response, and the future of its I/O.
 type Sent = Box<
@@ -33,6 +43,127 @@ type Sent = Box<
             >,
         > + Send,
 >;
+
+/// The head of a request, as its message's values.
+#[derive(Debug, Serialize, Deserialize)]
+struct Head {
+    method: String,
+    uri: String,
+    headers: Vec<(String, Vec<u8>)>,
+}
+
+/// The head of a response, as its message's values.
+#[derive(Debug, Serialize, Deserialize)]
+struct Status {
+    status: u16,
+    headers: Vec<(String, Vec<u8>)>,
+}
+
+/// Returns `request` as a message: its head as the values, its body as the stream.
+pub(crate) fn message_of(request: HttpRequest) -> Message {
+    let (parts, body) = request.into_parts();
+    let head = Head {
+        method: parts.method.to_string(),
+        uri: parts.uri.to_string(),
+        headers: fields(&parts.headers),
+    };
+    Message {
+        bytes: locket::encode(&head),
+        streams: vec![pipe(body)],
+    }
+}
+
+/// Returns the response `message` carries.
+///
+/// # Errors
+///
+/// Returns [`Error::InternalError`] where it carries none.
+pub(crate) fn response_of(message: Message) -> Result<HttpResponse, Error> {
+    let invalid = |error: locket::Error| Error::InternalError(Some(error.to_string()));
+    let status: Status = locket::decode(&message.bytes).map_err(invalid)?;
+    let mut response = http::Response::new(body(message.streams));
+    *response.status_mut() = StatusCode::from_u16(status.status).unwrap_or(StatusCode::BAD_GATEWAY);
+    *response.headers_mut() = header_map(status.headers);
+    Ok(response)
+}
+
+/// Answers the request `message` carries with the exported `wasi:http/handler` of the instance
+/// of `jobs`.
+///
+/// # Errors
+///
+/// Returns [`locket::Error::Reject`] where `message` carries no request.
+pub(crate) async fn serve(jobs: &Jobs, message: Message) -> locket::Result<Message> {
+    let head: Head = locket::decode(&message.bytes)?;
+    let mut request = http::Request::new(body(message.streams));
+    *request.method_mut() = head
+        .method
+        .parse()
+        .map_err(|_| locket::Error::Reject(format!("invalid method `{}`", head.method)))?;
+    *request.uri_mut() = head
+        .uri
+        .parse()
+        .map_err(|_| locket::Error::Reject(format!("invalid uri `{}`", head.uri)))?;
+    *request.headers_mut() = header_map(head.headers);
+    // Sets `Host` to the authority of an absolute-form request that lacks it, as HTTP/1.1
+    // requires (RFC 9112 §3.2).
+    let authority = request
+        .uri()
+        .authority()
+        .map(|authority| authority.as_str());
+    if let Some(Ok(host)) = authority.map(HeaderValue::from_str)
+        && !request.headers().contains_key(http::header::HOST)
+    {
+        request.headers_mut().insert(http::header::HOST, host);
+    }
+    let (parts, body) = jobs.http(request).await.into_parts();
+    let status = Status {
+        status: parts.status.as_u16(),
+        headers: fields(&parts.headers),
+    };
+    Ok(Message {
+        bytes: locket::encode(&status),
+        streams: vec![pipe(body)],
+    })
+}
+
+/// Returns the bytes of `body` as a pipe, which ends with the body's error where it has one.
+fn pipe(body: WasiBody) -> crate::Pipe {
+    let chunks = body.into_data_stream();
+    Box::pin(chunks.map(|chunk| chunk.map_err(|error| locket::Error::Retry(error.to_string()))))
+}
+
+/// Returns the body of the first of `streams`, empty where there is none.
+fn body(streams: Vec<crate::Pipe>) -> WasiBody {
+    let Some(pipe) = streams.into_iter().next() else {
+        return empty();
+    };
+    let frames = pipe.map(|chunk| {
+        chunk
+            .map(http_body::Frame::data)
+            .map_err(|error| Error::InternalError(Some(error.to_string())))
+    });
+    StreamBody::new(frames).boxed_unsync()
+}
+
+/// Returns the fields of `headers`, in order.
+fn fields(headers: &HeaderMap) -> Vec<(String, Vec<u8>)> {
+    headers
+        .iter()
+        .map(|(name, value)| (name.as_str().to_owned(), value.as_bytes().to_vec()))
+        .collect()
+}
+
+/// Returns the headers of `fields`, without those that are no header.
+fn header_map(fields: Vec<(String, Vec<u8>)>) -> HeaderMap {
+    let header = |(name, value): (String, Vec<u8>)| {
+        Some((
+            HeaderName::try_from(name).ok()?,
+            HeaderValue::try_from(value).ok()?,
+        ))
+    };
+    fields.into_iter().filter_map(header).collect()
+}
 
 /// Returns a response of `status` with no body.
 pub(crate) fn status(status: StatusCode) -> HttpResponse {
@@ -51,7 +182,7 @@ pub(crate) fn failed(error: &wasmtime::Error) -> HttpResponse {
 }
 
 /// Returns an empty body.
-fn empty() -> crate::wire::Body {
+fn empty() -> WasiBody {
     Full::new(Bytes::new())
         .map_err(|never| match never {})
         .boxed_unsync()
@@ -66,8 +197,7 @@ pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
 /// Sets [`locket::PRINCIPAL`] in `headers` to `principal` alone.
 pub(crate) fn name(headers: &mut HeaderMap, principal: &Principal) {
     headers.remove(locket::PRINCIPAL);
-    let value = HeaderValue::try_from(principal.to_string());
-    if let Ok(value) = value {
+    if let Ok(value) = HeaderValue::try_from(principal.to_string()) {
         headers.insert(locket::PRINCIPAL, value);
     }
 }

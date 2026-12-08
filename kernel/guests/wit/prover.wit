@@ -1,0 +1,14 @@
+package verify:prover@1.0.0;
+
+interface prover {
+    use locket:component/types@1.0.0.{error};
+
+    record workload { name: string, steps: u32, tags: list<string>, seed: option<u64> }
+    record proof { digest: list<u8>, took: u64 }
+
+    /// Proves `workload` over `input`: the proof, and the transcript as it is produced. Each
+    /// stream travels with the future of how it ended.
+    prove: async func(workload: workload, input: tuple<stream<u8>, future<result<_, error>>>) -> result<tuple<proof, tuple<stream<u8>, future<result<_, error>>>>, error>;
+    /// Returns whether `proof` holds.
+    check: async func(proof: proof) -> result<bool, error>;
+}

@@ -3315,10 +3315,13 @@ name = "locket-manifest"
 version = "1.0.0"
 dependencies = [
  "bytesize",
+ "expect-test",
  "identity",
+ "jiff 1.1.0",
  "locket",
  "serde",
  "serde_path_to_error",
+ "thiserror 2.0.21",
  "toml",
 ]
 

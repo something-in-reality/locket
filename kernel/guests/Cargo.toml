@@ -1,0 +1,15 @@
+# The components the kernel's tests run, a workspace of its own outside the root's members:
+# `kernel/guests/build` builds them for wasm32-wasip3 into target/wasm32-wasip3/release here.
+[workspace]
+resolver = "3"
+members = ["prover", "site", "web"]
+
+[workspace.package]
+edition = "2024"
+version = "0.0.0"
+publish = false
+
+[workspace.dependencies]
+futures = { version = "0.3", default-features = false, features = ["async-await", "std"] }
+wit-bindgen = { version = "0.64", default-features = false, features = ["async", "async-spawn", "inter-task-wakeup", "macros", "realloc", "std"] }
+wasip3 = "0.11"

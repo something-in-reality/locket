@@ -2,34 +2,36 @@
 //! time.
 //!
 //! The task reads the component's WebAssembly from the host's store, pulled from a store host
-//! where the store lacks it, compiles and links it, and runs an instance in
-//! one `run_concurrent` loop that answers each request concurrently with the others. A trap ends
-//! the instance; the requests in flight are answered [`Error::Retry`], and a new instance starts
-//! after [`Backoff`].
+//! where the store lacks it, compiles and links it, and runs an instance in one `run_concurrent`
+//! loop that runs each job it is handed concurrently with the others. A trap ends the instance;
+//! the jobs in flight are dropped, so their requests are answered [`Error::Retry`], and a new
+//! instance starts after [`Backoff`].
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::pin::{Pin, pin};
+use std::pin::pin;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use futures::StreamExt as _;
+use futures::future::BoxFuture;
 use futures::stream::FuturesUnordered;
-use locket::declaration::{Component, Declaration, Line, Source};
-use locket::{Error, Import, Interface, Principal, Result, kernel};
-use tokio::sync::{mpsc, oneshot};
+use locket::declaration::{Component, Declaration, Source};
+use locket::{Error, Result, kernel};
+use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::JoinHandle;
-use wasmtime::component::{Accessor, InstancePre, TypedFunc};
-use wasmtime::{AsContextMut as _, Store};
+use wasmtime::component::types::ComponentItem;
+use wasmtime::component::{Accessor, Func, Instance, InstancePre, Val};
+use wasmtime::{AsContextMut as _, Store, format_err};
 use wasmtime_wasi_http::WasiHttpView as _;
 use wasmtime_wasi_http::handler::{Prepared, Proxy};
 use wasmtime_wasi_http::p3::bindings::Service;
 
-use crate::bindings;
-use crate::inner::{self, Inner, lock};
+use crate::inner::{Inner, lock};
+use crate::link::{self, Message};
 use crate::state::State;
-use crate::wire::{HttpRequest, HttpResponse};
-use crate::{names, runtime, state, web};
+use crate::web::{self, HttpRequest, HttpResponse};
+use crate::{names, runtime, state};
 
 /// The longest wait between two instances.
 const LONGEST: Duration = Duration::from_secs(60);
@@ -61,23 +63,13 @@ impl Backoff {
     }
 }
 
-/// A request handed to an instance.
-enum Job {
-    /// A request on `import`, to the export `handler` that serves it.
-    Request {
-        principal: Principal,
-        import: Import,
-        bytes: Vec<u8>,
-        reply: oneshot::Sender<Result<Vec<u8>>>,
-    },
-    /// A request on the export `wasi:http/handler`.
-    Http {
-        request: HttpRequest,
-        reply: oneshot::Sender<HttpResponse>,
-    },
-}
+/// A call in an instance's loop.
+type Call<'a> = BoxFuture<'a, ()>;
 
-/// The sending side of a component's requests.
+/// A job handed to an instance: it runs in the instance's loop, and answers whoever handed it.
+type Job = Box<dyn for<'a> FnOnce(&'a Accessor<State>, &'a Exports) -> Call<'a> + Send>;
+
+/// The sending side of a component's jobs.
 #[derive(Clone)]
 pub(crate) struct Jobs {
     name: Arc<str>,
@@ -85,58 +77,71 @@ pub(crate) struct Jobs {
 }
 
 impl Jobs {
-    /// Delivers `bytes` from `principal`, sent on `import`, to the export `handler` that serves
-    /// it.
-    pub(crate) async fn request(
-        &self,
-        principal: Principal,
-        import: Import,
-        bytes: Vec<u8>,
-    ) -> Result<Vec<u8>> {
-        let (reply, response) = oneshot::channel();
-        let job = Job::Request {
-            principal,
-            import,
-            bytes,
-            reply,
-        };
+    /// Runs `job` in the instance's loop, concurrently with the others, and returns what it
+    /// returns.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Retry`] where the instance is not running, or ends before `job` does.
+    async fn call<R, F>(&self, job: F) -> Result<R>
+    where
+        R: Send + 'static,
+        F: for<'a> FnOnce(&'a Accessor<State>, &'a Exports) -> BoxFuture<'a, R> + Send + 'static,
+    {
+        let (reply, answer) = oneshot::channel();
+        let job: Job = Box::new(move |accessor, exports| {
+            Box::pin(async move { drop(reply.send(job(accessor, exports).await)) })
+        });
         if self.jobs.send(job).is_err() {
             return Err(Error::Retry(format!("`{}` stopped", self.name)));
         }
-        let ended = || Error::Retry(format!("`{}` ended before it answered", self.name));
-        response.await.map_err(|_| ended())?
+        let ended = || Error::Retry(format!("`{}` is not running", self.name));
+        answer.await.map_err(|_| ended())
     }
 
-    /// Delivers `request` to the export `wasi:http/handler`.
+    /// Calls `function` of the exported `interface` with `request`.
+    pub(crate) async fn export(
+        &self,
+        interface: String,
+        function: String,
+        request: Message,
+    ) -> Result<Message> {
+        let name = self.name.clone();
+        let answered = self.call(move |accessor, exports| {
+            Box::pin(async move {
+                let Some(&func) = exports.funcs.get(&(interface, function)) else {
+                    return Ok(Err(Error::Reject(format!("`{name}` has no such function"))));
+                };
+                link::serve(accessor, func, request).await
+            })
+        });
+        answered
+            .await?
+            .unwrap_or_else(|trap| Err(Error::Retry(format!("{trap:#}"))))
+    }
+
+    /// Hands `request` to the exported `wasi:http/handler`.
     pub(crate) async fn http(&self, request: HttpRequest) -> HttpResponse {
-        let (reply, response) = oneshot::channel();
-        if self.jobs.send(Job::Http { request, reply }).is_err() {
-            return web::status(http::StatusCode::SERVICE_UNAVAILABLE);
-        }
-        response
+        let answered = self.call(move |accessor, exports| {
+            Box::pin(answer(accessor, exports.http.clone(), request))
+        });
+        answered
             .await
             .unwrap_or_else(|_| web::status(http::StatusCode::SERVICE_UNAVAILABLE))
     }
-}
 
-/// The state a component shows, shared with its task, which notifies `changed` of each change.
-#[derive(Debug, Clone)]
-struct Shared {
-    state: Arc<Mutex<kernel::State>>,
-    changed: Arc<tokio::sync::Notify>,
-}
-
-impl Shared {
-    fn set(&self, state: kernel::State) {
-        *lock(&self.state) = state;
-        self.changed.notify_one();
-    }
-
-    fn reason(&self) -> String {
-        match &*lock(&self.state) {
-            kernel::State::Running => "running".to_owned(),
-            kernel::State::Waiting(reason) | kernel::State::Restarting(reason) => reason.clone(),
-        }
+    /// Runs `f` with the instance.
+    pub(crate) async fn with<R, F>(&self, f: F) -> Result<R>
+    where
+        R: Send + 'static,
+        F: for<'a> FnOnce(&'a Accessor<State>, &'a Instance) -> BoxFuture<'a, wasmtime::Result<R>>
+            + Send
+            + 'static,
+    {
+        let ran = self
+            .call(move |accessor, exports| f(accessor, &exports.instance))
+            .await?;
+        ran.map_err(|error| Error::Reject(format!("{error:#}")))
     }
 }
 
@@ -144,7 +149,7 @@ impl Shared {
 pub(crate) struct Slot {
     pub(crate) component: Component,
     jobs: Jobs,
-    shown: Shared,
+    shown: Shown,
     task: JoinHandle<()>,
 }
 
@@ -163,9 +168,8 @@ impl Slot {
         component: Component,
     ) -> Slot {
         let (jobs, received) = mpsc::unbounded_channel();
-        let state = kernel::State::Waiting("loading".into());
-        let shown = Shared {
-            state: Arc::new(Mutex::new(state)),
+        let shown = Shown {
+            state: Arc::new(Mutex::new(kernel::State::Waiting("loading".into()))),
             changed: inner.changed.clone(),
         };
         let task = Task {
@@ -187,7 +191,7 @@ impl Slot {
         }
     }
 
-    /// Returns the sending side of its requests.
+    /// Returns the sending side of its jobs.
     pub(crate) fn jobs(&self) -> Jobs {
         self.jobs.clone()
     }
@@ -198,60 +202,34 @@ impl Slot {
     }
 }
 
-/// A component's exports, by name.
-#[derive(Debug, Default)]
-struct Exports {
-    /// The export `handler` of each package, by the package's name and major version.
-    handlers: HashMap<String, String>,
-    /// `wasi:cli/run`.
-    run: Option<String>,
-    /// `wasi:http/handler`.
-    http: bool,
+/// The state a component shows, and what is notified at each change of it.
+#[derive(Clone)]
+struct Shown {
+    state: Arc<Mutex<kernel::State>>,
+    changed: Arc<Notify>,
 }
 
-impl Exports {
-    /// Returns the exports of `component`.
-    fn of(component: &wasmtime::component::Component) -> Exports {
-        let mut exports = Exports::default();
-        for (name, _) in component.component_type().exports(runtime::engine()) {
-            if names::is(name, "wasi:http/handler") {
-                exports.http = true;
-            } else if names::is(name, "wasi:cli/run") {
-                exports.run = Some(name.to_owned());
-            } else if let Ok(line) = Line::from_name(name)
-                && line.interface == Interface::Handler
-            {
-                exports.handlers.insert(line.package, name.to_owned());
-            }
-        }
-        exports
+impl Shown {
+    /// Shows `state`.
+    fn set(&self, state: kernel::State) {
+        *lock(&self.state) = state;
+        self.changed.notify_one();
     }
 }
 
-/// The export `handle` of a package's `handler`.
-type Handle = TypedFunc<
-    (bindings::Principal, bindings::Import, Vec<u8>),
-    (std::result::Result<Vec<u8>, bindings::Error>,),
->;
-
-/// The export `run` of `wasi:cli/run`.
-type Run = TypedFunc<(), (std::result::Result<(), ()>,)>;
-
-/// The functions of an instance.
-struct Funcs {
-    handlers: HashMap<String, Handle>,
-    run: Option<Run>,
+/// An instance's exports: each function of an exported interface, by the interface's and the
+/// function's names, and its `wasi:http/handler`.
+pub(crate) struct Exports {
+    instance: Instance,
+    funcs: HashMap<(String, String), Func>,
     http: Option<Arc<Proxy>>,
 }
 
 /// A component linked, from which each instance starts.
 struct Loaded {
     pre: InstancePre<State>,
-    exports: Exports,
+    component: Arc<wasmtime::component::Component>,
 }
-
-/// A call in an instance's loop.
-type Call<'a> = Pin<Box<dyn Future<Output = wasmtime::Result<()>> + Send + 'a>>;
 
 /// The task of a component.
 struct Task {
@@ -259,7 +237,7 @@ struct Task {
     declaration: Arc<Declaration>,
     name: String,
     component: Component,
-    shown: Shared,
+    shown: Shown,
     jobs: mpsc::UnboundedReceiver<Job>,
 }
 
@@ -269,13 +247,10 @@ impl Task {
         let mut backoff = Backoff::new();
         let mut generation = 0;
         loop {
-            let loaded = self.refusing(self.load()).await;
-            let loaded = match loaded {
+            let loaded = match self.refusing(self.load()).await {
                 Ok(loaded) => loaded,
                 Err(reason) => {
-                    tracing::warn!(component = %self.name, "loading failed: {reason}");
-                    self.echo(&format!("loading failed: {reason}"));
-                    self.shown.set(kernel::State::Restarting(reason));
+                    self.ended(&format!("loading failed: {reason}"), reason);
                     self.refusing(tokio::time::sleep(backoff.next())).await;
                     continue;
                 }
@@ -287,40 +262,31 @@ impl Task {
                     Ok(()) => return,
                     Err(reason) => reason,
                 };
-                tracing::warn!(component = %self.name, "instance ended: {reason}");
-                self.echo(&format!("instance ended: {reason}"));
+                self.ended(&format!("instance ended: {reason}"), reason);
                 if started.elapsed() > LONGEST {
                     backoff.reset();
                 }
-                self.shown.set(kernel::State::Restarting(reason));
                 self.refusing(tokio::time::sleep(backoff.next())).await;
             }
         }
     }
 
-    /// Writes `line` of the component to this process's standard error, where the kernel is
-    /// built to.
-    fn echo(&self, line: &str) {
+    /// Shows the component restarting for `reason`, and takes `line` as its diagnostic.
+    fn ended(&self, line: &str, reason: String) {
         if let Some(inner) = self.inner.upgrade() {
-            inner.echo(&self.name, line);
+            inner.diagnostic(&self.name, line);
         }
+        self.shown.set(kernel::State::Restarting(reason));
     }
 
-    /// Runs `future`, answering each request that arrives meanwhile [`Error::Retry`].
+    /// Runs `future`, dropping each job that arrives meanwhile, which answers it
+    /// [`Error::Retry`].
     async fn refusing<T>(&mut self, future: impl Future<Output = T>) -> T {
         let mut future = pin!(future);
         loop {
             tokio::select! {
                 output = &mut future => return output,
-                Some(job) = self.jobs.recv() => {
-                    let reason = format!("`{}` is not running: {}", self.name, self.shown.reason());
-                    match job {
-                        Job::Request { reply, .. } => drop(reply.send(Err(Error::Retry(reason)))),
-                        Job::Http { reply, .. } => {
-                            drop(reply.send(web::status(http::StatusCode::SERVICE_UNAVAILABLE)));
-                        }
-                    }
-                }
+                Some(job) = self.jobs.recv() => drop(job),
             }
         }
     }
@@ -332,26 +298,23 @@ impl Task {
             self.component.source.clone(),
             self.shown.clone(),
         );
-        let (name, world) = (self.name.clone(), self.component.world.clone());
+        let (name, declaration) = (self.name.clone(), self.declaration.clone());
         async move {
-            let Source::Blob(blob) = source else {
+            let Source::Blob(object) = source else {
                 return Err("a native component is not loaded".to_owned());
             };
-            let wasm = read(&inner, blob.hash, &shown).await;
+            let wasm = read(&inner, object.hash, &shown).await;
             let wasm = wasm.ok_or_else(|| "kernel stopped".to_owned())?;
-            let component = runtime::compile(blob.hash, wasm)
+            let component = runtime::compile(object.hash, wasm)
                 .await
                 .map_err(|error| format!("compiling failed: {error:#}"))?;
             let inner = inner.upgrade().ok_or_else(|| "kernel stopped".to_owned())?;
-            let linker = state::linker(&inner, &name, &world, &component)
+            let linker = state::linker(&inner, &declaration, &name, &component)
                 .map_err(|error| format!("linking failed: {error:#}"))?;
             let pre = linker
                 .instantiate_pre(&component)
                 .map_err(|error| format!("linking failed: {error:#}"))?;
-            Ok(Loaded {
-                pre,
-                exports: Exports::of(&component),
-            })
+            Ok(Loaded { pre, component })
         }
     }
 
@@ -376,145 +339,112 @@ impl Task {
             .instantiate_async(&mut store)
             .await
             .map_err(|error| format!("instantiating failed: {error:#}"))?;
-        let funcs = funcs(&instance, &mut store, &loaded.exports)
+        let exports = exports(&loaded.component, instance, &mut store)
             .map_err(|error| format!("exports: {error:#}"))?;
         self.shown.set(kernel::State::Running);
-        let (name, jobs) = (&self.name, &mut self.jobs);
+        let jobs = &mut self.jobs;
         let served = store
-            .run_concurrent(async |accessor| serve(accessor, name, &funcs, jobs).await)
+            .run_concurrent(async |accessor| serve(accessor, &exports, jobs).await)
             .await;
-        match served {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(error)) | Err(error) => Err(format!("{error:#}")),
-        }
+        served.map_err(|error| format!("{error:#}"))
     }
 }
 
-/// Returns the functions of `instance` that `exports` names.
-fn funcs(
-    instance: &wasmtime::component::Instance,
+/// Returns the exports of `instance`, an instance of `component` in `store`.
+fn exports(
+    component: &wasmtime::component::Component,
+    instance: Instance,
     store: &mut Store<State>,
-    exports: &Exports,
-) -> wasmtime::Result<Funcs> {
-    let mut handlers = HashMap::new();
-    for (package, name) in &exports.handlers {
-        handlers.insert(package.clone(), func(instance, store, name, "handle")?);
+) -> wasmtime::Result<Exports> {
+    let engine = component.engine();
+    let mut funcs = HashMap::new();
+    let mut http = None;
+    for (interface, export) in component.component_type().exports(engine) {
+        let ComponentItem::ComponentInstance(exported) = export.ty else {
+            continue;
+        };
+        if names::is(interface, "wasi:http/handler") {
+            http = Some(Arc::new(Proxy::P3(Service::new(&mut *store, &instance)?)));
+        }
+        let index = component
+            .get_export_index(None, interface)
+            .ok_or_else(|| format_err!("no export `{interface}`"))?;
+        for (function, item) in exported.exports(engine) {
+            if !matches!(item.ty, ComponentItem::ComponentFunc(_)) {
+                continue;
+            }
+            let func = component
+                .get_export_index(Some(&index), function)
+                .and_then(|index| instance.get_func(&mut *store, index))
+                .ok_or_else(|| format_err!("no function `{interface}/{function}`"))?;
+            funcs.insert((interface.to_owned(), function.to_owned()), func);
+        }
     }
-    let run = exports
-        .run
-        .as_deref()
-        .map(|name| func(instance, store, name, "run"))
-        .transpose()?;
-    let http = if exports.http {
-        Some(Arc::new(Proxy::P3(Service::new(&mut *store, instance)?)))
-    } else {
-        None
-    };
-    Ok(Funcs {
-        handlers,
-        run,
+    Ok(Exports {
+        instance,
+        funcs,
         http,
     })
 }
 
-/// Returns the function `name` of the instance `interface` exports.
-fn func<P, R>(
-    instance: &wasmtime::component::Instance,
-    store: &mut Store<State>,
-    interface: &str,
-    name: &str,
-) -> wasmtime::Result<TypedFunc<P, R>>
-where
-    P: wasmtime::component::ComponentNamedList + wasmtime::component::Lower,
-    R: wasmtime::component::ComponentNamedList + wasmtime::component::Lift,
-{
-    let exported = instance
-        .get_export_index(&mut *store, None, interface)
-        .ok_or_else(|| wasmtime::format_err!("no export `{interface}`"))?;
-    let func = instance
-        .get_export_index(&mut *store, Some(&exported), name)
-        .ok_or_else(|| wasmtime::format_err!("no function `{name}` in `{interface}`"))?;
-    instance.get_typed_func(&mut *store, &func)
-}
-
-/// Calls `run` once, and the export of each request `jobs` hands over, concurrently; returns
-/// an instance's trap, or once `jobs` ends.
+/// Calls `wasi:cli/run` once where the instance exports it, and runs each job `jobs` hands over,
+/// concurrently; returns once `jobs` ends.
 async fn serve(
     accessor: &Accessor<State>,
-    name: &str,
-    funcs: &Funcs,
+    exports: &Exports,
     jobs: &mut mpsc::UnboundedReceiver<Job>,
-) -> wasmtime::Result<()> {
+) {
     let mut calls: FuturesUnordered<Call<'_>> = FuturesUnordered::new();
-    if let Some(run) = funcs.run {
+    let run = exports.funcs.iter().find(|((interface, function), _)| {
+        names::is(interface, "wasi:cli/run") && function == "run"
+    });
+    if let Some((_, &run)) = run {
         calls.push(Box::pin(async move {
-            let (_ran,) = run.call_concurrent(accessor, ()).await?;
-            Ok(())
+            let results = accessor.with(|store| run.ty(&store).results().len());
+            let mut results = vec![Val::Bool(false); results];
+            drop(run.call_concurrent(accessor, &[], &mut results).await);
         }));
     }
     loop {
         tokio::select! {
             job = jobs.recv() => match job {
-                None => return Ok(()),
-                Some(Job::Request { principal, import, bytes, reply }) => {
-                    let package = inner::export(&import);
-                    let Some(handle) = funcs.handlers.get(package).copied() else {
-                        let refused = format!("`{name}` does not handle `{package}`");
-                        drop(reply.send(Err(Error::Reject(refused))));
-                        continue;
-                    };
-                    calls.push(Box::pin(async move {
-                        let principal = bindings::Principal::from(principal);
-                        let import = bindings::Import::from(import);
-                        let arguments = (principal, import, bytes);
-                        let (answered,) = handle.call_concurrent(accessor, arguments).await?;
-                        drop(reply.send(answered.map_err(Error::from)));
-                        Ok(())
-                    }));
-                }
-                Some(Job::Http { request, reply }) => {
-                    let Some(proxy) = funcs.http.clone() else {
-                        drop(reply.send(web::status(http::StatusCode::NOT_FOUND)));
-                        continue;
-                    };
-                    calls.push(Box::pin(answer(accessor, proxy, request, reply)));
-                }
+                Some(job) => calls.push(job(accessor, exports)),
+                None => return,
             },
-            Some(called) = calls.next() => called?,
+            Some(()) = calls.next() => {}
         }
     }
 }
 
-/// Answers `request` with the instance's `wasi:http/handler`; returns the instance's trap.
+/// Answers `request` with the instance's `wasi:http/handler`, where it exports one.
 async fn answer(
     accessor: &Accessor<State>,
-    proxy: Arc<Proxy>,
+    proxy: Option<Arc<Proxy>>,
     request: HttpRequest,
-    reply: oneshot::Sender<HttpResponse>,
-) -> wasmtime::Result<()> {
+) -> HttpResponse {
+    let Some(proxy) = proxy else {
+        return web::status(http::StatusCode::NOT_FOUND);
+    };
     let (sender, receiver) = futures::channel::oneshot::channel();
     let prepared = accessor.with(|mut store| {
         Prepared::new(store.as_context_mut(), &proxy, request, State::http, sender)
     });
     // A request refused before the guest sees it is answered through `sender`.
     if let Ok(prepared) = prepared {
-        prepared.run(accessor, std::future::pending::<()>()).await?;
+        drop(prepared.run(accessor, std::future::pending::<()>()).await);
     }
-    let response = match receiver.await {
+    match receiver.await {
         Ok(Ok(response)) => response,
-        Ok(Err(error)) if error.is::<wasmtime::Trap>() => return Err(error),
         Ok(Err(error)) => web::failed(&error),
         Err(_) => web::status(http::StatusCode::SERVICE_UNAVAILABLE),
-    };
-    drop(reply.send(response));
-    Ok(())
+    }
 }
 
 /// Returns the WebAssembly of the blob `hash` from the host's store, pulled from a store host
 /// where the store lacks it; waits while no store host serves it.
 ///
 /// Returns `None` once the kernel stops.
-async fn read(inner: &Weak<Inner>, hash: locket::Hash, shown: &Shared) -> Option<bytes::Bytes> {
+async fn read(inner: &Weak<Inner>, hash: locket::Hash, shown: &Shown) -> Option<bytes::Bytes> {
     let mut backoff = Backoff::new();
     loop {
         let strong = inner.upgrade()?;

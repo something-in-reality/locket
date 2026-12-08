@@ -1,5 +1,5 @@
 //! [`Inner`]: a kernel's state, and the one operation it performs: delivering a request from a
-//! principal to a component's export, where the declaration admits it.
+//! principal to a component's export, where a route binds it.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
@@ -8,28 +8,27 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
+use futures::StreamExt as _;
+use futures::future::BoxFuture;
 use identity::paseto;
 use identity::{Credential, EndpointId, Host, Signature};
 use locket::declaration::{Declaration, Signed, Source};
-use locket::kernel::{self, Diagnostic, State, Status};
-use locket::{Client, Error, Import, Interface, Placement, Principal, Request as _, Result, log, native};
+use locket::interface::{HTTP_HANDLER, KEYVALUE_STORE};
+use locket::kernel::{Declare, Diagnostic, State, Status};
+use locket::native::{self, Request as _};
+use locket::{Error, Event as _, Placement, Principal, Result};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
+use wasmtime::component::{Accessor, Instance, Linker};
 
 use crate::instance::{Backoff, Jobs, Slot};
-use crate::protocol::{self, Served};
-use crate::store::{self, Protect, Store};
-use crate::wire::{self, HttpResponse, Stream};
-use crate::{Builder, Clock, Directories, Handler, Proc, Wire, handler, web};
+use crate::link::{Message, Target};
+use crate::store::{Protect, Store};
+use crate::wire::{self, Inbound, Stream};
+use crate::{Builder, Clock, Directories, Events, Native, Wire, proc, state, web};
 
 /// How often the kernel publishes its status while nothing changes.
 const STATUS: Duration = Duration::from_secs(60);
-
-/// The most lines of standard error published at once.
-const LINES: usize = 64;
-
-/// The bytes a stream between two components of this kernel holds in flight each way.
-const PIPE: usize = 64 << 10;
 
 /// A kernel's state.
 pub(crate) struct Inner {
@@ -39,26 +38,23 @@ pub(crate) struct Inner {
     pub(crate) host: String,
     wire: Arc<dyn Wire>,
     pub(crate) store: Store,
-    pub(crate) proc: Arc<dyn Proc>,
     pub(crate) clock: Arc<dyn Clock>,
     pub(crate) seed: Option<u64>,
     /// Whether each line of a component's standard error, and each end of an instance, is also
     /// written to this process's standard error.
-    pub(crate) stderr: bool,
+    stderr: bool,
     pub(crate) directories: Directories,
     /// The declaration applied.
     applied: watch::Sender<Option<Arc<Declaration>>>,
     /// Held while a declaration is compared with the one applied, kept and applied.
     declaring: Mutex<()>,
     slots: Mutex<BTreeMap<String, Slot>>,
-    /// The handlers in the kernel's own code, by component and package.
-    natives: Mutex<BTreeMap<(String, String), Arc<dyn Handler>>>,
-    /// The protocols of native components, by ALPN.
-    protocols: BTreeMap<Vec<u8>, Served>,
+    /// The native components, by name.
+    pub(crate) natives: BTreeMap<String, Arc<dyn Native>>,
     /// Notified at each change of what the kernel runs.
     pub(crate) changed: Arc<Notify>,
-    /// The lines its components write to standard error.
-    pub(crate) diagnostics: mpsc::UnboundedSender<Diagnostic>,
+    /// The lines its components write to standard error, and why their instances end.
+    diagnostics: mpsc::UnboundedSender<Diagnostic>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
 
@@ -71,18 +67,9 @@ impl fmt::Debug for Inner {
     }
 }
 
-/// Where a request is delivered.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Place {
-    /// On this kernel.
-    Local,
-    /// On the kernel of this endpoint.
-    Peer(EndpointId),
-}
-
 impl Inner {
-    /// Starts the kernel `builder` states: opens its store, listens on its wire, applies the
-    /// declaration it keeps, and reads the newest from the log.
+    /// Starts the kernel `builder` states: opens its store, listens on its wire, and applies the
+    /// declaration it keeps.
     ///
     /// # Errors
     ///
@@ -94,11 +81,11 @@ impl Inner {
             directories,
             proc,
             clock,
+            natives,
             seed,
             release,
             memory,
             stderr,
-            protocols,
         } = builder;
         let own = directories.state.join(native::KERNEL);
         std::fs::create_dir_all(&own)?;
@@ -111,33 +98,34 @@ impl Inner {
         if let Some(release) = &release {
             store.release(release).await?;
         }
-        let (diagnostics, lines) = mpsc::unbounded_channel();
         let host = credential.names().host.to_string();
-        let inner = Arc::new_cyclic(|me| Inner {
-            me: me.clone(),
-            credential,
-            host,
-            wire,
-            store,
-            proc,
-            clock,
-            seed,
-            stderr,
-            directories,
-            applied: watch::Sender::new(None),
-            declaring: Mutex::default(),
-            slots: Mutex::default(),
-            natives: Mutex::default(),
-            protocols,
-            changed: Arc::default(),
-            diagnostics,
-            tasks: Mutex::default(),
+        let (diagnostics, lines) = mpsc::unbounded_channel();
+        let inner = Arc::new_cyclic(|me: &Weak<Inner>| {
+            let own: [Arc<dyn Native>; 2] =
+                [Arc::new(Own(me.clone())), Arc::new(proc::Runner(proc))];
+            let natives = own.into_iter().chain(natives);
+            Inner {
+                me: me.clone(),
+                credential,
+                host,
+                wire,
+                store,
+                clock,
+                seed,
+                stderr,
+                directories,
+                applied: watch::Sender::new(None),
+                declaring: Mutex::default(),
+                slots: Mutex::default(),
+                natives: natives
+                    .map(|native| (native.name().to_owned(), native))
+                    .collect(),
+                changed: Arc::default(),
+                diagnostics,
+                tasks: Mutex::default(),
+            }
         });
-        let alpns = inner.protocols.keys().cloned();
-        let alpns = alpns.chain([store::ALPN.to_vec()]).collect();
-        inner.wire.listen(wire::inbound(&inner), alpns);
-        let declare = handler::Kernel(Arc::downgrade(&inner));
-        inner.register(native::KERNEL, kernel::Declare::PACKAGE, Arc::new(declare));
+        inner.wire.listen(Inbound(Arc::downgrade(&inner)));
         if let Ok(bytes) = std::fs::read(inner.kept())
             && let Ok(signed) = locket::decode::<Signed>(&bytes)
             && let Err(error) = inner.declare(signed)
@@ -146,10 +134,10 @@ impl Inner {
         }
         let me = Arc::downgrade(&inner);
         *lock(&inner.tasks) = vec![
+            tokio::spawn(protect(me.clone(), asked)),
             tokio::spawn(read_declarations(me.clone())),
-            tokio::spawn(publish_status(me.clone())),
-            tokio::spawn(publish_diagnostics(me.clone(), lines)),
-            tokio::spawn(protect(me, asked)),
+            tokio::spawn(publish_status(me.clone(), inner.changed.clone())),
+            tokio::spawn(publish_diagnostics(me, lines)),
         ];
         Ok(inner)
     }
@@ -160,19 +148,32 @@ impl Inner {
             task.abort();
         }
         drop(std::mem::take(&mut *lock(&self.slots)));
-        lock(&self.natives).clear();
         let store = self.store.clone();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move { store.shutdown().await });
         }
     }
 
-    /// Writes `line` of the component `component` to this process's standard error as
-    /// `<host>/<component>: <line>`, where the kernel is built to.
-    pub(crate) fn echo(&self, component: &str, line: &str) {
+    /// Takes `line`, which the component `component` wrote to standard error or which tells why
+    /// its instance ended: publishes it on `locket:diagnostic`, and writes it to this process's
+    /// standard error as `<host>/<component>: <line>` where the kernel is built to.
+    pub(crate) fn diagnostic(&self, component: &str, line: &str) {
         if self.stderr {
             eprintln!("{}/{component}: {line}", self.host);
         }
+        drop(self.diagnostics.send(Diagnostic {
+            host: self.host.clone(),
+            component: component.to_owned(),
+            line: line.to_owned(),
+        }));
+    }
+
+    /// Returns the topics of the native component the declaration routes the kernel's import of
+    /// `locket:keyvalue/store` to, where it has one.
+    fn events(&self) -> Option<Arc<dyn Events>> {
+        let declaration = self.declaration()?;
+        let log = declaration.route(native::KERNEL, KEYVALUE_STORE)?;
+        self.natives.get(log)?.events()
     }
 
     pub(crate) fn id(&self) -> EndpointId {
@@ -193,12 +194,13 @@ impl Inner {
     }
 
     /// Applies `signed` where the locket's key signed it and its serial is above the one
-    /// applied, and keeps it on disk.
+    /// applied, keeps it on disk, and tells each native component. The declaration applied,
+    /// handed again, changes nothing.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Reject`] where the signature is not the locket key's, the bytes are no
-    /// declaration, or its serial is below the one applied.
+    /// declaration, or its serial is not above the one applied.
     pub(crate) fn declare(&self, signed: Signed) -> Result<()> {
         let signature = <[u8; 64]>::try_from(signed.signature.as_slice())
             .map_err(|_| Error::Reject("a signature is 64 bytes".into()))?;
@@ -226,8 +228,12 @@ impl Inner {
         if let Err(error) = written {
             tracing::warn!("keeping the declaration failed: {error}");
         }
-        self.applied.send_replace(Some(Arc::new(declaration)));
-        self.run();
+        let declaration = Arc::new(declaration);
+        self.applied.send_replace(Some(declaration.clone()));
+        for native in self.natives.values() {
+            native.apply(declaration.clone());
+        }
+        self.run(&declaration);
         Ok(())
     }
 
@@ -242,7 +248,8 @@ impl Inner {
         let components = placed
             .map(|(name, component)| {
                 let state = match (&component.source, slots.get(name)) {
-                    (Source::Native, _) => State::Running,
+                    (Source::Native, _) if self.natives.contains_key(name) => State::Running,
+                    (Source::Native, _) => State::Waiting("not native to this kernel".into()),
                     (Source::Blob(_), Some(slot)) => slot.state(),
                     (Source::Blob(_), None) => State::Waiting("not started".into()),
                 };
@@ -257,16 +264,10 @@ impl Inner {
         }
     }
 
-    /// Handles `package` for the native component `component` with `handler`.
-    pub(crate) fn register(&self, component: &str, package: &str, handler: Arc<dyn Handler>) {
-        let key = (component.to_owned(), package.to_owned());
-        lock(&self.natives).insert(key, handler);
-    }
-
-    /// Runs what the declaration applied places on this host: starts each component of
-    /// WebAssembly that is not running as it states, and stops each it no longer places.
-    fn run(&self) {
-        let (Some(me), Some(declaration)) = (self.me.upgrade(), self.declaration()) else {
+    /// Runs what `declaration` places on this host: starts each component of WebAssembly that is
+    /// not running as it states, and stops each it no longer places.
+    fn run(&self, declaration: &Arc<Declaration>) {
+        let Some(me) = self.me.upgrade() else {
             return;
         };
         let placed: BTreeMap<_, _> = declaration
@@ -290,22 +291,18 @@ impl Inner {
         self.changed.notify_one();
     }
 
-    /// Returns the name of the host whose kernel `peer` is, where the declaration lists it.
-    fn host_of(&self, declaration: &Declaration, peer: EndpointId) -> Option<String> {
-        declaration
-            .hosts
-            .iter()
-            .find(|(_, host)| host.id == *peer.as_bytes())
-            .map(|(name, _)| name.clone())
+    /// Returns the host the declaration lists with the key of the kernel `peer`.
+    fn host_of(&self, peer: EndpointId) -> Option<String> {
+        let declaration = self.declaration()?;
+        let mut hosts = declaration.hosts.iter();
+        let (host, _) = hosts.find(|(_, host)| host.id == *peer.as_bytes())?;
+        Some(host.clone())
     }
 
     /// Returns the principal of `component` on the kernel `peer`: the component on the host the
     /// declaration lists with `peer`'s key, or anonymous.
     fn principal_of(&self, peer: EndpointId, component: &str) -> Principal {
-        let host = self
-            .declaration()
-            .and_then(|declaration| self.host_of(&declaration, peer));
-        match host {
+        match self.host_of(peer) {
             Some(host) => Principal::Component(Placement {
                 component: component.to_owned(),
                 host,
@@ -314,93 +311,128 @@ impl Inner {
         }
     }
 
-    /// Answers `request` from `peer`.
-    pub(crate) async fn inbound(&self, peer: EndpointId, request: wire::Request) -> Result<Vec<u8>> {
+    /// Returns the export `interface` of `component`, as the component `sender` of this host
+    /// reaches it, on `host` or where the declaration chooses.
+    pub(crate) fn export(
+        &self,
+        sender: &str,
+        component: &str,
+        interface: &str,
+        host: Option<&str>,
+    ) -> Result<Arc<dyn Target>> {
+        let declaration = self.declaration().ok_or_else(undeclared)?;
+        if !declaration.components.contains_key(component) {
+            return Err(Error::Reject(format!("no component `{component}`")));
+        }
+        Ok(Arc::new(Routed {
+            inner: self.me.clone(),
+            sender: sender.to_owned(),
+            interface: interface.to_owned(),
+            target: Some(component.to_owned()),
+            host: host.map(str::to_owned),
+        }))
+    }
+
+    /// Returns the target of the import `interface` of the component `sender` of this host:
+    /// whichever component the newest declaration routes it to, where that runs.
+    pub(crate) fn route(&self, sender: &str, interface: &str) -> Arc<dyn Target> {
+        Arc::new(Routed {
+            inner: self.me.clone(),
+            sender: sender.to_owned(),
+            interface: interface.to_owned(),
+            target: None,
+            host: None,
+        })
+    }
+
+    /// Sends `message` as `request` from a component of this host: to `host`, or to the host the
+    /// declaration chooses.
+    async fn request(
+        &self,
+        host: Option<&str>,
+        request: wire::Request,
+        message: Message,
+    ) -> Result<Message> {
+        let declaration = self.declaration().ok_or_else(undeclared)?;
+        let host = match host {
+            Some(host) => host,
+            None => declaration
+                .host(&request.target, &self.host)
+                .ok_or_else(|| Error::Reject(format!("no host runs `{}`", request.target)))?,
+        };
+        if host == self.host {
+            let principal = Principal::Component(Placement {
+                component: request.sender.clone(),
+                host: self.host.clone(),
+            });
+            return self.deliver(principal, request, message).await;
+        }
+        let id = declaration.hosts.get(host).map(|host| host.id);
+        let id = id.ok_or_else(|| Error::Reject(format!("no host `{host}`")))?;
+        let peer = EndpointId::from_bytes(&id)
+            .map_err(|error| Error::Reject(format!("invalid id of `{host}`: {error}")))?;
+        self.wire.call(peer, request, message).await
+    }
+
+    /// Answers `request` from the kernel `peer`, where the declaration admits it. A declaration
+    /// handed to this kernel is admitted from anyone: its signature is its authority.
+    pub(crate) async fn inbound(
+        &self,
+        peer: EndpointId,
+        request: wire::Request,
+        message: Message,
+    ) -> Result<Message> {
         let principal = self.principal_of(peer, &request.sender);
-        self.deliver(principal, &request.target, request.import, request.bytes)
+        let declaring = request.target == native::KERNEL && request.interface == Declare::INTERFACE;
+        let admitted = self.declaration().is_some_and(|declaration| {
+            declaration.admits(&principal, &request.target, &request.interface)
+        });
+        if !(admitted || declaring) {
+            return Err(Error::Reject(format!(
+                "{principal} may not send `{}` to `{}`",
+                request.interface, request.target
+            )));
+        }
+        self.deliver(principal, request, message).await
+    }
+
+    /// Serves `stream` of iroh-blobs' protocol from the kernel `peer`, where the declaration
+    /// lists its host.
+    pub(crate) async fn inbound_blobs(&self, peer: EndpointId, stream: Stream) {
+        if self.host_of(peer).is_some() {
+            self.store.serve(stream).await;
+        }
+    }
+
+    /// Delivers `message` from `principal` as `request` to its target on this host: a native
+    /// component's handler, or an instance's export.
+    async fn deliver(
+        &self,
+        principal: Principal,
+        request: wire::Request,
+        message: Message,
+    ) -> Result<Message> {
+        if let Some(native) = self.natives.get(&request.target) {
+            return native.handle(principal, message).await;
+        }
+        let jobs = self.jobs(&request.target)?;
+        if request.interface == HTTP_HANDLER {
+            return web::serve(&jobs, message).await;
+        }
+        jobs.export(request.interface, request.function, message)
             .await
     }
 
-    /// Answers the `wasi:http` request `request` from `peer`, a host of the locket's edge.
-    pub(crate) async fn inbound_http(&self, peer: EndpointId, request: wire::Http) -> HttpResponse {
-        let edge = self.declaration().is_some_and(|declaration| {
-            self.host_of(&declaration, peer)
-                .is_some_and(|host| declaration.edge().contains(&host.as_str()))
-        });
-        if !edge {
-            return web::status(http::StatusCode::FORBIDDEN);
-        }
-        self.serve_http(&request.target, request.request).await
-    }
-
-    /// Serves `stream`, which `peer` opened on the protocol `alpn`: the blob store's to the
-    /// declaration's hosts, and a native protocol's where the declaration admits its opening.
-    pub(crate) async fn inbound_stream(&self, peer: EndpointId, alpn: &[u8], mut stream: Stream) {
+    /// Returns the ids of the store hosts.
+    pub(crate) fn stores(&self) -> Vec<EndpointId> {
         let Some(declaration) = self.declaration() else {
-            return;
+            return Vec::new();
         };
-        if alpn == store::ALPN {
-            if self.host_of(&declaration, peer).is_some() {
-                self.store.serve(stream).await;
-            }
-            return;
-        }
-        let Some(served) = self.protocols.get(alpn).cloned() else {
-            return;
-        };
-        let component = match protocol::opening(&mut stream).await {
-            Ok(component) => component,
-            Err(error) => {
-                tracing::debug!("an opening failed: {error}");
-                return;
-            }
-        };
-        let principal = self.principal_of(peer, &component);
-        let import = Import {
-            package: served.package.clone(),
-            interface: Interface::Client,
-        };
-        let verdict = if declaration.admits(&principal, &served.component, &import) {
-            Ok(())
-        } else {
-            Err(refused(&principal, &served.component, &import))
-        };
-        let admitted = verdict.is_ok();
-        if protocol::answer(&mut stream, &verdict).await.is_ok() && admitted {
-            served.protocol.serve(principal, stream).await;
-        }
-    }
-
-    /// Delivers `bytes` from `principal` on `import` to `target`, where the declaration admits
-    /// it: to the handler registered for it, or to the export of its instance.
-    ///
-    /// A declaration for the kernel is delivered from any principal: its signature is its
-    /// authority.
-    pub(crate) async fn deliver(
-        &self,
-        principal: Principal,
-        target: &str,
-        import: Import,
-        bytes: Vec<u8>,
-    ) -> Result<Vec<u8>> {
-        let declaring = target == native::KERNEL
-            && import.package == kernel::Declare::PACKAGE
-            && import.interface == Interface::Client;
-        let admitted = declaring
-            || self
-                .declaration()
-                .is_some_and(|declaration| declaration.admits(&principal, target, &import));
-        if !admitted {
-            return Err(refused(&principal, target, &import));
-        }
-        let export = export(&import).to_owned();
-        let native = lock(&self.natives)
-            .get(&(target.to_owned(), export.clone()))
-            .cloned();
-        if let Some(native) = native {
-            return native.handle(principal, import, bytes).await;
-        }
-        self.jobs(target)?.request(principal, import, bytes).await
+        let hosts = declaration.stores().into_iter();
+        let hosts = hosts.filter_map(|host| declaration.hosts.get(host));
+        hosts
+            .filter_map(|host| EndpointId::from_bytes(&host.id).ok())
+            .collect()
     }
 
     /// Returns the jobs of `target`'s instance on this kernel.
@@ -411,103 +443,18 @@ impl Inner {
             .ok_or_else(|| Error::Retry(format!("`{target}` does not run here")))
     }
 
-    /// Returns where a request for `component` is delivered: on `host`, or where the declaration
-    /// runs it, this host first.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Reject`] where the declaration names no such host or component, and
-    /// [`Error::Retry`] where this kernel holds no declaration.
-    pub(crate) fn place(&self, component: &str, host: Option<&str>) -> Result<Place> {
-        let declaration = self.declaration().ok_or_else(undeclared)?;
-        let host = match host {
-            Some(host) => host,
-            None => declaration
-                .host(component, &self.host)
-                .ok_or_else(|| Error::Reject(format!("no host runs `{component}`")))?,
-        };
-        if host == self.host {
-            return Ok(Place::Local);
-        }
-        let id = declaration.hosts.get(host).map(|host| host.id);
-        let id = id.ok_or_else(|| Error::Reject(format!("no host `{host}`")))?;
-        EndpointId::from_bytes(&id)
-            .map(Place::Peer)
-            .map_err(|error| Error::Reject(format!("invalid id of `{host}`: {error}")))
-    }
-
-    /// Sends `bytes` from `sender`, a component of this host, on `import` to `target`, at
-    /// `place`.
-    pub(crate) async fn send(
-        &self,
-        place: Place,
-        sender: &str,
-        target: &str,
-        import: Import,
-        bytes: Vec<u8>,
-    ) -> Result<Vec<u8>> {
-        match place {
-            Place::Local => {
-                let principal = Principal::Component(Placement {
-                    component: sender.to_owned(),
-                    host: self.host.clone(),
-                });
-                self.deliver(principal, target, import, bytes).await
-            }
-            Place::Peer(peer) => {
-                let request = wire::Request {
-                    sender: sender.to_owned(),
-                    target: target.to_owned(),
-                    import,
-                    bytes,
-                };
-                self.wire.send(peer, request).await
-            }
-        }
-    }
-
-    /// Sends `bytes` from the component `component` of this host on the import `interface` of
-    /// `package`, where the declaration routes it.
-    pub(crate) async fn send_from(
-        &self,
-        component: &str,
-        package: &str,
-        interface: Interface,
-        bytes: Vec<u8>,
-    ) -> Result<Vec<u8>> {
-        let declaration = self.declaration().ok_or_else(undeclared)?;
-        let import = Import {
-            package: package.to_owned(),
-            interface,
-        };
-        let target = declaration.route(component, &import).ok_or_else(|| {
-            Error::Reject(format!(
-                "no route for `{package}/{interface}` from `{component}`"
-            ))
-        })?;
-        let place = self.place(target, None)?;
-        self.send(place, component, target, import, bytes).await
-    }
-
-    /// Opens a stream from the component `component` of this host on the protocol `alpn` of
-    /// the native component that serves it on `host`, and returns it once admitted.
-    pub(crate) async fn open(&self, component: &str, host: &str, alpn: &[u8]) -> Result<Stream> {
-        let mut stream = match self.place(native::KERNEL, Some(host))? {
-            Place::Local => {
-                let (stream, served) = Stream::pair(PIPE);
-                let (me, alpn) = (self.me.clone(), alpn.to_vec());
-                let id = self.id();
-                tokio::spawn(async move {
-                    if let Some(me) = me.upgrade() {
-                        me.inbound_stream(id, &alpn, served).await;
-                    }
-                });
-                stream
-            }
-            Place::Peer(peer) => self.wire.open(peer, alpn).await?,
-        };
-        protocol::open(&mut stream, component).await?;
-        Ok(stream)
+    /// Runs `f` in this host's instance of `component`.
+    pub(crate) async fn with<R, F>(&self, component: &str, f: F) -> Result<R>
+    where
+        R: Send + 'static,
+        F: for<'a> FnOnce(
+                &'a Accessor<state::State>,
+                &'a Instance,
+            ) -> BoxFuture<'a, wasmtime::Result<R>>
+            + Send
+            + 'static,
+    {
+        self.jobs(component)?.with(f).await
     }
 
     /// Answers the `wasi:http` request `request` from the component `component` of this host,
@@ -516,8 +463,8 @@ impl Inner {
     pub(crate) async fn route_http(
         &self,
         component: &str,
-        mut request: wire::HttpRequest,
-    ) -> std::result::Result<HttpResponse, wasmtime_wasi_http::Error> {
+        mut request: web::HttpRequest,
+    ) -> std::result::Result<web::HttpResponse, wasmtime_wasi_http::Error> {
         let declaration = self
             .declaration()
             .ok_or(wasmtime_wasi_http::Error::DestinationNotFound)?;
@@ -550,69 +497,196 @@ impl Inner {
             }));
         }
         web::name(request.headers_mut(), &principal);
-        let place = self.place(target, None).map_err(web::unreachable)?;
-        Ok(match place {
-            Place::Local => self.serve_http(target, request).await,
-            Place::Peer(peer) => {
-                let http = wire::Http {
-                    sender: component.to_owned(),
-                    target: target.to_owned(),
-                    request,
-                };
-                self.wire.http(peer, http).await.map_err(web::unreachable)?
-            }
+        let head = wire::Request {
+            sender: component.to_owned(),
+            target: target.to_owned(),
+            interface: HTTP_HANDLER.to_owned(),
+            function: "handle".to_owned(),
+        };
+        let response = self.request(None, head, web::message_of(request)).await;
+        web::response_of(response.map_err(web::unreachable)?)
+    }
+}
+
+/// The target of an import or of [`Kernel::export`](crate::Kernel::export): a component's export,
+/// reached from a component of this host where the declaration places it.
+struct Routed {
+    inner: Weak<Inner>,
+    sender: String,
+    interface: String,
+    /// The component, or `None` for whichever the newest declaration routes the import to.
+    target: Option<String>,
+    /// The host, or `None` for whichever the declaration chooses.
+    host: Option<String>,
+}
+
+impl Target for Routed {
+    fn call(&self, function: &str, message: Message) -> BoxFuture<'static, Result<Message>> {
+        let (inner, host) = (self.inner.clone(), self.host.clone());
+        let (sender, interface, target) = (
+            self.sender.clone(),
+            self.interface.clone(),
+            self.target.clone(),
+        );
+        let function = function.to_owned();
+        Box::pin(async move {
+            let inner = inner
+                .upgrade()
+                .ok_or_else(|| Error::Retry("kernel stopped".into()))?;
+            let target = match target {
+                Some(target) => target,
+                None => {
+                    let declaration = inner.declaration().ok_or_else(undeclared)?;
+                    let routed = declaration.route(&sender, &interface).map(str::to_owned);
+                    routed.ok_or_else(|| {
+                        Error::Reject(format!("no route for `{interface}` from `{sender}`"))
+                    })?
+                }
+            };
+            let request = wire::Request {
+                sender,
+                target,
+                interface,
+                function,
+            };
+            inner.request(host.as_deref(), request, message).await
+        })
+    }
+}
+
+/// The native component `kernel`: it is handed declarations, and serves the types every
+/// interface between components shares.
+struct Own(Weak<Inner>);
+
+impl Native for Own {
+    fn name(&self) -> &str {
+        native::KERNEL
+    }
+
+    fn link(
+        &self,
+        linker: &mut Linker<state::State>,
+        _: &Placement,
+        _: &Declaration,
+    ) -> wasmtime::Result<()> {
+        linker.instance(locket::interface::COMPONENT_TYPES)?;
+        Ok(())
+    }
+
+    fn handle(&self, _: Principal, request: Message) -> BoxFuture<'static, Result<Message>> {
+        let inner = self.0.clone();
+        Box::pin(async move {
+            let inner = inner
+                .upgrade()
+                .ok_or_else(|| Error::Retry("kernel stopped".into()))?;
+            let Declare(signed) = locket::decode(&request.bytes)?;
+            inner.declare(signed)?;
+            Ok(Message::of(&()))
         })
     }
 
-    /// Answers `request` in `target`'s instance on this kernel.
-    pub(crate) async fn serve_http(&self, target: &str, request: wire::HttpRequest) -> HttpResponse {
-        match self.jobs(target) {
-            Ok(jobs) => jobs.http(request).await,
-            Err(_) => web::status(http::StatusCode::SERVICE_UNAVAILABLE),
-        }
-    }
+    fn apply(&self, _: Arc<Declaration>) {}
+}
 
-    /// Returns the ids of the store hosts but this one's, the first leading.
-    pub(crate) fn stores(&self) -> Vec<EndpointId> {
-        let Some(declaration) = self.declaration() else {
-            return Vec::new();
+/// Applies each newer declaration published on `locket:declaration`, read as the component
+/// `kernel` through the log's [`Events`] once the declaration routes to it.
+async fn read_declarations(inner: Weak<Inner>) {
+    let mut backoff = Backoff::new();
+    loop {
+        let Some(kernel) = inner.upgrade() else {
+            return;
         };
-        declaration
-            .stores()
-            .into_iter()
-            .filter_map(|host| declaration.hosts.get(host))
-            .filter_map(|host| EndpointId::from_bytes(&host.id).ok())
-            .collect()
+        let mut applied = kernel.applied.subscribe();
+        let events = kernel.events();
+        drop(kernel);
+        let Some(events) = events else {
+            if applied.changed().await.is_err() {
+                return;
+            }
+            continue;
+        };
+        let mut published = events.watch(native::KERNEL, Signed::TOPIC);
+        while let Some((_, value)) = published.next().await {
+            backoff.reset();
+            let Some(kernel) = inner.upgrade() else {
+                return;
+            };
+            let signed = value.map(|value| locket::decode::<Signed>(&value));
+            if let Some(Err(error)) = signed.map(|signed| kernel.declare(signed?)) {
+                tracing::debug!("the declaration published does not apply: {error}");
+            }
+        }
+        tokio::time::sleep(backoff.next()).await;
     }
+}
 
-    /// Returns the id of the host `host`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Reject`] where the declaration lists no such host.
-    pub(crate) fn id_of(&self, host: &str) -> Result<EndpointId> {
-        match self.place(native::KERNEL, Some(host))? {
-            Place::Local => Ok(self.id()),
-            Place::Peer(peer) => Ok(peer),
+/// Publishes the kernel's status on `locket:status` as the component `kernel`: at each change of
+/// what it runs, and every [`STATUS`].
+async fn publish_status(inner: Weak<Inner>, changed: Arc<Notify>) {
+    let mut published = None;
+    loop {
+        let Some(kernel) = inner.upgrade() else {
+            return;
+        };
+        let status = kernel.status();
+        let events = kernel
+            .events()
+            .filter(|_| published.as_ref() != Some(&status));
+        if let Some(events) = events {
+            let value = Some(locket::encode(&status));
+            let set = events.set(native::KERNEL, Status::TOPIC, Some(&kernel.host), value);
+            drop(kernel);
+            match set.await {
+                Ok(()) => published = Some(status),
+                Err(error) => tracing::debug!("publishing the status failed: {error}"),
+            }
+        } else {
+            drop(kernel);
+        }
+        tokio::select! {
+            () = changed.notified() => {}
+            () = tokio::time::sleep(STATUS) => published = None,
         }
     }
 }
 
-/// Returns the package whose export handles a request on `import`: the package's own for a
-/// `client`, and `locket:log@1`'s, which `log` exports, for a topic's three.
-pub(crate) fn export(import: &Import) -> &str {
-    match import.interface {
-        Interface::Client | Interface::Handler => &import.package,
-        Interface::Producer | Interface::Reader | Interface::Consumer => log::Named::PACKAGE,
+/// Publishes each diagnostic `lines` carries on `locket:diagnostic` as the component `kernel`,
+/// where the declaration routes to the log.
+async fn publish_diagnostics(inner: Weak<Inner>, mut lines: mpsc::UnboundedReceiver<Diagnostic>) {
+    while let Some(diagnostic) = lines.recv().await {
+        let Some(kernel) = inner.upgrade() else {
+            return;
+        };
+        let Some(events) = kernel.events() else {
+            continue;
+        };
+        drop(kernel);
+        let value = Some(locket::encode(&diagnostic));
+        if let Err(error) = events
+            .set(native::KERNEL, Diagnostic::TOPIC, None, value)
+            .await
+        {
+            tracing::debug!("publishing a diagnostic failed: {error}");
+        }
     }
 }
 
-/// Returns the refusal of a request on `import` from `principal` to `target`.
-fn refused(principal: &Principal, target: &str, import: &Import) -> Error {
-    Error::Reject(format!(
-        "{principal} may not send `{}/{}` to `{target}`",
-        import.package, import.interface
-    ))
+/// Answers each question the store's collector asks before a sweep: removes the tags whose time
+/// has passed, and skips the sweep on a store host, whose blobs the log names.
+async fn protect(inner: Weak<Inner>, mut asked: mpsc::Receiver<Protect>) {
+    while let Some(answer) = asked.recv().await {
+        let Some(kernel) = inner.upgrade() else {
+            return;
+        };
+        let expired = kernel.store.expire().await;
+        if let Err(error) = &expired {
+            tracing::debug!("the collector skips its sweep: {error}");
+        }
+        let stores = kernel.declaration();
+        let store_host =
+            stores.is_some_and(|declaration| declaration.stores().contains(&kernel.host.as_str()));
+        drop(answer.send((expired.is_ok() && !store_host).then(HashSet::new)));
+    }
 }
 
 /// Returns the error of a request a kernel cannot route before it holds a declaration.
@@ -623,139 +697,4 @@ fn undeclared() -> Error {
 /// Returns the guard of `mutex`, whose state every holder leaves whole.
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// A native component of a kernel, as a [`Client`] of its imports.
-pub(crate) struct As<'a>(pub(crate) &'a Inner, pub(crate) &'a str);
-
-impl Client for As<'_> {
-    async fn send_bytes(
-        &self,
-        package: &str,
-        interface: Interface,
-        request: Vec<u8>,
-    ) -> Result<Vec<u8>> {
-        self.0.send_from(self.1, package, interface, request).await
-    }
-}
-
-/// Applies the newest declaration of the log, as it is published, read as the component
-/// `kernel`.
-async fn read_declarations(inner: Weak<Inner>) {
-    let mut backoff = Backoff::new();
-    let mut after = None;
-    loop {
-        let Some(kernel) = inner.upgrade() else {
-            return;
-        };
-        let mut changed = kernel.applied.subscribe();
-        let reader = As(&kernel, native::KERNEL);
-        let read = match after {
-            None => match reader.get::<Signed>(&()).await {
-                Ok(Some(record)) => Ok(vec![record]),
-                Ok(None) => reader.watch::<Signed>(None, 16).await,
-                Err(error) => Err(error),
-            },
-            Some(_) => reader.watch::<Signed>(after, 16).await,
-        };
-        match read {
-            Ok(records) => {
-                backoff.reset();
-                if let Some(record) = records.into_iter().next_back() {
-                    after = Some(record.offset);
-                    if let Some(signed) = record.value
-                        && let Err(error) = kernel.declare(signed)
-                    {
-                        tracing::warn!("the declaration published does not apply: {error}");
-                    }
-                }
-            }
-            Err(error) => {
-                tracing::debug!("reading the declaration failed: {error}");
-                drop(kernel);
-                tokio::select! {
-                    () = tokio::time::sleep(backoff.next()) => {}
-                    _ = changed.changed() => {}
-                }
-            }
-        }
-    }
-}
-
-/// Publishes the kernel's status as the component `kernel`: at each change of what it runs,
-/// and every [`STATUS`].
-async fn publish_status(inner: Weak<Inner>) {
-    let Some(changed) = inner.upgrade().map(|kernel| kernel.changed.clone()) else {
-        return;
-    };
-    let mut published = None;
-    loop {
-        let Some(kernel) = inner.upgrade() else {
-            return;
-        };
-        let status = kernel.status();
-        if published.as_ref() != Some(&status) {
-            match As(&kernel, native::KERNEL).publish(&status).await {
-                Ok(_) => published = Some(status),
-                Err(error) => tracing::debug!("publishing the status failed: {error}"),
-            }
-        }
-        drop(kernel);
-        tokio::select! {
-            () = changed.notified() => {}
-            () = tokio::time::sleep(STATUS) => published = None,
-        }
-    }
-}
-
-/// Publishes each line `lines` carries as the component `kernel`, a batch at a time.
-async fn publish_diagnostics(inner: Weak<Inner>, mut lines: mpsc::UnboundedReceiver<Diagnostic>) {
-    let mut batch = Vec::with_capacity(LINES);
-    while lines.recv_many(&mut batch, LINES).await > 0 {
-        let Some(kernel) = inner.upgrade() else {
-            return;
-        };
-        for diagnostic in batch.drain(..) {
-            if let Err(error) = As(&kernel, native::KERNEL).publish(&diagnostic).await {
-                tracing::debug!("publishing a diagnostic failed: {error}");
-            }
-        }
-    }
-}
-
-/// Answers each question the store's collector asks before a sweep: first removes the tags
-/// whose time has passed; then, on a store host, protects the hashes `log` names, asked as the
-/// component `blob`, and skips the sweep where `log` does not answer.
-async fn protect(inner: Weak<Inner>, mut asked: mpsc::Receiver<Protect>) {
-    while let Some(answer) = asked.recv().await {
-        let Some(kernel) = inner.upgrade() else {
-            return;
-        };
-        let protected = protected(&kernel).await;
-        if let Err(error) = &protected {
-            tracing::debug!("the collector skips its sweep: {error}");
-        }
-        drop(answer.send(protected.ok()));
-    }
-}
-
-/// Returns the hashes the collector protects beside the tags.
-async fn protected(kernel: &Inner) -> Result<HashSet<iroh_blobs::Hash>> {
-    kernel.store.expire().await?;
-    let store_host = kernel
-        .declaration()
-        .is_some_and(|declaration| declaration.stores().contains(&kernel.host.as_str()));
-    if !store_host {
-        return Ok(HashSet::new());
-    }
-    let hashes = kernel.store.hashes().await?;
-    let named = As(kernel, native::BLOB)
-        .send(log::Named(hashes.clone()))
-        .await?;
-    Ok(hashes
-        .into_iter()
-        .zip(named)
-        .filter(|(_, named)| *named)
-        .map(|(hash, _)| iroh_blobs::Hash::from_bytes(hash.0))
-        .collect())
 }

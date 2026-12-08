@@ -1,33 +1,33 @@
 //! What an instance of a component reaches: its store's [`State`], built from its grants, and the
 //! linker of its imports.
 
+use std::collections::BTreeSet;
+use std::fmt;
 use std::net::{SocketAddr, ToSocketAddrs as _};
 use std::pin::Pin;
 use std::sync::{Arc, Weak};
 use std::task::{Context, Poll};
 
-use locket::declaration::{Component, Declaration, Grants, Mode};
-use locket::kernel::Diagnostic;
-use locket::{Error, Interface};
+use locket::Placement;
+use locket::declaration::{Component, Declaration, Grants, Mode, Source};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use tokio::io::AsyncWrite;
-use tokio::sync::mpsc;
-use wasmtime::ResourceLimiter;
-use wasmtime::component::{HasData, Linker, ResourceTable};
+use wasmtime::component::{Linker, ResourceTable};
+use wasmtime::{ResourceLimiter, bail, format_err};
 use wasmtime_wasi::cli::{IsTerminal, StdoutStream};
 use wasmtime_wasi::sockets::SocketAddrUse;
 use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 use wasmtime_wasi_config::{WasiConfig, WasiConfigVariables};
 use wasmtime_wasi_http::{WasiHttpCtx, WasiHttpCtxView, WasiHttpView};
 
-use crate::bindings::{self, TypesHost};
 use crate::clock::{Monotonic, Wall};
 use crate::inner::Inner;
-use crate::{Proc, names, web};
+use crate::{link, names, runtime, web};
 
-/// What an instance's store holds.
-pub(crate) struct State {
+/// What an instance's store holds: its WASI context within its grants, and the table its
+/// resources live in, a native component's among them.
+pub struct State {
     wasi: WasiCtx,
     table: ResourceTable,
     http: WasiHttpCtx,
@@ -36,26 +36,25 @@ pub(crate) struct State {
     /// The hooks of an imported `wasi:http/handler`: the kernel, which routes by name.
     router: web::Router,
     config: WasiConfigVariables,
-    /// The programs its grant `proc` names.
-    pub(crate) programs: Vec<String>,
-    pub(crate) proc: Arc<dyn Proc>,
-    /// The kernel, which serves `locket:blob/store` from its store.
-    pub(crate) kernel: Weak<Inner>,
     pub(crate) memory: Memory,
 }
 
-/// The kernel's own imports, as the bindings' [`HasData`].
-pub(crate) struct HasState;
-
-impl HasData for HasState {
-    type Data<'a> = &'a mut State;
+impl fmt::Debug for State {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("State")
+            .field("component", &self.router.component)
+            .finish_non_exhaustive()
+    }
 }
 
-impl TypesHost for &mut State {}
-
 impl State {
+    /// Returns the table the instance's resources live in.
+    pub fn table(&mut self) -> &mut ResourceTable {
+        &mut self.table
+    }
+
     /// Returns the state of the `generation`th instance of the component `name`, which
-    /// `component` states, on `inner`'s host.
+    /// `component` states in `declaration`, on `inner`'s host.
     ///
     /// # Errors
     ///
@@ -71,10 +70,8 @@ impl State {
         let mut wasi = WasiCtx::builder();
         wasi.inherit_stdout();
         wasi.stderr(Diagnostics {
-            sender: inner.diagnostics.clone(),
-            host: inner.host.clone(),
+            inner: Arc::downgrade(inner),
             component: name.to_owned(),
-            echo: inner.stderr,
         });
         wasi.wall_clock(Wall(inner.clock.clone()));
         wasi.monotonic_clock(Monotonic(inner.clock.clone()));
@@ -115,9 +112,6 @@ impl State {
                 component: name.to_owned(),
             },
             config: crate::setting::variables(&inner.credential, declaration, name, component)?,
-            programs: grants.proc.clone(),
-            proc: inner.proc.clone(),
-            kernel: Arc::downgrade(inner),
             memory: Memory {
                 limit: usize::try_from(component.memory).unwrap_or(usize::MAX),
                 used: 0,
@@ -158,6 +152,70 @@ impl WasiHttpView for State {
             hooks: &mut self.client,
         }
     }
+}
+
+/// Returns the linker of the imports of `component`, the component `name` of `declaration` on
+/// `inner`'s host: each in its world, a `wasi:` interface but `wasi:http/handler` the kernel's,
+/// one a native component exports that component's, and any other linked to its route.
+///
+/// # Errors
+///
+/// Returns an error where an import is not in its world, no one component exports it, or it
+/// cannot be defined.
+pub(crate) fn linker(
+    inner: &Arc<Inner>,
+    declaration: &Declaration,
+    name: &str,
+    component: &wasmtime::component::Component,
+) -> wasmtime::Result<Linker<State>> {
+    let engine = runtime::engine();
+    let mut linker = Linker::new(engine);
+    wasmtime_wasi::p3::add_to_linker(&mut linker)?;
+    wasmtime_wasi_http::p3::add_to_linker(&mut linker)?;
+    wasmtime_wasi_config::add_to_linker(&mut linker, State::config)?;
+    let world = &declaration
+        .components
+        .get(name)
+        .ok_or_else(|| format_err!("no component `{name}`"))?
+        .world;
+    let mut natives = BTreeSet::new();
+    for (import, _) in component.component_type().imports(engine) {
+        if !world.imports.iter().any(|listed| listed == import) {
+            bail!("`{import}` is not in its world");
+        }
+        if names::is(import, "wasi:http/handler") {
+            web::add_handler_to_linker(&mut linker, import)?;
+            continue;
+        }
+        if import.starts_with("wasi:") {
+            continue;
+        }
+        let target = declaration
+            .route(name, import)
+            .ok_or_else(|| format_err!("no one component exports `{import}`"))?;
+        match declaration
+            .components
+            .get(target)
+            .map(|target| &target.source)
+        {
+            Some(Source::Native) => {
+                natives.insert(target);
+            }
+            _ => link::link(&mut linker, component, import, inner.route(name, import))?,
+        }
+    }
+    let importer = Placement {
+        component: name.to_owned(),
+        host: inner.host.clone(),
+    };
+    for native in natives {
+        let native = inner
+            .natives
+            .get(native)
+            .ok_or_else(|| format_err!("the native component `{native}` is not in this kernel"))?;
+        native.link(&mut linker, &importer, declaration)?;
+    }
+    Ok(linker)
 }
 
 /// Grants `wasi:sockets` the TCP ports `grants` listens on and the addresses it connects to.
@@ -241,72 +299,10 @@ impl ResourceLimiter for Memory {
     }
 }
 
-/// Returns the linker of the imports of `component`, the component `name` on `inner`'s host,
-/// whose world is `world`: `locket:blob/store` only where the world imports it.
-///
-/// # Errors
-///
-/// Returns wasmtime's error where an import cannot be defined.
-pub(crate) fn linker(
-    inner: &Arc<Inner>,
-    name: &str,
-    world: &locket::declaration::World,
-    component: &wasmtime::component::Component,
-) -> wasmtime::Result<Linker<State>> {
-    let engine = crate::runtime::engine();
-    let mut linker = Linker::new(engine);
-    wasmtime_wasi::p3::add_to_linker(&mut linker)?;
-    wasmtime_wasi_http::p3::add_to_linker(&mut linker)?;
-    wasmtime_wasi_config::add_to_linker(&mut linker, State::config)?;
-    bindings::types::add_to_linker::<State, HasState>(&mut linker, |state| state)?;
-    bindings::proc::add_to_linker::<State, HasState>(&mut linker, |state| state)?;
-    if world.blob {
-        bindings::store::add_to_linker::<State, HasState>(&mut linker, |state| state)?;
-    }
-    for (import, _) in component.component_type().imports(engine) {
-        if names::is(import, "wasi:http/handler") {
-            web::add_handler_to_linker(&mut linker, import)?;
-        } else if let Ok(line) = locket::declaration::Line::from_name(import)
-            && line.interface != Interface::Handler
-        {
-            send(inner, &mut linker, import, name, line.package, line.interface)?;
-        }
-    }
-    Ok(linker)
-}
-
-/// Defines `send` of `import`, the import `interface` of `package` in `name`'s world: the
-/// request delivered where the declaration routes it.
-fn send(
-    inner: &Arc<Inner>,
-    linker: &mut Linker<State>,
-    import: &str,
-    name: &str,
-    package: String,
-    interface: Interface,
-) -> wasmtime::Result<()> {
-    let (inner, name) = (Arc::downgrade(inner), name.to_owned());
-    linker
-        .instance(import)?
-        .func_wrap_concurrent("send", move |_, (request,): (Vec<u8>,)| {
-            let (inner, name, package) = (inner.clone(), name.clone(), package.clone());
-            Box::pin(async move {
-                let response = match inner.upgrade() {
-                    Some(inner) => inner.send_from(&name, &package, interface, request).await,
-                    None => Err(Error::Retry("kernel stopped".into())),
-                };
-                Ok((response.map_err(bindings::Error::from),))
-            })
-        })
-}
-
-/// A component's standard error, each line of which the kernel publishes as a [`Diagnostic`].
+/// A component's standard error, each line of which the kernel takes as a diagnostic.
 struct Diagnostics {
-    sender: mpsc::UnboundedSender<Diagnostic>,
-    host: String,
+    inner: Weak<Inner>,
     component: String,
-    /// Whether each line is also written to this process's standard error.
-    echo: bool,
 }
 
 impl IsTerminal for Diagnostics {
@@ -318,43 +314,33 @@ impl IsTerminal for Diagnostics {
 impl StdoutStream for Diagnostics {
     fn async_stream(&self) -> Box<dyn AsyncWrite + Send + Sync> {
         Box::new(Lines {
-            sender: self.sender.clone(),
-            host: self.host.clone(),
+            inner: self.inner.clone(),
             component: self.component.clone(),
-            echo: self.echo,
             line: Vec::new(),
         })
     }
 }
 
-/// The longest line of standard error, in bytes; a longer one is published in parts.
+/// The longest line of standard error, in bytes; a longer one is taken in parts.
 const LONGEST_LINE: usize = 4096;
 
-/// A writer of a component's standard error, which sends each whole line it is written.
+/// A writer of a component's standard error, which hands the kernel each whole line it is
+/// written.
 struct Lines {
-    sender: mpsc::UnboundedSender<Diagnostic>,
-    host: String,
+    inner: Weak<Inner>,
     component: String,
-    /// Whether each line is also written to this process's standard error.
-    echo: bool,
     /// The line written so far.
     line: Vec<u8>,
 }
 
 impl Lines {
-    /// Sends the line written so far, and begins the next.
+    /// Hands the kernel the line written so far, and begins the next.
     fn send(&mut self) {
         let line = std::mem::take(&mut self.line);
         let line = String::from_utf8_lossy(&line);
-        let diagnostic = Diagnostic {
-            host: self.host.clone(),
-            component: self.component.clone(),
-            line: line.trim_end_matches('\r').to_owned(),
-        };
-        if self.echo {
-            eprintln!("{}/{}: {}", self.host, self.component, diagnostic.line);
+        if let Some(inner) = self.inner.upgrade() {
+            inner.diagnostic(&self.component, line.trim_end_matches('\r'));
         }
-        drop(self.sender.send(diagnostic));
     }
 }
 

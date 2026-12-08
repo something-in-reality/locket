@@ -1,10 +1,12 @@
-//! `locket.toml`: a locket's hosts and components as stated.
+//! A locket's files as types, what a deploy builds from them, and the [`Declaration`] they state
+//! with what was built.
 //!
-//! The file names the locket, each host and each component. Every value is stated; a key left out
-//! holds nothing, and [`MEMORY`] where a component states no `memory`.
+//! `locket.toml`, the locket's, states where things run: the locket's name, the component that
+//! issues tokens, each host, and each component's placement.
 //!
 //! ```toml
 //! name = "home"
+//! issuer = "authentication"       # optional: the component whose tokens name people
 //!
 //! [hosts.exeter]
 //! platform = "aarch64-linux"
@@ -12,60 +14,73 @@
 //! machine = { google-cloud = { zone = "australia-southeast1-b", type = "c4a-standard-1" } }
 //!
 //! [hosts.laptop]
-//! platform = "aarch64-darwin"           # no `modules`: a host locket does not switch
+//! platform = "aarch64-darwin"
 //!
 //! [components.log]
 //! hosts = ["exeter"]
-//! grants = { state = true }
-//!
-//! [components.cloudflare]
-//! hosts = "operator"
-//! secrets = ["token"]                   # accounts/cloudflare/token.secret
 //!
 //! [components.site]
-//! source = "site"                       # the input `site` of the locket's flake
+//! source = "site"                 # an input of the locket's flake; none for a component of the release
 //! hosts = ["exeter"]
 //! names = ["example.org"]
-//! access = ["public"]                   # `public`, an address, or `@` and a domain
-//! memory = "64 MiB"
+//! access = ["public"]             # `public`, an address, or `@` and a domain
 //! settings = { greeting = "hello" }
-//! [components.site.grants]
+//! secrets = ["token"]             # sealed in the locket, to each host the component runs on
+//! ```
+//!
+//! `component.toml`, the component's, beside its `world.wit`, states what it requires: its memory,
+//! the grants its imports need, and each topic it produces with what the topic keeps.
+//!
+//! ```toml
+//! memory = "64 MiB"
+//!
+//! [grants]
 //! filesystem = { "/var/lib/site" = "read" }
+//! state = true
 //! sockets = { listen = [8080], connect = ["127.0.0.1:5432"] }
 //! http = ["api.example.org"]
 //! proc = ["git"]
 //! key = true
+//! topics = { "verify:proof" = ["read", "watch"], "verify:request" = ["produce"] }
+//! containers = { "verify:proofs" = "read" }
+//!
+//! [topics."verify:request"]       # a topic this component produces
+//! keep = "30 days"                # `every`, `newest`, or a period
 //! ```
 //!
-//! A host's `modules` name directories of the locket's `modules/`, which its flake evaluates; a
-//! host with no `modules` is one locket does not switch. Its `machine` names the component that
-//! makes it and that component's settings for it. A component's `source` names an input of the
-//! locket's flake, whose `packages.<system>.default` builds it; one of locket's own components
-//! states none. Its `secrets` are sealed files of the locket's directory ([`secret`]), each read
-//! as the setting of its name.
+//! A host's `modules` name directories of the locket's `modules/`; a host with none is one locket
+//! does not switch. A key either file does not know is refused, and a refusal names its key.
+//! [`Build::of`] returns what a deploy builds and shows first; [`declare`] joins the two files
+//! with each component's world and what was built.
 
 use std::collections::BTreeMap;
-use std::fmt;
 
 use bytesize::ByteSize;
 use identity::Name;
-use locket::declaration::{Access, Grants, Hosts, Machine, Mode, Platform, Sockets};
+use jiff::{Span, SpanRelativeTo};
+use locket::blob::Object;
+use locket::declaration::{
+    self, Access, Declaration, Grants, Issuer, Keep, Machine, Mode, Platform, Problem, Setting,
+    Sockets, Source, Use, World,
+};
+use locket::interface::HTTP_HANDLER;
+use locket::{native, nix};
 use serde::Deserialize;
-use serde::de::{self, Deserializer, SeqAccess, Visitor};
+use serde::de::{self, DeserializeOwned, Deserializer};
 
-/// The memory of a component that states none: all a 32-bit linear memory addresses.
-pub const MEMORY: u64 = 1 << 32;
-
-/// A locket's `locket.toml`.
+/// A locket's `locket.toml`: where things run.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     /// The locket's name, under which the key derives the locket's seed.
     pub name: Name,
+    /// The component whose tokens name people; `None` for a locket no person signs in to.
+    #[serde(default)]
+    pub issuer: Option<Name>,
     /// Each host, by name.
     #[serde(default)]
     pub hosts: BTreeMap<Name, Host>,
-    /// Each component, by name.
+    /// Each component the locket places, by name.
     #[serde(default)]
     pub components: BTreeMap<Name, Component>,
 }
@@ -75,72 +90,159 @@ pub struct Manifest {
 #[serde(deny_unknown_fields)]
 pub struct Host {
     /// What it runs on.
-    #[serde(deserialize_with = "platform")]
+    #[serde(deserialize_with = "word")]
     pub platform: Platform,
-    /// The modules its system is evaluated from, by their directories in `modules/`; `None` for
-    /// a host locket does not switch.
+    /// The modules its system is evaluated from, by their directories in `modules/`; `None` for a
+    /// host locket does not switch.
     #[serde(default)]
     pub modules: Option<Vec<String>>,
-    /// What makes its machine; `None` for a machine that exists.
+    /// The component that makes its machine, and that component's settings for it; `None` for a
+    /// machine that exists.
     #[serde(default, deserialize_with = "machine")]
     pub machine: Option<Machine>,
 }
 
-/// A component as `locket.toml` states it.
+/// A component as `locket.toml` places it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(try_from = "Stated")]
+#[serde(deny_unknown_fields)]
 pub struct Component {
-    /// The input of the locket's flake that builds it; `None` for one of locket's own components.
+    /// The input of the locket's flake that builds it; `None` for a component of locket's release.
+    #[serde(default)]
     pub source: Option<String>,
-    /// Where it runs.
-    pub hosts: Hosts,
+    /// The hosts it runs on, one instance each.
+    pub hosts: Vec<Name>,
     /// The DNS names it serves.
+    #[serde(default)]
     pub names: Vec<String>,
     /// Who may open those names.
+    #[serde(default, deserialize_with = "words")]
     pub access: Vec<Access>,
-    /// Its settings beside its secrets.
+    /// Its settings, each a value.
+    #[serde(default)]
     pub settings: BTreeMap<String, String>,
-    /// Its secrets, each a setting of its name read from a sealed file ([`secret`]).
-    pub secrets: Vec<Name>,
-    /// What its WASI imports and `proc` reach.
-    pub grants: Grants,
-    /// The most memory an instance of it holds, in bytes.
-    pub memory: u64,
+    /// Its secrets: settings sealed in the locket to each host it runs on.
+    #[serde(default)]
+    pub secrets: Vec<String>,
 }
 
-/// Why a text is not a `locket.toml`.
+/// A component's `component.toml`: what it requires.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Requirements {
+    /// The most memory an instance of it holds, in bytes, stated as a size: `64 MiB`.
+    #[serde(deserialize_with = "memory")]
+    pub memory: u64,
+    /// What its imports reach.
+    #[serde(default, deserialize_with = "grants")]
+    pub grants: Grants,
+    /// Each topic it produces, by name, and what the topic keeps.
+    #[serde(default, deserialize_with = "topics")]
+    pub topics: BTreeMap<String, Keep>,
+}
+
+/// What the files state of one component, read from its source.
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stated {
+    /// Its world, from its `world.wit`.
+    pub world: World,
+    /// Its `component.toml`.
+    pub requirements: Requirements,
+}
+
+/// The locket's sealed secrets: by component and secret, the secret sealed to each host, by the
+/// host's name, as [`Setting::Sealed`] holds it.
+pub type Sealed = BTreeMap<(String, String), BTreeMap<String, Vec<u8>>>;
+
+/// What a deploy builds before it declares, and the names it shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Build {
+    /// Each host with modules, by name, and its modules: the systems to build.
+    pub systems: BTreeMap<String, Vec<String>>,
+    /// Each WebAssembly component, by name, and the input of the locket's flake that builds it:
+    /// `None` for a component of locket's release.
+    pub sources: BTreeMap<String, Option<String>>,
+    /// Each DNS name a component serves.
+    pub names: Vec<String>,
+    /// The hosts every name points at: those of the components whose world imports
+    /// `wasi:http/handler`.
+    pub edge: Vec<String>,
+}
+
+/// What the command and a build add to what the files state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Built {
+    /// One more than the declaration this replaces.
+    pub serial: u64,
+    /// Each host's endpoint key, which the command derives.
+    pub hosts: BTreeMap<String, [u8; 32]>,
+    /// The system of each host that has modules, as built.
+    pub systems: BTreeMap<String, nix::StorePath>,
+    /// Each WebAssembly component, as built.
+    pub sources: BTreeMap<String, Object>,
+    /// The keys of the component that issues tokens: one for each host it runs on.
+    pub issuer: Vec<[u8; 32]>,
+}
+
+/// Why the files state no declaration.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
-    /// The text is not TOML.
+    /// A file is not TOML.
+    #[error("invalid TOML at line {line}: {message}")]
     Syntax {
         /// The line, from 1, the parse stopped at.
         line: usize,
         /// What the parse refused.
         message: String,
     },
-    /// A key holds what its grammar refuses.
+    /// A key holds what its grammar refuses, or a file holds a key it does not know.
+    #[error("invalid `{key}`: {message}")]
     Value {
-        /// The key, as `hosts.exeter.platform`; `None` for the file's top level.
-        key: Option<String>,
+        /// The key, as `hosts.exeter.platform`; the file's name for its top level.
+        key: String,
         /// What the grammar expects, and what the key holds.
         message: String,
     },
+    /// A component of `locket.toml` has no world or requirements.
+    #[error("`{0}` states no world or requirements")]
+    Unstated(String),
+    /// A topic is stated twice: by two components, or by a component and locket itself.
+    #[error("the topic `{0}` is stated twice")]
+    StatedTwice(String),
+    /// A component names one setting as a value and as a secret.
+    #[error("`{component}` states `{setting}` as a setting and as a secret")]
+    SettingAndSecret {
+        /// The component.
+        component: String,
+        /// The setting.
+        setting: String,
+    },
+    /// A component's secret is not sealed to a host it runs on.
+    #[error("`{component}`'s secret `{secret}` is not sealed to `{host}`")]
+    Unsealed {
+        /// The component.
+        component: String,
+        /// The secret.
+        secret: String,
+        /// The host.
+        host: String,
+    },
+    /// A host has no key in what was built.
+    #[error("`{0}` has no key")]
+    Unkeyed(String),
+    /// A host with modules has no system in what was built.
+    #[error("`{0}` has modules and no built system")]
+    NoSystem(String),
+    /// A WebAssembly component has no source in what was built.
+    #[error("`{0}` has no built source")]
+    NoSource(String),
+    /// The issuer is no component of `locket.toml`.
+    #[error("the issuer `{0}` is no component")]
+    UnknownIssuer(String),
+    /// The declaration has a problem that does not depend on the native components the command
+    /// adds.
+    #[error(transparent)]
+    Problem(Problem),
 }
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Error::Syntax { line, message } => write!(f, "invalid TOML at line {line}: {message}"),
-            Error::Value {
-                key: Some(key),
-                message,
-            } => write!(f, "invalid `{key}`: {message}"),
-            Error::Value { key: None, message } => write!(f, "invalid `locket.toml`: {message}"),
-        }
-    }
-}
-
-impl std::error::Error for Error {}
 
 impl Manifest {
     /// The file's name in a locket's directory.
@@ -151,220 +253,350 @@ impl Manifest {
     /// # Errors
     ///
     /// Returns [`Error::Syntax`] for text that is not TOML, and [`Error::Value`] naming the first
-    /// key whose value the grammar refuses.
+    /// key whose value the grammar refuses or that the file does not know.
     ///
     /// # Examples
     ///
     /// ```
-    /// let manifest = locket_manifest::Manifest::parse(
-    ///     "name = \"home\"\n[hosts.exeter]\nplatform = \"aarch64-linux\"\n",
-    /// )?;
-    /// assert_eq!(manifest.name.as_str(), "home");
+    /// use locket_manifest::Manifest;
     ///
-    /// let refused = locket_manifest::Manifest::parse(
-    ///     "name = \"home\"\n[hosts.exeter]\nplatform = \"arm\"\n",
-    /// );
-    /// assert!(refused.unwrap_err().to_string().starts_with("invalid `hosts.exeter.platform`"));
+    /// let manifest = Manifest::parse("name = \"home\"\n[hosts.exeter]\nplatform = \"aarch64-linux\"\n")?;
+    /// assert_eq!(manifest.name.as_str(), "home");
     /// # Ok::<(), locket_manifest::Error>(())
     /// ```
     pub fn parse(text: &str) -> Result<Manifest, Error> {
-        let deserializer = toml::Deserializer::parse(text).map_err(|error| Error::Syntax {
-            line: line(text, &error),
-            message: error.message().to_owned(),
-        })?;
-        serde_path_to_error::deserialize(deserializer).map_err(|error| {
-            let path = error.path().to_string();
-            Error::Value {
-                key: (path != ".").then_some(path),
-                message: error.inner().message().to_owned(),
+        parse(text, Manifest::FILE)
+    }
+}
+
+impl Requirements {
+    /// The file's name beside a component's `world.wit`.
+    pub const FILE: &'static str = "component.toml";
+
+    /// Parses the text of a `component.toml`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Syntax`] for text that is not TOML, and [`Error::Value`] naming the first
+    /// key whose value the grammar refuses or that the file does not know.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use locket_manifest::Requirements;
+    ///
+    /// let requirements = Requirements::parse("memory = \"64 MiB\"\n[grants]\nproc = [\"git\"]\n")?;
+    /// assert_eq!(requirements.memory, 64 << 20);
+    /// # Ok::<(), locket_manifest::Error>(())
+    /// ```
+    pub fn parse(text: &str) -> Result<Requirements, Error> {
+        parse(text, Requirements::FILE)
+    }
+}
+
+impl Build {
+    /// Returns what a deploy builds and shows before it declares: each host's modules, each
+    /// WebAssembly component's source input, and the names with the hosts they point at.
+    ///
+    /// `components` holds what each component's source states, by name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Unstated`] for a component `components` lacks.
+    pub fn of(manifest: &Manifest, components: &BTreeMap<String, Stated>) -> Result<Build, Error> {
+        let mut edge = Vec::new();
+        for (name, component) in &manifest.components {
+            let world = &stated(components, name.as_str())?.world;
+            if world.imports.iter().any(|import| import == HTTP_HANDLER) {
+                edge.extend(component.hosts.iter().map(|host| host.as_str().to_owned()));
             }
-        })
-    }
-
-    /// Returns the components that run in an operator's `locket` process, by name.
-    pub fn operator(&self) -> impl Iterator<Item = (&Name, &Component)> {
-        self.components
-            .iter()
-            .filter(|(_, component)| component.hosts == Hosts::Operator)
-    }
-}
-
-/// Returns the path, in the locket's directory, of the sealed file that holds `component`'s
-/// secret `secret`: `accounts/<component>/<secret>.secret`.
-///
-/// The file holds the secret sealed under the key, the root seed, with this path as its one part
-/// of associated data, in the encoding of `identity::Sealed`.
-///
-/// # Examples
-///
-/// ```
-/// let path = locket_manifest::secret(&"cloudflare".parse()?, &"token".parse()?);
-/// assert_eq!(path, "accounts/cloudflare/token.secret");
-/// # Ok::<(), identity::Error>(())
-/// ```
-pub fn secret(component: &Name, secret: &Name) -> String {
-    format!("accounts/{component}/{secret}.secret")
-}
-
-/// Returns the line, from 1, where `error` points into `text`.
-fn line(text: &str, error: &toml::de::Error) -> usize {
-    let start = error.span().map_or(0, |span| span.start);
-    text.as_bytes()[..start.min(text.len())]
-        .iter()
-        .filter(|&&byte| byte == b'\n')
-        .count()
-        + 1
-}
-
-/// A component as the file states it, before its secrets are checked against its settings.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Stated {
-    #[serde(default)]
-    source: Option<String>,
-    #[serde(deserialize_with = "hosts")]
-    hosts: Hosts,
-    #[serde(default)]
-    names: Vec<String>,
-    #[serde(default)]
-    access: Vec<StatedAccess>,
-    #[serde(default)]
-    settings: BTreeMap<String, String>,
-    #[serde(default)]
-    secrets: Vec<Name>,
-    #[serde(default)]
-    grants: StatedGrants,
-    #[serde(default, deserialize_with = "memory")]
-    memory: Option<u64>,
-}
-
-impl TryFrom<Stated> for Component {
-    type Error = String;
-
-    fn try_from(stated: Stated) -> Result<Component, String> {
-        if let Some(both) = stated
-            .secrets
-            .iter()
-            .find(|name| stated.settings.contains_key(name.as_str()))
-        {
-            return Err(format!("`{both}` is both a setting and a secret"));
         }
-        let StatedGrants {
-            filesystem,
-            state,
-            sockets,
-            http,
-            proc,
-            key,
-        } = stated.grants;
-        Ok(Component {
-            source: stated.source,
-            hosts: stated.hosts,
-            names: stated.names,
-            access: stated
-                .access
-                .into_iter()
-                .map(|StatedAccess(access)| access)
+        edge.sort_unstable();
+        edge.dedup();
+        Ok(Build {
+            systems: manifest
+                .hosts
+                .iter()
+                .filter_map(|(name, host)| Some((name.as_str().to_owned(), host.modules.clone()?)))
                 .collect(),
-            settings: stated.settings,
-            secrets: stated.secrets,
-            grants: Grants {
-                filesystem: filesystem
-                    .into_iter()
-                    .map(|(path, mode)| (path, Mode::from(mode)))
-                    .collect(),
-                state,
-                sockets: Sockets {
-                    listen: sockets.listen,
-                    connect: sockets.connect,
-                },
-                http,
-                proc,
-                key,
-            },
-            memory: stated.memory.unwrap_or(MEMORY),
+            sources: manifest
+                .components
+                .iter()
+                .filter(|(name, component)| !component.is_native(name.as_str()))
+                .map(|(name, component)| (name.as_str().to_owned(), component.source.clone()))
+                .collect(),
+            names: manifest.components.values().flat_map(|c| c.names.iter().cloned()).collect(),
+            edge,
         })
     }
 }
 
-/// [`Grants`] as the file states them.
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct StatedGrants {
-    filesystem: BTreeMap<String, StatedMode>,
-    state: bool,
-    sockets: StatedSockets,
-    http: Vec<String>,
-    proc: Vec<String>,
-    key: bool,
+/// Returns the declaration the files state, with what the command and a build add.
+///
+/// A component with no `source` that is one of [`native::components`] is [`Source::Native`].
+/// The declaration's topics are [`locket::keep`] and every topic a component states.
+/// `components` holds what each component's source states, by name; `sealed` holds the locket's
+/// sealed secrets.
+///
+/// # Errors
+///
+/// Returns [`Error::Unstated`] for a component `components` lacks, [`Error::StatedTwice`] for a
+/// topic stated twice, [`Error::SettingAndSecret`] and [`Error::Unsealed`] for a secret that is
+/// also a setting or is not sealed to a host of its component, [`Error::Unkeyed`],
+/// [`Error::NoSystem`] and [`Error::NoSource`] for what `built` lacks, [`Error::UnknownIssuer`]
+/// for an issuer that is no component, and [`Error::Problem`] for the first of the declaration's
+/// [`problems`](Declaration::problems) other than [`Problem::Unrouted`], which the native
+/// components the command adds decide.
+pub fn declare(
+    manifest: &Manifest,
+    components: &BTreeMap<String, Stated>,
+    sealed: &Sealed,
+    built: &Built,
+) -> Result<Declaration, Error> {
+    let mut topics: BTreeMap<String, Keep> =
+        locket::keep().into_iter().map(|(topic, keep)| (topic.to_owned(), keep)).collect();
+    let mut placed = BTreeMap::new();
+    for (name, component) in &manifest.components {
+        let name = name.as_str();
+        let stated = stated(components, name)?;
+        for (topic, &keep) in &stated.requirements.topics {
+            if topics.insert(topic.clone(), keep).is_some() {
+                return Err(Error::StatedTwice(topic.clone()));
+            }
+        }
+        placed.insert(name.to_owned(), component.declare(name, stated, sealed, built)?);
+    }
+    let mut hosts = BTreeMap::new();
+    for (name, host) in &manifest.hosts {
+        hosts.insert(name.as_str().to_owned(), host.declare(name.as_str(), built)?);
+    }
+    let issuer = match &manifest.issuer {
+        None => None,
+        Some(component) if manifest.components.contains_key(component) => Some(Issuer {
+            component: component.as_str().to_owned(),
+            keys: built.issuer.clone(),
+        }),
+        Some(component) => return Err(Error::UnknownIssuer(component.as_str().to_owned())),
+    };
+    let declared = Declaration {
+        locket: manifest.name.as_str().to_owned(),
+        serial: built.serial,
+        hosts,
+        components: placed,
+        topics,
+        issuer,
+    };
+    let decided = |problem: &Problem| !matches!(problem, Problem::Unrouted { .. });
+    match declared.problems().into_iter().find(decided) {
+        Some(problem) => Err(Error::Problem(problem)),
+        None => Ok(declared),
+    }
 }
 
-/// [`Sockets`] as the file states them.
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct StatedSockets {
-    listen: Vec<u16>,
-    connect: Vec<String>,
+/// Returns what `components` holds for the component `name`.
+fn stated<'a>(components: &'a BTreeMap<String, Stated>, name: &str) -> Result<&'a Stated, Error> {
+    components.get(name).ok_or_else(|| Error::Unstated(name.to_owned()))
 }
 
-/// [`Mode`] as the file states it: `read` or `write`.
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum StatedMode {
-    Read,
-    Write,
+impl Host {
+    /// Returns the host `name` as the declaration states it, with its key and system as built.
+    fn declare(&self, name: &str, built: &Built) -> Result<declaration::Host, Error> {
+        let id = *built.hosts.get(name).ok_or_else(|| Error::Unkeyed(name.to_owned()))?;
+        let system = |_: &Vec<String>| {
+            built.systems.get(name).cloned().ok_or_else(|| Error::NoSystem(name.to_owned()))
+        };
+        Ok(declaration::Host {
+            id,
+            platform: self.platform,
+            system: self.modules.as_ref().map(system).transpose()?,
+            machine: self.machine.clone(),
+        })
+    }
 }
 
-impl From<StatedMode> for Mode {
-    fn from(mode: StatedMode) -> Mode {
-        match mode {
-            StatedMode::Read => Mode::Read,
-            StatedMode::Write => Mode::Write,
+impl Component {
+    /// Returns whether the component `name` is native code linked into the kernel: one of
+    /// [`native::components`], with no `source`.
+    fn is_native(&self, name: &str) -> bool {
+        self.source.is_none() && native::components().iter().any(|&(component, _)| component == name)
+    }
+
+    /// Returns the component `name` as the declaration states it, with what its source states,
+    /// its secrets sealed to each of its hosts, and its WebAssembly as built.
+    fn declare(
+        &self,
+        name: &str,
+        stated: &Stated,
+        sealed: &Sealed,
+        built: &Built,
+    ) -> Result<declaration::Component, Error> {
+        let mut settings: BTreeMap<String, Setting> = self
+            .settings
+            .iter()
+            .map(|(setting, value)| (setting.clone(), Setting::Value(value.clone())))
+            .collect();
+        for secret in &self.secrets {
+            let sealings = sealed.get(&(name.to_owned(), secret.clone()));
+            let mut to = BTreeMap::new();
+            for host in &self.hosts {
+                let host = host.as_str();
+                let bytes = sealings.and_then(|sealings| sealings.get(host)).ok_or_else(|| {
+                    Error::Unsealed {
+                        component: name.to_owned(),
+                        secret: secret.clone(),
+                        host: host.to_owned(),
+                    }
+                })?;
+                to.insert(host.to_owned(), bytes.clone());
+            }
+            if settings.insert(secret.clone(), Setting::Sealed(to)).is_some() {
+                return Err(Error::SettingAndSecret {
+                    component: name.to_owned(),
+                    setting: secret.clone(),
+                });
+            }
+        }
+        let source = if self.is_native(name) {
+            Source::Native
+        } else {
+            Source::Blob(*built.sources.get(name).ok_or_else(|| Error::NoSource(name.to_owned()))?)
+        };
+        Ok(declaration::Component {
+            source,
+            world: stated.world.clone(),
+            hosts: self.hosts.iter().map(|host| host.as_str().to_owned()).collect(),
+            names: self.names.clone(),
+            access: self.access.clone(),
+            settings,
+            grants: stated.requirements.grants.clone(),
+            memory: stated.requirements.memory,
+        })
+    }
+}
+
+/// Parses `text` as the file `file`.
+fn parse<T: DeserializeOwned>(text: &str, file: &str) -> Result<T, Error> {
+    let deserializer = toml::Deserializer::parse(text).map_err(|error| {
+        let start = error.span().map_or(0, |span| span.start);
+        Error::Syntax {
+            line: text.bytes().take(start).filter(|&byte| byte == b'\n').count() + 1,
+            message: error.message().to_owned(),
+        }
+    })?;
+    serde_path_to_error::deserialize(deserializer).map_err(|error| {
+        let path = error.path().to_string();
+        Error::Value {
+            key: if path == "." { file.to_owned() } else { path },
+            message: error.inner().message().to_owned(),
+        }
+    })
+}
+
+/// A value the files state as a string of its own grammar.
+trait Word: Sized {
+    /// What the grammar accepts, as a refusal names it.
+    const EXPECTED: &'static str;
+
+    /// Returns the value `text` states, or `None` where the grammar refuses it.
+    fn parse(text: &str) -> Option<Self>;
+}
+
+impl Word for Platform {
+    const EXPECTED: &'static str = "`aarch64-linux`, `x86_64-linux` or `aarch64-darwin`";
+
+    fn parse(text: &str) -> Option<Platform> {
+        [Platform::Aarch64Linux, Platform::X86_64Linux, Platform::Aarch64Darwin]
+            .into_iter()
+            .find(|platform| platform.as_str() == text)
+    }
+}
+
+impl Word for Mode {
+    const EXPECTED: &'static str = "`read` or `write`";
+
+    fn parse(text: &str) -> Option<Mode> {
+        match text {
+            "read" => Some(Mode::Read),
+            "write" => Some(Mode::Write),
+            _ => None,
         }
     }
 }
 
-/// [`Access`] as the file states it: `public`, an address, or `@` and a domain.
-#[derive(Deserialize)]
-#[serde(try_from = "String")]
-struct StatedAccess(Access);
+impl Word for Use {
+    const EXPECTED: &'static str = "`produce`, `read`, `watch` or `consume`";
 
-impl TryFrom<String> for StatedAccess {
-    type Error = String;
-
-    fn try_from(text: String) -> Result<StatedAccess, String> {
-        let access = match text.split_once('@') {
-            None if text == "public" => Access::Public,
-            Some(("", domain)) if !domain.is_empty() => Access::Domain(domain.into()),
-            Some((local, domain)) if !local.is_empty() && !domain.is_empty() => {
-                Access::Address(text)
-            }
-            _ => {
-                return Err(format!(
-                    "expected `public`, an address or `@` and a domain, found `{text}`"
-                ));
-            }
-        };
-        Ok(StatedAccess(access))
+    fn parse(text: &str) -> Option<Use> {
+        [Use::Produce, Use::Read, Use::Watch, Use::Consume]
+            .into_iter()
+            .find(|how| how.to_string() == text)
     }
 }
 
-/// Reads a [`Platform`] by its name in nix.
-fn platform<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Platform, D::Error> {
-    const PLATFORMS: [Platform; 3] = [
-        Platform::Aarch64Linux,
-        Platform::X86_64Linux,
-        Platform::Aarch64Darwin,
-    ];
-    let name = String::deserialize(deserializer)?;
-    PLATFORMS
-        .into_iter()
-        .find(|platform| platform.as_str() == name)
-        .ok_or_else(|| {
-            de::Error::custom(format!(
-                "expected `aarch64-linux`, `x86_64-linux` or `aarch64-darwin`, found `{name}`"
-            ))
+impl Word for Keep {
+    const EXPECTED: &'static str = "`every`, `newest` or a period, as `30 days`";
+
+    fn parse(text: &str) -> Option<Keep> {
+        match text {
+            "every" => Some(Keep::Every),
+            "newest" => Some(Keep::Newest),
+            _ => {
+                let period = text.parse::<Span>().ok()?;
+                let seconds = period.to_duration(SpanRelativeTo::days_are_24_hours()).ok()?;
+                u64::try_from(seconds.as_secs()).ok().filter(|&seconds| seconds > 0).map(Keep::Period)
+            }
+        }
+    }
+}
+
+impl Word for Access {
+    const EXPECTED: &'static str = "`public`, an address, or `@` and a domain";
+
+    fn parse(text: &str) -> Option<Access> {
+        match text.split_once('@') {
+            None => (text == "public").then_some(Access::Public),
+            Some((_, "")) => None,
+            Some(("", domain)) => Some(Access::Domain(domain.to_owned())),
+            Some(_) => Some(Access::Address(text.to_owned())),
+        }
+    }
+}
+
+impl Word for ByteSize {
+    const EXPECTED: &'static str = "a size, as `64 MiB`";
+
+    fn parse(text: &str) -> Option<ByteSize> {
+        text.parse().ok()
+    }
+}
+
+/// A [`Word`], read from a string.
+struct Text<T>(T);
+
+impl<'de, T: Word> Deserialize<'de> for Text<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Text<T>, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        T::parse(&text).map(Text).ok_or_else(|| {
+            de::Error::custom(format!("expected {}, found `{text}`", T::EXPECTED))
         })
+    }
+}
+
+/// Reads a [`Word`].
+fn word<'de, D: Deserializer<'de>, T: Word>(deserializer: D) -> Result<T, D::Error> {
+    Text::deserialize(deserializer).map(|Text(value)| value)
+}
+
+/// Reads a list of [`Word`]s.
+fn words<'de, D: Deserializer<'de>, T: Word>(deserializer: D) -> Result<Vec<T>, D::Error> {
+    let words = Vec::<Text<T>>::deserialize(deserializer)?;
+    Ok(words.into_iter().map(|Text(value)| value).collect())
+}
+
+/// Reads a component's `memory`: a size, in bytes.
+fn memory<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    let size: ByteSize = word(deserializer)?;
+    Ok(size.as_u64())
 }
 
 /// Reads a host's `machine`: one provider, and its settings.
@@ -377,50 +609,74 @@ fn machine<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Machine>
     }
 }
 
-/// Reads a component's `hosts`: a list of hosts, or `operator`.
-fn hosts<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Hosts, D::Error> {
-    struct HostsVisitor;
-
-    impl<'de> Visitor<'de> for HostsVisitor {
-        type Value = Hosts;
-
-        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("a list of hosts or `operator`")
-        }
-
-        fn visit_str<E: de::Error>(self, text: &str) -> Result<Hosts, E> {
-            match text {
-                "operator" => Ok(Hosts::Operator),
-                _ => Err(E::invalid_value(de::Unexpected::Str(text), &self)),
-            }
-        }
-
-        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Hosts, A::Error> {
-            let mut hosts = Vec::new();
-            while let Some(host) = seq.next_element()? {
-                hosts.push(host);
-            }
-            Ok(Hosts::Named(hosts))
-        }
+/// Reads a component's `grants`.
+fn grants<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Grants, D::Error> {
+    /// [`Grants`] as the file states them.
+    #[derive(Default, Deserialize)]
+    #[serde(default, deny_unknown_fields)]
+    struct Table {
+        filesystem: BTreeMap<String, Text<Mode>>,
+        state: bool,
+        sockets: SocketsTable,
+        http: Vec<String>,
+        proc: Vec<String>,
+        key: bool,
+        topics: BTreeMap<String, Vec<Text<Use>>>,
+        containers: BTreeMap<String, Text<Mode>>,
     }
 
-    deserializer.deserialize_any(HostsVisitor)
+    /// [`Sockets`] as the file states them.
+    #[derive(Default, Deserialize)]
+    #[serde(default, deny_unknown_fields)]
+    struct SocketsTable {
+        listen: Vec<u16>,
+        connect: Vec<String>,
+    }
+
+    let modes = |modes: BTreeMap<String, Text<Mode>>| -> BTreeMap<String, Mode> {
+        modes.into_iter().map(|(name, Text(mode))| (name, mode)).collect()
+    };
+    let Table { filesystem, state, sockets, http, proc, key, topics, containers } =
+        Table::deserialize(deserializer)?;
+    Ok(Grants {
+        filesystem: modes(filesystem),
+        state,
+        sockets: Sockets { listen: sockets.listen, connect: sockets.connect },
+        http,
+        proc,
+        key,
+        topics: topics
+            .into_iter()
+            .map(|(topic, uses)| (topic, uses.into_iter().map(|Text(how)| how).collect()))
+            .collect(),
+        containers: modes(containers),
+    })
 }
 
-/// Reads a component's `memory`: a size, as `64 MiB`.
-fn memory<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
-    let text = String::deserialize(deserializer)?;
-    let size: ByteSize = text
-        .parse()
-        .map_err(|_| de::Error::custom(format!("expected a size, as `64 MiB`, found `{text}`")))?;
-    Ok(Some(size.as_u64()))
+/// Reads a component's `topics`: each topic it produces, and what the topic keeps.
+fn topics<'de, D: Deserializer<'de>>(deserializer: D) -> Result<BTreeMap<String, Keep>, D::Error> {
+    /// A topic as the file states it.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Topic {
+        keep: Text<Keep>,
+    }
+
+    let topics = BTreeMap::<String, Topic>::deserialize(deserializer)?;
+    Ok(topics.into_iter().map(|(topic, Topic { keep: Text(keep) })| (topic, keep)).collect())
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
+    use expect_test::expect;
+    use locket::interface::{HTTP_HANDLER, KEYVALUE_STORE, KEYVALUE_WATCHER, MESSAGING_PRODUCER};
+
     use super::*;
 
-    const EXAMPLE: &str = r#"
+    /// `locket.toml` as the design states it.
+    const LOCKET: &str = r#"
         name = "home"
 
         [hosts.exeter]
@@ -433,150 +689,385 @@ mod tests {
 
         [components.log]
         hosts = ["exeter"]
-        grants = { state = true }
-
-        [components.cloudflare]
-        hosts = "operator"
-        secrets = ["token"]
 
         [components.site]
         source = "site"
         hosts = ["exeter"]
         names = ["example.org"]
-        access = ["public", "alice@example.org", "@example.com"]
-        memory = "64 MiB"
+        access = ["public"]
         settings = { greeting = "hello" }
-        [components.site.grants]
+        secrets = ["token"]
+    "#;
+
+    /// `component.toml` as the design states it.
+    const COMPONENT: &str = r#"
+        memory = "64 MiB"
+
+        [grants]
         filesystem = { "/var/lib/site" = "read" }
+        state = true
         sockets = { listen = [8080], connect = ["127.0.0.1:5432"] }
         http = ["api.example.org"]
         proc = ["git"]
         key = true
+        topics = { "verify:proof" = ["read", "watch"], "verify:request" = ["produce"] }
+        containers = { "verify:proofs" = "read" }
+
+        [topics."verify:request"]
+        keep = "30 days"
     "#;
+
+    /// The `component.toml` of `site` in the declaration of the tests: it produces, reads and
+    /// watches a topic of its own.
+    const SITE: &str = r#"
+        memory = "64 MiB"
+
+        [grants]
+        topics = { "site:visit@1" = ["produce", "read", "watch"] }
+
+        [topics."site:visit@1"]
+        keep = "30 days"
+    "#;
+
+    const THIRTY_DAYS: u64 = 30 * 24 * 60 * 60;
 
     fn name(text: &str) -> Name {
         text.parse().expect("a name")
     }
 
-    fn refusal(text: &str) -> String {
-        Manifest::parse(text).expect_err("a refusal").to_string()
+    fn manifest() -> Manifest {
+        Manifest::parse(LOCKET).expect("the locket's file")
+    }
+
+    /// What `log` and `site` state: `log` the native world, `site` [`SITE`].
+    fn stated() -> BTreeMap<String, Stated> {
+        let requirements = |text: &str| Requirements::parse(text).expect("a component's file");
+        let site = World {
+            imports: vec![KEYVALUE_STORE.into(), MESSAGING_PRODUCER.into()],
+            exports: vec![HTTP_HANDLER.into(), KEYVALUE_WATCHER.into()],
+        };
+        let log = Stated { world: native::log(), requirements: requirements("memory = \"1 GiB\"") };
+        let site = Stated { world: site, requirements: requirements(SITE) };
+        [("log".to_owned(), log), ("site".to_owned(), site)].into()
+    }
+
+    /// `site`'s secret `token`, sealed to `exeter`.
+    fn sealed() -> Sealed {
+        let token = BTreeMap::from([("exeter".to_owned(), vec![7])]);
+        Sealed::from([(("site".to_owned(), "token".to_owned()), token)])
+    }
+
+    /// `site`'s blob, as built.
+    const SITE_BLOB: Object = Object { hash: locket::Hash([4; 32]), size: 4 };
+
+    /// What the command and a build add to [`LOCKET`]: a key for each host, `exeter`'s system,
+    /// `site`'s blob and an issuer's key.
+    fn built() -> Built {
+        Built {
+            serial: 1,
+            hosts: BTreeMap::from([("exeter".to_owned(), [1; 32]), ("laptop".to_owned(), [2; 32])]),
+            systems: BTreeMap::from([("exeter".to_owned(), system())]),
+            sources: BTreeMap::from([("site".to_owned(), SITE_BLOB)]),
+            issuer: vec![[3; 32]],
+        }
+    }
+
+    fn system() -> nix::StorePath {
+        nix::StorePath("/nix/store/00000000000000000000000000000000-system".into())
+    }
+
+    fn refusal(
+        manifest: &Manifest,
+        components: &BTreeMap<String, Stated>,
+        sealed: &Sealed,
+        built: &Built,
+    ) -> Error {
+        declare(manifest, components, sealed, built).expect_err("a refusal")
     }
 
     #[test]
-    fn example_parses_in_full() {
-        let manifest = Manifest::parse(EXAMPLE).expect("the example");
-        let exeter = &manifest.hosts[&name("exeter")];
-        assert_eq!(exeter.platform, Platform::Aarch64Linux);
-        assert_eq!(
-            exeter.modules.as_deref(),
-            Some(&["base".into(), "mail-server".into()][..])
-        );
-        let machine = exeter.machine.as_ref().expect("a machine");
-        assert_eq!(machine.provider, "google-cloud");
-        assert_eq!(machine.settings["type"], "c4a-standard-1");
-        let laptop = &manifest.hosts[&name("laptop")];
-        assert_eq!(
-            (laptop.modules.as_ref(), laptop.machine.as_ref()),
-            (None, None)
-        );
-
-        let log = &manifest.components[&name("log")];
-        assert_eq!(log.hosts, Hosts::Named(vec!["exeter".into()]));
-        assert_eq!(
-            log.grants,
-            Grants {
-                state: true,
-                ..Grants::default()
-            }
-        );
-        assert_eq!(log.memory, MEMORY);
-
-        let site = &manifest.components[&name("site")];
-        assert_eq!(site.source.as_deref(), Some("site"));
-        assert_eq!(
-            site.access,
-            [
-                Access::Public,
-                Access::Address("alice@example.org".into()),
-                Access::Domain("example.com".into()),
+    fn locket_toml_parses_to_what_it_states() {
+        let manifest = manifest();
+        assert_eq!((&manifest.name, &manifest.issuer), (&name("home"), &None));
+        let machine = Machine {
+            provider: "google-cloud".into(),
+            settings: [
+                ("zone".into(), "australia-southeast1-b".into()),
+                ("type".into(), "c4a-standard-1".into()),
             ]
-        );
-        assert_eq!(site.memory, 64 << 20);
-        assert_eq!(site.grants.filesystem["/var/lib/site"], Mode::Read);
-        assert_eq!(site.grants.sockets.listen, [8080]);
-        assert_eq!(site.grants.sockets.connect, ["127.0.0.1:5432"]);
-        assert!(site.grants.key && !site.grants.state);
-
-        let operator: Vec<_> = manifest.operator().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(operator, ["cloudflare"]);
-        assert_eq!(
-            manifest.components[&name("cloudflare")].secrets,
-            [name("token")]
-        );
+            .into(),
+        };
+        let exeter = Host {
+            platform: Platform::Aarch64Linux,
+            modules: Some(vec!["base".into(), "mail-server".into()]),
+            machine: Some(machine),
+        };
+        let laptop = Host { platform: Platform::Aarch64Darwin, modules: None, machine: None };
+        assert_eq!(manifest.hosts, BTreeMap::from([(name("exeter"), exeter), (name("laptop"), laptop)]));
+        let log = Component {
+            source: None,
+            hosts: vec![name("exeter")],
+            names: Vec::new(),
+            access: Vec::new(),
+            settings: BTreeMap::new(),
+            secrets: Vec::new(),
+        };
+        let site = Component {
+            source: Some("site".into()),
+            hosts: vec![name("exeter")],
+            names: vec!["example.org".into()],
+            access: vec![Access::Public],
+            settings: [("greeting".into(), "hello".into())].into(),
+            secrets: vec!["token".into()],
+        };
+        assert_eq!(manifest.components, BTreeMap::from([(name("log"), log), (name("site"), site)]));
     }
 
     #[test]
-    fn refusal_names_the_key_and_what_it_expects() {
-        let cases = [
-            (
-                "name = \"home\"\n[hosts.exeter]\nplatform = \"arm\"",
-                "invalid `hosts.exeter.platform`: expected `aarch64-linux`, `x86_64-linux` or \
-                 `aarch64-darwin`, found `arm`",
-            ),
-            (
-                "name = \"home\"\n[components.a]\nhosts = \"everywhere\"",
-                "invalid `components.a.hosts`: invalid value: string \"everywhere\", expected a \
-                 list of hosts or `operator`",
-            ),
-            (
-                "name = \"home\"\n[components.a]\nhosts = []\naccess = [\"anyone\"]",
-                "invalid `components.a.access[0]`: expected `public`, an address or `@` and a \
-                 domain, found `anyone`",
-            ),
-            (
-                "name = \"home\"\n[components.a]\nhosts = []\nmemory = \"lots\"",
-                "invalid `components.a.memory`: expected a size, as `64 MiB`, found `lots`",
-            ),
-            (
-                "name = \"home\"\n[components.a]\nhosts = []\nsettings = { token = \"x\" }\n\
-                 secrets = [\"token\"]",
-                "invalid `components.a`: `token` is both a setting and a secret",
-            ),
-            (
-                "name = \"home\"\n[hosts.a]\nplatform = \"x86_64-linux\"\n\
-                 machine = { one = {}, two = {} }",
-                "invalid `hosts.a.machine`: expected one provider and its settings",
-            ),
+    fn component_toml_parses_to_what_it_states() {
+        let uses = |uses: &[Use]| uses.iter().copied().collect::<BTreeSet<Use>>();
+        let grants = Grants {
+            filesystem: [("/var/lib/site".into(), Mode::Read)].into(),
+            state: true,
+            sockets: Sockets { listen: vec![8080], connect: vec!["127.0.0.1:5432".into()] },
+            http: vec!["api.example.org".into()],
+            proc: vec!["git".into()],
+            key: true,
+            topics: [
+                ("verify:proof".into(), uses(&[Use::Read, Use::Watch])),
+                ("verify:request".into(), uses(&[Use::Produce])),
+            ]
+            .into(),
+            containers: [("verify:proofs".into(), Mode::Read)].into(),
+        };
+        let requirements = Requirements {
+            memory: 64 << 20,
+            grants,
+            topics: [("verify:request".into(), Keep::Period(THIRTY_DAYS))].into(),
+        };
+        assert_eq!(Requirements::parse(COMPONENT), Ok(requirements));
+    }
+
+    #[test]
+    fn access_is_public_an_address_or_a_domain() {
+        let text = "name = \"home\"\n[components.a]\nhosts = []\n\
+                    access = [\"public\", \"alice@example.org\", \"@example.com\"]";
+        let manifest = Manifest::parse(text).expect("the locket's file");
+        let access = [
+            Access::Public,
+            Access::Address("alice@example.org".into()),
+            Access::Domain("example.com".into()),
         ];
-        for (text, expected) in cases {
-            assert_eq!(refusal(text), expected);
+        assert_eq!(manifest.components[&name("a")].access, access);
+    }
+
+    #[test]
+    fn a_key_the_file_does_not_know_is_refused_with_its_path() {
+        let host = Manifest::parse("name = \"home\"\n[hosts.exeter]\nplatform = \"aarch64-linux\"\nsize = 1");
+        let grant = Requirements::parse("memory = \"1 MiB\"\n[grants]\ndisk = 1");
+        for (refused, key) in [(host.map(drop), "hosts.exeter"), (grant.map(drop), "grants")] {
+            match refused {
+                Err(Error::Value { key: path, message }) => assert!(
+                    path.starts_with(key) && message.starts_with("unknown field `"),
+                    "{path}: {message}"
+                ),
+                other => panic!("{other:?}"),
+            }
         }
     }
 
     #[test]
-    fn unknown_keys_and_names_out_of_grammar_are_refused() {
-        let unknown = refusal("name = \"home\"\n[hosts.a]\nplatform = \"x86_64-linux\"\nsize = 1");
-        assert!(unknown.starts_with("invalid `hosts.a"), "{unknown}");
-        assert!(unknown.contains("unknown field `size`"), "{unknown}");
-        let top = refusal("[hosts.a]\nplatform = \"x86_64-linux\"");
-        assert_eq!(top, "invalid `locket.toml`: missing field `name`");
-        let label = refusal("name = \"home\"\n[hosts.Exeter]\nplatform = \"x86_64-linux\"");
-        assert!(
-            label.starts_with("invalid `hosts.Exeter`: invalid `Exeter`"),
-            "{label}"
+    fn a_refused_value_is_reported_with_its_key() {
+        let keep = Requirements::parse("memory = \"1 MiB\"\n[topics.visit]\nkeep = \"often\"");
+        let expected = "expected `every`, `newest` or a period, as `30 days`, found `often`";
+        assert_eq!(
+            keep,
+            Err(Error::Value { key: "topics.visit.keep".into(), message: expected.into() })
         );
-        let setting = refusal(
-            "name = \"home\"\n[hosts.a]\nplatform = \"x86_64-linux\"\n\
-                               machine = { p = { disk = 50 } }",
-        );
-        assert!(
-            setting.starts_with("invalid `hosts.a.machine.p.disk`: invalid type"),
-            "{setting}"
-        );
+        let unnamed = Manifest::parse("[hosts]");
+        let message = "missing field `name`".into();
+        assert_eq!(unnamed, Err(Error::Value { key: Manifest::FILE.into(), message }));
     }
 
     #[test]
-    fn syntax_error_names_its_line() {
-        assert!(refusal("name = \"home\"\n[hosts\n").starts_with("invalid TOML at line 2: "));
+    fn the_declaration_holds_what_the_files_state_and_locket_s_own_topics() {
+        let declared =
+            declare(&manifest(), &stated(), &sealed(), &built()).expect("the declaration");
+        assert_eq!(declared.locket, "home");
+        assert_eq!(declared.serial, 1);
+        assert_eq!(declared.issuer, None);
+        let laptop = declaration::Host {
+            id: [2; 32],
+            platform: Platform::Aarch64Darwin,
+            system: None,
+            machine: None,
+        };
+        assert_eq!(declared.hosts["laptop"], laptop);
+        assert_eq!(declared.hosts["exeter"].id, [1; 32]);
+        assert_eq!(declared.hosts["exeter"].system, Some(system()));
+        assert_eq!(declared.components["log"].source, Source::Native);
+        let site = &declared.components["site"];
+        assert_eq!(site.source, Source::Blob(SITE_BLOB));
+        assert_eq!(site.hosts, ["exeter"]);
+        assert_eq!(site.memory, 64 << 20);
+        let settings = BTreeMap::from([
+            ("greeting".to_owned(), Setting::Value("hello".into())),
+            ("token".to_owned(), Setting::Sealed(BTreeMap::from([("exeter".to_owned(), vec![7])]))),
+        ]);
+        assert_eq!(site.settings, settings);
+        let topics: BTreeMap<String, Keep> = locket::keep()
+            .into_iter()
+            .map(|(topic, keep)| (topic.to_owned(), keep))
+            .chain([("site:visit@1".to_owned(), Keep::Period(THIRTY_DAYS))])
+            .collect();
+        assert_eq!(declared.topics, topics);
+    }
+
+    #[test]
+    fn a_component_with_no_world_or_requirements_is_refused() {
+        let mut components = stated();
+        components.remove("log");
+        assert_eq!(refusal(&manifest(), &components, &sealed(), &built()),Error::Unstated("log".into()));
+    }
+
+    #[test]
+    fn a_host_the_locket_does_not_state_is_refused() {
+        let mut manifest = manifest();
+        manifest.components.get_mut(&name("log")).expect("log").hosts.push(name("bath"));
+        let problem = Problem::UnknownHost { component: "log".into(), host: "bath".into() };
+        assert_eq!(refusal(&manifest, &stated(), &sealed(), &built()),Error::Problem(problem));
+    }
+
+    #[test]
+    fn a_topic_granted_that_no_component_and_not_locket_states_is_refused() {
+        let mut components = stated();
+        let site = &mut components.get_mut("site").expect("site").requirements.grants;
+        site.topics.insert("site:other@1".into(), [Use::Read].into());
+        let problem = Problem::UnknownTopic { component: "site".into(), topic: "site:other@1".into() };
+        assert_eq!(refusal(&manifest(), &components, &sealed(), &built()),Error::Problem(problem));
+    }
+
+    #[test]
+    fn a_topic_stated_twice_is_refused() {
+        let mut components = stated();
+        let log = &mut components.get_mut("log").expect("log").requirements.topics;
+        log.insert("site:visit@1".into(), Keep::Newest);
+        let twice = Error::StatedTwice("site:visit@1".into());
+        assert_eq!(refusal(&manifest(), &components, &sealed(), &built()),twice);
+        let (own, keep) = locket::keep()[0];
+        let mut components = stated();
+        let site = &mut components.get_mut("site").expect("site").requirements.topics;
+        site.insert(own.into(), keep);
+        let twice = Error::StatedTwice(own.into());
+        assert_eq!(refusal(&manifest(), &components, &sealed(), &built()),twice);
+    }
+
+    #[test]
+    fn a_name_two_components_serve_is_refused() {
+        let mut manifest = manifest();
+        let log = manifest.components.get_mut(&name("log")).expect("log");
+        log.names.push("example.org".into());
+        let problem = Problem::NamedTwice("example.org".into());
+        assert_eq!(refusal(&manifest, &stated(), &sealed(), &built()),Error::Problem(problem));
+    }
+
+    #[test]
+    fn a_secret_not_sealed_to_each_host_of_its_component_is_refused() {
+        let unsealed = Error::Unsealed {
+            component: "site".into(),
+            secret: "token".into(),
+            host: "exeter".into(),
+        };
+        assert_eq!(refusal(&manifest(), &stated(), &Sealed::new(), &built()), unsealed);
+    }
+
+    #[test]
+    fn a_secret_that_is_also_a_setting_is_refused() {
+        let mut manifest = manifest();
+        let site = manifest.components.get_mut(&name("site")).expect("site");
+        site.settings.insert("token".into(), "plain".into());
+        let both = Error::SettingAndSecret { component: "site".into(), setting: "token".into() };
+        assert_eq!(refusal(&manifest, &stated(), &sealed(), &built()),both);
+    }
+
+    #[test]
+    fn what_a_build_lacks_is_refused() {
+        let mut lacking = built();
+        lacking.hosts.remove("laptop");
+        let unkeyed = Error::Unkeyed("laptop".into());
+        assert_eq!(refusal(&manifest(), &stated(), &sealed(), &lacking), unkeyed);
+        let mut lacking = built();
+        lacking.systems.clear();
+        let unbuilt = Error::NoSystem("exeter".into());
+        assert_eq!(refusal(&manifest(), &stated(), &sealed(), &lacking), unbuilt);
+        let mut lacking = built();
+        lacking.sources.clear();
+        let unbuilt = Error::NoSource("site".into());
+        assert_eq!(refusal(&manifest(), &stated(), &sealed(), &lacking), unbuilt);
+    }
+
+    #[test]
+    fn the_issuer_is_a_component_of_the_locket_with_the_keys_built() {
+        let mut manifest = manifest();
+        manifest.issuer = Some(name("site"));
+        let declared =
+            declare(&manifest, &stated(), &sealed(), &built()).expect("the declaration");
+        let issuer = Issuer { component: "site".into(), keys: vec![[3; 32]] };
+        assert_eq!(declared.issuer, Some(issuer));
+        manifest.issuer = Some(name("authentication"));
+        let unknown = Error::UnknownIssuer("authentication".into());
+        assert_eq!(refusal(&manifest, &stated(), &sealed(), &built()), unknown);
+    }
+
+    #[test]
+    fn a_build_is_each_system_each_webassembly_source_and_the_names_at_the_edge() {
+        let mut components = stated();
+        components.get_mut("site").expect("site").world.imports.push(HTTP_HANDLER.into());
+        let build = Build {
+            systems: BTreeMap::from([("exeter".to_owned(), vec!["base".into(), "mail-server".into()])]),
+            sources: BTreeMap::from([("site".to_owned(), Some("site".into()))]),
+            names: vec!["example.org".into()],
+            edge: vec!["exeter".into()],
+        };
+        assert_eq!(Build::of(&manifest(), &components), Ok(build));
+        let no_edge = Build::of(&manifest(), &stated()).expect("the build");
+        assert_eq!(no_edge.edge, Vec::<String>::new());
+    }
+
+    #[test]
+    fn what_a_person_reads_of_a_refusal() {
+        let platform = "name = \"home\"\n[hosts.exeter]\nplatform = \"arm\"";
+        let errors = [
+            Error::Syntax { line: 2, message: "invalid table header".into() },
+            Manifest::parse(platform).expect_err("a refusal"),
+            Error::Unstated("site".into()),
+            Error::StatedTwice("site:visit@1".into()),
+            Error::SettingAndSecret { component: "site".into(), setting: "token".into() },
+            Error::Unsealed {
+                component: "site".into(),
+                secret: "token".into(),
+                host: "exeter".into(),
+            },
+            Error::Unkeyed("laptop".into()),
+            Error::NoSystem("exeter".into()),
+            Error::NoSource("site".into()),
+            Error::UnknownIssuer("authentication".into()),
+            Error::Problem(Problem::UnknownHost { component: "log".into(), host: "bath".into() }),
+        ];
+        let read: String = errors.iter().map(|error| format!("{error}\n")).collect();
+        expect![[r#"
+            invalid TOML at line 2: invalid table header
+            invalid `hosts.exeter.platform`: expected `aarch64-linux`, `x86_64-linux` or `aarch64-darwin`, found `arm`
+            `site` states no world or requirements
+            the topic `site:visit@1` is stated twice
+            `site` states `token` as a setting and as a secret
+            `site`'s secret `token` is not sealed to `exeter`
+            `laptop` has no key
+            `exeter` has modules and no built system
+            `site` has no built source
+            the issuer `authentication` is no component
+            `log` runs on `bath`, which is no host
+        "#]]
+        .assert_eq(&read);
     }
 }
