@@ -20,19 +20,16 @@ bip39.workspace = true
 blake3 = { workspace = true, features = ["zeroize"] }
 ed25519-dalek.workspace = true
 p256.workspace = true
-fs-err.workspace = true
 getrandom.workspace = true
 hex.workspace = true
 iroh-base.workspace = true
+# The times of a token's claims, in RFC 3339.
+jiff.workspace = true
 postcard.workspace = true
-# A file written whole as a copy of another: a clone where the filesystem clones files.
-reflink-copy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # `Name` and `UserName` through their `Display` and `FromStr`.
 serde_with.workspace = true
-# The temporary file a file is written in before it is renamed to its path.
-tempfile.workspace = true
 thiserror.workspace = true
 zeroize.workspace = true
 
@@ -40,6 +37,14 @@ zeroize.workspace = true
 # state inside `aes-siv` are cleared on drop.
 aes.workspace = true
 cmac.workspace = true
+
+# Files: a seed's, a credential's, and those `file` writes, which a component does not touch.
+[target.'cfg(unix)'.dependencies]
+fs-err.workspace = true
+# A file written whole as a copy of another: a clone where the filesystem clones files.
+reflink-copy.workspace = true
+# The temporary file a file is written in before it is renamed to its path.
+tempfile.workspace = true
 
 [dev-dependencies]
 # `to_allocvec`: the bare encoding of a value a test compares.

@@ -1,0 +1,13 @@
+package locket:nix-darwin-component;
+
+world nix-darwin {
+    import locket:declaration/reader@1.0.0;
+    import locket:run/reader@1.0.0;
+    import locket:switch/reader@1.0.0;
+    import locket:switch/producer@1.0.0;
+    import locket:blob/client@1.0.0;
+    import locket:proc/proc@1.0.0;
+    import wasi:config/store@0.2.0-rc.1;
+    import wasi:clocks/monotonic-clock@0.3.2;
+    export wasi:cli/run@0.3.2;
+}

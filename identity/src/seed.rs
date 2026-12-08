@@ -1,6 +1,7 @@
 //! [`Seed`] and the keys it derives.
 
 use std::fmt;
+#[cfg(unix)]
 use std::io::Write as _;
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
@@ -10,9 +11,10 @@ use iroh_base::{EndpointId, SecretKey, Signature};
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result, Words};
+#[cfg(unix)]
 use crate::file;
 use crate::id::{self, Id};
-use crate::level::{Host, Level, Locket, Parent, Root, Unit};
+use crate::level::{Component, Host, Level, Locket, Parent, Root};
 use crate::name::Name;
 use crate::sealed::Sealed;
 
@@ -70,6 +72,31 @@ impl<L: Level> Seed<L> {
             path: None,
             level: PhantomData,
         }
+    }
+
+    /// Returns the seed whose 32 bytes `text` writes as 64 hex characters, around which
+    /// whitespace is ignored.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::{Component, Root, Seed};
+    ///
+    /// let host = Seed::<Root>::generate().child(&"dev".parse()?).child(&"dev-3".parse()?);
+    /// let component = host.component(&"runner".parse()?);
+    /// let read = Seed::<Component>::from_hex(&component.to_hex())?;
+    /// assert_eq!(read.id(), component.id());
+    /// assert!(Seed::<Component>::from_hex("07").is_err());
+    /// # Ok::<(), identity::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Hex`] if `text` is not 64 hex characters.
+    pub fn from_hex(text: &str) -> Result<Self> {
+        let mut bytes = Zeroizing::new([0; 32]);
+        hex::decode_to_slice(text.trim_ascii(), bytes.as_mut_slice()).map_err(|_| Error::Hex)?;
+        Ok(Seed::new(bytes))
     }
 
     /// Returns the seed's bytes.
@@ -230,7 +257,8 @@ impl Seed<Locket> {
 
 // Every key, id and sealed value derives from these bytes.
 
-/// The BLAKE3 `derive_key` context of a unit's seed, which its host derives by the unit's name.
+/// The BLAKE3 `derive_key` context of a component's seed, which its host derives by the
+/// component's name.
 const UNIT: &str = "locket 2026-12-04 unit seed";
 
 /// The BLAKE3 `derive_key` context of a secret a host derives by name.
@@ -247,27 +275,38 @@ const SSH_HOST_KEY: &str = "locket 2026-12-04 ssh host key";
 
 /// The BLAKE3 `derive_key` context of the SSH user key a host authorizes.
 const SSH_USER_KEY: &str = "locket 2026-12-04 ssh user key";
+
+impl Seed<Component> {
+    /// Returns the seed's 32 bytes as 64 lowercase hex characters: the setting a host's kernel
+    /// hands the component, which [`Seed::from_hex`] reads.
+    #[must_use]
+    pub fn to_hex(&self) -> Zeroizing<String> {
+        Zeroizing::new(hex::encode(self.bytes.as_slice()))
+    }
+}
+
 impl Seed<Host> {
-    /// Derives the seed of the unit named `name`, a systemd service of this host.
+    /// Derives the seed of the component named `name`, which this host runs.
     ///
-    /// The unit's seed is BLAKE3 `derive_key` under its own context of the host seed's 32 bytes
-    /// followed by the name, so `deploy` computes a unit's id from the root seed as it computes
-    /// the host's, and the unit, holding its own seed alone, derives nothing of its host's.
+    /// The component's seed is BLAKE3 `derive_key` under its own context of the host seed's 32
+    /// bytes followed by the name, so `deploy` computes a component's id from the root seed as it
+    /// computes the host's, and the component, holding its own seed alone, derives nothing of its
+    /// host's.
     ///
     /// # Examples
     ///
     /// ```
-    /// use identity::{Root, Seed, Unit};
+    /// use identity::{Root, Seed, Component};
     ///
     /// let host = Seed::<Root>::generate().child(&"dev".parse()?).child(&"dev-3".parse()?);
-    /// let runner: Seed<Unit> = host.unit(&"runner".parse()?);
-    /// assert_eq!(runner.id(), host.unit(&"runner".parse()?).id());
-    /// assert_ne!(runner.id(), host.unit(&"gateway".parse()?).id());
+    /// let runner: Seed<Component> = host.component(&"runner".parse()?);
+    /// assert_eq!(runner.id(), host.component(&"runner".parse()?).id());
+    /// assert_ne!(runner.id(), host.component(&"gateway".parse()?).id());
     /// # Ok::<(), identity::Error>(())
     /// ```
     #[must_use]
-    pub fn unit(&self, name: &Name) -> Seed<Unit> {
-        Seed::new(self.derived(UNIT, name.as_str()))
+    pub fn component(&self, name: &Name) -> Seed<Component> {
+        Seed::new(self.derived(COMPONENT, name.as_str()))
     }
 
     /// Returns the ed25519 host key the host's sshd presents.
@@ -410,6 +449,7 @@ impl Seed<Root> {
     /// # Panics
     ///
     /// Panics when the operating system's random source fails.
+    #[cfg(unix)]
     pub fn create_new(path: impl AsRef<Path>) -> Result<Self> {
         let seed = Self::generate();
         seed.write_new(path)?;
@@ -437,6 +477,7 @@ impl Seed<Root> {
     ///
     /// [`Error::Io`] if the file cannot be written, of kind
     /// [`AlreadyExists`](std::io::ErrorKind::AlreadyExists) if a file exists at `path`.
+    #[cfg(unix)]
     pub fn write_new(&self, path: impl AsRef<Path>) -> Result<()> {
         let mut text = Zeroizing::new([b'\n'; 65]);
         hex::encode_to_slice(self.as_bytes(), &mut text[..64])
@@ -548,18 +589,18 @@ impl Seed<Root> {
     /// # Errors
     ///
     /// [`Error::Io`] if the file cannot be read, and [`Error::Seed`] if it does not hold a seed.
+    #[cfg(unix)]
     pub fn read(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
         let contents = Zeroizing::new(fs_err::read(path)?);
-        let mut bytes = Zeroizing::new([0; 32]);
-        hex::decode_to_slice(contents.trim_ascii(), bytes.as_mut_slice()).map_err(|_| {
-            Error::Seed {
-                path: path.to_owned(),
-            }
-        })?;
+        let invalid = || Error::Seed {
+            path: path.to_owned(),
+        };
+        let text = std::str::from_utf8(&contents).map_err(|_| invalid())?;
+        let seed = Seed::from_hex(text).map_err(|_| invalid())?;
         Ok(Seed {
             path: Some(path.to_owned()),
-            ..Seed::new(bytes)
+            ..seed
         })
     }
 }
@@ -602,7 +643,7 @@ mod tests {
         text.parse().expect("a DNS label")
     }
 
-    // Computed with Python's `blake3` and `cryptography`; pins the locket's, host's and unit's
+    // Computed with Python's `blake3` and `cryptography`; pins the locket's, host's and component's
     // seed contexts and their endpoint key contexts.
     #[test]
     fn derivation_matches_the_known_answer() {
@@ -617,7 +658,7 @@ mod tests {
             "6f0d4018220de03bbe8c000c77140421d03098d1b7aab9039b92fccbbf136ac1"
         );
         assert_eq!(
-            host.unit(&name("runner")).id().to_string(),
+            host.component(&name("runner")).id().to_string(),
             "d1d6f88725faddd36bfb746c44a553c6b3efe0de78add93003cde3c0171b365e"
         );
     }
@@ -800,10 +841,10 @@ mod tests {
             prop_assert_eq!(keys.iter().collect::<BTreeSet<_>>().len(), keys.len());
         }
 
-        // A host's units each have their own endpoint, apart from the host's: the unit's seed
-        // derives under a context of its own.
+        // A host's components each have their own endpoint, apart from the host's: the
+        // component's seed derives under a context of its own.
         #[test]
-        fn derivation_separates_a_hosts_units(
+        fn derivation_separates_a_hosts_components(
             seed in any::<[u8; 32]>(),
             a in fixture::name(),
             b in fixture::name(),
@@ -812,8 +853,8 @@ mod tests {
             let host = fixture::seed::<Host>(seed);
             let ids: [PublicKey; 3] = [
                 host.endpoint_key().public(),
-                host.unit(&a).endpoint_key().public(),
-                host.unit(&b).endpoint_key().public(),
+                host.component(&a).endpoint_key().public(),
+                host.component(&b).endpoint_key().public(),
             ];
             prop_assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), ids.len());
         }

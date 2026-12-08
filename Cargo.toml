@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["identity", "locket", "macros", "kernel", "components/*", "bin/locket", "tests"]
+members = ["identity", "locket", "macros", "world", "manifest", "kernel", "nix-store", "provider", "components/*", "bin/locket", "tests"]
 # What `cargo check` and `cargo test` build with no target named: the native crates. A component
 # builds with `--target wasm32-wasip3`.
-default-members = ["identity", "locket", "macros", "kernel", "bin/locket", "tests"]
+default-members = ["identity", "locket", "macros", "world", "manifest", "kernel", "nix-store", "provider", "bin/locket", "tests"]
 
 [workspace.package]
 edition = "2024"
@@ -38,7 +38,11 @@ all = { level = "warn", priority = -1 }
 identity = { path = "identity" }
 locket = { path = "locket" }
 macros = { path = "macros", package = "locket-macros" }
+world = { path = "world", package = "locket-world" }
+manifest = { path = "manifest", package = "locket-manifest" }
 kernel = { path = "kernel" }
+nix-store = { path = "nix-store" }
+provider = { path = "provider", package = "locket-provider" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -50,6 +54,10 @@ postcard = { version = "1", default-features = false, features = ["alloc"] }
 postcard-schema = { version = "0.2.6", features = ["derive", "use-std"] }
 # `locket.toml` and a component's settings.
 toml = "1.2.1"
+# The key of a refused value of `locket.toml`.
+serde_path_to_error = "0.1.20"
+# A component's `memory`, as `64 MiB`.
+bytesize = "2.7"
 thiserror = "2"
 anyhow = "1"
 fs-err = "3"
@@ -57,6 +65,8 @@ hex = "0.4"
 base64 = "0.23"
 getrandom = "0.4"
 blake3 = "1"
+# The SHA-256 of a NAR, which nix names a store path's content by.
+sha2 = "0.11"
 # A blob's outboard, and the verified ranges it is read and added in.
 bao-tree = { version = "0.17", default-features = false }
 bytes = "1"
@@ -108,6 +118,8 @@ wasmtime-wasi-http = { version = "=51.0.0", default-features = false, features =
 ] }
 wasmtime-wasi-config = "=51.0.0"
 wasmparser = "0.264"
+# A component's randomness: `wasmtime-wasi`'s generators, seeded where a test seeds them.
+rand = { version = "0.10", default-features = false, features = ["std_rng"] }
 tokio = { version = "1", default-features = false }
 tokio-util = { version = "0.7", features = ["io", "io-util"] }
 # The wire between kernels.
@@ -120,10 +132,29 @@ http = "1"
 http-body = "1"
 http-body-util = "0.1"
 hyper = { version = "1.13", default-features = false }
+# `TokioIo`: tokio's I/O traits as hyper's.
+hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"] }
+url = "2.5"
+# A certificate's validity.
+x509-parser = { version = "0.18", default-features = false }
 rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 instant-acme = { version = "0.8.6", default-features = false }
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem", "crypto"] }
+# A DNS name in Punycode (RFC 5891).
+idna = "1"
+# The JWT a Google service account's key signs (RS256), and the key's PEM.
+ring = "0.17"
+rustls-pki-types = { version = "1.12", features = ["std"] }
+
+# A machine's disk: its image decompressed, its partition table and ESP, and the archive
+# Compute Engine imports it from.
+ruzstd = "0.9"
+gpt = "4.1"
+fatfs = { version = "0.3.6", default-features = false, features = ["std", "alloc"] }
+fscommon = "0.1.1"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+tar = { version = "0.4", default-features = false }
 
 # The log's store.
 redb = "4.6"

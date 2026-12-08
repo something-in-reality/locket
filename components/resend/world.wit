@@ -1,0 +1,7 @@
+package locket:resend-component;
+
+world resend {
+    import wasi:http/client@0.3.2;
+    import wasi:config/store@0.2.0-rc.1;
+    export locket:mail/handler@1.0.0;
+}

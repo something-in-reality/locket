@@ -15,4 +15,9 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 locket.workspace = true
-serde.workspace = true
+bao-tree.workspace = true
+blake3 = { workspace = true, features = ["wasm32_simd"] }
+getrandom.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

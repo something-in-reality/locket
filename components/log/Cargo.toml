@@ -16,3 +16,12 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 locket.workspace = true
 serde.workspace = true
+redb.workspace = true
+blake3.workspace = true
+thiserror.workspace = true
+futures.workspace = true
+wit-bindgen.workspace = true
+wasip3.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

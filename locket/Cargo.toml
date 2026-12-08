@@ -12,6 +12,8 @@ workspace = true
 
 [dependencies]
 macros.workspace = true
+world.workspace = true
+futures.workspace = true
 serde.workspace = true
 postcard.workspace = true
 postcard-schema.workspace = true

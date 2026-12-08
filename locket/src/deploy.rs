@@ -4,7 +4,8 @@
 //! the resources stated for it ([`provider`](crate::provider)):
 //!
 //! 1. [`Evaluate`](Request::Evaluate): the declaration, and the machines to make.
-//! 2. [`Resources`](Request::Resources): given the machines as made, the records and buckets.
+//! 2. [`Resources`](Request::Resources): given the machines as made and what the hosts require,
+//!    the records and buckets.
 //! 3. [`Publish`](Request::Publish): the declaration, on its topic.
 //!
 //! `deploy` orchestrates no build and no switch: `nix`, `nixos` and every kernel follow the
@@ -30,6 +31,8 @@ pub enum Request {
     Resources {
         /// The declaration an [`Evaluate`](Request::Evaluate) returned.
         declaration: Box<Declaration>,
+        /// What each host requires, as the same [`Evaluate`](Request::Evaluate) returned.
+        requirements: BTreeMap<String, Requirements>,
         /// Each machine as its provider made it, with its addresses.
         machines: Vec<Machine>,
     },
@@ -51,6 +54,8 @@ pub enum Response {
         declaration: Box<Declaration>,
         /// The machines stated, by the component that provides each.
         machines: BTreeMap<String, Vec<Machine>>,
+        /// What each host's modules require of the accounts, by host.
+        requirements: BTreeMap<String, Requirements>,
     },
     /// What the declaration needs of the accounts.
     Resources {
@@ -61,4 +66,15 @@ pub enum Response {
     },
     /// The offset the declaration was published at.
     Published(u64),
+}
+
+/// What a host's modules require of the accounts, beside its machine.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct Requirements {
+    /// The DNS names that resolve to the host's addresses.
+    pub names: Vec<String>,
+    /// The DNS records it needs beside those.
+    pub records: Vec<Record>,
+    /// The buckets it writes, by the component that provides each.
+    pub buckets: BTreeMap<String, Vec<Bucket>>,
 }

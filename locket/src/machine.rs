@@ -28,6 +28,18 @@ pub struct Machine {
     pub credential: Vec<u8>,
     /// The addresses the account assigned it. Empty in what is stated.
     pub addresses: Vec<String>,
+    /// The ports its firewall admits from anywhere: those its modules open, and each its
+    /// components' grants listen on.
+    pub ports: Ports,
+}
+
+/// The ports a machine admits from anywhere, by protocol.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct Ports {
+    /// The TCP ports.
+    pub tcp: Vec<u16>,
+    /// The UDP ports.
+    pub udp: Vec<u16>,
 }
 
 impl Resource for Machine {

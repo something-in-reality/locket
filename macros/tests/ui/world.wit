@@ -1,0 +1,7 @@
+package test:ui;
+
+world ui {
+    export test:asker/handler@1.0.0;
+    import test:echo/client@1.0.0;
+    import test:notes/consumer@1.0.0;
+}

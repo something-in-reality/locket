@@ -8,7 +8,7 @@ use iroh_base::{EndpointId, Signature};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::level::{Host, Level, Locket, Unit};
+use crate::level::{Host, Level, Locket, Component};
 
 /// The prefix of every admission message, so the locket key's signature over an endpoint id
 /// signs nothing else.
@@ -23,7 +23,7 @@ pub(crate) fn admission(endpoint: &EndpointId) -> Vec<u8> {
 /// The public half of a [`Seed<L>`](crate::Seed): its endpoint id, typed by level.
 ///
 /// Created by [`Seed::id`](crate::Seed::id). `Display`, `FromStr` and serde use the endpoint id's
-/// forms, so an `Id<L>` and an [`EndpointId`] encode alike. Only a host's and a unit's ids
+/// forms, so an `Id<L>` and an [`EndpointId`] encode alike. Only a host's and a component's ids
 /// convert into an [`EndpointId`]: the locket and the root bind no endpoint.
 ///
 /// # Examples
@@ -92,9 +92,9 @@ impl From<Id<Host>> for EndpointId {
     }
 }
 
-/// Returns the endpoint id the unit binds.
-impl From<Id<Unit>> for EndpointId {
-    fn from(id: Id<Unit>) -> Self {
+/// Returns the endpoint id the component binds.
+impl From<Id<Component>> for EndpointId {
+    fn from(id: Id<Component>) -> Self {
         id.endpoint_id
     }
 }

@@ -51,6 +51,21 @@ pub use macros::component;
 pub use postcard_schema::Schema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+pub use world::Interface;
+
+pub use runtime::{config, proc};
+
+mod runtime;
+
+#[doc(hidden)]
+pub mod __private {
+    #[cfg(target_arch = "wasm32")]
+    pub use wasip3;
+    pub use wit_bindgen;
+
+    pub use crate::__generate as generate;
+    pub use crate::runtime::{consumed, consumer, handle, handled, run, types, unimported};
+}
 
 pub mod blob;
 pub mod bucket;
@@ -88,6 +103,60 @@ pub enum Principal {
     Person(String),
     /// Nobody known.
     Anonymous,
+}
+
+impl fmt::Display for Principal {
+    /// Writes the principal as the header [`PRINCIPAL`] carries it: `component:log@exeter`,
+    /// `host:exeter`, `operator`, `person:alice@example.org`, `anonymous`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Principal::Component(placement) => {
+                write!(f, "component:{}@{}", placement.component, placement.host)
+            }
+            Principal::Host(host) => write!(f, "host:{host}"),
+            Principal::Operator => f.write_str("operator"),
+            Principal::Person(address) => write!(f, "person:{address}"),
+            Principal::Anonymous => f.write_str("anonymous"),
+        }
+    }
+}
+
+impl FromStr for Principal {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<Principal> {
+        let invalid = || Error::Reject(format!("invalid principal `{s}`"));
+        Ok(match s.split_once(':') {
+            None if s == "operator" => Principal::Operator,
+            None if s == "anonymous" => Principal::Anonymous,
+            Some(("host", host)) => Principal::Host(host.into()),
+            Some(("person", address)) => Principal::Person(address.into()),
+            Some(("component", placement)) => {
+                let (component, host) = placement.split_once('@').ok_or_else(invalid)?;
+                Principal::Component(Placement { component: component.into(), host: host.into() })
+            }
+            _ => return Err(invalid()),
+        })
+    }
+}
+
+/// The header of a `wasi:http` request that names its principal. The kernel sets it on every
+/// request it delivers, and removes any the request arrived with.
+pub const PRINCIPAL: &str = "locket-principal";
+
+/// The cookie a browser carries a person's token in. `authentication` sets it, and
+/// `reverse-proxy` sends it on as the request's `authorization: Bearer` header.
+pub const SESSION: &str = "locket-session";
+
+/// The settings the kernel gives every component beside its own, through `wasi:config`.
+pub mod setting {
+    /// The name of the host the component runs on.
+    pub const HOST: &str = "host";
+    /// The locket's name.
+    pub const LOCKET: &str = "locket";
+    /// The key the component's host derives for it, as 64 hexadecimal digits: set where the
+    /// component is granted `key`.
+    pub const KEY: &str = "key";
 }
 
 /// A component on one of its hosts.
@@ -201,46 +270,25 @@ pub struct Blob {
     pub media_type: String,
 }
 
-/// One of the five interfaces of a package.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
-pub enum Interface {
-    /// Sends the package's requests.
-    Client,
-    /// Handles the package's requests.
-    Handler,
-    /// Publishes the topic.
-    Producer,
-    /// Reads and watches the topic.
-    Reader,
-    /// Takes each event of the topic.
-    Consumer,
-}
-
-impl Interface {
-    /// Returns the interface's name in a world.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Interface::Client => "client",
-            Interface::Handler => "handler",
-            Interface::Producer => "producer",
-            Interface::Reader => "reader",
-            Interface::Consumer => "consumer",
-        }
-    }
-}
-
-impl fmt::Display for Interface {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
 /// The imports of a world, typed.
 ///
 /// A component's `WORLD` implements it over the component's imports, and a kernel implements it
 /// for the principal it is. Only [`send_bytes`](Client::send_bytes) is required.
+///
+/// A provided method sends on one import: [`send`](Client::send) on the `client` of the request's
+/// package; [`publish`](Client::publish), [`publish_if`](Client::publish_if) and
+/// [`remove`](Client::remove) on the `producer` of the event's topic; [`get`](Client::get),
+/// [`list`](Client::list), [`range`](Client::range) and [`watch`](Client::watch) on its `reader`;
+/// [`poll`](Client::poll) and [`commit`](Client::commit) on its `consumer`. Where
+/// [`IMPORTS`](Client::IMPORTS) does not list that import, the method fails to build: its
+/// assertion is evaluated as the method is compiled for the type, so `cargo build` reports it and
+/// `cargo check` does not.
 #[allow(async_fn_in_trait, reason = "a component's futures stay on its one thread")]
 pub trait Client {
+    /// The imports the client sends on, each a package by name and major version and one of its
+    /// interfaces; `None` where it sends on any, as a kernel does.
+    const IMPORTS: Option<&'static [(&'static str, Interface)]> = None;
+
     /// Sends `request` on the import `interface` of `package`, and returns the response's bytes.
     ///
     /// `package` is named with its major version, as [`Request::PACKAGE`] and [`Event::TOPIC`]
@@ -254,6 +302,12 @@ pub trait Client {
 
     /// Sends `request` to the component that handles its package.
     async fn send<R: Request>(&self, request: &R) -> Result<R::Response> {
+        const {
+            assert!(
+                imports(Self::IMPORTS, R::PACKAGE, Interface::Client),
+                "the world does not import the `client` of the request's package"
+            )
+        };
         decode(&self.send_bytes(R::PACKAGE, Interface::Client, encode(request)).await?)
     }
 
@@ -273,6 +327,12 @@ pub trait Client {
         event: &E,
         expected: log::Expected,
     ) -> Result<Result<u64, log::Conflict>> {
+        const {
+            assert!(
+                imports(Self::IMPORTS, E::TOPIC, Interface::Producer),
+                "the world does not import the `producer` of the event's topic"
+            )
+        };
         let request = log::Request::Append {
             topic: E::TOPIC.into(),
             key: encode(&event.key()),
@@ -285,6 +345,12 @@ pub trait Client {
 
     /// Removes `key` from `E`'s topic: publishes an event with no value, and returns its offset.
     async fn remove<E: Event>(&self, key: &E::Key) -> Result<u64> {
+        const {
+            assert!(
+                imports(Self::IMPORTS, E::TOPIC, Interface::Producer),
+                "the world does not import the `producer` of the event's topic"
+            )
+        };
         let request = log::Request::Append {
             topic: E::TOPIC.into(),
             key: encode(key),
@@ -298,6 +364,12 @@ pub trait Client {
 
     /// Returns the newest event of `key`, or `None` where the key holds none.
     async fn get<E: Event>(&self, key: &E::Key) -> Result<Option<Record<E>>> {
+        const {
+            assert!(
+                imports(Self::IMPORTS, E::TOPIC, Interface::Reader),
+                "the world does not import the `reader` of the event's topic"
+            )
+        };
         let request = log::Request::Get { topic: E::TOPIC.into(), key: encode(key) };
         match self.log(E::TOPIC, Interface::Reader, &request).await? {
             log::Response::Record(record) => record.map(log::Record::decode).transpose(),
@@ -308,6 +380,12 @@ pub trait Client {
     /// Returns the newest event of each key that holds one, in the order of the keys' encodings:
     /// at most `limit`, after the key `after`.
     async fn list<E: Event>(&self, after: Option<&E::Key>, limit: u32) -> Result<Vec<Record<E>>> {
+        const {
+            assert!(
+                imports(Self::IMPORTS, E::TOPIC, Interface::Reader),
+                "the world does not import the `reader` of the event's topic"
+            )
+        };
         let request =
             log::Request::List { topic: E::TOPIC.into(), after: after.map(encode), limit };
         log::records(self.log(E::TOPIC, Interface::Reader, &request).await?)
@@ -316,6 +394,12 @@ pub trait Client {
     /// Returns the topic's events in the order of their offsets: at most `limit`, after the
     /// offset `after`. Returns none where the topic holds no later event.
     async fn range<E: Event>(&self, after: Option<u64>, limit: u32) -> Result<Vec<Record<E>>> {
+        const {
+            assert!(
+                imports(Self::IMPORTS, E::TOPIC, Interface::Reader),
+                "the world does not import the `reader` of the event's topic"
+            )
+        };
         let request =
             log::Request::Range { topic: E::TOPIC.into(), after, limit, wait: false };
         log::records(self.log(E::TOPIC, Interface::Reader, &request).await?)
@@ -324,6 +408,12 @@ pub trait Client {
     /// Returns the topic's events after the offset `after` as [`range`](Client::range) does,
     /// waiting for the next where the topic holds no later event.
     async fn watch<E: Event>(&self, after: Option<u64>, limit: u32) -> Result<Vec<Record<E>>> {
+        const {
+            assert!(
+                imports(Self::IMPORTS, E::TOPIC, Interface::Reader),
+                "the world does not import the `reader` of the event's topic"
+            )
+        };
         let request = log::Request::Range { topic: E::TOPIC.into(), after, limit, wait: true };
         log::records(self.log(E::TOPIC, Interface::Reader, &request).await?)
     }
@@ -334,6 +424,12 @@ pub trait Client {
     /// [`component!`] calls it for each topic a world consumes, and hands each event to the
     /// function the topic is routed to.
     async fn poll<E: Event>(&self, limit: u32) -> Result<Vec<Record<E>>> {
+        const {
+            assert!(
+                imports(Self::IMPORTS, E::TOPIC, Interface::Consumer),
+                "the world does not import the `consumer` of the event's topic"
+            )
+        };
         let request = log::Request::Poll { topic: E::TOPIC.into(), limit };
         log::records(self.log(E::TOPIC, Interface::Consumer, &request).await?)
     }
@@ -341,6 +437,12 @@ pub trait Client {
     /// Commits the event at `offset` for the sender's consumer group with the `result` of
     /// handling it.
     async fn commit<E: Event>(&self, offset: u64, result: Result<()>) -> Result<()> {
+        const {
+            assert!(
+                imports(Self::IMPORTS, E::TOPIC, Interface::Consumer),
+                "the world does not import the `consumer` of the event's topic"
+            )
+        };
         let request = log::Request::Commit { topic: E::TOPIC.into(), offset, result };
         match self.log(E::TOPIC, Interface::Consumer, &request).await? {
             log::Response::Committed => Ok(()),
@@ -358,6 +460,26 @@ pub trait Client {
     ) -> Result<log::Response> {
         decode(&self.send_bytes(topic, interface, encode(request)).await?)
     }
+}
+
+/// Returns whether `imports` lists the import `interface` of `package`, or is `None`.
+const fn imports(
+    imports: Option<&[(&str, Interface)]>,
+    package: &str,
+    interface: Interface,
+) -> bool {
+    let Some(imports) = imports else {
+        return true;
+    };
+    let mut i = 0;
+    while i < imports.len() {
+        let (name, of) = imports[i];
+        if of as u8 == interface as u8 && runtime::str_eq(name, package) {
+            return true;
+        }
+        i += 1;
+    }
+    false
 }
 
 /// Returns `value`'s postcard.

@@ -1,0 +1,34 @@
+[package]
+name = "nix-store"
+description = "The nix daemon's worker protocol, NARs and closures, over any pair of byte streams"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+locket.workspace = true
+# The worker protocol's streams, which `proc` adapts the component model's streams to.
+futures.workspace = true
+# `proc`'s task that reads the daemon's standard error.
+wit-bindgen.workspace = true
+# The SHA-256 of a NAR, which nix checks a path by.
+sha2.workspace = true
+# The BLAKE3 of a NAR, which names its blob.
+blake3.workspace = true
+# The daemon's spelling of a NAR hash.
+hex.workspace = true
+# Strips the ANSI styling nix writes into its messages.
+anstream.workspace = true
+thiserror.workspace = true
+
+# `reconcile`'s clocks.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasip3.workspace = true
+
+[dev-dependencies]
+futures = { workspace = true, features = ["executor"] }

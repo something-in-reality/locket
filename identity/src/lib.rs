@@ -1,14 +1,14 @@
-//! The locket's root of trust: the seed hierarchy, sealing, admission signatures, the boot
-//! [`Credential`], the persisted [`Format`], atomic file writes ([`file`](mod@file)), and an
-//! error's chain on one line ([`Report`]).
+//! The locket's root of trust: the seed hierarchy, sealing, admission signatures, PASETO tokens
+//! ([`paseto`]), the boot [`Credential`], the persisted [`Format`], atomic file writes
+//! ([`file`](mod@file), on Unix), and an error's chain on one line ([`Report`]).
 //!
 //! One root [`Seed`] derives every persistent key, level by level, each child by [`Name`]:
 //!
 //! ```text
-//! Seed<Root>           the key
-//! └─ Seed<Locket>      by the locket's name
-//!    └─ Seed<Host>     by the host's name
-//!       └─ Seed<Unit>  by the unit's name
+//! Seed<Root>                the key
+//! └─ Seed<Locket>           by the locket's name
+//!    └─ Seed<Host>          by the host's name
+//!       └─ Seed<Component>  by the component's name
 //! ```
 //!
 //! Every seed has an ed25519 endpoint key, whose public half is its [`Id`], and an AES-256-SIV
@@ -19,21 +19,21 @@
 //!
 //! No key is generated on a host and none is copied between hosts. A principal on a host holds
 //! one [`Credential`]: its seed, the locket's name and id, the store hosts' ids when it was
-//! placed, and the relay. A NixOS host holds a `Credential<Host>`, and derives each of its units'
-//! `Credential<Unit>` from it ([`Credential::unit`]); a Mac holds the root and derives its own.
+//! placed, and the relay. A NixOS host holds a `Credential<Host>`, and derives each of its
+//! components' seeds from it ([`Seed::component`]); a Mac holds the root and derives its own.
 //!
 //! # Derivation
 //!
 //! Each derivation is BLAKE3 `derive_key`, by name, under a fixed context string that says
 //! `locket`, a date and its purpose. A seed's id is the public half of its endpoint key, so a
-//! renamed host, unit or locket is another one, created anew.
+//! renamed host, component or locket is another one, created anew.
 //!
 //! # The credential
 //!
 //! | Principal | Holds | Kept current by |
 //! |---|---|---|
 //! | NixOS host | `/boot/locket`, a `Credential<Host>` | `deploy` |
-//! | Unit | Its `Credential<Unit>`, the systemd credential `locket` of its service | Its host, from its own |
+//! | Component | Nothing: its host's kernel derives its seed and hands it the seed as a setting | |
 //! | Mac | Nothing: it derives its own from the key | |
 //!
 //! # Examples
@@ -58,12 +58,14 @@
 mod credential;
 mod encoding;
 mod error;
+#[cfg(unix)]
 pub mod file;
 #[cfg(test)]
 mod fixture;
 mod id;
 mod level;
 mod name;
+pub mod paseto;
 mod report;
 mod sealed;
 mod seed;
@@ -74,7 +76,7 @@ pub use encoding::Format;
 pub use error::{Error, Result, Words};
 pub use id::Id;
 pub use iroh_base::{EndpointId, RelayUrl, SecretKey, Signature};
-pub use level::{Host, Level, Locket, Parent, Root, Unit};
+pub use level::{Component, Host, Level, Locket, Parent, Root};
 pub use name::{Name, UserName};
 pub use report::Report;
 pub use sealed::Sealed;

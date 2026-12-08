@@ -15,4 +15,5 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 locket.workspace = true
-serde.workspace = true
+nix-store.workspace = true
+futures.workspace = true

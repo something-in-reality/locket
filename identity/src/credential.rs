@@ -1,6 +1,7 @@
 //! [`Credential`], a principal's identity on its host.
 
 use std::borrow::Cow;
+#[cfg(unix)]
 use std::path::Path;
 
 use iroh_base::RelayUrl;
@@ -10,18 +11,18 @@ use zeroize::Zeroizing;
 use crate::encoding::Format;
 use crate::error::{Error, Result};
 use crate::id::Id;
-use crate::level::{Host, Level, Locket, Root, Unit};
+use crate::level::{Component, Host, Level, Locket, Root};
 use crate::name::Name;
 use crate::seed::Seed;
 
-/// A principal's identity on its host: a host's, `Credential<Host>`, or a unit's,
-/// `Credential<Unit>`.
+/// A principal's identity on its host: a host's, `Credential<Host>`, or a component's,
+/// `Credential<Component>`.
 ///
 /// A credential holds what a principal needs before it can read the log: its seed, the names of
 /// its locket and host, the locket's id, the ids of the store hosts, which serve the log, when it
 /// was placed, and the relay. Only the root seed mints a host's, and only a host's derives a
-/// unit's ([`Credential::unit`]). A principal whose credential's store hosts have all left the
-/// log's store hosts finds no log until it is placed again.
+/// component's ([`Credential::component`]). A principal whose credential's store hosts have all
+/// left the log's store hosts finds no log until it is placed again.
 ///
 /// A credential is trusted as read, as an SSH host key is: whoever can write a host's ESP holds
 /// that host.
@@ -29,7 +30,7 @@ use crate::seed::Seed;
 /// # Examples
 ///
 /// ```
-/// use identity::{Credential, Host, Names, Root, Seed, Unit};
+/// use identity::{Credential, Host, Names, Root, Seed, Component};
 ///
 /// let root = Seed::<Root>::generate();
 /// let locket = root.child(&"dev".parse()?);
@@ -41,9 +42,10 @@ use crate::seed::Seed;
 /// assert_eq!(read.locket(), locket.id());
 /// assert_eq!(read.stores(), [locket.child(&"dev-3".parse()?).id()]);
 ///
-/// let runner = credential.unit(&"runner".parse()?);
-/// let read = Credential::<Unit>::try_from(runner.to_bytes().as_slice())?;
-/// assert_eq!(read.seed().id(), locket.child(&"dev-3".parse()?).unit(&"runner".parse()?).id());
+/// let runner = credential.component(&"runner".parse()?);
+/// let read = Credential::<Component>::try_from(runner.to_bytes().as_slice())?;
+/// let expected = locket.child(&"dev-3".parse()?).component(&"runner".parse()?);
+/// assert_eq!(read.seed().id(), expected.id());
 /// assert_eq!(read.stores(), credential.stores());
 /// # Ok::<(), identity::Error>(())
 /// ```
@@ -103,6 +105,7 @@ impl<L: Level> Credential<L> {
     /// # Errors
     ///
     /// [`Error::Io`] if the file cannot be read, and the errors of [`Credential::try_from`].
+    #[cfg(unix)]
     pub fn read(path: impl AsRef<Path>) -> Result<Self> {
         let bytes = Zeroizing::new(fs_err::read(path.as_ref())?);
         Self::try_from(bytes.as_slice())
@@ -192,7 +195,7 @@ impl<L: Level> Credential<L> {
     /// let names = Names { locket: "dev".parse()?, host: "dev-3".parse()? };
     /// let credential = Credential::new(&root, names, &[], None);
     /// let stores = [root.child(&"dev".parse()?).child(&"dev-4".parse()?).id()];
-    /// let runner = credential.unit(&"runner".parse()?).with_stores(stores.to_vec());
+    /// let runner = credential.component(&"runner".parse()?).with_stores(stores.to_vec());
     /// assert_eq!(runner.stores(), stores);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
@@ -267,8 +270,8 @@ impl Credential<Host> {
         }
     }
 
-    /// Derives the credential of this host's unit `name`: the unit's seed
-    /// ([`Seed::unit`]), with this credential's names, ids and relay.
+    /// Derives the credential of this host's component `name`: the component's seed
+    /// ([`Seed::component`]), with this credential's names, ids and relay.
     ///
     /// # Examples
     ///
@@ -278,15 +281,15 @@ impl Credential<Host> {
     /// let root = Seed::<Root>::generate();
     /// let names = Names { locket: "dev".parse()?, host: "dev-3".parse()? };
     /// let host = Credential::new(&root, names, &[], None);
-    /// let runner = host.unit(&"runner".parse()?);
-    /// assert_eq!(runner.seed().id(), host.seed().unit(&"runner".parse()?).id());
+    /// let runner = host.component(&"runner".parse()?);
+    /// assert_eq!(runner.seed().id(), host.seed().component(&"runner".parse()?).id());
     /// assert_eq!((runner.locket(), runner.stores()), (host.locket(), host.stores()));
     /// # Ok::<(), identity::Error>(())
     /// ```
     #[must_use]
-    pub fn unit(&self, name: &Name) -> Credential<Unit> {
+    pub fn component(&self, name: &Name) -> Credential<Component> {
         Credential {
-            seed: self.seed.unit(name),
+            seed: self.seed.component(name),
             contents: self.contents.clone(),
         }
     }
@@ -334,7 +337,8 @@ mod tests {
 
     // Credentials framed by hand from seeds and ids computed by independent BLAKE3 and Ed25519
     // implementations: version, level, seed, names, locket id, the store hosts' ids, relay. The
-    // host `dev-3` of `dev`, a store host, then its unit `runner`, each with a relay and without.
+    // host `dev-3` of `dev`, a store host, then its component `runner`, each with a relay and
+    // without.
     const KNOWN: [&str; 4] = [
         "0004486f73748f822e972d5a922dba6b380b09421a67a7e2be286bdb2a5c6b77de446568cd54\
          03646576056465762d33\
@@ -346,12 +350,12 @@ mod tests {
          aad8bdad1a8c1dc813bc95e5484d1922365c380e137b6f8ea2d35820fd140d9d\
          016f0d4018220de03bbe8c000c77140421d03098d1b7aab9039b92fccbbf136ac1\
          00",
-        "0004556e697430210c3ce9c53ae5d8c73b2e5b8911c48251734cc690aa9fb55a5e204ddb5cd2\
+        "0009436f6d706f6e656e7430210c3ce9c53ae5d8c73b2e5b8911c48251734cc690aa9fb55a5e204ddb5cd2\
          03646576056465762d33\
          aad8bdad1a8c1dc813bc95e5484d1922365c380e137b6f8ea2d35820fd140d9d\
          016f0d4018220de03bbe8c000c77140421d03098d1b7aab9039b92fccbbf136ac1\
          011a68747470733a2f2f72656c61792e6578616d706c652e6f72672f",
-        "0004556e697430210c3ce9c53ae5d8c73b2e5b8911c48251734cc690aa9fb55a5e204ddb5cd2\
+        "0009436f6d706f6e656e7430210c3ce9c53ae5d8c73b2e5b8911c48251734cc690aa9fb55a5e204ddb5cd2\
          03646576056465762d33\
          aad8bdad1a8c1dc813bc95e5484d1922365c380e137b6f8ea2d35820fd140d9d\
          016f0d4018220de03bbe8c000c77140421d03098d1b7aab9039b92fccbbf136ac1\
@@ -397,21 +401,21 @@ mod tests {
         }
     }
 
-    // A unit's credential is its host's with the unit's seed, and reads as a unit's alone; a
-    // host's reads as a host's alone.
+    // A component's credential is its host's with the component's seed, and reads as a
+    // component's alone; a host's reads as a host's alone.
     #[test]
-    fn unit_credential_matches_the_known_answer() {
+    fn component_credential_matches_the_known_answer() {
         let relays = [Some("https://relay.example.org"), None];
         for (relay, bytes) in relays.into_iter().zip(&KNOWN[2..]) {
             let (root, host) = known(relay);
-            let unit = host.unit(&name("runner"));
-            assert_eq!(hex::encode(&*unit.to_bytes()), *bytes);
+            let component = host.component(&name("runner"));
+            assert_eq!(hex::encode(&*component.to_bytes()), *bytes);
             let bytes = Zeroizing::new(hex::decode(bytes).expect("the vector is hex"));
-            let read = Credential::<Unit>::try_from(bytes.as_slice()).expect("the vector decodes");
+            let read = Credential::<Component>::try_from(bytes.as_slice()).expect("the vector decodes");
             let expected = root
                 .child(&name("dev"))
                 .child(&name("dev-3"))
-                .unit(&name("runner"));
+                .component(&name("runner"));
             assert_eq!(read.seed().id(), expected.id());
             assert_eq!(
                 (read.locket(), read.stores()),
@@ -419,7 +423,7 @@ mod tests {
             );
             let refused = Credential::<Host>::try_from(bytes.as_slice());
             assert!(matches!(refused, Err(Error::Level { .. })), "{refused:?}");
-            let refused = Credential::<Unit>::try_from(host.to_bytes().as_slice());
+            let refused = Credential::<Component>::try_from(host.to_bytes().as_slice());
             assert!(matches!(refused, Err(Error::Level { .. })), "{refused:?}");
         }
     }

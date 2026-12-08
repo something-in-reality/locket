@@ -1,0 +1,8 @@
+package locket:hypervisor-component;
+
+world hypervisor {
+    import wasi:filesystem/preopens@0.3.2;
+    import wasi:config/store@0.2.0-rc.1;
+    import locket:blob/client@1.0.0;
+    export locket:machine/handler@1.0.0;
+}

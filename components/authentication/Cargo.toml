@@ -15,4 +15,13 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 locket.workspace = true
-serde.workspace = true
+identity.workspace = true
+anyhow.workspace = true
+blake3.workspace = true
+hex.workspace = true
+url.workspace = true
+wasip3.workspace = true
+wit-bindgen.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+bytes.workspace = true

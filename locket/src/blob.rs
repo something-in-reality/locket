@@ -27,7 +27,7 @@ pub enum Request {
     /// Begins an upload. Gets [`Response::Upload`].
     Begin,
     /// Writes `bytes` at `offset` of an upload the sender began: at its end, or over what it
-    /// holds. Gets [`Response::Size`].
+    /// holds, which they must equal. Gets [`Response::Size`].
     Append {
         /// The upload.
         upload: u64,

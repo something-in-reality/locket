@@ -1,6 +1,6 @@
 //! The levels of the seed hierarchy as marker types, [`Level`] and [`Parent`].
 
-/// A level of the seed hierarchy: [`Root`], [`Locket`], [`Host`] or [`Unit`].
+/// A level of the seed hierarchy: [`Root`], [`Locket`], [`Host`] or [`Component`].
 ///
 /// The trait is sealed: these four types are its only implementors. A [`Seed`](crate::Seed) and an
 /// [`Id`](crate::Id) carry their level as a type parameter.
@@ -11,8 +11,8 @@ pub trait Level: private::Sealed {
 
 /// A level whose seeds derive the seeds of the next level, [`Parent::Child`].
 ///
-/// [`Host`] and [`Unit`] are not parents: a host derives its units' seeds by
-/// [`Seed::unit`](crate::Seed::unit).
+/// [`Host`] and [`Component`] are not parents: a host derives its components' seeds by
+/// [`Seed::component`](crate::Seed::component).
 ///
 /// # Examples
 ///
@@ -53,10 +53,10 @@ pub enum Locket {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Host {}
 
-/// The unit level: the seed of a systemd service of a host that joins the locket under its own
-/// key ([`Seed::unit`](crate::Seed::unit)).
+/// The component level: the seed of a component a host runs, which the host derives by the
+/// component's name ([`Seed::component`](crate::Seed::component)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Unit {}
+pub enum Component {}
 
 impl Level for Root {
     const NAME: &'static str = "Root";
@@ -70,8 +70,8 @@ impl Level for Host {
     const NAME: &'static str = "Host";
 }
 
-impl Level for Unit {
-    const NAME: &'static str = "Unit";
+impl Level for Component {
+    const NAME: &'static str = "Component";
 }
 
 // Every key, id and sealed value derives from these bytes.
@@ -111,7 +111,7 @@ pub(crate) mod private {
         const SEALING_KEY: &'static str = "locket 2026-12-04 host sealing key";
     }
 
-    impl Sealed for super::Unit {
+    impl Sealed for super::Component {
         const ENDPOINT_KEY: &'static str = "locket 2026-12-04 unit endpoint key";
         const SEALING_KEY: &'static str = "locket 2026-12-04 unit sealing key";
     }

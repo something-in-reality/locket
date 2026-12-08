@@ -1,0 +1,28 @@
+[package]
+name = "locket-provider"
+description = "What locket's providers share: the plan, JSON over wasi:http, and the disk a machine boots"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+locket.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+bytes.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+wasip3.workspace = true
+ruzstd.workspace = true
+gpt.workspace = true
+fatfs.workspace = true
+fscommon.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

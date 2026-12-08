@@ -1,0 +1,9 @@
+package locket:blob-component;
+
+world blob {
+    import wasi:clocks/system-clock@0.3.2;
+    import wasi:filesystem/preopens@0.3.2;
+    import wasi:random/random@0.3.2;
+    export locket:blob/handler@1.0.0;
+    export locket:pin/handler@1.0.0;
+}

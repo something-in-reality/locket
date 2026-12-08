@@ -52,14 +52,26 @@
   };
 
   outputs =
-    inputs@{ flake-parts, ... }:
+    inputs@{ flake-parts, self, ... }:
     flake-parts.lib.mkFlake { inherit inputs; } {
       systems = [
         "aarch64-linux"
         "x86_64-linux"
         "aarch64-darwin"
       ];
-      # What develops locket: the toolchain and the formatter.
-      imports = [ ./nix/dev.nix ];
+      # What builds, checks and develops locket, and its base image.
+      imports = [
+        ./nix/package.nix
+        ./nix/checks.nix
+        ./nix/dev.nix
+        ./nix/image.nix
+      ];
+      flake = {
+        # What a locket's files evaluate through.
+        lib = import ./nix/lib { inherit self; };
+        # A host's kernel, on NixOS and on a Mac.
+        nixosModules.default = import ./nix/modules/nixos.nix { inherit self; };
+        darwinModules.default = import ./nix/modules/darwin.nix { inherit self; };
+      };
     };
 }

@@ -1,0 +1,257 @@
+//! Google's APIs, called with the service account's access token: Compute Engine's and Cloud
+//! Storage's JSON APIs, and Cloud Storage's resumable upload.
+
+use std::cell::RefCell;
+use std::fmt;
+
+use bytes::Bytes;
+use http::{Method, StatusCode, header};
+use provider::Failure;
+use provider::http::Answer;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
+use crate::auth;
+use crate::wire::{self, AggregatedInstances, Instance, Key, Operation, Token};
+
+/// Compute Engine's API.
+const COMPUTE: &str = "https://compute.googleapis.com/compute/v1/";
+
+/// Cloud Storage's JSON API.
+pub(crate) const STORAGE: &str = "https://storage.googleapis.com/storage/v1/";
+
+/// Cloud Storage's upload API.
+const UPLOAD: &str = "https://storage.googleapis.com/upload/storage/v1/";
+
+/// The project's APIs, reached as the service account.
+pub(crate) struct Client {
+    project: String,
+    key: Key,
+    token: RefCell<Option<String>>,
+}
+
+impl fmt::Debug for Client {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Client").field("project", &self.project).finish_non_exhaustive()
+    }
+}
+
+impl Client {
+    /// Returns the client of `project` as the service account of `key`.
+    pub(crate) fn new(project: String, key: Key) -> Client {
+        Client { project, key, token: RefCell::default() }
+    }
+
+    /// Returns the project's id.
+    pub(crate) fn project(&self) -> &str {
+        &self.project
+    }
+
+    /// Returns the URL of `path` of the project in Compute Engine's API.
+    pub(crate) fn compute(&self, path: &str) -> String {
+        format!("{COMPUTE}projects/{}/{path}", self.project)
+    }
+
+    /// Returns the service account's access token, exchanged once.
+    async fn token(&self) -> Result<String, Failure> {
+        if let Some(token) = self.token.borrow().clone() {
+            return Ok(token);
+        }
+        let now = u64::try_from(wasip3::clocks::system_clock::now().seconds).unwrap_or(0);
+        let assertion = auth::assertion(&self.key, now)?;
+        let form = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("grant_type", auth::GRANT)
+            .append_pair("assertion", &assertion)
+            .finish();
+        let request = http::Request::builder()
+            .method(Method::POST)
+            .uri(&self.key.token_uri)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Bytes::from(form))
+            .map_err(|_| Failure::Refused(format!("invalid token endpoint `{}`", self.key.token_uri)))?;
+        let token: Token = provider::http::send(request).await?.success(wire::message)?.json()?;
+        *self.token.borrow_mut() = Some(token.access_token.clone());
+        Ok(token.access_token)
+    }
+
+    /// Sends `method` to `url` with `body` as JSON, and returns the answer, whatever its status.
+    async fn send(&self, method: Method, url: &str, body: Option<&Value>) -> Result<Answer, Failure> {
+        let body = body.map_or_else(Bytes::new, provider::http::json);
+        let request = provider::http::request(method, url, &self.token().await?, body)?;
+        provider::http::send(request).await
+    }
+
+    /// Sends `method` to `url` with `body` as JSON, and returns the answer.
+    ///
+    /// # Errors
+    ///
+    /// The failure an answer of an error stands for.
+    pub(crate) async fn call<T: DeserializeOwned>(&self, method: Method, url: &str, body: Option<&Value>) -> Result<T, Failure> {
+        self.send(method, url, body).await?.success(wire::message)?.json()
+    }
+
+    /// Returns the object at `url`, or `None` where it is absent.
+    pub(crate) async fn find<T: DeserializeOwned>(&self, url: &str) -> Result<Option<T>, Failure> {
+        let answer = self.send(Method::GET, url, None).await?;
+        if answer.status == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        answer.success(wire::message)?.json().map(Some)
+    }
+
+    /// Deletes `url`, which is deleted already where it is absent.
+    pub(crate) async fn remove(&self, url: &str) -> Result<(), Failure> {
+        let answer = self.send(Method::DELETE, url, None).await?;
+        if answer.status != StatusCode::NOT_FOUND {
+            answer.success(wire::message)?;
+        }
+        Ok(())
+    }
+
+    /// Sends `method` to `url` with `body`, and waits for the operation it begins to end.
+    ///
+    /// # Errors
+    ///
+    /// [`Failure::Refused`] with the errors the operation ended with.
+    pub(crate) async fn operate(&self, method: Method, url: &str, body: Option<&Value>) -> Result<(), Failure> {
+        self.done(self.call(method, url, body).await?).await
+    }
+
+    /// Deletes the Compute Engine object at `url`, waiting for its operation to end; an absent
+    /// object is deleted already.
+    pub(crate) async fn delete(&self, url: &str) -> Result<(), Failure> {
+        let answer = self.send(Method::DELETE, url, None).await?;
+        if answer.status == StatusCode::NOT_FOUND {
+            return Ok(());
+        }
+        self.done(answer.success(wire::message)?.json()?).await
+    }
+
+    /// Waits for `operation` to end, through Compute Engine's `wait` of it.
+    ///
+    /// # Errors
+    ///
+    /// [`Failure::Refused`] with the errors the operation ended with.
+    async fn done(&self, mut operation: Operation) -> Result<(), Failure> {
+        while operation.status != Operation::DONE {
+            let path = operation.self_link.split_once("/compute/v1/").map_or("", |(_, path)| path);
+            operation = self.call(Method::POST, &format!("{COMPUTE}{path}/wait"), None).await?;
+        }
+        operation.failure().map_or(Ok(()), |failure| Err(Failure::Refused(failure)))
+    }
+
+    /// Returns each object of the list at `url`, page by page: `items` of each page, read by
+    /// `page`.
+    async fn pages<P: DeserializeOwned, T>(
+        &self,
+        url: &str,
+        page: impl Fn(P) -> (Vec<T>, Option<String>),
+    ) -> Result<Vec<T>, Failure> {
+        let mut items = Vec::new();
+        let mut token: Option<String> = None;
+        loop {
+            let mut next = url::Url::parse(url).map_err(|_| Failure::Refused(format!("invalid URL `{url}`")))?;
+            if let Some(token) = &token {
+                next.query_pairs_mut().append_pair("pageToken", token);
+            }
+            let (listed, after) = page(self.call(Method::GET, next.as_str(), None).await?);
+            items.extend(listed);
+            token = after.filter(|token| !token.is_empty());
+            if token.is_none() {
+                return Ok(items);
+            }
+        }
+    }
+
+    /// Returns the project's instances, of every zone.
+    pub(crate) async fn instances(&self) -> Result<Vec<Instance>, Failure> {
+        let url = self.compute("aggregated/instances?returnPartialSuccess=true");
+        self.pages(&url, |page: AggregatedInstances| {
+            let instances = page.items.into_values().flat_map(|scope| scope.instances).collect();
+            (instances, page.next_page_token)
+        })
+        .await
+    }
+
+    /// Returns the instance `name` of `zone`.
+    pub(crate) async fn instance(&self, zone: &str, name: &str) -> Result<Instance, Failure> {
+        self.call(Method::GET, &self.compute(&format!("zones/{zone}/instances/{name}")), None).await
+    }
+
+    /// Returns the project's images.
+    pub(crate) async fn images(&self) -> Result<Vec<wire::Image>, Failure> {
+        let url = self.compute("global/images");
+        self.pages(&url, |page: wire::Images| (page.items, page.next_page_token)).await
+    }
+
+    /// Returns the project's firewall rules.
+    pub(crate) async fn firewalls(&self) -> Result<Vec<wire::Firewall>, Failure> {
+        let url = self.compute("global/firewalls");
+        self.pages(&url, |page: wire::Firewalls| (page.items, page.next_page_token)).await
+    }
+
+    /// Returns the project's buckets.
+    pub(crate) async fn buckets(&self) -> Result<Vec<wire::Bucket>, Failure> {
+        let url = format!("{STORAGE}b?project={}", self.project);
+        self.pages(&url, |page: wire::Buckets| (page.items, page.next_page_token)).await
+    }
+
+    /// Begins the resumable upload of the object `object` of the bucket `bucket`, of
+    /// `media_type`.
+    pub(crate) async fn upload(&self, bucket: &str, object: &str, media_type: &str) -> Result<Upload, Failure> {
+        let mut url = url::Url::parse(&format!("{UPLOAD}b/{bucket}/o")).expect("Cloud Storage's upload API is a URL");
+        url.query_pairs_mut().append_pair("uploadType", "resumable").append_pair("name", object);
+        let mut request = provider::http::request(Method::POST, url.as_str(), &self.token().await?, Bytes::new())?;
+        let media_type = media_type.parse().map_err(|_| Failure::Refused(format!("invalid media type `{media_type}`")))?;
+        request.headers_mut().insert("x-upload-content-type", media_type);
+        let answer = provider::http::send(request).await?.success(wire::message)?;
+        let session = answer.headers.get(header::LOCATION).and_then(|location| location.to_str().ok());
+        let session = session.ok_or_else(|| Failure::Refused(format!("{} began an upload with no session", answer.host)))?;
+        Ok(Upload { session: session.to_owned(), sent: 0 })
+    }
+}
+
+/// A resumable upload: its session, and the bytes sent of it.
+pub(crate) struct Upload {
+    session: String,
+    sent: u64,
+}
+
+impl fmt::Debug for Upload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Upload").field("sent", &self.sent).finish_non_exhaustive()
+    }
+}
+
+impl Upload {
+    /// The size every chunk of an upload but its last is a multiple of.
+    pub(crate) const QUANTUM: usize = 256 << 10;
+
+    /// Sends the upload's next `bytes`, not empty: a multiple of [`Upload::QUANTUM`] where they
+    /// are not its last, and its last where `last`.
+    pub(crate) async fn put(&mut self, bytes: Vec<u8>, last: bool) -> Result<(), Failure> {
+        let end = self.sent + bytes.len() as u64;
+        let total = if last { end.to_string() } else { "*".into() };
+        let range = format!("bytes {}-{}/{total}", self.sent, end - 1);
+        let request = http::Request::builder()
+            .method(Method::PUT)
+            .uri(&self.session)
+            .header(header::CONTENT_RANGE, range)
+            .body(Bytes::from(bytes))
+            .map_err(|_| Failure::Refused("invalid upload session".into()))?;
+        let answer = provider::http::send(request).await?;
+        let accepted = |answer: &Answer| {
+            let range = answer.headers.get(header::RANGE).and_then(|range| range.to_str().ok());
+            range == Some(format!("bytes=0-{}", end - 1).as_str())
+        };
+        match answer.status {
+            StatusCode::PERMANENT_REDIRECT if !last && accepted(&answer) => {}
+            StatusCode::PERMANENT_REDIRECT => {
+                return Err(Failure::Unanswered(format!("{} kept part of an upload's chunk", answer.host)));
+            }
+            _ => drop(answer.success(wire::message)?),
+        }
+        self.sent = end;
+        Ok(())
+    }
+}

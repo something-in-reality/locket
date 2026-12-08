@@ -15,4 +15,23 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 locket.workspace = true
-serde.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+blake3.workspace = true
+hex.workspace = true
+futures.workspace = true
+url.workspace = true
+wasip3.workspace = true
+wit-bindgen.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+bytes.workspace = true
+hyper = { workspace = true, features = ["server", "http1", "http2"] }
+hyper-util.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
+rustls.workspace = true
+tokio-rustls.workspace = true
+instant-acme = { workspace = true, features = ["ring"] }
+rcgen.workspace = true
+p256.workspace = true
+x509-parser.workspace = true

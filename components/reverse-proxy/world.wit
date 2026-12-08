@@ -1,0 +1,15 @@
+package locket:reverse-proxy-component;
+
+world reverse-proxy {
+    import wasi:http/handler@0.3.2;
+    import wasi:http/client@0.3.2;
+    import wasi:sockets/types@0.3.2;
+    import wasi:clocks/monotonic-clock@0.3.2;
+    import wasi:clocks/system-clock@0.3.2;
+    import wasi:random/random@0.3.2;
+    import wasi:config/store@0.2.0-rc.1;
+    import locket:declaration/reader@1.0.0;
+    import locket:certificate/reader@1.0.0;
+    import locket:certificate/producer@1.0.0;
+    export wasi:cli/run@0.3.2;
+}

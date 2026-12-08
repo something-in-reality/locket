@@ -1,0 +1,8 @@
+package locket:cloudflare-component;
+
+world cloudflare {
+    import wasi:http/client@0.3.2;
+    import wasi:config/store@0.2.0-rc.1;
+    export locket:dns/handler@1.0.0;
+    export locket:bucket/handler@1.0.0;
+}

@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 
+use crate::declaration::Platform;
 use crate::{Blob, Event};
 
 /// The media type of a derivation's closure: the stream `nix-store --export` writes.
@@ -31,6 +32,8 @@ pub const CLOSURE: &str = "application/vnd.locket.nix.closure";
 pub struct Derivation {
     /// Its store path: `/nix/store/<digest>-<name>.drv`.
     pub path: String,
+    /// The platform it builds on, its `system`: a builder of that platform realises it.
+    pub platform: Platform,
     /// The closure of that path, as [`EXPORT`].
     pub closure: Blob,
 }
@@ -108,16 +111,17 @@ impl Event for Run {
     }
 }
 
-/// The outcome of a host's switch. `nixos` and `nix-darwin` publish it.
+/// A host's switch to a system. `nixos` and `nix-darwin` publish it before they activate the
+/// system, and again with its outcome.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Switch {
     /// The host.
     pub host: String,
-    /// The store path of the system it switched to.
+    /// The store path of the system it switches to.
     pub system: String,
-    /// `Ok` where the host runs `system`; why it reverted to the system it ran before
-    /// otherwise.
-    pub result: Result<(), String>,
+    /// `None` while the switch is under way; `Some(Ok(()))` where the host runs `system`; why
+    /// it runs the system it ran before otherwise.
+    pub result: Option<Result<(), String>>,
 }
 
 impl Event for Switch {

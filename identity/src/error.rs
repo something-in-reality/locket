@@ -26,6 +26,11 @@ pub enum Error {
         /// The file the seed was read from.
         path: PathBuf,
     },
+    /// The text does not write a seed.
+    ///
+    /// The message does not repeat the text.
+    #[error("invalid key: expected 64 hex characters")]
+    Hex,
     /// The words are not a root key.
     #[error("invalid words for a key")]
     Words(#[from] Words),
@@ -42,7 +47,8 @@ pub enum Error {
         /// The version this locket reads.
         expected: u32,
     },
-    /// The credential is another level's: a unit's read as a host's, or a host's as a unit's.
+    /// The credential is another level's: a component's read as a host's, or a host's as a
+    /// component's.
     #[error("credential of level `{found}`, expected `{expected}`")]
     Level {
         /// The level the credential is of.

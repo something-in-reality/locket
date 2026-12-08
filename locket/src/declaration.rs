@@ -26,6 +26,9 @@ pub struct Declaration {
     pub hosts: BTreeMap<String, Host>,
     /// Each component, by name.
     pub components: BTreeMap<String, Component>,
+    /// The public keys whose tokens name a person: the key of `authentication` on each host it
+    /// runs on.
+    pub issuers: Vec<[u8; 32]>,
 }
 
 impl Event for Declaration {
@@ -129,14 +132,7 @@ pub enum Hosts {
     Operator,
 }
 
-/// One line of a world outside WASI: a package and one of its five interfaces.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
-pub struct Line {
-    /// The package, by name and major version: `locket:blob@1`.
-    pub package: String,
-    /// The interface: an export for [`Interface::Handler`], an import for the others.
-    pub interface: Interface,
-}
+pub use world::Line;
 
 /// Who may open a component's names.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
@@ -154,7 +150,10 @@ pub enum Access {
 pub enum Setting {
     /// A value.
     Value(String),
-    /// A secret, sealed to each host the component runs on, by the host's name.
+    /// A secret, sealed to each host the component runs on, by the host's name: the encoding of
+    /// `identity::Sealed`, under the host's seed, with the component's name and the setting's as
+    /// its two parts of associated data. A component of an operator's holds one, by `operator`,
+    /// sealed as to a host of that name.
     Sealed(BTreeMap<String, Vec<u8>>),
 }
 

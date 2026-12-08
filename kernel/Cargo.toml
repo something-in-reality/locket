@@ -12,29 +12,33 @@ workspace = true
 
 [features]
 # The test locket: kernels in one process on a paused clock, a seeded wire and a fake `proc`.
-test-utils = []
+test-utils = ["dep:tempfile"]
 
 [dependencies]
 identity.workspace = true
 locket.workspace = true
 serde.workspace = true
-postcard.workspace = true
 thiserror.workspace = true
 bytes.workspace = true
 futures.workspace = true
+hex.workspace = true
+blake3.workspace = true
 http.workspace = true
 http-body.workspace = true
 http-body-util.workspace = true
 tracing.workspace = true
-wasmparser.workspace = true
+# A component's randomness, seeded where a test seeds it.
+rand.workspace = true
 wasmtime.workspace = true
 wasmtime-wasi.workspace = true
 wasmtime-wasi-http.workspace = true
 wasmtime-wasi-config.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
-tokio-util.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt", "sync", "time"] }
 iroh.workspace = true
 irpc.workspace = true
+# The directories of the test locket.
+tempfile = { workspace = true, optional = true }
 
 [dev-dependencies]
-tempfile.workspace = true
+kernel = { path = ".", features = ["test-utils"] }
+tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
