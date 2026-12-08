@@ -86,7 +86,9 @@ hypervisor is a program of its own repository, `~/code/hypervisor`.
 ## The plug
 
 Everything a component asks or answers is a line of its world. A line is a WASI interface, one of
-the kernel's own, or one of five interfaces of a named package, each one function over bytes:
+the kernel's own, or one of five interfaces of a named package, each over bytes and each using
+`locket:plug/types`. `wasi:cli`, `wasi:clocks`, `wasi:random` and `locket:plug/types` are lines
+of every world, which Rust's `std` imports and no world writes.
 
 ```wit
 package <namespace>:<name>@<major>.0.0;
@@ -143,10 +145,11 @@ interface types {
   A type whose shape changes takes a new major, which is a new name.
 - The bytes are postcard of a Rust type, encoded once by the sender and decoded once by the
   receiver. The type states its name: `locket::Request` (`COMPONENT`, `Reply`) and
-  `locket::Event` (`TOPIC`, `Key`). Both ends share the crate that defines it.
+  `locket::Event` (`TOPIC`, `Key`). A package's requests are one type, an enum, and its replies
+  one. Both ends share the crate that defines it.
 - Every such type derives `postcard_schema::Schema`. The hash of its schema is pinned by a test
-  beside the type and compared by `diff` at both ends of every route: a difference is a refusal.
-  The hash is never stored.
+  beside the type, carried by every built component that names the type, and compared by `diff`
+  at both ends of every route: a difference is a refusal. The log never holds it.
 - An event with no value removes its key. A topic's newest event of a key is the key's value:
   `get` and `entries` read that table, `range` the topic's history.
 - Web requests are `wasi:http`: a component answers them by exporting `wasi:http/handler`, asks a
@@ -177,15 +180,15 @@ locket::component! {
 
 /// Mails each listing under the limit.
 async fn listed(listing: Record<Listing>) -> Result<(), Refusal> {
-    if listing.value.price < LIMIT {
-        ask(&mail::Send::to(OWNER).about(&listing.value)).await?;
+    if let Some(listing) = listing.value.filter(|listing| listing.price < LIMIT) {
+        ask(&mail::Request::send(OWNER, &listing)).await?;
     }
     Ok(())
 }
 ```
 
-`ask`, `publish` and `get` take a type and fail to compile for one whose name the world does not
-import. A component's logic is plain functions, tested on the build machine's own target;
+`ask`, `publish` and `get` take a type, and a crate that uses one whose name its world does not
+import fails to build. A handler is handed a key's removal as a record with no value. A component's logic is plain functions, tested on the build machine's own target;
 `locket::test` answers its asks.
 
 ## The kernel
