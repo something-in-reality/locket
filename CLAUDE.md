@@ -372,8 +372,9 @@ grants are the contract's.
   key; each deploy seals it to each host of the component. The kernel's settings (the locket,
   its id, the host, the component's key) and the command's (the locket's directory, the
   release's images) are stated by no file.
-- A name derives its DNS record, its certificate and its route; a listening port, its firewall
-  rule. The names point at the hosts of the components that import `wasi:http/handler`.
+- A name derives its DNS record, its certificate and its route. A port a component listens on
+  for any address derives its firewall rule; one it listens on for the loopback alone derives
+  none. The names point at the hosts of the components that import `wasi:http/handler`.
 - In the locket's files, a fact lives with its thing, a name is checked both ways, and nothing is
   defaulted.
 
