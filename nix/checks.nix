@@ -133,7 +133,7 @@
           pname = "locket-gate";
           cargoArtifacts = workspace.nativeDeps;
           nativeBuildInputs = [ pkgs.cargo-nextest ];
-          env = {
+          env = workspace.nativeEnv // {
             LOCKET_COMPONENTS = "${components}";
             LOCKET_IMAGES = "${pkgs.emptyDirectory}";
           };

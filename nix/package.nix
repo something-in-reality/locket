@@ -3,8 +3,9 @@
 #
 # - `components`: the release, every crate under components/ built for wasm32-wasip3 in release,
 #   as `<name>/component.wasm` beside `<name>/world.wit`, `<name>/deps/` and
-#   `<name>/component.toml`; its output `examples` holds the examples under examples/, which the
-#   tests load.
+#   `<name>/component.toml`.
+# - `examples`: the example components under examples/, which the tests load; none is of the
+#   release.
 # - `locket`: the `locket` command, which reads that directory from `LOCKET_COMPONENTS` and the
 #   published base images from `LOCKET_IMAGES`, both named at build time.
 # - `kernel`: the same binary with the release and no image, which a host runs, so a host's store
@@ -42,7 +43,10 @@ let
   # The names of the members under `dir`, each its directory's and its package's.
   under = dir: map (lib.removePrefix "${dir}/") (lib.filter (lib.hasPrefix "${dir}/") members);
   componentNames = under "components";
-  exampleNames = under "examples";
+  # The examples that are components, each with its `world.wit`; the others are libraries.
+  exampleNames = lib.filter (name: builtins.pathExists (../examples + "/${name}/world.wit")) (
+    under "examples"
+  );
 in
 {
   flake.components = lib.genAttrs componentNames (name: "${self}/components/${name}");
@@ -61,8 +65,9 @@ in
 
       inherit (cargo.package) version;
 
-      # The workspace's Cargo sources, its WIT, each `component.toml`, nextest's configuration, the compile-fail tests'
-      # expected messages, and the fixtures: the crate `tests` and each member's `tests/`; less the
+      # The workspace's Cargo sources, its WIT with each link of a package's `deps/`, each
+      # `component.toml`, nextest's configuration, the compile-fail tests' expected messages, and
+      # the fixtures: the crate `tests` and each member's `tests/`; less the
       # proofs and the launcher, which are not members.
       src = lib.fileset.toSource {
         root = ../.;
@@ -72,7 +77,8 @@ in
               [
                 (craneLib.fileset.commonCargoSources ../.)
                 (lib.fileset.fileFilter (
-                  file: file.hasExt "wit" || file.hasExt "stderr" || file.name == "component.toml"
+                  file:
+                  file.hasExt "wit" || file.hasExt "stderr" || file.name == "component.toml" || file.type == "symlink"
                 ) ../.)
                 ../.config
                 ../tests
@@ -103,32 +109,41 @@ in
       # The file the release build writes for the package `name`.
       built = name: "target/wasm32-wasip3/release/${lib.replaceStrings [ "-" ] [ "_" ] name}.wasm";
 
-      # The release build of the components and the examples, each package version-qualified, as
-      # `log` alone is also a crate of the registry.
-      wasm = {
-        inherit src version;
-        pname = "locket-components";
+      # The dummy source of a dependency-only build: crane's, with a test target for the crate
+      # `tests`, whose only targets are the files of its `tests/`, which crane's leaves out; and
+      # the shim `wasi`, a dependency that patches the registry's, as its source states it.
+      dummy = {
+        extraDummyScript = ''
+          mkdir -p $out/tests/tests
+          echo 'fn main() {}' > $out/tests/tests/dummy.rs
+          cp -f ${src}/shim/wasi/src/lib.rs $out/shim/wasi/src/lib.rs
+        '';
+      };
+
+      # The release build of the WebAssembly packages `names`, each version-qualified, as `log`
+      # alone is also a crate of the registry.
+      wasm = pname: names: {
+        inherit src version pname;
         strictDeps = true;
         env = wasmEnv;
         buildPhaseCargoCommand = "cargoWithProfile build --locked --target wasm32-wasip3 ${
-          lib.concatMapStringsSep " " (name: "-p ${name}@${version}") (componentNames ++ exampleNames)
+          lib.concatMapStringsSep " " (name: "-p ${name}@${version}") names
         }";
         doCheck = false;
+        doInstallCargoArtifacts = false;
       };
 
-      # `out`: each component as `<name>/component.wasm` beside `<name>/world.wit`. `examples`: each
-      # example as the release build names it, which the tests load.
+      # The dependencies of the components and the examples, as their release build compiles them.
+      wasmDeps = craneLib.buildDepsOnly (wasm "locket-wasm" (componentNames ++ exampleNames) // dummy);
+
+      # The release: each component as `<name>/component.wasm` beside its `world.wit`, `deps/` and
+      # `component.toml`.
       components = craneLib.mkCargoDerivation (
-        wasm
+        wasm "locket-components" componentNames
         // {
-          outputs = [
-            "out"
-            "examples"
-          ];
-          cargoArtifacts = craneLib.buildDepsOnly wasm;
-          doInstallCargoArtifacts = false;
+          cargoArtifacts = wasmDeps;
           installPhaseCommand = ''
-            mkdir -p $out $examples
+            mkdir -p $out
             ${lib.concatMapStrings (name: ''
               install -D -m 0444 ${built name} $out/${name}/component.wasm
               install -m 0444 components/${name}/world.wit $out/${name}/world.wit
@@ -138,8 +153,19 @@ in
                 chmod -R a-w $out/${name}/deps
               fi
             '') componentNames}
+          '';
+        }
+      );
+
+      # Each example component as its release build names it, which the tests load.
+      examples = craneLib.mkCargoDerivation (
+        wasm "locket-examples" exampleNames
+        // {
+          cargoArtifacts = wasmDeps;
+          installPhaseCommand = ''
+            mkdir -p $out
             ${lib.concatMapStrings (name: ''
-              install -m 0444 ${built name} $examples/
+              install -m 0444 ${built name} $out/
             '') exampleNames}
           '';
         }
@@ -160,9 +186,16 @@ in
         strictDeps = true;
       };
 
+      # What the native crates name at compile time: the OpenSSH `ssh` runs, one that reads nothing
+      # under /etc/ssh.
+      nativeEnv = {
+        LOCKET_OPENSSH = "${pkgs.opensshPackages.openssh}";
+      };
+
       # The native dependencies as the binary's release build, clippy and the tests compile them.
       nativeDeps = craneLib.buildDepsOnly (
         native
+        // dummy
         // {
           buildPhaseCargoCommand = ''
             cargo build --locked --release -p locket-cli
@@ -182,9 +215,12 @@ in
             inherit pname;
             cargoArtifacts = nativeDeps;
             cargoExtraArgs = "--locked -p locket-cli";
-            env = lib.mapAttrs (_: toString) env // {
-              LOCKET_VERSION = version;
-            };
+            env =
+              nativeEnv
+              // lib.mapAttrs (_: toString) env
+              // {
+                LOCKET_VERSION = version;
+              };
             doCheck = false;
             meta = {
               mainProgram = "locket";
@@ -201,8 +237,10 @@ in
         inherit
           craneLib
           native
+          nativeEnv
           nativeDeps
           components
+          examples
           componentNames
           built
           wasmEnv

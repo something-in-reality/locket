@@ -14,10 +14,7 @@
           pkgs.cargo-nextest
           pkgs.wasm-tools
         ];
-        # The OpenSSH the `ssh` crate names at compile time: one that reads nothing under /etc/ssh.
-        env = workspace.wasmEnv // {
-          LOCKET_OPENSSH = pkgs.opensshPackages.openssh;
-        };
+        env = workspace.wasmEnv // workspace.nativeEnv;
         shellHook = ''
           export LOCKET_COMPONENTS="$PWD/target/components" LOCKET_IMAGES="$PWD/target/images"
         '';
