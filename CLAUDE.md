@@ -12,8 +12,10 @@ rustdoc is the reference. This file is the design.
 ## Rules of the design
 
 1. Everything is a component. A component is its world: the interfaces it imports and exports.
-2. An interface is typed WIT. A WASI interface is used unchanged wherever one covers the need. A
-   package of locket's own exists only where none does, and is written as WASI's are.
+2. An interface is typed WIT in WASI 0.3's idiom: `async` functions, `stream` and `future`. A
+   WASI 0.3 interface is used unchanged. Where WASI has an interface only as a 0.2 draft, locket
+   writes it in 0.3's idiom under the draft's names, and takes WASI's own once it is published.
+   Where WASI has none, a package of locket's is written as WASI's are.
 3. A component is stateless. State is an event in the log or a blob. `log` and `blob` alone own
    files.
 4. A component is self-contained. A behaviour that needs two components is audited.
@@ -64,9 +66,9 @@ keeps while an event names it.
 
 ## What a world states
 
-A world is written in WASI's interfaces wherever WASI has one, so a component written against
-WASI alone runs unchanged. The kernel is the WASI host, and `log` and `blob` serve the interfaces
-of state.
+A world is written in WASI 0.3's interfaces wherever WASI has one, so a component written against
+WASI 0.3 alone runs unchanged. The kernel is the WASI host, and `log` and `blob` serve the
+interfaces of state.
 
 | A world imports | Served by | Within a grant of |
 |---|---|---|
@@ -75,9 +77,9 @@ of state.
 | `wasi:filesystem` | The kernel | Directories of the host |
 | `wasi:http/client` | The kernel | The hosts it calls |
 | `wasi:config/store` | The kernel | The component's settings |
-| `wasi:keyvalue` | `log` | The topics it reads and writes, each a bucket |
-| `wasi:messaging/producer` | `log` | The topics it publishes |
-| `wasi:blobstore` | `blob` | Containers |
+| `locket:keyvalue` | `log` | The topics it reads and writes, each a bucket |
+| `locket:messaging/producer` | `log` | The topics it publishes |
+| `locket:blobstore` | `blob` | Containers |
 | `locket:proc/proc` | `proc` | Programs |
 | `wasi:http/handler` | The component a request's name belongs to | |
 | An interface of a package | The component that exports it | |
@@ -86,13 +88,15 @@ of state.
 |---|---|
 | `wasi:cli/run` | Is run once loaded |
 | `wasi:http/handler` | Handles the requests for its names |
-| `wasi:messaging/incoming-handler` | Is handed each event of the topics it consumes, once |
-| `wasi:keyvalue/watcher` | Is told each change of the topics it watches |
+| `locket:messaging/incoming-handler` | Is handed each event of the topics it consumes, once |
+| `locket:keyvalue/watcher` | Is told each change of the topics it watches |
 | An interface of a package | Handles its requests |
 
-The versions are WASI 0.3.2 (`cli`, `clocks`, `filesystem`, `http`, `random`, `sockets`),
-`wasi:config@0.2.0-rc.1`, `wasi:keyvalue@0.2.0-draft2`, `wasi:messaging@0.2.0-draft` and
-`wasi:blobstore@0.2.0-draft`. Each moves to WASI's next as it is published.
+WASI's are 0.3.2 (`cli`, `clocks`, `filesystem`, `http`, `random`, `sockets`) and
+`wasi:config@0.2.0-rc.1`. `locket:keyvalue`, `locket:messaging` and `locket:blobstore` are WASI's
+drafts of those names written in 0.3's idiom: the drafts' interfaces, functions and types, with
+`async` functions and `stream<u8>` for content. Each gives way to WASI's own 0.3 package when one
+is published.
 
 ## Vocabulary
 
@@ -126,12 +130,12 @@ Use these words and no others for these things.
 
 | Path | Holds |
 |---|---|
-| `locket/` | The contract: its WIT under `wit/`, with WASI's packages pinned under `wit/deps`; `Declaration`, `Principal`, the events of locket's topics, the requests native components send each other; and, for a component, typed topics over `wasi:keyvalue` and `wasi:messaging` |
+| `locket/` | The contract: its WIT under `wit/`, with WASI's packages pinned under `wit/deps`; `Declaration`, `Principal`, the events of locket's topics, the requests native components send each other; and, for a component, typed topics over `locket:keyvalue` and `locket:messaging` |
 | `manifest/` | `locket.toml` as types |
 | `identity/` | The key and what derives from it: seeds, credentials, sealing, signatures, tokens |
 | `kernel/` | The kernel as a library: wasmtime, WASI under grants, the link, the wire, admission, `proc`, and the test locket behind `test-utils` |
-| `log/` | The log: its store on fjall, replication on openraft, delivery, and `wasi:keyvalue` and `wasi:messaging` over them |
-| `blob/` | The blob store on iroh-blobs, and `wasi:blobstore` over it |
+| `log/` | The log: its store on fjall, replication on openraft, delivery, and `locket:keyvalue` and `locket:messaging` over them |
+| `blob/` | The blob store on iroh-blobs, and `locket:blobstore` over it |
 | `ssh/` | The remote shell: the client session, and `sshd` per request on a host's endpoint |
 | `provider/` | What the provider components share: the plan's diff, JSON over `wasi:http`, the image |
 | `nix-store/` | What the nix components share: running nix through `proc`, and the reconcile step |
@@ -162,9 +166,10 @@ mechanisms; take no crate layout from it.
   website by its name, a consumer by its topic, a provider by its resource.
 - A grant scopes an import that names what it reaches as it runs: a directory, a port, a host, a
   program, a topic, a container. An import with no grant reaches nothing.
-- A package of locket's or an app's is functions over values, `stream`s and `future`s, with no
-  `resource`. Each returns `result<_, error>`, `error` being `retry(string)` or `reject(string)`
-  of `locket:component/types`. A request the kernel cannot deliver is answered `retry`.
+- An interface one WebAssembly component exports to another passes values, `stream`s and
+  `future`s, and no `resource`. Each of its functions returns `result<_, error>`, `error` being
+  `retry(string)` or `reject(string)` of `locket:component/types`. A request the kernel cannot
+  deliver is answered `retry`.
 - An event's value is bytes. Each of locket's topics holds postcard of one Rust type of `locket`.
   A topic's name carries its major version, a changed shape is a new name, and a test beside each
   type pins its structural hash.
@@ -238,8 +243,8 @@ host lost loses nothing, and its leader is replaced without a person.
 
 - An event is on a topic at an offset, with a key, stamped with its author and the log's time.
   A key's newest event is its value, and a removal is an event.
-- A producer appends: `wasi:keyvalue`'s `set` and `delete`, its `swap` where the append holds
-  only while the key's newest event is the one read, and `wasi:messaging`'s `send`.
+- A producer appends: `locket:keyvalue`'s `set` and `delete`, its `swap` where the append holds
+  only while the key's newest event is the one read, and `locket:messaging`'s `send`.
 - A reader opens a topic as a bucket: `get`, `exists`, `list-keys`. One that exports `watcher`
   is told each key's newest event, first as the topic stands and then as it changes, one at a
   time, and never an event a newer one has replaced.
@@ -259,7 +264,7 @@ host lost loses nothing, and its leader is replaced without a person.
 Promises: bytes are verified against their name as they move; a blob is kept exactly while the
 log names it; a transfer resumes; a store never fills its disk.
 
-- Every host holds a store (iroh-blobs), and `blob` serves `wasi:blobstore` on it. A container
+- Every host holds a store (iroh-blobs), and `blob` serves `locket:blobstore` on it. A container
   is a topic, and an object an event of it that names a blob and its size. Writing an object
   adds its content to the host's store and publishes the event; reading one streams the blob,
   pulled from a store host where this host lacks it.
@@ -364,7 +369,7 @@ component that issues tokens.
 
 An app is a component in a repository of its own, written by `locket new app`: a `world.wit` and
 a `src/lib.rs`. Its requirements are its world. A builder builds it, and the locket's files place
-it: its source, hosts, names, access, settings, grants and topics. One written against WASI alone
+it: its source, hosts, names, access, settings, grants and topics. One written against WASI 0.3 alone
 runs unchanged; the crate `locket` adds typed topics.
 
 ## Machines and identity
