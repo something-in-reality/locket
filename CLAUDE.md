@@ -165,7 +165,8 @@ mechanisms; take no crate layout from it.
 - Where several components export one interface, the declaration says which a request reaches: a
   website by its name, a consumer by its topic, a provider by its resource.
 - A grant scopes an import that names what it reaches as it runs: a directory, a port, a host, a
-  program, a topic, a container. An import with no grant reaches nothing. A container's grant
+  program, a topic, a container. An import with no grant reaches nothing. A directory's grant may name the setting that holds
+  its path. A container's grant
   is its topic's: one a component reads it may read, and one it writes it may read and produce.
 - An interface one WebAssembly component exports to another passes values and `stream<u8>`, a
   stream with its end as `tuple<stream<u8>, future<result<_, error>>>`, and no `resource`. Each
@@ -191,7 +192,8 @@ signed declaration states.
   above the one it holds, from the log or handed to it by any peer. It keeps that declaration
   on disk, so a host starts without the log.
 - It is the WASI host. It serves each WASI import within its grant: the machine's interfaces
-  itself, and those of state through `log` and `blob`.
+  itself, and those of state through `log` and `blob`. `wasi:cli`, `wasi:clocks` and
+  `wasi:random` are served to every component, in its world or not.
 - It links a package's import to the component that exports it, copying the values and piping
   the streams between the two instances, on one host or across two.
 - A component is loaded from the host's blob store by hash; a blob it lacks is pulled from the
@@ -205,7 +207,8 @@ signed declaration states.
 - It knows nothing of nix, of vendors, or of what a topic holds.
 - A component runs as one long-lived instance per host, serving requests concurrently, with its
   memory bounded. A trapped instance is restarted with backoff, and its requests in flight are
-  answered `retry`.
+  answered `retry`. A `wasi:cli/run` that returns an error is restarted the same way; one that
+  returns has finished until its declaration changes.
 - Between kernels, on one iroh endpoint whose key is the host's, there are two protocols: the
   request and iroh-blobs for content between stores. A request is one bidirectional QUIC stream
   carrying the sender, the target, the interface, the function and the values, and each
@@ -327,16 +330,28 @@ command makes the first host and changes the hundredth setting.
 - A provider exports a resource's interface (`locket:machine`, `locket:dns`, `locket:bucket`):
   plan, then apply. It is granted its API host and its token, and nothing else. It marks what
   it makes and changes nothing it did not mark.
-- `deploy` evaluates the locket's files through `proc` (`nix`), copies the derivations to the
+- `deploy` evaluates the locket's files through `proc` (`nix`) and returns what nix states of
+  them: each host's system derivation and what its modules require of the accounts, and each
+  built component's derivation, world and `component.toml`. It copies the derivations to the
   cache and publishes them. Its inputs are its world, its grants and its settings.
 - The `locket` command runs the kernel of the host it is run on, a host of `locket.toml` like
   any other. It alone reads the key: it derives that host's credential, signs the declaration
   and publishes it. `deploy` and the providers are placed on that host, and their secrets are
   sealed to it. A host runs its kernel as a service or in the command, never both.
-- A deploy: evaluate; show the declaration's changes and each provider's plan; on consent,
-  apply the plans; hand each new host the declaration; publish the derivations and wait for
-  what is unbuilt; sign and publish the declaration naming what exists; follow `locket:switch`
-  and `locket:status` until every host runs it. A failed build changes no host.
+- A declaration is a function of the locket's files and what exists, and a deploy states it
+  each time what exists changes. Before the build it names every host with its key and the
+  system already built for it, the components of the release, and the built components whose
+  source exists; a host with no system runs its image. After the build it names all of it.
+- The command starts its own kernel on the declaration it states, which runs `deploy` and the
+  providers. Nothing is kept, handed over or published before consent.
+- A deploy: state the declaration; evaluate; show the declaration's changes, every grant and
+  each provider's plan; on consent, apply the plans; hand each new host the declaration and
+  publish it; publish the derivations and wait for what is unbuilt; sign and publish the
+  declaration naming what was built; follow `locket:switch` and `locket:status` until every
+  host runs it. A failed build changes no host. A declaration equal to the one running is not
+  signed again. A locket's first declaration is serial 1.
+- A component of the release is installed with the command and the image, with its
+  `world.wit` and `component.toml`, and is never built by a deploy.
 - The commands: `deploy`, `diff`, `status`, `logs`, `ssh`, `new`, `seal`, `key`, `update`,
   `cost`. `status` and `logs` read the log. `ssh` is russh in the command speaking to one
   OpenSSH `sshd -i` per request, whose streams are its standard input and output, with keys the
@@ -352,7 +367,11 @@ file: each runs on every host, and the command's on the hosts of `deploy`. Their
 grants are the contract's.
 
 - Everything the declaration names exists when it is published.
-- A setting is a value, or bytes sealed to each host that runs the component.
+- A setting is a value, or bytes sealed to each host that runs the component. A sealed setting
+  is one file of the locket, `secrets/<component>/<secret>.secret`, sealed under the locket's
+  key; each deploy seals it to each host of the component. The kernel's settings (the locket,
+  its id, the host, the component's key) and the command's (the locket's directory, the
+  release's images) are stated by no file.
 - A name derives its DNS record, its certificate and its route; a listening port, its firewall
   rule. The names point at the hosts of the components that import `wasi:http/handler`.
 - In the locket's files, a fact lives with its thing, a name is checked both ways, and nothing is
@@ -423,7 +442,8 @@ grant before a person consents. One written against WASI 0.3 alone runs unchange
   Transience is `is_transient()` and `error`'s `retry`; nothing else decides a retry. `anyhow`
   is for `bin/locket` alone.
 - The command exits 0 converged, 1 failed, 2 usage, 75 unfinished, 130 interrupted.
-- No `unsafe`. No `unwrap` outside tests; `expect` only with the invariant that makes it hold.
+- No `unsafe` is written; a component's module of generated bindings alone allows it. No
+  `unwrap` outside tests; `expect` only with the invariant that makes it hold.
 - Every public item is documented. Warnings are errors at the gate.
 - Tests are in-process: unit tests on logic, and the test locket in `tests/` for anything that
   crosses a component. A test states one rule of the interface it exercises, and its name is
