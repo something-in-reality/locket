@@ -7,13 +7,46 @@
 #   tests load.
 # - `locket`: the `locket` command, which reads that directory from `LOCKET_COMPONENTS` and the
 #   published base images from `LOCKET_IMAGES`, both named at build time.
-# - `kernel`: the same binary with both directories empty, which a host runs, so a host's closure
-#   holds no component and no image.
-# - `launcher`, on a Mac: the program launchd runs as the daemon `locket`.
+# - `kernel`: the same binary with the release and no image, which a host runs, so a host's store
+#   holds the components of its release from the start and its closure no image.
+# - `launcher`, on a Mac: the program launchd runs as the daemons `locket` and `locket-activate`.
+#
+# The flake's `components.<name>`, for each component of the release, is its directory of the
+# flake's source, which holds its `world.wit`, its `deps/` and its `component.toml`: what a locket's
+# evaluation reads of it (lib/evaluate.nix).
 #
 # `workspace`, a module argument of each system, holds what checks.nix and dev.nix build with.
-{ inputs, ... }:
 {
+  inputs,
+  self,
+  lib,
+  ...
+}:
+let
+  cargo = (lib.importTOML ../Cargo.toml).workspace;
+
+  # The workspace's members by path, each `<dir>/*` as the directories under `<dir>`.
+  members = lib.concatMap (
+    member:
+    let
+      dir = lib.removeSuffix "/*" member;
+    in
+    if dir == member then
+      [ member ]
+    else
+      map (name: "${dir}/${name}") (
+        lib.attrNames (lib.filterAttrs (_: type: type == "directory") (builtins.readDir (../. + "/${dir}")))
+      )
+  ) cargo.members;
+
+  # The names of the members under `dir`, each its directory's and its package's.
+  under = dir: map (lib.removePrefix "${dir}/") (lib.filter (lib.hasPrefix "${dir}/") members);
+  componentNames = under "components";
+  exampleNames = under "examples";
+in
+{
+  flake.components = lib.genAttrs componentNames (name: "${self}/components/${name}");
+
   perSystem =
     {
       lib,
@@ -26,22 +59,7 @@
         pkgs: (inputs.rust-overlay.lib.mkRustBin { } pkgs).fromRustupToolchainFile ../rust-toolchain.toml;
       craneLib = (inputs.crane.mkLib pkgs).overrideToolchain toolchain;
 
-      cargo = (lib.importTOML ../Cargo.toml).workspace;
       inherit (cargo.package) version;
-
-      # The workspace's members by path, each `<dir>/*` as the directories under `<dir>`.
-      members = lib.concatMap (
-        member:
-        let
-          dir = lib.removeSuffix "/*" member;
-        in
-        if dir == member then
-          [ member ]
-        else
-          map (name: "${dir}/${name}") (
-            lib.attrNames (lib.filterAttrs (_: type: type == "directory") (builtins.readDir (../. + "/${dir}")))
-          )
-      ) cargo.members;
 
       # The workspace's Cargo sources, its WIT, each `component.toml`, nextest's configuration, the compile-fail tests'
       # expected messages, and the fixtures: the crate `tests` and each member's `tests/`; less the
@@ -82,10 +100,6 @@
           CARGO_TARGET_WASM32_WASIP3_RUSTFLAGS = "-C target-feature=+simd128";
         };
 
-      # The names of the members under `dir`, each its directory's and its package's.
-      under = dir: map (lib.removePrefix "${dir}/") (lib.filter (lib.hasPrefix "${dir}/") members);
-      componentNames = under "components";
-      exampleNames = under "examples";
       # The file the release build writes for the package `name`.
       built = name: "target/wasm32-wasip3/release/${lib.replaceStrings [ "-" ] [ "_" ] name}.wasm";
 
@@ -203,7 +217,7 @@
           LOCKET_IMAGES = images;
         };
         kernel = binary "locket-kernel" {
-          LOCKET_COMPONENTS = pkgs.emptyDirectory;
+          LOCKET_COMPONENTS = components;
           LOCKET_IMAGES = pkgs.emptyDirectory;
         };
         default = locket;

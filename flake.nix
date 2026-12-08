@@ -3,14 +3,9 @@
 
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
-    # The nix-darwin the darwin check composes with.
+    # What a Mac's system is composed with.
     nix-darwin = {
       url = "github:nix-darwin/nix-darwin";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
-    # The home-file linker each host's users' files are placed by.
-    hjem = {
-      url = "github:feel-co/hjem";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # What binds each path a host keeps from /pool onto its tmpfs root.
@@ -18,13 +13,6 @@
       url = "github:nix-community/impermanence";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.home-manager.follows = "";
-    };
-    # What runs a Mac's guests, and the module a guest imports.
-    hypervisor = {
-      url = "github:something-in-reality/hypervisor";
-      inputs.nixpkgs.follows = "nixpkgs";
-      inputs.rust-overlay.follows = "rust-overlay";
-      inputs.crane.follows = "crane";
     };
     flake-parts = {
       url = "github:hercules-ci/flake-parts";
@@ -59,7 +47,7 @@
         "x86_64-linux"
         "aarch64-darwin"
       ];
-      # What builds, checks and develops locket, and its base image.
+      # What builds, checks and develops locket, its base image, and each component's directory.
       imports = [
         ./nix/package.nix
         ./nix/checks.nix

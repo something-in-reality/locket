@@ -1,7 +1,7 @@
 # locket.requires: what a host requires of the accounts beside its machine, which its modules
 # state; and locket.requirements, what `deploy` reads of it: its names, records and buckets, and
 # the ports its firewall admits from anywhere, `tcp` and `udp`, each range of `networking.firewall`
-# as its ports. A system with no `networking.firewall` admits none. Definitions from several
+# as its ports, in order. A system with no `networking.firewall` admits none. Definitions from several
 # modules merge.
 {
   config,
@@ -14,9 +14,12 @@ let
   cfg = config.locket.requires;
   firewall = config.networking.firewall;
   admits = lib.hasAttrByPath [ "networking" "firewall" "allowedTCPPorts" ] options;
-  # `ports` and each port of each range of `ranges`, once each.
+  # `ports` and each port of each range of `ranges`, once each, in order.
   ported =
-    ports: ranges: lib.unique (ports ++ lib.concatMap (range: lib.range range.from range.to) ranges);
+    ports: ranges:
+    lib.sort lib.lessThan (
+      lib.unique (ports ++ lib.concatMap (range: lib.range range.from range.to) ranges)
+    );
 in
 {
   options.locket.requires = {

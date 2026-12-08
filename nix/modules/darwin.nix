@@ -1,17 +1,21 @@
 # A Mac's kernel: `locket kernel`, the host's one locket process, the launchd daemon `locket`
 # running as root, started at boot and again whenever it exits. Its credential is `locket` in
-# /Library/Application Support/locket, its state directory `state` beside it, its cache directory
-# /Library/Caches/locket; each activation creates the directories, readable by root alone. Its
-# standard error is /Library/Logs/locket.log.
+# /Library/Application Support/locket, its state directory `state` beside it; each activation
+# creates both, readable by root alone. Its standard error is /Library/Logs/locket.log.
 #
-# It runs as root: the `nix-darwin` component activates the host's system through `proc`.
+# It runs as root: the `nix-darwin` component switches the host's system through `proc`, by `nix`,
+# `nix-env`, `readlink` and `launchctl`, each from the daemon's PATH. It sets the profile and starts
+# the launchd job `locket-activate` (`org.nixos.locket-activate`), which runs the profile's
+# `activate` apart from the kernel, so an activation that reloads the daemon `locket` runs to its
+# end. The job writes its standard output and error to /var/log/locket/activate.log, which the
+# component reads.
 #
-# launchd runs the launcher, which runs the kernel as its child. The launcher is then the
-# responsible process of everything the kernel starts, an activation among them, so macOS's
-# privacy permissions (TCC) are granted to the launcher: Full Disk Access, which nix-darwin's
-# activation needs to update /Applications/Nix Apps outside a graphical session. A permission
-# names its program by path and by the hash of its code, and the launcher changes with neither
-# locket nor the locket's nixpkgs, so the permission is granted once.
+# launchd runs the launcher, which runs the kernel or the activation as its child. The launcher is
+# then the responsible process of each, so macOS's privacy permissions (TCC) are granted to the
+# launcher: Full Disk Access, which nix-darwin's activation needs to update /Applications/Nix Apps
+# outside a graphical session. A permission names its program by path and by the hash of its code,
+# and the launcher changes with neither locket nor the locket's nixpkgs, so the permission is
+# granted once.
 { self }:
 {
   config,
@@ -21,27 +25,26 @@
 }:
 let
   packages = self.packages.${pkgs.stdenv.hostPlatform.system};
+  launcher = lib.getExe packages.launcher;
   support = "/Library/Application Support/locket";
-  cache = "/Library/Caches/locket";
+  output = "/var/log/locket";
 in
 {
   system.activationScripts.preActivation.text = ''
-    install -d -m 0700 "${support}" "${support}/state" "${cache}"
+    install -d -m 0700 "${support}" "${support}/state" "${output}"
   '';
 
   launchd.daemons.locket = {
     command = lib.escapeShellArgs [
-      (lib.getExe packages.launcher)
+      launcher
       (lib.getExe packages.kernel)
       "kernel"
       "--credential"
       "${support}/locket"
       "--state"
       "${support}/state"
-      "--cache"
-      cache
     ];
-    # nix, which `proc` runs by name, before launchd's own PATH.
+    # nix and nix-env, before launchd's own PATH.
     path = [
       config.nix.package
       "/usr/bin"
@@ -53,6 +56,19 @@ in
       RunAtLoad = true;
       KeepAlive = true;
       StandardErrorPath = "/Library/Logs/locket.log";
+    };
+  };
+
+  launchd.daemons.locket-activate = {
+    command = lib.escapeShellArgs [
+      launcher
+      "/nix/var/nix/profiles/system/activate"
+    ];
+    serviceConfig = {
+      RunAtLoad = false;
+      KeepAlive = false;
+      StandardOutPath = "${output}/activate.log";
+      StandardErrorPath = "${output}/activate.log";
     };
   };
 }

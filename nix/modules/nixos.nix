@@ -1,11 +1,21 @@
 # A NixOS host's kernel: `locket kernel`, the host's one locket process, a systemd service started
 # at boot and restarted whenever it exits, on the disk disk.nix lays out. Its state directory holds
-# the components granted `state`; its cache directory holds the newest declaration and the
-# components it loaded, which a host starts from without the log. Both persist.
+# the kernel's declaration and store and each component's state, and persists, so a host starts
+# without the log.
 #
-# It runs as root: the `nixos` component switches the host's system through `proc`.
+# It runs as root: the `nixos` component switches the host's system through `proc`, by `nix`,
+# `nix-env`, `readlink`, `systemctl`, `systemd-run` and `journalctl`, each from the service's PATH.
 #
 # locket-credential.service places the host's credential at /boot/locket.
+#
+# The system's toplevel holds `configuration.json`: `boot`, the kernel, the initrd and the kernel's
+# command line it boots; and `mounts`, each filesystem of its fstab by mount point, with what is
+# mounted, its type and its options. The `nixos` component compares the running system's with the
+# next one's to decide whether a switch reboots.
+#
+# /run/secrets, on the memory filesystem /run and readable by root alone, is the directory the
+# `secrets` component writes the host's opened settings into; a service reads one as a credential
+# (`LoadCredential=`).
 { self }:
 {
   config,
@@ -13,6 +23,23 @@
   pkgs,
   ...
 }:
+let
+  configuration = {
+    boot = {
+      kernel = "${config.boot.kernelPackages.kernel}/${config.system.boot.loader.kernelFile}";
+      initrd = "${config.system.build.initialRamdisk}/${config.system.boot.loader.initrdFile}";
+      params = lib.concatStringsSep " " config.boot.kernelParams;
+    };
+    mounts = lib.mapAttrs' (
+      _: fs:
+      lib.nameValuePair fs.mountPoint {
+        what = toString fs.device;
+        type = fs.fsType;
+        options = lib.concatStringsSep "," fs.options;
+      }
+    ) config.fileSystems;
+  };
+in
 {
   imports = [ (import ./disk.nix { inherit self; }) ];
 
@@ -24,7 +51,7 @@
     after = [ "network-online.target" ];
     # A switch that changes the unit restarts it in place.
     stopIfChanged = false;
-    # nix, which `proc` runs by name.
+    # nix and nix-env; systemd's programs and coreutils are on every unit's PATH.
     path = [ config.nix.package ];
     startLimitIntervalSec = 0;
     serviceConfig = {
@@ -33,13 +60,10 @@
         "kernel"
         "--credential %d/locket"
         "--state %S/locket"
-        "--cache %C/locket"
       ];
       LoadCredential = "locket:/boot/locket";
       StateDirectory = "locket";
       StateDirectoryMode = "0700";
-      CacheDirectory = "locket";
-      CacheDirectoryMode = "0700";
       # The files `log` and `blob` hold open are the kernel's; this is systemd's own hard limit.
       LimitNOFILE = 524288;
       # Its diagnostics reach the machine's console beside the journal, where a host that never
@@ -51,10 +75,17 @@
     };
   };
 
-  environment.persistence."/pool".directories = [
-    "/var/lib/locket"
-    "/var/cache/locket"
-  ];
+  environment.persistence."/pool".directories = [ "/var/lib/locket" ];
+
+  systemd.tmpfiles.settings.locket."/run/secrets".d = {
+    mode = "0700";
+    user = "root";
+    group = "root";
+  };
+
+  system.systemBuilderCommands = ''
+    ln -s ${pkgs.writeText "configuration.json" (builtins.toJSON configuration)} $out/configuration.json
+  '';
 
   # The host's credential where the disk it booted carries none at /boot/locket: taken from the
   # file `locket` of the FAT volume labelled `locket`, a second disk of a Compute Engine instance

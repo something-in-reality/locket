@@ -35,52 +35,6 @@
         "type": "github"
       }
     },
-    "hjem": {
-      "inputs": {
-        "nixpkgs": [
-          "nixpkgs"
-        ]
-      },
-      "locked": {
-        "lastModified": 1796127263,
-        "narHash": "sha256-3baDGAqh9WHnXmWUvf/lAuwhY0+yIeNYvGhOcfUg7cw=",
-        "owner": "feel-co",
-        "repo": "hjem",
-        "rev": "ac916fbd74489f393eace13ad36e46c780cee273",
-        "type": "github"
-      },
-      "original": {
-        "owner": "feel-co",
-        "repo": "hjem",
-        "type": "github"
-      }
-    },
-    "hypervisor": {
-      "inputs": {
-        "crane": [
-          "crane"
-        ],
-        "nixpkgs": [
-          "nixpkgs"
-        ],
-        "rust-overlay": [
-          "rust-overlay"
-        ]
-      },
-      "locked": {
-        "lastModified": 1796391106,
-        "narHash": "sha256-PmMITd0kDdoCugC9KnR7HKPtLnnjxSBsZhvc1/GCMcU=",
-        "owner": "something-in-reality",
-        "repo": "hypervisor",
-        "rev": "448918673c2432c65839b3a79ff2b8cafbbd1c59",
-        "type": "github"
-      },
-      "original": {
-        "owner": "something-in-reality",
-        "repo": "hypervisor",
-        "type": "github"
-      }
-    },
     "image-aarch64-linux": {
       "flake": false,
       "locked": {
@@ -170,8 +124,6 @@
       "inputs": {
         "crane": "crane",
         "flake-parts": "flake-parts",
-        "hjem": "hjem",
-        "hypervisor": "hypervisor",
         "image-aarch64-linux": "image-aarch64-linux",
         "impermanence": "impermanence",
         "launcher-nixpkgs": "launcher-nixpkgs",
