@@ -1,0 +1,7 @@
+package floor:client;
+
+/// Requests through `wasi:http/client`.
+world guest {
+    /// Sends `GET url`: the response's status, or the error code's name.
+    export fetch: async func(url: string) -> result<u16, string>;
+}

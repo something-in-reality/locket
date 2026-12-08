@@ -1,0 +1,38 @@
+[package]
+name = "floor"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytes = "1"
+futures.workspace = true
+http.workspace = true
+http-body = "1"
+http-body-util = "0.1"
+# The blob store: blobs verified as they stream, in memory.
+iroh-blobs = { version = "0.105.0", default-features = false }
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["io"] }
+wasmtime = { version = "=51.0.0", default-features = false, features = [
+  "async",
+  "component-model",
+  "component-model-async",
+  "cranelift",
+  "parallel-compilation",
+  "runtime",
+  "std",
+] }
+wasmtime-wasi = { version = "=51.0.0", default-features = false, features = ["p3"] }
+wasmtime-wasi-http = { version = "=51.0.0", default-features = false, features = [
+  "component-model-async",
+  "default-send-request",
+  "p3",
+] }
+
+[dev-dependencies]
+blake3 = "1"
+# The same transactions natively, beside the guest's.
+redb = "4"
+tempfile = "3"
+wire.workspace = true

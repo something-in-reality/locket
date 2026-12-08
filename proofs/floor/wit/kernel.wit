@@ -1,0 +1,7 @@
+package floor:kernel;
+
+/// What the kernel's own code answers for a component.
+world kernel {
+    import locket:blob/store@1.0.0;
+    import locket:proc/programs@1.0.0;
+}

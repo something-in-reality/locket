@@ -1,0 +1,24 @@
+# Proofs of the kernel's floor on wasmtime 51: a workspace of its own, outside the root's members.
+[workspace]
+resolver = "3"
+members = ["kernel", "wire", "guests/*"]
+# `cargo test` runs the host's tests; a guest builds with `-p <guest> --target wasm32-wasip3`.
+default-members = ["kernel"]
+
+[workspace.package]
+edition = "2024"
+version = "0.0.0"
+publish = false
+
+[workspace.dependencies]
+wire = { path = "wire" }
+serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
+postcard = { version = "1", default-features = false, features = ["alloc"] }
+futures = { version = "0.3", default-features = false, features = ["async-await", "std"] }
+wit-bindgen = { version = "0.63", default-features = false, features = ["async", "async-spawn", "macros", "realloc", "std"] }
+wasip3 = { version = "0.10", features = ["http-compat"] }
+http = "1"
+
+# The tests compile guests with Cranelift and hash megabytes: dependencies are optimised.
+[profile.dev.package."*"]
+opt-level = 2

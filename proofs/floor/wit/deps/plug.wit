@@ -1,0 +1,19 @@
+package locket:plug@1.0.0;
+
+interface types {
+    /// Who asks.
+    variant caller {
+        component(placement),
+        host(string),
+        operator,
+        person(string),
+        nobody,
+    }
+    record placement { component: string, host: string }
+
+    /// Why a request is not answered: to be asked again later, or refused for good.
+    variant refusal { retry(string), reject(string) }
+
+    /// A blob: its BLAKE3 hash, its size in bytes, and its media type.
+    record blob { hash: list<u8>, size: u64, media-type: string }
+}

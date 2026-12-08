@@ -1,0 +1,9 @@
+package locket:blob@1.0.0;
+
+interface store {
+    use locket:plug/types@1.0.0.{blob, refusal};
+    /// The bytes of `blob`, fetched first where this host lacks it.
+    read: async func(blob: blob) -> result<stream<u8>, refusal>;
+    /// Adds the bytes of `data`, read to its end.
+    add: async func(data: stream<u8>, media-type: string) -> result<blob, refusal>;
+}

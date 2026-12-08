@@ -1,0 +1,14 @@
+package locket:proc@1.0.0;
+
+interface programs {
+    use locket:plug/types@1.0.0.{refusal};
+    record command {
+        program: string,                      // a program of the host's system, by name
+        arguments: list<string>,
+        environment: list<tuple<string, string>>,
+        directory: option<string>,
+    }
+    /// Runs `command`, fed `stdin`: its standard output, its standard error, and its exit status.
+    run: async func(command: command, stdin: stream<u8>)
+        -> result<tuple<stream<u8>, stream<u8>, future<s32>>, refusal>;
+}
