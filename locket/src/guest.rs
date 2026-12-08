@@ -13,6 +13,11 @@
 //! A [`Container`] is a container of `locket:blobstore`: objects by name, each written through a
 //! [`Writer`] and read through a [`Reader`], a stream of chunks and the end it comes to.
 //!
+//! A [`Process`] is a program of the host started through `locket:proc`.
+//!
+//! With the feature `sockets`, [`tcp`] is TCP through `wasi:sockets`: a listener, and a
+//! connection as tokio's `AsyncRead` and `AsyncWrite`.
+//!
 //! The bindings compile on every target and reach a host only on WebAssembly, so a component's
 //! logic and glue are checked and unit-tested natively.
 
@@ -59,6 +64,9 @@ mod bindings {
 }
 
 pub use bindings::locket::{blobstore, component, keyvalue, messaging, proc};
+
+#[cfg(feature = "sockets")]
+pub mod tcp;
 
 use bindings::{wit_future, wit_stream};
 use blobstore::blobstore::get_container;
@@ -213,6 +221,55 @@ impl<E: Event<Key = ()>> Topic<E> {
     pub async fn publish(event: &E) -> Result<()> {
         let client = Client::connect(String::new()).await?;
         Ok(producer::send(&client, E::TOPIC.to_owned(), Message::new(&encode(event))).await?)
+    }
+
+    /// Returns the topic's newest event, which its bucket holds as the value of the empty key;
+    /// `None` where it holds none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Reject`] where the component is not granted to read the topic, or the
+    /// event is not postcard of an `E`, and [`Error::Retry`] where the log cannot answer now.
+    pub async fn newest(&self) -> Result<Option<E>> {
+        let value = self.bucket.get(String::new()).await?;
+        value.as_deref().map(decode).transpose()
+    }
+}
+
+/// A program of the host, started through `locket:proc` with no input: its standard output, its
+/// standard error, and the status it exits with, which is 128 and the signal's number where a
+/// signal ended it.
+pub struct Process {
+    /// Its standard output.
+    pub stdout: StreamReader<u8>,
+    /// Its standard error.
+    pub stderr: StreamReader<u8>,
+    /// Its exit status, once it exits.
+    pub status: FutureReader<i32>,
+}
+
+impl fmt::Debug for Process {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Process").finish_non_exhaustive()
+    }
+}
+
+impl Process {
+    /// Starts `command`, its standard input closed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Reject`] where the component's grant does not name the program, and
+    /// [`Error::Retry`] where it does not start now.
+    pub async fn start(command: proc::proc::Command) -> Result<Process> {
+        let (input, stdin) = wit_stream::new::<u8>();
+        drop(input);
+        let (stdout, stderr, status) = proc::proc::run(command, stdin).await?;
+        Ok(Process {
+            stdout,
+            stderr,
+            status,
+        })
     }
 }
 

@@ -47,6 +47,9 @@ provider = { path = "provider", package = "locket-provider" }
 # The example components, whose types and messages the tests share.
 verify = { path = "examples/verify" }
 notifier = { path = "examples/notifier" }
+# The components whose settings, pages and topics the sign-in tests share.
+authentication = { path = "components/authentication" }
+resend = { path = "components/resend" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

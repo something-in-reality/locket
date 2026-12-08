@@ -1,6 +1,6 @@
 [package]
 name = "resend"
-description = "Sends mail through a Resend account"
+description = "Sends each message of `locket:mail@1` through a Resend account"
 version.workspace = true
 license.workspace = true
 edition.workspace = true
@@ -15,8 +15,13 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 locket.workspace = true
-provider.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 bytes.workspace = true
 http.workspace = true
+http-body-util.workspace = true
+wasip3.workspace = true
+wit-bindgen.workspace = true
+
+[dev-dependencies]
+http-body.workspace = true

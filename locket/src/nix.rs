@@ -24,6 +24,15 @@ pub const NAR: &str = "locket:nar@1";
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
 pub struct StorePath(pub String);
 
+impl StorePath {
+    /// Returns its hash part: the `<digest>` of `/nix/store/<digest>-<name>`, which a narinfo is
+    /// keyed by; empty for a path that is not of `/nix/store`.
+    pub fn hash_part(&self) -> &str {
+        let name = self.0.strip_prefix("/nix/store/").unwrap_or_default();
+        name.split_once('-').map_or(name, |(digest, _)| digest)
+    }
+}
+
 impl fmt::Display for StorePath {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
@@ -174,6 +183,13 @@ mod tests {
         for invalid in ["hello", "/nix/store/", "/nix/store/a/b"] {
             assert!(invalid.parse::<StorePath>().is_err(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn a_store_path_s_hash_part_is_the_digest_before_its_name() {
+        let path = StorePath("/nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-hello-2.12.drv".into());
+        assert_eq!(path.hash_part(), "0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx");
+        assert_eq!(StorePath("hello".into()).hash_part(), "");
     }
 
     #[test]

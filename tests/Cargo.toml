@@ -19,11 +19,16 @@ log = { workspace = true, features = ["native"] }
 blob.workspace = true
 verify.workspace = true
 notifier.workspace = true
+authentication.workspace = true
+resend.workspace = true
+nix-store.workspace = true
+serde_json.workspace = true
+url.workspace = true
 bytes.workspace = true
 futures.workspace = true
 http.workspace = true
 http-body-util.workspace = true
 iroh-blobs.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "rt-multi-thread", "test-util", "time"] }
 wit-parser.workspace = true

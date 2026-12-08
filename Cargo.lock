@@ -310,14 +310,14 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 name = "authentication"
 version = "1.0.0"
 dependencies = [
- "anyhow",
- "blake3",
  "bytes",
- "hex",
+ "expect-test",
  "http",
  "http-body-util",
  "identity",
  "locket",
+ "postcard-schema",
+ "serde",
  "url",
  "wasip3",
  "wit-bindgen",
@@ -3290,6 +3290,8 @@ dependencies = [
  "postcard-schema",
  "serde",
  "thiserror 2.0.21",
+ "tokio",
+ "wasip3",
  "wit-bindgen",
 ]
 
@@ -3773,9 +3775,31 @@ dependencies = [
 name = "nix"
 version = "1.0.0"
 dependencies = [
- "futures",
+ "blake3",
+ "expect-test",
  "locket",
  "nix-store",
+ "serde",
+ "serde_json",
+ "wasip3",
+ "wit-bindgen",
+]
+
+[[package]]
+name = "nix-cache"
+version = "1.0.0"
+dependencies = [
+ "bytes",
+ "futures",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "locket",
+ "nix-store",
+ "thiserror 2.0.21",
+ "wasip3",
+ "wit-bindgen",
 ]
 
 [[package]]
@@ -3791,11 +3815,10 @@ name = "nix-store"
 version = "1.0.0"
 dependencies = [
  "anstream",
- "blake3",
- "futures",
- "hex",
+ "expect-test",
  "locket",
- "sha2 0.11.3",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "wasip3",
  "wit-bindgen",
@@ -4940,10 +4963,13 @@ version = "1.0.0"
 dependencies = [
  "bytes",
  "http",
+ "http-body",
+ "http-body-util",
  "locket",
- "locket-provider",
  "serde",
  "serde_json",
+ "wasip3",
+ "wit-bindgen",
 ]
 
 [[package]]
@@ -5358,6 +5384,16 @@ dependencies = [
  "hybrid-array",
  "subtle",
  "zeroize",
+]
+
+[[package]]
+name = "secrets"
+version = "1.0.0"
+dependencies = [
+ "futures",
+ "locket",
+ "wasip3",
+ "wit-bindgen",
 ]
 
 [[package]]
@@ -6024,6 +6060,7 @@ dependencies = [
 name = "tests"
 version = "1.0.0"
 dependencies = [
+ "authentication",
  "blob",
  "bytes",
  "futures",
@@ -6035,9 +6072,13 @@ dependencies = [
  "locket",
  "locket-manifest",
  "log 1.0.0",
+ "nix-store",
  "notifier",
+ "resend",
+ "serde_json",
  "tempfile",
  "tokio",
+ "url",
  "verify",
  "wit-parser 0.264.0",
 ]

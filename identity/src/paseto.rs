@@ -1,8 +1,9 @@
 //! PASETO v4.public tokens: [`Claims`] signed by an ed25519 key ([`sign`]) and verified against
 //! its public half ([`verify`]), by `pasetors`.
 //!
-//! The claims are `sub`, `iat` and `exp`, the times in RFC 3339. A token has no footer and no
-//! implicit assertion.
+//! The claims are `sub`, `iat` and `exp`, the times in RFC 3339. A token has no footer. A
+//! person's token has no implicit assertion; a sign-in link's token has the link's
+//! ([`sign_link`], [`verify_link`]), so neither verifies as the other.
 //!
 //! # Examples
 //!
@@ -66,13 +67,58 @@ struct Json {
     exp: jiff::Timestamp,
 }
 
-/// Returns the token of `claims`, signed by `key`.
+/// The implicit assertion of a sign-in link's token, which a person's token has none of.
+const LINK: &[u8] = b"locket 2026-12-09 sign-in link";
+
+/// Returns the token of `claims`, signed by `key`: a person's token.
 ///
 /// # Panics
 ///
 /// Panics where a time of `claims` is past the year 9999.
 #[must_use]
 pub fn sign(key: &SecretKey, claims: &Claims) -> String {
+    signed(key, &message(claims), None, None)
+}
+
+/// Returns the claims of `token`, a person's token, whose signature `public_key` verifies and
+/// which has not expired at `now`, in seconds since the Unix epoch.
+///
+/// # Errors
+///
+/// [`Error::Token`] where `token` is not a v4.public token, [`Error::Key`] where `public_key` is
+/// no key, [`Error::Signature`] where the signature does not verify (a link's token among them),
+/// [`Error::Claims`] where the message is not the claims, and [`Error::Expired`] from the token's
+/// `exp` on.
+pub fn verify(token: &str, public_key: &[u8; 32], now: u64) -> Result<Claims, Error> {
+    claims(&opened(token, public_key, None)?, now)
+}
+
+/// Returns the token of `claims` that a sign-in link carries, signed by `key` with the link's
+/// implicit assertion: [`verify`] refuses it, and [`verify_link`] alone takes it.
+///
+/// # Panics
+///
+/// Panics where a time of `claims` is past the year 9999.
+#[must_use]
+pub fn sign_link(key: &SecretKey, claims: &Claims) -> String {
+    signed(key, &message(claims), None, Some(LINK))
+}
+
+/// Returns the claims of `token`, a sign-in link's token, as [`verify`] does a person's.
+///
+/// # Errors
+///
+/// As [`verify`]; [`Error::Signature`] for a person's token.
+pub fn verify_link(token: &str, public_key: &[u8; 32], now: u64) -> Result<Claims, Error> {
+    claims(&opened(token, public_key, Some(LINK))?, now)
+}
+
+/// Returns the message of a token of `claims`: their JSON.
+///
+/// # Panics
+///
+/// Panics where a time of `claims` is past the year 9999.
+fn message(claims: &Claims) -> Vec<u8> {
     let time = |seconds: u64| {
         let seconds = i64::try_from(seconds).ok();
         let time = seconds.and_then(|seconds| jiff::Timestamp::from_second(seconds).ok());
@@ -83,21 +129,17 @@ pub fn sign(key: &SecretKey, claims: &Claims) -> String {
         iat: time(claims.issued),
         exp: time(claims.expires),
     };
-    let message = serde_json::to_vec(&json).expect("claims encode as JSON");
-    signed(key, &message, None, None)
+    serde_json::to_vec(&json).expect("claims encode as JSON")
 }
 
-/// Returns the claims of `token`, whose signature `public_key` verifies and which has not
-/// expired at `now`, in seconds since the Unix epoch.
+/// Returns the claims a token's `message` states, where they have not expired at `now`.
 ///
 /// # Errors
 ///
-/// [`Error::Token`] where `token` is not a v4.public token, [`Error::Key`] where `public_key` is
-/// no key, [`Error::Signature`] where the signature does not verify, [`Error::Claims`] where the
-/// message is not the claims, and [`Error::Expired`] from the token's `exp` on.
-pub fn verify(token: &str, public_key: &[u8; 32], now: u64) -> Result<Claims, Error> {
-    let message = opened(token, public_key, None)?;
-    let json: Json = serde_json::from_slice(&message).map_err(|_| Error::Claims)?;
+/// [`Error::Claims`] where the message is not the claims, and [`Error::Expired`] from their `exp`
+/// on.
+fn claims(message: &[u8], now: u64) -> Result<Claims, Error> {
+    let json: Json = serde_json::from_slice(message).map_err(|_| Error::Claims)?;
     let seconds =
         |time: jiff::Timestamp| u64::try_from(time.as_second()).map_err(|_| Error::Claims);
     let claims = Claims {
@@ -227,6 +269,34 @@ mod tests {
         assert_eq!(
             verify(&token, other.as_bytes(), claims.issued),
             Err(Error::Signature)
+        );
+    }
+
+    #[test]
+    fn a_link_s_token_is_no_person_s_token_and_a_person_s_token_is_no_link_s() {
+        let claims = Claims {
+            subject: "alice@example.org".into(),
+            issued: 1_767_225_600,
+            expires: 1_767_226_500,
+        };
+        let public = key().public();
+        let link = sign_link(&key(), &claims);
+        let person = sign(&key(), &claims);
+        assert_eq!(
+            verify_link(&link, public.as_bytes(), claims.issued),
+            Ok(claims.clone())
+        );
+        assert_eq!(
+            verify(&link, public.as_bytes(), claims.issued),
+            Err(Error::Signature)
+        );
+        assert_eq!(
+            verify_link(&person, public.as_bytes(), claims.issued),
+            Err(Error::Signature)
+        );
+        assert_eq!(
+            verify_link(&link, public.as_bytes(), claims.expires),
+            Err(Error::Expired)
         );
     }
 

@@ -166,6 +166,18 @@ pub enum Access {
     Domain(String),
 }
 
+impl Access {
+    /// Returns whether the access lists the person at `address`, by the address or its domain.
+    /// [`Access::Public`] lists no one.
+    fn lists(&self, address: &str) -> bool {
+        match self {
+            Access::Public => false,
+            Access::Address(listed) => listed == address,
+            Access::Domain(domain) => address.rsplit_once('@').is_some_and(|(_, of)| of == domain),
+        }
+    }
+}
+
 /// A setting of a component.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub enum Setting {
@@ -451,15 +463,20 @@ impl Declaration {
         let Some(component) = self.components.get(component) else {
             return false;
         };
-        let lists = |access: &Access| match (access, principal) {
-            (Access::Public, _) => true,
-            (Access::Address(address), Principal::Person(person)) => address == person,
-            (Access::Domain(domain), Principal::Person(person)) => {
-                person.rsplit_once('@').is_some_and(|(_, of)| of == domain)
-            }
-            _ => false,
+        let person = match principal {
+            Principal::Person(person) => Some(person),
+            Principal::Component(_) | Principal::Anonymous => None,
         };
-        component.access.iter().any(lists)
+        component.access.iter().any(|access| {
+            *access == Access::Public || person.is_some_and(|person| access.lists(person))
+        })
+    }
+
+    /// Returns whether some component's access lists the person at `address`, by the address
+    /// or its domain. [`Access::Public`] lists no one.
+    pub fn lists(&self, address: &str) -> bool {
+        let mut access = self.components.values().flat_map(|component| &component.access);
+        access.any(|access| access.lists(address))
     }
 
     /// Returns the hosts of the components whose world imports `wasi:http/handler`: the hosts
@@ -764,6 +781,25 @@ mod tests {
         board.world.exports.push(MESSAGING_INCOMING_HANDLER.into());
         grant(board, NOTES, &[Use::Read, Use::Watch, Use::Consume]);
         assert_eq!(declaration.problems(), [Problem::ConsumedTwice(NOTES.into())]);
+    }
+
+    #[test]
+    fn a_person_is_listed_by_an_access_of_their_address_or_its_domain_and_opens_what_lists_them() {
+        let mut declaration = declaration();
+        let notes = declaration.components.get_mut("notes").expect("notes");
+        notes.access = vec![Access::Address("alice@example.org".into())];
+        let board = declaration.components.get_mut("board").expect("board");
+        board.access = vec![Access::Public, Access::Domain("example.net".into())];
+        assert!(declaration.lists("alice@example.org"));
+        assert!(declaration.lists("carol@example.net"));
+        assert!(!declaration.lists("bob@example.org"), "public lists no one");
+        assert!(!declaration.lists("carol@sub.example.net"));
+        let person = |address: &str| Principal::Person(address.into());
+        assert!(declaration.opens(&person("alice@example.org"), "notes"));
+        assert!(!declaration.opens(&person("bob@example.org"), "notes"));
+        assert!(!declaration.opens(&Principal::Anonymous, "notes"));
+        assert!(declaration.opens(&Principal::Anonymous, "board"));
+        assert!(declaration.opens(&person("bob@example.org"), "board"));
     }
 
     #[test]

@@ -1,7 +1,10 @@
 package locket:resend-component;
 
+/// Sends mail through a Resend account: is handed each event of `locket:mail@1`, and sends its
+/// message with Resend's API through `wasi:http/client`.
 world resend {
     import wasi:http/client@0.3.2;
     import wasi:config/store@0.2.0-rc.1;
-    export locket:mail/handler@1.0.0;
+
+    export locket:messaging/incoming-handler@0.1.0;
 }
