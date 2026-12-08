@@ -5,9 +5,9 @@
 #                          workspace for this machine, then every component and example for
 #                          wasm32-wasip3.
 #                          Each round replaces target/check/log.
-#   nix/check [<path>...]  Waits for a round that started after the call, then prints its
-#                          diagnostics under the paths, or all of them. Exits 1 if it printed any
-#                          error.
+#   nix/check [<path>...]  Waits for a round that checked the sources as they are now, then prints
+#                          its diagnostics under the paths, or all of them. Exits 1 if it printed
+#                          any error.
 set -euo pipefail
 top=$(git rev-parse --show-toplevel)
 cd "$top"
@@ -55,11 +55,11 @@ if [ "${1-}" = run ]; then
       cat "$out/log.tmp"
     } >"$out/log.new"
     mv "$out/log.new" "$out/log"
+    echo "$seen" >"$out/checked"
   done
 fi
 
-called=$(date +%s)
-until [ -e "$out/log" ] && [ "$(sed -n '1s/.* started \([0-9]*\) .*/\1/p' "$out/log")" -ge "$called" ]; do
+until [ -e "$out/checked" ] && [ "$(cat "$out/checked")" = "$(sources)" ]; do
   sleep 3
 done
 head -n 1 "$out/log"

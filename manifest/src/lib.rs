@@ -64,7 +64,7 @@ use locket::declaration::{
     Sockets, Source, Use, World,
 };
 use locket::interface::{DEPLOY, HTTP_HANDLER};
-use locket::{native, nix};
+use locket::{native, nix, setting};
 use serde::Deserialize;
 use serde::de::{self, DeserializeOwned, Deserializer};
 
@@ -224,6 +224,15 @@ pub enum Error {
         /// The setting.
         setting: String,
     },
+    /// A component states, as a setting or a secret, a setting the kernel gives every component
+    /// ([`locket::setting`]).
+    #[error("`{component}` states `{setting}`, which the kernel sets")]
+    Reserved {
+        /// The component.
+        component: String,
+        /// The setting.
+        setting: String,
+    },
     /// A component's secret is not sealed to a host it runs on.
     #[error("`{component}`'s secret `{secret}` is not sealed to `{host}`")]
     Unsealed {
@@ -357,7 +366,7 @@ impl Build {
 /// the files place, [`Error::Unstated`] for a component `components` lacks,
 /// [`Error::StatedTwice`] for a topic stated twice, [`Error::SettingAndSecret`] and
 /// [`Error::Unsealed`] for a secret that is also a setting or is not sealed to a host of its
-/// component, [`Error::Unkeyed`], [`Error::NoSystem`] and [`Error::NoSource`] for what `built`
+/// component, [`Error::Reserved`] for a setting or secret the kernel sets, [`Error::Unkeyed`], [`Error::NoSystem`] and [`Error::NoSource`] for what `built`
 /// lacks, [`Error::UnknownIssuer`] for an issuer that is no component, and [`Error::Problem`]
 /// for the first of the declaration's [`problems`](Declaration::problems).
 pub fn declare(
@@ -493,6 +502,10 @@ impl Component {
                     setting: secret.clone(),
                 });
             }
+        }
+        let reserved = [setting::LOCKET, setting::HOST, setting::KEY];
+        if let Some(&setting) = reserved.iter().find(|&&setting| settings.contains_key(setting)) {
+            return Err(Error::Reserved { component: name.to_owned(), setting: setting.to_owned() });
         }
         let source = *built.sources.get(name).ok_or_else(|| Error::NoSource(name.to_owned()))?;
         Ok(declaration::Component {
@@ -1065,6 +1078,23 @@ mod tests {
     }
 
     #[test]
+    fn a_setting_or_secret_the_kernel_sets_is_refused() {
+        let mut files = manifest();
+        let site = files.components.get_mut(&name("site")).expect("site");
+        site.settings.insert(setting::HOST.into(), "exeter".into());
+        let reserved = Error::Reserved { component: "site".into(), setting: setting::HOST.into() };
+        assert_eq!(refusal(&files, &stated(), &sealed(), &built()), reserved);
+        let mut files = manifest();
+        let site = files.components.get_mut(&name("site")).expect("site");
+        site.secrets.push(setting::KEY.into());
+        let mut secrets = sealed();
+        let key = BTreeMap::from([("exeter".to_owned(), vec![8])]);
+        secrets.insert(("site".into(), setting::KEY.into()), key);
+        let reserved = Error::Reserved { component: "site".into(), setting: setting::KEY.into() };
+        assert_eq!(refusal(&files, &stated(), &secrets, &built()), reserved);
+    }
+
+    #[test]
     fn what_a_build_lacks_is_refused() {
         let mut lacking = built();
         lacking.hosts.remove("laptop");
@@ -1119,6 +1149,7 @@ mod tests {
             Error::Unstated("site".into()),
             Error::StatedTwice("site:visit@1".into()),
             Error::SettingAndSecret { component: "site".into(), setting: "token".into() },
+            Error::Reserved { component: "site".into(), setting: "host".into() },
             Error::Unsealed {
                 component: "site".into(),
                 secret: "token".into(),
@@ -1139,6 +1170,7 @@ mod tests {
             `site` states no world or requirements
             the topic `site:visit@1` is stated twice
             `site` states `token` as a setting and as a secret
+            `site` states `host`, which the kernel sets
             `site`'s secret `token` is not sealed to `exeter`
             `laptop` has no key
             `exeter` has modules and no built system
