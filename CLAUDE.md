@@ -43,15 +43,17 @@ declaration is signed and published, every kernel and controller converges on it
 happened is published back.
 
 There is one way to reach anything: a request from a principal to a named export, where a route
-allows it. A request carries a typed value each way, and may carry a body each way: live bytes,
-in order, with backpressure. An event is a request to `log`; content is a request to the blob
-store, with a body; a shell is a request to `ssh`, with a body each way. What differs is what
-is kept: a request is answered and forgotten, an event is a fact the log keeps, a blob is
-content a store keeps while an event names it.
+allows it. A request carries a typed value each way, and may carry a stream each way: bytes in
+order, with backpressure, that end clean or with an error. An event is a request to `log`;
+content is a request to `blob`, with a stream; a program is a request to `proc`; a shell is a
+request to `ssh`, with a stream each way. What differs is what is kept: a request is answered
+and forgotten, an event is a fact the log keeps, a blob is content a store keeps while an event
+names it.
 
-HTTP is at the system's edge with the world and nowhere else: a browser's request in, a vendor's
-API out, nix's cache on loopback. A website exports `wasi:http/handler` because that is what a
-web component is in every WASI toolchain.
+Two standards stay as they are, outside that shape. WASI is a component's own machine: clocks,
+random numbers, sockets, a directory, `wasi:http`. iroh-blobs moves content between two hosts'
+stores, inside `blob` as redb is inside `log`. HTTP is where the world speaks it: a browser's
+request in, a vendor's API out, nix's cache on loopback.
 
 ## Vocabulary
 
@@ -109,15 +111,15 @@ endpoint's relays), port that code. Take its mechanisms; take no crate layout fr
 Two shapes carry every request.
 
 ```wit
-type body = tuple<stream<u8>, future<result<_, error>>>;
-interface client  { send:   async func(host: option<string>, request: list<u8>, body: option<body>) -> result<tuple<list<u8>, option<body>>, error>; }
-interface handler { handle: async func(principal: principal, import: import, request: list<u8>, body: option<body>) -> result<tuple<list<u8>, option<body>>, error>; }
+type bytes = tuple<stream<u8>, future<result<_, error>>>;
+interface client  { send:   async func(host: option<string>, request: list<u8>, sent: option<bytes>) -> result<tuple<list<u8>, option<bytes>>, error>; }
+interface handler { handle: async func(principal: principal, import: import, request: list<u8>, sent: option<bytes>) -> result<tuple<list<u8>, option<bytes>>, error>; }
 ```
 
 `principal` is `component(placement)`, `person(string)` or `anonymous`. `import` is the package
 and interface the request was sent on, which the kernel admitted. `error` is `retry(string)` or
-`reject(string)`. A `body` is live bytes and how they ended, the pair `wasi:http` gives a body.
-`host` names the host whose replica is asked; without it, the nearest is.
+`reject(string)`. `bytes` is a stream and how it ended. `host` names the host whose replica is
+asked; without it, the sender's own host where the target runs there, or else the nearest.
 
 | A world's line | Means |
 |---|---|
@@ -126,13 +128,15 @@ and interface the request was sent on, which the kernel admitted. `error` is `re
 | `import <t>/producer` | Publishes the topic `<t>` |
 | `import <t>/reader` | Reads and watches the topic |
 | `import <t>/consumer` | Takes each event of the topic once |
-| `import locket:blob/store` | Adds and reads blobs, as streams |
-| `import locket:proc/proc` | Runs the programs its grant names |
 | A WASI import or export | What WASI defines, within its grant |
 
 - The bytes are postcard of a Rust type. Each operation is a type of its own with one response
   type (`Request::Response`); a package's wire enum holds its operations. Whether an operation
-  carries a body is stated in its type.
+  carries a stream each way is stated in its type. A stream of values is postcard frames over
+  the bytes (`Frames<T>`).
+- `locket:blob` (add, read, hold) and `locket:proc` (run) are packages like any other, handled
+  by the native components `blob` and `proc` on the sender's own host. `proc` runs only the
+  programs the sender's grant names.
 - A type's identity is its package name with a major version. A test beside each type pins its
   structural hash.
 - A topic's three imports are routed to `log`, which is an ordinary handler: it reads the topic
@@ -168,10 +172,10 @@ newest signed declaration states.
   memory bounded. One that exports `wasi:cli/run` is run once loaded. A trapped instance is
   restarted with backoff, and its requests in flight get `Error::Retry`.
 - Between kernels, on one iroh endpoint whose key is the host's, there are two protocols: the
-  request (irpc: sender, target, import, bytes, then its bodies on the same QUIC stream), and
-  iroh-blobs for content between stores. A browser's request for a component on another host
-  is a request whose value is the HTTP head. Each is admitted from the declaration. A
-  partition, a trap or a stopped kernel ends a body with an error.
+  request (irpc: sender, target, import, bytes, then its streams on the same QUIC stream), and
+  iroh-blobs for content between stores. Each is admitted from the declaration. A partition, a
+  trap or a stopped kernel ends a stream with an error. Where a `wasi:http/handler` is
+  imported on one host and exported on another, the kernel carries the exchange as a request.
 - WIT is the boundary between a component and its kernel. irpc is the boundary between two
   kernels. Neither appears in the other.
 
@@ -181,7 +185,8 @@ newest signed declaration states.
 |---|---|---|---|
 | `kernel` | Every host | Native | Runs the host's components |
 | `log` | The store hosts | WebAssembly | Keeps the ordered record of events |
-| `blob` | The store hosts | Native | Keeps the blobs the log names |
+| `blob` | Every host | Native | Holds the host's blobs; on a store host, keeps those the log names |
+| `proc` | Every host | Native | Runs the programs a component's grant names |
 | `ssh` | Every host | Native | Gives a shell to the host you deploy from |
 | `nix-cache` | Every host | WebAssembly | Serves nix's binary cache from blobs and two topics |
 | `nix` | Builders | WebAssembly | Realises the derivations `deploy` publishes |
@@ -220,8 +225,8 @@ nothing when one is lost.
 Promises: bytes are verified against their name as they move; a blob is kept exactly while the
 log names it; a transfer resumes; a store never fills its disk.
 
-- Every kernel holds a store and serves `locket:blob/store` to its components: `add` takes a
-  stream and returns the blob; `read` returns a stream.
+- Every host holds a store, and `blob` handles `locket:blob` on it: `Add` takes a stream and
+  answers the blob; `Read` answers the blob and its stream; `Hold` fetches a blob from a host.
 - A store host keeps what the log names: before each sweep it asks `log` which hashes are
   named, and iroh-blobs' collector deletes the rest. It fetches each named blob from the host
   of the event's author. Any other host keeps what it added or read for a day.
@@ -254,7 +259,7 @@ name; an app never sees a credential; a secret reaches the one host that needs i
   (events on `locket:certificate`), and hands each request to its imported
   `wasi:http/handler`, which the kernel routes by name. A name ordinary software serves is
   passed through by its ClientHello's name: to a loopback port on its own host, or as a request
-  with a body each way to the `reverse-proxy` on the software's host.
+  with a stream each way to the `reverse-proxy` on the software's host.
 - `authentication` mails a one-time code derived from its key, the address and the time, and
   on the code signs a token. The kernel verifies it, admits by the component's `access`, and
   sets the header `locket-principal`.
@@ -282,7 +287,7 @@ command makes the first host and changes the hundredth setting.
   `locket:status` until every host runs it. A failed build changes no host.
 - The commands: `deploy`, `diff`, `status`, `logs`, `ssh`, `new`, `seal`, `key`, `update`,
   `cost`. `status` and `logs` read the log. `ssh` is russh in the command speaking to one
-  OpenSSH `sshd -i` per request, whose bodies are its standard streams, with keys the host's
+  OpenSSH `sshd -i` per request, whose streams are its standard input and output, with keys the host's
   seed derives and no client file.
 
 ## The declaration
