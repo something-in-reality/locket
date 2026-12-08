@@ -11,9 +11,10 @@ use openraft::type_config::alias::{
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::event::{Keep, Offset, Put};
+use locket::{Keep, Topic};
+
+use crate::event::{Offset, Put};
 use crate::machine::{Machine, SnapshotFile};
-use crate::topic::Topic;
 
 openraft::declare_raft_types!(
     /// The types the log's Raft runs with: a node is a store, its id a [`Member`].

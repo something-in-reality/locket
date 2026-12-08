@@ -144,7 +144,7 @@ impl Contents {
     pub async fn open() -> Result<Contents> {
         Ok(Contents {
             narinfos: Topic::open().await?,
-            nars: Container::open(NAR).await?,
+            nars: Container::open(&NAR).await?,
         })
     }
 

@@ -21,7 +21,7 @@ use std::sync::{Arc, OnceLock};
 use futures::future::BoxFuture;
 use kernel::{Kernel, Message, Native, State};
 use locket::declaration::Declaration;
-use locket::{Error, Placement, Principal, Result, native};
+use locket::{Error, Placement, Principal, Result, Topic, native};
 use log::Log;
 use tokio::sync::watch;
 use wasmtime::component::Linker;
@@ -48,7 +48,7 @@ pub(crate) struct Shared {
     kernel: OnceLock<Kernel>,
     /// The containers this host follows: every one the declaration grants on a store host, and
     /// none elsewhere.
-    followed: watch::Sender<BTreeSet<String>>,
+    followed: watch::Sender<BTreeSet<Topic>>,
 }
 
 impl Shared {
@@ -83,7 +83,7 @@ impl Native for Component {
         importer: &Placement,
         declaration: &Declaration,
     ) -> wasmtime::Result<()> {
-        let component = declaration.components.get(&importer.component);
+        let component = declaration.components.get(importer.component.as_str());
         let grants = component.map(|component| component.grants.containers.clone());
         let objects = Objects {
             shared: self.0.clone(),

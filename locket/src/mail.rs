@@ -4,7 +4,7 @@
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 
-use crate::Event;
+use crate::{Event, Topic};
 
 /// A message to send.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
@@ -22,7 +22,7 @@ pub struct Message {
 }
 
 impl Event for Message {
-    const TOPIC: &'static str = "locket:mail@1";
+    const TOPIC: Topic = Topic::from_static("locket:mail@1");
     type Key = ();
 
     fn key(&self) {}

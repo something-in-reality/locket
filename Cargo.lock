@@ -312,6 +312,7 @@ version = "1.0.0"
 dependencies = [
  "bytes",
  "expect-test",
+ "hex",
  "http",
  "http-body-util",
  "identity",
@@ -2506,12 +2507,12 @@ dependencies = [
  "hex",
  "iroh-base",
  "jiff 1.1.0",
+ "locket",
  "pasetors",
  "postcard",
  "proptest",
  "serde",
  "serde_json",
- "serde_with",
  "tempfile",
  "thiserror 2.0.21",
  "trybuild",
@@ -3283,11 +3284,17 @@ version = "1.0.0"
 dependencies = [
  "blake3",
  "expect-test",
+ "hex",
+ "iroh-base",
+ "jiff 1.1.0",
  "postcard",
  "postcard-schema",
+ "proptest",
  "serde",
+ "serde_with",
  "thiserror 2.0.21",
  "tokio",
+ "trybuild",
  "wasip3",
  "wit-bindgen",
 ]
@@ -3304,6 +3311,7 @@ dependencies = [
  "expect-test",
  "futures",
  "identity",
+ "iroh-base",
  "kernel",
  "locket",
  "locket-manifest",
@@ -3327,11 +3335,11 @@ version = "1.0.0"
 dependencies = [
  "bytesize",
  "expect-test",
- "identity",
- "jiff 1.1.0",
+ "iroh-base",
  "locket",
  "serde",
  "serde_path_to_error",
+ "serde_with",
  "thiserror 2.0.21",
  "toml",
 ]
@@ -3372,7 +3380,6 @@ dependencies = [
  "openraft",
  "postcard",
  "serde",
- "serde_with",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -3778,6 +3785,7 @@ version = "1.0.0"
 dependencies = [
  "blake3",
  "expect-test",
+ "iroh-base",
  "locket",
  "nix-store",
  "serde",
@@ -3819,6 +3827,7 @@ version = "1.0.0"
 dependencies = [
  "anstream",
  "expect-test",
+ "iroh-base",
  "locket",
  "serde",
  "serde_json",
@@ -6620,6 +6629,7 @@ name = "verify"
 version = "1.0.0"
 dependencies = [
  "expect-test",
+ "hex",
  "locket",
  "postcard-schema",
  "serde",

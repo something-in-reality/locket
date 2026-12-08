@@ -24,20 +24,19 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
-use std::time::Duration;
 
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use kernel::{Kernel, Message, Native, State};
-use locket::declaration::{self, Declaration, Use};
+use locket::declaration::{Declaration, Use};
 use locket::native::{LOG, Request as _};
-use locket::{Placement, Principal};
+use locket::{Placement, Principal, Topic};
 use tokio::sync::watch;
 use wasmtime::StoreContextMut;
 use wasmtime::component::{Linker, Resource};
 
 use crate::server::{DEADLINE, Inner};
-use crate::{Admit, Configuration, Error, Keep, Log, Peers, Put, Server, Topic};
+use crate::{Admit, Configuration, Error, Log, Peers, Put, Server};
 
 /// The most keys `list-keys` answers, and the most events one read of a topic takes.
 const PAGE: usize = 256;
@@ -133,7 +132,7 @@ impl Native for Component {
         importer: &Placement,
         declaration: &Declaration,
     ) -> wasmtime::Result<()> {
-        let grants = declaration.components.get(&importer.component);
+        let grants = declaration.components.get(importer.component.as_str());
         let grants = grants.map(|component| component.grants.topics.clone());
         let access = Access {
             author: importer.component.clone(),
@@ -151,13 +150,13 @@ impl Native for Component {
     ) -> BoxFuture<'static, locket::Result<Message>> {
         let shared = self.shared.clone();
         Box::pin(async move {
-            let Principal::Component(Placement { host, .. }) = principal else {
-                return Err(locket::Error::Reject("`log` answers a host's `log`".into()));
-            };
+            let placement = principal.placement();
+            let placement = placement
+                .ok_or_else(|| locket::Error::Reject("`log` answers a host's `log`".into()))?;
             let locket::log::Request(request) = locket::decode(&request.bytes)?;
             let store = shared.store().await;
             let store = store.ok_or_else(|| locket::Error::Retry("no store here".into()))?;
-            Ok(Message::of(&store.handle(&host, request).await))
+            Ok(Message::of(&store.handle(&placement.host, request).await))
         })
     }
 
@@ -213,7 +212,7 @@ impl Shared {
         let Some(server) = server else { return };
         let configuration = Configuration {
             members: stores,
-            topics: kept(&declaration),
+            topics: declaration.topics.clone(),
             initialise: self.first.load(Ordering::Relaxed),
         };
         if let Err(error) = server.configure(configuration).await
@@ -227,7 +226,8 @@ impl Shared {
     /// declaration names this host a store host.
     async fn store(&self) -> Option<Arc<Inner>> {
         let declaration = self.declaration.borrow().clone();
-        let named = declaration.is_some_and(|declaration| declaration.stores.contains(&self.host));
+        let named = declaration
+            .is_some_and(|declaration| declaration.stores().contains(&self.host.as_str()));
         let mut local = self.local.subscribe();
         if named {
             let opened = local.wait_for(|store| store.strong_count() > 0);
@@ -258,19 +258,6 @@ impl Shared {
             }
         }
     }
-}
-
-/// Returns what each topic of `declaration` keeps.
-fn kept(declaration: &Declaration) -> BTreeMap<Topic, Keep> {
-    let keep = |keep: &declaration::Keep| match *keep {
-        declaration::Keep::Every => Keep::Every,
-        declaration::Keep::Newest => Keep::Newest,
-        declaration::Keep::Period(seconds) => Keep::Period(Duration::from_secs(seconds)),
-    };
-    let topics = declaration.topics.iter();
-    topics
-        .filter_map(|(topic, kept)| Some((topic.parse().ok()?, keep(kept))))
-        .collect()
 }
 
 /// The kernel, once the component is given it, as the log on one host reaches the log on
@@ -314,7 +301,7 @@ impl Admitted {
             host: host.to_owned(),
         };
         uses.iter()
-            .any(|&how| declaration.uses(&placement, topic.as_ref(), how))
+            .any(|&how| declaration.uses(&placement, topic, how))
     }
 }
 
@@ -335,14 +322,14 @@ impl Admit for Admitted {
 #[derive(Clone)]
 pub(crate) struct Access {
     author: String,
-    grants: Arc<BTreeMap<String, BTreeSet<Use>>>,
+    grants: Arc<BTreeMap<Topic, BTreeSet<Use>>>,
     log: Log,
 }
 
 impl Access {
     /// Returns whether the grant lets the importer use `topic` so.
     fn uses(&self, topic: &Topic, how: Use) -> bool {
-        let uses = self.grants.get(topic.as_ref());
+        let uses = self.grants.get(topic);
         uses.is_some_and(|uses| uses.contains(&how))
     }
 
@@ -375,19 +362,18 @@ impl kernel::Events for Events {
     fn set(
         &self,
         author: &str,
-        topic: &str,
-        key: Option<&str>,
+        topic: &Topic,
+        key: &str,
         value: Option<Vec<u8>>,
     ) -> BoxFuture<'static, locket::Result<()>> {
-        let (log, topic) = (self.log.clone(), topic.parse::<Topic>());
-        let (author, key) = (author.to_owned(), key.map(str::to_owned));
+        let (log, author) = (self.log.clone(), author.to_owned());
+        let put = Put {
+            topic: topic.clone(),
+            key: key.to_owned(),
+            value,
+            when: None,
+        };
         Box::pin(async move {
-            let put = Put {
-                topic: topic.map_err(failure)?,
-                key,
-                value,
-                when: None,
-            };
             log.append(&author, vec![put])
                 .await
                 .map(drop)
@@ -398,29 +384,19 @@ impl kernel::Events for Events {
     fn get(
         &self,
         author: &str,
-        topic: &str,
-        key: Option<&str>,
+        topic: &Topic,
+        key: &str,
     ) -> BoxFuture<'static, locket::Result<Option<Vec<u8>>>> {
-        let (log, topic) = (self.log.clone(), topic.parse::<Topic>());
-        let (author, key) = (author.to_owned(), key.map(str::to_owned));
+        let (log, topic) = (self.log.clone(), topic.clone());
+        let (author, key) = (author.to_owned(), key.to_owned());
         Box::pin(async move {
-            let topic = topic.map_err(failure)?;
-            let newest = log
-                .get(&author, &topic, key.as_deref().unwrap_or_default())
-                .await;
+            let newest = log.get(&author, &topic, &key).await;
             Ok(newest.map_err(failure)?.and_then(|event| event.value))
         })
     }
 
-    fn watch(
-        &self,
-        author: &str,
-        topic: &str,
-    ) -> BoxStream<'static, (Option<String>, Option<Vec<u8>>)> {
-        match topic.parse() {
-            Ok(topic) => delivery::stream(self.log.clone(), author, topic),
-            Err(_) => Box::pin(futures::stream::empty()),
-        }
+    fn watch(&self, author: &str, topic: &Topic) -> BoxStream<'static, (String, Option<Vec<u8>>)> {
+        delivery::stream(self.log.clone(), author, topic.clone())
     }
 }
 

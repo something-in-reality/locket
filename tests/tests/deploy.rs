@@ -30,7 +30,8 @@ use locket::nix::{Derivation, Narinfo, StorePath};
 use locket::provider::Ports;
 use locket::setting::DIRECTORY;
 use locket::{Error, Event as _, Principal, native};
-use log::{Offset, Topic};
+use locket::{Name, Topic};
+use log::Offset;
 use nix_store::cache::PORT;
 use nix_store::proc::nix;
 use serde::Serialize;
@@ -134,7 +135,8 @@ fn component_toml(name: &str) -> String {
 
 /// Returns what the `component.toml` of the component `name` states.
 fn requirements(name: &str) -> manifest::Requirements {
-    manifest::Requirements::parse(&component_toml(name))
+    component_toml(name)
+        .parse::<manifest::Requirements>()
         .unwrap_or_else(|error| panic!("`{name}`: {error}"))
 }
 
@@ -426,9 +428,9 @@ where
         imports: vec![DEPLOY.into()],
         exports: Vec::new(),
     };
-    let granted: BTreeMap<String, BTreeSet<Use>> = [Derivation::TOPIC, Narinfo::TOPIC]
+    let granted: BTreeMap<Topic, BTreeSet<Use>> = [Derivation::TOPIC, Narinfo::TOPIC]
         .into_iter()
-        .map(|topic| (topic.to_owned(), BTreeSet::from([Use::Read])))
+        .map(|topic| (topic, BTreeSet::from([Use::Read])))
         .collect();
     let port = free();
     let mut builder = Locket::builder()
@@ -456,7 +458,7 @@ where
             values.insert(DIRECTORY.to_owned(), LOCKET.to_owned());
         }
         let grants = requirements
-            .grants(name, &values)
+            .grants(&name.parse().expect("a name"), &values)
             .unwrap_or_else(|error| panic!("`{name}`: {error}"));
         builder = builder
             .component(name, wasm(name), &[HOST])
@@ -529,7 +531,7 @@ impl Test {
 
     /// Returns whether `locket:narinfo@1` holds the narinfo of `path`.
     async fn cached(&self, path: &StorePath) -> bool {
-        let (log, topic) = (self.log.log(), named(Narinfo::TOPIC));
+        let (log, topic) = (self.log.log(), Narinfo::TOPIC);
         let event = until(|| log.get(TEST, &topic, path.hash_part())).await;
         event.is_some_and(|event| event.value.is_some())
     }
@@ -589,10 +591,10 @@ async fn a_locket_s_files_evaluate_to_each_host_s_system_and_requirements_and_ea
         requirements: component_toml(name),
     };
     let expected = Evaluated {
-        hosts: BTreeMap::from([(HOST.to_owned(), exeter)]),
+        hosts: BTreeMap::from([(Name::from_static(HOST), exeter)]),
         components: PLACED
             .iter()
-            .map(|&name| (name.to_owned(), component(name)))
+            .map(|&name| (Name::from_static(name), component(name)))
             .collect(),
     };
     assert_eq!(sorted(evaluated), sorted(expected));
@@ -667,12 +669,12 @@ async fn build_copies_each_derivation_s_closure_to_the_cache_and_publishes_each_
     for path in [&a, &b, &c] {
         assert!(test.cached(path).await, "the cache holds `{path}`");
     }
-    let published = test.events(Derivation::TOPIC).await;
-    let keys: Vec<Option<String>> = published.iter().map(|event| event.key.clone()).collect();
+    let published = test.events(&Derivation::TOPIC).await;
+    let keys: Vec<String> = published.iter().map(|event| event.key.clone()).collect();
     assert_eq!(keys.len(), 2, "{keys:?}");
     assert_eq!(
         BTreeSet::from_iter(keys),
-        BTreeSet::from([Some(b.to_string()), Some(c.to_string())])
+        BTreeSet::from([b.to_string(), c.to_string()])
     );
     for event in &published {
         let value = event.value.as_deref().expect("a derivation");
@@ -681,7 +683,7 @@ async fn build_copies_each_derivation_s_closure_to_the_cache_and_publishes_each_
     }
     assert_eq!(stand_in.count("copy"), 1);
     assert_eq!(test.build(&derivations).await, Ok(()));
-    assert_eq!(test.events(Derivation::TOPIC).await.len(), 2);
+    assert_eq!(test.events(&Derivation::TOPIC).await.len(), 2);
     assert_eq!(stand_in.count("copy"), 1);
 }
 

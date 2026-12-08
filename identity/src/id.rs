@@ -5,6 +5,7 @@ use std::marker::PhantomData;
 use std::str::FromStr;
 
 use iroh_base::{EndpointId, Signature};
+use locket::declaration::{Declaration, HostId, Signed};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
@@ -63,16 +64,23 @@ impl<L: Level> Id<L> {
 }
 
 impl Id<Locket> {
-    /// Verifies that `signature` is this locket's [`Seed::sign`](crate::Seed::sign) over
-    /// `declaration`.
+    /// Returns the declaration `signed` holds, where this locket's key signed it
+    /// ([`Seed::sign`](crate::Seed::sign)).
     ///
     /// # Errors
     ///
-    /// [`Error::Signature`] if it is not.
-    pub fn verify(&self, declaration: &[u8], signature: &Signature) -> Result<()> {
+    /// [`Error::Signature`] where the signature is not this locket key's over the bytes, and
+    /// [`Error::Decode`] where the bytes are no declaration.
+    pub fn open(&self, signed: &Signed) -> Result<Declaration> {
+        let signature = <[u8; 64]>::try_from(signed.signature.as_slice());
+        let signature = Signature::from_bytes(&signature.map_err(|_| Error::Signature)?);
         self.endpoint_id
-            .verify(&self::declaration(declaration), signature)
-            .map_err(|_| Error::Signature)
+            .verify(&declaration(&signed.declaration), &signature)
+            .map_err(|_| Error::Signature)?;
+        postcard::from_bytes(&signed.declaration).map_err(|source| Error::Decode {
+            format: "a declaration",
+            source,
+        })
     }
 }
 
@@ -80,6 +88,13 @@ impl Id<Locket> {
 impl From<Id<Host>> for EndpointId {
     fn from(id: Id<Host>) -> Self {
         id.endpoint_id
+    }
+}
+
+/// Returns the id the declaration states the host with.
+impl From<Id<Host>> for HostId {
+    fn from(id: Id<Host>) -> Self {
+        HostId::from(id.endpoint_id)
     }
 }
 

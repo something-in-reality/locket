@@ -20,16 +20,18 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use expect_test::expect;
 use futures::FutureExt as _;
-use identity::{Credential, EndpointId, Format as _, Host, Name, Names, Root, Sealed, Seed};
+use identity::{Credential, EndpointId, Format as _, Host, Names, Root, Sealed, Seed};
 use kernel::proc::Command as Program;
 use kernel::test::{Locket, Output, Programs};
 use kernel::{Directories, Kernel};
+use locket::Name;
+use locket::Topic;
 use locket::declaration::{Declaration, Setting, Signed};
 use locket::kernel::{Diagnostic, Status};
 use locket::{Event as _, native};
 use locket_cli::files::{self, Files};
 use locket_cli::{Command, Exit, Machine, Options, Refusal, Release};
-use log::{Offset, Put, Topic};
+use log::{Offset, Put};
 
 use crate::vendors::{
     ADDRESS, Cloudflare, Google, PROJECT, SERVICE_ACCOUNT_KEY, credential, disk, esp, frame,
@@ -395,9 +397,7 @@ impl Test {
 
     /// Returns the seed of the host `host`.
     fn host(&self, host: &str) -> Seed<Host> {
-        self.key()
-            .child(&name(kernel::test::NAME))
-            .child(&name(host))
+        self.key().child(&kernel::test::NAME).child(&name(host))
     }
 
     /// Writes `text` as the locket's `locket.toml`.
@@ -495,7 +495,7 @@ impl Test {
 
     /// Returns the declaration published.
     async fn published(&self) -> Declaration {
-        let events = self.events(Signed::TOPIC).await;
+        let events = self.events(&Signed::TOPIC).await;
         let value = events
             .last()
             .and_then(|event| event.value.clone())
@@ -508,7 +508,7 @@ impl Test {
     async fn status(&self, host: &str) -> Option<Status> {
         let event = self
             .log()
-            .get(native::KERNEL, &topic(Status::TOPIC), host)
+            .get(native::KERNEL, &Status::TOPIC, host)
             .await
             .expect("the log answers");
         locket::decode(event?.value.as_deref()?).ok()
@@ -636,7 +636,7 @@ async fn a_build_that_fails_changes_no_host_shows_nix_s_last_lines_and_exits_1()
     );
     assert!(shown.contains(&reason), "{shown}");
     assert_eq!(
-        test.events(Signed::TOPIC).await.len(),
+        test.events(&Signed::TOPIC).await.len(),
         1,
         "no declaration is published"
     );
@@ -689,7 +689,7 @@ async fn a_new_host_is_made_by_its_provider_with_its_credential_handed_the_decla
     let disk = std::fs::read(test.root().join("guests").join(GUEST).join("disk.raw"))
         .expect("the guest's disk");
     let names = Names {
-        locket: name(kernel::test::NAME),
+        locket: kernel::test::NAME,
         host: name(GUEST),
     };
     let made = Credential::new(&test.key(), names, None);
@@ -713,7 +713,7 @@ async fn a_second_deploy_of_unchanged_files_changes_nothing_and_exits_0() {
     let test = built(LOCKET).await;
     assert_eq!(test.converge().await, Exit::Converged);
     assert_eq!(test.converge().await, Exit::Converged);
-    assert_eq!(test.events(Signed::TOPIC).await.len(), 1);
+    assert_eq!(test.events(&Signed::TOPIC).await.len(), 1);
     assert_eq!(test.published().await.serial, 1);
 }
 
@@ -747,13 +747,13 @@ async fn status_and_logs_print_what_the_log_holds() {
     let test = built(LOCKET).await;
     assert_eq!(test.converge().await, Exit::Converged);
     let diagnostic = Diagnostic {
-        host: EXETER.into(),
-        component: "log".into(),
+        host: Name::from_static(EXETER),
+        component: Name::from_static("log"),
         line: "a line".into(),
     };
     let put = Put {
-        topic: topic(Diagnostic::TOPIC),
-        key: None,
+        topic: Diagnostic::TOPIC,
+        key: String::new(),
         value: Some(locket::encode(&diagnostic)),
         when: None,
     };

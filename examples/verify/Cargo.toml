@@ -17,3 +17,4 @@ postcard-schema.workspace = true
 
 [dev-dependencies]
 expect-test.workspace = true
+hex.workspace = true

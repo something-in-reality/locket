@@ -6,7 +6,8 @@
 //! [`locket::setting::HOST`] and, where it is granted `key`, [`locket::setting::KEY`]: the seed
 //! its host derives for it.
 
-use identity::{Credential, Format as _, Host, Level, Name, Sealed, Seed};
+use identity::{Credential, Format as _, Host, Level, Sealed, Seed};
+use locket::Name;
 use locket::declaration::{Component, Declaration, Setting};
 use wasmtime_wasi_config::WasiConfigVariables;
 
@@ -52,10 +53,10 @@ fn open<L: Level>(
 pub(crate) fn variables(
     credential: &Credential<Host>,
     declaration: &Declaration,
-    name: &str,
+    name: &Name,
     component: &Component,
 ) -> Result<WasiConfigVariables, String> {
-    let host = credential.names().host.as_str();
+    let host = &credential.names().host;
     let mut variables = WasiConfigVariables::new();
     for (setting, value) in &component.settings {
         let value = match value {
@@ -69,12 +70,9 @@ pub(crate) fn variables(
     }
     variables.insert(locket::setting::LOCKET, declaration.locket.as_str());
     variables.insert(locket::setting::LOCKET_ID, credential.locket().to_string());
-    variables.insert(locket::setting::HOST, host);
+    variables.insert(locket::setting::HOST, host.as_str());
     if component.grants.key {
-        let label: Name = name
-            .parse()
-            .map_err(|error| format!("no key for `{name}`: {error}"))?;
-        let key = credential.seed().component(&label).to_hex();
+        let key = credential.seed().component(name).to_hex();
         variables.insert(locket::setting::KEY, key.as_str());
     }
     Ok(variables)

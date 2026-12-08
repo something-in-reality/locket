@@ -282,7 +282,7 @@ async fn transcript(workload: String) -> Result<Option<Response>> {
     let Some(proof) = Topic::<Proof>::open().await?.get(&workload).await? else {
         return Ok(None);
     };
-    let container = Container::open(TRANSCRIPTS).await?;
+    let container = Container::open(&TRANSCRIPTS).await?;
     let (contents, ended) = container.read(&proof.transcript).await?.into_parts();
     let headers: [(String, Vec<u8>); 1] =
         [(header::CONTENT_TYPE.as_str().to_owned(), OCTETS.into())];

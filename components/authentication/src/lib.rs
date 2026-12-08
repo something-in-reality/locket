@@ -1,7 +1,7 @@
 //! `authentication`: proves a person holds an address, and issues their token.
 //!
 //! It believes the newest declaration on `locket:declaration@1` where the locket's key signed it
-//! ([`believed`]), and holds none otherwise.
+//! ([`identity::Id::open`]), and holds none otherwise.
 //!
 //! A person states their address at `/`. Where some component's access lists the address, in
 //! the declaration it believes, `authentication` publishes on
@@ -33,7 +33,7 @@ use http::header::{self, HeaderValue};
 use http::request::Parts;
 use http::{Method, StatusCode};
 use http_body_util::{BodyExt as _, Full, Limited};
-use identity::{Component, Id, Locket, SecretKey, Seed, Signature};
+use identity::{Component, Id, Locket, SecretKey, Seed};
 use locket::declaration::{Declaration, Signed};
 use locket::guest::Topic;
 use locket::mail::Message;
@@ -117,27 +117,15 @@ impl Form {
     }
 }
 
-/// Returns the declaration `signed` holds, where the key of the locket whose id is `locket`
-/// signed it; `None` otherwise.
-pub fn believed(signed: &Signed, locket: &Id<Locket>) -> Option<Declaration> {
-    let signature = <[u8; 64]>::try_from(signed.signature.as_slice()).ok()?;
-    let signature = Signature::from_bytes(&signature);
-    locket.verify(&signed.declaration, &signature).ok()?;
-    locket::decode(&signed.declaration).ok()
-}
-
 /// Returns the person `headers` name in [`locket::PRINCIPAL`], where they name one.
 pub fn person(headers: &http::HeaderMap) -> Option<String> {
-    let principal = headers
+    let principal: Principal = headers
         .get(locket::PRINCIPAL)?
         .to_str()
         .ok()?
         .parse()
         .ok()?;
-    match principal {
-        Principal::Person(address) => Some(address),
-        Principal::Component(_) | Principal::Anonymous => None,
-    }
+    principal.person().map(str::to_owned)
 }
 
 /// Returns the page of a request `error` failed: `503` where it may succeed later, and `500`
@@ -310,8 +298,8 @@ async fn sign_in(settings: &Settings, token: &str, to: Option<&str>) -> Result<P
     Ok(response)
 }
 
-/// Returns the newest declaration on `locket:declaration@1`, where it is [`believed`]; `None`
-/// where there is none, or it is not.
+/// Returns the newest declaration on `locket:declaration@1`, where the locket's key signed it;
+/// `None` where there is none, or it did not.
 ///
 /// # Errors
 ///
@@ -319,7 +307,7 @@ async fn sign_in(settings: &Settings, token: &str, to: Option<&str>) -> Result<P
 /// component is not granted to read the topic.
 async fn declaration(settings: &Settings) -> Result<Option<Declaration>> {
     let signed = Topic::<Signed>::open().await?.newest().await?;
-    Ok(signed.and_then(|signed| believed(&signed, &settings.locket)))
+    Ok(signed.and_then(|signed| settings.locket.open(&signed).ok()))
 }
 
 /// Publishes `used`, where its link has no use yet; returns whether it did.
@@ -412,32 +400,6 @@ mod tests {
         assert_eq!(person(&headers).as_deref(), Some("alice@example.org"));
         headers.insert(locket::PRINCIPAL, HeaderValue::from_static("anonymous"));
         assert_eq!(person(&headers), None);
-    }
-
-    #[test]
-    fn a_declaration_is_believed_where_the_locket_s_key_signed_it_alone() {
-        let root = |byte: &str| Seed::<identity::Root>::from_hex(&byte.repeat(32)).expect("a seed");
-        let locket: Seed<Locket> = root("07").child(&"test".parse().expect("a name"));
-        let other: Seed<Locket> = root("08").child(&"test".parse().expect("a name"));
-        let declaration = Declaration {
-            locket: "test".into(),
-            serial: 3,
-            hosts: Default::default(),
-            stores: Vec::new(),
-            components: Default::default(),
-            topics: Default::default(),
-            issuer: None,
-        };
-        let bytes = locket::encode(&declaration);
-        let signed = |key: &Seed<Locket>| Signed {
-            declaration: bytes.clone(),
-            signature: key.sign(&bytes).to_bytes().to_vec(),
-        };
-        assert_eq!(believed(&signed(&locket), &locket.id()), Some(declaration));
-        assert_eq!(believed(&signed(&other), &locket.id()), None);
-        let mut cut = signed(&locket);
-        cut.signature.pop();
-        assert_eq!(believed(&cut, &locket.id()), None);
     }
 
     #[test]

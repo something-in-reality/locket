@@ -1,6 +1,6 @@
 //! `locket:messaging` over the log, defined for one importer: a message sent on a topic is an
-//! event appended to it with no key, and a message handed to a consumer is an event, its key,
-//! offset, author, host and time its metadata.
+//! event appended to it with the empty key, and a message handed to a consumer is an event, its
+//! key, offset, author, host and time its metadata.
 
 use kernel::State;
 use locket::declaration::Use;
@@ -9,8 +9,10 @@ use wasmtime::StoreContextMut;
 use wasmtime::component::{Accessor, Linker, Resource, ResourceTable, ResourceType};
 
 use super::bindings::locket::messaging::types;
+use locket::Topic;
+
 use super::{Access, drop_held};
-use crate::{Error, Event, Put, Topic};
+use crate::{Error, Event, Put};
 
 /// A connection to the log, the one service a client connects to whatever its name.
 #[allow(
@@ -35,16 +37,13 @@ pub struct Message {
 impl Message {
     /// Returns `event`, whose value is `data`, as a message received on its topic.
     pub(crate) fn received(event: &Event, data: Vec<u8>) -> Message {
-        let mut metadata = Vec::with_capacity(5);
-        if let Some(key) = &event.key {
-            metadata.push(("key".to_owned(), key.clone()));
-        }
-        metadata.extend([
+        let metadata = vec![
+            ("key".to_owned(), event.key.clone()),
             ("offset".to_owned(), event.offset.to_string()),
             ("author".to_owned(), event.author.clone()),
             ("host".to_owned(), event.host.clone()),
             ("time".to_owned(), event.time.to_string()),
-        ]);
+        ];
         Message {
             topic: Some(event.topic.to_string()),
             data,
@@ -205,7 +204,7 @@ async fn publish(access: &Access, topic: &str, data: Vec<u8>) -> Result<(), type
     }
     let put = Put {
         topic,
-        key: None,
+        key: String::new(),
         value: Some(data),
         when: None,
     };

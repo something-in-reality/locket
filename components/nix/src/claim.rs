@@ -24,7 +24,9 @@ pub fn claims(
     }
     match run.map(|run| &run.state) {
         None => true,
-        Some(State::Building { host: by, .. }) => by == host || !declaration.hosts.contains_key(by),
+        Some(State::Building { host: by, .. }) => {
+            by == host || !declaration.hosts.contains_key(by.as_str())
+        }
         Some(State::Built { .. } | State::Failed { .. }) => false,
     }
 }
@@ -42,7 +44,7 @@ mod tests {
 
     fn host(platform: Platform) -> Host {
         Host {
-            id: [0; 32],
+            id: iroh_base::SecretKey::from_bytes(&[0; 32]).public().into(),
             platform,
             system: None,
             machine: None,
@@ -52,14 +54,17 @@ mod tests {
     /// The builders `exeter` and `york` on Linux, and `mac` on Darwin.
     fn declaration() -> Declaration {
         Declaration {
-            locket: "test".into(),
+            locket: locket::Name::from_static("test"),
             serial: 1,
             hosts: BTreeMap::from([
-                ("exeter".into(), host(LINUX)),
-                ("york".into(), host(LINUX)),
-                ("mac".into(), host(Platform::Aarch64Darwin)),
+                (locket::Name::from_static("exeter"), host(LINUX)),
+                (locket::Name::from_static("york"), host(LINUX)),
+                (
+                    locket::Name::from_static("mac"),
+                    host(Platform::Aarch64Darwin),
+                ),
             ]),
-            stores: vec!["exeter".into()],
+            stores: vec![locket::Name::from_static("exeter")],
             components: BTreeMap::new(),
             topics: BTreeMap::new(),
             issuer: None,

@@ -121,7 +121,10 @@ mod tests {
                 imports: owned(imports),
                 exports: Vec::new(),
             },
-            hosts: owned(hosts),
+            hosts: hosts
+                .iter()
+                .map(|host| host.parse().expect("a name"))
+                .collect(),
             names: owned(names),
             access: Vec::new(),
             settings: BTreeMap::new(),
@@ -133,25 +136,25 @@ mod tests {
     /// `site` serves two names; `reverse-proxy` imports `wasi:http/handler` on `edge` and `west`.
     fn declaration() -> Declaration {
         let host = || Host {
-            id: [1; 32],
+            id: iroh_base::SecretKey::from_bytes(&[1; 32]).public().into(),
             platform: Platform::X86_64Linux,
             system: None,
             machine: None,
         };
         Declaration {
-            locket: "home".into(),
+            locket: locket::Name::from_static("home"),
             serial: 1,
             hosts: ["edge", "west", "store"]
-                .map(|name| (name.to_owned(), host()))
+                .map(|name| (locket::Name::from_static(name), host()))
                 .into(),
-            stores: vec!["store".into()],
+            stores: vec![locket::Name::from_static("store")],
             components: BTreeMap::from([
                 (
-                    "reverse-proxy".to_owned(),
+                    locket::Name::from_static("reverse-proxy"),
                     component(&["edge", "west"], &[HTTP_HANDLER], &[]),
                 ),
                 (
-                    "site".to_owned(),
+                    locket::Name::from_static("site"),
                     component(&["store"], &[], &["example.org", "www.example.org"]),
                 ),
             ]),

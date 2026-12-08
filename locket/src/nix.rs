@@ -14,11 +14,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::blob::Object;
 use crate::declaration::Platform;
-use crate::{Error, Event, Result};
+use crate::{Error, Event, Result, Topic};
 
 /// The container of nix's binary cache's NARs, by file name, as a narinfo's `URL` names each.
 /// `nix-cache` writes it.
-pub const NAR: &str = "locket:nar@1";
+pub const NAR: Topic = Topic::from_static("locket:nar@1");
 
 /// A store path: `/nix/store/<digest>-<name>`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
@@ -63,7 +63,7 @@ pub struct Derivation {
 }
 
 impl Event for Derivation {
-    const TOPIC: &'static str = "locket:derivation@1";
+    const TOPIC: Topic = Topic::from_static("locket:derivation@1");
     type Key = StorePath;
 
     fn key(&self) -> StorePath {
@@ -111,7 +111,7 @@ pub enum State {
 }
 
 impl Event for Run {
-    const TOPIC: &'static str = "locket:run@1";
+    const TOPIC: Topic = Topic::from_static("locket:run@1");
     type Key = StorePath;
 
     fn key(&self) -> StorePath {
@@ -129,7 +129,7 @@ pub struct Narinfo {
 }
 
 impl Event for Narinfo {
-    const TOPIC: &'static str = "locket:narinfo@1";
+    const TOPIC: Topic = Topic::from_static("locket:narinfo@1");
     type Key = String;
 
     fn key(&self) -> String {
@@ -149,7 +149,7 @@ pub struct Switch {
 }
 
 impl Event for Switch {
-    const TOPIC: &'static str = "locket:switch@1";
+    const TOPIC: Topic = Topic::from_static("locket:switch@1");
     type Key = String;
 
     fn key(&self) -> String {

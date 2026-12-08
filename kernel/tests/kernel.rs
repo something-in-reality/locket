@@ -24,7 +24,7 @@ use locket::declaration::{Access, Declaration, Issuer, Mode, Setting, Signed, Wo
 use locket::interface::{HTTP_HANDLER, KEYVALUE_STORE};
 use locket::kernel::{Declare, Diagnostic, State as Running, Status};
 use locket::native::{KERNEL, Request as _};
-use locket::{Error, Event as _, Placement, Principal};
+use locket::{Error, Event as _, Placement, Principal, Topic};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, oneshot};
@@ -403,7 +403,7 @@ async fn a_person_is_admitted_to_a_name_by_access_and_the_handler_reads_them_fro
     let mut declaration: Declaration = locket.declaration().clone();
     declaration.serial = 2;
     declaration.issuer = Some(Issuer {
-        component: "web".into(),
+        component: locket::Name::from_static("web"),
         keys: vec![*issuer.public().as_bytes()],
     });
     locket.declare(&declaration);
@@ -603,7 +603,7 @@ async fn an_undeclared_host_applies_the_declaration_a_peer_hands_it() {
 }
 
 /// An event set on a topic: its topic, its key and its value.
-type Set = (String, Option<String>, Option<Vec<u8>>);
+type Set = (Topic, String, Option<Vec<u8>>);
 
 /// A log in memory: each event set, in order, and each told to the watchers of its topic.
 #[derive(Clone)]
@@ -621,7 +621,7 @@ impl Log {
     }
 
     /// Waits until a value set on `topic` holds as `holds` states.
-    async fn published(&self, topic: &str, holds: impl Fn(&[u8]) -> bool) {
+    async fn published(&self, topic: &Topic, holds: impl Fn(&[u8]) -> bool) {
         loop {
             let events = self.events.lock().expect("the log's lock").clone();
             let mut values = events.iter().filter(|(on, _, _)| on == topic);
@@ -637,11 +637,11 @@ impl Events for Log {
     fn set(
         &self,
         _: &str,
-        topic: &str,
-        key: Option<&str>,
+        topic: &Topic,
+        key: &str,
         value: Option<Vec<u8>>,
     ) -> BoxFuture<'static, locket::Result<()>> {
-        let set = (topic.to_owned(), key.map(str::to_owned), value);
+        let set = (topic.clone(), key.to_owned(), value);
         self.events
             .lock()
             .expect("the log's lock")
@@ -653,18 +653,18 @@ impl Events for Log {
     fn get(
         &self,
         _: &str,
-        topic: &str,
-        key: Option<&str>,
+        topic: &Topic,
+        key: &str,
     ) -> BoxFuture<'static, locket::Result<Option<Vec<u8>>>> {
         let events = self.events.lock().expect("the log's lock");
         let newest = events
             .iter()
-            .rfind(|(on, of, _)| on == topic && of.as_deref() == key)
+            .rfind(|(on, of, _)| on == topic && of == key)
             .and_then(|(_, _, value)| value.clone());
         Box::pin(async { Ok(newest) })
     }
 
-    fn watch(&self, _: &str, topic: &str) -> BoxStream<'static, (Option<String>, Option<Vec<u8>>)> {
+    fn watch(&self, _: &str, topic: &Topic) -> BoxStream<'static, (String, Option<Vec<u8>>)> {
         let changes = self.changes.subscribe();
         let mut newest = BTreeMap::new();
         for (on, key, value) in self.events.lock().expect("the log's lock").iter() {
@@ -672,7 +672,7 @@ impl Events for Log {
                 newest.insert(key.clone(), value.clone());
             }
         }
-        let topic = topic.to_owned();
+        let topic = topic.clone();
         let changes = futures::stream::unfold(changes, move |mut changes| {
             let topic = topic.clone();
             async move {
@@ -738,7 +738,7 @@ async fn a_newer_signed_declaration_published_on_its_topic_is_applied() {
     let mut newer = locket.declaration().clone();
     newer.serial = 2;
     let signed = Some(locket::encode(&locket.sign(&newer)));
-    let set = log.set("locket", Signed::TOPIC, None, signed).await;
+    let set = log.set("locket", &Signed::TOPIC, "", signed).await;
     assert_eq!(set, Ok(()));
     let applied = async {
         while locket.host("one").status().serial != Some(2) {
@@ -755,11 +755,11 @@ async fn status_is_published_when_what_the_host_runs_changes() {
     let serial = |serial: u64| {
         move |value: &[u8]| locket::decode::<Status>(value).is_ok_and(|s| s.serial == Some(serial))
     };
-    within(10, log.published(Status::TOPIC, serial(1))).await;
+    within(10, log.published(&Status::TOPIC, serial(1))).await;
     let mut newer = locket.declaration().clone();
     newer.serial = 2;
     locket.declare(&newer);
-    within(10, log.published(Status::TOPIC, serial(2))).await;
+    within(10, log.published(&Status::TOPIC, serial(2))).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -778,7 +778,7 @@ async fn a_guest_standard_error_line_is_published_as_a_diagnostic() {
             diagnostic.component == "prover" && diagnostic.line.contains("a proof has a digest")
         })
     };
-    within(10, log.published(Diagnostic::TOPIC, panicked)).await;
+    within(10, log.published(&Diagnostic::TOPIC, panicked)).await;
 }
 
 /// What the site's `check` answers, through `with`.

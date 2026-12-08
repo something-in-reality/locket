@@ -8,8 +8,8 @@ use std::time::Duration;
 use kernel::Kernel;
 use locket::blob::Object;
 use locket::declaration::Declaration;
-use locket::{Error, Hash, Result, native};
-use log::{Event, Log, Offset, Topic};
+use locket::{Error, Hash, Result, Topic, native};
+use log::{Event, Log, Offset};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 
@@ -24,15 +24,11 @@ const LAST: Duration = Duration::from_mins(1);
 
 /// Returns the containers `host` follows under `declaration`: every one granted where it is a
 /// store host, and none elsewhere.
-pub(crate) fn followed(declaration: &Declaration, host: &str) -> BTreeSet<String> {
+pub(crate) fn followed(declaration: &Declaration, host: &str) -> BTreeSet<Topic> {
     if !declaration.stores().contains(&host) {
         return BTreeSet::new();
     }
-    declaration
-        .containers()
-        .into_iter()
-        .map(str::to_owned)
-        .collect()
+    declaration.containers().into_iter().cloned().collect()
 }
 
 /// Returns the blobs this host keeps beside the tags of its store: on a store host, those the
@@ -41,15 +37,12 @@ pub(crate) fn followed(declaration: &Declaration, host: &str) -> BTreeSet<String
 /// # Errors
 ///
 /// Returns [`Error::Retry`] where the kernel holds no declaration or the log does not answer,
-/// and [`Error::Reject`] where the log refuses `blob` a container or a container is no topic.
+/// and [`Error::Reject`] where the log refuses `blob` a container.
 pub(crate) async fn kept(shared: &Shared) -> Result<HashSet<Hash>> {
     let declaration = shared.kernel().declaration();
     let declaration = declaration.ok_or_else(|| Error::Retry("no declaration".into()))?;
     let mut kept = HashSet::new();
-    for container in followed(&declaration, &shared.host) {
-        let topic: Topic = container
-            .parse()
-            .map_err(|error: log::Error| failure(&error))?;
+    for topic in followed(&declaration, &shared.host) {
         let events = history(&shared.log, &topic).await?;
         kept.extend(bound(events).into_values().map(|object| object.hash));
     }
@@ -62,15 +55,12 @@ pub(crate) async fn kept(shared: &Shared) -> Result<HashSet<Hash>> {
 pub(crate) async fn follow(
     log: Log,
     kernel: Kernel,
-    mut followed: watch::Receiver<BTreeSet<String>>,
+    mut followed: watch::Receiver<BTreeSet<Topic>>,
 ) {
     loop {
         let containers = followed.borrow_and_update().clone();
         let mut followers = JoinSet::new();
-        for topic in containers
-            .iter()
-            .filter_map(|container| container.parse().ok())
-        {
+        for topic in containers {
             followers.spawn(pull(log.clone(), kernel.clone(), topic));
         }
         if followed.changed().await.is_err() {
@@ -182,13 +172,10 @@ async fn history(log: &Log, topic: &Topic) -> Result<Vec<Event>> {
 fn bound(events: impl IntoIterator<Item = Event>) -> BTreeMap<String, Object> {
     let mut bound = BTreeMap::new();
     for event in events {
-        let Some(name) = event.key else {
-            continue;
-        };
         let object = event.value.as_deref().map(locket::decode::<Object>);
         match object {
-            Some(Ok(object)) => bound.insert(name, object),
-            Some(Err(_)) | None => bound.remove(&name),
+            Some(Ok(object)) => bound.insert(event.key, object),
+            Some(Err(_)) | None => bound.remove(&event.key),
         };
     }
     bound
@@ -207,11 +194,11 @@ fn failure(error: &log::Error) -> Error {
 mod tests {
     use super::*;
 
-    fn event(offset: u64, key: Option<&str>, value: Option<Vec<u8>>, host: &str) -> Event {
+    fn event(offset: u64, key: &str, value: Option<Vec<u8>>, host: &str) -> Event {
         Event {
-            topic: "app:files@1".parse().expect("a topic"),
+            topic: Topic::from_static("app:files@1"),
             offset: offset.into(),
-            key: key.map(str::to_owned),
+            key: key.to_owned(),
             value,
             host: host.to_owned(),
             author: "app".to_owned(),
@@ -226,19 +213,17 @@ mod tests {
         }
     }
 
-    // A name is bound by its newest event, and unbound by a removal or a value that is no object;
-    // an event of no key binds nothing.
+    // A name is bound by its newest event, and unbound by a removal or a value that is no object.
     #[test]
     fn a_name_is_bound_by_its_newest_event() {
         let encoded = |byte| Some(locket::encode(&object(byte)));
         let events = [
-            event(0, Some("a"), encoded(1), "one"),
-            event(1, Some("b"), encoded(2), "one"),
-            event(2, Some("a"), encoded(3), "two"),
-            event(3, Some("b"), None, "one"),
-            event(4, Some("c"), encoded(4), "one"),
-            event(5, Some("c"), Some(b"no object".to_vec()), "one"),
-            event(6, None, encoded(5), "one"),
+            event(0, "a", encoded(1), "one"),
+            event(1, "b", encoded(2), "one"),
+            event(2, "a", encoded(3), "two"),
+            event(3, "b", None, "one"),
+            event(4, "c", encoded(4), "one"),
+            event(5, "c", Some(b"no object".to_vec()), "one"),
         ];
         let expected = BTreeMap::from([("a".to_owned(), object(3))]);
         assert_eq!(bound(events), expected);

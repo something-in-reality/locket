@@ -6,7 +6,7 @@ use std::time::Duration;
 use identity::SecretKey;
 use identity::paseto::{self, Claims};
 use locket::declaration::Declaration;
-use locket::{Event, Hash, Schema};
+use locket::{Event, Hash, Schema, Topic};
 use serde::{Deserialize, Serialize};
 
 /// How long a link's token is valid.
@@ -16,7 +16,7 @@ pub const LIFETIME: Duration = Duration::from_mins(15);
 pub const PATH: &str = "/link";
 
 /// The topic of the links used: one event per link, keyed by [`id`].
-pub const LINKS: &str = "authentication:links@1";
+pub const LINKS: Topic = Topic::from_static("authentication:links@1");
 
 /// A link's one use: published as the link gives its person their token.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
@@ -28,7 +28,7 @@ pub struct Used {
 }
 
 impl Event for Used {
-    const TOPIC: &'static str = LINKS;
+    const TOPIC: Topic = LINKS;
     type Key = String;
 
     fn key(&self) -> String {
@@ -85,14 +85,14 @@ mod tests {
     fn declaration(seeds: &[u8]) -> Declaration {
         let key = |seed: &u8| *SecretKey::from_bytes(&[*seed; 32]).public().as_bytes();
         Declaration {
-            locket: "test".into(),
+            locket: locket::Name::from_static("test"),
             serial: 1,
             hosts: BTreeMap::new(),
             stores: Vec::new(),
             components: BTreeMap::new(),
             topics: BTreeMap::new(),
             issuer: Some(Issuer {
-                component: "authentication".into(),
+                component: locket::Name::from_static("authentication"),
                 keys: seeds.iter().map(key).collect(),
             }),
         }
@@ -150,10 +150,7 @@ mod tests {
 
     #[test]
     fn schemas() {
-        let hash: String = locket::schema_hash::<Used>()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        let hash = hex::encode(locket::schema_hash::<Used>());
         expect![[r#"
             Used 86a82d42b0c1b2e8
         "#]]

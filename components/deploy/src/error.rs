@@ -46,7 +46,7 @@ pub enum Error {
     /// A host's system, or a component, has no builder: no component on a host of the platform
     /// it is built on watches `locket:derivation@1`.
     #[error("no builder runs on the platform `{0}` is built on")]
-    NoBuilder(String),
+    NoBuilder(locket::Name),
 }
 
 impl From<nix_store::Error> for Error {

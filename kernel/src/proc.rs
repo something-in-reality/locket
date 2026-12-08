@@ -129,7 +129,7 @@ impl crate::Native for Runner {
         importer: &Placement,
         declaration: &Declaration,
     ) -> wasmtime::Result<()> {
-        let component = declaration.components.get(&importer.component);
+        let component = declaration.components.get(importer.component.as_str());
         let granted: Arc<[String]> = component
             .map_or_else(Vec::new, |c| c.grants.proc.clone())
             .into();

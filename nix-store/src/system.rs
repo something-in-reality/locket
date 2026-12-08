@@ -223,15 +223,15 @@ mod tests {
     #[test]
     fn the_declared_system_is_the_host_s_in_the_signed_declaration() {
         let host = Host {
-            id: [0; 32],
+            id: iroh_base::SecretKey::from_bytes(&[0; 32]).public().into(),
             platform: Platform::X86_64Linux,
             system: Some(path(NEW)),
             machine: None,
         };
         let declaration = Declaration {
-            locket: "test".into(),
+            locket: locket::Name::from_static("test"),
             serial: 1,
-            hosts: BTreeMap::from([("york".into(), host)]),
+            hosts: BTreeMap::from([(locket::Name::from_static("york"), host)]),
             stores: Vec::new(),
             components: BTreeMap::new(),
             topics: BTreeMap::new(),

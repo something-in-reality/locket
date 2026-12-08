@@ -7,6 +7,7 @@ use std::io::Write;
 use std::time::Duration;
 
 use anyhow::Result;
+use locket::Name;
 use locket::declaration::{Declaration, Host};
 use locket::kernel::{State, Status};
 use locket::nix::Switch;
@@ -25,16 +26,16 @@ const POLL: Duration = Duration::from_millis(250);
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Observed {
     /// What each host's kernel last published it runs, by host.
-    pub statuses: BTreeMap<String, Status>,
+    pub statuses: BTreeMap<Name, Status>,
     /// The newest switch of each host.
-    pub switches: BTreeMap<String, Switch>,
+    pub switches: BTreeMap<Name, Switch>,
 }
 
 /// Returns the progress of each host of `declaration` toward running it: [`Mark::Done`] where it
 /// runs the declaration's serial, each of its components and its system;
 /// [`Mark::Failed`] where its switch reverted; and else what it waits for.
-pub fn progress(declaration: &Declaration, observed: &Observed) -> Vec<(String, Line)> {
-    let host = |(name, host): (&String, &Host)| {
+pub fn progress(declaration: &Declaration, observed: &Observed) -> Vec<(Name, Line)> {
+    let host = |(name, host): (&Name, &Host)| {
         (name.clone(), self::host(declaration, observed, name, host))
     };
     declaration.hosts.iter().map(host).collect()
@@ -69,7 +70,7 @@ fn host(declaration: &Declaration, observed: &Observed, name: &str, host: &Host)
     let placed = declaration
         .components
         .iter()
-        .filter(|(_, component)| component.hosts.iter().any(|on| on == name));
+        .filter(|(_, component)| component.runs_on(name));
     for (component, _) in placed {
         let waiting = match status.components.get(component) {
             Some(State::Running) => continue,
@@ -87,7 +88,7 @@ fn host(declaration: &Declaration, observed: &Observed, name: &str, host: &Host)
 
 /// Returns how following ends once no host is on its way: failed where one failed, else
 /// converged; `None` while one is on its way.
-pub fn verdict(progress: &[(String, Line)]) -> Option<Exit> {
+pub fn verdict(progress: &[(Name, Line)]) -> Option<Exit> {
     let marks = || progress.iter().map(|(_, line)| line.mark);
     if marks().any(|mark| mark == Mark::Working) {
         return None;
@@ -131,7 +132,7 @@ pub(crate) async fn follow(
     declaration: &Declaration,
     out: &mut (dyn Write + Send),
 ) -> Result<Exit> {
-    let mut shown: BTreeMap<String, Line> = BTreeMap::new();
+    let mut shown: BTreeMap<Name, Line> = BTreeMap::new();
     let mut moved = tokio::time::Instant::now();
     loop {
         if let Ok(observed) = observe(log, declaration).await {
@@ -176,7 +177,7 @@ mod tests {
                 size: 1,
             }),
             world: World::default(),
-            hosts: vec!["exeter".into()],
+            hosts: vec![Name::from_static("exeter")],
             names: Vec::new(),
             access: Vec::new(),
             settings: BTreeMap::new(),
@@ -184,17 +185,17 @@ mod tests {
             memory: 1 << 20,
         };
         let exeter = Host {
-            id: [1; 32],
+            id: iroh_base::SecretKey::from_bytes(&[1; 32]).public().into(),
             platform: Platform::X86_64Linux,
             system: Some(system()),
             machine: None,
         };
         Declaration {
-            locket: "home".into(),
+            locket: Name::from_static("home"),
             serial: 2,
-            hosts: BTreeMap::from([("exeter".to_owned(), exeter)]),
-            stores: vec!["exeter".into()],
-            components: BTreeMap::from([("site".to_owned(), site)]),
+            hosts: BTreeMap::from([(Name::from_static("exeter"), exeter)]),
+            stores: vec![Name::from_static("exeter")],
+            components: BTreeMap::from([(Name::from_static("site"), site)]),
             topics: BTreeMap::new(),
             issuer: None,
         }
@@ -210,10 +211,10 @@ mod tests {
 
     fn status(serial: u64, site: State) -> Status {
         Status {
-            host: "exeter".into(),
+            host: Name::from_static("exeter"),
             version: "1.0.0".into(),
             serial: Some(serial),
-            components: BTreeMap::from([("site".to_owned(), site)]),
+            components: BTreeMap::from([(Name::from_static("site"), site)]),
         }
     }
 
@@ -237,27 +238,27 @@ mod tests {
         look(&observed);
         observed
             .switches
-            .insert("exeter".into(), switch(Stage::Switching));
+            .insert(Name::from_static("exeter"), switch(Stage::Switching));
         look(&observed);
         observed
             .switches
-            .insert("exeter".into(), switch(Stage::Done(Ok(()))));
+            .insert(Name::from_static("exeter"), switch(Stage::Done(Ok(()))));
         look(&observed);
         observed
             .statuses
-            .insert("exeter".into(), status(1, State::Running));
+            .insert(Name::from_static("exeter"), status(1, State::Running));
         look(&observed);
         observed.statuses.insert(
-            "exeter".into(),
+            Name::from_static("exeter"),
             status(2, State::Waiting("its blob".into())),
         );
         look(&observed);
         observed
             .statuses
-            .insert("exeter".into(), status(2, State::Running));
+            .insert(Name::from_static("exeter"), status(2, State::Running));
         look(&observed);
         observed.switches.insert(
-            "exeter".into(),
+            Name::from_static("exeter"),
             switch(Stage::Done(Err("unit failed".into()))),
         );
         look(&observed);

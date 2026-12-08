@@ -14,10 +14,11 @@ use anstyle::{AnsiColor, Style};
 use anyhow::{Context as _, Result, anyhow};
 use clap::{Args, Parser, Subcommand};
 use futures::FutureExt as _;
-use identity::{Credential, Host, Name, Report};
+use identity::{Credential, Host, Report};
 use kernel::proc::System;
 use kernel::wire::Iroh;
 use kernel::{Directories, Kernel};
+use locket::Name;
 use locket_cli::files::{self, Files};
 use locket_cli::{Command, Exit, Machine, Options, Release, host, key, new, update};
 use tokio::signal::unix::{SignalKind, signal};
@@ -322,7 +323,7 @@ async fn kernel(credential: &Path, state: PathBuf, components: &Path) -> Result<
         .init();
     let credential = Credential::<Host>::read(credential)
         .with_context(|| format!("failed to read the credential `{}`", credential.display()))?;
-    let host = credential.names().host.as_str().to_owned();
+    let host = credential.names().host.clone();
     let keys = ssh::Keys::from(credential.seed());
     let wire = Iroh::bind(credential.seed().endpoint_key())
         .await

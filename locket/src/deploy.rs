@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::Name;
 use crate::declaration::World;
 use crate::nix::Derivation;
 use crate::provider::{Bucket, Ports, Record};
@@ -19,9 +20,9 @@ use crate::provider::{Bucket, Ports, Record};
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Evaluated {
     /// Each host with modules, by name.
-    pub hosts: BTreeMap<String, Host>,
+    pub hosts: BTreeMap<Name, Host>,
     /// Each WebAssembly component `locket.toml` places, by name.
-    pub components: BTreeMap<String, Component>,
+    pub components: BTreeMap<Name, Component>,
 }
 
 /// A host locket switches, as its modules evaluate: `host`.

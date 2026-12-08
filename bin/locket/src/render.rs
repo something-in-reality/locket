@@ -7,10 +7,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use anstyle::{AnsiColor, Style};
-use locket::declaration::{Component, Declaration, Grants, Host, Keep, Mode, Source};
+use locket::declaration::{Component, Declaration, Grants, Host, Mode, Source};
 use locket::kernel::{Diagnostic, State, Status};
 use locket::nix::{Derivation, Stage, Switch};
 use locket::provider::{Change, Outcome};
+use locket::{Keep, Name};
 use zeroize::Zeroizing;
 
 use crate::records::Pending;
@@ -162,15 +163,15 @@ fn empty(like: &Declaration) -> Declaration {
 
 /// Pushes to `lines` a line for each of `new` the `old` lacks, each of `old` the `new` lacks,
 /// and each that differs, by name; returns how many are equal.
-fn compare<T: PartialEq>(
+fn compare<K: Ord + fmt::Display, T: PartialEq>(
     kind: &str,
-    old: &BTreeMap<String, T>,
-    new: &BTreeMap<String, T>,
+    old: &BTreeMap<K, T>,
+    new: &BTreeMap<K, T>,
     changed: fn(&T, &T) -> Vec<&'static str>,
     summary: fn(&T) -> String,
     lines: &mut Vec<Line>,
 ) -> usize {
-    let names: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
+    let names: BTreeSet<&K> = old.keys().chain(new.keys()).collect();
     let mut unchanged = 0;
     for name in names {
         match (old.get(name), new.get(name)) {
@@ -409,8 +410,8 @@ pub(crate) fn switch(switch: &Switch) -> (Mark, String) {
 /// newest switch; then each component of its that does not run.
 pub fn status(
     declaration: &Declaration,
-    statuses: &BTreeMap<String, Status>,
-    switches: &BTreeMap<String, Switch>,
+    statuses: &BTreeMap<Name, Status>,
+    switches: &BTreeMap<Name, Switch>,
 ) -> Vec<Line> {
     let mut lines = Vec::new();
     for name in declaration.hosts.keys() {
@@ -525,7 +526,10 @@ mod tests {
                 size: 1,
             }),
             world: World::default(),
-            hosts: hosts.iter().map(|&host| host.to_owned()).collect(),
+            hosts: hosts
+                .iter()
+                .map(|&host| host.parse().expect("a name"))
+                .collect(),
             names: Vec::new(),
             access: Vec::new(),
             settings: BTreeMap::new(),
@@ -536,7 +540,7 @@ mod tests {
 
     fn host() -> Host {
         Host {
-            id: [1; 32],
+            id: iroh_base::SecretKey::from_bytes(&[1; 32]).public().into(),
             platform: Platform::Aarch64Linux,
             system: None,
             machine: None,
@@ -548,15 +552,15 @@ mod tests {
         let mut log = component(&["exeter"]);
         log.source = Source::Native;
         Declaration {
-            locket: "home".to_owned(),
+            locket: Name::from_static("home"),
             serial: 1,
-            hosts: BTreeMap::from([("exeter".to_owned(), host())]),
-            stores: vec!["exeter".into()],
+            hosts: BTreeMap::from([(Name::from_static("exeter"), host())]),
+            stores: vec![Name::from_static("exeter")],
             components: BTreeMap::from([
-                ("log".to_owned(), log),
-                ("site".to_owned(), component(&["exeter"])),
+                (Name::from_static("log"), log),
+                (Name::from_static("site"), component(&["exeter"])),
             ]),
-            topics: BTreeMap::from([("site:visit@1".to_owned(), Keep::Newest)]),
+            topics: BTreeMap::from([(locket::Topic::from_static("site:visit@1"), Keep::Newest)]),
             issuer: None,
         }
     }
@@ -578,20 +582,20 @@ mod tests {
         let mut next = first.clone();
         next.serial = 2;
         let machine = Machine {
-            provider: "google-cloud".into(),
+            provider: Name::from_static("google-cloud"),
             settings: BTreeMap::new(),
         };
         next.hosts.insert(
-            "rome".into(),
+            Name::from_static("rome"),
             Host {
-                id: [2; 32],
+                id: iroh_base::SecretKey::from_bytes(&[2; 32]).public().into(),
                 machine: Some(machine),
                 ..host()
             },
         );
         next.components.remove("log");
         let site = next.components.get_mut("site").expect("site");
-        site.hosts.push("rome".into());
+        site.hosts.push(Name::from_static("rome"));
         site.memory = 2 << 20;
         check(
             &changes(Some(&first), &next),
@@ -622,9 +626,10 @@ mod tests {
         let site = declaration.components.get_mut("site").expect("site");
         site.grants.filesystem.insert("/locket".into(), Mode::Read);
         site.grants.proc.push("nix".into());
-        site.grants
-            .topics
-            .insert("site:visit@1".into(), [Use::Produce, Use::Read].into());
+        site.grants.topics.insert(
+            locket::Topic::from_static("site:visit@1"),
+            [Use::Produce, Use::Read].into(),
+        );
         site.grants.sockets.listen.push(5000);
         check(
             &grants(None, &declaration),
@@ -680,19 +685,22 @@ mod tests {
     fn status_shows_each_host_beside_its_switch() {
         let mut declaration = declaration();
         declaration.hosts.insert(
-            "rome".into(),
+            Name::from_static("rome"),
             Host {
-                id: [2; 32],
+                id: iroh_base::SecretKey::from_bytes(&[2; 32]).public().into(),
                 ..host()
             },
         );
         let status = Status {
-            host: "exeter".into(),
+            host: Name::from_static("exeter"),
             version: "1.0.0".into(),
             serial: Some(1),
             components: BTreeMap::from([
-                ("log".to_owned(), State::Running),
-                ("site".to_owned(), State::Restarting("trapped".into())),
+                (Name::from_static("log"), State::Running),
+                (
+                    Name::from_static("site"),
+                    State::Restarting("trapped".into()),
+                ),
             ]),
         };
         let switch = Switch {
@@ -703,8 +711,8 @@ mod tests {
         check(
             &super::status(
                 &declaration,
-                &BTreeMap::from([("exeter".to_owned(), status)]),
-                &BTreeMap::from([("exeter".to_owned(), switch)]),
+                &BTreeMap::from([(Name::from_static("exeter"), status)]),
+                &BTreeMap::from([(Name::from_static("exeter"), switch)]),
             ),
             expect![[r#"
                 ✗ exeter: 1.0.0, serial 1, 1 of 2 components running, system /nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-system

@@ -1,5 +1,5 @@
 //! `locket:keyvalue` over the log, defined for one importer: a bucket is a topic, read as each
-//! key's newest event, an event with no key being the event of the empty key. `set` and `delete` append an event, `swap` appends one only while the
+//! key's newest event. `set` and `delete` append an event, `swap` appends one only while the
 //! key's newest event is the one its CAS read, and `increment` holds postcard of an `s64`.
 
 use std::sync::Arc;
@@ -12,8 +12,10 @@ use wasmtime::component::{
 };
 
 use super::bindings::locket::keyvalue::{atomics, store};
+use locket::Topic;
+
 use super::{Access, PAGE, drop_held};
-use crate::{Error, Event, Put, Topic, When};
+use crate::{Error, Event, Put, When};
 
 /// A bucket: the topic it is.
 #[allow(
@@ -315,11 +317,11 @@ fn unchanged(read: Option<&Event>) -> When {
     read.map_or(When::Absent, |event| When::At(event.offset))
 }
 
-/// Returns a put of `value` at `key` of `topic`: of no key where `key` is empty.
+/// Returns a put of `value` at `key` of `topic`.
 fn put(topic: &Topic, key: String, value: Option<Vec<u8>>, when: Option<When>) -> Put {
     Put {
         topic: topic.clone(),
-        key: Some(key).filter(|key| !key.is_empty()),
+        key,
         value,
         when,
     }

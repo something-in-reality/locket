@@ -1,0 +1,16 @@
+error[E0080]: evaluation panicked: a topic is a package's name
+ --> tests/ui/topic_static.rs:2:30
+  |
+2 | const TOPIC: locket::Topic = locket::Topic::from_static("locket:Status");
+  |                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `TOPIC` failed inside this call
+  |
+note: inside `locket::Topic::from_static`
+ --> $RUST/core/src/panic.rs
+  |
+  |         $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the failure occurred here
+  |
+ ::: src/topic.rs
+  |
+  |         assert!(is_topic(name.as_bytes()), "a topic is a package's name");
+  |         ----------------------------------------------------------------- in this macro invocation

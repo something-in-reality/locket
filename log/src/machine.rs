@@ -2,7 +2,7 @@
 //!
 //! The events are in the keyspaces of a generation: `<generation>.topic.<topic>` holds a topic's
 //! events, each at its offset's big-endian bytes, and `<generation>.key.<topic>` each key's
-//! newest offset, an event with no key being the event of the empty key. The `state` keyspace holds the generation, the id of the last entry applied,
+//! newest offset. The `state` keyspace holds the generation, the id of the last entry applied,
 //! the membership, the log's counters, what each topic keeps, and the newest snapshot. A snapshot
 //! is installed into the next generation, which one batch of `state` then makes current.
 //!
@@ -34,8 +34,9 @@ use crate::consensus::{
     Command, Entry, LogId, Membership, Outcome, Snapshot, SnapshotMeta, Types, decode, encode,
     minted,
 };
-use crate::event::{Event, Keep, Offset, Put, When};
-use crate::topic::Topic;
+use locket::{Keep, Topic};
+
+use crate::event::{Event, Offset, Put, When};
 
 /// The kind of a topic's keyspace of events.
 const EVENTS: &str = "topic";
@@ -83,7 +84,7 @@ pub(crate) const MAX_KEY: usize = u16::MAX as usize - 1;
 /// An event as its topic's keyspace holds it, beside its offset.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Stored {
-    key: Option<String>,
+    key: String,
     value: Option<Vec<u8>>,
     host: String,
     author: String,
@@ -408,7 +409,7 @@ impl Machine {
     ) -> io::Result<Outcome> {
         for (index, put) in puts.iter().enumerate() {
             let Some(when) = put.when else { continue };
-            let newest = self.newest(&put.topic, indexed(put.key.as_deref()))?;
+            let newest = self.newest(&put.topic, &put.key)?;
             let holds = match when {
                 When::Absent => newest
                     .as_ref()
@@ -427,8 +428,7 @@ impl Machine {
         for put in puts {
             let offset = counters.next;
             counters.next = offset.next();
-            let key = indexed(put.key.as_deref()).to_owned();
-            newest.insert((put.topic.clone(), key), offset);
+            newest.insert((put.topic.clone(), put.key.clone()), offset);
             let stored = Stored {
                 key: put.key,
                 value: put.value,
@@ -440,11 +440,9 @@ impl Machine {
         }
         let mut keeps = BTreeMap::new();
         for (topic, offset, stored) in events {
-            let superseded = self.kept(&mut keeps, &topic)? == Keep::Newest
-                && stored
-                    .key
-                    .as_ref()
-                    .is_some_and(|key| newest.get(&(topic.clone(), key.clone())) != Some(&offset));
+            let superseded = !stored.key.is_empty()
+                && self.kept(&mut keeps, &topic)? == Keep::Newest
+                && newest.get(&(topic.clone(), stored.key.clone())) != Some(&offset);
             if !superseded {
                 let keyspace = self.keyspace(&self.name(EVENTS, &topic))?;
                 batch.insert(&keyspace, offset.to_key(), encode(&stored));
@@ -475,7 +473,7 @@ impl Machine {
         Ok(keep)
     }
 
-    /// Removes each keyed event of `topic` that is not its key's newest.
+    /// Removes each event of `topic` that is not its key's newest, but those of the empty key.
     fn supersede(&self, topic: &Topic) -> io::Result<()> {
         let (Some(index), Some(events)) = (
             self.existing(&self.name(KEYS, topic))?,
@@ -486,10 +484,8 @@ impl Machine {
         let mut pass = Pass::new(&self.db);
         for item in events.iter() {
             let (key, value) = item.into_inner().map_err(io::Error::other)?;
-            let Some(name) = decode::<Stored>(&value)?.key else {
-                continue;
-            };
-            if newest_in(&index, &name)? != Some(offset_of(&key)?) {
+            let name = decode::<Stored>(&value)?.key;
+            if !name.is_empty() && newest_in(&index, &name)? != Some(offset_of(&key)?) {
                 pass.remove(&events, key.to_vec())?;
             }
         }
@@ -512,11 +508,10 @@ impl Machine {
             }
             let offset = offset_of(&key)?;
             pass.remove(&events, key.to_vec())?;
-            let name = indexed(stored.key.as_deref());
             if let Some(index) = &index
-                && newest_in(index, name)? == Some(offset)
+                && newest_in(index, &stored.key)? == Some(offset)
             {
-                pass.remove(index, index_key(name))?;
+                pass.remove(index, index_key(&stored.key))?;
             }
         }
         pass.flush()
@@ -622,7 +617,7 @@ impl Machine {
                 }
                 Frame::Event(topic, offset, stored) => {
                     let index = self.keyspace(&named(generation, KEYS, &topic))?;
-                    let key = index_key(indexed(stored.key.as_deref()));
+                    let key = index_key(&stored.key);
                     pass.set(&index, key, offset.to_key().to_vec())?;
                     let events = self.keyspace(&named(generation, EVENTS, &topic))?;
                     pass.insert(&events, offset.to_key().to_vec(), encode(&stored))?;
@@ -890,12 +885,6 @@ fn keep_key(topic: &Topic) -> String {
     format!("{KEEP}{topic}")
 }
 
-/// Returns the key an event of `key` is indexed by: an event with no key is the event of the
-/// empty key, which no keyed event is.
-fn indexed(key: Option<&str>) -> &str {
-    key.unwrap_or_default()
-}
-
 /// Returns the key of the index of `key`: a zero byte, then `key`, which fjall would refuse
 /// where it is empty.
 fn index_key(key: &str) -> Vec<u8> {
@@ -993,8 +982,6 @@ fn invalid(message: String) -> io::Error {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
     use crate::consensus::Member;
 
@@ -1011,10 +998,10 @@ mod tests {
     }
 
     /// Returns a put of `value` at `key` of `topic`.
-    fn put(topic: &str, key: Option<&str>, value: &str, when: Option<When>) -> Put {
+    fn put(topic: &str, key: &str, value: &str, when: Option<When>) -> Put {
         Put {
             topic: topic.parse().expect("a topic"),
-            key: key.map(str::to_owned),
+            key: key.to_owned(),
             value: Some(value.as_bytes().to_vec()),
             when,
         }
@@ -1058,20 +1045,17 @@ mod tests {
     }
 
     // A batch whose second put's condition fails appends nothing and names that put; times never
-    // go back; a removal makes a key absent; a condition on an event of no key holds of the
-    // topic's newest event with no key.
+    // go back; a removal makes a key absent; a condition on the empty key holds of its newest
+    // event.
     #[test]
     fn conditions_hold_of_the_log_before_the_batch() {
         let (machine, _dir) = machine();
         let run = |command| apply(&machine, command);
-        let first = run(append(
-            10,
-            vec![put("a:b", Some("k"), "1", Some(When::Absent))],
-        ));
+        let first = run(append(10, vec![put("a:b", "k", "1", Some(When::Absent))]));
         assert_eq!(first, Outcome::Appended(Offset::from(0)..Offset::from(1)));
         let stale = vec![
-            put("a:c", Some("j"), "1", None),
-            put("a:b", Some("k"), "2", Some(When::Absent)),
+            put("a:c", "j", "1", None),
+            put("a:b", "k", "2", Some(When::Absent)),
         ];
         assert_eq!(
             run(append(5, stale)),
@@ -1081,8 +1065,8 @@ mod tests {
             }
         );
         let fresh = vec![
-            put("a:c", None, "1", None),
-            put("a:b", Some("k"), "2", Some(When::At(Offset::from(0)))),
+            put("a:c", "", "1", None),
+            put("a:b", "k", "2", Some(When::At(Offset::from(0)))),
         ];
         assert_eq!(
             run(append(5, fresh)),
@@ -1099,20 +1083,20 @@ mod tests {
         assert_eq!(stamped, [(Offset::from(0), 10), (Offset::from(2), 10)]);
         let removal = Put {
             value: None,
-            ..put("a:b", Some("k"), "", Some(When::At(Offset::from(2))))
+            ..put("a:b", "k", "", Some(When::At(Offset::from(2))))
         };
         assert!(matches!(
             run(append(20, vec![removal])),
             Outcome::Appended(_)
         ));
-        let absent = put("a:b", Some("k"), "3", Some(When::Absent));
+        let absent = put("a:b", "k", "3", Some(When::Absent));
         assert!(matches!(
             run(append(20, vec![absent])),
             Outcome::Appended(_)
         ));
-        let keyless = put("a:b", None, "4", Some(When::Absent));
+        let keyless = put("a:b", "", "4", Some(When::Absent));
         let Outcome::Appended(appended) = run(append(20, vec![keyless.clone()])) else {
-            panic!("no event of no key is on `a:b`");
+            panic!("no event of the empty key is on `a:b`");
         };
         assert_eq!(
             run(append(20, vec![keyless])),
@@ -1124,12 +1108,12 @@ mod tests {
         let newest = machine
             .get(&topic, "")
             .expect("an event")
-            .expect("of no key");
-        assert_eq!((newest.offset, newest.key), (appended.start, None));
+            .expect("of the empty key");
+        assert_eq!((newest.offset, newest.key), (appended.start, String::new()));
     }
 
-    // A topic brought to keep the newest leaves each key's newest event and every event of no
-    // key, and from then on an append removes the event it supersedes; an expiry removes the
+    // A topic brought to keep the newest leaves each key's newest event and every event of the
+    // empty key, and from then on an append removes the event it supersedes; an expiry removes the
     // events before its time, and a key whose events it removes holds none.
     #[test]
     fn retention_leaves_what_a_topic_keeps() {
@@ -1137,12 +1121,12 @@ mod tests {
         let topic: Topic = "a:b".parse().expect("a topic");
         let run = |command| apply(&machine, command);
         let puts = vec![
-            put("a:b", Some("x"), "1", None),
-            put("a:b", Some("y"), "1", None),
-            put("a:b", None, "line", None),
+            put("a:b", "x", "1", None),
+            put("a:b", "y", "1", None),
+            put("a:b", "", "line", None),
         ];
         run(append(1_000, puts));
-        run(append(2_000, vec![put("a:b", Some("x"), "2", None)]));
+        run(append(2_000, vec![put("a:b", "x", "2", None)]));
         let keep = |keep| Command::Keep {
             topic: topic.clone(),
             keep,
@@ -1151,12 +1135,12 @@ mod tests {
         assert_eq!(offsets(&machine, &topic), [1, 2, 3]);
         let removal = Put {
             value: None,
-            ..put("a:b", Some("y"), "", None)
+            ..put("a:b", "y", "", None)
         };
         let puts = vec![
             removal,
-            put("a:b", Some("x"), "3", None),
-            put("a:b", Some("x"), "4", None),
+            put("a:b", "x", "3", None),
+            put("a:b", "x", "4", None),
         ];
         run(append(3_000, puts));
         assert_eq!(offsets(&machine, &topic), [2, 4, 6]);
@@ -1182,17 +1166,17 @@ mod tests {
     fn an_installed_snapshot_holds_the_same_events() {
         let (source, _source_dir) = machine();
         let (target, _target_dir) = machine();
-        apply(&target, append(1, vec![put("a:z", Some("q"), "1", None)]));
+        apply(&target, append(1, vec![put("a:z", "q", "1", None)]));
         let keep = Command::Keep {
             topic: "a:b".parse().expect("a topic"),
-            keep: Keep::Period(Duration::from_secs(1)),
+            keep: Keep::Period(1),
         };
         apply(&source, keep);
         for time in 1..4 {
             let puts = vec![
-                put("a:b", Some("k"), "v", None),
-                put("a:c", None, "w", None),
-                put("a:c", None, "w", None),
+                put("a:b", "k", "v", None),
+                put("a:c", "", "w", None),
+                put("a:c", "", "w", None),
             ];
             apply(&source, append(time, puts));
         }

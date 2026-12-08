@@ -82,7 +82,7 @@ use futures::stream::BoxStream;
 use identity::{Credential, EndpointId, Host};
 use locket::declaration::{Declaration, Signed};
 use locket::kernel::Status;
-use locket::{Error, Placement, Principal, Result};
+use locket::{Error, Name, Placement, Principal, Result, Topic};
 use wasmtime::component::{Accessor, Instance, Linker};
 
 mod bindings;
@@ -161,7 +161,7 @@ pub trait Native: Send + Sync + 'static {
 }
 
 /// The log as a native component on the same host uses it: `locket:keyvalue`'s functions in
-/// Rust. A key of `None` is a topic's events that have no key.
+/// Rust. The empty key is that of a topic's events that have no key.
 pub trait Events: Send + Sync + 'static {
     /// Appends an event of `topic` with `key`, which `author` publishes; a value of `None`
     /// removes the key.
@@ -173,8 +173,8 @@ pub trait Events: Send + Sync + 'static {
     fn set(
         &self,
         author: &str,
-        topic: &str,
-        key: Option<&str>,
+        topic: &Topic,
+        key: &str,
         value: Option<Vec<u8>>,
     ) -> BoxFuture<'static, Result<(), Error>>;
 
@@ -187,18 +187,14 @@ pub trait Events: Send + Sync + 'static {
     fn get(
         &self,
         author: &str,
-        topic: &str,
-        key: Option<&str>,
+        topic: &Topic,
+        key: &str,
     ) -> BoxFuture<'static, Result<Option<Vec<u8>>, Error>>;
 
     /// Yields each key's newest value, first as the topic stands and then as it changes, which
     /// `author` watches. It ends where the log cannot go on, or `author` is not granted to watch
     /// the topic.
-    fn watch(
-        &self,
-        author: &str,
-        topic: &str,
-    ) -> BoxStream<'static, (Option<String>, Option<Vec<u8>>)>;
+    fn watch(&self, author: &str, topic: &Topic) -> BoxStream<'static, (String, Option<Vec<u8>>)>;
 }
 
 impl<N: Native + ?Sized> Native for Arc<N> {
@@ -246,7 +242,7 @@ pub struct Kernel {
     /// Held while the kernel is to keep running; `None` in the kernel a native component is given.
     _running: Option<Arc<Running>>,
     id: EndpointId,
-    host: String,
+    host: Name,
 }
 
 /// A started kernel, stopped when dropped.

@@ -88,7 +88,7 @@ async fn sweep(value: &[u8]) -> Result<()> {
         .filter_map(|host| host.system.as_ref());
     let (narinfos, nars) = (
         Topic::<Published>::open().await?,
-        Container::open(NAR).await?,
+        Container::open(&NAR).await?,
     );
     let held: BTreeMap<String, Narinfo> = narinfos
         .values()

@@ -10,9 +10,9 @@ use std::collections::BTreeMap;
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 
-use crate::Event;
 use crate::declaration::Signed;
 use crate::native::Request;
+use crate::{Event, Name, Topic};
 
 /// Hands the kernel a signed declaration, which it applies where the locket's key signed it and
 /// its serial is above the one the kernel holds. Gets `()`.
@@ -28,20 +28,20 @@ impl Request for Declare {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Status {
     /// The host's name.
-    pub host: String,
+    pub host: Name,
     /// The kernel's version.
     pub version: String,
     /// The serial of the declaration it applies; `None` where it holds none.
     pub serial: Option<u64>,
     /// Each component the declaration places on the host, by name.
-    pub components: BTreeMap<String, State>,
+    pub components: BTreeMap<Name, State>,
 }
 
 impl Event for Status {
-    const TOPIC: &'static str = "locket:status@1";
-    type Key = String;
+    const TOPIC: Topic = Topic::from_static("locket:status@1");
+    type Key = Name;
 
-    fn key(&self) -> String {
+    fn key(&self) -> Name {
         self.host.clone()
     }
 }
@@ -61,15 +61,15 @@ pub enum State {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Diagnostic {
     /// The host the component runs on.
-    pub host: String,
+    pub host: Name,
     /// The component.
-    pub component: String,
+    pub component: Name,
     /// The line, with no line ending.
     pub line: String,
 }
 
 impl Event for Diagnostic {
-    const TOPIC: &'static str = "locket:diagnostic@1";
+    const TOPIC: Topic = Topic::from_static("locket:diagnostic@1");
     type Key = ();
 
     fn key(&self) {}

@@ -18,10 +18,11 @@ use futures::future::BoxFuture;
 use kernel::Native;
 use kernel::proc::Command;
 use kernel::test::{Locket, Output};
+use locket::Topic;
 use locket::declaration::{Declaration, Setting, Signed, Use, World};
 use locket::nix::{Stage, StorePath, Switch};
 use locket::{Error, Event as _, Principal, native};
-use log::{Offset, Put, Topic};
+use log::{Offset, Put};
 use manifest::Requirements;
 use nix_store::cache::PORT;
 use wit_parser::{Resolve, WorldItem, WorldKey};
@@ -336,7 +337,7 @@ impl Native for Probe {
 }
 
 /// Returns the topics the test's own component uses, and how.
-fn granted() -> BTreeMap<String, BTreeSet<Use>> {
+fn granted() -> BTreeMap<Topic, BTreeSet<Use>> {
     [
         (Signed::TOPIC, &[Use::Read, Use::Produce][..]),
         (Switch::TOPIC, &[Use::Read]),
@@ -365,7 +366,8 @@ fn requirements(name: &str) -> Requirements {
     let path = source(name).join(Requirements::FILE);
     let text = std::fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("`{}` does not read: {error}", path.display()));
-    Requirements::parse(&text).unwrap_or_else(|error| panic!("`{name}`: {error}"))
+    text.parse::<Requirements>()
+        .unwrap_or_else(|error| panic!("`{name}`: {error}"))
 }
 
 /// Returns the milliseconds since the Unix epoch.
@@ -374,11 +376,6 @@ fn now() -> u64 {
     since.map_or(0, |since| {
         u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
     })
-}
-
-/// Returns `name` as a topic.
-fn named(name: &str) -> Topic {
-    name.parse().expect("the contract's topics are topics")
 }
 
 /// Awaits `future`, failing past `seconds`.
@@ -511,8 +508,8 @@ impl Test {
         let signed = locket::encode(&self.locket.sign(&self.declaration));
         let log = self.log();
         let put = || Put {
-            topic: named(Signed::TOPIC),
-            key: None,
+            topic: Signed::TOPIC,
+            key: String::new(),
             value: Some(signed.clone()),
             when: None,
         };
@@ -544,11 +541,9 @@ impl Test {
 
     /// Returns each switch of [`OTHER`], in order.
     async fn switches(&self) -> Vec<Switch> {
-        let (log, topic) = (self.log(), named(Switch::TOPIC));
+        let (log, topic) = (self.log(), Switch::TOPIC);
         let events = until(|| log.range(TEST, &topic, Offset::from(0), 4096)).await;
-        let of = events
-            .into_iter()
-            .filter(|event| event.key.as_deref() == Some(OTHER));
+        let of = events.into_iter().filter(|event| event.key == OTHER);
         let decode = |value: Vec<u8>| locket::decode(&value).expect("a switch");
         of.filter_map(|event| event.value).map(decode).collect()
     }

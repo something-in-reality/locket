@@ -29,15 +29,15 @@ use std::io::{IsTerminal as _, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, anyhow};
-use identity::{Credential, Locket, Name, Names, Root, Seed};
-use locket::declaration::{Declaration, Signed};
+use identity::{Credential, Locket, Names, Root, Seed};
+use locket::declaration::{Declaration, HostId, Signed};
 use locket::deploy::Evaluated;
 use locket::interface::{BUCKET, DEPLOY, DNS, MACHINE};
 use locket::nix::{Derivation, Run, State, StorePath};
 use locket::provider::{Bucket, Change, Machine, Outcome, Record};
-use locket::{Event as _, native, setting};
+use locket::{Event as _, Name, native, setting};
 use log::{Offset, Put, When};
-use manifest::{Built, Requirements, Stated};
+use manifest::{Built, Stated};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -70,7 +70,7 @@ pub enum Refusal {
     Homeless,
     /// Several hosts run a component that exports `locket:deploy/deploy`.
     #[error("the command's host is one of {}", .0.join(", "))]
-    Hosts(Vec<String>),
+    Hosts(Vec<Name>),
     /// A path the command grants is not under its kernel's root.
     #[error("`{}` is not under the kernel's root", .0.display())]
     Outside(PathBuf),
@@ -87,7 +87,7 @@ pub enum Refusal {
     #[error("`{component}`: {source}")]
     Requirements {
         /// The component.
-        component: String,
+        component: Name,
         /// The refusal.
         #[source]
         source: manifest::Error,
@@ -129,7 +129,7 @@ struct Opened {
     /// The host the command runs on.
     host: Name,
     /// What each component of the release `locket.toml` places states.
-    stated: BTreeMap<String, Stated>,
+    stated: BTreeMap<Name, Stated>,
     sealed: manifest::Sealed,
     /// What exists without a build: the keys, the release's components and the command's
     /// settings.
@@ -171,7 +171,7 @@ impl Command {
         if !held.is_some_and(|held| same(held, &first)) {
             started
                 .kernel
-                .apply(sign(&locket, &first))
+                .apply(locket.sign(&first))
                 .map_err(|error| anyhow!(error))?;
         }
         Deploy {
@@ -348,12 +348,12 @@ impl Deploy<'_> {
         let mut current = match running {
             Some(running) if !changed => {
                 kernel
-                    .apply(sign(self.locket, &running.declaration))
+                    .apply(self.locket.sign(&running.declaration))
                     .map_err(|error| anyhow!(error))?;
                 running
             }
             running => {
-                let signed = sign(self.locket, &declared);
+                let signed = self.locket.sign(&declared);
                 kernel
                     .declare(signed.clone())
                     .map_err(|error| anyhow!(error))?;
@@ -399,7 +399,7 @@ impl Deploy<'_> {
         check(&self.opened.files, &evaluated, &built)?;
         let last = declare(self.opened, &stated, &built)?;
         if !same(&current.declaration, &last) {
-            let signed = sign(self.locket, &last);
+            let signed = self.locket.sign(&last);
             kernel
                 .declare(signed.clone())
                 .map_err(|error| anyhow!(error))?;
@@ -616,10 +616,9 @@ fn open(
         if component.source.is_some() {
             continue;
         }
-        let name = name.as_str();
         if let Some(of) = release.stated(name)? {
-            stated.insert(name.to_owned(), of);
-            sources.insert(name.to_owned(), release.object(name)?);
+            stated.insert(name.clone(), of);
+            sources.insert(name.clone(), release.object(name)?);
         }
     }
     let host = home(&files, &stated)?;
@@ -671,9 +670,9 @@ fn open(
 
 /// Returns the host the command runs on: the one host of the components of the release that
 /// export `locket:deploy/deploy`.
-fn home(files: &Files, stated: &BTreeMap<String, Stated>) -> Result<Name, Refusal> {
+fn home(files: &Files, stated: &BTreeMap<Name, Stated>) -> Result<Name, Refusal> {
     let exports = |name: &Name| {
-        let stated = stated.get(name.as_str());
+        let stated = stated.get(name);
         stated.is_some_and(|stated| stated.world.exports.iter().any(|export| export == DEPLOY))
     };
     let hosts: BTreeSet<&Name> = files
@@ -687,10 +686,7 @@ fn home(files: &Files, stated: &BTreeMap<String, Stated>) -> Result<Name, Refusa
         [] => Err(Refusal::Homeless),
         [host] => Ok(host.clone()),
         ref several => Err(Refusal::Hosts(
-            several
-                .iter()
-                .map(|host| host.as_str().to_owned())
-                .collect(),
+            several.iter().map(|&host| host.clone()).collect(),
         )),
     }
 }
@@ -752,7 +748,7 @@ async fn running(started: &Started) -> Result<Option<Running>, Refusal> {
 /// Returns the declaration the files state with what `built` holds of what exists.
 fn declare(
     opened: &Opened,
-    stated: &BTreeMap<String, Stated>,
+    stated: &BTreeMap<Name, Stated>,
     built: &Built,
 ) -> Result<Declaration, Refusal> {
     manifest::declare(&opened.files.manifest, stated, &opened.sealed, built)
@@ -761,18 +757,20 @@ fn declare(
 
 /// Returns what each component states: the release's of its own, and what `evaluated` holds of
 /// each built from a flake's input.
-fn stated(opened: &Opened, evaluated: &Evaluated) -> Result<BTreeMap<String, Stated>, Refusal> {
+fn stated(opened: &Opened, evaluated: &Evaluated) -> Result<BTreeMap<Name, Stated>, Refusal> {
     let mut stated = opened.stated.clone();
     for (name, component) in &evaluated.components {
         if stated.contains_key(name) {
             continue;
         }
-        let requirements = Requirements::parse(&component.requirements).map_err(|source| {
-            Refusal::Requirements {
-                component: name.clone(),
-                source,
-            }
-        })?;
+        let requirements =
+            component
+                .requirements
+                .parse()
+                .map_err(|source| Refusal::Requirements {
+                    component: name.clone(),
+                    source,
+                })?;
         stated.insert(
             name.clone(),
             Stated {
@@ -807,7 +805,7 @@ fn built_run(runs: &BTreeMap<StorePath, Run>, path: &StorePath) -> bool {
 /// component `runs` holds built.
 fn existing(
     opened: &Opened,
-    systems: BTreeMap<String, StorePath>,
+    systems: BTreeMap<Name, StorePath>,
     evaluated: &Evaluated,
     runs: &BTreeMap<StorePath, Run>,
 ) -> Built {
@@ -836,7 +834,7 @@ fn existing(
 }
 
 /// Returns the system the declaration `held` names of each host.
-fn held_systems(held: Option<&Declaration>) -> BTreeMap<String, StorePath> {
+fn held_systems(held: Option<&Declaration>) -> BTreeMap<Name, StorePath> {
     let hosts = held.into_iter().flat_map(|held| &held.hosts);
     hosts
         .filter_map(|(name, host)| Some((name.clone(), host.system.clone()?)))
@@ -848,7 +846,7 @@ fn held_systems(held: Option<&Declaration>) -> BTreeMap<String, StorePath> {
 fn built_systems(
     evaluated: &Evaluated,
     runs: &BTreeMap<StorePath, Run>,
-) -> BTreeMap<String, StorePath> {
+) -> BTreeMap<Name, StorePath> {
     let output = |path: &StorePath| match &runs.get(path)?.state {
         State::Built { outputs, .. } => outputs.first().cloned(),
         _ => None,
@@ -872,7 +870,7 @@ fn check(files: &Files, evaluated: &Evaluated, built: &Built) -> Result<(), Refu
         .manifest
         .components
         .keys()
-        .filter(|name| !built.sources.contains_key(name.as_str()))
+        .filter(|name| !built.sources.contains_key(*name))
         .map(|name| format!("component {name}"));
     let unbuilt: Vec<String> = systems.chain(sources).collect();
     if unbuilt.is_empty() {
@@ -890,28 +888,18 @@ fn same(a: &Declaration, b: &Declaration) -> bool {
     } == *b
 }
 
-/// Returns `declaration` signed by the locket's key.
-fn sign(locket: &Seed<Locket>, declaration: &Declaration) -> Signed {
-    let declaration = locket::encode(declaration);
-    let signature = locket.sign(&declaration).to_bytes().to_vec();
-    Signed {
-        declaration,
-        signature,
-    }
-}
-
 /// Returns the hosts of `declaration` that `running` lacks, or lists with another key, but
 /// `home`: those the declaration is handed to.
-fn new_hosts(running: Option<&Declaration>, declaration: &Declaration, home: &str) -> Vec<String> {
-    let known = |name: &String, id: &[u8; 32]| {
+fn new_hosts(running: Option<&Declaration>, declaration: &Declaration, home: &str) -> Vec<Name> {
+    let known = |name: &Name, id: HostId| {
         running
             .and_then(|running| running.hosts.get(name))
-            .is_some_and(|held| held.id == *id)
+            .is_some_and(|held| held.id == id)
     };
     let new = declaration
         .hosts
         .iter()
-        .filter(|(name, host)| name.as_str() != home && !known(name, &host.id));
+        .filter(|(name, host)| *name != home && !known(name, host.id));
     new.map(|(name, _)| name.clone()).collect()
 }
 
@@ -933,10 +921,10 @@ fn machines(
         let Some(machine) = &host.machine else {
             continue;
         };
-        let Some(made) = machines.get_mut(&machine.provider) else {
+        let Some(made) = machines.get_mut(machine.provider.as_str()) else {
             return Err(Refusal::Unprovided {
                 resource: format!("the machine of `{name}`"),
-                provider: machine.provider.clone(),
+                provider: machine.provider.to_string(),
                 interface: MACHINE,
             });
         };
@@ -946,11 +934,11 @@ fn machines(
         };
         let ports = evaluated
             .hosts
-            .get(name.as_str())
+            .get(name)
             .map(|of| of.requirements.ports.clone())
             .unwrap_or_default();
         made.push(Machine {
-            host: name.as_str().to_owned(),
+            host: name.to_string(),
             platform: host.platform,
             settings: machine.settings.clone(),
             image: Release::image(host.platform),
@@ -1027,8 +1015,8 @@ fn buckets(
 /// log's error.
 async fn publish(log: &log::Log, signed: &Signed, after: Option<Offset>) -> Result<Offset> {
     let put = Put {
-        topic: send::topic(Signed::TOPIC),
-        key: None,
+        topic: Signed::TOPIC,
+        key: String::new(),
         value: Some(locket::encode(signed)),
         when: Some(after.map_or(When::Absent, When::At)),
     };
@@ -1092,7 +1080,9 @@ mod tests {
     "#;
 
     fn files() -> Files {
-        let manifest = manifest::Manifest::parse(LOCKET).expect("the locket's file");
+        let manifest = LOCKET
+            .parse::<manifest::Manifest>()
+            .expect("the locket's file");
         Files {
             directory: PathBuf::from("/locket"),
             manifest,
@@ -1101,7 +1091,7 @@ mod tests {
 
     fn host(id: u8) -> Host {
         Host {
-            id: [id; 32],
+            id: iroh_base::SecretKey::from_bytes(&[id; 32]).public().into(),
             platform: Platform::X86_64Linux,
             system: None,
             machine: None,
@@ -1110,13 +1100,13 @@ mod tests {
 
     fn declaration(hosts: &[(&str, u8)]) -> Declaration {
         Declaration {
-            locket: "home".into(),
+            locket: Name::from_static("home"),
             serial: 1,
             hosts: hosts
                 .iter()
-                .map(|&(name, id)| (name.to_owned(), host(id)))
+                .map(|&(name, id)| (name.parse().expect("a name"), host(id)))
                 .collect(),
-            stores: vec!["exeter".into()],
+            stores: vec![Name::from_static("exeter")],
             components: BTreeMap::new(),
             topics: BTreeMap::new(),
             issuer: None,
@@ -1140,7 +1130,7 @@ mod tests {
             requirements,
         };
         Evaluated {
-            hosts: BTreeMap::from([("exeter".to_owned(), exeter)]),
+            hosts: BTreeMap::from([(Name::from_static("exeter"), exeter)]),
             components: BTreeMap::new(),
         }
     }
@@ -1181,7 +1171,9 @@ mod tests {
         );
         let mut hypervisor = manifest_component();
         hypervisor.world.exports.push(MACHINE.into());
-        declared.components.insert("hypervisor".into(), hypervisor);
+        declared
+            .components
+            .insert(Name::from_static("hypervisor"), hypervisor);
         let machines = machines(&root, &files(), &evaluated(), &declared).expect("the machines");
         let dev = &machines["hypervisor"][0];
         assert_eq!(
@@ -1229,7 +1221,7 @@ mod tests {
         );
         let system = StorePath("/nix/store/0c7ydlc0aa2fmg4mx2xpkwlmx42xv1sx-system".into());
         let built = Built {
-            systems: BTreeMap::from([("exeter".to_owned(), system)]),
+            systems: BTreeMap::from([(Name::from_static("exeter"), system)]),
             ..built
         };
         assert!(check(&files(), &evaluated(), &built).is_ok());

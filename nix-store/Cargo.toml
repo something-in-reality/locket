@@ -24,4 +24,6 @@ anstream.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+# A host's id in the declarations of the tests.
+iroh-base.workspace = true
 expect-test.workspace = true

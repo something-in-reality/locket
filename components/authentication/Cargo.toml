@@ -27,3 +27,4 @@ wit-bindgen.workspace = true
 
 [dev-dependencies]
 expect-test.workspace = true
+hex.workspace = true

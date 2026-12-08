@@ -128,7 +128,7 @@ pub(crate) async fn start(
     credential: Credential<Host>,
     release: &Path,
 ) -> Result<Started> {
-    let host = credential.names().host.as_str().to_owned();
+    let host = credential.names().host.clone();
     let keys = ssh::Keys::from(credential.seed());
     let Machine {
         directories,

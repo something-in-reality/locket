@@ -73,7 +73,7 @@ async fn prove(workload: String, steps: u32, requester: String) -> Result<Proved
     check(&workload, steps)?;
     let proof = proof(workload, steps, requester);
     let transcript = verify::transcript(&proof.workload, proof.steps);
-    Container::open(TRANSCRIPTS)
+    Container::open(&TRANSCRIPTS)
         .await?
         .write(&proof.transcript, transcript)
         .await?;

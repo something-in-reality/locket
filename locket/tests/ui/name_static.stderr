@@ -1,0 +1,16 @@
+error[E0080]: evaluation panicked: a name is a DNS label
+ --> tests/ui/name_static.rs:2:28
+  |
+2 | const NAME: locket::Name = locket::Name::from_static("Dev_3");
+  |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `NAME` failed inside this call
+  |
+note: inside `Name::from_static`
+ --> $RUST/core/src/panic.rs
+  |
+  |         $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the failure occurred here
+  |
+ ::: src/name.rs
+  |
+  |         assert!(is_label(label.as_bytes()), "a name is a DNS label");
+  |         ------------------------------------------------------------ in this macro invocation

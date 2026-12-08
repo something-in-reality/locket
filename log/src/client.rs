@@ -13,8 +13,8 @@ use crate::consensus::encode;
 use crate::error::{Error, Failure, Result};
 use crate::event::{Configuration, Event, Offset, Put};
 use crate::server::Inner;
-use crate::topic::Topic;
 use crate::wire::{Operation, Request, Transport};
+use locket::Topic;
 
 /// The log as any host uses it. Cheap to clone.
 ///

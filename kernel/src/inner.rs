@@ -11,12 +11,12 @@ use std::time::Duration;
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use identity::paseto;
-use identity::{Credential, EndpointId, Host, Signature};
-use locket::declaration::{Declaration, Signed, Source};
+use identity::{Credential, EndpointId, Host};
+use locket::declaration::{Declaration, HostId, Signed, Source};
 use locket::interface::{HTTP_HANDLER, KEYVALUE_STORE};
 use locket::kernel::{Declare, Diagnostic, State, Status};
 use locket::native::{self, Request as _};
-use locket::{Error, Event as _, Placement, Principal, Result};
+use locket::{Error, Event as _, Name, Placement, Principal, Result};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
 use wasmtime::component::{Accessor, Instance, Linker};
@@ -36,7 +36,7 @@ pub(crate) struct Inner {
     me: Weak<Inner>,
     pub(crate) credential: Credential<Host>,
     /// The host's name.
-    pub(crate) host: String,
+    pub(crate) host: Name,
     wire: Arc<dyn Wire>,
     pub(crate) store: Store,
     pub(crate) clock: Arc<dyn Clock>,
@@ -52,7 +52,7 @@ pub(crate) struct Inner {
     kept: Mutex<Option<Arc<Declaration>>>,
     /// Held while a declaration is compared with the one applied, kept and applied.
     declaring: Mutex<()>,
-    slots: Mutex<BTreeMap<String, Slot>>,
+    slots: Mutex<BTreeMap<Name, Slot>>,
     /// The native components, by name.
     pub(crate) natives: BTreeMap<String, Arc<dyn Native>>,
     /// The stand-ins for the vendors' hosts `wasi:http/client` reaches, where the kernel stands
@@ -107,7 +107,7 @@ impl Inner {
         if let Some(release) = &release {
             store.release(release).await?;
         }
-        let host = credential.names().host.to_string();
+        let host = credential.names().host.clone();
         let (diagnostics, lines) = mpsc::unbounded_channel();
         let inner = Arc::new_cyclic(|me: &Weak<Inner>| {
             let own: [Arc<dyn Native>; 2] =
@@ -171,13 +171,13 @@ impl Inner {
     /// Takes `line`, which the component `component` wrote to standard error or which tells why
     /// its instance ended: publishes it on `locket:diagnostic`, and writes it to this process's
     /// standard error as `<host>/<component>: <line>` where the kernel is built to.
-    pub(crate) fn diagnostic(&self, component: &str, line: &str) {
+    pub(crate) fn diagnostic(&self, component: &Name, line: &str) {
         if self.stderr {
             eprintln!("{}/{component}: {line}", self.host);
         }
         drop(self.diagnostics.send(Diagnostic {
             host: self.host.clone(),
-            component: component.to_owned(),
+            component: component.clone(),
             line: line.to_owned(),
         }));
     }
@@ -213,10 +213,26 @@ impl Inner {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Reject`] where the signature is not the locket key's, the bytes are no
-    /// declaration, or its serial is not above the one kept.
+    /// Returns [`Error::Reject`] where the locket's key did not sign a declaration, or its
+    /// serial is not above the one kept.
     pub(crate) fn declare(&self, signed: Signed) -> Result<()> {
-        self.take(signed, true)
+        let declaration = self.open(&signed)?;
+        let _declaring = lock(&self.declaring);
+        if lock(&self.kept).as_deref() == Some(&declaration) {
+            return Ok(());
+        }
+        self.newer(&declaration)?;
+        let declaration = Arc::new(declaration);
+        let bytes = locket::encode(&signed);
+        let written = identity::file::write(self.kept(), 0o600, |file| {
+            io::Write::write_all(file, &bytes)
+        });
+        if let Err(error) = written {
+            tracing::warn!("keeping the declaration failed: {error}");
+        }
+        *lock(&self.kept) = Some(declaration.clone());
+        self.put(declaration);
+        Ok(())
     }
 
     /// Applies `signed` as [`Inner::declare`] does, and keeps it neither on disk nor as the
@@ -227,51 +243,41 @@ impl Inner {
     ///
     /// As [`Inner::declare`].
     pub(crate) fn apply(&self, signed: Signed) -> Result<()> {
-        self.take(signed, false)
+        let declaration = self.open(&signed)?;
+        let _declaring = lock(&self.declaring);
+        if lock(&self.kept).as_deref() != Some(&declaration) {
+            self.newer(&declaration)?;
+        }
+        self.put(Arc::new(declaration));
+        Ok(())
     }
 
-    /// Applies `signed`, and keeps it where `keep`.
-    fn take(&self, signed: Signed, keep: bool) -> Result<()> {
-        let signature = <[u8; 64]>::try_from(signed.signature.as_slice())
-            .map_err(|_| Error::Reject("a signature is 64 bytes".into()))?;
-        let signature = Signature::from_bytes(&signature);
-        self.credential
-            .locket()
-            .verify(&signed.declaration, &signature)
-            .map_err(|_| Error::Reject("the locket's key did not sign the declaration".into()))?;
-        let declaration: Declaration = locket::decode(&signed.declaration)?;
-        let _declaring = lock(&self.declaring);
-        if let Some(held) = lock(&self.kept).clone() {
-            if *held == declaration {
-                if keep {
-                    return Ok(());
-                }
-            } else if declaration.serial <= held.serial {
-                return Err(Error::Reject(
-                    "the declaration's serial is not above the one held".into(),
-                ));
-            }
+    /// Returns the declaration `signed` holds, where the locket's key signed it.
+    fn open(&self, signed: &Signed) -> Result<Declaration> {
+        let declaration = self.credential.locket().open(signed);
+        declaration.map_err(|error| Error::Reject(format!("no declaration of the locket: {error}")))
+    }
+
+    /// Refuses `declaration` where its serial is not above the one kept.
+    fn newer(&self, declaration: &Declaration) -> Result<()> {
+        match lock(&self.kept).as_deref() {
+            Some(held) if declaration.serial <= held.serial => Err(Error::Reject(
+                "the declaration's serial is not above the one held".into(),
+            )),
+            _ => Ok(()),
         }
-        let declaration = Arc::new(declaration);
-        if keep {
-            let bytes = locket::encode(&signed);
-            let written = identity::file::write(self.kept(), 0o600, |file| {
-                io::Write::write_all(file, &bytes)
-            });
-            if let Err(error) = written {
-                tracing::warn!("keeping the declaration failed: {error}");
-            }
-            *lock(&self.kept) = Some(declaration.clone());
-        }
+    }
+
+    /// Runs `declaration`, where it is not the one applied, and tells each native component.
+    fn put(&self, declaration: Arc<Declaration>) {
         if self.declaration().as_ref() == Some(&declaration) {
-            return Ok(());
+            return;
         }
         self.applied.send_replace(Some(declaration.clone()));
         for native in self.natives.values() {
             native.apply(declaration.clone());
         }
         self.run(&declaration);
-        Ok(())
     }
 
     /// Returns what the kernel runs.
@@ -281,11 +287,13 @@ impl Inner {
         let placed = declaration
             .iter()
             .flat_map(|declaration| &declaration.components)
-            .filter(|(_, component)| component.hosts.contains(&self.host));
+            .filter(|(_, component)| component.runs_on(&self.host));
         let components = placed
             .map(|(name, component)| {
                 let state = match (&component.source, slots.get(name)) {
-                    (Source::Native, _) if self.natives.contains_key(name) => State::Running,
+                    (Source::Native, _) if self.natives.contains_key(name.as_str()) => {
+                        State::Running
+                    }
                     (Source::Native, _) => State::Waiting("not native to this kernel".into()),
                     (Source::Blob(_), Some(slot)) => slot.state(),
                     (Source::Blob(_), None) => State::Waiting("not started".into()),
@@ -310,7 +318,7 @@ impl Inner {
         let placed: BTreeMap<_, _> = declaration
             .components
             .iter()
-            .filter(|(_, component)| component.hosts.contains(&self.host))
+            .filter(|(_, component)| component.runs_on(&self.host))
             .filter(|(_, component)| matches!(component.source, Source::Blob(_)))
             .collect();
         let mut slots = lock(&self.slots);
@@ -332,8 +340,8 @@ impl Inner {
     fn host_of(&self, peer: EndpointId) -> Option<String> {
         let declaration = self.declaration()?;
         let mut hosts = declaration.hosts.iter();
-        let (host, _) = hosts.find(|(_, host)| host.id == *peer.as_bytes())?;
-        Some(host.clone())
+        let (host, _) = hosts.find(|(_, host)| host.id == HostId::from(peer))?;
+        Some(host.to_string())
     }
 
     /// Returns the principal of `component` on the kernel `peer`: the component on the host the
@@ -397,17 +405,15 @@ impl Inner {
                 .host(&request.target, &self.host)
                 .ok_or_else(|| Error::Reject(format!("no host runs `{}`", request.target)))?,
         };
-        if host == self.host {
+        if self.host == host {
             let principal = Principal::Component(Placement {
                 component: request.sender.clone(),
-                host: self.host.clone(),
+                host: self.host.to_string(),
             });
             return self.deliver(principal, request, message).await;
         }
-        let id = declaration.hosts.get(host).map(|host| host.id);
-        let id = id.ok_or_else(|| Error::Reject(format!("no host `{host}`")))?;
-        let peer = EndpointId::from_bytes(&id)
-            .map_err(|error| Error::Reject(format!("invalid id of `{host}`: {error}")))?;
+        let peer = declaration.hosts.get(host).map(|host| host.id.into());
+        let peer = peer.ok_or_else(|| Error::Reject(format!("no host `{host}`")))?;
         self.wire.call(peer, request, message).await
     }
 
@@ -467,9 +473,7 @@ impl Inner {
         };
         let hosts = declaration.stores().into_iter();
         let hosts = hosts.filter_map(|host| declaration.hosts.get(host));
-        hosts
-            .filter_map(|host| EndpointId::from_bytes(&host.id).ok())
-            .collect()
+        hosts.map(|host| host.id.into()).collect()
     }
 
     /// Returns the jobs of `target`'s instance on this kernel.
@@ -642,7 +646,7 @@ async fn read_declarations(inner: Weak<Inner>) {
             }
             continue;
         };
-        let mut published = events.watch(native::KERNEL, Signed::TOPIC);
+        let mut published = events.watch(native::KERNEL, &Signed::TOPIC);
         while let Some((_, value)) = published.next().await {
             backoff.reset();
             let Some(kernel) = inner.upgrade() else {
@@ -673,7 +677,7 @@ async fn publish_status(inner: Weak<Inner>, changed: Arc<Notify>) {
         let mut wait = STATUS;
         if let Some(events) = events {
             let value = Some(locket::encode(&status));
-            let set = events.set(native::KERNEL, Status::TOPIC, Some(&kernel.host), value);
+            let set = events.set(native::KERNEL, &Status::TOPIC, &kernel.host, value);
             drop(kernel);
             match set.await {
                 Ok(()) => {
@@ -708,7 +712,7 @@ async fn publish_diagnostics(inner: Weak<Inner>, mut lines: mpsc::UnboundedRecei
         drop(kernel);
         let value = Some(locket::encode(&diagnostic));
         if let Err(error) = events
-            .set(native::KERNEL, Diagnostic::TOPIC, None, value)
+            .set(native::KERNEL, &Diagnostic::TOPIC, "", value)
             .await
         {
             tracing::debug!("publishing a diagnostic failed: {error}");

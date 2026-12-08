@@ -22,6 +22,8 @@ fs-err.workspace = true
 getrandom.workspace = true
 hex.workspace = true
 iroh-base.workspace = true
+# The declaration a locket's key signs, and the names its seeds derive by.
+locket.workspace = true
 # The times of a token's claims, in RFC 3339.
 jiff.workspace = true
 # A token's signature and encoding: PASETO v4.public.
@@ -29,8 +31,6 @@ pasetors.workspace = true
 postcard.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-# `Name` through its `Display` and `FromStr`.
-serde_with.workspace = true
 thiserror.workspace = true
 zeroize.workspace = true
 

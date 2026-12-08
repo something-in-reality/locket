@@ -2,7 +2,7 @@
 //!
 //! An [`Event`] is on a [`Topic`] at an [`Offset`], one sequence across every topic, with a key,
 //! stamped with its author and the log's time. A key's newest event is its value, and a removal
-//! is an event.
+//! is an event. An event published with no key is the event of the empty key.
 //!
 //! A [`Server`] runs on each store host: a node of the log's Raft, whose state machine is the
 //! host's events in fjall. Every request goes to the leader, which proposes each append as one
@@ -21,16 +21,16 @@ mod machine;
 pub mod native;
 mod network;
 mod server;
-mod topic;
 mod wire;
 
 use std::io;
 
+use locket::Topic;
+
 pub use crate::client::Log;
 pub use crate::error::{Error, Result};
-pub use crate::event::{Configuration, Event, Keep, Offset, Put, When};
+pub use crate::event::{Configuration, Event, Offset, Put, When};
 pub use crate::server::Server;
-pub use crate::topic::Topic;
 
 /// How the log on one host reaches the log on a store host.
 pub trait Peers: Send + Sync + 'static {

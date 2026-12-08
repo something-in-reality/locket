@@ -13,10 +13,10 @@ use std::time::Duration;
 
 use futures::stream::BoxStream;
 use kernel::Kernel;
-use locket::Event as _;
 use locket::declaration::{Declaration, Use};
-use locket::log::{DeadLetter, Position};
+use locket::log::{DeadLetter, Position, PositionKey};
 use locket::native::LOG;
+use locket::{Event as _, Name, Topic};
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
@@ -25,7 +25,7 @@ use super::bindings::exports::locket::messaging::incoming_handler;
 use super::keyvalue::Bucket;
 use super::messaging::Message;
 use super::{PAGE, lock};
-use crate::{Error, Event, Log, Offset, Put, Topic, When};
+use crate::{Error, Event, Log, Offset, Put, When};
 
 /// The times a consumer's handler fails an event before it is passed over.
 const ATTEMPTS: u32 = 5;
@@ -75,7 +75,7 @@ struct Feed {
 struct Pending {
     events: BTreeMap<Offset, Event>,
     /// The offset of each key's event in `events`.
-    newest: HashMap<(Topic, Option<String>), Offset>,
+    newest: HashMap<(Topic, String), Offset>,
     /// Whether nothing more is read.
     ended: bool,
 }
@@ -164,7 +164,7 @@ pub(super) fn stream(
     log: Log,
     author: &str,
     topic: Topic,
-) -> BoxStream<'static, (Option<String>, Option<Vec<u8>>)> {
+) -> BoxStream<'static, (String, Option<Vec<u8>>)> {
     let feed = Arc::new(Feed::default());
     let fed = feed.clone();
     let author = author.to_owned();
@@ -186,11 +186,11 @@ pub(super) fn stream(
 enum Delivery {
     /// To a watcher, of the topics its grant lets it watch.
     Watcher {
-        component: String,
-        grants: BTreeMap<String, BTreeSet<Use>>,
+        component: Name,
+        grants: BTreeMap<Topic, BTreeSet<Use>>,
     },
     /// To a consumer, of one topic.
-    Consumer { component: String, topic: String },
+    Consumer { component: Name, topic: Topic },
 }
 
 /// The deliveries this host makes, each a task.
@@ -217,10 +217,9 @@ impl Deliveries {
                 Delivery::Watcher { component, grants } => {
                     tokio::spawn(watcher(kernel, log, component, grants))
                 }
-                Delivery::Consumer { component, topic } => match topic.parse() {
-                    Ok(topic) => tokio::spawn(consumer(kernel, log, component, topic)),
-                    Err(_) => continue,
-                },
+                Delivery::Consumer { component, topic } => {
+                    tokio::spawn(consumer(kernel, log, component, topic))
+                }
             };
             self.0.insert(delivery, Task(task));
         }
@@ -232,7 +231,7 @@ impl Deliveries {
 fn wanted(declaration: &Declaration, host: &str) -> BTreeSet<Delivery> {
     let mut wanted = BTreeSet::new();
     for (name, component) in &declaration.components {
-        if !component.hosts.iter().any(|placed| placed == host) {
+        if !component.runs_on(host) {
             continue;
         }
         let topics = &component.grants.topics;
@@ -262,15 +261,16 @@ fn wanted(declaration: &Declaration, host: &str) -> BTreeSet<Delivery> {
 async fn watcher(
     kernel: Kernel,
     log: Log,
-    component: String,
-    grants: BTreeMap<String, BTreeSet<Use>>,
+    component: Name,
+    grants: BTreeMap<Topic, BTreeSet<Use>>,
 ) {
     let feed = Arc::new(Feed::default());
-    let watched = grants.iter().filter(|(_, uses)| uses.contains(&Use::Watch));
+    let watched = grants
+        .into_iter()
+        .filter(|(_, uses)| uses.contains(&Use::Watch));
     let _tails: Vec<Task> = watched
-        .filter_map(|(topic, _)| topic.parse().ok())
-        .map(|topic| {
-            let (log, author, feed) = (log.clone(), component.clone(), feed.clone());
+        .map(|(topic, _)| {
+            let (log, author, feed) = (log.clone(), component.to_string(), feed.clone());
             Task(tokio::spawn(tail(log, author, topic, feed)))
         })
         .collect();
@@ -286,10 +286,9 @@ async fn watcher(
     }
 }
 
-/// Tells `component`'s watcher of `event`: a value set, or a removal, of the empty key where it\n/// has no key.
+/// Tells `component`'s watcher of `event`: a value set, or a removal.
 async fn tell(kernel: &Kernel, component: &str, event: Event) -> locket::Result<()> {
-    let key = event.key.unwrap_or_default();
-    let (bucket, value) = (Bucket::new(event.topic), event.value);
+    let (bucket, key, value) = (Bucket::new(event.topic), event.key, event.value);
     kernel
         .with(component, move |accessor, instance| {
             Box::pin(async move {
@@ -309,7 +308,7 @@ async fn tell(kernel: &Kernel, component: &str, event: Event) -> locket::Result<
 
 /// Hands the consumer `component` each event of `topic` that holds a value, in order, from its
 /// position; reads its position again after a failure of the log.
-async fn consumer(kernel: Kernel, log: Log, component: String, topic: Topic) {
+async fn consumer(kernel: Kernel, log: Log, component: Name, topic: Topic) {
     let mut backoff = Backoff::new();
     loop {
         if let Err(error) = consume(&kernel, &log, &component, &topic, &mut backoff).await {
@@ -325,13 +324,16 @@ async fn consumer(kernel: Kernel, log: Log, component: String, topic: Topic) {
 async fn consume(
     kernel: &Kernel,
     log: &Log,
-    component: &str,
+    component: &Name,
     topic: &Topic,
     backoff: &mut Backoff,
 ) -> crate::Result<()> {
-    let positions: Topic = Position::TOPIC.parse()?;
-    let key = format!("{component} {topic}");
-    let read = log.get(LOG, &positions, &key).await?;
+    let key = PositionKey {
+        consumer: component.clone(),
+        topic: topic.clone(),
+    }
+    .to_string();
+    let read = log.get(LOG, &Position::TOPIC, &key).await?;
     let mut held = read
         .as_ref()
         .map_or(When::Absent, |event| When::At(event.offset));
@@ -344,7 +346,7 @@ async fn consume(
         Offset::from(position.offset).next()
     });
     loop {
-        let event = log.next(component, topic, from).await?;
+        let event = log.next(component.as_str(), topic, from).await?;
         from = event.offset.next();
         let Some(data) = event.value.clone() else {
             continue;
@@ -367,26 +369,26 @@ async fn consume(
         let mut puts = Vec::new();
         if let Some(reason) = passed {
             let dead = DeadLetter {
-                consumer: component.to_owned(),
-                topic: topic.to_string(),
+                consumer: component.clone(),
+                topic: topic.clone(),
                 offset: event.offset.into(),
                 reason,
             };
             puts.push(Put {
-                topic: DeadLetter::TOPIC.parse()?,
-                key: Some(dead.key()),
+                topic: DeadLetter::TOPIC,
+                key: dead.key().to_string(),
                 value: Some(locket::encode(&dead)),
                 when: None,
             });
         }
         let handled = Position {
-            consumer: component.to_owned(),
-            topic: topic.to_string(),
+            consumer: component.clone(),
+            topic: topic.clone(),
             offset: event.offset.into(),
         };
         puts.push(Put {
-            topic: positions.clone(),
-            key: Some(key.clone()),
+            topic: Position::TOPIC,
+            key: key.clone(),
             value: Some(locket::encode(&handled)),
             when: Some(held),
         });

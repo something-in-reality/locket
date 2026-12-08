@@ -18,7 +18,7 @@ use futures::future::FusedFuture as _;
 use futures::stream::FuturesUnordered;
 use futures::{FutureExt as _, StreamExt as _};
 use locket::declaration::{Component, Declaration, Source};
-use locket::{Error, Result, kernel};
+use locket::{Error, Name, Result, kernel};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use wasmtime::component::types::ComponentItem;
@@ -165,7 +165,7 @@ impl Slot {
     pub(crate) fn start(
         inner: &Arc<Inner>,
         declaration: Arc<Declaration>,
-        name: &str,
+        name: &Name,
         component: Component,
     ) -> Slot {
         let (jobs, received) = mpsc::unbounded_channel();
@@ -176,7 +176,7 @@ impl Slot {
         let task = Task {
             inner: Arc::downgrade(inner),
             declaration,
-            name: name.to_owned(),
+            name: name.clone(),
             component: component.clone(),
             shown: shown.clone(),
             jobs: received,
@@ -184,7 +184,7 @@ impl Slot {
         Slot {
             component,
             jobs: Jobs {
-                name: name.into(),
+                name: name.as_str().into(),
                 jobs,
             },
             shown,
@@ -236,7 +236,7 @@ struct Loaded {
 struct Task {
     inner: Weak<Inner>,
     declaration: Arc<Declaration>,
-    name: String,
+    name: Name,
     component: Component,
     shown: Shown,
     jobs: mpsc::UnboundedReceiver<Job>,

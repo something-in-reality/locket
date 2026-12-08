@@ -49,8 +49,9 @@ impl Release {
         let path = directory.join(Requirements::FILE);
         let text = std::fs::read_to_string(&path)
             .with_context(|| format!("failed to read `{}`", path.display()))?;
-        let requirements =
-            Requirements::parse(&text).with_context(|| format!("invalid `{}`", path.display()))?;
+        let requirements = text
+            .parse::<Requirements>()
+            .with_context(|| format!("invalid `{}`", path.display()))?;
         Ok(Some(Stated {
             world,
             requirements,

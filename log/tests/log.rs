@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use log::{Admit, Configuration, Error, Event, Keep, Log, Offset, Peers, Put, Server, Topic, When};
+use locket::{Keep, Topic};
+use log::{Admit, Configuration, Error, Event, Log, Offset, Peers, Put, Server, When};
 use tokio::runtime::{Handle, Runtime};
 
 /// The author every [`Authors`] refuses.
@@ -426,7 +427,7 @@ fn topic(text: &str) -> Topic {
 fn put(topic: &Topic, key: &str, value: &str, when: Option<When>) -> Put {
     Put {
         topic: topic.clone(),
-        key: Some(key.to_owned()),
+        key: key.to_owned(),
         value: Some(value.as_bytes().to_vec()),
         when,
     }
@@ -436,7 +437,7 @@ fn put(topic: &Topic, key: &str, value: &str, when: Option<When>) -> Put {
 fn keyless(topic: &Topic, value: &str) -> Put {
     Put {
         topic: topic.clone(),
-        key: None,
+        key: String::new(),
         value: Some(value.as_bytes().to_vec()),
         when: None,
     }
@@ -676,7 +677,7 @@ fn keep_newest_leaves_each_key_s_newest_event_and_keep_period_leaves_the_events_
         .clone();
     configuration.topics = BTreeMap::from([
         (states.clone(), Keep::Newest),
-        (lines.clone(), Keep::Period(Duration::from_secs(5))),
+        (lines.clone(), Keep::Period(5)),
     ]);
     cluster.configure(configuration);
     let y = u64::from(x1.start) + 1;

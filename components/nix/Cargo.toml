@@ -23,4 +23,6 @@ serde_json.workspace = true
 blake3.workspace = true
 
 [dev-dependencies]
+# A host's id in the declarations of the tests.
+iroh-base.workspace = true
 expect-test.workspace = true

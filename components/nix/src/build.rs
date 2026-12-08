@@ -227,7 +227,7 @@ async fn component(out: &StorePath) -> Result<Option<Object>> {
         Err(code) => return Err(unread(&file, code)),
     };
     let (mut content, end) = opened.read_via_stream(0);
-    let container = Container::open(COMPONENT).await?;
+    let container = Container::open(&COMPONENT).await?;
     let mut writer = container.writer(&object(out));
     let (mut hasher, mut size) = (blake3::Hasher::new(), 0);
     loop {

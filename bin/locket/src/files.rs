@@ -10,7 +10,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
-use identity::{Format as _, Host, Locket, Name, Root, Sealed, Seed};
+use identity::{Format as _, Host, Locket, Root, Sealed, Seed};
+use locket::Name;
+use locket::declaration::HostId;
 use manifest::Manifest;
 
 /// The directory of the locket's sealed secrets.
@@ -39,7 +41,7 @@ impl Files {
         let path = directory.join(Manifest::FILE);
         let text = std::fs::read_to_string(&path)
             .with_context(|| format!("failed to read `{}`", path.display()))?;
-        let manifest = Manifest::parse(&text).map_err(crate::Refusal::Manifest)?;
+        let manifest = text.parse::<Manifest>().map_err(crate::Refusal::Manifest)?;
         Ok(Files {
             directory: directory.to_owned(),
             manifest,
@@ -69,13 +71,10 @@ impl Files {
                 };
                 let hosts = stated.hosts.iter().map(|host| {
                     let seed: Seed<Host> = locket.child(host);
-                    let bytes = kernel::setting::seal(&seed, component.as_str(), name, &value);
-                    (host.as_str().to_owned(), bytes)
+                    let bytes = kernel::setting::seal(&seed, component, name, &value);
+                    (host.clone(), bytes)
                 });
-                sealed.insert(
-                    (component.as_str().to_owned(), name.clone()),
-                    hosts.collect(),
-                );
+                sealed.insert((component.clone(), name.clone()), hosts.collect());
             }
         }
         Ok(sealed)
@@ -159,15 +158,12 @@ pub fn seal(
     Ok(())
 }
 
-/// Returns each host's key, which `root` derives by the locket's name and the host's.
-pub(crate) fn hosts(root: &Seed<Root>, files: &Files) -> BTreeMap<String, [u8; 32]> {
+/// Returns each host's id, which `root` derives by the locket's name and the host's.
+pub(crate) fn hosts(root: &Seed<Root>, files: &Files) -> BTreeMap<Name, HostId> {
     let locket = files.locket(root);
-    let key = |host: &Name| -> [u8; 32] { *locket.child(host).id().as_bytes() };
-    files
-        .manifest
-        .hosts
-        .keys()
-        .map(|host| (host.as_str().to_owned(), key(host)))
+    let hosts = files.manifest.hosts.keys();
+    hosts
+        .map(|host| (host.clone(), locket.child(host).id().into()))
         .collect()
 }
 
@@ -220,7 +216,7 @@ mod tests {
         );
         let sealed = files.sealed(&root).expect("the secrets");
         assert_eq!(sealed, files.sealed(&root).expect("the secrets again"));
-        let hosts = &sealed[&("resend".to_owned(), "token".to_owned())];
+        let hosts = &sealed[&(name("resend"), "token".to_owned())];
         assert_eq!(hosts.keys().collect::<Vec<_>>(), ["exeter"]);
         let exeter: Seed<Host> = files.locket(&root).child(&name("exeter"));
         let opened = exeter.open(

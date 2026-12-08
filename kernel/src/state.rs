@@ -8,8 +8,8 @@ use std::pin::Pin;
 use std::sync::{Arc, Weak};
 use std::task::{Context, Poll};
 
-use locket::Placement;
 use locket::declaration::{Component, Declaration, Grants, Mode, Sockets, Source};
+use locket::{Name, Placement};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use tokio::io::AsyncWrite;
@@ -62,7 +62,7 @@ impl State {
     pub(crate) fn new(
         inner: &Arc<Inner>,
         declaration: &Declaration,
-        name: &str,
+        name: &Name,
         component: &Component,
         generation: u64,
     ) -> Result<State, String> {
@@ -71,7 +71,7 @@ impl State {
         wasi.inherit_stdout();
         wasi.stderr(Diagnostics {
             inner: Arc::downgrade(inner),
-            component: name.to_owned(),
+            component: name.clone(),
         });
         wasi.wall_clock(Wall(inner.clock.clone()));
         wasi.monotonic_clock(Monotonic(inner.clock.clone()));
@@ -93,7 +93,7 @@ impl State {
                 .map_err(|error| format!("grant `{path}` does not open: {error:#}"))?;
         }
         if grants.state {
-            let directory = inner.directories.state.join(name);
+            let directory = inner.directories.state.join(name.as_str());
             std::fs::create_dir_all(&directory)
                 .map_err(|error| format!("state directory does not open: {error}"))?;
             wasi.preopened_dir(&directory, "/state", FsPerms::ReadWrite)
@@ -110,7 +110,7 @@ impl State {
             },
             router: web::Router {
                 inner: Arc::downgrade(inner),
-                component: name.to_owned(),
+                component: name.to_string(),
             },
             config: crate::setting::variables(&inner.credential, declaration, name, component)?,
             memory: Memory {
@@ -166,7 +166,7 @@ impl WasiHttpView for State {
 pub(crate) fn linker(
     inner: &Arc<Inner>,
     declaration: &Declaration,
-    name: &str,
+    name: &Name,
     component: &wasmtime::component::Component,
 ) -> wasmtime::Result<Linker<State>> {
     let engine = runtime::engine();
@@ -206,8 +206,8 @@ pub(crate) fn linker(
         }
     }
     let importer = Placement {
-        component: name.to_owned(),
-        host: inner.host.clone(),
+        component: name.to_string(),
+        host: inner.host.to_string(),
     };
     for native in natives {
         let native = inner
@@ -309,7 +309,7 @@ impl ResourceLimiter for Memory {
 /// A component's standard error, each line of which the kernel takes as a diagnostic.
 struct Diagnostics {
     inner: Weak<Inner>,
-    component: String,
+    component: Name,
 }
 
 impl IsTerminal for Diagnostics {
@@ -335,7 +335,7 @@ const LONGEST_LINE: usize = 4096;
 /// written.
 struct Lines {
     inner: Weak<Inner>,
-    component: String,
+    component: Name,
     /// The line written so far.
     line: Vec<u8>,
 }

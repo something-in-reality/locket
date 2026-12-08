@@ -2,7 +2,8 @@
 //! tokens ([`paseto`]), the boot [`Credential`], the persisted [`Format`], atomic file writes
 //! ([`file`](mod@file), on Unix), and an error's chain on one line ([`Report`]).
 //!
-//! One root [`Seed`] derives every persistent key, level by level, each child by [`Name`]:
+//! One root [`Seed`] derives every persistent key, level by level, each child by
+//! [`Name`](locket::Name):
 //!
 //! ```text
 //! Seed<Root>                the key
@@ -14,8 +15,8 @@
 //! Every seed has an ed25519 endpoint key, whose public half is its [`Id`], and an AES-256-SIV
 //! sealing key; a host's seed also derives its SSH host and user keys. Whoever derives a seed
 //! opens what is sealed to it, so authority flows down the hierarchy. The locket seed's endpoint
-//! key signs each declaration ([`Seed::sign`]), which every host verifies under the locket's id
-//! ([`Id::verify`]).
+//! key signs each declaration ([`Seed::sign`]), which every host opens under the locket's id
+//! ([`Id::open`]).
 //!
 //! No key is generated on a host and none is copied between hosts. A principal on a host holds
 //! one [`Credential`]: its seed, the names of its locket and host, the locket's id, and the
@@ -64,7 +65,6 @@ pub mod file;
 mod fixture;
 mod id;
 mod level;
-mod name;
 pub mod paseto;
 mod report;
 mod sealed;
@@ -74,9 +74,8 @@ pub use credential::{Credential, Names};
 pub use encoding::Format;
 pub use error::{Error, Result, Words};
 pub use id::Id;
-pub use iroh_base::{EndpointId, RelayUrl, SecretKey, Signature};
+pub use iroh_base::{EndpointId, RelayUrl, SecretKey};
 pub use level::{Component, Host, Level, Locket, Parent, Root};
-pub use name::Name;
 pub use report::Report;
 pub use sealed::Sealed;
 pub use seed::Seed;

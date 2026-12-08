@@ -22,11 +22,12 @@ use iroh_blobs::api::proto::BlobStatus;
 use kernel::Native;
 use kernel::proc::Command;
 use kernel::test::{Builder, Locket, Output};
+use locket::Topic;
 use locket::blob::{COMPONENT, Object};
 use locket::declaration::{Declaration, Platform, Setting, Signed, Use, World};
 use locket::nix::{Derivation, NAR, Narinfo as Published, Run, State, StorePath};
 use locket::{Error, Event as _, Hash, Principal, native};
-use log::{Offset, Put, Topic};
+use log::{Offset, Put};
 use manifest::Requirements;
 use nix_store::Cache;
 use nix_store::cache::PORT;
@@ -101,7 +102,7 @@ impl Native for Probe {
 }
 
 /// Returns the topics the test's own component uses, and how.
-fn granted() -> BTreeMap<String, BTreeSet<Use>> {
+fn granted() -> BTreeMap<Topic, BTreeSet<Use>> {
     [
         (Signed::TOPIC, &[Use::Read, Use::Produce][..]),
         (Published::TOPIC, &[Use::Read]),
@@ -134,7 +135,8 @@ fn requirements(name: &str) -> Requirements {
     let path = source(name).join(Requirements::FILE);
     let text = std::fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("`{}` does not read: {error}", path.display()));
-    Requirements::parse(&text).unwrap_or_else(|error| panic!("`{name}`: {error}"))
+    text.parse::<Requirements>()
+        .unwrap_or_else(|error| panic!("`{name}`: {error}"))
 }
 
 /// Returns a port of loopback no socket holds now.
@@ -317,11 +319,11 @@ impl Test {
     }
 
     /// Appends `value` at `key` of `topic`, as the test's own component.
-    async fn put(&self, topic: &str, key: Option<&str>, value: Option<Vec<u8>>) {
+    async fn put(&self, topic: &str, key: &str, value: Option<Vec<u8>>) {
         let log = self.log();
         let put = || Put {
             topic: named(topic),
-            key: key.map(str::to_owned),
+            key: key.to_owned(),
             value: value.clone(),
             when: None,
         };
@@ -338,12 +340,12 @@ impl Test {
     /// Publishes the declaration the hosts hold, signed, on `locket:declaration@1`.
     async fn publish(&self) {
         let signed = locket::encode(&self.locket.sign(&self.declaration));
-        self.put(Signed::TOPIC, None, Some(signed)).await;
+        self.put(&Signed::TOPIC, "", Some(signed)).await;
     }
 
     /// Returns the narinfo of `path` on `locket:narinfo@1`.
     async fn narinfo(&self, path: &StorePath) -> Option<nix_store::Narinfo> {
-        let value = self.newest(Published::TOPIC, path.hash_part()).await?;
+        let value = self.newest(&Published::TOPIC, path.hash_part()).await?;
         let published: Published = locket::decode(&value).expect("a narinfo event");
         Some(published.text.parse().expect("a narinfo"))
     }
@@ -379,26 +381,20 @@ impl Test {
             path: StorePath(DRV.into()),
             platform: Platform::X86_64Linux,
         };
-        self.put(
-            Derivation::TOPIC,
-            Some(DRV),
-            Some(locket::encode(&derivation)),
-        )
-        .await;
+        self.put(&Derivation::TOPIC, DRV, Some(locket::encode(&derivation)))
+            .await;
     }
 
     /// Returns the newest run of [`DRV`].
     async fn run(&self) -> Option<Run> {
-        let value = self.newest(Run::TOPIC, DRV).await?;
+        let value = self.newest(&Run::TOPIC, DRV).await?;
         Some(locket::decode(&value).expect("a run"))
     }
 
     /// Returns every run of [`DRV`], in order.
     async fn runs(&self) -> Vec<Run> {
-        let events = self.events(Run::TOPIC).await;
-        let of = events
-            .into_iter()
-            .filter(|event| event.key.as_deref() == Some(DRV));
+        let events = self.events(&Run::TOPIC).await;
+        let of = events.into_iter().filter(|event| event.key == DRV);
         let decode = |value: Vec<u8>| locket::decode(&value).expect("a run");
         of.filter_map(|event| event.value).map(decode).collect()
     }
@@ -534,7 +530,7 @@ async fn nix_copy_publishes_each_path_as_a_narinfo_event_and_its_nar_as_an_objec
     for path in [&a, &b] {
         let narinfo = test.narinfo(path).await.expect("a narinfo event");
         assert_eq!(&narinfo.path, path);
-        let object = test.object(NAR, &narinfo.nar).await.expect("an object");
+        let object = test.object(&NAR, &narinfo.nar).await.expect("an object");
         assert_eq!(object.size, narinfo.size);
     }
     let narinfo = test.narinfo(&b).await.expect("the narinfo of `b`");
@@ -585,7 +581,7 @@ async fn a_narinfo_whose_nar_is_missing_fails_the_substitution_with_nix_s_error(
     let b = source.build("b").await;
     assert!(source.publish(test.cache, &[&b]).await.success);
     let narinfo = test.narinfo(&b).await.expect("a narinfo event");
-    test.put(NAR, Some(&narinfo.nar), None).await;
+    test.put(&NAR, &narinfo.nar, None).await;
     let empty = Nix::new();
     let ran = empty.substitute(test.cache, &b).await;
     assert!(!ran.success);
@@ -601,7 +597,10 @@ async fn publishing_a_path_twice_puts_nothing_the_second_time() {
     let b = source.build("b").await;
     assert!(source.publish(test.cache, &[&b]).await.success);
     let counted = async || {
-        let (narinfos, nars) = (test.events(Published::TOPIC).await, test.events(NAR).await);
+        let (narinfos, nars) = (
+            test.events(&Published::TOPIC).await,
+            test.events(&NAR).await,
+        );
         (narinfos.len(), nars.len())
     };
     let first = counted().await;
@@ -618,11 +617,9 @@ async fn a_closure_s_narinfos_are_published_after_their_references() {
     let c = source.build("c").await;
     let (a, b) = (source.build("a").await, source.build("b").await);
     assert!(source.publish(test.cache, &[&c]).await.success);
-    let events = test.events(Published::TOPIC).await;
+    let events = test.events(&Published::TOPIC).await;
     let at = |path: &StorePath| -> Vec<Offset> {
-        let of = events
-            .iter()
-            .filter(|event| event.key.as_deref() == Some(path.hash_part()));
+        let of = events.iter().filter(|event| event.key == path.hash_part());
         of.map(|event| event.offset).collect()
     };
     let (a, b, c) = (at(&a), at(&b), at(&c));
@@ -642,7 +639,7 @@ async fn a_path_published_through_the_cache_on_one_host_is_substituted_from_the_
             .components
             .get_mut(CACHE)
             .expect("the cache is declared");
-        cache.hosts = vec![OTHER.into()];
+        cache.hosts = vec![locket::Name::from_static(OTHER)];
     });
     test.moved(CACHE, STORE, OTHER).await;
     test.served().await;
@@ -687,10 +684,11 @@ async fn after_a_declaration_that_no_longer_reaches_a_path_its_narinfo_and_nar_a
     });
     test.publish().await;
     once(|| test.narinfo(&c), Option::is_none).await;
-    once(|| test.object(NAR, &nar), Option::is_none).await;
+    let nars = NAR;
+    once(|| test.object(&nars, &nar), Option::is_none).await;
     for path in [&a, &b] {
         let narinfo = test.narinfo(path).await.expect("a narinfo still reached");
-        assert!(test.object(NAR, &narinfo.nar).await.is_some(), "{path}");
+        assert!(test.object(&NAR, &narinfo.nar).await.is_some(), "{path}");
     }
     let status = async |path: &StorePath| {
         asked(test.cache, &format!("/{}.narinfo", path.hash_part()))
@@ -820,7 +818,7 @@ async fn a_derivation_whose_claim_s_builder_is_no_longer_declared_is_taken_over(
             line: String::new(),
         },
     };
-    test.put(Run::TOPIC, Some(DRV), Some(locket::encode(&gone)))
+    test.put(&Run::TOPIC, DRV, Some(locket::encode(&gone)))
         .await;
     test.derive().await;
     let run = once(|| test.run(), ended).await;
@@ -867,8 +865,8 @@ async fn a_build_that_fails_publishes_failed_with_nix_s_last_lines_and_changes_n
         format!("error: builder for '{DRV}' failed with exit code 1")
     );
     assert_eq!(stand_in.count("copy"), 0);
-    assert!(test.events(COMPONENT).await.is_empty());
-    assert!(test.events(Published::TOPIC).await.is_empty());
+    assert!(test.events(&COMPONENT).await.is_empty());
+    assert!(test.events(&Published::TOPIC).await.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -904,7 +902,7 @@ async fn a_built_component_is_an_object_of_locket_component_whose_bytes_are_the_
     };
     assert_eq!(outputs, [StorePath(OUT.into())]);
     assert_eq!(component, Some(object));
-    let held = test.object(COMPONENT, &format!("{name}.wasm")).await;
+    let held = test.object(&COMPONENT, &format!("{name}.wasm")).await;
     assert_eq!(held, Some(object));
     assert!(
         test.holds(STORE, object.hash).await,

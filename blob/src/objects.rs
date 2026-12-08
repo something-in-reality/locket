@@ -10,9 +10,10 @@ use bytes::Bytes;
 use futures::Stream;
 use identity::EndpointId;
 use iroh_blobs::api::proto::BlobStatus;
+use locket::Topic;
 use locket::blob::Object;
 use locket::declaration::{Declaration, Mode};
-use log::{Event, Put, Topic, When};
+use log::{Event, Put, When};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncSeekExt as _};
 use tokio::sync::oneshot;
 
@@ -28,7 +29,7 @@ pub(crate) struct Objects {
     /// The component: the author of what it appends, and the reader of what it reads.
     pub(crate) author: String,
     /// The containers it is granted, and how.
-    pub(crate) grants: BTreeMap<String, Mode>,
+    pub(crate) grants: BTreeMap<Topic, Mode>,
 }
 
 impl Objects {
@@ -200,16 +201,16 @@ impl Objects {
 /// Returns the topic of `container`, where `grants` let it be used as `need` states: a container
 /// granted `Write` is also read.
 pub(crate) fn granted(
-    grants: &BTreeMap<String, Mode>,
+    grants: &BTreeMap<Topic, Mode>,
     container: &str,
     need: Mode,
 ) -> Result<Topic, String> {
-    match (grants.get(container), need) {
+    match (grants.get_key_value(container), need) {
         (None, _) => Err(format!("container `{container}` is not granted")),
-        (Some(Mode::Read), Mode::Write) => {
+        (Some((_, Mode::Read)), Mode::Write) => {
             Err(format!("container `{container}` is granted to read only"))
         }
-        (Some(_), _) => container.parse().map_err(failed),
+        (Some((topic, _)), _) => Ok(topic.clone()),
     }
 }
 
@@ -225,8 +226,10 @@ pub(crate) fn span(start: u64, end: u64, size: u64) -> (u64, u64) {
 pub(crate) fn providers(declaration: &Declaration, first: Option<&str>) -> Vec<EndpointId> {
     let mut providers = Vec::new();
     for host in first.into_iter().chain(declaration.stores()) {
-        let id = declaration.hosts.get(host);
-        let id = id.and_then(|host| EndpointId::from_bytes(&host.id).ok());
+        let id = declaration
+            .hosts
+            .get(host)
+            .map(|host| EndpointId::from(host.id));
         if let Some(id) = id.filter(|id| !providers.contains(id)) {
             providers.push(id);
         }
@@ -238,7 +241,7 @@ pub(crate) fn providers(declaration: &Declaration, first: Option<&str>) -> Vec<E
 fn put(topic: Topic, name: String, object: Option<&Object>) -> Put {
     Put {
         topic,
-        key: Some(name),
+        key: name,
         value: object.map(locket::encode),
         when: None,
     }
@@ -269,24 +272,17 @@ fn failed(error: impl fmt::Display) -> String {
 mod tests {
     use super::*;
 
-    const FILES: &str = "app:files@1";
+    const FILES: Topic = Topic::from_static("app:files@1");
+    const SHELF: Topic = Topic::from_static("app:shelf@1");
 
     // A container is used only as its grant states, and one granted to write is also read.
     #[test]
     fn a_container_is_used_only_as_granted() {
-        let grants = BTreeMap::from([
-            (FILES.to_owned(), Mode::Write),
-            ("app:shelf@1".to_owned(), Mode::Read),
-            ("no topic".to_owned(), Mode::Write),
-        ]);
-        let topic = |name: &str| name.parse::<Topic>().expect("a topic");
-        assert_eq!(granted(&grants, FILES, Mode::Write), Ok(topic(FILES)));
-        assert_eq!(granted(&grants, FILES, Mode::Read), Ok(topic(FILES)));
-        assert_eq!(
-            granted(&grants, "app:shelf@1", Mode::Read),
-            Ok(topic("app:shelf@1"))
-        );
-        assert!(granted(&grants, "app:shelf@1", Mode::Write).is_err());
+        let grants = BTreeMap::from([(FILES, Mode::Write), (SHELF, Mode::Read)]);
+        assert_eq!(granted(&grants, &FILES, Mode::Write), Ok(FILES));
+        assert_eq!(granted(&grants, &FILES, Mode::Read), Ok(FILES));
+        assert_eq!(granted(&grants, &SHELF, Mode::Read), Ok(SHELF));
+        assert!(granted(&grants, &SHELF, Mode::Write).is_err());
         assert!(granted(&grants, "app:other@1", Mode::Read).is_err());
         assert!(granted(&grants, "no topic", Mode::Read).is_err());
     }

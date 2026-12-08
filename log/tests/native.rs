@@ -12,9 +12,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kernel::test::Locket;
 use kernel::{Message, Native as _};
-use locket::Error;
 use locket::declaration::Use;
 use locket::log::Position;
+use locket::{Error, Topic};
 use log::native::Component;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -114,9 +114,14 @@ async fn built(hosts: &[&str], stores: &[&str], apps: &[App<'_>]) -> Test {
             made[host].clone()
         });
     for &(name, placed, grants) in apps {
-        let grants: BTreeMap<String, BTreeSet<Use>> = grants
+        let grants: BTreeMap<Topic, BTreeSet<Use>> = grants
             .iter()
-            .map(|&(topic, uses)| (topic.to_owned(), uses.iter().copied().collect()))
+            .map(|&(topic, uses)| {
+                (
+                    topic.parse().expect("a topic"),
+                    uses.iter().copied().collect(),
+                )
+            })
             .collect();
         builder = builder.component(name, guest(), placed);
         builder = builder.edit(name, move |component| component.grants.topics = grants);
@@ -316,7 +321,7 @@ async fn a_watcher_is_told_the_topic_as_it_stands_when_it_starts_then_each_chang
     // The board starts once the topic holds events.
     redeclare(&test, |declaration| {
         let board = declaration.components.get_mut("board").expect("the board");
-        board.hosts = vec!["a".into()];
+        board.hosts = vec![locket::Name::from_static("a")];
     });
     let watched = || ask::<_, Vec<Change>>(&test, "a", "board", "watched", ());
     let told = |key: &str, value: Option<&str>| Change {
@@ -432,7 +437,10 @@ async fn a_consumer_restarted_is_handed_events_from_its_position() {
     // The consumer runs on the first host its declaration lists: it moves to `b`.
     redeclare(&test, |declaration| {
         let app = declaration.components.get_mut("app").expect("the app");
-        app.hosts = vec!["b".into(), "a".into()];
+        app.hosts = vec![
+            locket::Name::from_static("b"),
+            locket::Name::from_static("a"),
+        ];
     });
     until(|| ask::<_, ()>(&test, "b", "app", "publish", (NOTES, bytes("three")))).await;
     let handled = once(
@@ -505,10 +513,11 @@ async fn a_watcher_is_told_an_event_with_no_key_as_a_value_set_at_the_empty_key(
 async fn a_value_set_through_kernel_events_is_read_by_a_component_and_the_reverse() {
     let test = locket(&["a"], &["a"], &[("app", &["a"], &[(NOTES, READ_PRODUCE)])]).await;
     let events = test.logs["a"].events().expect("`log` has events");
-    until(|| events.set("app", NOTES, Some("k1"), Some(bytes("v1")))).await;
+    let notes = NOTES.parse::<Topic>().expect("a topic");
+    until(|| events.set("app", &notes, "k1", Some(bytes("v1")))).await;
     let read: Option<Vec<u8>> = until(|| ask(&test, "a", "app", "get", (NOTES, "k1"))).await;
     assert_eq!(read, Some(bytes("v1")));
     until(|| ask::<_, ()>(&test, "a", "app", "set", (NOTES, "k2", bytes("v2")))).await;
-    let read = once(|| events.get("app", NOTES, Some("k2")), Option::is_some).await;
+    let read = once(|| events.get("app", &notes, "k2"), Option::is_some).await;
     assert_eq!(read, Some(bytes("v2")));
 }

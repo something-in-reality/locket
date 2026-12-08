@@ -83,11 +83,6 @@ pub(crate) async fn declare(
     .await
 }
 
-/// Returns `topic` as the log names it.
-pub(crate) fn topic(topic: &str) -> log::Topic {
-    topic.parse().expect("the contract's topics are topics")
-}
-
 /// Returns the newest event of `key` on the topic of `T`, as `locket` reads it: `None` where the
 /// key holds none.
 ///
@@ -98,7 +93,7 @@ pub(crate) async fn newest<T: Event>(
     log: &log::Log,
     key: &str,
 ) -> std::result::Result<Option<(log::Event, T)>, log::Error> {
-    let event = log.get(native::LOCKET, &topic(T::TOPIC), key).await?;
+    let event = log.get(native::LOCKET, &T::TOPIC, key).await?;
     Ok(event.and_then(|event| {
         let value = locket::decode::<T>(event.value.as_deref()?).ok()?;
         Some((event, value))

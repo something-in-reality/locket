@@ -11,7 +11,6 @@ use postcard_schema::Schema;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::Event;
 use crate::declaration::{Grants, Mode, Signed, Use, World};
 use crate::interface::{
     BLOBSTORE, BLOBSTORE_CONTAINER, BLOBSTORE_TYPES, BUCKET, COMPONENT_TYPES, DEPLOY, DNS,
@@ -22,6 +21,7 @@ use crate::kernel::{Declare, Diagnostic, Status};
 use crate::log::{DeadLetter, Position};
 use crate::nix::{Run, Switch};
 use crate::ssh::Session;
+use crate::{Event, Name, Topic};
 
 /// The kernel, on every host.
 pub const KERNEL: &str = "kernel";
@@ -59,16 +59,16 @@ pub trait Request: Serialize + DeserializeOwned + Schema {
 /// `log` keeps `locket:position` and publishes `locket:dead-letter`. `blob` reads each of
 /// `containers`. The command publishes `locket:declaration` and reads the topics it renders.
 pub fn components<'a>(
-    containers: impl IntoIterator<Item = &'a str>,
-) -> [(&'static str, World, Grants); 6] {
+    containers: impl IntoIterator<Item = &'a Topic>,
+) -> [(Name, World, Grants); 6] {
     use Use::{Produce, Read};
     let read = containers
         .into_iter()
-        .map(|container| (container.to_owned(), Mode::Read))
+        .map(|container| (container.clone(), Mode::Read))
         .collect();
     [
         (
-            KERNEL,
+            Name::from_static(KERNEL),
             kernel(),
             topics(&[
                 (Signed::TOPIC, &[Read]),
@@ -77,7 +77,7 @@ pub fn components<'a>(
             ]),
         ),
         (
-            LOG,
+            Name::from_static(LOG),
             log(),
             topics(&[
                 (Position::TOPIC, &[Read, Produce]),
@@ -85,17 +85,17 @@ pub fn components<'a>(
             ]),
         ),
         (
-            BLOB,
+            Name::from_static(BLOB),
             blob(),
             Grants {
                 containers: read,
                 ..Grants::default()
             },
         ),
-        (PROC, proc(), Grants::default()),
-        (SSH, ssh(), Grants::default()),
+        (Name::from_static(PROC), proc(), Grants::default()),
+        (Name::from_static(SSH), ssh(), Grants::default()),
         (
-            LOCKET,
+            Name::from_static(LOCKET),
             locket(),
             topics(&[
                 (Signed::TOPIC, &[Read, Produce]),
@@ -109,12 +109,12 @@ pub fn components<'a>(
 }
 
 /// Returns the grants of the topics `uses` names, each used so.
-fn topics(uses: &[(&str, &[Use])]) -> Grants {
+fn topics(uses: &[(Topic, &[Use])]) -> Grants {
     let topics = uses
         .iter()
-        .map(|&(topic, uses)| {
+        .map(|(topic, uses)| {
             (
-                topic.to_owned(),
+                topic.clone(),
                 uses.iter().copied().collect::<BTreeSet<Use>>(),
             )
         })
@@ -208,11 +208,15 @@ mod tests {
     use crate::declaration::{Component, Declaration, Host, Platform, Source};
     use crate::{Placement, Principal};
 
+    fn name(text: &str) -> Name {
+        text.parse().expect("a name")
+    }
+
     fn component(source: Source, world: World, grants: Grants, hosts: &[&str]) -> Component {
         Component {
             source,
             world,
-            hosts: hosts.iter().map(|&host| host.to_owned()).collect(),
+            hosts: hosts.iter().map(|&host| name(host)).collect(),
             names: Vec::new(),
             access: Vec::new(),
             settings: BTreeMap::new(),
@@ -224,15 +228,15 @@ mod tests {
     #[test]
     fn native_components_on_every_host_are_served_and_reach_each_other() {
         let every = ["exeter", "york"];
-        let mut components: BTreeMap<String, Component> = components([crate::blob::COMPONENT])
+        let mut components: BTreeMap<Name, Component> = components([&crate::blob::COMPONENT])
             .into_iter()
-            .map(|(name, world, grants)| {
-                let hosts = if name == LOCKET {
+            .map(|(native, world, grants)| {
+                let hosts = if native == LOCKET {
                     &every[..1]
                 } else {
                     &every[..]
                 };
-                (name.into(), component(Source::Native, world, grants, hosts))
+                (native, component(Source::Native, world, grants, hosts))
             })
             .collect();
         let wasm = Source::Blob(Object {
@@ -249,30 +253,27 @@ mod tests {
             ("google-cloud", &[COMPONENT_TYPES], &[MACHINE, BUCKET]),
             ("resend", &[], &[MESSAGING_INCOMING_HANDLER]),
         ];
-        for (name, imports, exports) in wasm_components {
+        for (wasm_component, imports, exports) in wasm_components {
             let world = world(imports, exports);
             let grants = Grants::default();
             components.insert(
-                name.into(),
+                name(wasm_component),
                 component(wasm.clone(), world, grants, &every[..1]),
             );
         }
         let host = || Host {
-            id: [0; 32],
+            id: iroh_base::SecretKey::from_bytes(&[0; 32]).public().into(),
             platform: Platform::Aarch64Linux,
             system: None,
             machine: None,
         };
         let declaration = Declaration {
-            locket: "home".into(),
+            locket: name("home"),
             serial: 1,
-            hosts: every.map(|name| (name.to_owned(), host())).into(),
-            stores: vec!["exeter".into()],
+            hosts: every.map(|host_name| (name(host_name), host())).into(),
+            stores: vec![name("exeter")],
             components,
-            topics: crate::keep()
-                .iter()
-                .map(|&(topic, keep)| (topic.into(), keep))
-                .collect(),
+            topics: crate::keep().into_iter().collect(),
             issuer: None,
         };
         assert_eq!(declaration.problems(), Vec::new());
@@ -285,13 +286,13 @@ mod tests {
         let between = crate::log::Request::INTERFACE;
         assert!(declaration.admits(&log("york"), LOG, between));
         assert!(declaration.admits(&log("exeter"), LOG, between));
-        assert!(declaration.uses(&placed(KERNEL, "york"), Status::TOPIC, Use::Produce));
-        assert!(declaration.uses(&placed(KERNEL, "york"), Signed::TOPIC, Use::Read));
-        assert!(!declaration.uses(&placed(KERNEL, "york"), Signed::TOPIC, Use::Produce));
-        assert!(declaration.uses(&placed(LOG, "york"), Position::TOPIC, Use::Produce));
-        assert!(declaration.uses(&placed(BLOB, "york"), crate::blob::COMPONENT, Use::Read));
-        assert!(!declaration.uses(&placed(BLOB, "york"), crate::blob::COMPONENT, Use::Produce));
-        assert!(declaration.uses(&placed(LOCKET, "exeter"), Signed::TOPIC, Use::Produce));
-        assert!(!declaration.uses(&placed(LOCKET, "york"), Signed::TOPIC, Use::Produce));
+        assert!(declaration.uses(&placed(KERNEL, "york"), &Status::TOPIC, Use::Produce));
+        assert!(declaration.uses(&placed(KERNEL, "york"), &Signed::TOPIC, Use::Read));
+        assert!(!declaration.uses(&placed(KERNEL, "york"), &Signed::TOPIC, Use::Produce));
+        assert!(declaration.uses(&placed(LOG, "york"), &Position::TOPIC, Use::Produce));
+        assert!(declaration.uses(&placed(BLOB, "york"), &crate::blob::COMPONENT, Use::Read));
+        assert!(!declaration.uses(&placed(BLOB, "york"), &crate::blob::COMPONENT, Use::Produce));
+        assert!(declaration.uses(&placed(LOCKET, "exeter"), &Signed::TOPIC, Use::Produce));
+        assert!(!declaration.uses(&placed(LOCKET, "york"), &Signed::TOPIC, Use::Produce));
     }
 }

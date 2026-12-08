@@ -13,8 +13,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use iroh_blobs::api::proto::BlobStatus;
 use kernel::Message;
 use kernel::test::{Builder, Locket};
-use locket::declaration::{Keep, Mode, Source};
-use locket::{Error, Hash, native};
+use locket::declaration::{Mode, Source};
+use locket::{Error, Hash, Keep, Topic, native};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -87,7 +87,9 @@ fn builder(hosts: &[&str], memory: u64) -> Builder {
         .component("app", guest("app"), hosts)
         .edit("app", move |app| {
             app.memory = memory;
-            app.grants.containers.insert(FILES.to_owned(), Mode::Write);
+            app.grants
+                .containers
+                .insert(Topic::from_static(FILES), Mode::Write);
         })
 }
 
@@ -97,7 +99,9 @@ async fn built(builder: Builder) -> Locket {
     let locket = builder.build().await;
     let mut declaration = locket.declaration().clone();
     declaration.serial = 2;
-    declaration.topics.insert(FILES.to_owned(), Keep::Newest);
+    declaration
+        .topics
+        .insert(Topic::from_static(FILES), Keep::Newest);
     locket.declare(&declaration);
     within(60, locket.running()).await;
     locket

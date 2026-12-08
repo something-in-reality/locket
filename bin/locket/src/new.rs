@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::{Context as _, Result, ensure};
-use identity::Name;
+use locket::Name;
 
 use crate::release::Release;
 

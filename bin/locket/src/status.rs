@@ -9,7 +9,6 @@ use locket::kernel::Diagnostic;
 use log::Offset;
 
 use crate::follow::{self, Observed};
-use crate::send::topic;
 use crate::{Command, Exit, Refusal, deploy, render};
 
 /// The most events one read of `locket:diagnostic@1` takes.
@@ -53,7 +52,7 @@ impl Command {
         out: &mut (dyn Write + Send),
     ) -> Result<Exit> {
         let deploy::Published { started, .. } = deploy::published(self).await?;
-        let diagnostics = topic(Diagnostic::TOPIC);
+        let diagnostics = Diagnostic::TOPIC;
         let mut from = Offset::from(0);
         loop {
             let events = started
@@ -91,7 +90,7 @@ impl Command {
         let deploy::Published {
             locket, started, ..
         } = deploy::published(self).await?;
-        let name: identity::Name = host
+        let name: locket::Name = host
             .parse()
             .with_context(|| format!("invalid host `{host}`"))?;
         let keys = ssh::Keys::from(&locket.child(&name));

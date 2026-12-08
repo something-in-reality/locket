@@ -67,6 +67,9 @@ pub enum Error {
         /// What postcard refused.
         source: postcard::Error,
     },
+    /// The text is not a name.
+    #[error(transparent)]
+    Name(#[from] locket::Error),
     /// An I/O error.
     #[error(transparent)]
     Io(#[from] std::io::Error),

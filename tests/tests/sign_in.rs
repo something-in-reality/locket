@@ -21,15 +21,17 @@ use futures::future::BoxFuture;
 use http::header::{AUTHORIZATION, CONTENT_TYPE, SET_COOKIE};
 use http::{HeaderMap, StatusCode};
 use http_body_util::{BodyExt as _, Full};
-use identity::{Locket as Level, Name, Seed};
+use identity::{Locket as Level, Seed};
 use kernel::Native;
 use kernel::test::Locket;
+use locket::Name;
+use locket::Topic;
 use locket::declaration::{Access, Declaration, Issuer, Setting, Signed, Use, World};
 use locket::interface::HTTP_HANDLER;
 use locket::log::DeadLetter;
 use locket::mail::Message;
 use locket::{Error, Event as _, Principal, native};
-use log::{Offset, Put, Topic};
+use log::{Offset, Put};
 use manifest::Requirements;
 
 /// A host at the edge.
@@ -120,7 +122,8 @@ fn requirements(directory: &str) -> Requirements {
         .join(Requirements::FILE);
     let text = std::fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("`{}` does not read: {error}", path.display()));
-    Requirements::parse(&text).unwrap_or_else(|error| panic!("`{directory}`: {error}"))
+    text.parse::<Requirements>()
+        .unwrap_or_else(|error| panic!("`{directory}`: {error}"))
 }
 
 /// Returns the milliseconds since the Unix epoch.
@@ -263,7 +266,7 @@ async fn built() -> Test {
     let keys = vec![test.issuer(EDGE), test.issuer(WEST)];
     test.declare(|declaration| {
         declaration.issuer = Some(Issuer {
-            component: AUTHENTICATION.into(),
+            component: Name::from_static(AUTHENTICATION),
             keys,
         });
     })
@@ -328,7 +331,7 @@ fn session(headers: &HeaderMap) -> Option<String> {
 impl Test {
     /// Returns the seed of the host `host`, which the test locket's root derives.
     fn host(&self, host: &str) -> Seed<identity::Host> {
-        let locket: Seed<Level> = self.locket.root().child(&name(kernel::test::NAME));
+        let locket: Seed<Level> = self.locket.root().child(&kernel::test::NAME);
         locket.child(&name(host))
     }
 
@@ -364,8 +367,8 @@ impl Test {
         let signed = locket::encode(signed);
         let log = self.logs[EDGE].log();
         let put = || Put {
-            topic: topic(Signed::TOPIC),
-            key: None,
+            topic: Signed::TOPIC,
+            key: String::new(),
             value: Some(signed.clone()),
             when: None,
         };
@@ -434,14 +437,14 @@ impl Test {
 
     /// Returns every message on `locket:mail@1`, in order.
     async fn mail(&self) -> Vec<Message> {
-        let events = self.events(Message::TOPIC).await;
+        let events = self.events(&Message::TOPIC).await;
         let decode = |value: Vec<u8>| locket::decode(&value).expect("a message");
         events.into_iter().map(decode).collect()
     }
 
     /// Returns every event of `locket:dead-letter@1`, in order.
     async fn dead(&self) -> Vec<DeadLetter> {
-        let events = self.events(DeadLetter::TOPIC).await;
+        let events = self.events(&DeadLetter::TOPIC).await;
         let decode = |value: Vec<u8>| locket::decode(&value).expect("a dead letter");
         events.into_iter().map(decode).collect()
     }
@@ -558,14 +561,8 @@ async fn a_declaration_on_the_topic_the_locket_s_key_did_not_sign_is_not_believe
     list_carol(&mut forged);
     forged.serial += 1;
     let other = Seed::<identity::Root>::from_hex(&"08".repeat(32)).expect("a seed");
-    let other: Seed<Level> = other.child(&name(kernel::test::NAME));
-    let bytes = locket::encode(&forged);
-    let signature = other.sign(&bytes).to_bytes().to_vec();
-    test.publish(&Signed {
-        declaration: bytes,
-        signature,
-    })
-    .await;
+    let other: Seed<Level> = other.child(&kernel::test::NAME);
+    test.publish(&other.sign(&forged)).await;
     let (status, _, page) = test.ask(CAROL).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(page, authentication::page::sent(CAROL).into_bytes());
@@ -610,8 +607,8 @@ async fn resend_sends_each_message_of_locket_mail_once_to_the_vendor_and_a_messa
     let dead = once(|| test.dead(), |dead| !dead.is_empty()).await;
     assert_eq!(dead.len(), 1, "{dead:?}");
     assert_eq!(
-        (dead[0].consumer.as_str(), dead[0].topic.as_str()),
-        ("resend", Message::TOPIC)
+        (dead[0].consumer.as_str(), &dead[0].topic),
+        ("resend", &Message::TOPIC)
     );
     let accepted = |sent: &Vec<Sent>| -> Vec<Sent> {
         sent.iter()
@@ -646,7 +643,7 @@ async fn secrets_writes_each_setting_as_a_file_a_sealed_one_opened_and_removes_t
             ("greeting".to_owned(), Setting::Value("hello".into())),
             (
                 "token".to_owned(),
-                Setting::Sealed(BTreeMap::from([(EDGE.to_owned(), sealed)])),
+                Setting::Sealed(BTreeMap::from([(Name::from_static(EDGE), sealed)])),
             ),
         ]);
     })

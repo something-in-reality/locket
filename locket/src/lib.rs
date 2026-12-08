@@ -7,7 +7,8 @@
 //! `locket:blobstore`, which `log` and `blob` serve.
 //!
 //! This crate holds what components and kernels share beside the WIT: the
-//! [`Declaration`](declaration::Declaration) and the routes it derives, the [`Principal`] of a
+//! [`Declaration`](declaration::Declaration) and the routes it derives, the [`Name`]s of lockets,
+//! hosts and components, the [`Topic`]s of the log and what each [`Keep`]s, the [`Principal`] of a
 //! request, the [`Event`]s of locket's topics, the requests native components send each other
 //! ([`native`]), the values of the providers' interfaces ([`provider`]) and of `deploy`'s
 //! ([`deploy`]), and, in a component,
@@ -21,7 +22,10 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 pub use blob::Hash;
-use declaration::{Keep, Signed};
+pub use name::Name;
+pub use topic::{Keep, Topic};
+
+use declaration::Signed;
 
 /// Returns each type's name and [`schema_hash`], one line each, for a test to pin.
 #[cfg(test)]
@@ -29,8 +33,7 @@ macro_rules! schemas {
     ($($ty:ty),* $(,)?) => {{
         let mut schemas = String::new();
         $(
-            let hash: String =
-                $crate::schema_hash::<$ty>().iter().map(|byte| format!("{byte:02x}")).collect();
+            let hash = hex::encode($crate::schema_hash::<$ty>());
             schemas.push_str(&format!("{} {hash}\n", stringify!($ty)));
         )*
         schemas
@@ -45,10 +48,12 @@ pub mod guest;
 pub mod kernel;
 pub mod log;
 pub mod mail;
+mod name;
 pub mod native;
 pub mod nix;
 pub mod provider;
 pub mod ssh;
+mod topic;
 
 /// The interfaces the contract names, each as a world names it, with its version.
 pub mod interface {
@@ -102,6 +107,24 @@ pub enum Principal {
     Person(String),
     /// Nobody known.
     Anonymous,
+}
+
+impl Principal {
+    /// Returns the address of the person the principal is, where it is one.
+    pub fn person(&self) -> Option<&str> {
+        match self {
+            Principal::Person(address) => Some(address),
+            Principal::Component(_) | Principal::Anonymous => None,
+        }
+    }
+
+    /// Returns the component the principal is, on its host, where it is one.
+    pub fn placement(&self) -> Option<&Placement> {
+        match self {
+            Principal::Component(placement) => Some(placement),
+            Principal::Person(_) | Principal::Anonymous => None,
+        }
+    }
 }
 
 impl fmt::Display for Principal {
@@ -208,7 +231,7 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 /// [`schema_hash`].
 pub trait Event: Serialize + DeserializeOwned + Schema {
     /// The topic, by name and major version: `locket:run@1`.
-    const TOPIC: &'static str;
+    const TOPIC: Topic;
 
     /// The key the topic holds its newest event by: a type written and parsed as a string,
     /// through `Display` and `FromStr`, or `()` where the topic's events have no key.
@@ -222,7 +245,7 @@ pub trait Event: Serialize + DeserializeOwned + Schema {
 const PERIOD: u64 = 30 * 24 * 60 * 60;
 
 /// Returns each of locket's own topics, and what it keeps.
-pub fn keep() -> [(&'static str, Keep); 13] {
+pub fn keep() -> [(Topic, Keep); 13] {
     [
         (Signed::TOPIC, Keep::Every),
         (nix::Derivation::TOPIC, Keep::Period(PERIOD)),
@@ -312,7 +335,7 @@ mod tests {
 
     #[test]
     fn each_of_locket_s_topics_is_kept_once() {
-        let topics: BTreeSet<&str> = keep().iter().map(|&(topic, _)| topic).collect();
+        let topics: BTreeSet<Topic> = keep().into_iter().map(|(topic, _)| topic).collect();
         assert_eq!(topics.len(), keep().len());
     }
 

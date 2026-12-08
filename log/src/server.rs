@@ -23,12 +23,12 @@ use crate::consensus::{
 };
 use crate::entries::Entries;
 use crate::error::{Error, Failure, Result};
-use crate::event::{Configuration, Event, Keep, Offset, Put};
+use crate::event::{Configuration, Event, Offset, Put};
 use crate::machine::{MAX_KEY, Machine, blocking};
 use crate::network::Network;
-use crate::topic::Topic;
 use crate::wire::{AppendReply, Operation, Request, Rpc, Transport};
 use crate::{Admit, Peers};
+use locket::{Keep, Topic};
 
 /// The interval of the leader's heartbeats, in milliseconds.
 const HEARTBEAT: u64 = 250;
@@ -414,8 +414,7 @@ impl Inner {
             if !expire {
                 continue;
             }
-            let period = u64::try_from(period.as_millis()).unwrap_or(u64::MAX);
-            let before = (self.now)().saturating_sub(period);
+            let before = (self.now)().saturating_sub(period.saturating_mul(1000));
             let (machine, held) = (self.machine.clone(), topic.clone());
             let oldest = blocking(move || machine.oldest(&held)).await?;
             if oldest.is_some_and(|oldest| oldest < before) {
@@ -622,13 +621,9 @@ impl Inner {
                 let reason = format!("`{author}` on `{host}` does not append to `{topic}`");
                 return Err(Failure::Refused(reason));
             }
-            let length = put.key.as_ref().map_or(0, String::len);
+            let length = put.key.len();
             if length > MAX_KEY {
                 let reason = format!("key of {length} bytes exceeds {MAX_KEY}");
-                return Err(Failure::Refused(reason));
-            }
-            if put.key.as_deref() == Some("") {
-                let reason = String::from("empty key");
                 return Err(Failure::Refused(reason));
             }
         }

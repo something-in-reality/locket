@@ -99,7 +99,7 @@ impl<E: Event> Topic<E> {
     ///
     /// Returns [`Error::Reject`] where the component is granted no use of the topic.
     pub async fn open() -> Result<Topic<E>> {
-        let bucket = store::open(E::TOPIC.to_owned()).await?;
+        let bucket = store::open(E::TOPIC.to_string()).await?;
         Ok(Topic {
             bucket,
             event: PhantomData,
@@ -220,7 +220,7 @@ impl<E: Event<Key = ()>> Topic<E> {
     /// [`Error::Retry`] where the log cannot take it now.
     pub async fn publish(event: &E) -> Result<()> {
         let client = Client::connect(String::new()).await?;
-        Ok(producer::send(&client, E::TOPIC.to_owned(), Message::new(&encode(event))).await?)
+        Ok(producer::send(&client, E::TOPIC.to_string(), Message::new(&encode(event))).await?)
     }
 
     /// Returns the topic's newest event, which its bucket holds as the value of the empty key;
@@ -313,7 +313,7 @@ type End = std::result::Result<(), String>;
 /// does not grant. A blobstore error is the draft's string, and each is answered
 /// [`Error::Retry`].
 pub struct Container {
-    name: String,
+    name: crate::Topic,
     container: Rc<blobstore::container::Container>,
 }
 
@@ -336,10 +336,10 @@ impl Container {
     /// # Errors
     ///
     /// Returns [`Error::Retry`] where the component is granted no use of the container.
-    pub async fn open(name: &str) -> Result<Container> {
-        let container = get_container(name.to_owned()).await.map_err(retry)?;
+    pub async fn open(name: &crate::Topic) -> Result<Container> {
+        let container = get_container(name.to_string()).await.map_err(retry)?;
         Ok(Container {
-            name: name.to_owned(),
+            name: name.clone(),
             container: Rc::new(container),
         })
     }

@@ -493,14 +493,17 @@ mod tests {
             memory: 0,
         };
         let declaration = Declaration {
-            locket: "test".into(),
+            locket: locket::Name::from_static("test"),
             serial: 1,
             hosts: BTreeMap::new(),
             stores: Vec::new(),
             components: BTreeMap::from([
-                ("one".to_owned(), component(&["One.example.org"])),
                 (
-                    "two".to_owned(),
+                    locket::Name::from_static("one"),
+                    component(&["One.example.org"]),
+                ),
+                (
+                    locket::Name::from_static("two"),
                     component(&["two.example.org", "git.example.org"]),
                 ),
             ]),

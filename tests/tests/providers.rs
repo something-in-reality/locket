@@ -97,7 +97,8 @@ fn requirements(name: &str) -> Requirements {
     let path = source(name).join(Requirements::FILE);
     let text = std::fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("`{}` does not read: {error}", path.display()));
-    Requirements::parse(&text).unwrap_or_else(|error| panic!("`{name}`: {error}"))
+    text.parse::<Requirements>()
+        .unwrap_or_else(|error| panic!("`{name}`: {error}"))
 }
 
 /// Awaits `future`, failing past `seconds`.
@@ -172,7 +173,7 @@ async fn built(names: &[&str]) -> Test {
         .collect();
         let requirements = requirements(name);
         let grants = requirements
-            .grants(name, &settings)
+            .grants(&name.parse().expect("a name"), &settings)
             .unwrap_or_else(|error| panic!("`{name}`: {error}"));
         builder = builder
             .component(name, wasm(name), &[OPERATOR])

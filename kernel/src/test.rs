@@ -24,12 +24,10 @@ use futures::future::BoxFuture;
 use identity::{Credential, EndpointId, Locket as Level, Names, Root, Seed};
 use iroh::address_lookup::memory::MemoryLookup;
 use locket::blob::Object;
-use locket::declaration::{
-    Component, Declaration, Grants, Host, Keep, Platform, Signed, Source, World,
-};
+use locket::declaration::{Component, Declaration, Grants, Host, Platform, Signed, Source, World};
 use locket::interface::HTTP_HANDLER;
 use locket::kernel::State;
-use locket::{Error, Hash, Result, native};
+use locket::{Error, Hash, Keep, Name, Result, Topic, native};
 use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng as _};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, ReadBuf};
@@ -50,7 +48,7 @@ pub const EPOCH: Duration = Duration::from_secs(1_767_225_600);
 pub const MEMORY: u64 = 256 << 20;
 
 /// The test locket's name.
-pub const NAME: &str = "test";
+pub const NAME: Name = Name::from_static("test");
 
 /// The bytes a stream of iroh-blobs' protocol holds in flight each way on the network.
 const STREAM: usize = 1 << 16;
@@ -493,24 +491,24 @@ type Edit = Box<dyn FnOnce(&mut Component) + Send>;
 #[must_use]
 pub struct Builder {
     seed: u64,
-    hosts: Vec<String>,
+    hosts: Vec<Name>,
     /// The hosts started without the declaration.
-    undeclared: HashSet<String>,
+    undeclared: HashSet<Name>,
     /// Each component, and the file of its WebAssembly; `None` for a native one.
-    components: BTreeMap<String, (Component, Option<PathBuf>)>,
+    components: BTreeMap<Name, (Component, Option<PathBuf>)>,
     /// What makes each native component the test supplies, by name.
-    natives: BTreeMap<String, Make>,
-    edits: Vec<(String, Edit)>,
+    natives: BTreeMap<Name, Make>,
+    edits: Vec<(Name, Edit)>,
     programs: Programs,
     iroh: bool,
     /// The store hosts, in order.
-    stores: Vec<String>,
+    stores: Vec<Name>,
     /// The bytes free on each host's store that states them.
-    free: BTreeMap<String, u64>,
+    free: BTreeMap<Name, u64>,
     /// How often each host's collector sweeps, where stated.
     collect: Option<Duration>,
     /// The topics the test states beside locket's own, and what each keeps.
-    topics: BTreeMap<String, Keep>,
+    topics: BTreeMap<Topic, Keep>,
     /// The stand-in for each vendor's host a component's `wasi:http/client` reaches.
     vendors: BTreeMap<String, Vendor>,
 }
@@ -534,24 +532,36 @@ impl Builder {
     }
 
     /// Adds the host `name`, which runs the native components `kernel` and `proc`.
+    ///
+    /// # Panics
+    ///
+    /// Panics where `name` is no [`Name`].
     pub fn host(mut self, name: &str) -> Builder {
-        self.hosts.push(name.to_owned());
+        self.hosts.push(self::name(name));
         self
     }
 
     /// Adds the host `name` as [`Builder::host`] does, which [`Builder::build`] starts but does
     /// not hand the declaration: a host that waits for one.
+    ///
+    /// # Panics
+    ///
+    /// Panics where `name` is no [`Name`].
     pub fn undeclared(mut self, name: &str) -> Builder {
-        self.undeclared.insert(name.to_owned());
+        self.undeclared.insert(self::name(name));
         self.host(name)
     }
 
     /// Adds the component `name`, whose WebAssembly is the file at `wasm`, on `hosts`. Its world
     /// is the interfaces it imports and exports; it has no grants and holds [`MEMORY`].
+    ///
+    /// # Panics
+    ///
+    /// Panics where `name` or a host is no [`Name`].
     pub fn component(mut self, name: &str, wasm: impl Into<PathBuf>, hosts: &[&str]) -> Builder {
         let component = component(Source::Native, World::default(), hosts);
         self.components
-            .insert(name.to_owned(), (component, Some(wasm.into())));
+            .insert(self::name(name), (component, Some(wasm.into())));
         self
     }
 
@@ -561,7 +571,7 @@ impl Builder {
     ///
     /// # Panics
     ///
-    /// Panics where `hosts` is empty.
+    /// Panics where `hosts` is empty, or a host or the component's name is no [`Name`].
     pub fn native<N: Native>(
         mut self,
         hosts: &[&str],
@@ -571,7 +581,7 @@ impl Builder {
         let first = hosts
             .first()
             .expect("a native component is placed on a host");
-        let name = make(first).name().to_owned();
+        let name = name(make(first).name());
         let make: Make = Arc::new(move |host| Arc::new(make(host)) as Arc<dyn Native>);
         self.components.insert(
             name.clone(),
@@ -583,12 +593,16 @@ impl Builder {
 
     /// Edits the declaration of the component `name`: its world, grants, settings, names,
     /// memory.
+    ///
+    /// # Panics
+    ///
+    /// Panics where `name` is no [`Name`].
     pub fn edit(
         mut self,
         name: &str,
         edit: impl FnOnce(&mut Component) + Send + 'static,
     ) -> Builder {
-        self.edits.push((name.to_owned(), Box::new(edit)));
+        self.edits.push((self::name(name), Box::new(edit)));
         self
     }
 
@@ -609,14 +623,22 @@ impl Builder {
     }
 
     /// Makes `hosts`, in order, the store hosts; none where unset.
+    ///
+    /// # Panics
+    ///
+    /// Panics where a host is no [`Name`].
     pub fn stores(mut self, hosts: &[&str]) -> Builder {
-        self.stores = hosts.iter().map(|&host| host.to_owned()).collect();
+        self.stores = hosts.iter().map(|&host| name(host)).collect();
         self
     }
 
     /// States `bytes` free on the store of the host `host`: a pull that needs more is refused.
+    ///
+    /// # Panics
+    ///
+    /// Panics where `host` is no [`Name`].
     pub fn free(mut self, host: &str, bytes: u64) -> Builder {
-        self.free.insert(host.to_owned(), bytes);
+        self.free.insert(name(host), bytes);
         self
     }
 
@@ -640,8 +662,12 @@ impl Builder {
     }
 
     /// States the topic `name`, a container's included, beside locket's own, keeping `keep`.
+    ///
+    /// # Panics
+    ///
+    /// Panics where `name` is no [`Topic`].
     pub fn topic(mut self, name: &str, keep: Keep) -> Builder {
-        self.topics.insert(name.to_owned(), keep);
+        self.topics.insert(name.parse().expect("a topic"), keep);
         self
     }
 
@@ -657,25 +683,21 @@ impl Builder {
         let root = root(self.seed);
         let network = Network::new(self.seed);
         let mut declaration = Declaration {
-            locket: NAME.to_owned(),
+            locket: NAME,
             serial: 1,
             hosts: BTreeMap::new(),
             stores: self.stores.clone(),
             components: BTreeMap::new(),
-            topics: locket::keep()
-                .iter()
-                .map(|&(topic, keep)| (topic.to_owned(), keep))
-                .chain(self.topics)
-                .collect(),
+            topics: locket::keep().into_iter().chain(self.topics).collect(),
             issuer: None,
         };
-        let hosts: Vec<&str> = self.hosts.iter().map(String::as_str).collect();
-        for (name, world) in [
+        let hosts: Vec<&str> = self.hosts.iter().map(Name::as_str).collect();
+        for (native, world) in [
             (native::KERNEL, native::kernel()),
             (native::PROC, native::proc()),
         ] {
-            let native = component(Source::Native, world, &hosts);
-            declaration.components.insert(name.to_owned(), native);
+            let component = component(Source::Native, world, &hosts);
+            declaration.components.insert(name(native), component);
         }
         let release = directory.path().join("release");
         std::fs::create_dir_all(&release).expect("the release directory is created");
@@ -694,7 +716,7 @@ impl Builder {
                     hash,
                     size: bytes.len() as u64,
                 });
-                let file = release.join(&name);
+                let file = release.join(name.as_str());
                 std::fs::create_dir_all(&file).expect("the release directory is created");
                 std::fs::write(file.join("component.wasm"), bytes).expect("the release is written");
                 compiled.push(wasm);
@@ -705,13 +727,9 @@ impl Builder {
             let component = declaration.components.get_mut(&name);
             edit(component.unwrap_or_else(|| panic!("no component `{name}` to edit")));
         }
-        let containers: Vec<String> = declaration
-            .containers()
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
-        for (name, _, grants) in native::components(containers.iter().map(String::as_str)) {
-            if let Some(native) = declaration.components.get_mut(name) {
+        let containers: Vec<Topic> = declaration.containers().into_iter().cloned().collect();
+        for (name, _, grants) in native::components(&containers) {
+            if let Some(native) = declaration.components.get_mut(&name) {
                 native.grants = grants;
             }
         }
@@ -719,12 +737,12 @@ impl Builder {
         let mut kernels = BTreeMap::new();
         for name in &self.hosts {
             let names = Names {
-                locket: NAME.parse().expect("the locket's name is a name"),
-                host: name.parse().expect("a host's name is a name"),
+                locket: NAME,
+                host: name.clone(),
             };
             let credential = Credential::new(&root, names, None);
             let host = Host {
-                id: *credential.seed().id().as_bytes(),
+                id: credential.seed().id().into(),
                 platform: Platform::X86_64Linux,
                 system: None,
                 machine: None,
@@ -744,8 +762,8 @@ impl Builder {
                 Kernel::host(credential, wire, directories)
             };
             for (native, make) in &self.natives {
-                if declaration.components[native].hosts.contains(name) {
-                    kernel = kernel.native(make(name.as_str()));
+                if declaration.components[native].runs_on(name) {
+                    kernel = kernel.native(make(name));
                 }
             }
             let kernel = match self.free.get(name) {
@@ -813,12 +831,21 @@ async fn endpoint(key: identity::SecretKey, lookup: &MemoryLookup) -> iroh::Endp
 /// Panics where a directory is not made.
 fn granted(declaration: &Declaration, host: &str, root: &Path) {
     let placed = declaration.components.values();
-    let placed = placed.filter(|component| component.hosts.iter().any(|placed| placed == host));
+    let placed = placed.filter(|component| component.runs_on(host));
     for path in placed.flat_map(|component| component.grants.filesystem.keys()) {
         let path = root.join(path.trim_start_matches('/'));
         std::fs::create_dir_all(&path)
             .unwrap_or_else(|error| panic!("`{}` is not made: {error}", path.display()));
     }
+}
+
+/// Returns the name `text`.
+///
+/// # Panics
+///
+/// Panics where `text` is no [`Name`].
+fn name(text: &str) -> Name {
+    text.parse().expect("a name")
 }
 
 /// Returns the root seed of the test locket of `seed`.
@@ -844,7 +871,7 @@ fn component(source: Source, world: World, hosts: &[&str]) -> Component {
     Component {
         source,
         world,
-        hosts: hosts.iter().map(|&host| host.to_owned()).collect(),
+        hosts: hosts.iter().map(|&host| name(host)).collect(),
         names: Vec::new(),
         access: Vec::new(),
         settings: BTreeMap::new(),
@@ -872,7 +899,7 @@ fn world(component: &wasmtime::component::Component) -> World {
 pub struct Locket {
     network: Network,
     root: Seed<Root>,
-    hosts: BTreeMap<String, Kernel>,
+    hosts: BTreeMap<Name, Kernel>,
     declaration: Declaration,
     /// The components compiled, held while the locket runs them.
     compiled: Vec<Arc<wasmtime::component::Component>>,
@@ -943,14 +970,8 @@ impl Locket {
 
     /// Returns `declaration` signed by the locket's key.
     pub fn sign(&self, declaration: &Declaration) -> Signed {
-        let locket: identity::Name = NAME.parse().expect("the locket's name is a name");
-        let key: Seed<Level> = self.root.child(&locket);
-        let declaration = locket::encode(declaration);
-        let signature = key.sign(&declaration).to_bytes().to_vec();
-        Signed {
-            declaration,
-            signature,
-        }
+        let key: Seed<Level> = self.root.child(&NAME);
+        key.sign(declaration)
     }
 
     /// Hands each host `declaration`, signed.
@@ -983,8 +1004,7 @@ impl Locket {
         let kernel = self.host(host).inner().expect("a started kernel runs");
         let edge = self.declaration.components.iter().find(|(_, component)| {
             let imports = &component.world.imports;
-            component.hosts.iter().any(|placed| placed == host)
-                && imports.iter().any(|import| import == HTTP_HANDLER)
+            component.runs_on(host) && imports.iter().any(|import| import == HTTP_HANDLER)
         });
         let (edge, _) = edge.unwrap_or_else(|| panic!("no component of `{host}` is at the edge"));
         match kernel.route_http(edge, request).await {

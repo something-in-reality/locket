@@ -1,13 +1,11 @@
-//! What the log holds and is told: [`Offset`], [`Event`], [`Put`], [`When`], [`Keep`] and
+//! What the log holds and is told: [`Offset`], [`Event`], [`Put`], [`When`] and
 //! [`Configuration`].
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::time::Duration;
 
+use locket::{Keep, Topic};
 use serde::{Deserialize, Serialize};
-
-use crate::topic::Topic;
 
 /// A position in the log: one sequence across every topic, from zero.
 ///
@@ -68,8 +66,8 @@ pub struct Event {
     pub topic: Topic,
     /// Its position in the log.
     pub offset: Offset,
-    /// The key it is the value of, or `None` for an event of no key.
-    pub key: Option<String>,
+    /// The key it is the value of: the empty key for an event published with none.
+    pub key: String,
     /// The value; `None` removes the key.
     pub value: Option<Vec<u8>>,
     /// The host the author appended it from.
@@ -85,9 +83,8 @@ pub struct Event {
 pub struct Put {
     /// The topic to append to.
     pub topic: Topic,
-    /// The key the event is the value of, or `None` for an event of no key, which is the event
-    /// of the empty key: no key is empty.
-    pub key: Option<String>,
+    /// The key the event is the value of: the empty key for an event published with none.
+    pub key: String,
     /// The value; `None` removes the key.
     pub value: Option<Vec<u8>>,
     /// What the key's newest event must be for the batch to be appended.
@@ -102,18 +99,6 @@ pub enum When {
     Absent,
     /// The key's newest event is at this offset.
     At(Offset),
-}
-
-/// What a topic keeps.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Keep {
-    /// Every event.
-    Every,
-    /// Each key's newest event, and every event of no key: a keyed event is removed as a newer
-    /// event of its key is appended.
-    Newest,
-    /// The events of the period before the leader's time.
-    Period(Duration),
 }
 
 /// What a store host is told when the declaration changes.

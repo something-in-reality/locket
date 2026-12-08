@@ -11,11 +11,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use locket::Event as _;
 use locket::declaration::{Platform, Use, World};
 use locket::deploy::{Component, Evaluated, Host, Requirements};
 use locket::nix::{Derivation, StorePath};
 use locket::provider::{Bucket, Kind, Ports, Record};
+use locket::{Event as _, Name};
 use manifest::Manifest;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize, Serializer};
@@ -55,8 +55,8 @@ pub struct Source<'a> {
 /// The arguments of [`DERIVATIONS`].
 #[derive(Debug, Serialize)]
 pub struct Arguments<'a> {
-    hosts: BTreeMap<&'a str, HostArguments<'a>>,
-    components: BTreeMap<&'a str, ComponentArguments<'a>>,
+    hosts: BTreeMap<&'a Name, HostArguments<'a>>,
+    components: BTreeMap<&'a Name, ComponentArguments<'a>>,
 }
 
 /// A host locket switches: its platform, its modules, and the TCP ports its components' grants
@@ -146,8 +146,8 @@ pub fn sources(manifest: &Manifest) -> BTreeMap<&str, Source<'_>> {
 ///
 /// Returns [`Error::Invalid`] where nix printed what does not parse, and [`Error::Outside`] for a
 /// directory that is not of the store.
-pub fn directories(json: &[u8]) -> Result<BTreeMap<String, String>, Error> {
-    let printed: BTreeMap<String, String> = parse("evaluation of the components", json)?;
+pub fn directories(json: &[u8]) -> Result<BTreeMap<Name, String>, Error> {
+    let printed: BTreeMap<Name, String> = parse("evaluation of the components", json)?;
     printed
         .into_iter()
         .map(|(component, directory)| Ok((component, relative(&directory)?.to_owned())))
@@ -186,7 +186,7 @@ pub fn relative(path: &str) -> Result<&str, Error> {
 /// whose platform no builder runs on, or a component where no builder runs.
 pub fn derivations<'a>(
     manifest: &'a Manifest,
-    stated: &BTreeMap<String, Stated>,
+    stated: &BTreeMap<Name, Stated>,
 ) -> Result<Arguments<'a>, Error> {
     let of = |name: &str| {
         stated.get(name).ok_or_else(|| Error::Invalid {
@@ -197,10 +197,10 @@ pub fn derivations<'a>(
     let mut builders = BTreeSet::new();
     let mut listen: BTreeMap<&str, BTreeSet<u16>> = BTreeMap::new();
     for (name, component) in &manifest.components {
-        let grants = &of(name.as_str())?.requirements.grants;
+        let grants = &of(name)?.requirements.grants;
         let watched = grants
             .topics
-            .get(Derivation::TOPIC)
+            .get(&Derivation::TOPIC)
             .is_some_and(|uses| uses.contains(&Use::Watch));
         for host in &component.hosts {
             listen
@@ -218,7 +218,7 @@ pub fn derivations<'a>(
             continue;
         };
         if !builders.contains(&host.platform) {
-            return Err(Error::NoBuilder(name.as_str().to_owned()));
+            return Err(Error::NoBuilder(name.clone()));
         }
         let ports = listen
             .get(name.as_str())
@@ -228,7 +228,7 @@ pub fn derivations<'a>(
             modules,
             listen: ports.unwrap_or_default(),
         };
-        hosts.insert(name.as_str(), arguments);
+        hosts.insert(name, arguments);
     }
     let mut components = BTreeMap::new();
     for (name, component) in &manifest.components {
@@ -237,8 +237,8 @@ pub fn derivations<'a>(
         };
         let platform = *builders
             .first()
-            .ok_or_else(|| Error::NoBuilder(name.as_str().to_owned()))?;
-        components.insert(name.as_str(), ComponentArguments { source, platform });
+            .ok_or_else(|| Error::NoBuilder(name.clone()))?;
+        components.insert(name, ComponentArguments { source, platform });
     }
     Ok(Arguments { hosts, components })
 }
@@ -248,9 +248,9 @@ pub fn derivations<'a>(
 #[serde(deny_unknown_fields)]
 struct Printed {
     /// Each host's system and requirements.
-    hosts: BTreeMap<String, PrintedHost>,
+    hosts: BTreeMap<Name, PrintedHost>,
     /// Each component's derivation.
-    components: BTreeMap<String, String>,
+    components: BTreeMap<Name, String>,
 }
 
 /// A host's system and requirements, as [`DERIVATIONS`] prints them.
@@ -343,7 +343,7 @@ impl Required {
 pub fn evaluated(
     arguments: &Arguments<'_>,
     json: &[u8],
-    mut stated: BTreeMap<String, Stated>,
+    mut stated: BTreeMap<Name, Stated>,
 ) -> Result<Evaluated, Error> {
     let mut printed: Printed = parse("evaluation of the derivations", json)?;
     let lacks = |name: &str| Error::Invalid {
@@ -368,7 +368,7 @@ pub fn evaluated(
             system,
             requirements: requirements.requirements()?,
         };
-        evaluated.hosts.insert(name.to_owned(), host);
+        evaluated.hosts.insert(name.clone(), host);
     }
     for (&name, component) in &arguments.components {
         let path = printed.components.remove(name).ok_or_else(|| lacks(name))?;
@@ -379,7 +379,7 @@ pub fn evaluated(
             world,
             requirements: text,
         };
-        evaluated.components.insert(name.to_owned(), component);
+        evaluated.components.insert(name.clone(), component);
     }
     for (name, Stated { world, text, .. }) in stated {
         let component = Component {
@@ -428,11 +428,11 @@ mod tests {
     "#;
 
     fn manifest() -> Manifest {
-        Manifest::parse(LOCKET).expect("the locket's file")
+        LOCKET.parse().expect("the locket's file")
     }
 
     fn stated(text: &str) -> Stated {
-        let requirements = manifest::Requirements::parse(text).expect("a component's file");
+        let requirements = text.parse().expect("a component's file");
         Stated {
             world: World::default(),
             requirements,
@@ -441,13 +441,13 @@ mod tests {
     }
 
     /// What `nix` and `site` state.
-    fn components() -> BTreeMap<String, Stated> {
+    fn components() -> BTreeMap<Name, Stated> {
         let nix =
             "memory = \"64 MiB\"\n[grants]\ntopics = { \"locket:derivation@1\" = [\"watch\"] }";
         let site = "memory = \"64 MiB\"\n[grants]\nsockets = { listen = [443, 80] }";
         BTreeMap::from([
-            ("nix".to_owned(), stated(nix)),
-            ("site".to_owned(), stated(site)),
+            (Name::from_static("nix"), stated(nix)),
+            (Name::from_static("site"), stated(site)),
         ])
     }
 
@@ -489,7 +489,7 @@ mod tests {
             matches!(derivations(&mac, &components()), Err(Error::NoBuilder(host)) if host == "laptop")
         );
         let mut unbuilt = components();
-        unbuilt.insert("nix".into(), stated("memory = \"64 MiB\""));
+        unbuilt.insert(Name::from_static("nix"), stated("memory = \"64 MiB\""));
         let mut files = manifest();
         files
             .hosts

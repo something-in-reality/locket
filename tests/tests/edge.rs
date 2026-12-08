@@ -35,11 +35,12 @@ use identity::SecretKey;
 use identity::paseto::{self, Claims};
 use kernel::Native;
 use kernel::test::{Builder, EPOCH, Locket};
+use locket::Topic;
 use locket::blob::Object;
 use locket::certificate::{self, Certificate};
 use locket::declaration::{Access, Declaration, Issuer, Setting, Signed, Sockets, Use, World};
 use locket::{Error, Event as _, Hash, Principal, native};
-use log::{Put, Topic};
+use log::Put;
 use manifest::Requirements;
 use rcgen::{
     BasicConstraints, CertificateParams, CertificateSigningRequestParams, CertifiedIssuer, DnType,
@@ -129,7 +130,7 @@ impl Native for Probe {
 }
 
 /// Returns the topics the test's own component uses, and how.
-fn granted() -> BTreeMap<String, BTreeSet<Use>> {
+fn granted() -> BTreeMap<Topic, BTreeSet<Use>> {
     [
         (Signed::TOPIC, Use::Produce),
         (Certificate::TOPIC, Use::Read),
@@ -160,7 +161,8 @@ fn requirements(directory: &str) -> Requirements {
     let path = source(directory).join(Requirements::FILE);
     let text = std::fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("`{}` does not read: {error}", path.display()));
-    Requirements::parse(&text).unwrap_or_else(|error| panic!("`{directory}`: {error}"))
+    text.parse::<Requirements>()
+        .unwrap_or_else(|error| panic!("`{directory}`: {error}"))
 }
 
 /// Returns a port of loopback no socket holds now.
@@ -886,7 +888,7 @@ async fn built(first: First, build: impl FnOnce(Builder) -> Builder) -> Test {
     let keys = vec![*SecretKey::from_bytes(&ISSUER).public().as_bytes()];
     test.declare(|declaration| {
         declaration.issuer = Some(Issuer {
-            component: TEST.into(),
+            component: locket::Name::from_static(TEST),
             keys,
         });
     })
@@ -897,11 +899,11 @@ async fn built(first: First, build: impl FnOnce(Builder) -> Builder) -> Test {
 
 impl Test {
     /// Appends `value` at `key` of `topic`, as the test's own component.
-    async fn put(&self, topic: &str, key: Option<&str>, value: Vec<u8>) {
+    async fn put(&self, topic: &str, key: &str, value: Vec<u8>) {
         let log = self.logs[EDGE].log();
         let put = || Put {
             topic: named(topic),
-            key: key.map(str::to_owned),
+            key: key.to_owned(),
             value: Some(value.clone()),
             when: None,
         };
@@ -915,12 +917,12 @@ impl Test {
         self.declaration.serial += 1;
         self.locket.declare(&self.declaration);
         let signed = locket::encode(&self.locket.sign(&self.declaration));
-        self.put(Signed::TOPIC, None, signed).await;
+        self.put(&Signed::TOPIC, "", signed).await;
     }
 
     /// Returns the newest event of the edge on `host`'s certificate of `name`.
     async fn certificate(&self, host: &str, name: &str) -> Option<Certificate> {
-        let (log, topic) = (self.logs[EDGE].log(), named(Certificate::TOPIC));
+        let (log, topic) = (self.logs[EDGE].log(), Certificate::TOPIC);
         let key = certificate::Key {
             host: host.into(),
             name: name.into(),
@@ -957,7 +959,10 @@ impl Test {
 
     /// Hands every host a declaration that places `component` on `hosts`.
     async fn place(&mut self, component: &str, hosts: &[&str]) {
-        let hosts: Vec<String> = hosts.iter().map(|&host| host.to_owned()).collect();
+        let hosts: Vec<locket::Name> = hosts
+            .iter()
+            .map(|&host| host.parse().expect("a name"))
+            .collect();
         self.declare(|declaration| {
             let placed = declaration
                 .components
@@ -1017,7 +1022,9 @@ async fn a_request_for_a_name_over_tls_reaches_the_component_the_name_belongs_to
 async fn each_of_two_edges_obtains_and_serves_its_own_certificate_for_one_name_and_an_edge_restarted_does_not_order_again()
  {
     let mut test = built(First::Lasting, |builder| {
-        builder.edit(SECOND, |second| second.hosts = vec![WEST.into()])
+        builder.edit(SECOND, |second| {
+            second.hosts = vec![locket::Name::from_static(WEST)]
+        })
     })
     .await;
     let (_, at_edge) = test.served(|| get(APP, "/")).await;
@@ -1045,7 +1052,9 @@ async fn an_edge_answers_the_challenge_of_another_edge_s_order() {
     let mut test = built(First::Lasting, |builder| {
         builder
             .edit(PROXY, |proxy| proxy.hosts = Vec::new())
-            .edit(SECOND, |second| second.hosts = vec![WEST.into()])
+            .edit(SECOND, |second| {
+                second.hosts = vec![locket::Name::from_static(WEST)]
+            })
     })
     .await;
     test.issued(WEST, APP).await;
@@ -1167,7 +1176,7 @@ async fn a_response_s_stream_of_50_mib_passes_through_the_proxy_bounded_to_its_m
         hash: Hash(*added.hash.as_bytes()),
         size: LARGE as u64,
     };
-    test.put(TRANSCRIPTS, Some("large.bin"), locket::encode(&object))
+    test.put(&TRANSCRIPTS, "large.bin", locket::encode(&object))
         .await;
     let proof = Proof {
         workload: "large".into(),
@@ -1175,7 +1184,7 @@ async fn a_response_s_stream_of_50_mib_passes_through_the_proxy_bounded_to_its_m
         transcript: "large.bin".into(),
         requester: Principal::Anonymous.to_string(),
     };
-    test.put(Proof::TOPIC, Some("large"), locket::encode(&proof))
+    test.put(&Proof::TOPIC, "large", locket::encode(&proof))
         .await;
     let ((status, _, body), _) = test.served(|| get(APP, "/transcript/large")).await;
     assert_eq!(status, StatusCode::OK);

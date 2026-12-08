@@ -66,7 +66,7 @@ async fn evaluate() -> Result<Evaluated, Error> {
     let directory = setting(DIRECTORY)?;
     let manifest = file::read(&directory, Manifest::FILE).await?;
     let manifest = text(manifest, || format!("{directory}/{}", Manifest::FILE))?;
-    let manifest = Manifest::parse(&manifest).map_err(Error::Manifest)?;
+    let manifest: Manifest = manifest.parse().map_err(Error::Manifest)?;
     let sources = evaluation::sources(&manifest);
     let printed = eval(&directory, evaluation::COMPONENTS, &sources).await?;
     let store = granted_store()?;
@@ -103,11 +103,10 @@ async fn state(store: &Descriptor, name: &str, path: &str) -> Result<Stated, Err
     })?;
     let requirements = read(&directory, manifest::Requirements::FILE).await?;
     let text = text(requirements, || at(manifest::Requirements::FILE))?;
-    let requirements =
-        manifest::Requirements::parse(&text).map_err(|source| Error::Requirements {
-            component: name.to_owned(),
-            source,
-        })?;
+    let requirements = text.parse().map_err(|source| Error::Requirements {
+        component: name.to_owned(),
+        source,
+    })?;
     Ok(Stated {
         world,
         requirements,
@@ -408,12 +407,12 @@ impl From<Evaluated> for wit::Evaluated {
             hosts: evaluated
                 .hosts
                 .into_iter()
-                .map(|(name, host)| (name, host.into()))
+                .map(|(name, host)| (name.into(), host.into()))
                 .collect(),
             components: evaluated
                 .components
                 .into_iter()
-                .map(|(name, component)| (name, component.into()))
+                .map(|(name, component)| (name.into(), component.into()))
                 .collect(),
         }
     }

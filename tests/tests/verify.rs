@@ -26,7 +26,7 @@ use locket::declaration::{Access, Declaration, Issuer, Setting, Use, World};
 use locket::interface::HTTP_HANDLER;
 use locket::mail::Message;
 use locket::{Error, Event as _, Hash, Principal, native};
-use log::{Offset, Put, Topic};
+use log::{Offset, Put};
 use manifest::Requirements;
 use verify::Proof;
 use wit_parser::{Resolve, WorldItem, WorldKey};
@@ -101,7 +101,8 @@ fn requirements(name: &str) -> Requirements {
     let path = example(name).join(Requirements::FILE);
     let text = std::fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("`{}` does not read: {error}", path.display()));
-    Requirements::parse(&text).unwrap_or_else(|error| panic!("`{name}`: {error}"))
+    text.parse::<Requirements>()
+        .unwrap_or_else(|error| panic!("`{name}`: {error}"))
 }
 
 /// Returns the key that signs the tokens the tests send.
@@ -131,11 +132,6 @@ fn now() -> u64 {
     since.map_or(0, |since| {
         u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
     })
-}
-
-/// Returns `name` as a topic.
-fn topic(name: &str) -> Topic {
-    name.parse().expect("the contract's topics are topics")
 }
 
 /// Returns the proof of `steps` steps of `workload`, asked for by `requester`.
@@ -270,7 +266,7 @@ impl Test {
         declaration.serial += 1;
         let keys = vec![*issuer().public().as_bytes()];
         declaration.issuer = Some(Issuer {
-            component: TEST.into(),
+            component: locket::Name::from_static(TEST),
             keys,
         });
         self.locket.declare(&declaration);
@@ -333,7 +329,7 @@ impl Test {
 
     /// Returns the newest proof of `workload` on `verify:proofs@1`.
     async fn proof(&self, workload: &str) -> Option<Proof> {
-        let (log, topic) = (self.logs[EDGE].log(), topic(Proof::TOPIC));
+        let (log, topic) = (self.logs[EDGE].log(), Proof::TOPIC);
         let event = until(|| log.get(TEST, &topic, workload)).await;
         let value = event.and_then(|event| event.value)?;
         Some(locket::decode(&value).expect("a proof is postcard of a `Proof`"))
@@ -341,7 +337,7 @@ impl Test {
 
     /// Returns every message on `locket:mail@1`, in order.
     async fn mail(&self) -> Vec<Message> {
-        let (log, topic) = (self.logs[EDGE].log(), topic(Message::TOPIC));
+        let (log, topic) = (self.logs[EDGE].log(), Message::TOPIC);
         let events = until(|| log.range(TEST, &topic, Offset::from(0), 256)).await;
         let value = |event: log::Event| event.value;
         let decode = |value: Vec<u8>| locket::decode(&value).expect("a message");
@@ -352,8 +348,8 @@ impl Test {
     async fn remove(&self, workload: &str) {
         let log = self.logs[WORKER].log();
         let put = || Put {
-            topic: topic(Proof::TOPIC),
-            key: Some(workload.to_owned()),
+            topic: Proof::TOPIC,
+            key: workload.to_owned(),
             value: None,
             when: None,
         };

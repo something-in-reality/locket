@@ -37,15 +37,6 @@ pub enum Error {
         /// What was missing.
         reason: String,
     },
-    /// The text is not a topic.
-    #[error(
-        "invalid topic `{found}`: expected `namespace:name`, with `@` and a major version where it \
-         has one"
-    )]
-    Topic {
-        /// The text offered.
-        found: String,
-    },
     /// A store failed.
     #[error("log store failed")]
     Store(#[source] io::Error),
