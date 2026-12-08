@@ -1,0 +1,4 @@
+memory = "256 MiB"
+
+[grants]
+http = ["oauth2.googleapis.com", "compute.googleapis.com", "storage.googleapis.com"]

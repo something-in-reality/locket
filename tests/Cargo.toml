@@ -42,3 +42,11 @@ rcgen = { workspace = true, features = ["x509-parser"] }
 x509-parser.workspace = true
 ring.workspace = true
 base64.workspace = true
+# The providers' tests: a plan as a person reads it, and the disks they write.
+provider.workspace = true
+serde.workspace = true
+expect-test.workspace = true
+gpt.workspace = true
+fatfs.workspace = true
+flate2.workspace = true
+tar.workspace = true

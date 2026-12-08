@@ -231,7 +231,7 @@ signed declaration states.
 | `reverse-proxy` | The edge | WebAssembly | TLS, certificates, routing by name |
 | `authentication` | Placed | WebAssembly | Proves a person holds an address; issues their token |
 | `resend` | Placed | WebAssembly | Sends each message published to `locket:mail` |
-| `cloudflare` | Where you deploy from | WebAssembly | Publishes names; makes buckets |
+| `cloudflare` | Where you deploy from | WebAssembly | Publishes names |
 | `google-cloud` | Where you deploy from | WebAssembly | Makes machines and buckets |
 | `hypervisor` | A Mac | WebAssembly | Makes and deletes guests |
 | `deploy` | Where you deploy from | WebAssembly | Evaluates the files; publishes the derivations |

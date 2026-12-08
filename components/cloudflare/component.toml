@@ -1,0 +1,4 @@
+memory = "64 MiB"
+
+[grants]
+http = ["api.cloudflare.com"]

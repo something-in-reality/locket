@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use provider::http::Reason;
 use serde::{Deserialize, Serialize};
 
 /// A service account's key, as Google writes it as JSON.
@@ -31,14 +32,42 @@ enum Refusal {
 #[derive(Debug, Deserialize)]
 struct ApiError {
     message: String,
+    /// Its canonical status: `RESOURCE_EXHAUSTED`.
+    status: Option<String>,
+    #[serde(default)]
+    errors: Vec<ErrorReason>,
 }
 
-/// Returns the message of an error answer's `body`.
-pub(crate) fn message(body: &[u8]) -> Option<String> {
+/// One reason of an API's error answer.
+#[derive(Debug, Deserialize)]
+struct ErrorReason {
+    reason: Option<String>,
+}
+
+/// The canonical statuses of an error Google says to send again later.
+const TRANSIENT_STATUSES: [&str; 2] = ["RESOURCE_EXHAUSTED", "UNAVAILABLE"];
+
+/// The reasons of an error Google says to send again later: its rate limits, which it may
+/// answer 403.
+const TRANSIENT_REASONS: [&str; 2] = ["rateLimitExceeded", "userRateLimitExceeded"];
+
+/// Returns the reason of an error answer's `body`: transient where Google's status or reason is
+/// one it says to send again later.
+pub(crate) fn reason(body: &[u8]) -> Option<Reason> {
     Some(match serde_json::from_slice(body).ok()? {
-        Refusal::Api { error } => error.message,
-        Refusal::OAuth { error, error_description: Some(description) } => format!("{error}: {description}"),
-        Refusal::OAuth { error, error_description: None } => error,
+        Refusal::Api { error } => {
+            let status = error.status.as_deref().is_some_and(|status| TRANSIENT_STATUSES.contains(&status));
+            let mut reasons = error.errors.iter().filter_map(|reason| reason.reason.as_deref());
+            let transient = status || reasons.any(|reason| TRANSIENT_REASONS.contains(&reason));
+            Reason { message: error.message, transient }
+        }
+        Refusal::OAuth { error, error_description } => Reason {
+            message: match error_description {
+                Some(description) => format!("{error}: {description}"),
+                None => error,
+            },
+            transient: false,
+        },
     })
 }
 
@@ -291,11 +320,19 @@ mod tests {
         assert_eq!(page.items[0].labels["locket"], "home");
     }
 
+    // An error reads as its message, and is transient where Google's status or reason says to
+    // send it again later.
     #[test]
-    fn an_error_reads_as_its_message() {
-        let api = br#"{"error": {"code": 403, "message": "Required 'compute.instances.list' permission", "errors": []}}"#;
-        assert_eq!(message(api).as_deref(), Some("Required 'compute.instances.list' permission"));
+    fn an_error_reads_as_its_message_and_whether_it_is_transient() {
+        let api = br#"{"error": {"code": 403, "message": "Required 'compute.instances.list' permission",
+            "status": "PERMISSION_DENIED", "errors": [{"reason": "forbidden"}]}}"#;
+        let message = "Required 'compute.instances.list' permission";
+        assert_eq!(reason(api), Some(Reason { message: message.into(), transient: false }));
+        let limited = br#"{"error": {"code": 403, "message": "Rate Limit Exceeded",
+            "errors": [{"message": "Rate Limit Exceeded", "domain": "usageLimits", "reason": "rateLimitExceeded"}]}}"#;
+        assert!(reason(limited).is_some_and(|reason| reason.transient));
         let oauth = br#"{"error": "invalid_grant", "error_description": "Invalid JWT Signature."}"#;
-        assert_eq!(message(oauth).as_deref(), Some("invalid_grant: Invalid JWT Signature."));
+        let message = "invalid_grant: Invalid JWT Signature.";
+        assert_eq!(reason(oauth), Some(Reason { message: message.into(), transient: false }));
     }
 }

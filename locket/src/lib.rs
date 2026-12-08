@@ -9,8 +9,8 @@
 //! This crate holds what components and kernels share beside the WIT: the
 //! [`Declaration`](declaration::Declaration) and the routes it derives, the [`Principal`] of a
 //! request, the [`Event`]s of locket's topics, the requests native components send each other
-//! ([`native`]), and, in a component, typed topics over `locket:keyvalue` and `locket:messaging`
-//! ([`guest`]).
+//! ([`native`]), the values of the providers' interfaces ([`provider`]), and, in a component,
+//! typed topics over `locket:keyvalue` and `locket:messaging` ([`guest`]).
 
 use std::fmt;
 use std::str::FromStr;
@@ -45,6 +45,7 @@ pub mod log;
 pub mod mail;
 pub mod native;
 pub mod nix;
+pub mod provider;
 pub mod ssh;
 
 /// The interfaces the contract names, each as a world names it, with its version.

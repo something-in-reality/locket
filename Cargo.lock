@@ -801,6 +801,8 @@ dependencies = [
  "serde",
  "serde_json",
  "url",
+ "wasip3",
+ "wit-bindgen",
 ]
 
 [[package]]
@@ -2093,6 +2095,7 @@ dependencies = [
  "tar",
  "url",
  "wasip3",
+ "wit-bindgen",
 ]
 
 [[package]]
@@ -2358,12 +2361,13 @@ dependencies = [
 name = "hypervisor"
 version = "1.0.0"
 dependencies = [
+ "futures",
  "locket",
  "locket-provider",
  "serde",
  "serde_json",
- "tempfile",
  "wasip3",
+ "wit-bindgen",
 ]
 
 [[package]]
@@ -6059,7 +6063,11 @@ dependencies = [
  "base64 0.23.1",
  "blob",
  "bytes",
+ "expect-test",
+ "fatfs",
+ "flate2",
  "futures",
+ "gpt",
  "http",
  "http-body-util",
  "hyper",
@@ -6069,6 +6077,7 @@ dependencies = [
  "kernel",
  "locket",
  "locket-manifest",
+ "locket-provider",
  "log 1.0.0",
  "nix-store",
  "notifier",
@@ -6077,7 +6086,9 @@ dependencies = [
  "reverse-proxy",
  "ring",
  "rustls",
+ "serde",
  "serde_json",
+ "tar",
  "tempfile",
  "tokio",
  "tokio-rustls",

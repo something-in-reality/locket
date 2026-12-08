@@ -1,124 +1,150 @@
 //! `hypervisor`: makes and deletes a Mac's guests.
 //!
-//! It runs in the `locket` process on the operator's Mac. It is granted `filesystem` write of
-//! the directory of the Mac's guests, which the Mac's nix-darwin module keeps readable by the
-//! user who runs the hypervisor alone, and `locket:blob/client`, through which it reads the
-//! image. It has no setting of its own.
+//! It exports `locket:machine/provider`, and reaches the Mac's hypervisor through its directory of
+//! guests, which its setting [`GUESTS`] names and its `wasi:filesystem` grant writes; the image
+//! a guest's disk is made from is a file of the directory its setting
+//! [`IMAGES`](provider::image::IMAGES) names, which the grant reads.
 //!
-//! A guest is made by writing its disk in its own directory of the guests' directory: the
-//! image decompressed, with the guest's credential on its ESP. The Mac's system runs a guest
-//! once its disk exists; what the guest is, its memory and its disk's size, is the Mac's
-//! module's. A guest is deleted with its directory. A guest has no address.
+//! A guest is made by writing its disk in its own directory of the guests' directory: the image
+//! decompressed, with the guest's credential on its ESP, and the locket's
+//! [mark](provider::mark) beside it. The Mac's hypervisor runs a guest once its disk exists; what
+//! the guest is, its memory and its disk's size, is the Mac's own. A guest is deleted with its
+//! directory. A guest has no address.
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use bindings::exports::locket::machine::provider as wit;
+use bindings::wasi::config::store;
+use locket::declaration::Platform;
+use locket::guest::component::types;
+use locket::provider::{Change, Machine, Outcome, Ports};
+use locket::{Error, Result};
+use provider::Account as _;
+use provider::image::IMAGES;
 
-use locket::Principal;
-use locket::machine::Machine;
-use locket::provider::{Change, Outcome, Request, Response};
-use provider::image::Image;
-use provider::{Account, Failure};
-
-use crate::guest::{DISK, Disk, MADE, Made, PART};
+use crate::guests::Guests;
 
 mod guest;
+mod guests;
 
-locket::component! {
-    "locket:machine/handler" => machines,
-}
+/// The setting that names the directory of the Mac's guests.
+pub const GUESTS: &str = "guests";
 
-/// Handles a request of `locket:machine`.
-async fn machines(_principal: Principal, request: Request<Machine>) -> locket::Result<Response<Machine>> {
-    provider::handle(&Hypervisor::new()?, request).await
-}
+/// The component: it exports `locket:machine/provider`.
+struct Component;
 
-/// The Mac's guests, for one request: their directory, and the locket's mark.
-#[derive(Debug)]
-struct Hypervisor {
-    guests: PathBuf,
-    mark: String,
-}
-
-impl Hypervisor {
-    /// Returns the guests in the one directory the component is granted.
-    fn new() -> locket::Result<Hypervisor> {
-        let (_, guests) = wasip3::filesystem::preopens::get_directories()
-            .into_iter()
-            .next()
-            .ok_or_else(|| locket::Error::Reject("no directory of guests is granted".into()))?;
-        Ok(Hypervisor {
-            guests: guests.into(),
-            mark: provider::mark(&provider::setting(locket::setting::LOCKET)?),
-        })
+impl wit::Guest for Component {
+    async fn plan(machines: Vec<wit::Machine>) -> std::result::Result<Vec<wit::Change>, types::Error> {
+        let changes = guests()?.plan(machines.into_iter().map(Machine::from).collect()).await?;
+        Ok(changes.into_iter().map(wit::Change::from).collect())
     }
 
-    /// Makes the guest `machine`, and returns it as made.
-    async fn make(&self, machine: Machine) -> Result<Machine, Failure> {
-        let directory = self.guests.join(&machine.host);
-        let writing = |error| failed("write the disk of", &machine.host, error);
-        if directory.join(DISK).exists() {
-            return Err(Failure::Refused(format!("guest `{}` has a disk", machine.host)));
+    async fn apply(changes: Vec<wit::Change>) -> std::result::Result<Vec<wit::Outcome>, types::Error> {
+        let changes = changes.into_iter().map(Change::from).collect();
+        let outcomes = provider::apply(&guests()?, changes).await?;
+        Ok(outcomes.into_iter().map(wit::Outcome::from).collect())
+    }
+}
+
+/// Returns the guests the settings name.
+fn guests() -> Result<Guests> {
+    Guests::new(&setting(GUESTS)?, &setting(IMAGES)?, &setting(locket::setting::LOCKET)?)
+}
+
+/// Returns the setting `name`.
+fn setting(name: &str) -> Result<String> {
+    let value = store::get(name).map_err(|error| match error {
+        store::Error::Upstream(message) | store::Error::Io(message) => Error::Retry(message),
+    })?;
+    value.ok_or_else(|| Error::Reject(format!("no setting `{name}`")))
+}
+
+impl From<wit::Machine> for Machine {
+    fn from(machine: wit::Machine) -> Machine {
+        Machine {
+            host: machine.host,
+            platform: match machine.platform {
+                wit::Platform::Aarch64Linux => Platform::Aarch64Linux,
+                wit::Platform::X8664Linux => Platform::X86_64Linux,
+                wit::Platform::Aarch64Darwin => Platform::Aarch64Darwin,
+            },
+            settings: machine.settings.into_iter().collect(),
+            image: machine.image,
+            credential: machine.credential,
+            addresses: machine.addresses,
+            ports: Ports { tcp: machine.ports.tcp, udp: machine.ports.udp },
         }
-        fs::create_dir_all(&directory).map_err(writing)?;
-        let mut image = Image::open(&WORLD, &machine.image).await?;
-        let part = directory.join(PART);
-        let mut disk = Disk::create(&part).map_err(writing)?;
-        while let Some(bytes) = image.next().await? {
-            disk.write(bytes).map_err(writing)?;
+    }
+}
+
+impl From<Machine> for wit::Machine {
+    fn from(machine: Machine) -> wit::Machine {
+        wit::Machine {
+            host: machine.host,
+            platform: match machine.platform {
+                Platform::Aarch64Linux => wit::Platform::Aarch64Linux,
+                Platform::X86_64Linux => wit::Platform::X8664Linux,
+                Platform::Aarch64Darwin => wit::Platform::Aarch64Darwin,
+            },
+            settings: machine.settings.into_iter().collect(),
+            image: machine.image,
+            credential: machine.credential,
+            addresses: machine.addresses,
+            ports: wit::Ports { tcp: machine.ports.tcp, udp: machine.ports.udp },
         }
-        disk.finish(image.size(), &machine.credential).map_err(writing)?;
-        let made = Made::of(&machine, &self.mark);
-        let json = serde_json::to_vec(&made).expect("what a guest is made as serializes to JSON");
-        fs::write(directory.join(MADE), json).map_err(writing)?;
-        fs::hard_link(&part, directory.join(DISK)).map_err(writing)?;
-        fs::remove_file(&part).map_err(writing)?;
-        Ok(made.machine(machine.host))
-    }
-
-    /// Deletes the guest `host` with its directory, where the locket made it.
-    fn delete(&self, host: &str) -> Result<(), Failure> {
-        let directory = self.guests.join(host);
-        let made = match fs::read(directory.join(MADE)) {
-            Ok(made) => made,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(failed("read", host, error)),
-        };
-        let made: Made = serde_json::from_slice(&made)
-            .map_err(|_| Failure::Refused(format!("guest `{host}` is marked unreadably")))?;
-        if made.mark != self.mark {
-            return Err(Failure::Refused(format!("guest `{host}` is another locket's")));
-        }
-        fs::remove_dir_all(&directory).map_err(|error| failed("delete", host, error))
     }
 }
 
-/// Returns the failure of an operation, `action` the guest `host`, that failed with `error`.
-fn failed(action: &str, host: &str, error: std::io::Error) -> Failure {
-    Failure::Refused(format!("failed to {action} guest `{host}`: {error}"))
-}
-
-/// Returns the guests of `guests` the locket marked `mark` made.
-fn held(guests: &Path, mark: &str) -> Result<Vec<Machine>, Failure> {
-    guest::held(guests, mark)
-        .map_err(|error| Failure::Refused(format!("failed to read `{}`: {error}", guests.display())))
-}
-
-impl Account<Machine> for Hypervisor {
-    async fn plan(&self, stated: Vec<Machine>) -> Result<Vec<Change<Machine>>, Failure> {
-        guest::plan(stated, held(&self.guests, &self.mark)?)
-    }
-
-    async fn apply(&self, change: Change<Machine>) -> Result<Outcome<Machine>, Failure> {
+impl From<wit::Change> for Change<Machine> {
+    fn from(change: wit::Change) -> Change<Machine> {
         match change {
-            Change::Create(machine) => Ok(Outcome::Made(self.make(machine).await?)),
-            Change::Update { to, .. } => Err(Failure::Refused(format!(
-                "guest `{}` is made once, and its Mac's system changes it",
-                to.host
-            ))),
-            Change::Delete(machine) => {
-                self.delete(&machine.host)?;
-                Ok(Outcome::Deleted)
+            wit::Change::Create(machine) => Change::Create(machine.into()),
+            wit::Change::Update(wit::Update { from, to }) => {
+                Change::Update { from: from.into(), to: to.into() }
             }
+            wit::Change::Delete(machine) => Change::Delete(machine.into()),
         }
     }
+}
+
+impl From<Change<Machine>> for wit::Change {
+    fn from(change: Change<Machine>) -> wit::Change {
+        match change {
+            Change::Create(machine) => wit::Change::Create(machine.into()),
+            Change::Update { from, to } => {
+                wit::Change::Update(wit::Update { from: from.into(), to: to.into() })
+            }
+            Change::Delete(machine) => wit::Change::Delete(machine.into()),
+        }
+    }
+}
+
+impl From<Outcome<Machine>> for wit::Outcome {
+    fn from(outcome: Outcome<Machine>) -> wit::Outcome {
+        match outcome {
+            Outcome::Made(machine) => wit::Outcome::Made(machine.into()),
+            Outcome::Deleted => wit::Outcome::Deleted,
+            Outcome::Failed(reason) => wit::Outcome::Failed(reason),
+        }
+    }
+}
+
+/// wit-bindgen's bindings of the world in `world.wit`, and the export of [`Component`].
+mod bindings {
+    #![allow(unsafe_code)]
+
+    use super::Component;
+
+    wit_bindgen::generate!({
+        path: ".",
+        world: "locket:hypervisor-component/hypervisor",
+        with: {
+            "locket:component/types@1.0.0": ::locket::guest::component::types,
+            "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
+            "wasi:clocks/system-clock@0.3.2": ::wasip3::clocks::system_clock,
+            "wasi:filesystem/types@0.3.2": ::wasip3::filesystem::types,
+            "wasi:filesystem/preopens@0.3.2": ::wasip3::filesystem::preopens,
+            "wasi:config/store@0.2.0-rc.1": generate,
+        },
+    });
+
+    export!(Component with_types_in self);
 }

@@ -1,6 +1,6 @@
 [package]
 name = "cloudflare"
-description = "Publishes names and makes buckets in a Cloudflare account"
+description = "Publishes the locket's DNS records in a Cloudflare account"
 version.workspace = true
 license.workspace = true
 edition.workspace = true
@@ -22,3 +22,5 @@ bytes.workspace = true
 http.workspace = true
 idna.workspace = true
 url.workspace = true
+wasip3.workspace = true
+wit-bindgen.workspace = true

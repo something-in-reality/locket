@@ -10,9 +10,8 @@ use std::borrow::Cow;
 use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-use locket::dns::{Kind, Record};
-use locket::provider::Change;
-use provider::Failure;
+use locket::provider::{Change, Kind, Record};
+use locket::{Error, Result};
 
 use crate::wire::{Data, DnsRecord, WriteRecord, Zone};
 
@@ -51,8 +50,8 @@ impl fmt::Display for Value {
 
 impl Value {
     /// Reads `text`, the data of a record of `kind` in its presentation format.
-    fn parse(kind: Kind, text: &str) -> Result<Value, String> {
-        let invalid = || format!("invalid {} record data `{text}`", name(kind));
+    fn parse(kind: Kind, text: &str) -> Result<Value> {
+        let invalid = || Error::Reject(format!("invalid {kind} record data `{text}`"));
         let words: Vec<&str> = text.split_whitespace().collect();
         let number = |word: &str| word.parse::<u16>().map_err(|_| invalid());
         let octet = |word: &str| word.parse::<u8>().map_err(|_| invalid());
@@ -173,37 +172,6 @@ impl Value {
     }
 }
 
-/// Returns the type's name, as Cloudflare names it.
-pub(crate) fn name(kind: Kind) -> &'static str {
-    match kind {
-        Kind::A => "A",
-        Kind::Aaaa => "AAAA",
-        Kind::Caa => "CAA",
-        Kind::Cname => "CNAME",
-        Kind::Mx => "MX",
-        Kind::Ns => "NS",
-        Kind::Srv => "SRV",
-        Kind::Tlsa => "TLSA",
-        Kind::Txt => "TXT",
-    }
-}
-
-/// Returns the type of Cloudflare's name, where locket states records of it.
-fn kind(name: &str) -> Option<Kind> {
-    Some(match name {
-        "A" => Kind::A,
-        "AAAA" => Kind::Aaaa,
-        "CAA" => Kind::Caa,
-        "CNAME" => Kind::Cname,
-        "MX" => Kind::Mx,
-        "NS" => Kind::Ns,
-        "SRV" => Kind::Srv,
-        "TLSA" => Kind::Tlsa,
-        "TXT" => Kind::Txt,
-        _ => return None,
-    })
-}
-
 /// Returns a DNS name as records are compared: in Punycode, lower case, without a trailing
 /// dot; the root as `.`.
 fn normal(name: &str) -> String {
@@ -248,29 +216,34 @@ fn text(content: &str) -> String {
 ///
 /// # Errors
 ///
-/// [`Failure::Refused`] where its data is not of its type.
-pub(crate) fn canonical(record: &Record) -> Result<Record, Failure> {
-    let value = Value::parse(record.kind, &record.value).map_err(Failure::Refused)?;
+/// [`Error::Reject`] where its data is not of its type.
+pub(crate) fn canonical(record: &Record) -> Result<Record> {
+    let value = Value::parse(record.kind, &record.value)?;
     Ok(Record { name: normal(&record.name), kind: record.kind, value: value.to_string() })
 }
 
 /// Returns `held` as a record, where it is of a type locket states.
 pub(crate) fn held(held: &DnsRecord) -> Option<Record> {
-    let kind = kind(&held.kind)?;
+    let kind = held.kind.parse().ok()?;
     let value = Value::held(kind, held)?;
     Some(Record { name: normal(&held.name), kind, value: value.to_string() })
+}
+
+/// Returns whether Cloudflare holds `held` as `record`, in its canonical form, marked `mark`.
+pub(crate) fn is(held: &DnsRecord, record: &Record, mark: &str) -> bool {
+    held.comment.as_deref() == Some(mark) && self::held(held).as_ref() == Some(record)
 }
 
 /// Returns `record`, in its canonical form, as a creation or change writes it, marked `mark`.
 ///
 /// # Errors
 ///
-/// [`Failure::Refused`] where its data is not of its type.
-pub(crate) fn write(record: &Record, mark: &str) -> Result<WriteRecord, Failure> {
-    let value = Value::parse(record.kind, &record.value).map_err(Failure::Refused)?;
+/// [`Error::Reject`] where its data is not of its type.
+pub(crate) fn write(record: &Record, mark: &str) -> Result<WriteRecord> {
+    let value = Value::parse(record.kind, &record.value)?;
     let (content, priority, data) = value.fields();
     Ok(WriteRecord {
-        kind: name(record.kind),
+        kind: record.kind.as_str(),
         name: record.name.clone(),
         ttl: 1,
         content,
@@ -282,7 +255,11 @@ pub(crate) fn write(record: &Record, mark: &str) -> Result<WriteRecord, Failure>
 
 /// Returns the zone of `zones` that holds `name`: the one of the longest name that is `name` or
 /// a suffix of it.
-pub(crate) fn zone<'z>(zones: &'z [Zone], name: &str) -> Option<&'z Zone> {
+///
+/// # Errors
+///
+/// [`Error::Reject`] where none does.
+pub(crate) fn zone<'z>(zones: &'z [Zone], name: &str) -> Result<&'z Zone> {
     zones
         .iter()
         .filter(|zone| {
@@ -290,40 +267,37 @@ pub(crate) fn zone<'z>(zones: &'z [Zone], name: &str) -> Option<&'z Zone> {
             name == zone || name.strip_suffix(&zone).is_some_and(|label| label.ends_with('.'))
         })
         .max_by_key(|zone| zone.name.len())
+        .ok_or_else(|| Error::Reject(format!("no zone of the account holds `{name}`")))
 }
 
-/// Returns the records of `records` marked `mark`.
-pub(crate) fn marked(records: &[DnsRecord], mark: &str) -> Vec<Record> {
-    records
-        .iter()
-        .filter(|record| record.comment.as_deref() == Some(mark))
-        .filter_map(held)
-        .collect()
-}
-
-/// Returns the changes that make zones `zones`, which hold `held` of the locket's records, hold
-/// `stated`.
+/// Returns the changes that make zones `zones`, which hold `records`, hold `stated`.
 ///
-/// A record of the type and name of a held one is an update of it.
+/// The records marked `mark` are the locket's; a stated record of the type and name of one of
+/// them is an update of it.
 ///
 /// # Errors
 ///
-/// [`Failure::Refused`] where a stated record's data is not of its type, or no zone holds its
-/// name.
-pub(crate) fn plan(stated: &[Record], zones: &[Zone], held: Vec<Record>) -> Result<Vec<Change<Record>>, Failure> {
+/// [`Error::Reject`] where a stated record's data is not of its type, no zone holds its name, or
+/// the zones hold a record of its type and name that is not the locket's.
+pub(crate) fn plan(stated: &[Record], zones: &[Zone], records: &[DnsRecord], mark: &str) -> Result<Vec<Change<Record>>> {
     let mut canonical_records: Vec<Record> = Vec::with_capacity(stated.len());
     for record in stated {
         let record = canonical(record)?;
-        if zone(zones, &record.name).is_none() {
-            return Err(Failure::Refused(format!("no zone of the account holds `{}`", record.name)));
-        }
+        zone(zones, &record.name)?;
         if !canonical_records.contains(&record) {
             canonical_records.push(record);
         }
     }
+    let (marked, unmarked): (Vec<&DnsRecord>, Vec<&DnsRecord>) =
+        records.iter().partition(|record| record.comment.as_deref() == Some(mark));
+    let unmarked: Vec<Record> = unmarked.into_iter().filter_map(held).collect();
+    provider::unmarked(&canonical_records, |record| {
+        let named = |held: &Record| held.name == record.name && held.kind == record.kind;
+        unmarked.iter().any(named).then(|| format!("record `{} {}`", record.name, record.kind))
+    })?;
     Ok(provider::diff(
         canonical_records,
-        held,
+        marked.into_iter().filter_map(held).collect(),
         |record| (record.name.clone(), record.kind),
         |held, stated| held == stated,
     ))
@@ -353,36 +327,36 @@ mod tests {
     #[test]
     fn records_are_compared_canonically() {
         let form = |name, kind, value| canonical(&record(name, kind, value)).expect("a record");
-        assert_eq!(form("Mail.Example.com.", Kind::Mx, "10  Mx.Example.com."), record("mail.example.com", Kind::Mx, "10 mx.example.com"));
-        assert_eq!(form("x.example.com", Kind::Aaaa, "2001:DB8:0::1").value, "2001:db8::1");
+        assert_eq!(form("Mail.Example.org.", Kind::Mx, "10  Mx.Example.org."), record("mail.example.org", Kind::Mx, "10 mx.example.org"));
+        assert_eq!(form("x.example.org", Kind::Aaaa, "2001:DB8:0::1").value, "2001:db8::1");
         assert_eq!(form("bücher.example", Kind::A, "192.0.2.1").name, "xn--bcher-kva.example");
-        assert_eq!(form("example.com", Kind::Caa, "0 ISSUE letsencrypt.org").value, "0 issue \"letsencrypt.org\"");
-        assert_eq!(form("example.com", Kind::Tlsa, "3 1 1 AB cd").value, "3 1 1 abcd");
-        assert_eq!(form("_dmarc.example.com", Kind::Txt, "v=DMARC1; p=reject").name, "_dmarc.example.com");
-        assert!(matches!(canonical(&record("x", Kind::A, "nowhere")), Err(Failure::Refused(_))));
-        assert!(matches!(canonical(&record("x", Kind::Mx, "mail.example.com")), Err(Failure::Refused(_))));
+        assert_eq!(form("example.org", Kind::Caa, "0 ISSUE letsencrypt.org").value, "0 issue \"letsencrypt.org\"");
+        assert_eq!(form("example.org", Kind::Tlsa, "3 1 1 AB cd").value, "3 1 1 abcd");
+        assert_eq!(form("_dmarc.example.org", Kind::Txt, "v=DMARC1; p=reject").name, "_dmarc.example.org");
+        assert!(matches!(canonical(&record("x", Kind::A, "nowhere")), Err(Error::Reject(_))));
+        assert!(matches!(canonical(&record("x", Kind::Mx, "mail.example.org")), Err(Error::Reject(_))));
     }
 
     // A held record reads in the canonical form its stated data has.
     #[test]
     fn held_records_read_as_stated() {
-        let mx = cloudflare("MX", "example.com", "Mail.example.com", Some(10), None);
-        assert_eq!(held(&mx), Some(record("example.com", Kind::Mx, "10 mail.example.com")));
-        let txt = cloudflare("TXT", "example.com", "\"v=spf1 \" \"-all\"", None, None);
-        assert_eq!(held(&txt), Some(record("example.com", Kind::Txt, "v=spf1 -all")));
-        let srv = Data { priority: Some(10), weight: Some(1), port: Some(5060), target: Some("sip.example.com".into()), ..Data::default() };
-        let srv = cloudflare("SRV", "_sip._tcp.example.com", "1 5060 sip.example.com", Some(10), Some(srv));
-        assert_eq!(held(&srv), Some(record("_sip._tcp.example.com", Kind::Srv, "10 1 5060 sip.example.com")));
-        assert_eq!(held(&cloudflare("PTR", "1.2.0.192.in-addr.arpa", "example.com", None, None)), None);
+        let mx = cloudflare("MX", "example.org", "Mail.example.org", Some(10), None);
+        assert_eq!(held(&mx), Some(record("example.org", Kind::Mx, "10 mail.example.org")));
+        let txt = cloudflare("TXT", "example.org", "\"v=spf1 \" \"-all\"", None, None);
+        assert_eq!(held(&txt), Some(record("example.org", Kind::Txt, "v=spf1 -all")));
+        let srv = Data { priority: Some(10), weight: Some(1), port: Some(5060), target: Some("sip.example.org".into()), ..Data::default() };
+        let srv = cloudflare("SRV", "_sip._tcp.example.org", "1 5060 sip.example.org", Some(10), Some(srv));
+        assert_eq!(held(&srv), Some(record("_sip._tcp.example.org", Kind::Srv, "10 1 5060 sip.example.org")));
+        assert_eq!(held(&cloudflare("PTR", "1.2.0.192.in-addr.arpa", "example.org", None, None)), None);
     }
 
     // A record writes as Cloudflare's fields: an MX record's preference as its priority, an
     // SRV record's components as its data.
     #[test]
     fn records_write_as_cloudflares_fields() {
-        let mx = write(&record("example.com", Kind::Mx, "10 mail.example.com"), "locket home").expect("a write");
-        assert_eq!((mx.content.as_deref(), mx.priority, mx.data), (Some("mail.example.com"), Some(10), None));
-        let srv = write(&record("_sip._tcp.example.com", Kind::Srv, "10 1 5060 sip.example.com"), "locket home")
+        let mx = write(&record("example.org", Kind::Mx, "10 mail.example.org"), "locket home").expect("a write");
+        assert_eq!((mx.content.as_deref(), mx.priority, mx.data), (Some("mail.example.org"), Some(10), None));
+        let srv = write(&record("_sip._tcp.example.org", Kind::Srv, "10 1 5060 sip.example.org"), "locket home")
             .expect("a write");
         assert_eq!(srv.content, None);
         assert_eq!(srv.data.and_then(|data| data.port), Some(5060));
@@ -392,46 +366,58 @@ mod tests {
     #[test]
     fn a_name_is_in_the_zone_of_its_longest_suffix() {
         let zones = [
-            Zone { id: "1".into(), name: "example.com".into() },
-            Zone { id: "2".into(), name: "dev.example.com".into() },
-            Zone { id: "3".into(), name: "ample.com".into() },
+            Zone { id: "1".into(), name: "example.org".into() },
+            Zone { id: "2".into(), name: "dev.example.org".into() },
+            Zone { id: "3".into(), name: "ample.org".into() },
         ];
-        let id = |name| zone(&zones, name).map(|zone| zone.id.as_str());
-        assert_eq!(id("example.com"), Some("1"));
-        assert_eq!(id("mail.example.com"), Some("1"));
-        assert_eq!(id("a.dev.example.com"), Some("2"));
-        assert_eq!(id("other.org"), None);
+        let id = |name| zone(&zones, name).ok().map(|zone| zone.id.as_str());
+        assert_eq!(id("example.org"), Some("1"));
+        assert_eq!(id("mail.example.org"), Some("1"));
+        assert_eq!(id("a.dev.example.org"), Some("2"));
+        assert_eq!(id("other.example"), None);
     }
 
     // Only the records the locket marks are held; a stated record of a held one's type and
-    // name updates it, one of no zone refuses the plan.
+    // name updates it, one not stated is deleted, and one of no zone refuses the plan.
     #[test]
     fn a_plan_changes_the_lockets_records() {
-        let zones = [Zone { id: "1".into(), name: "example.com".into() }];
-        let mut other = cloudflare("A", "www.example.com", "192.0.2.9", None, None);
+        let zones = [Zone { id: "1".into(), name: "example.org".into() }];
+        let mut other = cloudflare("A", "other.example.org", "192.0.2.9", None, None);
         other.comment = None;
         let records = [
-            cloudflare("A", "www.example.com", "192.0.2.1", None, None),
-            cloudflare("TXT", "old.example.com", "gone", None, None),
+            cloudflare("A", "www.example.org", "192.0.2.1", None, None),
+            cloudflare("TXT", "old.example.org", "gone", None, None),
             other,
         ];
-        let held = marked(&records, "locket home");
-        assert_eq!(held.len(), 2);
-        let stated = [record("www.example.com", Kind::A, "192.0.2.2"), record("new.example.com.", Kind::A, "192.0.2.3")];
+        let stated = [record("www.example.org", Kind::A, "192.0.2.2"), record("new.example.org.", Kind::A, "192.0.2.3")];
         assert_eq!(
-            plan(&stated, &zones, held),
+            plan(&stated, &zones, &records, "locket home"),
             Ok(vec![
                 Change::Update {
-                    from: record("www.example.com", Kind::A, "192.0.2.1"),
-                    to: record("www.example.com", Kind::A, "192.0.2.2"),
+                    from: record("www.example.org", Kind::A, "192.0.2.1"),
+                    to: record("www.example.org", Kind::A, "192.0.2.2"),
                 },
-                Change::Create(record("new.example.com", Kind::A, "192.0.2.3")),
-                Change::Delete(record("old.example.com", Kind::Txt, "gone")),
+                Change::Create(record("new.example.org", Kind::A, "192.0.2.3")),
+                Change::Delete(record("old.example.org", Kind::Txt, "gone")),
             ])
         );
-        assert_eq!(
-            plan(&[record("other.org", Kind::A, "192.0.2.1")], &zones, Vec::new()),
-            Err(Failure::Refused("no zone of the account holds `other.org`".into()))
-        );
+        let elsewhere = [record("other.example", Kind::A, "192.0.2.1")];
+        assert!(matches!(plan(&elsewhere, &zones, &[], "locket home"), Err(Error::Reject(_))));
+    }
+
+    // A stated record whose type and name a record the locket did not mark holds is refused,
+    // whatever its data; one of another type or name is not.
+    #[test]
+    fn a_plan_refuses_a_name_held_unmarked() {
+        let zones = [Zone { id: "1".into(), name: "example.org".into() }];
+        let mut theirs = cloudflare("A", "www.example.org", "192.0.2.9", None, None);
+        theirs.comment = Some("locket work".into());
+        let records = [theirs];
+        for value in ["192.0.2.9", "192.0.2.1"] {
+            let stated = [record("www.example.org", Kind::A, value)];
+            assert!(matches!(plan(&stated, &zones, &records, "locket home"), Err(Error::Reject(_))));
+        }
+        let stated = [record("www.example.org", Kind::Aaaa, "2001:db8::1")];
+        assert_eq!(plan(&stated, &zones, &records, "locket home").map(|changes| changes.len()), Ok(1));
     }
 }

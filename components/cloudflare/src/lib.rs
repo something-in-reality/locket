@@ -1,214 +1,159 @@
-//! `cloudflare`: publishes names and makes buckets in a Cloudflare account.
+//! `cloudflare`: publishes the locket's DNS records in a Cloudflare account.
 //!
-//! It is granted `http` to `api.cloudflare.com`, and reads through `wasi:config` its settings
-//! `token`, an API token with Zone Read and DNS Write on each zone the locket names, and Workers
-//! R2 Storage Write where it makes buckets; and `account`, the account's id, where it makes
-//! buckets.
+//! It exports `locket:dns/provider`. It reaches Cloudflare's API through `wasi:http/client`,
+//! granted [`HOST`] alone, with its setting [`TOKEN`], an API token with Zone Read and DNS Write
+//! on each zone the locket names.
 //!
 //! A DNS record is in the zone of the longest name that ends its name, of the zones the token
 //! reaches; its TTL is automatic and Cloudflare does not proxy it. A record the provider makes
-//! carries the locket's [mark](provider::mark) as its comment, and the records that carry it are
-//! the ones a plan holds.
-//!
-//! A bucket is an R2 bucket. Its settings are its `jurisdiction`, `default` where none is
-//! stated; its `location`, the region it is made in, which Cloudflare chooses where none is
-//! stated; and the `storage-class` of the objects uploaded to it, `Standard` where none is
-//! stated. Its jurisdiction and location are fixed when it is made. An R2 bucket carries no
-//! mark, so a plan holds the account's buckets of the names stated and deletes none.
+//! carries the locket's [mark](provider::mark) as its comment: the records that carry it are the
+//! ones a plan holds, and a stated record whose type and name a record without it holds is
+//! refused.
 
-use std::cell::RefCell;
-use std::collections::BTreeMap;
+use bindings::exports::locket::dns::provider as wit;
+use bindings::wasi::config::store;
+use locket::guest::component::types;
+use locket::provider::{Change, Kind, Outcome, Record};
+use locket::{Error, Result};
+use provider::Account as _;
 
-use locket::Principal;
-use locket::bucket::Bucket;
-use locket::dns::Record;
-use locket::provider::{Change, Outcome, Request, Response};
-use provider::{Account, Failure};
+use crate::account::Cloudflare;
 
-use crate::client::Client;
-use crate::wire::{DnsRecord, NewBucket, Zone};
-
+mod account;
 mod client;
 mod dns;
-mod r2;
 mod wire;
 
-locket::component! {
-    "locket:dns/handler" => records,
-    "locket:bucket/handler" => buckets,
-}
+/// The host of Cloudflare's API: the one `wasi:http/client` is granted.
+pub const HOST: &str = "api.cloudflare.com";
 
 /// The setting that holds the API token.
-const TOKEN: &str = "token";
+pub const TOKEN: &str = "token";
 
-/// The setting that holds the account's id.
-const ACCOUNT: &str = "account";
+/// The component: it exports `locket:dns/provider`.
+struct Component;
 
-/// Handles a request of `locket:dns`.
-async fn records(_principal: Principal, request: Request<Record>) -> locket::Result<Response<Record>> {
-    provider::handle(&Cloudflare::new()?, request).await
-}
-
-/// Handles a request of `locket:bucket`.
-async fn buckets(_principal: Principal, request: Request<Bucket>) -> locket::Result<Response<Bucket>> {
-    provider::handle(&Cloudflare::new()?, request).await
-}
-
-/// The account, for one request: its client, the locket's mark, and what the request has read
-/// of its zones.
-struct Cloudflare {
-    client: Client,
-    mark: String,
-    zones: RefCell<Option<Vec<Zone>>>,
-    /// The records of each zone read, by the zone's id, less those a change has taken.
-    records: RefCell<BTreeMap<String, Vec<DnsRecord>>>,
-}
-
-impl Cloudflare {
-    /// Returns the account its settings name.
-    fn new() -> locket::Result<Cloudflare> {
-        Ok(Cloudflare {
-            client: Client::new(provider::setting(TOKEN)?),
-            mark: provider::mark(&provider::setting(locket::setting::LOCKET)?),
-            zones: RefCell::default(),
-            records: RefCell::default(),
-        })
+impl wit::Guest for Component {
+    async fn plan(records: Vec<wit::Record>) -> std::result::Result<Vec<wit::Change>, types::Error> {
+        let changes = account()?.plan(records.into_iter().map(Record::from).collect()).await?;
+        Ok(changes.into_iter().map(wit::Change::from).collect())
     }
 
-    /// Returns the zones the token reaches, read once.
-    async fn zones(&self) -> Result<Vec<Zone>, Failure> {
-        if let Some(zones) = self.zones.borrow().clone() {
-            return Ok(zones);
+    async fn apply(changes: Vec<wit::Change>) -> std::result::Result<Vec<wit::Outcome>, types::Error> {
+        let changes = changes.into_iter().map(Change::from).collect();
+        let outcomes = provider::apply(&account()?, changes).await?;
+        Ok(outcomes.into_iter().map(wit::Outcome::from).collect())
+    }
+}
+
+/// Returns the account the settings name.
+fn account() -> Result<Cloudflare> {
+    Ok(Cloudflare::new(setting(TOKEN)?, &setting(locket::setting::LOCKET)?))
+}
+
+/// Returns the setting `name`.
+fn setting(name: &str) -> Result<String> {
+    let value = store::get(name).map_err(|error| match error {
+        store::Error::Upstream(message) | store::Error::Io(message) => Error::Retry(message),
+    })?;
+    value.ok_or_else(|| Error::Reject(format!("no setting `{name}`")))
+}
+
+impl From<wit::Kind> for Kind {
+    fn from(kind: wit::Kind) -> Kind {
+        match kind {
+            wit::Kind::A => Kind::A,
+            wit::Kind::Aaaa => Kind::Aaaa,
+            wit::Kind::Caa => Kind::Caa,
+            wit::Kind::Cname => Kind::Cname,
+            wit::Kind::Mx => Kind::Mx,
+            wit::Kind::Ns => Kind::Ns,
+            wit::Kind::Srv => Kind::Srv,
+            wit::Kind::Tlsa => Kind::Tlsa,
+            wit::Kind::Txt => Kind::Txt,
         }
-        let zones = self.client.zones().await?;
-        *self.zones.borrow_mut() = Some(zones.clone());
-        Ok(zones)
     }
+}
 
-    /// Returns the zone that holds `name`.
-    async fn zone(&self, name: &str) -> Result<Zone, Failure> {
-        let zones = self.zones().await?;
-        dns::zone(&zones, name)
-            .cloned()
-            .ok_or_else(|| Failure::Refused(format!("no zone of the account holds `{name}`")))
-    }
-
-    /// Takes the id of the locket's record `record` in `zone`, which the zone's records read once
-    /// hold, or `None` where they hold none.
-    async fn take(&self, zone: &Zone, record: &Record) -> Result<Option<String>, Failure> {
-        if !self.records.borrow().contains_key(&zone.id) {
-            let records = self.client.records(&zone.id).await?;
-            self.records.borrow_mut().insert(zone.id.clone(), records);
+impl From<Kind> for wit::Kind {
+    fn from(kind: Kind) -> wit::Kind {
+        match kind {
+            Kind::A => wit::Kind::A,
+            Kind::Aaaa => wit::Kind::Aaaa,
+            Kind::Caa => wit::Kind::Caa,
+            Kind::Cname => wit::Kind::Cname,
+            Kind::Mx => wit::Kind::Mx,
+            Kind::Ns => wit::Kind::Ns,
+            Kind::Srv => wit::Kind::Srv,
+            Kind::Tlsa => wit::Kind::Tlsa,
+            Kind::Txt => wit::Kind::Txt,
         }
-        let mut records = self.records.borrow_mut();
-        let records = records.entry(zone.id.clone()).or_default();
-        let found = records.iter().position(|held| {
-            held.comment.as_deref() == Some(self.mark.as_str()) && dns::held(held).as_ref() == Some(record)
-        });
-        Ok(found.map(|found| records.remove(found).id))
     }
 }
 
-/// Returns the outcome of a record Cloudflare answers it holds.
-fn made(record: &DnsRecord) -> Result<Outcome<Record>, Failure> {
-    dns::held(record)
-        .map(Outcome::Made)
-        .ok_or_else(|| Failure::Refused(format!("unreadable record `{}` answered", record.name)))
-}
-
-/// Returns the error of a record the account no longer holds.
-fn unheld(record: &Record) -> Failure {
-    let kind = dns::name(record.kind);
-    Failure::Refused(format!("record `{} {kind} {}` is no longer held", record.name, record.value))
-}
-
-impl Account<Record> for Cloudflare {
-    async fn plan(&self, stated: Vec<Record>) -> Result<Vec<Change<Record>>, Failure> {
-        let zones = self.zones().await?;
-        let mut held = Vec::new();
-        for zone in &zones {
-            held.extend(dns::marked(&self.client.records(&zone.id).await?, &self.mark));
-        }
-        dns::plan(&stated, &zones, held)
+impl From<wit::Record> for Record {
+    fn from(record: wit::Record) -> Record {
+        Record { name: record.name, kind: record.kind.into(), value: record.value }
     }
+}
 
-    async fn apply(&self, change: Change<Record>) -> Result<Outcome<Record>, Failure> {
+impl From<Record> for wit::Record {
+    fn from(record: Record) -> wit::Record {
+        wit::Record { name: record.name, kind: record.kind.into(), value: record.value }
+    }
+}
+
+impl From<wit::Change> for Change<Record> {
+    fn from(change: wit::Change) -> Change<Record> {
         match change {
-            Change::Create(record) => {
-                let record = dns::canonical(&record)?;
-                let zone = self.zone(&record.name).await?;
-                let write = dns::write(&record, &self.mark)?;
-                made(&self.client.create_record(&zone.id, &write).await?)
+            wit::Change::Create(record) => Change::Create(record.into()),
+            wit::Change::Update(wit::Update { from, to }) => {
+                Change::Update { from: from.into(), to: to.into() }
             }
-            Change::Update { from, to } => {
-                let (from, to) = (dns::canonical(&from)?, dns::canonical(&to)?);
-                let zone = self.zone(&from.name).await?;
-                let id = self.take(&zone, &from).await?.ok_or_else(|| unheld(&from))?;
-                let write = dns::write(&to, &self.mark)?;
-                made(&self.client.change_record(&zone.id, &id, &write).await?)
-            }
-            Change::Delete(record) => {
-                let record = dns::canonical(&record)?;
-                let zone = self.zone(&record.name).await?;
-                if let Some(id) = self.take(&zone, &record).await? {
-                    self.client.delete_record(&zone.id, &id).await?;
-                }
-                Ok(Outcome::Deleted)
-            }
+            wit::Change::Delete(record) => Change::Delete(record.into()),
         }
     }
 }
 
-/// Returns the account's id.
-fn account() -> Result<String, Failure> {
-    Ok(provider::setting(ACCOUNT)?)
-}
-
-impl Account<Bucket> for Cloudflare {
-    async fn plan(&self, stated: Vec<Bucket>) -> Result<Vec<Change<Bucket>>, Failure> {
-        let stated = stated.iter().map(r2::stated).collect::<Result<Vec<_>, _>>()?;
-        let account = account()?;
-        let mut held = Vec::new();
-        for jurisdiction in r2::jurisdictions(&stated) {
-            let buckets = self.client.buckets(&account, &jurisdiction).await?;
-            held.extend(buckets.iter().map(|bucket| r2::held(bucket, &jurisdiction)));
-        }
-        Ok(r2::plan(stated, held))
-    }
-
-    async fn apply(&self, change: Change<Bucket>) -> Result<Outcome<Bucket>, Failure> {
-        let account = account()?;
+impl From<Change<Record>> for wit::Change {
+    fn from(change: Change<Record>) -> wit::Change {
         match change {
-            Change::Create(bucket) => {
-                let bucket = r2::stated(&bucket)?;
-                let jurisdiction = &bucket.settings[r2::JURISDICTION];
-                let new = NewBucket {
-                    name: &bucket.name,
-                    location_hint: bucket.settings.get(r2::LOCATION).map(String::as_str),
-                    storage_class: &bucket.settings[r2::STORAGE_CLASS],
-                };
-                let made = self.client.create_bucket(&account, jurisdiction, &new).await?;
-                Ok(Outcome::Made(r2::held(&made, jurisdiction)))
-            }
+            Change::Create(record) => wit::Change::Create(record.into()),
             Change::Update { from, to } => {
-                let to = r2::stated(&to)?;
-                if r2::fixed(&from, &to) {
-                    return Err(Failure::Refused(format!(
-                        "bucket `{}` keeps the jurisdiction and location it was made with",
-                        to.name
-                    )));
-                }
-                let jurisdiction = &to.settings[r2::JURISDICTION];
-                let class = &to.settings[r2::STORAGE_CLASS];
-                self.client.set_storage_class(&account, jurisdiction, &to.name, class).await?;
-                let mut settings = from.settings;
-                settings.insert(r2::STORAGE_CLASS.into(), class.clone());
-                Ok(Outcome::Made(Bucket { name: to.name, settings }))
+                wit::Change::Update(wit::Update { from: from.into(), to: to.into() })
             }
-            Change::Delete(bucket) => Err(Failure::Refused(format!(
-                "bucket `{}` carries no mark of the locket that made it",
-                bucket.name
-            ))),
+            Change::Delete(record) => wit::Change::Delete(record.into()),
         }
     }
+}
+
+impl From<Outcome<Record>> for wit::Outcome {
+    fn from(outcome: Outcome<Record>) -> wit::Outcome {
+        match outcome {
+            Outcome::Made(record) => wit::Outcome::Made(record.into()),
+            Outcome::Deleted => wit::Outcome::Deleted,
+            Outcome::Failed(reason) => wit::Outcome::Failed(reason),
+        }
+    }
+}
+
+/// wit-bindgen's bindings of the world in `world.wit`, and the export of [`Component`].
+mod bindings {
+    #![allow(unsafe_code)]
+
+    use super::Component;
+
+    wit_bindgen::generate!({
+        path: ".",
+        world: "locket:cloudflare-component/cloudflare",
+        with: {
+            "locket:component/types@1.0.0": ::locket::guest::component::types,
+            "wasi:clocks/types@0.3.2": ::wasip3::clocks::types,
+            "wasi:http/types@0.3.2": ::wasip3::http::types,
+            "wasi:http/client@0.3.2": ::wasip3::http::client,
+            "wasi:config/store@0.2.0-rc.1": generate,
+        },
+    });
+
+    export!(Component with_types_in self);
 }

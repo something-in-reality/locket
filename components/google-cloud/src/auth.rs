@@ -3,7 +3,7 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use provider::Failure;
+use locket::{Error, Result};
 use ring::rand::SystemRandom;
 use ring::signature::{RSA_PKCS1_SHA256, RsaKeyPair};
 use rustls_pki_types::PrivatePkcs8KeyDer;
@@ -25,9 +25,9 @@ pub(crate) const GRANT: &str = "urn:ietf:params:oauth:grant-type:jwt-bearer";
 ///
 /// # Errors
 ///
-/// [`Failure::Refused`] where `json` is not a service account's key.
-pub(crate) fn key(json: &str) -> Result<Key, Failure> {
-    serde_json::from_str(json).map_err(|_| Failure::Refused("the setting `service-account` is no service account's key".into()))
+/// [`Error::Reject`] where `json` is not a service account's key.
+pub(crate) fn key(json: &str) -> Result<Key> {
+    serde_json::from_str(json).map_err(|_| Error::Reject("the setting `service-account` is no service account's key".into()))
 }
 
 /// Returns the JWT by which `key` asserts its service account at `now`, in seconds since the
@@ -35,15 +35,15 @@ pub(crate) fn key(json: &str) -> Result<Key, Failure> {
 ///
 /// # Errors
 ///
-/// [`Failure::Refused`] where the key's private key is no RSA key in PKCS #8 PEM.
-pub(crate) fn assertion(key: &Key, now: u64) -> Result<String, Failure> {
-    let invalid = || Failure::Refused("the service account's private key is no RSA key in PKCS #8".into());
+/// [`Error::Reject`] where the key's private key is no RSA key in PKCS #8 PEM.
+pub(crate) fn assertion(key: &Key, now: u64) -> Result<String> {
+    let invalid = || Error::Reject("the service account's private key is no RSA key in PKCS #8".into());
     let der = PrivatePkcs8KeyDer::from_pem_slice(key.private_key.as_bytes()).map_err(|_| invalid())?;
     let pair = RsaKeyPair::from_pkcs8(der.secret_pkcs8_der()).map_err(|_| invalid())?;
     let mut jwt = signing_input(key, now);
     let mut signature = vec![0; pair.public().modulus_len()];
     pair.sign(&RSA_PKCS1_SHA256, &SystemRandom::new(), jwt.as_bytes(), &mut signature)
-        .map_err(|_| Failure::Refused("the service account's key failed to sign".into()))?;
+        .map_err(|_| Error::Reject("the service account's key failed to sign".into()))?;
     jwt.push('.');
     jwt.push_str(&URL_SAFE_NO_PAD.encode(signature));
     Ok(jwt)

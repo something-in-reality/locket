@@ -18,7 +18,6 @@ locket.workspace = true
 provider.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+futures.workspace = true
 wasip3.workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true
+wit-bindgen.workspace = true

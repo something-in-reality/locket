@@ -8,9 +8,8 @@
 
 use std::collections::BTreeMap;
 
-use locket::bucket::Bucket;
-use locket::provider::Change;
-use provider::Failure;
+use locket::provider::{Bucket, Change};
+use locket::{Error, Result};
 use serde_json::{Value, json};
 
 use crate::machine::{HOST, LOCKET};
@@ -30,12 +29,12 @@ const STANDARD: &str = "STANDARD";
 ///
 /// # Errors
 ///
-/// [`Failure::Refused`] where it states no location, or a setting Cloud Storage has none of.
-pub(crate) fn stated(bucket: &Bucket) -> Result<Bucket, Failure> {
+/// [`Error::Reject`] where it states no location, or a setting Cloud Storage has none of.
+pub(crate) fn stated(bucket: &Bucket) -> Result<Bucket> {
     let what = format!("bucket `{}`", bucket.name);
     provider::known(&bucket.settings, &[LOCATION, STORAGE_CLASS], &what)?;
     if !bucket.settings.contains_key(LOCATION) {
-        return Err(Failure::Refused(format!("{what} states no `{LOCATION}`")));
+        return Err(Error::Reject(format!("{what} states no `{LOCATION}`")));
     }
     let mut settings: BTreeMap<String, String> =
         bucket.settings.iter().map(|(name, value)| (name.clone(), value.to_ascii_uppercase())).collect();
@@ -55,12 +54,22 @@ pub(crate) fn held(held: &wire::Bucket, locket: &str) -> Option<Bucket> {
     })
 }
 
-/// Returns the changes that make a project, whose buckets the locket made are `held`, hold
-/// `stated`, each as [`stated`] writes it.
-pub(crate) fn plan(stated: Vec<Bucket>, held: Vec<Bucket>) -> Vec<Change<Bucket>> {
-    provider::diff(stated, held, |bucket| bucket.name.clone(), |held, stated| {
+/// Returns the changes that make a project, whose buckets are `buckets`, hold `stated`, each as
+/// [`stated`] writes it, for the locket `locket`.
+///
+/// # Errors
+///
+/// [`Error::Reject`] where the project holds a bucket of a stated name that the locket did not
+/// make.
+pub(crate) fn plan(stated: Vec<Bucket>, buckets: &[wire::Bucket], locket: &str) -> Result<Vec<Change<Bucket>>> {
+    provider::unmarked(&stated, |bucket| {
+        let unmarked = buckets.iter().any(|held| held.name == bucket.name && self::held(held, locket).is_none());
+        unmarked.then(|| format!("bucket `{}`", bucket.name))
+    })?;
+    let held = buckets.iter().filter_map(|held| self::held(held, locket)).collect();
+    Ok(provider::diff(stated, held, |bucket| bucket.name.clone(), |held, stated| {
         provider::holds(&held.settings, &stated.settings)
-    })
+    }))
 }
 
 /// Returns the body of the creation of `bucket`, as [`stated`] writes it, in the locket
@@ -100,19 +109,36 @@ mod tests {
     // is updated, one not stated deleted.
     #[test]
     fn a_plan_changes_the_lockets_buckets() {
-        let backups = listed("acme-backups", "EU", &[("locket", "home")]);
-        let staging = listed("acme-home-forge", "US-CENTRAL1", &[("locket", "home"), ("locket-host", "forge")]);
-        let other = listed("acme-other", "EU", &[("locket", "work")]);
-        let held: Vec<Bucket> = [backups, staging, other].iter().filter_map(|bucket| held(bucket, "home")).collect();
-        assert_eq!(held, [bucket("acme-backups", &[("location", "EU"), ("storage-class", "STANDARD")])]);
-
-        let stated_backups = stated(&bucket("acme-backups", &[("location", "eu")])).expect("a bucket");
-        assert_eq!(plan(vec![stated_backups], held.clone()), []);
+        let buckets = [
+            listed("acme-backups", "EU", &[("locket", "home")]),
+            listed("acme-home-forge", "US-CENTRAL1", &[("locket", "home"), ("locket-host", "forge")]),
+            listed("acme-other", "EU", &[("locket", "work")]),
+        ];
+        let held = bucket("acme-backups", &[("location", "EU"), ("storage-class", "STANDARD")]);
+        let backups = stated(&bucket("acme-backups", &[("location", "eu")])).expect("a bucket");
+        assert_eq!(plan(vec![backups], &buckets, "home"), Ok(Vec::new()));
         let nearline = stated(&bucket("acme-backups", &[("location", "eu"), ("storage-class", "nearline")]))
             .expect("a bucket");
-        assert_eq!(plan(vec![nearline.clone()], held.clone()), [Change::Update { from: held[0].clone(), to: nearline }]);
-        assert_eq!(plan(Vec::new(), held.clone()), [Change::Delete(held[0].clone())]);
-        assert!(stated(&bucket("acme-backups", &[])).is_err());
+        assert_eq!(
+            plan(vec![nearline.clone()], &buckets, "home"),
+            Ok(vec![Change::Update { from: held.clone(), to: nearline }])
+        );
+        assert_eq!(plan(Vec::new(), &buckets, "home"), Ok(vec![Change::Delete(held)]));
+        assert!(matches!(stated(&bucket("acme-backups", &[])), Err(Error::Reject(_))));
+    }
+
+    // A stated bucket the project holds without the locket's label, or as a staging bucket, is
+    // refused.
+    #[test]
+    fn a_plan_refuses_a_bucket_held_unmarked() {
+        let buckets = [
+            listed("acme-other", "EU", &[("locket", "work")]),
+            listed("acme-home-forge", "US-CENTRAL1", &[("locket", "home"), ("locket-host", "forge")]),
+        ];
+        for name in ["acme-other", "acme-home-forge"] {
+            let stated = stated(&bucket(name, &[("location", "eu")])).expect("a bucket");
+            assert!(matches!(plan(vec![stated], &buckets, "home"), Err(Error::Reject(_))));
+        }
     }
 
     #[test]
