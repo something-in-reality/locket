@@ -1,7 +1,0 @@
-package locket:blobstore@0.1.0;
-
-/// The `imports` world gives a component the blobstore: containers of named objects.
-world imports {
-    /// The blobstore service.
-    import blobstore;
-}

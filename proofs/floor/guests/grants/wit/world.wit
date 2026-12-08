@@ -1,9 +1,0 @@
-package floor:grants;
-
-/// Paths and ports reached through WASI.
-world guest {
-    /// Reads the file at `path`: its text, or the error's kind.
-    export open: async func(path: string) -> result<string, string>;
-    /// Binds a TCP socket to 127.0.0.1:`port` and listens: the error code's name where it fails.
-    export listen: async func(port: u16) -> result<_, string>;
-}

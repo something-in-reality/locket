@@ -1,8 +1,0 @@
-package component:asker;
-
-world asker {
-    import proof:echo/ask@1.0.0;
-    import proof:notes/publish@1.0.0;
-    import proof:notes/read@1.0.0;
-    export proof:asker/answer@1.0.0;
-}

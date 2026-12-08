@@ -1,5 +1,0 @@
-package component:misrouted;
-
-world misrouted {
-    export proof:asker/answer@1.0.0;
-}

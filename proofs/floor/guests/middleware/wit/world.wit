@@ -1,6 +1,0 @@
-package floor:middleware;
-
-/// The import half of `wasi:http/middleware`; the `wasip3` crate exports the handler.
-world guest {
-    import wasi:http/handler@0.3.2;
-}

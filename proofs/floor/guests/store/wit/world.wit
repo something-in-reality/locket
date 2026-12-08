@@ -1,7 +1,0 @@
-package floor:store;
-
-/// A log over redb in its preopened `/state`.
-world guest {
-    /// Answers a postcard `wire::Request` with a postcard `wire::Reply`.
-    export answer: async func(request: list<u8>) -> result<list<u8>, string>;
-}
