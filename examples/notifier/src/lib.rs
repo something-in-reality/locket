@@ -1,21 +1,20 @@
-//! `notifier`: mails each new proof.
+//! `notifier`: mails each proof.
 //!
-//! It consumes `verify:proofs@1`, one replica active at a time, and sends each proof as a message
-//! through `locket:mail@1`; a removal sends nothing. The message is a function of the event and
-//! the settings alone, so an event taken again sends the same message. A failed send is the
-//! event's result: taken again where the mail's handler may take it later, and recorded on
-//! `locket:dead-letter` where it refuses it.
+//! It consumes `verify:proofs@1` and publishes one message on `locket:mail@1` for each proof.
+//! The message is a function of the event and the settings alone ([`message`]), so an event
+//! handed over again publishes the same message. A removal is not handed to a consumer, and so
+//! publishes none.
 //!
 //! Its settings are [`FROM`], the sender's address, and [`TO`], the recipients' addresses
 //! separated by commas.
 
+use bindings::exports::locket::messaging::incoming_handler::Guest;
+use bindings::wasi::config::store;
+use locket::guest::Topic;
+use locket::guest::messaging::types;
 use locket::mail::Message;
-use locket::{Client as _, Error, Record, Result, config};
-use verify::proofs::Proof;
-
-locket::component! {
-    "verify:proofs/consumer" => notify,
-}
+use locket::{Error, Result};
+use verify::{Proof, TRANSCRIPTS};
 
 /// The setting that holds the address messages are sent from.
 pub const FROM: &str = "from";
@@ -55,25 +54,15 @@ impl Settings {
     }
 }
 
-/// Mails the proof `record` holds.
-async fn notify(record: Record<Proof>) -> Result<()> {
-    let Some(proof) = record.value else {
-        return Ok(());
-    };
-    let settings = Settings::parse(config::get(FROM)?, config::get(TO)?)?;
-    WORLD.send(message(&settings, &proof)).await
-}
-
 /// Returns the message that tells the recipients of `settings` of `proof`.
 pub fn message(settings: &Settings, proof: &Proof) -> Message {
     let text = format!(
         "{workload} is proved in {steps} steps.\n\n\
-         Transcript: blob {hash} ({size} bytes)\n\
+         Transcript: {transcript} in {TRANSCRIPTS}\n\
          Asked for by: {requester}\n",
         workload = proof.workload,
         steps = proof.steps,
-        hash = proof.transcript.hash,
-        size = proof.transcript.size,
+        transcript = proof.transcript,
         requester = proof.requester,
     );
     Message {
@@ -85,10 +74,45 @@ pub fn message(settings: &Settings, proof: &Proof) -> Message {
     }
 }
 
+/// The component: it exports `locket:messaging/incoming-handler`.
+struct Notifier;
+
+impl Guest for Notifier {
+    async fn handle(event: types::Message) -> std::result::Result<(), types::Error> {
+        let proof: Proof = locket::decode(&event.data())?;
+        let settings = Settings::parse(setting(FROM)?, setting(TO)?)?;
+        Ok(Topic::<Message>::publish(&message(&settings, &proof)).await?)
+    }
+}
+
+/// Returns the value of the setting `name`; `None` where it has none.
+fn setting(name: &str) -> Result<Option<String>> {
+    store::get(name).map_err(|error| match error {
+        store::Error::Upstream(message) | store::Error::Io(message) => Error::Retry(message),
+    })
+}
+
+/// wit-bindgen's bindings of the world in `world.wit`, and the export of [`Notifier`].
+mod bindings {
+    #![allow(unsafe_code)]
+
+    use super::Notifier;
+
+    wit_bindgen::generate!({
+        path: ".",
+        world: "verify:notifier-component/notifier",
+        with: {
+            "locket:messaging/types@0.1.0": ::locket::guest::messaging::types,
+            "locket:messaging/producer@0.1.0": ::locket::guest::messaging::producer,
+            "wasi:config/store@0.2.0-rc.1": generate,
+        },
+    });
+
+    export!(Notifier with_types_in self);
+}
+
 #[cfg(test)]
 mod tests {
-    use locket::{Blob, Hash, Principal};
-
     use super::*;
 
     fn settings() -> Settings {
@@ -99,7 +123,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_its_sender_and_recipients() {
+    fn the_settings_name_a_sender_and_at_least_one_recipient() {
         let parsed = Settings::parse(
             Some("proofs@example.org".into()),
             Some(" alice@example.org, bob@example.org ,".into()),
@@ -113,30 +137,29 @@ mod tests {
             Settings::parse(Some("a@b".into()), None),
             Err(Error::Reject(_))
         ));
-        assert!(matches!(
-            Settings::parse(Some("a@b".into()), Some(" , ".into())),
-            Err(Error::Reject(_))
-        ));
+        let none = Settings::parse(Some("a@b".into()), Some(" , ".into()));
+        assert!(matches!(none, Err(Error::Reject(_))));
     }
 
     #[test]
-    fn a_message_tells_of_the_proof_and_is_the_same_each_time() {
+    fn a_message_is_a_function_of_the_proof_and_the_settings() {
         let proof = Proof {
             workload: "sha-chain".into(),
             steps: 200,
-            transcript: Blob {
-                hash: Hash::of(b"t"),
-                size: 128,
-                media_type: verify::proofs::TRANSCRIPT.into(),
-            },
-            requester: Principal::Person("alice@example.org".into()),
+            transcript: "sha-chain.bin".into(),
+            requester: "person:alice@example.org".into(),
         };
         let message = message(&settings(), &proof);
-        assert_eq!(message.subject, "Proof of sha-chain");
+        assert_eq!(message.from, "proofs@example.org");
         assert_eq!(message.to, settings().to);
-        assert!(message.text.contains("sha-chain is proved in 200 steps."));
-        assert!(message.text.contains(&Hash::of(b"t").to_string()));
-        assert!(message.text.contains("person:alice@example.org"));
+        assert_eq!(message.subject, "Proof of sha-chain");
+        expect_test::expect![[r#"
+            sha-chain is proved in 200 steps.
+
+            Transcript: sha-chain.bin in verify:transcripts@1
+            Asked for by: person:alice@example.org
+        "#]]
+        .assert_eq(&message.text);
         assert_eq!(super::message(&settings(), &proof), message);
     }
 }

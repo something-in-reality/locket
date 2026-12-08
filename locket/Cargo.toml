@@ -16,8 +16,6 @@ postcard.workspace = true
 postcard-schema.workspace = true
 thiserror.workspace = true
 blake3.workspace = true
-
-[target.'cfg(target_arch = "wasm32")'.dependencies]
 wit-bindgen.workspace = true
 
 [dev-dependencies]

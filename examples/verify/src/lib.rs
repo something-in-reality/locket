@@ -1,82 +1,39 @@
-//! The packages of a verification tool, and the proofs they carry.
-//!
-//! `verify:prover@1` asks for a workload to be proved ([`prover::Prove`]). `verify:proofs@1` is
-//! the topic of the proofs that exist ([`proofs::Proof`]), one for each workload.
+//! The verification tool's contract: the WIT package `verify:prover@1.0.0` under `wit/`, the
+//! proofs on `verify:proofs@1`, and the transcripts in the container `verify:transcripts@1`.
 //!
 //! A workload is proved by its hash chain: BLAKE3 applied `steps` times, from the hash of the
 //! workload's name. The proof is the chain's transcript, its state after every [`INTERVAL`]th step
 //! and after the last ([`transcript`]), so that a verifier checks each segment from the state
 //! before it, in any order ([`verify`]).
+//!
+//! `wit/` also holds the packages the tool's worlds use, as links to the contract's: a
+//! component's `deps` is `wit/`.
 
-use locket::Hash;
+use locket::{Event, Hash, Schema};
+use serde::{Deserialize, Serialize};
 
-pub mod prover {
-    //! `verify:prover@1`: proves a workload.
+/// The container of transcripts, each the object `<workload>.bin`.
+pub const TRANSCRIPTS: &str = "verify:transcripts@1";
 
-    use locket::{Blob, Package, Request, Schema};
-    use serde::{Deserialize, Serialize};
-
-    /// Asks for `workload` to be proved in `steps` steps. Gets [`Proved`].
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-    pub struct Prove {
-        /// The workload's name.
-        pub workload: String,
-        /// The steps of its hash chain.
-        pub steps: u32,
-    }
-
-    impl Package for Prove {
-        const NAME: &'static str = "verify:prover@1";
-    }
-
-    impl Request for Prove {
-        type Response = Proved;
-        type Package = Self;
-    }
-
-    /// A workload proved.
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-    pub struct Proved {
-        /// The transcript, as a blob.
-        pub transcript: Blob,
-        /// The offset the proof was published at.
-        pub offset: u64,
-    }
+/// A workload's proof: `prover` publishes it once the transcript is written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct Proof {
+    /// The workload's name.
+    pub workload: String,
+    /// The steps of its hash chain.
+    pub steps: u32,
+    /// The transcript's object in [`TRANSCRIPTS`].
+    pub transcript: String,
+    /// The principal that asked for it, as the header `locket-principal` writes one.
+    pub requester: String,
 }
 
-pub mod proofs {
-    //! `verify:proofs@1`: the proofs that exist, by workload.
+impl Event for Proof {
+    const TOPIC: &'static str = "verify:proofs@1";
+    type Key = String;
 
-    use locket::{Blob, Event, Principal, Schema};
-    use serde::{Deserialize, Serialize};
-
-    /// The media type of a transcript.
-    pub const TRANSCRIPT: &str = "application/octet-stream";
-
-    /// A proof of a workload. `prover` publishes it.
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schema)]
-    pub struct Proof {
-        /// The workload's name.
-        pub workload: String,
-        /// The steps of its hash chain.
-        pub steps: u32,
-        /// Its transcript ([`transcript`](crate::transcript)), as [`TRANSCRIPT`].
-        pub transcript: Blob,
-        /// Who asked for it.
-        pub requester: Principal,
-    }
-
-    impl Event for Proof {
-        const TOPIC: &'static str = "verify:proofs@1";
-        type Key = String;
-
-        fn key(&self) -> String {
-            self.workload.clone()
-        }
-
-        fn blobs(&self) -> Vec<Blob> {
-            vec![self.transcript.clone()]
-        }
+    fn key(&self) -> String {
+        self.workload.clone()
     }
 }
 
@@ -141,7 +98,6 @@ fn chain(mut state: Hash, steps: u32) -> Hash {
 #[cfg(test)]
 mod tests {
     use expect_test::expect;
-    use locket::{Blob, Event as _, Principal};
 
     use super::*;
 
@@ -168,37 +124,25 @@ mod tests {
     }
 
     #[test]
-    fn a_proof_is_keyed_by_its_workload_and_names_its_transcript() {
-        let transcript = Blob {
-            hash: Hash::of(b"t"),
-            size: 1,
-            media_type: proofs::TRANSCRIPT.into(),
-        };
-        let proof = proofs::Proof {
+    fn a_proof_is_keyed_by_its_workload() {
+        let proof = Proof {
             workload: "w".into(),
             steps: 1,
-            transcript: transcript.clone(),
-            requester: Principal::Anonymous,
+            transcript: "w.bin".into(),
+            requester: "anonymous".into(),
         };
         assert_eq!(proof.key(), "w");
-        assert_eq!(proof.blobs(), [transcript]);
     }
 
     #[test]
     fn schemas() {
-        let hex =
-            |hash: [u8; 8]| -> String { hash.iter().map(|byte| format!("{byte:02x}")).collect() };
-        let schemas = [
-            ("Prove", hex(locket::schema_hash::<prover::Prove>())),
-            ("Proved", hex(locket::schema_hash::<prover::Proved>())),
-            ("Proof", hex(locket::schema_hash::<proofs::Proof>())),
-        ]
-        .map(|(name, hash)| format!("{name} {hash}\n"))
-        .concat();
+        let hash: String = locket::schema_hash::<Proof>()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
         expect![[r#"
-            Prove cea3542305086149
-            Proved 19dbc8b426c052ee
-            Proof cf160e491444ba87
-        "#]].assert_eq(&schemas);
+            Proof 0a4a05284d3a9c93
+        "#]]
+        .assert_eq(&format!("Proof {hash}\n"));
     }
 }

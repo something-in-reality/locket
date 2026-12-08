@@ -10,7 +10,7 @@
 //! [`Declaration`](declaration::Declaration) and the routes it derives, the [`Principal`] of a
 //! request, the [`Event`]s of locket's topics, the requests native components send each other
 //! ([`native`]), and, in a component, typed topics over `locket:keyvalue` and `locket:messaging`
-//! (`guest`, built for `wasm32` alone).
+//! ([`guest`]).
 
 use std::fmt;
 use std::str::FromStr;
@@ -39,7 +39,6 @@ macro_rules! schemas {
 pub mod blob;
 pub mod certificate;
 pub mod declaration;
-#[cfg(target_arch = "wasm32")]
 pub mod guest;
 pub mod kernel;
 pub mod log;

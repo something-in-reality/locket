@@ -5,10 +5,15 @@
 //! bindings of `locket:keyvalue`, `locket:messaging`, `locket:blobstore`, `locket:proc` and
 //! `locket:component`. A component's own bindings name them with wit-bindgen's `with`, so its
 //! exports `locket:keyvalue/watcher` and `locket:messaging/incoming-handler` take their types.
+//! [`wit_stream`] and [`wit_future`] make the streams and futures their functions take, as
+//! `locket:blobstore`'s `write-data` takes an object's value.
 //!
 //! A [`Topic`] is a topic of one [`Event`] type, read and written as a bucket of
 //! `locket:keyvalue` by its events' keys, and published to through `locket:messaging` where its
 //! events have none. Each event is its postcard.
+//!
+//! The bindings compile on every target and reach a host only on WebAssembly, so a component's
+//! logic and glue are checked and unit-tested natively.
 
 use std::fmt;
 use std::marker::PhantomData;
@@ -47,6 +52,7 @@ mod bindings {
 }
 
 pub use bindings::locket::{blobstore, component, keyvalue, messaging, proc};
+pub use bindings::{wit_future, wit_stream};
 
 use keyvalue::atomics;
 use keyvalue::store::{self, Bucket};
@@ -77,6 +83,29 @@ impl<E: Event> Topic<E> {
     pub async fn open() -> Result<Topic<E>> {
         let bucket = store::open(E::TOPIC.to_owned()).await?;
         Ok(Topic { bucket, event: PhantomData })
+    }
+
+    /// Returns the newest event of each key that holds one, page by page of its keys; an event
+    /// names its own key.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Reject`] where the component is not granted to read the topic, or an
+    /// event is not postcard of an `E`, and [`Error::Retry`] where the log cannot answer now.
+    pub async fn values(&self) -> Result<Vec<E>> {
+        let (mut values, mut cursor) = (Vec::new(), None);
+        loop {
+            let page = self.bucket.list_keys(cursor).await?;
+            for key in page.keys {
+                if let Some(value) = self.bucket.get(key).await? {
+                    values.push(decode(&value)?);
+                }
+            }
+            cursor = page.cursor;
+            if cursor.is_none() {
+                return Ok(values);
+            }
+        }
     }
 }
 
@@ -214,6 +243,18 @@ impl From<messaging::types::Error> for Error {
             Messaging::Timeout => Error::Retry("timed out".into()),
             Messaging::Connection(message) | Messaging::Other(message) => Error::Retry(message),
             Messaging::PermissionDenied(message) => Error::Reject(message),
+        }
+    }
+}
+
+impl From<Error> for messaging::types::Error {
+    /// Returns `error` as a consumer's handler answers it, the inverse of the conversion into
+    /// [`Error`]: a refusal as `permission-denied`, anything else as `other`.
+    fn from(error: Error) -> messaging::types::Error {
+        use messaging::types::Error as Messaging;
+        match error {
+            Error::Retry(message) => Messaging::Other(message),
+            Error::Reject(message) => Messaging::PermissionDenied(message),
         }
     }
 }

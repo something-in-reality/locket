@@ -1,6 +1,6 @@
 [package]
 name = "prover"
-description = "Proves a workload and publishes its proof"
+description = "Proves a workload: writes its transcript and publishes its proof"
 version.workspace = true
 license.workspace = true
 edition.workspace = true
@@ -16,3 +16,4 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 locket.workspace = true
 verify.workspace = true
+wit-bindgen.workspace = true

@@ -1,6 +1,6 @@
 [package]
 name = "notifier"
-description = "Mails each new proof"
+description = "Mails each proof"
 version.workspace = true
 license.workspace = true
 edition.workspace = true
@@ -16,3 +16,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 locket.workspace = true
 verify.workspace = true
+wit-bindgen.workspace = true
+
+[dev-dependencies]
+expect-test.workspace = true

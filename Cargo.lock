@@ -1566,20 +1566,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "echo"
-version = "1.0.0"
-dependencies = [
- "blake3",
- "derive_more",
- "expect-test",
- "futures",
- "locket",
- "postcard-schema",
- "serde",
- "wasip3",
-]
-
-[[package]]
 name = "ed25519"
 version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3898,8 +3884,10 @@ dependencies = [
 name = "notifier"
 version = "1.0.0"
 dependencies = [
+ "expect-test",
  "locket",
  "verify",
+ "wit-bindgen",
 ]
 
 [[package]]
@@ -4658,6 +4646,7 @@ version = "1.0.0"
 dependencies = [
  "locket",
  "verify",
+ "wit-bindgen",
 ]
 
 [[package]]
@@ -5687,12 +5676,15 @@ name = "site"
 version = "1.0.0"
 dependencies = [
  "bytes",
+ "expect-test",
  "http",
  "http-body-util",
  "locket",
+ "percent-encoding",
  "url",
  "verify",
  "wasip3",
+ "wit-bindgen",
 ]
 
 [[package]]
@@ -6032,18 +6024,22 @@ dependencies = [
 name = "tests"
 version = "1.0.0"
 dependencies = [
+ "blob",
  "bytes",
- "echo",
+ "futures",
  "http",
  "http-body-util",
  "identity",
+ "iroh-blobs",
  "kernel",
  "locket",
+ "locket-manifest",
+ "log 1.0.0",
  "notifier",
- "postcard-schema",
- "serde",
+ "tempfile",
  "tokio",
  "verify",
+ "wit-parser 0.264.0",
 ]
 
 [[package]]
@@ -6555,7 +6551,6 @@ checksum = "bfa6c38708f6257f1ec2ca7e5a11f9bbf58a27d7060078b6b333624968183d96"
 name = "verify"
 version = "1.0.0"
 dependencies = [
- "blake3",
  "expect-test",
  "locket",
  "postcard-schema",

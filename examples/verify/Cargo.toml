@@ -1,6 +1,6 @@
 [package]
 name = "verify"
-description = "The packages of a verification tool: `verify:prover@1` and `verify:proofs@1`"
+description = "The verification tool's contract: `verify:prover@1.0.0`, its proofs and its transcripts"
 version.workspace = true
 license.workspace = true
 edition.workspace = true
@@ -14,7 +14,6 @@ workspace = true
 locket.workspace = true
 serde.workspace = true
 postcard-schema.workspace = true
-blake3.workspace = true
 
 [dev-dependencies]
 expect-test.workspace = true

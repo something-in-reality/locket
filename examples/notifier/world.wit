@@ -1,7 +1,10 @@
 package verify:notifier-component;
 
+/// Mails each proof: is handed each event of `verify:proofs@1`, and publishes a message on
+/// `locket:mail@1` from its settings `from` and `to`.
 world notifier {
-    import verify:proofs/consumer@1.0.0;
-    import locket:mail/client@1.0.0;
+    import locket:messaging/producer@0.1.0;
     import wasi:config/store@0.2.0-rc.1;
+
+    export locket:messaging/incoming-handler@0.1.0;
 }

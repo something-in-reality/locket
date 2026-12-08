@@ -1,7 +1,11 @@
 package verify:site-component;
 
+/// The pages of the verification tool: the proofs of `verify:proofs@1`, a form that asks
+/// `verify:prover` for a proof, and each transcript of `verify:transcripts@1`.
 world site {
+    import verify:prover/prover@1.0.0;
+    import locket:keyvalue/store@0.1.0;
+    import locket:blobstore/blobstore@0.1.0;
+
     export wasi:http/handler@0.3.2;
-    import verify:prover/client@1.0.0;
-    import verify:proofs/reader@1.0.0;
 }

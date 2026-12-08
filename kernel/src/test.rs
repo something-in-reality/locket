@@ -23,7 +23,9 @@ use futures::future::BoxFuture;
 use identity::{Credential, EndpointId, Locket as Level, Names, Root, Seed};
 use iroh::address_lookup::memory::MemoryLookup;
 use locket::blob::Object;
-use locket::declaration::{Component, Declaration, Grants, Host, Platform, Signed, Source, World};
+use locket::declaration::{
+    Component, Declaration, Grants, Host, Keep, Platform, Signed, Source, World,
+};
 use locket::interface::HTTP_HANDLER;
 use locket::kernel::State;
 use locket::{Error, Hash, Result, native};
@@ -505,6 +507,8 @@ pub struct Builder {
     free: BTreeMap<String, u64>,
     /// How often each host's collector sweeps, where stated.
     collect: Option<Duration>,
+    /// The topics the test states beside locket's own, and what each keeps.
+    topics: BTreeMap<String, Keep>,
 }
 
 impl fmt::Debug for Builder {
@@ -618,6 +622,12 @@ impl Builder {
         self
     }
 
+    /// States the topic `name`, a container's included, beside locket's own, keeping `keep`.
+    pub fn topic(mut self, name: &str, keep: Keep) -> Builder {
+        self.topics.insert(name.to_owned(), keep);
+        self
+    }
+
     /// Starts the hosts, each with the components of WebAssembly as its release, and hands
     /// each but the undeclared ones the declaration, signed.
     ///
@@ -638,6 +648,7 @@ impl Builder {
             topics: locket::keep()
                 .iter()
                 .map(|&(topic, keep)| (topic.to_owned(), keep))
+                .chain(self.topics)
                 .collect(),
             issuer: None,
         };
@@ -858,6 +869,7 @@ impl Locket {
             stores: Vec::new(),
             free: BTreeMap::new(),
             collect: None,
+            topics: BTreeMap::new(),
         }
     }
 

@@ -15,7 +15,7 @@ repository = "https://github.com/something-in-reality/locket"
 publish = false
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
+unsafe_code = "deny"
 rust_2018_idioms = { level = "warn", priority = -1 }
 missing_docs = "warn"
 missing_debug_implementations = "warn"
@@ -47,7 +47,6 @@ provider = { path = "provider", package = "locket-provider" }
 # The example components, whose types and messages the tests share.
 verify = { path = "examples/verify" }
 notifier = { path = "examples/notifier" }
-echo = { path = "examples/echo" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -98,6 +97,8 @@ p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pem",
 # A component's side of the component model: its bindings, and WASI 0.3.
 wit-bindgen = { version = "0.64", default-features = false, features = ["async", "async-spawn", "inter-task-wakeup", "macros", "realloc", "std"] }
 wasip3 = { version = "0.11", features = ["http-compat"] }
+# A world.wit as types, in the tests that compare a built component with it.
+wit-parser = "0.264"
 
 # The kernel's runtime.
 wasmtime = { version = "=51.0.0", default-features = false, features = [
@@ -145,6 +146,8 @@ hyper = { version = "1.13", default-features = false }
 # `TokioIo`: tokio's I/O traits as hyper's.
 hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"] }
 url = "2.5"
+# A path's segment, percent-encoded.
+percent-encoding = "2.3"
 # A certificate's validity.
 x509-parser = { version = "0.18", default-features = false }
 rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
